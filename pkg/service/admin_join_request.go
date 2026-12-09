@@ -86,7 +86,9 @@ func approverIdentity(ctx context.Context) string {
 func (s *AdminService) ListPendingJoinRequests(ctx context.Context) ([]*PendingJoinRequest, error) {
 	store, _ := s.clusterJoinStoreAndDomain()
 	if store == nil {
-		return nil, &ClusterJoinTokenNotConfiguredError{}
+		// Member-side join is off (or no cluster CA yet): this node holds no
+		// join requests, so there is nothing pending to list.
+		return []*PendingJoinRequest{}, nil
 	}
 	return clusterenroll.ListPendingJoinRequests(ctx, store)
 }

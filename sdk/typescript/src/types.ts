@@ -1831,6 +1831,98 @@ export interface GroupMember {
     readonly tenantId: string;
 }
 
+// ---------------------------------------------------------------------------
+// User authentication factors (/v1/users/factors)
+// ---------------------------------------------------------------------------
+
+/** The kind of a user's authentication factor, as the server names it. */
+export type UserAuthFactorType = 'mtls' | 'fido2' | 'piv' | 'pkcs11';
+
+/** Who enrolled a factor. */
+export type UserAuthFactorCreatedBy = 'self' | 'admin' | 'ceremony';
+
+/**
+ * One authentication factor a user holds: a client certificate, a FIDO2
+ * token, a PIV card or a PKCS#11 token. Removing a factor revokes it: it
+ * stays listed with `revokedAt` set.
+ */
+export interface UserAuthFactor {
+    /** Stable factor identifier. */
+    readonly id: string;
+    /** Owning user ID (decimal string; user IDs exceed 2^53). */
+    readonly userId: string;
+    /** Factor kind. */
+    readonly type: UserAuthFactorType;
+    /** User-supplied display name (empty when unset). */
+    readonly label: string;
+    /** Canonical lookup-key bytes, base64 (mtls/piv: SHA-256 of the certificate DER). */
+    readonly credential: string;
+    /** Renewal-stable SHA-256 of the certificate's SPKI, base64; absent for fido2. */
+    readonly spkiCredential?: string;
+    /** Type-specific data, keys as the server wrote them. */
+    readonly metadata: Readonly<Record<string, string>>;
+    /** ISO 8601 enrolment time. */
+    readonly registeredAt: string;
+    /** ISO 8601 time of the last successful login, when there was one. */
+    readonly lastUsedAt?: string;
+    /** ISO 8601 revocation time, when the factor was removed. */
+    readonly revokedAt?: string;
+    /** Provenance, when recorded. */
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Enrol a factor for a user. */
+export interface AddUserAuthFactorRequest {
+    /** Owning user ID (decimal string). */
+    readonly userId: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    /** Canonical lookup-key bytes, base64. */
+    readonly credential: string;
+    /** SHA-256 of the certificate's SPKI, base64 (mtls/piv). */
+    readonly spkiCredential?: string;
+    /** Type-specific data; keys beginning `attest_` are refused. */
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+    /** Refuse the add when the user already holds an active factor of `type`. */
+    readonly ifNoActiveType?: boolean;
+    /** Refuse the add unless the user's factor-set version still equals this. */
+    readonly expectedFactorSetVersion?: number;
+}
+
+/** The result of an add. */
+export interface AddUserAuthFactorResult {
+    readonly factor: UserAuthFactor;
+    /** Factor-set version a conditional add committed; absent for an unconditional add. */
+    readonly factorSetVersion?: number;
+}
+
+/** Every factor of a user, active and revoked. */
+export interface UserAuthFactorList {
+    readonly factors: readonly UserAuthFactor[];
+    readonly total: number;
+    /** The value `expectedFactorSetVersion` compares against. */
+    readonly factorSetVersion: number;
+}
+
+/** The replacement factor of a rotate: an add without its conditions. */
+export interface RotateUserAuthFactorNew {
+    /** Owning user ID; inherited from the old factor when omitted. */
+    readonly userId?: string;
+    readonly type: UserAuthFactorType;
+    readonly label?: string;
+    readonly credential: string;
+    readonly spkiCredential?: string;
+    readonly metadata?: Readonly<Record<string, string>>;
+    readonly createdBy?: UserAuthFactorCreatedBy;
+}
+
+/** Revoke one factor and enrol its replacement. */
+export interface RotateUserAuthFactorRequest {
+    readonly oldFactorId: string;
+    readonly newFactor: RotateUserAuthFactorNew;
+}
+
 /**
  * An RBAC role entity. Roles aggregate fine-grained permissions and can
  * be assigned to users.
@@ -1925,6 +2017,33 @@ export interface PermissionCategory {
 export interface ListPermissionsResponse {
     /** Permission categories for UI rendering. */
     readonly categories: readonly PermissionCategory[];
+}
+
+/**
+ * The tenancy reach of a permission the caller holds (Go
+ * transport.PermissionScope): `self` in the caller's own tenant, `cross`
+ * across tenants, `tenant-only` in the caller's tenant under strict
+ * separation (the system tenant is denied), `self-strict` confined to the
+ * caller's own tenant for every caller, the system tenant included. No
+ * scope checks record ownership: a `self-strict` grant such as
+ * `certs:list` covers every record of the caller's tenant, other users'
+ * included.
+ */
+export type PermissionScope = 'self' | 'cross' | 'tenant-only' | 'self-strict';
+
+/**
+ * One effective permission of the authenticated caller, wildcards expanded
+ * (Go transport.PermissionInfo, GET /permissions/own).
+ */
+export interface PermissionInfo {
+    /** The permission in "resource:action" form (e.g. "kv:put"). */
+    readonly name: string;
+    /** The portion before the colon. */
+    readonly resource: string;
+    /** The portion after the colon. */
+    readonly action: string;
+    /** The tenancy reach of the permission. */
+    readonly scope: PermissionScope;
 }
 
 // ---------------------------------------------------------------------------
@@ -2774,8 +2893,7 @@ export interface DatabaseProtocolConfig {
  * `EtcdProtocolConfig`. */
 /** Wire protocols a database serves, as set at create. Unlike
  * {@link DatabaseProtocolConfig} (what `updateProtocol` changes), it can
- * also enable the etcd v3 listener, which is fixed for the database's
- * lifetime. */
+ * also enable the etcd v3 listener, which `updateEtcd` changes later. */
 export interface DatabaseCreateProtocolConfig extends DatabaseProtocolConfig {
     /** etcd v3 wire protocol listener; absent means off. */
     readonly etcd?: DatabaseEtcdProtocolInfo;
@@ -3368,6 +3486,12 @@ export interface TenantQuotas {
      * default. Wire name: `max_dedicated_wal_groups`.
      */
     readonly maxDedicatedWalGroups: number;
+    /**
+     * Maximum number of SQLite databases the tenant may hold in the
+     * sqlite-vfs page store (a soft bound). `0` or `-1` = unlimited.
+     * Wire name: `max_sqlite_databases`.
+     */
+    readonly maxSqliteDatabases?: number;
     /** Maximum number of collections across all databases. */
     readonly maxCollections: number;
     /** Maximum total KV entries. */
@@ -3422,6 +3546,12 @@ export interface TenantEntitlements {
      * `max_dedicated_wal_groups` quota. Wire name: `allow_dedicated_wal`.
      */
     readonly allowDedicatedWal?: boolean;
+    /**
+     * Whether the tenant may create SQLite databases in the sqlite-vfs page
+     * store (the sqlite-vfs entitlement; fail-closed). Wire name:
+     * `allow_sqlite_vfs`.
+     */
+    readonly allowSqliteVfs?: boolean;
     /**
      * Dedicated-barrier sealing strategies the isolated tenant may select
      * (none/passphrase/shamir or an xkms hardware strategy id). Empty permits
@@ -3895,6 +4025,98 @@ export interface VolumePoolNodeCounts {
  * reports: measured usage, assigned-tenant count, and a per-node health
  * tally.
  */
+// ---------------------------------------------------------------------------
+// ABAC policies (/v1/abac/policies, pkg/auth/abac.Policy)
+// ---------------------------------------------------------------------------
+
+/** A rule's authorization decision. */
+export type ABACEffect = 'allow' | 'deny';
+
+/** One condition expression of a rule's `when` or `unless` list. */
+export interface ABACCondition {
+    expression?: string;
+}
+
+/** One authorization rule of a policy. */
+export interface ABACRule {
+    /** Unique rule identifier within the policy. */
+    name: string;
+    effect: ABACEffect;
+    /** Evaluation order within the policy (higher first). */
+    priority?: number;
+    /** Operations; `*` matches every action, a trailing `*` by prefix. */
+    actions: string[];
+    /** Resource glob patterns (`*`, `**`, `${var}` captures). */
+    resources: string[];
+    /** Conditions that must all be true. */
+    when?: ABACCondition[];
+    /** Conditions that must all be false. */
+    unless?: ABACCondition[];
+}
+
+/** Who a policy applies to. */
+export interface ABACSubjectSelector {
+    users?: string[];
+    groups?: string[];
+    roles?: string[];
+    services?: string[];
+    /** Attribute-based matching criteria, sent verbatim. */
+    match?: Record<string, unknown>;
+    /** Matches every authenticated subject. */
+    authenticated?: boolean;
+    /** Matches every subject, anonymous included. */
+    any?: boolean;
+}
+
+/** A policy's identification and scoping. */
+export interface ABACPolicyMetadata {
+    /** Unique within the tenant. */
+    name: string;
+    /** Owning tenant; empty on create means the caller's tenant. */
+    tenant?: string;
+    description?: string;
+    labels?: Record<string, string>;
+    /** Evaluation order (higher first). */
+    priority?: number;
+    /** RFC 3339 creation time, set by the server. */
+    created?: string;
+    /** RFC 3339 last-modification time, set by the server. */
+    updated?: string;
+}
+
+/** A policy's specification. */
+export interface ABACPolicySpec {
+    /**
+     * Presence-tracked switch: absent means enabled; `false` keeps the
+     * policy stored and validated but the evaluator skips it. The server
+     * stores the field exactly as sent, so absent and `true` stay distinct.
+     */
+    enabled?: boolean;
+    subjects: ABACSubjectSelector;
+    /** Reusable expressions substituted into resources via `${name}`. */
+    variables?: Record<string, string>;
+    rules: ABACRule[];
+}
+
+/**
+ * An ABAC policy document, exactly as the server stores it. The SDK sends
+ * and returns it verbatim (no key-case conversion), since its label,
+ * variable and match maps carry user keys.
+ */
+export interface ABACPolicy {
+    /** Schema version, e.g. `abac.qrdb.io/v1`. */
+    apiVersion: string;
+    /** Always `Policy`. */
+    kind: string;
+    metadata: ABACPolicyMetadata;
+    spec: ABACPolicySpec;
+}
+
+/** Whether a policy is in force: an absent `enabled` means enabled. */
+export function isABACPolicyEnabled(policy: ABACPolicy): boolean {
+    return policy.spec?.enabled !== false;
+}
+
 export interface VolumePool {
     /** The pool name. */
     readonly name: string;

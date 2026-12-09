@@ -78,6 +78,8 @@ import type {
     IndexClient,
     InvitationClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
     LeaseClient,
     LockClient,
     MVCCClient,
@@ -86,6 +88,7 @@ import type {
     RedeemInvitationOptions,
     RoleClient,
     GroupClient,
+    UserAuthFactorClient,
     SealClient,
     ServerConfigClient,
     SQLClient,
@@ -95,6 +98,7 @@ import type {
     UserClient,
     VectorClient,
     VolumePoolClient,
+    ABACPolicyClient,
     VolumePoolMove,
     WatchClient,
     WatchHandle,
@@ -131,6 +135,7 @@ import type {
     DatabaseConnectionConfig,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     UpdateDatabaseSQLRequest,
     DatabaseCompactionConfig,
@@ -146,6 +151,11 @@ import type {
     ListGroupsRequest,
     ListGroupsResponse,
     GroupMember,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     CreateRoleRequest,
     CreateUserRequest,
     CollectionInfo,
@@ -195,6 +205,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -272,6 +283,7 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -343,6 +355,19 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    addUserAuthFactorResultFromWire,
+    addUserAuthFactorWire,
+    parseUserIdAsString,
+    rotateUserAuthFactorWire,
+    userAuthFactorFromWire,
+    userAuthFactorListFromWire,
+    userIdToWireNumber,
+    type AddUserAuthFactorWireResult,
+    type RotateUserAuthFactorWireResult,
+    type UserAuthFactorEnvelopeWire,
+    type UserAuthFactorListWire,
+} from './user-factor-wire.js';
 import { parsePrometheusText } from './metrics.js';
 
 // ---------------------------------------------------------------------------
@@ -758,17 +783,19 @@ export class RestClient implements Client {
     /** @inheritdoc */
     get kv(): KVClient {
         return {
-            put: async (key: string, value: string): Promise<void> => {
+            put: async (key: string, value: string, options?: KVPutOptions): Promise<void> => {
                 this.ensureConnected();
-                await this.fetchVoid(`/kv/${encodeURIComponent(key)}`, {
+                const q = buildQuery({ write_mode: options?.writeMode });
+                await this.fetchVoid(`/kv/${encodeURIComponent(key)}${q}`, {
                     method: 'PUT',
                     body: value,
                 });
             },
-            get: async (key: string): Promise<string> => {
+            get: async (key: string, options?: KVGetOptions): Promise<string> => {
                 this.ensureConnected();
+                const q = buildQuery({ consistency: options?.consistency });
                 try {
-                    return await this.fetchText(`/kv/${encodeURIComponent(key)}`);
+                    return await this.fetchText(`/kv/${encodeURIComponent(key)}${q}`);
                 } catch (err: unknown) {
                     if (err instanceof TransportError && err.statusCode === 404) {
                         throw new KeyNotFoundError(key);
@@ -812,6 +839,28 @@ export class RestClient implements Client {
                     pairs[k] = decodeBase64Utf8(v);
                 }
                 return pairs;
+            },
+            // The guarded verbs take Go []byte fields, which encoding/json
+            // carries as base64 (pkg/api/rest/handlers_guarded.go).
+            putIfAbsent: async (key: string, value: string): Promise<boolean> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ stored: boolean }>('/kv/put-if-absent', {
+                    method: 'POST',
+                    ...jsonBody({ key, value: encodeBase64Utf8(value) }),
+                });
+                return resp.stored === true;
+            },
+            compareAndSwap: async (key: string, expected: string, next: string): Promise<boolean> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ swapped: boolean }>('/kv/compare-and-swap', {
+                    method: 'POST',
+                    ...jsonBody({
+                        key,
+                        expected: encodeBase64Utf8(expected),
+                        next: encodeBase64Utf8(next),
+                    }),
+                });
+                return resp.swapped === true;
             },
         };
     }
@@ -2229,6 +2278,66 @@ export class RestClient implements Client {
         };
     }
 
+    /**
+     * A user's authentication factors. Bodies are read and written as text so
+     * user_id, a Snowflake above 2^53 that the handlers send as a bare
+     * number, keeps every digit; metadata keys are never re-cased.
+     */
+    get authFactors(): UserAuthFactorClient {
+        const jsonBody = (wire: Record<string, unknown>): RequestInit => ({
+            headers: { 'Content-Type': 'application/json' },
+            body: userIdToWireNumber(wire),
+        });
+        return {
+            add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                this.ensureConnected();
+                return addUserAuthFactorResultFromWire(parseUserIdAsString<AddUserAuthFactorWireResult>(
+                    await this.fetchText('/v1/users/factors', {
+                        method: 'POST',
+                        ...jsonBody(addUserAuthFactorWire(req)),
+                    }),
+                ));
+            },
+            list: async (userId: string): Promise<UserAuthFactorList> => {
+                this.ensureConnected();
+                return userAuthFactorListFromWire(parseUserIdAsString<UserAuthFactorListWire>(
+                    await this.fetchText(`/v1/users/factors/list${buildQuery({ user_id: userId })}`),
+                ));
+            },
+            get: async (factorId: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}`),
+                ).factor);
+            },
+            remove: async (factorId: string, opts?: { readonly force?: boolean }): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(
+                    `/v1/users/factors/${encodeURIComponent(factorId)}${buildQuery({ force: opts?.force ? true : undefined })}`,
+                    { method: 'DELETE' },
+                );
+            },
+            rotate: async (req: RotateUserAuthFactorRequest): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<RotateUserAuthFactorWireResult>(
+                    await this.fetchText('/v1/users/factors/rotate', {
+                        method: 'POST',
+                        ...jsonBody(rotateUserAuthFactorWire(req)),
+                    }),
+                ).new_factor);
+            },
+            relabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
+                this.ensureConnected();
+                return userAuthFactorFromWire(parseUserIdAsString<UserAuthFactorEnvelopeWire>(
+                    await this.fetchText(`/v1/users/factors/${encodeURIComponent(factorId)}/label`, {
+                        method: 'PUT',
+                        ...jsonBody({ label }),
+                    }),
+                ).factor);
+            },
+        };
+    }
+
     /** @inheritdoc */
     get roles(): RoleClient {
         return {
@@ -2283,6 +2392,13 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
+            },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ permissions?: PermissionInfo[] | null }>(
+                    '/permissions/own',
+                );
+                return resp.permissions ?? [];
             },
         };
     }
@@ -2404,6 +2520,37 @@ export class RestClient implements Client {
                             postgresql: protocol.postgresql ?? false,
                         }),
                     },
+                );
+            },
+            updateEtcd: async (name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo> => {
+                this.ensureConnected();
+                return this.fetchJSON<DatabaseInfo>(`/v1/databases/${encodeURIComponent(name)}/etcd`,
+                    {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            enabled: etcd.enabled,
+                            listenAddr: etcd.listenAddr,
+                            ...(etcd.advertiseClientUrls === undefined || etcd.advertiseClientUrls.length === 0
+                                ? {}
+                                : { advertiseClientUrls: etcd.advertiseClientUrls }),
+                        }),
+                    },
+                );
+            },
+            seal: async (name: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/v1/databases/${encodeURIComponent(name)}/seal`, { method: 'POST' });
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                this.ensureConnected();
+                // The server takes `secret` as a JSON string, the passphrase as
+                // typed (not base64, unlike /v1/barrier/unseal); 204 No Content.
+                // A passphrase goes only over https and never follows a
+                // redirect, as the node and tenant unseal.
+                await this.fetchSecretVoid(`/v1/databases/${encodeURIComponent(name)}/unseal`,
+                    { method: 'POST', ...jsonBody({ secret }) },
+                    secret !== '',
                 );
             },
             updateSQL: async (name: string, sql?: DatabaseSQLConfig): Promise<DatabaseInfo> => {
@@ -3180,6 +3327,45 @@ export class RestClient implements Client {
     // -----------------------------------------------------------------------
 
     /** @inheritdoc */
+    // ABAC policy documents travel verbatim (wireBody / fetchRawJSON): a
+    // key-case conversion would rename apiVersion and the user keys of the
+    // label, variable and match maps.
+    get abacPolicies(): ABACPolicyClient {
+        const one = (name: string, tenantId?: string): string =>
+            `/v1/abac/policies/${encodeURIComponent(name)}${buildQuery({ tenant_id: tenantId })}`;
+        return {
+            create: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>('/v1/abac/policies', {
+                    method: 'POST',
+                    ...wireBody(policy as unknown as Record<string, unknown>),
+                });
+            },
+            get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>(one(name, tenantId));
+            },
+            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchRawJSON<{ policies: ABACPolicy[] | null }>(
+                    `/v1/abac/policies${buildQuery({ tenant_id: tenantId })}`,
+                );
+                return resp.policies ?? [];
+            },
+            update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                this.ensureConnected();
+                return this.fetchRawJSON<ABACPolicy>(
+                    `/v1/abac/policies/${encodeURIComponent(policy.metadata.name)}`,
+                    { method: 'PUT', ...wireBody(policy as unknown as Record<string, unknown>) },
+                );
+            },
+            delete: async (name: string, tenantId?: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(one(name, tenantId), { method: 'DELETE' });
+            },
+        };
+    }
+
     get volumePools(): VolumePoolClient {
         return {
             list: async (): Promise<ListVolumePoolsResponse> => {

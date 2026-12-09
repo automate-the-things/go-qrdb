@@ -47,9 +47,12 @@ import type {
     DatabaseClient,
     EmbeddedServerClient,
     GroupClient,
+    UserAuthFactorClient,
     IndexClient,
     InvitationClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
     LeaseClient,
     LockClient,
     MVCCClient,
@@ -66,6 +69,7 @@ import type {
     UserClient,
     VectorClient,
     VolumePoolClient,
+    ABACPolicyClient,
     VolumePoolMove,
     WatchClient,
     WatchHandle,
@@ -104,6 +108,7 @@ import type {
     DatabaseConnectionConfig,
     DatabaseRaftConfig,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     UpdateDatabaseCompactionRequest,
@@ -117,6 +122,11 @@ import type {
     CreateGroupRequest,
     Group,
     GroupMember,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     ListGroupsRequest,
     ListGroupsResponse,
     UpdateGroupRequest,
@@ -160,6 +170,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -235,6 +246,7 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     ListVolumePoolTenantsResponse,
@@ -285,6 +297,7 @@ import type {
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
+import { parsePrometheusText } from './metrics.js';
 import {
     createGroupWire,
     groupFromWire,
@@ -296,6 +309,16 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    addUserAuthFactorResultFromWire,
+    addUserAuthFactorWire,
+    rotateUserAuthFactorWire,
+    userAuthFactorFromWire,
+    userAuthFactorListFromWire,
+    type AddUserAuthFactorWireResult,
+    type UserAuthFactorListWire,
+    type UserAuthFactorWire,
+} from './user-factor-wire.js';
 
 import {
     ceremonyOfficerWire,
@@ -382,6 +405,29 @@ function wrapBindings(
 }
 
 /**
+ * Normalizes the rejections of a binding to Errors, like wrapBindings, but
+ * hands results back unchanged. For bindings that speak snake_case Go JSON
+ * mapped by a wire module (AuthFactorBinding): fromSnake would also rename
+ * free-form keys such as a factor's metadata. Also for documents whose keys
+ * are the wire format itself (ABACPolicyBinding: policies carry apiVersion
+ * and user-keyed label, variable and match maps).
+ */
+function wrapErrors(
+    b: Record<string, (...args: unknown[]) => Promise<unknown>>,
+): Record<string, (...args: unknown[]) => Promise<unknown>> {
+    return new Proxy(b, {
+        get(target, prop: string) {
+            const fn = target[prop];
+            if (typeof fn !== 'function') return fn;
+            return (...args: unknown[]) =>
+                fn.apply(target, args).catch((err: unknown) => {
+                    throw toError(err);
+                });
+        },
+    });
+}
+
+/**
  * Prepends the database scope to every call of a binding whose Go methods
  * take the target database as their first argument (VectorBinding): the
  * Go side resolves the connection's client through Client.DatabaseScoped,
@@ -440,7 +486,9 @@ interface WailsBindings {
         UserBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         InvitationBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         RoleBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        ABACPolicyBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         GroupBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        AuthFactorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CertBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CollectionBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         DatabaseBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -575,11 +623,24 @@ export class WailsClient implements Client {
         // connection's default database.
         const database = this.activeDatabase;
         return {
-            put: async (key: string, value: string): Promise<void> => {
+            put: async (key: string, value: string, options?: KVPutOptions): Promise<void> => {
+                if (options?.writeMode !== undefined) {
+                    await b.PutWithMode(database, key, value, options.writeMode);
+                    return;
+                }
                 await b.Put(database, key, value);
             },
-            get: async (key: string): Promise<string> => {
+            get: async (key: string, options?: KVGetOptions): Promise<string> => {
+                if (options?.consistency !== undefined) {
+                    return b.GetWithConsistency(database, key, options.consistency) as Promise<string>;
+                }
                 return b.Get(database, key) as Promise<string>;
+            },
+            putIfAbsent: async (key: string, value: string): Promise<boolean> => {
+                return b.PutIfAbsent(database, key, value) as Promise<boolean>;
+            },
+            compareAndSwap: async (key: string, expected: string, next: string): Promise<boolean> => {
+                return b.CompareAndSwap(database, key, expected, next) as Promise<boolean>;
             },
             delete: async (key: string): Promise<void> => {
                 await b.Delete(database, key);
@@ -698,8 +759,10 @@ export class WailsClient implements Client {
                 return b.Capabilities() as Promise<CapabilitiesResponse>;
             },
             metrics: async (): Promise<MetricFamily[]> => {
-                // The desktop binding exposes no Prometheus gatherer.
-                throw new NotImplementedError('admin.metrics');
+                // AdminBinding.Metrics answers the Prometheus text exposition
+                // (the embedded server's registries, or a remote profile's
+                // GET /metrics); the same parser as RestClient reads it.
+                return parsePrometheusText(await b.Metrics() as string);
             },
         };
     }
@@ -1349,6 +1412,10 @@ export class WailsClient implements Client {
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
             },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
+                return perms ?? [];
+            },
         };
     }
 
@@ -1393,6 +1460,35 @@ export class WailsClient implements Client {
             members: async (groupId: string): Promise<readonly GroupMember[]> => {
                 const resp = await b.Members(groupId) as { members?: readonly GroupMemberWire[] | null };
                 return (resp?.members ?? []).map(groupMemberFromWire);
+            },
+        };
+    }
+
+    // A user's authentication factors through the desktop AuthFactorBinding,
+    // which speaks the Go transport auth-factor JSON with user_id tagged
+    // `,string` so a Snowflake above 2^53 keeps every digit. Get, Rotate and
+    // Relabel resolve to the record itself.
+    /** @inheritdoc */
+    get authFactors(): UserAuthFactorClient {
+        const b = wrapErrors(getBindings().main.AuthFactorBinding);
+        return {
+            add: async (req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult> => {
+                return addUserAuthFactorResultFromWire(await b.Add(addUserAuthFactorWire(req)) as AddUserAuthFactorWireResult);
+            },
+            list: async (userId: string): Promise<UserAuthFactorList> => {
+                return userAuthFactorListFromWire(await b.List(userId) as UserAuthFactorListWire);
+            },
+            get: async (factorId: string): Promise<UserAuthFactor> => {
+                return userAuthFactorFromWire(await b.Get(factorId) as UserAuthFactorWire);
+            },
+            remove: async (factorId: string, opts?: { readonly force?: boolean }): Promise<void> => {
+                await b.Remove(factorId, opts?.force === true);
+            },
+            rotate: async (req: RotateUserAuthFactorRequest): Promise<UserAuthFactor> => {
+                return userAuthFactorFromWire(await b.Rotate(rotateUserAuthFactorWire(req)) as UserAuthFactorWire);
+            },
+            relabel: async (factorId: string, label: string): Promise<UserAuthFactor> => {
+                return userAuthFactorFromWire(await b.Relabel(factorId, label) as UserAuthFactorWire);
             },
         };
     }
@@ -1465,6 +1561,23 @@ export class WailsClient implements Client {
                     postgresql: protocol.postgresql ?? false,
                 };
                 return b.UpdateProtocol(name, req) as Promise<DatabaseInfo>;
+            },
+            updateEtcd: async (name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo> => {
+                // DatabaseBinding.UpdateEtcd takes the Go
+                // UpdateDatabaseEtcdRequest: {enabled, listenAddr, advertiseClientUrls}.
+                return b.UpdateEtcd(name, {
+                    enabled: etcd.enabled,
+                    listenAddr: etcd.listenAddr,
+                    ...(etcd.advertiseClientUrls === undefined || etcd.advertiseClientUrls.length === 0
+                        ? {}
+                        : { advertiseClientUrls: etcd.advertiseClientUrls }),
+                }) as Promise<DatabaseInfo>;
+            },
+            seal: async (name: string): Promise<void> => {
+                await b.Seal(name);
+            },
+            unseal: async (name: string, secret: string): Promise<void> => {
+                await b.Unseal(name, secret);
             },
             updateSQL: async (name: string, sql?: DatabaseSQLConfig): Promise<DatabaseInfo> => {
                 // DatabaseBinding.UpdateSQL takes the Go UpdateDatabaseSQLRequest,
@@ -1763,6 +1876,28 @@ export class WailsClient implements Client {
      * wrapBindings, which turns the tenant page's `next_page_token` into
      * `nextPageToken`.
      */
+    get abacPolicies(): ABACPolicyClient {
+        const b = wrapErrors(getBindings().main.ABACPolicyBinding);
+        return {
+            create: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Create(policy) as Promise<ABACPolicy>;
+            },
+            get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
+                return b.Get(tenantId ?? '', name) as Promise<ABACPolicy>;
+            },
+            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+                const resp = (await b.List(tenantId ?? '')) as { policies?: ABACPolicy[] | null } | null;
+                return resp?.policies ?? [];
+            },
+            update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Update(policy) as Promise<ABACPolicy>;
+            },
+            delete: async (name: string, tenantId?: string): Promise<void> => {
+                await b.Delete(tenantId ?? '', name);
+            },
+        };
+    }
+
     get volumePools(): VolumePoolClient {
         const b = wrapBindings(getBindings().main.VolumePoolBinding);
         return {

@@ -17,10 +17,14 @@ package secret
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const (
@@ -123,4 +127,90 @@ func (r *CredentialResolver) Resolve(ctx context.Context, raw string) (*SecretVa
 // — including service.CredentialServicer from pkg/service — may be passed.
 func CredentialResolverFromServicer(svc CredentialRetriever) *CredentialResolver {
 	return NewCredentialResolver(svc.CredentialRetrieveBuffer)
+}
+
+// NewTenantScopedCredentialRetrieve returns a CredentialRetrieveFunc that
+// reads a named credential from the caller's tenant store when the request
+// context carries a tenant ID, and from the system store only when it
+// carries none.
+//
+// tenantIDFromCtx reports the request's tenant; nil means tenant.FromContext.
+// An empty ID or the system tenant's ID selects the system store, system.
+//
+// A tenant request reads the tenant's own store and nothing else: the
+// tenant's home store (homes) kept under the tenant's own barrier from
+// registry, derived from system with credentials.CredentialService.ForTenant,
+// the same store the credential service's verbs reach for that tenant. A
+// strict tenant's values therefore stay under the tenant's own key. A tenant
+// with no barrier of its own (an unknown tenant included), a sealed tenant
+// barrier, a nil registry or a nil homes fails with
+// ErrTenantCredentialStoreUnavailable and never falls back to the system
+// store. A nil system fails every request with ErrNilSystemCredentialService.
+//
+// The tenant's store is derived on every call: a tenant barrier can be
+// replaced during a rekey and a tenant home can move, so a cached store could
+// read through a stale barrier.
+//
+// Compared with the export removed in #1548: systemSvc CredentialRetriever is
+// now system *credentials.CredentialService, since a tenant store is derived
+// from the system service; homes tenant.HomeStoreSource is new, since a
+// tenant's credentials live in its home store; the logger is gone, since the
+// derived store logs through the system service's logger.
+func NewTenantScopedCredentialRetrieve(
+	registry *seal.BarrierRegistry,
+	homes tenant.HomeStoreSource,
+	system *credentials.CredentialService,
+	tenantIDFromCtx func(context.Context) (string, bool),
+) CredentialRetrieveFunc {
+	return func(ctx context.Context, name string) (*secure.Buffer, error) {
+		if ctx == nil {
+			return nil, ErrNilContext
+		}
+		if system == nil {
+			return nil, ErrNilSystemCredentialService
+		}
+		store, err := tenantCredentialStore(ctx, registry, homes, system, requestTenantID(ctx, tenantIDFromCtx))
+		if err != nil {
+			return nil, err
+		}
+		return store.RetrieveCredentialBuffer(ctx, name)
+	}
+}
+
+// requestTenantID returns the tenant ID a request carries; "" or the system
+// tenant's ID is a system-scope request.
+func requestTenantID(ctx context.Context, tenantIDFromCtx func(context.Context) (string, bool)) string {
+	var tenantID string
+	if tenantIDFromCtx == nil {
+		tenantID = tenant.FromContext(ctx)
+	} else if id, ok := tenantIDFromCtx(ctx); ok {
+		tenantID = tenantid.Normalize(id)
+	}
+	return tenantID
+}
+
+// tenantCredentialStore derives tenantID's credential store with
+// credentials.TenantStore, the rule the credential service's verbs share,
+// and wraps each refusal in ErrTenantCredentialStoreUnavailable.
+func tenantCredentialStore(
+	ctx context.Context,
+	registry *seal.BarrierRegistry,
+	homes tenant.HomeStoreSource,
+	system *credentials.CredentialService,
+	tenantID string,
+) (*credentials.CredentialService, error) {
+	store, err := credentials.TenantStore(ctx, registry, homes, system, tenantID)
+	var homeErr *credentials.TenantHomeStoreError
+	switch {
+	case err == nil:
+		return store, nil
+	case errors.Is(err, credentials.ErrTenantBarriersUnbound),
+		errors.Is(err, credentials.ErrNoTenantBarrier),
+		errors.Is(err, credentials.ErrTenantBarrierSealed),
+		errors.Is(err, credentials.ErrTenantHomesUnbound),
+		errors.As(err, &homeErr):
+		return nil, fmt.Errorf("%w: %w", ErrTenantCredentialStoreUnavailable, err)
+	default:
+		return nil, err
+	}
 }

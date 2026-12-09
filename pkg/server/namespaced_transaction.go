@@ -16,7 +16,6 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -32,8 +31,18 @@ import (
 // malformed request with a real (almost certainly nonexistent) key
 // comparison, changing what the client's request means. The
 // namespace layer rejects it up front so the observed behavior matches the
-// un-namespaced case.
-var ErrEmptyCompareKey = errors.New("server: transaction compare key cannot be empty")
+// un-namespaced case. Nothing is proposed, so it is service.ErrNotStored:
+// the quota and SQLite admission wrappers above give their reservations back.
+var ErrEmptyCompareKey error = notStoredRefusalError("server: transaction compare key cannot be empty")
+
+// notStoredRefusalError is a sentinel refusal raised before anything is proposed;
+// it matches service.ErrNotStored.
+type notStoredRefusalError string
+
+func (e notStoredRefusalError) Error() string { return string(e) }
+
+// Is reports the refusal as proven not stored.
+func (e notStoredRefusalError) Is(target error) bool { return target == service.ErrNotStored }
 
 // namespacedTransactionService wraps a TransactionServicer so that the keys of
 // every compare and operation are transparently prefixed with the composite

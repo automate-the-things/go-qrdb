@@ -493,6 +493,10 @@ type TenantQuotaDefaults struct {
 	MaxStorageBytes       int64 `yaml:"max_storage_bytes"`
 	MaxDatabaseSizeBytes  int64 `yaml:"max_database_size_bytes"`
 	MaxDedicatedWALGroups int64 `yaml:"max_dedicated_wal_groups"`
+	// MaxSQLiteDatabases caps a tenant's SQLite databases in the sqlite-vfs
+	// page store. 0 (the default) or -1 = unlimited, so no cap appears on
+	// upgrade; the sqlite-vfs entitlement is what gates creation.
+	MaxSQLiteDatabases int64 `yaml:"max_sqlite_databases"`
 	// SystemBarrierQuota governs an isolated tenant's use of the shared system
 	// barrier (bytes): 0 (default) makes the option unavailable, -1 unlimited,
 	// >0 a cap accounted against the system tenant's storage.
@@ -509,6 +513,7 @@ func (d TenantQuotaDefaults) ToQuotas() *quota.Quotas {
 		MaxStorageBytes:       d.MaxStorageBytes,
 		MaxDatabaseSizeBytes:  d.MaxDatabaseSizeBytes,
 		MaxDedicatedWALGroups: d.MaxDedicatedWALGroups,
+		MaxSQLiteDatabases:    d.MaxSQLiteDatabases,
 		SystemBarrierQuota:    d.SystemBarrierQuota,
 	}
 }
@@ -521,6 +526,9 @@ type TenantEntitlementDefaults struct {
 	AllowVolumeStorage        bool     `yaml:"allow_volume_storage"`
 	AllowSystemManagedBarrier bool     `yaml:"allow_system_managed_barrier"`
 	AllowDedicatedWAL         bool     `yaml:"allow_dedicated_wal"`
+	// AllowSQLiteVFS grants the sqlite-vfs entitlement by default. False (the
+	// default) fails closed: no tenant may create a SQLite database.
+	AllowSQLiteVFS bool `yaml:"allow_sqlite_vfs"`
 	// AllowedBarrierModes lists the dedicated-barrier sealing strategies an
 	// isolated tenant may select (e.g. none/passphrase/shamir or an xkms hardware
 	// strategy id). Empty permits the built-in software defaults and fail-closes
@@ -555,6 +563,7 @@ func (d TenantEntitlementDefaults) ToEntitlements() *quota.Entitlements {
 		AllowVolumeStorage:        d.AllowVolumeStorage,
 		AllowSystemManagedBarrier: d.AllowSystemManagedBarrier,
 		AllowDedicatedWAL:         d.AllowDedicatedWAL,
+		AllowSQLiteVFS:            d.AllowSQLiteVFS,
 		AllowedBarrierModes:       d.AllowedBarrierModes,
 		AllowedVolumePools:        d.AllowedVolumePools,
 		AllowReplicatedAudit:      d.AllowReplicatedAudit,
@@ -727,6 +736,13 @@ type ProtocolsConfig struct {
 	// QUIC enables the native binary QUIC transport.
 	QUIC bool `yaml:"quic"`
 
+	// HTTP3 enables the REST server's HTTP/3 listener: the UDP socket on the
+	// REST port and the Alt-Svc header that advertises it. It is on unless
+	// set to false; nil (a Config built without DefaultConfig) means on, so
+	// read it through HTTP3Enabled. WebTransport is served over HTTP/3 and
+	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --enable-http3.
+	HTTP3 *bool `yaml:"http3"`
+
 	// Unix enables the gRPC-over-Unix-socket service.
 	Unix bool `yaml:"unix"`
 
@@ -738,6 +754,12 @@ type ProtocolsConfig struct {
 
 	// PostgreSQL enables the PostgreSQL wire protocol server.
 	PostgreSQL bool `yaml:"postgresql"`
+}
+
+// HTTP3Enabled reports whether the REST server serves HTTP/3: true unless
+// protocols.http3 is set to false.
+func (p ProtocolsConfig) HTTP3Enabled() bool {
+	return p.HTTP3 == nil || *p.HTTP3
 }
 
 // RaftConfig configures the QuicRaft consensus layer.
@@ -2041,8 +2063,9 @@ func DefaultConfig() *Config {
 			SecureMemoryBudgetMiB: 0, // derive from RLIMIT_MEMLOCK at start
 		},
 		Protocols: ProtocolsConfig{
-			REST: true,
-			GRPC: true,
+			REST:  true,
+			GRPC:  true,
+			HTTP3: BoolPtr(true),
 		},
 		Raft: RaftConfig{
 			DataDir:      "./data",

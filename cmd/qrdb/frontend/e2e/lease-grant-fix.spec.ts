@@ -58,7 +58,7 @@ async function navigateToLeases(
     page.locator(".breadcrumbs").getByText("lease-db", { exact: false }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page
-    .locator("main nav").getByText("Leases", { exact: true })
+    .getByRole("tablist", { name: "Database tools" }).getByText("Leases", { exact: true })
     .click();
 }
 
@@ -69,9 +69,9 @@ async function navigateToLeases(
 async function openGrantModal(
   page: import("@playwright/test").Page,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Grant Lease" }).click();
+  await page.getByRole("button", { name: "Grant lease" }).first().click();
   await expect(
-    page.locator(".modal").getByText("Grant Lease"),
+    page.getByTestId("grant-lease-sheet").getByRole("heading", { name: "Grant lease" }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
@@ -80,11 +80,11 @@ async function submitGrant(
   ttl?: string,
 ): Promise<void> {
   if (ttl !== undefined) {
-    await page.locator(".modal input[type='number']").fill(ttl);
+    await page.getByTestId("grant-lease-sheet").locator("input[type='number']").fill(ttl);
   }
   // The Grant button inside FormModal must have type="button" so the click
   // handler fires rather than submitting a form (bug 3).
-  await page.locator(".modal").getByRole("button", { name: "Grant" }).click();
+  await page.getByTestId("grant-lease-sheet").getByRole("button", { name: "Grant" }).click();
 }
 
 // ---------------------------------------------------------------------------
@@ -100,7 +100,8 @@ test.describe("Lease Grant - Regression (FormModal button fix)", () => {
 
     // Attach a listener to detect a navigation/reload caused by form submission.
     let navigated = false;
-    page.once("framenavigated", () => { navigated = true; });
+    // A document load, not a hash change: closing the sheet changes ?sheet=.
+    page.once("load", () => { navigated = true; });
 
     await submitGrant(page, "60");
 
@@ -126,7 +127,7 @@ test.describe("Lease Grant - Regression (FormModal button fix)", () => {
     // The modal must be gone — if the button type was "submit" the dialog
     // would have stayed open or the page would have reloaded.
     await expect(
-      page.locator(".modal").getByText("Grant Lease"),
+      page.getByTestId("grant-lease-sheet").getByRole("heading", { name: "Grant lease" }),
     ).not.toBeVisible({ timeout: 5_000 });
   });
 
@@ -214,7 +215,7 @@ test.describe("Lease Grant - Regression (FormModal button fix)", () => {
     await page.locator("table tbody tr").first().click();
 
     // The detail panel must show the TTL info — confirms field mapping is correct.
-    await expect(page.getByText("Time Remaining")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.getByText("Time remaining")).toBeVisible({ timeout: LOAD_TIMEOUT });
     await expect(page.getByText("120s remaining of 120s")).toBeVisible({ timeout: 5_000 });
   });
 
@@ -227,15 +228,15 @@ test.describe("Lease Grant - Regression (FormModal button fix)", () => {
     await openGrantModal(page);
 
     // Click Cancel — must not submit and must close the modal.
-    await page.locator(".modal").getByRole("button", { name: "Cancel" }).click();
+    await page.getByTestId("grant-lease-sheet").getByRole("button", { name: "Cancel" }).click();
 
     // Modal must close.
     await expect(
-      page.locator(".modal").getByText("Grant Lease"),
+      page.getByTestId("grant-lease-sheet").getByRole("heading", { name: "Grant lease" }),
     ).not.toBeVisible({ timeout: 5_000 });
 
     // Empty state must remain — no lease was created.
-    await expect(page.getByText("No active leases.")).toBeVisible();
+    await expect(page.getByText("No active leases")).toBeVisible();
   });
 
   // ---------------------------------------------------------------------------
