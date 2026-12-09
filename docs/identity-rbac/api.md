@@ -208,12 +208,15 @@ included, returns `*sdk.RoleTenantAgentBuiltInRoleError`
 `Op` is `"assigned"` or `"unassigned"`) and changes nothing.
 The `tenant-agent` role holds: `users:read`, `users:list`, `roles:read`,
 `roles:list`, `permissions:list`, `groups:read`, `groups:list`,
-`roles:assign`, `roles:unassign`, `audit:read`, `audit:query`; the KV and
+`roles:assign`, `roles:unassign`, `audit:read`, `audit:query`,
+`audit:stream`; the KV and
 MVCC-read data permissions, `transaction:execute`, `batch:execute`,
 `databases:read`, `databases:list`; `watch:watch`, `watch:watch_prefix`;
 `lease:grant`, `lease:revoke`, `lease:keepalive`, `lease:ttl`, `lease:list`,
 `mvcc:put_with_lease`; `index:query`, `index:scan`; `timeseries:write`,
-`timeseries:write_batch`, `timeseries:query`, `timeseries:aggregate`; and the
+`timeseries:write_batch`, `timeseries:query`, `timeseries:aggregate`,
+`timeseries:write_point`, `timeseries:rich_query`, `timeseries:get_retention`,
+`timeseries:list_metrics`; and the
 vector data permissions (`vector:upsert`, `vector:get`, `vector:delete`,
 `vector:batch_upsert`, `vector:batch_delete`, `vector:list`,
 `vector:update_metadata`, `vector:search_similar`,

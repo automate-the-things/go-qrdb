@@ -379,7 +379,7 @@ var tenantAgentGolden = []Permission{
 	UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
 	GroupsRead, GroupsList,
 	RolesAssign, RolesUnassign,
-	AuditRead, AuditQuery,
+	AuditRead, AuditQuery, AuditStream,
 	KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
 	MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
 	TransactionExecute, BatchExecute,
@@ -389,6 +389,7 @@ var tenantAgentGolden = []Permission{
 	MVCCPutWithLease,
 	IndexQuery, IndexScan,
 	TSWrite, TSWriteBatch, TSQuery, TSAggregate,
+	TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
 	VectorUpsert, VectorGet, VectorDelete,
 	VectorBatchUpsert, VectorBatchDelete, VectorList,
 	VectorUpdateMetadata, VectorSearchSimilar,
@@ -509,10 +510,51 @@ func TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions(t *testing.T) {
 	}
 }
 
-func TestTenantAgentGrants_SubsetOfAdminOrOperator(t *testing.T) {
+func TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor(t *testing.T) {
 	for _, p := range RolePermissions(RoleTenantAgent) {
-		if !HasRoleGrant(RoleAdmin, p) && !HasRoleGrant(RoleOperator, p) {
-			t.Errorf("tenant-agent holds %q, held by neither Admin nor Operator", p)
+		if !heldByAdminOperatorOrAuditor(p) {
+			t.Errorf("tenant-agent holds %q, held by none of Admin, Operator or Auditor", p)
+		}
+	}
+}
+
+// heldByAdminOperatorOrAuditor is the tenant-agent safety rule (owner
+// ruling 1888, QR-10b): the agent may hold nothing the tenant's Admin,
+// Operator or Auditor lacks.
+func heldByAdminOperatorOrAuditor(p Permission) bool {
+	return HasRoleGrant(RoleAdmin, p) || HasRoleGrant(RoleOperator, p) || HasRoleGrant(RoleAuditor, p)
+}
+
+// TestTenantAgentGrants_QR10b: the agent holds the four time-series calls
+// and the audit stream of ruling 1873 item 464; the Operator holds the four
+// time-series calls, and the Auditor the audit stream, so each passes the
+// safety rule (owner ruling 1888, QR-10b). A grant none of Admin, Operator
+// or Auditor holds is still refused by the rule.
+func TestTenantAgentGrants_QR10b(t *testing.T) {
+	ts := []Permission{TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics}
+	for _, p := range append(append([]Permission(nil), ts...), AuditStream) {
+		if !HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent lacks %q (ruling 1888, QR-10b)", p)
+		}
+		if !heldByAdminOperatorOrAuditor(p) {
+			t.Errorf("%q is held by none of Admin, Operator or Auditor", p)
+		}
+	}
+	for _, p := range ts {
+		if !HasRoleGrant(RoleOperator, p) {
+			t.Errorf("Operator lacks %q (ruling 1888, QR-10b)", p)
+		}
+	}
+	if !HasRoleGrant(RoleAuditor, AuditStream) {
+		t.Errorf("Auditor lacks %q", AuditStream)
+	}
+	// The rule still refuses a grant none of the three holds.
+	for _, p := range []Permission{PermissionsResolve, TSSetRetention, TSDeleteSeries} {
+		if heldByAdminOperatorOrAuditor(p) {
+			t.Fatalf("fixture: %q is held by Admin, Operator or Auditor", p)
+		}
+		if HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent holds %q, held by none of Admin, Operator or Auditor", p)
 		}
 	}
 }
