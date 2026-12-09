@@ -62,6 +62,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-dek** — the per-tenant DEK keyring — [docs/tenant-dek/](docs/tenant-dek/) — done
 - **hardware-crypto-seams** — every key, signing and encryption need is a composer-supplied seam with a software default — [#912](../../issues/912), [docs/barrier-seal/](docs/barrier-seal/), [docs/key-wrapping/](docs/key-wrapping/), [docs/tenant-dek/](docs/tenant-dek/), [docs/certificate-authority/](docs/certificate-authority/), [docs/clustering/](docs/clustering/), [docs/volume-pools/](docs/volume-pools/), [docs/auth-factors/](docs/auth-factors/), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
 - **identity-rbac** — users, roles, the RBAC PDP — [docs/identity-rbac/](docs/identity-rbac/) — done
+- **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — done
 - **identity-hydrator** — `WithIdentityHydrator`; the login Subject is the immutable user id — [#670](../../issues/670), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **embedded-explicit-identity** — `Node.ServiceContext` and `Node.DelegatedContext`: an embedded call carries an explicitly presented identity, a tenant delegation verified on every call — [#873](../../issues/873), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **user-password-self-scope** — the User role holds self-scoped `passwords:write` and `passwords:delete` — [docs/auth/](docs/auth/) — done
@@ -168,7 +169,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
 - **volume-pool-tenant-moves** — tenant moves between volume pools, in phase 2 — [docs/volume-pools/](docs/volume-pools/) — open
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
-- **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — open
 
 ## Dependencies
 
