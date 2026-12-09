@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 
 	"github.com/cockroachdb/pebble/v2/objstorage/remote"
+	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -69,15 +70,43 @@ const objstoreLSMCacheDir = "objstore-lsm-cache"
 // failure after it is built and by the returned storage's Close: Pebble
 // never closes a remote.Storage it is given.
 func newObjstoreLSMStorage(dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (*objstoreLSMStorage, error) {
-	if enc.Enabled() && enc.Barrier().IsSealed() {
-		return nil, &ObjstoreBarrierSealedError{}
-	}
+	return openObjstoreLSM(objstoreLSMLayout{
+		prefix:      objstoreLSMPrefix,
+		localDir:    dataDir,
+		providerDir: dataDir,
+	}, enc, storageCfg)
+}
+
+// objstoreLSMLayout places one objstore LSM store: the node's store, or one
+// database's store (DatabaseObjstoreOpener).
+type objstoreLSMLayout struct {
+	// prefix is the bucket prefix the store's SSTables live under.
+	prefix string
+	// localDir holds the store's local Pebble directory (objstoreLSMDir)
+	// and its object cache (objstoreLSMCacheDir).
+	localDir string
+	// providerDir is the directory the local provider's bucket defaults
+	// under when the configuration names no path: the node data directory.
+	providerDir string
+}
+
+// openObjstoreStore opens the node's configured go-objstore store, the
+// local provider defaulting under providerDir. Archive tiers are refused.
+func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) (objcommon.Storage, error) {
 	objCfg := storageCfg.Objstore
-	provider, settings := resolveObjstoreSettings(objCfg, dataDir)
-	store, err := objstore.OpenStore(provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
+	provider, settings := resolveObjstoreSettings(objCfg, providerDir)
+	return objstore.OpenStore(provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
 		KeyFile:    objCfg.Credentials.KeyFile,
 		SecretFile: objCfg.Credentials.SecretFile,
 	}))
+}
+
+// openObjstoreLSM is newObjstoreLSMStorage over an explicit layout.
+func openObjstoreLSM(layout objstoreLSMLayout, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (*objstoreLSMStorage, error) {
+	if enc.Enabled() && enc.Barrier().IsSealed() {
+		return nil, &ObjstoreBarrierSealedError{}
+	}
+	store, err := openObjstoreStore(storageCfg, layout.providerDir)
 	if err != nil {
 		return nil, err
 	}
@@ -85,11 +114,11 @@ func newObjstoreLSMStorage(dataDir string, enc *atrest.Encryptor, storageCfg qrd
 		return nil, err
 	}
 	var shared remote.Storage
-	rs, err := objstore.NewRemote(store, objstoreLSMPrefix)
+	rs, err := objstore.NewRemote(store, layout.prefix)
 	if err != nil {
 		return nil, err
 	}
-	cached, err := objstore.NewCachedRemote(rs, filepath.Join(dataDir, objstoreLSMCacheDir))
+	cached, err := objstore.NewCachedRemote(rs, filepath.Join(layout.localDir, objstoreLSMCacheDir))
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +130,7 @@ func newObjstoreLSMStorage(dataDir string, enc *atrest.Encryptor, storageCfg qrd
 		}
 		shared = encrypted
 	}
-	cfg := localPebbleConfig(filepath.Join(dataDir, objstoreLSMDir), enc, storageCfg)
+	cfg := localPebbleConfig(filepath.Join(layout.localDir, objstoreLSMDir), enc, storageCfg)
 	stg, err := pebbleStorage.New(cfg, remotelsm.WithRemote(shared, objstoreLSMLocator, remote.CreateOnSharedAll))
 	if err != nil {
 		return nil, errors.Join(err, cached.Close())
