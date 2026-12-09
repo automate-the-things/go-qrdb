@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -584,7 +585,7 @@ func NewServer(ctx context.Context, config *ServerConfig) (*Server, error) {
 	// The lease-expiry sweeper: without it a lease's keys -- and a lock
 	// held by a process that died -- are never deleted. Shutdown stops it,
 	// and waits for it, before closing the backend it revokes through.
-	srv.stopExpiry = lifecycle.StartLocalLeaseExpiry(context.Background(), srv.lessor, leaseSvc, logger)
+	srv.stopExpiry = localengine.StartLeaseExpiry(context.Background(), srv.lessor, leaseSvc, logger)
 
 	opts := []embedded.Option{
 		embedded.WithMVCCService(mvccSvc),
@@ -773,12 +774,12 @@ func validateServerConfig(config *ServerConfig, backendType database.BackendType
 
 // createServerStorage creates the appropriate storage backend and returns
 // its storage interface. A non-nil enc encrypts the on-disk backends at rest
-// (see lifecycle.NewLocalStorage), and storageCfg carries the pebble
+// (see localengine.NewStorage), and storageCfg carries the pebble
 // backend's tuning.
 func createServerStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
-	stg, err := lifecycle.NewLocalStorage(backendType, dataDir, enc, storageCfg)
+	stg, err := localengine.NewStorage(backendType, dataDir, enc, storageCfg)
 	if err != nil {
-		var unsupported *lifecycle.UnsupportedLocalBackendError
+		var unsupported *localengine.UnsupportedLocalBackendError
 		if errors.As(err, &unsupported) {
 			return nil, &ServerConfigError{Field: "Backend", Message: "unsupported backend: " + string(backendType)}
 		}
@@ -790,9 +791,9 @@ func createServerStorage(backendType database.BackendType, dataDir string, enc *
 // createServerEngine creates the appropriate store engine for the given
 // backend type. MVCC is used for pebble and memory backends; KV for file
 // backends. hub and lr are the watch hub and lessor the engine publishes to
-// and keeps its leases in (see lifecycle.NewLocalEngine).
+// and keeps its leases in (see localengine.NewEngine).
 func createServerEngine(backendType database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
-	eng, err := lifecycle.NewLocalEngine(backendType, stg, hub, lr)
+	eng, err := localengine.NewEngine(backendType, stg, hub, lr)
 	if err != nil {
 		return nil, &EngineCreateError{Engine: "mvcc", Err: err}
 	}

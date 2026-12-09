@@ -100,7 +100,7 @@ async function openAndSubmitCreateTenant(
   page: Page,
   id: string,
   name: string,
-  isolationType: "barrier" | "prefix" = "barrier",
+  isolationType: "barrier" | "volume" | "raft" = "barrier",
 ): Promise<void> {
   const main = page.locator("main");
   await main.getByRole("button", { name: "Create Tenant" }).click();
@@ -161,13 +161,13 @@ test.describe("Admin form error regression — Wails mode", () => {
   });
 
   // -------------------------------------------------------------------------
-  // Tenant isolation_type column: renders 'prefix' badge when server returns
-  // isolationType: "prefix" for a tenant. The test seeds mock state directly
+  // Tenant isolation_type column: renders 'volume' badge when server returns
+  // isolationType: "volume" for a tenant. The test seeds mock state directly
   // so the TenantBinding.List response includes the isolation type, mirroring
-  // what the real server would return after a create with isolation_type=prefix.
+  // what the real server would return after a create with isolation_type=volume.
   // -------------------------------------------------------------------------
 
-  test("tenant Isolation column shows 'prefix' badge when server returns isolationType prefix", async ({
+  test("tenant Isolation column shows 'volume' badge when server returns isolationType volume", async ({
     page,
   }) => {
     // Navigate to the dashboard first so the mock bindings are live.
@@ -176,7 +176,7 @@ test.describe("Admin form error regression — Wails mode", () => {
       page.locator(".breadcrumbs").getByText("Home"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // Inject a tenant with isolation_type "prefix" into the live mock state.
+    // Inject a tenant with isolation_type "volume" into the live mock state.
     // The deepSnakeToCamel transform on the inbound SDK response converts
     // isolation_type → isolationType, which the Isolation column reads as
     // row.isolationType.
@@ -185,9 +185,9 @@ test.describe("Admin form error regression — Wails mode", () => {
       const state = w.__QRDB_MOCK_STATE__ as { tenants: unknown[] };
       if (!state?.tenants) return;
       state.tenants.push({
-        id: "prefix-tenant",
-        name: "Prefix Corp",
-        isolation_type: "prefix",
+        id: "volume-tenant",
+        name: "Volume Corp",
+        isolation_type: "volume",
         quotas: null,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
@@ -195,7 +195,7 @@ test.describe("Admin form error regression — Wails mode", () => {
     });
 
     // Navigate to Tenants — this will trigger TenantBinding.List which reads
-    // the now-mutated state including the prefix-tenant entry.
+    // the now-mutated state including the volume-tenant entry.
     await page.locator("aside").getByText("Tenants").click();
     await expect(
       page.locator(".breadcrumbs").getByText("Tenants"),
@@ -203,12 +203,12 @@ test.describe("Admin form error regression — Wails mode", () => {
 
     // The pre-seeded tenant must appear in the list.
     const main = page.locator("main");
-    const newRow = main.locator("tr").filter({ hasText: "prefix-tenant" });
+    const newRow = main.locator("tr").filter({ hasText: "volume-tenant" });
     await expect(newRow).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // The Isolation column must render the 'prefix' badge.
+    // The Isolation column must render the 'volume' badge.
     await expect(
-      newRow.locator(".badge-info").filter({ hasText: "prefix" }),
+      newRow.locator(".badge-accent").filter({ hasText: "volume" }),
     ).toBeVisible();
   });
 
