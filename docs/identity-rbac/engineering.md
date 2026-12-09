@@ -1213,6 +1213,29 @@ not `admin` (row #1877 slice 3, ruling 1876, item 436 (c)) is
 lacks the authority. `validateAssignable` raises it on assignment and
 `AuthMiddleware.AuthorizeRoleUnassignment` on removal.
 
+The `tenant-agent` grant set lives in one place,
+`permission.registerTenantAgentGrants`, and three tests pin it: the golden
+sets in `pkg/permission/role_grant_test.go` and
+`pkg/role/builtin_grants_equivalence_test.go`, and
+`TestTenantAgentGrants_SubsetOfAdminOrOperator`, which keeps every grant one
+the tenant's Admin or Operator holds. It holds the users, roles, permissions
+and groups reads (`users:read`, `users:list`, `roles:read`, `roles:list`,
+`permissions:list`, `groups:read`, `groups:list`), `roles:assign` and
+`roles:unassign`, `audit:read` and `audit:query`, and the data families: KV
+and the MVCC reads, `transaction:execute`, `batch:execute`,
+`databases:read` and `databases:list`, watch, leases with
+`mvcc:put_with_lease`, `index:query` and `index:scan`, time series
+`write`, `write_batch`, `query` and `aggregate`, and the vector data
+permissions (row #1877 slice 4, ruling 1873, item 464). SQL data statements
+are authorized as `kv:range`, so they need no grant of their own.
+`TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions` pins what it never
+holds: schema (index, vector namespace and database create, update, drop),
+compaction, rebuild and `mvcc:restore`, `timeseries:set_retention` and
+`timeseries:delete_series`, `secrets:*`, `credentials:*`, `audit:delete`,
+`audit:verify_replicated` and the broker data-plane families. A stored
+record from an older build gains the slice 4 set on reconcile
+(`TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants`).
+
 `pkg/auth/rbac.RBACAuthorizer.Authorize` consumes `RoleBindings` on the READ
 side. `finalizeIdentity` clears `auth.Identity.RoleBindings` and
 `Attributes` unconditionally before the user lookup, then fills them from the

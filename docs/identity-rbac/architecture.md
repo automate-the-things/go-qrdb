@@ -630,8 +630,8 @@ Every tenant other than `system` also carries a sixth built-in, `tenant-agent`
 (row #1877), which is not a FIPS role: `BuiltInRoles(tenantID)` appends it
 when `!tenantid.IsSystem(tenantID)`, so it is seeded at tenant create and
 reconciled like the five. Its grant set (`registerTenantAgentGrants`) reads
-the tenant's users, roles, permissions and audit and reads and writes its KV
-data, and assigns and unassigns roles (`roles:assign`, `roles:unassign`, row
+the tenant's users, roles, permissions, groups and audit, reads and writes
+its KV, watch, lease, index, time series and vector data, and assigns and unassigns roles (`roles:assign`, `roles:unassign`, row
 #1877 slice 3); every grant is one the tenant's Admin or Operator holds, and
 it holds no `roles:create`, `roles:update` or `roles:delete`. The agent
 assigns and unassigns custom roles only (ruling 1876, item 436 (c)): a custom
@@ -643,8 +643,19 @@ holds `tenant-agent` and not `admin` in the tenant
 (`role.HoldsTenantAgentWithoutAdmin`). `validateAssignable` refuses the
 assignment, and `AuthMiddleware.AuthorizeRoleUnassignment` the removal, which
 recognises a built-in role by its canonical id (`role.SystemRoleIDs`). A
-caller that also holds `admin` is unaffected. Further agent grants (owner
-questions 2 and 3 of row #1877) are open. Its name is reserved in every tenant, `system` included
+caller that also holds `admin` is unaffected. Slice 4 (ruling 1873, item
+464) adds the further data families and group reads: watch, leases (with
+`mvcc:put_with_lease`), `index:query` and `index:scan`, time series write,
+batch write, query and aggregate, vector data (upsert, get, delete, batch,
+list, metadata update and the four searches) and `groups:read` and
+`groups:list`. SQL data statements need none of their own: the ad-hoc SQL
+surface is authorized as `kv:range`. It holds no schema permission (index,
+vector namespace or database create, update or drop), no compaction, rebuild
+or `mvcc:restore`, no `timeseries:set_retention` or
+`timeseries:delete_series`, no `secrets:*` or `credentials:*`, no
+`audit:delete` or `audit:verify_replicated` and no broker data-plane
+permission; `TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions` pins
+that. Its name is reserved in every tenant, `system` included
 (`systemRoleNames`). `validateAssignable` refuses the system tenant's
 would-be id, `SystemRoleID(tenantid.System, "tenant-agent")`, before it
 resolves the role, with `*role.TenantAgentScopeError`; the tenant's own copy
