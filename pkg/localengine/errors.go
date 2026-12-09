@@ -100,6 +100,23 @@ func (e *ObjstoreBarrierSealedError) Error() string {
 	return "localengine: the storage barrier is sealed; an objstore LSM store cannot open until it is unsealed (object-storage-lsm, fails closed)"
 }
 
+// HomeEnginesExhaustedError is returned when a tenant's home engine must open
+// but every one of the node's storage.tenant_homes.max_open homes is busy (an
+// open watch, a live lease, an open transaction or import session, a running
+// vector job), so none can close to make room. It is retryable: a home frees
+// as soon as its work ends. It lives here, below the transports' error
+// classifier, so the classifier can name it; pkg/server re-exports it.
+type HomeEnginesExhaustedError struct {
+	// MaxOpen is storage.tenant_homes.max_open.
+	MaxOpen int
+}
+
+// Error implements the error interface.
+func (e *HomeEnginesExhaustedError) Error() string {
+	return "localengine: all " + strconv.Itoa(e.MaxOpen) +
+		" tenant home engines (storage.tenant_homes.max_open) are busy; retry shortly"
+}
+
 // FileLimitError is returned by CheckFileLimit when the process's open-file
 // limit (RLIMIT_NOFILE) is below what the configured number of open tenant
 // homes can hold at once: Required is max_open × HomeFileBudget plus the
