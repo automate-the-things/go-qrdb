@@ -102,6 +102,11 @@ const (
 	// TenantStatusDisabled is a tenant taken out of service; its principals
 	// are refused until it is reactivated. It cannot move to suspended.
 	TenantStatusDisabled TenantStatus = "disabled"
+
+	// TenantStatusProvisioning is a tenant whose create committed but whose
+	// first Admin is not bound yet; its principals are refused until the
+	// create activates it. No status change sets or leaves it.
+	TenantStatusProvisioning TenantStatus = "provisioning"
 )
 
 // TenantInfo contains information about a tenant.
