@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // defaultBatchSize is the maximum number of texts sent to a provider in a
@@ -120,9 +122,13 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 		model = provider.DefaultModel()
 	}
 
+	// The cache is keyed by the caller's tenant: an entry one tenant stored
+	// never answers another tenant's lookup (ruling 1350).
+	tenantID := tenant.FromContext(ctx)
+
 	// Fast path: all texts are in the cache.
 	if s.cache != nil && len(req.Texts) > 0 {
-		if cached, ok := s.tryCache(model, req.Texts); ok {
+		if cached, ok := s.tryCache(tenantID, model, req.Texts); ok {
 			return &EmbedResponse{
 				Embeddings: cached,
 				Model:      model,
@@ -140,7 +146,7 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 	if s.cache != nil {
 		for i, text := range req.Texts {
 			if i < len(result.Embeddings) {
-				s.cache.Put(model, text, result.Embeddings[i])
+				s.cache.Put(tenantID, model, text, result.Embeddings[i])
 			}
 		}
 	}
@@ -294,10 +300,10 @@ func (s *embeddingService) resolveProvider(name string) (EmbeddingProvider, erro
 // tryCache attempts to retrieve all embeddings from the cache. It returns the
 // complete slice of embeddings and true only when every text is cached;
 // otherwise it returns nil and false.
-func (s *embeddingService) tryCache(model string, texts []string) ([][]float32, bool) {
+func (s *embeddingService) tryCache(tenantID, model string, texts []string) ([][]float32, bool) {
 	embeddings := make([][]float32, len(texts))
 	for i, text := range texts {
-		vec, ok := s.cache.Get(model, text)
+		vec, ok := s.cache.Get(tenantID, model, text)
 		if !ok {
 			return nil, false
 		}
