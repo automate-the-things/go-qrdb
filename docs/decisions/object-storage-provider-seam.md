@@ -1,12 +1,14 @@
 # What go-qrdb's side of the object-storage provider seam still lacks
 
-> **Status: OPEN — questions for the owner** · Scope: go-qrdb
-> Last verified: 2026-12-07
-> SPEC row `object-storage-provider-seam` (planned). This record lists what
-> go-qrdb's storage API offers the consumer today and lays each missing piece
-> out as a question with options and a recommendation. Plan #1863
+> **Status: DECIDED — every question answered by the owner** · Scope: go-qrdb
+> Last verified: 2026-12-09
+> SPEC row `object-storage-provider-seam`. This record lists what go-qrdb's
+> storage API offers the consumer and lays each missing piece out as a
+> question with options and a recommendation. Plan #1863
 > ([../plans/1863.md](../plans/1863.md)) built on the recommended default of
-> each question (marked **Built on** below); no question is answered by it.
+> each question (marked **Built on** below). The owner answered Q1 and Q3 in
+> ruling 1835 and Q2 and Q4-Q9 in ruling 1888 (marked **Answered** below);
+> no question is open.
 
 ## Problem
 
@@ -84,6 +86,9 @@ before #1404 is ruled.
 
 **Built on:** A (plan #1863): the consumer's reach is `sdk/go/storage`.
 
+**Answered (owner, ruling 1835): A, in process.** go-quicbaas reaches the seam
+through `sdk/go/storage`; no wire operation carries a provider choice.
+
 ### Q2. Provider per database instead of per node
 
 - **A. Keep one provider per node.** go-quicbaas runs one node set per
@@ -106,7 +111,11 @@ backend settings into every database record and spreads the credential
 reference across the catalog. A does not meet "configures the provider per
 backend" on a shared node.
 
-**Built on:** A for plan #1863 (one provider per node section); B or C is decided with row `object-storage-provider` (#1862).
+**Built on:** A for plan #1863 (one provider per node section).
+
+**Answered (owner, ruling 1888, QR-8b (a)): A, one storage provider per node
+for this row.** A provider per database or tenant (B or C) is not part of this
+row; it belongs to row `object-storage-provider` (#1862).
 
 ### Q3. Provider discovery
 
@@ -125,6 +134,10 @@ them.
 
 **Built on:** A (plan #1863, `objstore.Providers`, SDK `ObjStoreProviders`).
 
+**Answered (owner, ruling 1835): A, `objstore.Providers()`** (SDK
+`ObjStoreProviders`): the go-objstore backends compiled in plus the names
+registered through `RegisterProvider`.
+
 ### Q4. Pools of backends
 
 - **A. No pool at the seam.** One engine, one backend; placement across
@@ -142,6 +155,8 @@ Placement across backends belongs to the consumer that owns the accounts.
 
 **Built on:** A (plan #1863): no pool at the seam.
 
+**Answered (owner, ruling 1888, QR-8a): A, no backend pools at this layer.**
+
 ### Q5. Archive-only backends
 
 - **A. Refuse them** (today): an engine needs read-write, low-latency objects.
@@ -156,6 +171,8 @@ provider seam.
 
 **Built on:** A (plan #1863): one typed refusal at load and at open.
 
+**Answered (owner, ruling 1888, QR-8a): A, archive-only tiers are refused.**
+
 ### Q6. Bucket lifecycle
 
 - **A. The consumer provisions the bucket** out of band, with its own account,
@@ -169,6 +186,8 @@ creation is account administration at the provider, which the consumer owns.
 B also needs a credential with bucket-admin rights inside go-qrdb.
 
 **Built on:** A (plan #1863): the consumer provisions the bucket.
+
+**Answered (owner, ruling 1888, QR-8a): A, the consumer creates the bucket.**
 
 ### Q7. Changing settings or the credential on an open engine
 
@@ -185,6 +204,8 @@ question.
 
 **Built on:** A (plan #1863): close and reopen.
 
+**Answered (owner, ruling 1888, QR-8a): A, settings change by reopening.**
+
 ### Q8. The creator type `RegisterObjStoreProvider` takes
 
 `RegisterObjStoreProvider` takes go-objstore's `factory.StorageCreator`, so a
@@ -199,6 +220,9 @@ consumer that registers a provider imports go-objstore.
 ruling excludes.
 
 **Built on:** A (plan #1863).
+
+**Answered (owner, ruling 1888, QR-8a): A, providers register with
+go-objstore's own `factory.StorageCreator` type.**
 
 ### Q9. What the consumer's open returns
 
@@ -219,16 +243,19 @@ API of go-qrdb's own design.
 **Built on:** A (plan #1863); the constraint on row `object-storage-lsm` is in
 [../storage-engines/architecture.md](../storage-engines/architecture.md).
 
-## Recommendation summary
+**Answered (owner, ruling 1888, QR-8c): A, go-qrdb's key-value store**
+(`storage.Storage` from `NewObjStoreStorage`).
 
-| Q | Recommendation | Built on (plan #1863) | Lower-project dependency |
-|---|---|---|---|
-| Q1 reach | A, in process | A | none |
-| Q2 per database | B, object-storage volume provider | A (one per node section) | go-objstore v0.9.2-alpha `factory.NewStorage` |
-| Q3 discovery | A, `objstore.Providers()` | A | go-objstore v0.9.2-alpha `factory.ListStorageBackends` |
-| Q4 pools | A, none at the seam | A | none |
-| Q5 archive | A, refuse | A | none |
-| Q6 buckets | A, consumer provisions | A | none |
-| Q7 live change | A, reopen | A | none |
-| Q8 creator type | A, go-objstore `StorageCreator` | A | none |
-| Q9 open returns | A, `Storage` from `NewObjStoreStorage` | A | none |
+## Answer summary
+
+| Q | Recommendation | Built on (plan #1863) | Answer (owner) | Lower-project dependency |
+|---|---|---|---|---|
+| Q1 reach | A, in process | A | A (ruling 1835) | none |
+| Q2 per database | B, object-storage volume provider | A (one per node section) | A, one provider per node for this row (ruling 1888, QR-8b) | none |
+| Q3 discovery | A, `objstore.Providers()` | A | A (ruling 1835) | go-objstore v0.9.2-alpha `factory.ListStorageBackends` |
+| Q4 pools | A, none at the seam | A | A (ruling 1888, QR-8a) | none |
+| Q5 archive | A, refuse | A | A (ruling 1888, QR-8a) | none |
+| Q6 buckets | A, consumer provisions | A | A (ruling 1888, QR-8a) | none |
+| Q7 live change | A, reopen | A | A (ruling 1888, QR-8a) | none |
+| Q8 creator type | A, go-objstore `StorageCreator` | A | A (ruling 1888, QR-8a) | none |
+| Q9 open returns | A, `Storage` from `NewObjStoreStorage` | A | A, key-value store (ruling 1888, QR-8c) | none |
