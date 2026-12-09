@@ -27,7 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -38,13 +38,13 @@ import (
 // implementations, not a hand-rolled double standing in for them.
 func newTestServices(t *testing.T) (service.LeaseServicer, service.MVCCKVServicer) {
 	t.Helper()
-	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 	lr := lease.NewLessor()
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, lr)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr)
 	if err != nil {
 		t.Fatalf("NewLocalEngine: %v", err)
 	}

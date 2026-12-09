@@ -35,7 +35,7 @@ var _ Storage = (*MemoryVectorStorage)(nil)
 // data directory (EmptyVectorDataDirError). A memory-engine node had no data
 // directory to give it, so the vector subsystem followed the primary engine
 // the same way pkg/storage/memory already does for the KV engine (see
-// pkg/server/lifecycle.NewLocalStorage's database.BackendMemory case): a
+// pkg/localengine.NewStorage's database.BackendMemory case): a
 // dedicated in-memory type satisfying the same interface, rather than
 // PebbleDB layered over an in-memory filesystem.
 //

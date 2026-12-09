@@ -798,7 +798,7 @@ func TestMapTenantError_SentinelErrors(t *testing.T) {
 		{"empty id", tenant.ErrEmptyTenantID, codes.InvalidArgument},
 		{"empty name", tenant.ErrEmptyTenantName, codes.InvalidArgument},
 		{"empty share", tenant.ErrEmptyShare, codes.InvalidArgument},
-		{"system tenant prefix", tenant.ErrSystemTenantMustBePrefix, codes.InvalidArgument},
+		{"system tenant isolation type", tenant.ErrSystemTenantIsolationType, codes.InvalidArgument},
 		{"invalid strategy", &tenant.InvalidStrategyError{Strategy: "bogus"}, codes.InvalidArgument},
 		{"tenant scope denied", &tenant.TenantScopeError{CallerTenantID: "a", TargetTenantID: "b", Op: "seal"}, codes.PermissionDenied},
 		{"nil quotas", tenant.ErrNilQuotas, codes.InvalidArgument},

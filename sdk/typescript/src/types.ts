@@ -3528,7 +3528,7 @@ export interface TenantQuotas {
  * features a tenant's plan permits.
  */
 export interface TenantEntitlements {
-    /** Permitted isolation modes, e.g. "prefix", "barrier", "volume", "raft". */
+    /** Permitted isolation modes, e.g. "barrier", "volume", "raft". */
     readonly allowedIsolationModes?: string[];
     /** Whether the tenant may provision dedicated Raft-backed databases. */
     readonly allowDedicatedRaft?: boolean;
@@ -3571,15 +3571,23 @@ export interface TenantEntitlements {
  * Physical isolation strategy for a tenant. Mirrors the Go
  * `tenant.IsolationType` constants.
  *
- * - `"prefix"`  — shared-store namespace key prefix only (no extra crypto layer).
- * - `"barrier"` — namespace key prefix plus a per-tenant encryption barrier.
+ * Every tenant has its own isolated store; there is no shared-store type.
+ *
+ * - `"barrier"` — the tenant's own store under its own encryption barrier.
+ *   The default when no type is given.
  * - `"volume"`  — dedicated filesystem data root per tenant (plus a barrier),
  *   a dedicated-storage tier. Requires the daemon's volume pool.
  * - `"raft"`    — dedicated Raft group per database on a dedicated data root,
  *   a dedicated-storage tier. Multi-node replication of those groups is in
  *   development; databases run single-replica today.
  */
-export type TenantIsolationType = 'prefix' | 'barrier' | 'volume' | 'raft';
+export type TenantIsolationType = 'barrier' | 'volume' | 'raft';
+
+/** The isolation types a tenant can be created with, the default first. */
+export const TENANT_ISOLATION_TYPES: readonly TenantIsolationType[] = ['barrier', 'volume', 'raft'];
+
+/** The isolation type the server applies when a create request names none. */
+export const DEFAULT_TENANT_ISOLATION_TYPE: TenantIsolationType = 'barrier';
 
 /** Information about a tenant. */
 /**
@@ -3596,8 +3604,7 @@ export interface TenantInfo {
     /** Human-readable tenant name. */
     readonly name: string;
     /**
-     * Physical isolation strategy. Pre-isolation-type records report
-     * `"prefix"` (barrier isolation is strictly opt-in).
+     * Physical isolation strategy: `"barrier"`, `"volume"` or `"raft"`.
      */
     readonly isolationType?: TenantIsolationType;
     /**
@@ -3611,7 +3618,7 @@ export interface TenantInfo {
     readonly entitlements?: TenantEntitlements;
     /**
      * Named volume pool for an IsolationVolume/IsolationRaft tenant. Empty
-     * for prefix/barrier tenants.
+     * for barrier tenants.
      */
     readonly volumePool?: string;
     /** Free-text description; absent when empty. */
@@ -3649,9 +3656,8 @@ export interface CreateTenantRequest {
     /** Human-readable name for the new tenant. */
     readonly name: string;
     /**
-     * Physical isolation strategy. Defaults to `"prefix"` when omitted
-     * (barrier isolation is strictly opt-in and requires the seal
-     * subsystem to be enabled on the server).
+     * Physical isolation strategy. Defaults to `"barrier"` when omitted:
+     * every tenant gets its own isolated store.
      */
     readonly isolationType?: TenantIsolationType;
     /**
@@ -3664,7 +3670,7 @@ export interface CreateTenantRequest {
      * Names the volume pool a volume/raft tenant is placed on. Empty (the
      * default) uses the tenant's default pool, the first entry of its
      * `allowedVolumePools`; with none entitled, creation is refused.
-     * Refused for prefix/barrier isolation.
+     * Refused for barrier isolation.
      */
     readonly volumePool?: string;
     /**
@@ -3773,7 +3779,7 @@ export interface DeletedTenant {
     readonly name?: string;
     /** The isolation the deleted tenant used. */
     readonly isolationType?: TenantIsolationType;
-    /** The volume pool the deleted tenant was placed on; absent for prefix isolation. */
+    /** The volume pool the deleted tenant was placed on; absent for barrier isolation. */
     readonly volumePool?: string;
     /** ISO 8601 creation time of the deleted tenant, when recorded. */
     readonly createdAt?: string;
