@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -220,7 +221,7 @@ func (b *Barrier) RecoveryDeletes() int64 { return b.deletes.Load() }
 func BarrierPINBackend(t testing.TB, soPIN string) pin.PINBackend {
 	t.Helper()
 	b := EmptyBarrierPINBackend(t)
-	if err := b.SetSOPIN("", soPIN); err != nil {
+	if err := b.SetSOPIN(context.Background(), nil, pintest.Seal(t, soPIN)); err != nil {
 		t.Fatalf("authtest: set barrier SO PIN: %v", err)
 	}
 	return b
@@ -319,7 +320,12 @@ func (m *memPINStore) Delete(_ context.Context, key string) error {
 // BarrierRekeyStart checks the SO PIN against PINs and records the rekey
 // round.
 func (b *Barrier) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN string) (*service.QuorumRoundInfo, error) {
-	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, soPIN); err != nil {
+	sealed, err := pin.Seal(ctx, []byte(soPIN))
+	if err != nil {
+		return nil, err
+	}
+	defer sealed.Destroy()
+	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, sealed); err != nil {
 		return nil, err
 	}
 	b.rekeys.Add(1)
@@ -332,7 +338,12 @@ func (b *Barrier) Rekeys() int64 { return b.rekeys.Load() }
 // BarrierOfficerRevoke checks the SO PIN against PINs and records the
 // revocation round.
 func (b *Barrier) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN string) (*service.QuorumRoundInfo, error) {
-	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, soPIN); err != nil {
+	sealed, err := pin.Seal(ctx, []byte(soPIN))
+	if err != nil {
+		return nil, err
+	}
+	defer sealed.Destroy()
+	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, sealed); err != nil {
 		return nil, err
 	}
 	b.revocations.Add(1)

@@ -179,7 +179,7 @@ func TestBarrierService_HolderCustodyEndToEnd(t *testing.T) {
 	info, err := NewBarrierService(e.barrier).BarrierInitializeShamir(ctx, 2, 3, seal.FactorPolicyDesignated)
 	require.NoError(t, err)
 	assert.Equal(t, 3, info.ShareCount)
-	require.NoError(t, e.pins.SetSOPIN("", svcSOPIN))
+	require.NoError(t, e.pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
 	status, err := e.svc.BarrierStatus(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 2, status.ShamirThreshold)

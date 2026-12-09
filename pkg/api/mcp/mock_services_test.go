@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -259,16 +260,17 @@ type covMockPINBackend struct {
 
 var _ pin.PINBackend = (*covMockPINBackend)(nil)
 
-func (m *covMockPINBackend) Strategy() pin.StrategyID             { return "software" }
-func (m *covMockPINBackend) SOPINSet() bool                       { return m.soPINSet }
-func (m *covMockPINBackend) UserPINSet() bool                     { return m.userPIN != "" }
-func (m *covMockPINBackend) IsInitialized() bool                  { return m.soPINSet }
-func (m *covMockPINBackend) GetLockoutStatus() *pin.LockoutStatus { return nil }
-func (m *covMockPINBackend) ResetLockout(_ string) error          { return nil }
-func (m *covMockPINBackend) ChangeSOPIN(_, _ string) error        { return nil }
-func (m *covMockPINBackend) ChangeUserPIN(_, _ string) error      { return nil }
+func (m *covMockPINBackend) Strategy() pin.StrategyID                                   { return "software" }
+func (m *covMockPINBackend) SOPINSet() bool                                             { return m.soPINSet }
+func (m *covMockPINBackend) UserPINSet() bool                                           { return m.userPIN != "" }
+func (m *covMockPINBackend) IsInitialized() bool                                        { return m.soPINSet }
+func (m *covMockPINBackend) GetLockoutStatus() *pin.LockoutStatus                       { return nil }
+func (m *covMockPINBackend) ResetLockout(_ context.Context, _ *secure.Secret) error     { return nil }
+func (m *covMockPINBackend) ChangeSOPIN(_ context.Context, _, _ *secure.Secret) error   { return nil }
+func (m *covMockPINBackend) ChangeUserPIN(_ context.Context, _, _ *secure.Secret) error { return nil }
 
-func (m *covMockPINBackend) SetSOPIN(old, newPIN string) error {
+func (m *covMockPINBackend) SetSOPIN(ctx context.Context, sealedOld, sealedNew *secure.Secret) error {
+	old, newPIN := pintest.String(ctx, sealedOld), pintest.String(ctx, sealedNew)
 	if m.setSOPINFn != nil {
 		return m.setSOPINFn(old, newPIN)
 	}
@@ -276,14 +278,16 @@ func (m *covMockPINBackend) SetSOPIN(old, newPIN string) error {
 	m.soPINSet = true
 	return nil
 }
-func (m *covMockPINBackend) SetUserPIN(soPin, newPIN string) error {
+func (m *covMockPINBackend) SetUserPIN(ctx context.Context, sealedSO, sealedNew *secure.Secret) error {
+	soPin, newPIN := pintest.String(ctx, sealedSO), pintest.String(ctx, sealedNew)
 	if m.setUserFn != nil {
 		return m.setUserFn(soPin, newPIN)
 	}
 	m.userPIN = newPIN
 	return nil
 }
-func (m *covMockPINBackend) VerifySOPIN(soPin string) error {
+func (m *covMockPINBackend) VerifySOPIN(ctx context.Context, sealed *secure.Secret) error {
+	soPin := pintest.String(ctx, sealed)
 	if m.verifySOFn != nil {
 		return m.verifySOFn(soPin)
 	}
@@ -292,7 +296,8 @@ func (m *covMockPINBackend) VerifySOPIN(soPin string) error {
 	}
 	return nil
 }
-func (m *covMockPINBackend) VerifyUserPIN(userPin string) error {
+func (m *covMockPINBackend) VerifyUserPIN(ctx context.Context, sealed *secure.Secret) error {
+	userPin := pintest.String(ctx, sealed)
 	if userPin != m.userPIN {
 		return errors.New("invalid user PIN")
 	}

@@ -14,6 +14,12 @@
 
 package pin
 
+import (
+	"context"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+)
+
 // PINBackend is the canonical interface every PIN management implementation
 // satisfies. The interface is owned by qrdb so consumers across the stack
 // (qrdb's ceremony, go-quicbaas's SDK, go-trusted-platform's CLI) all
@@ -36,31 +42,36 @@ type PINBackend interface {
 	// whether a backend supports a given operation.
 	Strategy() StrategyID
 
+	// Every PIN below is a sealed *secure.Secret the caller owns: a backend
+	// opens it for the one call (Open under ctx) and never destroys or keeps
+	// it, so no Go string copy of a PIN exists on the server. A nil PIN is
+	// "no PIN".
+
 	// SetSOPIN sets the Security Officer PIN. For first-time setup pass
-	// an empty currentSOPIN; for subsequent changes both fields must be
+	// a nil currentSOPIN; for subsequent changes both fields must be
 	// supplied so the current PIN can be verified before the new one is
 	// persisted.
-	SetSOPIN(currentSOPIN, newSOPIN string) error
+	SetSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error
 
 	// SetUserPIN sets the user PIN. The caller must supply the SO PIN
 	// for authorization; the backend verifies it before persisting the
 	// new user PIN.
-	SetUserPIN(soPIN, newUserPIN string) error
+	SetUserPIN(ctx context.Context, soPIN, newUserPIN *secure.Secret) error
 
 	// ChangeSOPIN changes the SO PIN from currentSOPIN to newSOPIN.
-	ChangeSOPIN(currentSOPIN, newSOPIN string) error
+	ChangeSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error
 
 	// ChangeUserPIN changes the user PIN from currentUserPIN to newUserPIN.
-	ChangeUserPIN(currentUserPIN, newUserPIN string) error
+	ChangeUserPIN(ctx context.Context, currentUserPIN, newUserPIN *secure.Secret) error
 
 	// VerifySOPIN verifies the SO PIN using the backend's native mechanism.
 	// Returns nil on success; backend-specific errors (ErrPINInvalid,
 	// ErrPINNotSet, ErrTPMLocked, etc.) on failure.
-	VerifySOPIN(pin string) error
+	VerifySOPIN(ctx context.Context, pin *secure.Secret) error
 
 	// VerifyUserPIN verifies the user PIN using the backend's native
 	// mechanism with the same error semantics as VerifySOPIN.
-	VerifyUserPIN(pin string) error
+	VerifyUserPIN(ctx context.Context, pin *secure.Secret) error
 
 	// IsInitialized reports whether the backend has completed first-time
 	// setup (SO PIN configured or equivalent hardware provisioning).
@@ -80,5 +91,5 @@ type PINBackend interface {
 	// ResetLockout clears the backend's lockout counters using SO PIN
 	// authorization. Returns nil unconditionally when the backend has no
 	// lockout mechanism.
-	ResetLockout(soPIN string) error
+	ResetLockout(ctx context.Context, soPIN *secure.Secret) error
 }

@@ -351,7 +351,12 @@ func handleBarrierChangePassphrase(svc service.BarrierServicer, pinBackend pin.P
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_change_passphrase", Err: err}
 		}
-		if err := pin.RequireSOPIN(ctx, pinBackend, soPIN); err != nil {
+		sealedSO, err := pin.Seal(ctx, []byte(soPIN))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_barrier_change_passphrase", Err: err}
+		}
+		defer sealedSO.Destroy()
+		if err := pin.RequireSOPIN(ctx, pinBackend, sealedSO); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_change_passphrase", Err: err}
 		}
 
@@ -382,7 +387,12 @@ func handleBarrierSeal(svc service.BarrierServicer, pinBackend pin.PINBackend) m
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_seal", Err: err}
 		}
-		if err := pin.RequireSOPIN(ctx, pinBackend, soPIN); err != nil {
+		sealedSO, err := pin.Seal(ctx, []byte(soPIN))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_barrier_seal", Err: err}
+		}
+		defer sealedSO.Destroy()
+		if err := pin.RequireSOPIN(ctx, pinBackend, sealedSO); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_seal", Err: err}
 		}
 
@@ -562,7 +572,12 @@ func handleBarrierRecoveryGenerate(svc service.BarrierServicer, pinBackend pin.P
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_recovery_generate", Err: err}
 		}
-		if err := pin.RequireSOPIN(ctx, pinBackend, soPIN); err != nil {
+		sealedSO, err := pin.Seal(ctx, []byte(soPIN))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_barrier_recovery_generate", Err: err}
+		}
+		defer sealedSO.Destroy()
+		if err := pin.RequireSOPIN(ctx, pinBackend, sealedSO); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_recovery_generate", Err: err}
 		}
 

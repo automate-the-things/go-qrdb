@@ -2,41 +2,33 @@ package pin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
-// recordPINCopies replaces pinCopy with a wrapper that records every copy it
-// hands out and still returns the production copy, so the test reads the
-// buffers the hash calls used after they returned.
-func recordPINCopies(t *testing.T) *[][]byte {
+// openedPIN reads a Secret's plaintext the way a caller that still owns it
+// would, to show the backend left the Secret alive and unchanged.
+func openedPIN(t *testing.T, s *secure.Secret) string {
 	t.Helper()
-	orig := pinCopy
-	var copies [][]byte
-	pinCopy = func(pin string) []byte {
-		b := orig(pin)
-		copies = append(copies, b)
-		return b
+	var out string
+	if err := s.WithBytes(context.Background(), func(b []byte) error {
+		out = string(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("caller's Secret no longer opens: %v", err)
 	}
-	t.Cleanup(func() { pinCopy = orig })
-	return &copies
+	return out
 }
 
-func assertCopiesZero(t *testing.T, step string, copies [][]byte) {
-	t.Helper()
-	if len(copies) == 0 {
-		t.Fatalf("%s: no PIN copy recorded", step)
-	}
-	for i, c := range copies {
-		if len(c) == 0 {
-			t.Fatalf("%s: copy %d is empty", step, i)
-		}
-		if !bytes.Equal(c, make([]byte, len(c))) {
-			t.Fatalf("%s: copy %d not zeroed: %q", step, i, c)
-		}
-	}
-}
-
+// TestSoftwareBackend_WipesPINCopies drives set, verify and change on the real
+// software backend with sealed PINs. The hash functions read the Secret's own
+// borrow (secure.Secret.WithBytes, wiped when it returns), so no Go string or
+// []byte copy of a PIN is made; the backend borrows the caller's Secret and
+// leaves it alive and unchanged, and a destroyed Secret is refused before any
+// hash runs.
 func TestSoftwareBackend_WipesPINCopies(t *testing.T) {
 	const (
 		soPIN    = "so-pin-123456"
@@ -44,45 +36,70 @@ func TestSoftwareBackend_WipesPINCopies(t *testing.T) {
 		userPIN  = "user-pin-1234"
 		userPIN2 = "user-pin-9876"
 	)
+	ctx := context.Background()
 	b, _ := newTestBackend(t)
-	copies := recordPINCopies(t)
+	so, so2 := sealPIN(t, soPIN), sealPIN(t, soPIN2)
+	user, user2 := sealPIN(t, userPIN), sealPIN(t, userPIN2)
 
 	step := func(name string, fn func() error, wantErr error) {
 		t.Helper()
-		*copies = nil
-		err := fn()
-		if !errors.Is(err, wantErr) {
+		if err := fn(); !errors.Is(err, wantErr) {
 			t.Fatalf("%s: err = %v, want %v", name, err, wantErr)
 		}
-		assertCopiesZero(t, name, *copies)
 	}
 
-	step("set SO PIN", func() error { return b.SetSOPIN("", soPIN) }, nil)
-	step("verify SO PIN", func() error { return b.VerifySOPIN(soPIN) }, nil)
-	step("verify wrong SO PIN", func() error { return b.VerifySOPIN(soPIN2) }, ErrPINInvalid)
-	step("set user PIN", func() error { return b.SetUserPIN(soPIN, userPIN) }, nil)
-	step("verify user PIN", func() error { return b.VerifyUserPIN(userPIN) }, nil)
-	step("verify wrong user PIN", func() error { return b.VerifyUserPIN(userPIN2) }, ErrPINInvalid)
-	step("change SO PIN", func() error { return b.ChangeSOPIN(soPIN, soPIN2) }, nil)
-	step("verify changed SO PIN", func() error { return b.VerifySOPIN(soPIN2) }, nil)
-	step("old SO PIN refused", func() error { return b.VerifySOPIN(soPIN) }, ErrPINInvalid)
-	step("change user PIN", func() error { return b.ChangeUserPIN(userPIN, userPIN2) }, nil)
-	step("verify changed user PIN", func() error { return b.VerifyUserPIN(userPIN2) }, nil)
+	step("set SO PIN", func() error { return b.SetSOPIN(ctx, nil, so) }, nil)
+	step("verify SO PIN", func() error { return b.VerifySOPIN(ctx, so) }, nil)
+	step("verify wrong SO PIN", func() error { return b.VerifySOPIN(ctx, so2) }, ErrPINInvalid)
+	step("set user PIN", func() error { return b.SetUserPIN(ctx, so, user) }, nil)
+	step("verify user PIN", func() error { return b.VerifyUserPIN(ctx, user) }, nil)
+	step("verify wrong user PIN", func() error { return b.VerifyUserPIN(ctx, user2) }, ErrPINInvalid)
+	step("change SO PIN", func() error { return b.ChangeSOPIN(ctx, so, so2) }, nil)
+	step("verify changed SO PIN", func() error { return b.VerifySOPIN(ctx, so2) }, nil)
+	step("old SO PIN refused", func() error { return b.VerifySOPIN(ctx, so) }, ErrPINInvalid)
+	step("change user PIN", func() error { return b.ChangeUserPIN(ctx, user, user2) }, nil)
+	step("verify changed user PIN", func() error { return b.VerifyUserPIN(ctx, user2) }, nil)
 
-	// The FIDO2 cache keeps its own digest, never a recorded copy.
+	for pin, s := range map[string]*secure.Secret{soPIN: so, soPIN2: so2, userPIN: user, userPIN2: user2} {
+		if !s.IsAlive() {
+			t.Fatalf("backend destroyed the caller's Secret for %q", pin)
+		}
+		if got := openedPIN(t, s); got != pin {
+			t.Fatalf("caller's Secret changed: got %q, want %q", got, pin)
+		}
+	}
+
+	// The FIDO2 cache keeps its own digest of the changed user PIN.
 	got := b.fido2Hash.Load()
 	if got == nil {
 		t.Fatal("FIDO2 hash not cached after the user PIN change")
 	}
-	if want := ComputeFIDO2PINHash(userPIN2); !bytes.Equal(*got, want) {
+	if want := fido2PINHash(t, userPIN2); !bytes.Equal(*got, want) {
 		t.Fatal("cached FIDO2 hash does not match the changed user PIN")
+	}
+
+	// A destroyed Secret is refused: there is no plaintext left to hash.
+	gone := sealPIN(t, soPIN2)
+	gone.Destroy()
+	var nilSecret *secure.NilSecretError
+	if err := b.VerifySOPIN(ctx, gone); !errors.As(err, &nilSecret) {
+		t.Fatalf("verify with a destroyed Secret: err = %v, want *secure.NilSecretError", err)
 	}
 }
 
-func TestComputeFIDO2PINHash_WipesPINCopy(t *testing.T) {
-	copies := recordPINCopies(t)
-	if h := ComputeFIDO2PINHash("user-pin-1234"); len(h) != FIDO2PINHashSize {
+func TestComputeFIDO2PINHash_ReadsSealedPIN(t *testing.T) {
+	user := sealPIN(t, "user-pin-1234")
+	h, err := ComputeFIDO2PINHash(context.Background(), user)
+	if err != nil {
+		t.Fatalf("ComputeFIDO2PINHash: %v", err)
+	}
+	if len(h) != FIDO2PINHashSize {
 		t.Fatalf("hash length = %d, want %d", len(h), FIDO2PINHashSize)
 	}
-	assertCopiesZero(t, "ComputeFIDO2PINHash", *copies)
+	if !bytes.Equal(h, fido2Digest([]byte("user-pin-1234"))) {
+		t.Fatal("hash of the sealed PIN differs from the hash of its plaintext")
+	}
+	if !user.IsAlive() {
+		t.Fatal("ComputeFIDO2PINHash destroyed the caller's Secret")
+	}
 }

@@ -17,6 +17,8 @@ package pin
 import (
 	"context"
 	"errors"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // ErrBackendNotConfigured is returned when an operation needs the SO or User
@@ -36,31 +38,31 @@ var ErrBackendNotConfigured = errors.New("pin: no PIN backend configured; PIN-ga
 // without a soPIN is refused with ErrSOPINRequired, because the User PIN is
 // set under SO PIN authorization. PINs are compared by the backend (hashed,
 // constant-time for the software backend), never with ==.
-func Provision(ctx context.Context, backend PINBackend, soPIN, userPIN string) error {
-	if soPIN == "" && userPIN == "" {
+func Provision(ctx context.Context, backend PINBackend, soPIN, userPIN *secure.Secret) error {
+	if soPIN == nil && userPIN == nil {
 		return nil
 	}
 	if backend == nil {
 		return ErrBackendNotConfigured
 	}
 	backend = ForCaller(ctx, backend)
-	if soPIN == "" {
+	if soPIN == nil {
 		return ErrSOPINRequired
 	}
 	if backend.SOPINSet() {
-		if err := backend.VerifySOPIN(soPIN); err != nil {
+		if err := backend.VerifySOPIN(ctx, soPIN); err != nil {
 			return err
 		}
-	} else if err := backend.SetSOPIN("", soPIN); err != nil {
+	} else if err := backend.SetSOPIN(ctx, nil, soPIN); err != nil {
 		return err
 	}
-	if userPIN == "" {
+	if userPIN == nil {
 		return nil
 	}
 	if backend.UserPINSet() {
-		return backend.VerifyUserPIN(userPIN)
+		return backend.VerifyUserPIN(ctx, userPIN)
 	}
-	return backend.SetUserPIN(soPIN, userPIN)
+	return backend.SetUserPIN(ctx, soPIN, userPIN)
 }
 
 // VerifyProvisioned authenticates soPIN and userPIN against the PINs the
@@ -74,21 +76,21 @@ func Provision(ctx context.Context, backend PINBackend, soPIN, userPIN string) e
 // backend; with the User PIN set, a non-empty userPIN is compared too. The
 // SO PIN comparison counts against the lockout counter of the caller in ctx
 // (ForCaller).
-func VerifyProvisioned(ctx context.Context, backend PINBackend, soPIN, userPIN string) error {
+func VerifyProvisioned(ctx context.Context, backend PINBackend, soPIN, userPIN *secure.Secret) error {
 	if backend == nil {
 		return nil
 	}
 	backend = ForCaller(ctx, backend)
 	if backend.SOPINSet() {
-		if soPIN == "" {
+		if soPIN == nil {
 			return ErrSOPINRequired
 		}
-		if err := backend.VerifySOPIN(soPIN); err != nil {
+		if err := backend.VerifySOPIN(ctx, soPIN); err != nil {
 			return err
 		}
 	}
-	if backend.UserPINSet() && userPIN != "" {
-		return backend.VerifyUserPIN(userPIN)
+	if backend.UserPINSet() && userPIN != nil {
+		return backend.VerifyUserPIN(ctx, userPIN)
 	}
 	return nil
 }
@@ -125,7 +127,7 @@ type ProvisionRollback interface {
 // the presented PIN against. With no backend it fails closed with
 // ErrBackendNotConfigured. The comparison counts against the lockout counter
 // of the caller in ctx (ForCaller).
-func RequireProvisionedSOPIN(ctx context.Context, backend PINBackend, soPIN string) error {
+func RequireProvisionedSOPIN(ctx context.Context, backend PINBackend, soPIN *secure.Secret) error {
 	if backend == nil {
 		return ErrBackendNotConfigured
 	}
@@ -133,7 +135,7 @@ func RequireProvisionedSOPIN(ctx context.Context, backend PINBackend, soPIN stri
 	if !backend.SOPINSet() {
 		return ErrPINNotSet
 	}
-	return backend.VerifySOPIN(soPIN)
+	return backend.VerifySOPIN(ctx, soPIN)
 }
 
 // RequireSOPIN gates an administrative operation behind SO PIN
@@ -142,7 +144,7 @@ func RequireProvisionedSOPIN(ctx context.Context, backend PINBackend, soPIN stri
 // check yet, and provisioning one is the first administrative act. The
 // comparison counts against the lockout counter of the caller in ctx
 // (ForCaller).
-func RequireSOPIN(ctx context.Context, backend PINBackend, soPIN string) error {
+func RequireSOPIN(ctx context.Context, backend PINBackend, soPIN *secure.Secret) error {
 	if backend == nil {
 		return ErrBackendNotConfigured
 	}
@@ -150,5 +152,5 @@ func RequireSOPIN(ctx context.Context, backend PINBackend, soPIN string) error {
 	if !backend.SOPINSet() {
 		return nil
 	}
-	return backend.VerifySOPIN(soPIN)
+	return backend.VerifySOPIN(ctx, soPIN)
 }

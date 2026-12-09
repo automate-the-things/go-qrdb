@@ -172,12 +172,12 @@ func TestInitialize_FailsClosedWithoutAPINBackend(t *testing.T) {
 // and a mismatched PIN is refused.
 func TestInitialize_VerifiesPINsAlreadyProvisioned(t *testing.T) {
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, noneStrategyBarrier(t))
-	require.NoError(t, pin.Provision(context.Background(), svc.pins, "so-pin-1234", "user-pin-1234"))
+	require.NoError(t, pin.Provision(context.Background(), svc.pins, pintest.Seal(t, "so-pin-1234"), pintest.Seal(t, "user-pin-1234")))
 	_, err := svc.Initialize(context.Background(), testCA(t), initOpts(0))
 	require.NoError(t, err)
 
 	svc2 := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, noneStrategyBarrier(t))
-	require.NoError(t, pin.Provision(context.Background(), svc2.pins, "other-so-pin", "user-pin-1234"))
+	require.NoError(t, pin.Provision(context.Background(), svc2.pins, pintest.Seal(t, "other-so-pin"), pintest.Seal(t, "user-pin-1234")))
 	_, err = svc2.Initialize(context.Background(), testCA(t), initOpts(0))
 	assert.Error(t, err, "a different SO PIN is refused, never overwritten")
 }
@@ -580,8 +580,8 @@ func TestInitialize_RollbackNeverWipesAPINThatPredatesThisCall(t *testing.T) {
 	// Simulate "barrier initialization already ran first" (Provision's own
 	// documented race): the PIN backend has the SO/User PIN set BEFORE this
 	// Initialize call is ever made, by something other than this call.
-	require.NoError(t, pins.SetSOPIN("", "pre-existing-so-pin"))
-	require.NoError(t, pins.SetUserPIN("pre-existing-so-pin", "pre-existing-user-pin"))
+	require.NoError(t, pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, "pre-existing-so-pin")))
+	require.NoError(t, pins.SetUserPIN(context.Background(), pintest.Seal(t, "pre-existing-so-pin"), pintest.Seal(t, "pre-existing-user-pin")))
 
 	e := &holderEnv{t: t, backend: backend, ca: testCA(t), pins: pins, factors: testFactors(t)}
 	e.barrier = barrier
@@ -619,7 +619,7 @@ func TestInitialize_RollbackNeverWipesAPINThatPredatesThisCall(t *testing.T) {
 
 	// The ORIGINAL PIN must still verify: it must not have been rotated or
 	// cleared by the aborted call.
-	require.NoError(t, e.pins.VerifySOPIN("pre-existing-so-pin"))
+	require.NoError(t, e.pins.VerifySOPIN(context.Background(), pintest.Seal(t, "pre-existing-so-pin")))
 }
 
 // TestSignCSRInit_CAAssignsTheHolderIdentity pins the §6 fix: the CA assigns

@@ -23,7 +23,12 @@
 // (REST / gRPC / QUIC / MCP handlers, CLI commands, SDK callers).
 package pin
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+)
 
 // StrategyID identifies a PIN backend strategy.
 type StrategyID string
@@ -95,9 +100,39 @@ func DefaultLockoutConfig() LockoutConfig {
 // validatePINLength enforces the uniform minimum PIN length across all
 // backends. Returns ErrPINTooShort when pin has fewer than minPINLength
 // characters.
-func validatePINLength(pin string) error {
+func validatePINLength(pin []byte) error {
 	if len(pin) < minPINLength {
 		return ErrPINTooShort
 	}
 	return nil
+}
+
+// withPIN borrows the plaintext of p for the length of fn and wipes it when
+// fn returns (secure.Secret.WithBytes). fn must not keep the slice. A nil p is
+// "no PIN": fn gets a nil slice, which every check here refuses as too short
+// or as a mismatch, the way the empty string was refused before PINs were
+// sealed. A destroyed p returns secure's *NilSecretError without calling fn.
+// The caller owns p and destroys it; nothing in this package does.
+func withPIN(ctx context.Context, p *secure.Secret, fn func(pin []byte) error) error {
+	if p == nil {
+		return fn(nil)
+	}
+	return p.WithBytes(ctx, fn)
+}
+
+// Seal seals a PIN a transport has just decoded into the sealed type every
+// function here takes, and wipes decoded on every path (secure.NewSecret owns
+// it from the call on). An empty decoded is "no PIN" and returns (nil, nil),
+// since secure.NewSecret refuses to seal nothing. The caller destroys the
+// returned Secret when its handler returns (Destroy is nil-safe).
+func Seal(ctx context.Context, decoded []byte) (*secure.Secret, error) {
+	if len(decoded) == 0 {
+		return nil, nil
+	}
+	return secure.NewSecret(ctx, decoded)
+}
+
+// checkPINLength opens p only to check its length.
+func checkPINLength(ctx context.Context, p *secure.Secret) error {
+	return withPIN(ctx, p, validatePINLength)
 }

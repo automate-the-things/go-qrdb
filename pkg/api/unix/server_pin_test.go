@@ -17,9 +17,11 @@
 package unix
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // stubPINBackend is a minimal pin.PINBackend used by the unix server PIN
@@ -28,18 +30,18 @@ import (
 // asserts the WithPINBackend plumbing is wired correctly.
 type stubPINBackend struct{}
 
-func (b *stubPINBackend) Strategy() pin.StrategyID             { return pin.StrategySoftware }
-func (b *stubPINBackend) SetSOPIN(_, _ string) error           { return nil }
-func (b *stubPINBackend) SetUserPIN(_, _ string) error         { return nil }
-func (b *stubPINBackend) ChangeSOPIN(_, _ string) error        { return nil }
-func (b *stubPINBackend) ChangeUserPIN(_, _ string) error      { return nil }
-func (b *stubPINBackend) VerifySOPIN(_ string) error           { return nil }
-func (b *stubPINBackend) VerifyUserPIN(_ string) error         { return nil }
-func (b *stubPINBackend) IsInitialized() bool                  { return false }
-func (b *stubPINBackend) SOPINSet() bool                       { return false }
-func (b *stubPINBackend) UserPINSet() bool                     { return false }
-func (b *stubPINBackend) GetLockoutStatus() *pin.LockoutStatus { return nil }
-func (b *stubPINBackend) ResetLockout(_ string) error          { return nil }
+func (b *stubPINBackend) Strategy() pin.StrategyID                                   { return pin.StrategySoftware }
+func (b *stubPINBackend) SetSOPIN(_ context.Context, _, _ *secure.Secret) error      { return nil }
+func (b *stubPINBackend) SetUserPIN(_ context.Context, _, _ *secure.Secret) error    { return nil }
+func (b *stubPINBackend) ChangeSOPIN(_ context.Context, _, _ *secure.Secret) error   { return nil }
+func (b *stubPINBackend) ChangeUserPIN(_ context.Context, _, _ *secure.Secret) error { return nil }
+func (b *stubPINBackend) VerifySOPIN(_ context.Context, _ *secure.Secret) error      { return nil }
+func (b *stubPINBackend) VerifyUserPIN(_ context.Context, _ *secure.Secret) error    { return nil }
+func (b *stubPINBackend) IsInitialized() bool                                        { return false }
+func (b *stubPINBackend) SOPINSet() bool                                             { return false }
+func (b *stubPINBackend) UserPINSet() bool                                           { return false }
+func (b *stubPINBackend) GetLockoutStatus() *pin.LockoutStatus                       { return nil }
+func (b *stubPINBackend) ResetLockout(_ context.Context, _ *secure.Secret) error     { return nil }
 
 var _ pin.PINBackend = (*stubPINBackend)(nil)
 

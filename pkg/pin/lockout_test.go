@@ -36,7 +36,7 @@ const (
 func newLockoutFixture(t *testing.T) (*lockoutBackend, *SoftwareBackend, *time.Time) {
 	t.Helper()
 	inner := newProvisionBackend(t)
-	if err := inner.SetSOPIN("", lockoutSOPIN); err != nil {
+	if err := inner.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Unix(1_000_000, 0)
@@ -49,7 +49,7 @@ func newLockoutFixture(t *testing.T) (*lockoutBackend, *SoftwareBackend, *time.T
 func spendFreeFailures(t *testing.T, b PINBackend) {
 	t.Helper()
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
-		if err := b.VerifySOPIN(lockoutWrongPIN); !errors.Is(err, ErrPINInvalid) {
+		if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutWrongPIN)); !errors.Is(err, ErrPINInvalid) {
 			t.Fatalf("wrong SO PIN %d = %v, want ErrPINInvalid", i+1, err)
 		}
 	}
@@ -87,24 +87,24 @@ func TestSOPINLockedError_Error(t *testing.T) {
 func TestLockoutBackend_BackoffDoublesAndResets(t *testing.T) {
 	b, _, now := newLockoutFixture(t)
 	spendFreeFailures(t, b)
-	requireLocked(t, b.VerifySOPIN(lockoutSOPIN), auth.SOPINBaseBackoff)
+	requireLocked(t, b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)), auth.SOPINBaseBackoff)
 
 	*now = now.Add(auth.SOPINBaseBackoff)
-	if err := b.VerifySOPIN(lockoutWrongPIN); !errors.Is(err, ErrPINInvalid) {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutWrongPIN)); !errors.Is(err, ErrPINInvalid) {
 		t.Fatalf("wrong PIN after the backoff = %v", err)
 	}
-	requireLocked(t, b.VerifySOPIN(lockoutSOPIN), 2*auth.SOPINBaseBackoff)
+	requireLocked(t, b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)), 2*auth.SOPINBaseBackoff)
 
 	*now = now.Add(2 * auth.SOPINBaseBackoff)
-	if err := b.VerifySOPIN(lockoutSOPIN); err != nil {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatalf("right PIN after the backoff = %v", err)
 	}
 	for i := 0; i < auth.SOPINFreeFailures-1; i++ {
-		if err := b.VerifySOPIN(lockoutWrongPIN); !errors.Is(err, ErrPINInvalid) {
+		if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutWrongPIN)); !errors.Is(err, ErrPINInvalid) {
 			t.Fatalf("free failure %d after a reset = %v", i+1, err)
 		}
 	}
-	if err := b.VerifySOPIN(lockoutSOPIN); err != nil {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatalf("right PIN within the free failures = %v", err)
 	}
 }
@@ -113,11 +113,17 @@ func TestLockoutBackend_BackoffDoublesAndResets(t *testing.T) {
 // presented SO PIN counts against, and is refused by, the one counter.
 func TestLockoutBackend_EverySOPINComparisonShares(t *testing.T) {
 	guesses := map[string]func(PINBackend, string) error{
-		"VerifySOPIN":  func(b PINBackend, p string) error { return b.VerifySOPIN(p) },
-		"SetSOPIN":     func(b PINBackend, p string) error { return b.SetSOPIN(p, "new-so-pin-9999") },
-		"ChangeSOPIN":  func(b PINBackend, p string) error { return b.ChangeSOPIN(p, "new-so-pin-9999") },
-		"SetUserPIN":   func(b PINBackend, p string) error { return b.SetUserPIN(p, "user-pin-1234") },
-		"ResetLockout": func(b PINBackend, p string) error { return b.ResetLockout(p) },
+		"VerifySOPIN": func(b PINBackend, p string) error { return b.VerifySOPIN(context.Background(), sealPIN(t, p)) },
+		"SetSOPIN": func(b PINBackend, p string) error {
+			return b.SetSOPIN(context.Background(), sealPIN(t, p), sealPIN(t, "new-so-pin-9999"))
+		},
+		"ChangeSOPIN": func(b PINBackend, p string) error {
+			return b.ChangeSOPIN(context.Background(), sealPIN(t, p), sealPIN(t, "new-so-pin-9999"))
+		},
+		"SetUserPIN": func(b PINBackend, p string) error {
+			return b.SetUserPIN(context.Background(), sealPIN(t, p), sealPIN(t, "user-pin-1234"))
+		},
+		"ResetLockout": func(b PINBackend, p string) error { return b.ResetLockout(context.Background(), sealPIN(t, p)) },
 	}
 	for name, guess := range guesses {
 		t.Run(name, func(t *testing.T) {
@@ -127,7 +133,7 @@ func TestLockoutBackend_EverySOPINComparisonShares(t *testing.T) {
 					t.Fatalf("wrong SO PIN %d via %s = %v, want a mismatch", i+1, name, err)
 				}
 			}
-			requireLocked(t, b.VerifySOPIN(lockoutSOPIN), auth.SOPINBaseBackoff)
+			requireLocked(t, b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)), auth.SOPINBaseBackoff)
 			requireLocked(t, guess(b, lockoutSOPIN), auth.SOPINBaseBackoff)
 		})
 	}
@@ -145,7 +151,7 @@ func TestLockoutBackend_ConcurrentGuessesAreCountedBeforeTheNext(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if errors.Is(b.VerifySOPIN(lockoutWrongPIN), ErrPINInvalid) {
+			if errors.Is(b.VerifySOPIN(context.Background(), sealPIN(t, lockoutWrongPIN)), ErrPINInvalid) {
 				compared.Add(1)
 			}
 		}()
@@ -161,14 +167,14 @@ func TestLockoutBackend_ConcurrentGuessesAreCountedBeforeTheNext(t *testing.T) {
 func TestLockoutBackend_OnlyAWrongPINCounts(t *testing.T) {
 	b := NewLockoutBackend(newProvisionBackend(t))
 	for i := 0; i < 3*auth.SOPINFreeFailures; i++ {
-		if err := b.VerifySOPIN(lockoutSOPIN); !errors.Is(err, ErrPINNotSet) {
+		if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); !errors.Is(err, ErrPINNotSet) {
 			t.Fatalf("VerifySOPIN with no SO PIN = %v, want ErrPINNotSet", err)
 		}
 	}
-	if err := b.SetSOPIN("", lockoutSOPIN); err != nil {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatalf("first-time SetSOPIN = %v", err)
 	}
-	if err := b.VerifySOPIN(lockoutSOPIN); err != nil {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatalf("right PIN = %v", err)
 	}
 }
@@ -178,7 +184,7 @@ func TestLockoutBackend_OnlyAWrongPINCounts(t *testing.T) {
 func TestLockoutBackend_FirstTimeSetComparesNothing(t *testing.T) {
 	b, _, _ := newLockoutFixture(t)
 	spendFreeFailures(t, b)
-	if err := b.SetSOPIN("", "another-pin-1"); !errors.Is(err, ErrPINAlreadySet) {
+	if err := b.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "another-pin-1")); !errors.Is(err, ErrPINAlreadySet) {
 		t.Fatalf("SetSOPIN with no current PIN = %v, want the backend's own ErrPINAlreadySet", err)
 	}
 }
@@ -219,14 +225,14 @@ func TestLockoutBackend_LockoutStatus(t *testing.T) {
 // backend's FIDO2 verifier, and reports false when there is none.
 func TestLockoutBackend_FIDO2Delegates(t *testing.T) {
 	b, inner, _ := newLockoutFixture(t)
-	if err := inner.SetUserPIN(lockoutSOPIN, "user-pin-1234"); err != nil {
+	if err := inner.SetUserPIN(context.Background(), sealPIN(t, lockoutSOPIN), sealPIN(t, "user-pin-1234")); err != nil {
 		t.Fatal(err)
 	}
-	if !b.VerifyFIDO2Hash(ComputeFIDO2PINHash("user-pin-1234")) {
+	if !b.VerifyFIDO2Hash(fido2PINHash(t, "user-pin-1234")) {
 		t.Fatal("the decorated software backend's FIDO2 verifier must answer through the decorator")
 	}
 	plain := NewLockoutBackend(&nativeLockoutBackend{PINBackend: newProvisionBackend(t)}).(*lockoutBackend)
-	if plain.VerifyFIDO2Hash(ComputeFIDO2PINHash("user-pin-1234")) {
+	if plain.VerifyFIDO2Hash(fido2PINHash(t, "user-pin-1234")) {
 		t.Fatal("a backend with no FIDO2 verifier must answer false")
 	}
 }
@@ -238,7 +244,7 @@ func TestLockoutBackend_FIDO2Delegates(t *testing.T) {
 // state of its own to revert.
 func TestLockoutBackend_RollbackProvisionDelegates(t *testing.T) {
 	b, inner, _ := newLockoutFixture(t)
-	if err := inner.SetUserPIN(lockoutSOPIN, "user-pin-1234"); err != nil {
+	if err := inner.SetUserPIN(context.Background(), sealPIN(t, lockoutSOPIN), sealPIN(t, "user-pin-1234")); err != nil {
 		t.Fatal(err)
 	}
 	if !inner.SOPINSet() || !inner.UserPINSet() {
@@ -267,13 +273,13 @@ func TestForCaller_SeparateCounters(t *testing.T) {
 	so := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "officer", TenantID: "system"})
 
 	spendFreeFailures(t, ForCaller(anonymous, b))
-	requireLocked(t, ForCaller(anonymous, b).VerifySOPIN(lockoutSOPIN), auth.SOPINBaseBackoff)
-	if err := ForCaller(so, b).VerifySOPIN(lockoutSOPIN); err != nil {
+	requireLocked(t, ForCaller(anonymous, b).VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)), auth.SOPINBaseBackoff)
+	if err := ForCaller(so, b).VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatalf("an authenticated SO after anonymous guesses = %v, want admitted", err)
 	}
 
 	spendFreeFailures(t, ForCaller(so, b))
-	requireLocked(t, ForCaller(so, b).VerifySOPIN(lockoutSOPIN), auth.SOPINBaseBackoff)
+	requireLocked(t, ForCaller(so, b).VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)), auth.SOPINBaseBackoff)
 }
 
 // TestForCaller_UndecoratedPassesThrough: an undecorated backend is
@@ -319,23 +325,23 @@ var _ PINBackend = (*nativeLockoutBackend)(nil)
 // right PIN is admitted again.
 func TestWithLockoutClock_TheLockoutRunsOnTheInjectedClock(t *testing.T) {
 	inner := newProvisionBackend(t)
-	if err := inner.SetSOPIN("", lockoutSOPIN); err != nil {
+	if err := inner.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	clk := clocktest.NewAt(time.Unix(1_000_000, 0))
 	start := clk.Now()
 	b := NewLockoutBackend(inner, WithLockoutClock(clk))
 	spendFreeFailures(t, b)
-	requireLocked(t, b.VerifySOPIN(lockoutSOPIN), auth.SOPINBaseBackoff)
+	requireLocked(t, b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)), auth.SOPINBaseBackoff)
 	if status := b.GetLockoutStatus(); !status.IsLocked || !status.LockoutUntil.Equal(start.Add(auth.SOPINBaseBackoff)) {
 		t.Fatalf("status = %+v, want locked until the injected now plus the base backoff", status)
 	}
 	clk.Advance(auth.SOPINBaseBackoff - time.Nanosecond)
-	if err := b.VerifySOPIN(lockoutSOPIN); !errors.Is(err, ErrPINLocked) {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); !errors.Is(err, ErrPINLocked) {
 		t.Fatalf("the right PIN one tick before the injected clock passed the backoff = %v, want ErrPINLocked", err)
 	}
 	clk.Advance(time.Nanosecond)
-	if err := b.VerifySOPIN(lockoutSOPIN); err != nil {
+	if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatalf("the right PIN once the injected clock passed the backoff = %v", err)
 	}
 }
@@ -346,7 +352,7 @@ func TestWithLockoutClock_TheLockoutRunsOnTheInjectedClock(t *testing.T) {
 // consumer still shares one lockout. A nil clock keeps time.Now.
 func TestWithLockoutClock_OnlyTheFirstDecorationIsConfigured(t *testing.T) {
 	inner := newProvisionBackend(t)
-	if err := inner.SetSOPIN("", lockoutSOPIN); err != nil {
+	if err := inner.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	frozen := time.Unix(1_000_000, 0)

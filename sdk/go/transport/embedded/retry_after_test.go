@@ -31,7 +31,7 @@ import (
 // reachable through it, and a refusal naming no delay is not wrapped.
 func TestEmbedded_LockoutCarriesTheRetryDelay(t *testing.T) {
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", rekeySOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, rekeySOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	tr := newRekeyTransport(t, pins)

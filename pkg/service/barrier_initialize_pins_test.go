@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // errInitializedRead is a failure to read the initialization record.
@@ -35,9 +36,9 @@ type countingPINs struct {
 	verifies int
 }
 
-func (c *countingPINs) VerifySOPIN(p string) error {
+func (c *countingPINs) VerifySOPIN(ctx context.Context, p *secure.Secret) error {
 	c.verifies++
-	return c.PINBackend.VerifySOPIN(p)
+	return c.PINBackend.VerifySOPIN(ctx, p)
 }
 
 // TestProvisionInitializePINs_InitializedRefusedBeforePIN: over the real
@@ -54,7 +55,7 @@ func TestProvisionInitializePINs_InitializedRefusedBeforePIN(t *testing.T) {
 	_, err := plain.BarrierInitializeShamir(ctx, 2, 2, "")
 	require.NoError(t, err)
 	pins := &countingPINs{PINBackend: pintest.NewBackend(t)}
-	require.NoError(t, pins.SetSOPIN("", svcSOPIN))
+	require.NoError(t, pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
 	for _, presented := range []string{"wrong-pin-0000", svcSOPIN} {
 		require.ErrorIs(t, ProvisionInitializePINs(ctx, plain, pins, presented, ""), seal.ErrAlreadyInitialized)
 	}
@@ -90,7 +91,7 @@ func TestProvisionInitializePINs_CeremonyRefusedBeforePIN(t *testing.T) {
 	require.False(t, fresh.UserPINSet(), "a refused initialize must not provision the User PIN")
 
 	set := &countingPINs{PINBackend: pintest.NewBackend(t)}
-	require.NoError(t, set.SetSOPIN("", svcSOPIN))
+	require.NoError(t, set.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
 	require.ErrorAs(t, ProvisionInitializePINs(ctx, e.svc, set, "wrong-pin-0000", ""), &refused)
 	require.Zero(t, set.verifies, "the SO PIN must not be compared on a barrier that refuses initialize")
 }
@@ -106,7 +107,7 @@ func (unreadableBarrier) BarrierInitializePrecondition(context.Context) error {
 // say whether it is initialized is refused, never passed to the PIN check.
 func TestProvisionInitializePINs_UnreadableFailsClosed(t *testing.T) {
 	pins := &countingPINs{PINBackend: pintest.NewBackend(t)}
-	require.NoError(t, pins.SetSOPIN("", svcSOPIN))
+	require.NoError(t, pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
 	require.ErrorIs(t, ProvisionInitializePINs(context.Background(), unreadableBarrier{}, pins, svcSOPIN, ""), errInitializedRead)
 	require.Zero(t, pins.verifies)
 }

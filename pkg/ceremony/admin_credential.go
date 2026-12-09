@@ -517,7 +517,12 @@ func (s *CeremonyService) VerifyReissueSOPIN(ctx context.Context, soPIN string) 
 	s.mu.Lock()
 	pins := s.pins
 	s.mu.Unlock()
-	return pin.RequireProvisionedSOPIN(ctx, pins, soPIN)
+	sealed, err := pin.Seal(ctx, []byte(soPIN))
+	if err != nil {
+		return err
+	}
+	defer sealed.Destroy()
+	return pin.RequireProvisionedSOPIN(ctx, pins, sealed)
 }
 
 // ReissueAdminCredential re-runs the admin-credential step (go-qrdb#548) on
@@ -568,7 +573,12 @@ func (s *CeremonyService) ReissueAdminCredential(ctx context.Context, opts *Init
 	if opts != nil {
 		soPIN = opts.SOPin
 	}
-	if err := pin.RequireProvisionedSOPIN(ctx, s.pins, soPIN); err != nil {
+	sealedSO, err := pin.Seal(ctx, []byte(soPIN))
+	if err != nil {
+		return nil, err
+	}
+	defer sealedSO.Destroy()
+	if err := pin.RequireProvisionedSOPIN(ctx, s.pins, sealedSO); err != nil {
 		return nil, err
 	}
 
