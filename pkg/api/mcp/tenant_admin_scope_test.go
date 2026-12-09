@@ -33,7 +33,7 @@ func TestTenantAdmin_ArgumentNamedTenantOrUser(t *testing.T) {
 	type handlerFor func(*authtest.BindingUsers) func(*authmw.AuthMiddleware, role.RoleServicer) mcpserver.ToolHandlerFunc
 	list := func(u *authtest.BindingUsers) func(*authmw.AuthMiddleware, role.RoleServicer) mcpserver.ToolHandlerFunc {
 		return func(*authmw.AuthMiddleware, role.RoleServicer) mcpserver.ToolHandlerFunc {
-			return handleUserList(u, nil)
+			return handleUserList(u, nil, nil)
 		}
 	}
 	create := func(u *authtest.BindingUsers) func(*authmw.AuthMiddleware, role.RoleServicer) mcpserver.ToolHandlerFunc {

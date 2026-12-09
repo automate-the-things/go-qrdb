@@ -188,6 +188,12 @@ func restoreLogs(r storage.Reader) (map[LogID]logState, error) {
 		// Cloned for the same reason Restore captures its key: the slice
 		// Key() returns is not the caller's past the next iterator call.
 		key := bytes.Clone(it.Key())
+		// A seal landing between Valid and the copy leaves Key nil with
+		// the seal on Error: that is a read failure, not a corrupt table.
+		if err := it.Error(); err != nil {
+			_ = it.Close()
+			return nil, &TableReadError{Err: err}
+		}
 		id, prefix, parsed := parseLogPrefix(key)
 		if !parsed {
 			_ = it.Close()

@@ -153,8 +153,20 @@ def main():
     check(exempt(f(*[f"docs/{i}.md" for i in range(299)])), "C6 299 docs files: exempt")
 
     # D: the verdict jq
-    prog = once(r"jq -r --arg u \"\$REVIEWER\" --arg s \"\$EVENT_SHA\" '\n(.*?)'\) \|\|", gate,
-                "the verdict jq program")
+    # v5.16.0 (ruling 590): the verdict is approval_of's, over the allowlist;
+    # with REVIEW_APPROVERS empty (the Gitea value) only $REVIEWER counts,
+    # which is the verdict these cases pin (code-review-v5160-tests.py).
+    v516 = "approval_of() {" in gate
+    if v516:
+        # The gate job and the queue job after it each hold a verbatim copy.
+        progs = re.findall(r"jq -c --arg u \"\$REVIEWER\" --arg l \"\$\{REVIEW_APPROVERS:-\}\" --arg s \"\$2\" --arg a \"\$3\" '\n(.*?)' <<<\"\$1\"",
+                           gate, re.S)
+        if not progs or len(set(progs)) != 1:
+            fatal(f"the verdict jq program: {len(progs)} copies, {len(set(progs))} distinct, want 1 distinct")
+        prog = progs[0]
+    else:
+        prog = once(r"jq -r --arg u \"\$REVIEWER\" --arg s \"\$EVENT_SHA\" '\n(.*?)'\) \|\|", gate,
+                    "the verdict jq program")
     H, O, U = "a" * 40, "b" * 40, "codex[bot]"
 
     def rv(state, sha=H, user=U, t="2026-11-13T22:00:00Z", i=1, dismissed=None):
@@ -164,7 +176,9 @@ def main():
         return r
 
     def verdict(reviews):
-        out = subprocess.run(["jq", "-r", "--arg", "u", U, "--arg", "s", H, prog],
+        args = (["jq", "-r", "--arg", "u", U, "--arg", "l", "", "--arg", "s", H, "--arg", "a", "row-author",
+                 prog + " | .state"] if v516 else ["jq", "-r", "--arg", "u", U, "--arg", "s", H, prog])
+        out = subprocess.run(args,
                              input=json.dumps(reviews), capture_output=True, text=True, check=False)
         if out.returncode != 0:
             fatal(f"jq exit {out.returncode}: {out.stderr.strip()}")
@@ -193,7 +207,8 @@ def main():
     # fail) before its echo.
     arms = [a.strip() for a in re.split(r"\n(?=            \S)", "\n" + case.strip("\n")) if a.strip()]
     check(len(arms) == 3 and arms[0].startswith("APPROVED)")
-          and arms[0].endswith('echo "$REVIEWER approved $EVENT_SHA." ;;')
+          and (arms[0].endswith('echo "$REVIEWER approved $EVENT_SHA." ;;')
+               or arms[0].endswith('echo "$who approved $EVENT_SHA." ;;'))
           and all("fail " in a for a in arms[1:]) and arms[2].startswith("*)"),
           "E2 only APPROVED is green; REQUEST_CHANGES and everything else fail")
     check(script.rstrip().endswith("esac"), "E3 nothing runs after the verdict case")

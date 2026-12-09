@@ -659,20 +659,27 @@ export class WailsClient implements Client {
             promoteMember: async (shardId: number, replicaId: number): Promise<void> => {
                 await b.PromoteMember(shardId, replicaId);
             },
-            addObserver: async (): Promise<void> => {
-                throw new NotImplementedError('admin.addObserver');
+            addObserver: async (
+                shardId: number,
+                replicaId: number,
+                raftAddr: string,
+                identity?: string,
+            ): Promise<void> => {
+                await b.AddObserver(shardId, replicaId, raftAddr, identity ?? '');
             },
-            transferLeadership: async (): Promise<void> => {
-                throw new NotImplementedError('admin.transferLeadership');
+            transferLeadership: async (shardId: number, replicaId: number): Promise<void> => {
+                await b.TransferLeadership(shardId, replicaId);
             },
-            startShard: async (_req: StartShardRequest): Promise<void> => {
-                throw new NotImplementedError('admin.startShard');
+            startShard: async (req: StartShardRequest): Promise<void> => {
+                // StartShardRequest's json tags are snake_case (shard_id,
+                // replica_id, members, join); members keys are replica IDs.
+                await b.StartShard(toSnake(req));
             },
-            stopShard: async (): Promise<void> => {
-                throw new NotImplementedError('admin.stopShard');
+            stopShard: async (shardId: number): Promise<void> => {
+                await b.StopShard(shardId);
             },
-            stateHashes: async (): Promise<StateHashesResponse> => {
-                throw new NotImplementedError('admin.stateHashes');
+            stateHashes: async (shardIds?: readonly number[]): Promise<StateHashesResponse> => {
+                return fromSnake<StateHashesResponse>(await b.StateHashes(shardIds ?? []));
             },
             capabilities: async (): Promise<CapabilitiesResponse> => {
                 return b.Capabilities() as Promise<CapabilitiesResponse>;

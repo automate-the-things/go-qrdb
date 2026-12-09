@@ -88,6 +88,12 @@ func (s *tenantBarrierKVStore) PutAllIfUnchanged(ctx context.Context, guardKey s
 	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
+// HasGuardedBatch reports whether the tenant barrier under the store can
+// apply a guarded batch.
+func (s *tenantBarrierKVStore) HasGuardedBatch() bool {
+	return s.barrier.HasGuardedBatch()
+}
+
 // PutAllIfAllUnchanged encrypts every write with the tenant DEK and applies
 // them atomically, only while every guard's key still holds its expected
 // value (nil: absent). A tenant's home store on a standalone node is this
