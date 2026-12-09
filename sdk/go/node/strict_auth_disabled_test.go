@@ -136,12 +136,22 @@ func TestNode_AuthDisabled_StrictFloorVerbRefused(t *testing.T) {
 			client := n.Client()
 			require.NotNil(t, client)
 
-			_, err := client.Tenants().SetClusterIsolationPolicy(ctx, string(tenant.ClusterIsolationPolicyStrict))
+			// A FIPS 140-3 node sets the strict floor at boot, so the floor
+			// the verb must leave alone is read first. Outside FIPS nothing
+			// set it, so a strict floor after the verb could only be the
+			// verb's write.
+			before, err := n.Services().Tenant.ClusterIsolationPolicy(ctx)
+			require.NoError(t, err)
+			if !fipsEnabled() {
+				require.NotEqual(t, tenant.ClusterIsolationPolicyStrict, before, "outside FIPS the boot sets no strict floor")
+			}
+
+			_, err = client.Tenants().SetClusterIsolationPolicy(ctx, string(tenant.ClusterIsolationPolicyStrict))
 			require.Error(t, err)
 			require.Containsf(t, err.Error(), "authentication disabled", "SetClusterIsolationPolicy(strict) = %v; want the auth-disabled refusal", err)
 			floor, err := n.Services().Tenant.ClusterIsolationPolicy(ctx)
 			require.NoError(t, err)
-			require.NotEqual(t, tenant.ClusterIsolationPolicyStrict, floor, "a refused verb leaves the floor")
+			require.Equal(t, before, floor, "a refused verb leaves the floor")
 		})
 	}
 }
