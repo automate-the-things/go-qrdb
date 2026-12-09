@@ -1,5 +1,6 @@
 # actionlint-template: v5. Self-hosted runner labels for actionlint.
 self-hosted-runner:
   labels:
+    - claude
     - codex
     - qwen
