@@ -13,7 +13,7 @@ func TestUpdateTenant_RegistrationModeSetInheritAndRefusals(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, _ := fx.new(t)
 			ctx := context.Background()
-			if _, err := svc.CreateTenant(ctx, "t-reg", "Reg", ""); err != nil {
+			if _, err := svc.CreateTenant(ctx, "t-reg", "Reg", "", testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			got, err := svc.GetTenant(ctx, "t-reg")
