@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package lifecycle
+package localengine
 
 import (
 	"context"
@@ -40,13 +40,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
-// local.go is the canonical raft-free storage/engine composition shared by
-// every LocalBackend composition root: the qrdbd daemon's mode:standalone
-// branch, sdk/go/node.NewStandaloneNode, and the SDK's embedded transport.
-// Keeping it here (the same package that composes the service graph over
-// the resulting engine) prevents the three roots from drifting.
+// Package localengine is the canonical raft-free storage/engine composition
+// shared by every LocalBackend composition root: the qrdbd daemon's
+// mode:standalone branch, sdk/go/node.NewStandaloneNode, the SDK's embedded
+// transport, and pkg/server's per-tenant home engines (LocalHomeEngines).
+// Keeping one copy prevents the roots from drifting; it lives outside
+// pkg/server/lifecycle so pkg/server can build a tenant's home through it.
 
-// NewLocalStorage creates the node-local storage backend for a raft-free
+// NewStorage creates the node-local storage backend for a raft-free
 // composition and returns its storage interface. No raw Pebble handle leaves the store:
 // every read and write goes through the store's seal gate. enc is the at-rest encryption every on-disk backend writes
 // through: the pebble backend installs its file system and the file backend
@@ -63,7 +64,7 @@ import (
 // CacheSize, WALDir and MaxOpenFiles, a zero value keeping
 // pebbleStorage.DefaultConfig's.
 //
-// Before it creates anything, the lock file included, NewLocalStorage runs
+// Before it creates anything, the lock file included, NewStorage runs
 // read-only checks and refuses: a persistent backend with no data directory;
 // a path the backend writes that is, or lies inside, another backend's store
 // root under dataDir (storage.wal_dir for pebble and objstore, and the local
@@ -75,7 +76,7 @@ import (
 // opens, so of two concurrent first opens of different backends exactly one
 // creates its store. The lock file holds no data and names no backend, so it
 // is not a store marker.
-func NewLocalStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
+func NewStorage(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory, database.BackendFile, database.BackendObjstore, database.BackendPebble:
 	default:
@@ -179,7 +180,7 @@ func localStorePaths(backendType database.BackendType, dataDir string, storageCf
 }
 
 // openLocalBackend opens backendType's node store under dataDir. Only
-// NewLocalStorage calls it, after its checks.
+// NewStorage calls it, after its checks.
 func openLocalBackend(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory:
@@ -214,7 +215,7 @@ func openLocalBackend(backendType database.BackendType, dataDir string, enc *atr
 
 // NodeStoreBackend names the objstore node store's backend, which its type
 // (a Pebble store over a bucket) does not (nodestore.BackendOf).
-func (s *objstoreLSMStorage) NodeStoreBackend() database.BackendType {
+func (s *ObjstoreLSMStorage) NodeStoreBackend() database.BackendType {
 	return database.BackendObjstore
 }
 
@@ -278,7 +279,7 @@ func resolveObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (
 	return provider, settings
 }
 
-// NewLocalEngine creates the store engine for a raft-free composition. Every
+// NewEngine creates the store engine for a raft-free composition. Every
 // backend -- memory, file, pebble and objstore alike -- composes the
 // MVCC-capable engine: secondary indexes and time series are storage-backed
 // (pkg/index.StoragePebbleIndex, pkg/timeseries.Storage), so they work
@@ -292,16 +293,16 @@ func resolveObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (
 // nothing ever writes to — watches then "work" but never deliver.
 //
 // lr is the node's lessor and MUST be the same instance the composer runs the
-// expiry sweeper over (lease.Lessor.RunExpiry, see StartLocalLeaseExpiry):
+// expiry sweeper over (lease.Lessor.RunExpiry, see StartLeaseExpiry):
 // the engine rebuilds the durable leases into it on open, and an engine whose
 // lessor nothing sweeps grants leases whose keys are never deleted.
 //
-// LocalEngineKeepsLeases reports whether the engine NewLocalEngine composes
+// EngineKeepsLeases reports whether the engine NewEngine composes
 // for backendType keeps leases. Every backend now composes the MVCC-capable
 // engine, which always does; the predicate stays so the composers that gate
 // lease-backed features on it -- the volume-pool health Reporter among them --
 // do not need their own copy of this reasoning.
-func LocalEngineKeepsLeases(_ database.BackendType) bool {
+func EngineKeepsLeases(_ database.BackendType) bool {
 	return true
 }
 
@@ -316,7 +317,7 @@ func LocalEngineKeepsLeases(_ database.BackendType) bool {
 // handler itself has no notion of "standalone" and would otherwise refuse
 // every protocol.OpAuditAppend this composition root receives with
 // *statemachine.ServiceNotConfiguredError.
-func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
+func NewEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
 	mvccOpts := []engine.MVCCOption{engine.WithMVCCLogs(vlog.NewChain())}
 	if lr != nil {
 		mvccOpts = append(mvccOpts, engine.WithMVCCLessor(lr))
@@ -339,7 +340,7 @@ func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub,
 	return eng, nil
 }
 
-// StartLocalLeaseExpiry starts the lease-expiry sweeper of a raft-free
+// StartLeaseExpiry starts the lease-expiry sweeper of a raft-free
 // composition. The sweeper also stops when ctx is cancelled.
 //
 // A standalone node is the only replica of its data, so it is always the one
@@ -358,7 +359,7 @@ func NewLocalEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub,
 //
 // It starts nothing, and returns a no-op stop, when lr or leaseSvc is nil (a
 // composition without leases).
-func StartLocalLeaseExpiry(ctx context.Context, lr *lease.Lessor, leaseSvc service.LeaseServicer, logger *slog.Logger) (stop func()) {
+func StartLeaseExpiry(ctx context.Context, lr *lease.Lessor, leaseSvc service.LeaseServicer, logger *slog.Logger) (stop func()) {
 	if lr == nil || leaseSvc == nil {
 		return func() {}
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -47,7 +48,7 @@ func TestBuildServices_StandalonePebbleRefusesCredentialReadsWhenSealed(t *testi
 	// Encrypted Pebble with an enabled Encryptor in Infra: the composition
 	// that puts the credential records on the data plane behind the gate.
 	enc := atrest.New(barrier)
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}

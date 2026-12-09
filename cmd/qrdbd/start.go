@@ -68,6 +68,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -1492,7 +1493,7 @@ func runStart(f *startFlags) (err error) {
 	// A standalone node refuses a raft entry, or a data directory holding
 	// another backend's node store, before it claims the run mode, resolves
 	// TLS, opens the audit trail or waits for unseal: the preflight reads the
-	// store roots and writes nothing (lifecycle.CheckNodeStoreBackend), so a refused
+	// store roots and writes nothing (localengine.CheckNodeStoreBackend), so a refused
 	// daemon neither leaves files behind nor waits for an operator.
 	// NewLocalStorage checks again, under the data-directory lock, at the open.
 	if f.mode == capabilities.ModeStandalone {
@@ -1500,7 +1501,7 @@ func runStart(f *startFlags) (err error) {
 		if perr != nil {
 			return perr
 		}
-		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
+		if perr := localengine.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
 			return perr
 		}
 	}
@@ -1784,7 +1785,22 @@ func runStart(f *startFlags) (err error) {
 			if volRegErr != nil {
 				return volRegErr
 			}
-			openVolumes, volumePoolRows := lifecycle.OpenConfiguredVolumes(sigCtx, nodeID, f.storageConfig.VolumePools, volumeRegistry, slog.Default())
+			// Every tenant's data root is placed in a pool: a node whose
+			// storage.volume_pools names none serves the built-in pool
+			// "node" at <data_dir>/tenants (row #1729). A node with the
+			// seal disabled has no barrier registry to place a tenant
+			// through and keeps the configured list (open question Q2).
+			volumePools := f.storageConfig.VolumePools
+			nodePoolBuiltIn := false
+			if sealSub != nil && sealSub.BarrierRegistry != nil {
+				pools, npErr := lifecycle.NodeVolumePools(f.dataDir, f.storageConfig.VolumePools)
+				if npErr != nil {
+					return npErr
+				}
+				nodePoolBuiltIn = len(f.storageConfig.VolumePools) == 0 && len(pools) > 0
+				volumePools = pools
+			}
+			openVolumes, volumePoolRows := lifecycle.OpenConfiguredVolumes(sigCtx, nodeID, volumePools, volumeRegistry, slog.Default())
 			defer lifecycle.CloseOpenedVolumes(context.Background(), volumePoolRows, slog.Default())
 			// Owner ruling 2026-10-06: a volume pool that fails to open at
 			// boot fails qrdbd start outright by default, naming every
@@ -1829,7 +1845,7 @@ func runStart(f *startFlags) (err error) {
 				// operator unseal never reaches that later attach at all, so
 				// a test naming BOTH seal and a volume pool configured
 				// together observes the wiring here.
-				if len(f.storageConfig.VolumePools) > 0 && volumePoolAttached != nil {
+				if len(volumePools) > 0 && volumePoolAttached != nil {
 					volumePoolAttached()
 				}
 			}
@@ -1922,7 +1938,7 @@ func runStart(f *startFlags) (err error) {
 
 			// Run-mode branch: raft mode constructs the QuicRaft host; mode
 			// "standalone" composes the canonical raft-free data plane
-			// (lifecycle.NewLocalStorage/NewLocalEngine -> backend.LocalBackend)
+			// (localengine.NewStorage/NewLocalEngine -> backend.LocalBackend)
 			// shared with sdk/go/node.NewStandaloneNode. host stays nil in
 			// standalone and every raft-only stage below is guarded on it.
 			standalone := f.mode == capabilities.ModeStandalone
@@ -1952,11 +1968,11 @@ func runStart(f *startFlags) (err error) {
 				// backend's node store (*StoreBackendMismatchError) before
 				// it creates anything; runStart returns it, so the process
 				// exits non-zero.
-				stg, lerr := lifecycle.NewLocalStorage(localBackend, f.dataDir, enc, f.storageConfig)
+				stg, lerr := localengine.NewStorage(localBackend, f.dataDir, enc, f.storageConfig)
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := lifecycle.NewLocalEngine(localBackend, stg, watchHub, lr)
+				eng, lerr := localengine.NewEngine(localBackend, stg, watchHub, lr)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
@@ -2056,6 +2072,17 @@ func runStart(f *startFlags) (err error) {
 				}
 				volumeCatalog = catalog
 				barrierRegistry.Attach(seal.WithVolumeAllocator(catalog))
+				if nodePoolBuiltIn {
+					// The system shard may have no leader yet at this point
+					// of boot: record the built-in pool in the background,
+					// retrying until the catalog takes the write.
+					go func() {
+						if err := lifecycle.RecordNodePool(sigCtx, catalog, slog.Default()); err != nil {
+							slog.Default().Warn("volume pool: built-in pool not recorded in the catalog",
+								slog.String("pool", lifecycle.NodePoolName), slog.Any("error", err))
+						}
+					}()
+				}
 				if volumePoolAttached != nil {
 					volumePoolAttached()
 				}
@@ -2622,7 +2649,7 @@ func runStart(f *startFlags) (err error) {
 			// which do genuinely require the shard to be serving. A
 			// standalone node on an engine that keeps no leases (file,
 			// objstore) has nothing to publish the report on.
-			if barrierRegistry != nil && (!standalone || lifecycle.LocalEngineKeepsLeases(localBackend)) {
+			if barrierRegistry != nil && (!standalone || localengine.EngineKeepsLeases(localBackend)) {
 				if mvccSvc != nil && leaseSvc != nil {
 					reporter, repErr := volume.NewReporter(mvccSvc, leaseSvc, nodeID, volume.WithReporterSealProbe(nodeSeal))
 					if repErr != nil {
@@ -3318,13 +3345,13 @@ func runStart(f *startFlags) (err error) {
 			// correct across elections and a no-op on followers. Skipped when the lease
 			// service is absent (embeddable deployments without lease support).
 			// A standalone daemon is the only replica, so it always sweeps
-			// (lifecycle.StartLocalLeaseExpiry). stopLeaseExpiry waits for the
+			// (localengine.StartLeaseExpiry). stopLeaseExpiry waits for the
 			// sweeper to exit; the shutdown path calls it before closing the
 			// backend the sweeper revokes through, and the defer covers every
 			// other exit (it is idempotent).
 			stopLeaseExpiry := func() {}
 			if standalone {
-				stopLeaseExpiry = lifecycle.StartLocalLeaseExpiry(bootCtx, lr, leaseSvc, slog.Default())
+				stopLeaseExpiry = localengine.StartLeaseExpiry(bootCtx, lr, leaseSvc, slog.Default())
 				defer stopLeaseExpiry()
 			} else if leaseSvc != nil && host != nil {
 				expiryOpts, err := service.LeaseExpiryOptions(svcHost, shard.ShardKV, f.leaseConfig)
