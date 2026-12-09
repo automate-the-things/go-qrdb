@@ -30,7 +30,7 @@ func TestCreateTenant_Barrier_SelfManaged_StaysSealed(t *testing.T) {
 	svc, reg := newTestService(t)
 	ctx := context.Background()
 
-	info, err := svc.CreateTenant(ctx, "self-barrier", "Self Barrier", IsolationBarrier)
+	info, err := svc.CreateTenant(ctx, "self-barrier", "Self Barrier", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(barrier, self): %v", err)
 	}
@@ -63,7 +63,7 @@ func TestCreateTenant_Barrier_SystemManaged_AutoUnsealed(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	info, err := svc.CreateTenant(ctx, "auto-barrier", "Auto Barrier", IsolationBarrier, WithBarrierAutoUnseal(true))
+	info, err := svc.CreateTenant(ctx, "auto-barrier", "Auto Barrier", IsolationBarrier, WithBarrierAutoUnseal(true), testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(barrier, auto): %v", err)
 	}
@@ -86,7 +86,7 @@ func TestCreateTenant_Barrier_SystemManaged_AutoUnsealed(t *testing.T) {
 // system-managed barrier mode is entitlement-gated for IsolationBarrier too.
 func TestCreateTenant_Barrier_SystemManaged_DeniedWithoutEntitlement(t *testing.T) {
 	svc, _ := newTestService(t) // default entitlements: system-managed NOT allowed
-	_, err := svc.CreateTenant(context.Background(), "nope-barrier", "Nope", IsolationBarrier, WithBarrierAutoUnseal(true))
+	_, err := svc.CreateTenant(context.Background(), "nope-barrier", "Nope", IsolationBarrier, WithBarrierAutoUnseal(true), testFirstAdmin())
 	if err == nil {
 		t.Fatal("expected entitlement error for system-managed barrier, got nil")
 	}
