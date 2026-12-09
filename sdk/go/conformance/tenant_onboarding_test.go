@@ -22,14 +22,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 
-	"google.golang.org/grpc/codes"
-
-	mcpwire "github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
-	quicwire "github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
@@ -548,16 +543,11 @@ func TestTenantOnboarding_DedicatedTenantAdminInitializesItsBarrier(t *testing.T
 	for _, tk := range remoteTransports {
 		t.Run(string(tk), func(t *testing.T) {
 			c := bootOnboardingCell(t, tk)
-			// A strict tenant's pending admin lives only in its home store
-			// (owner question 443 Q2, option b), and this tenant's home is
-			// sealed until its admin initializes it. Under a strict cluster
-			// floor -- every FIPS 140-3 node sets one at boot -- the new
-			// tenant is strict, so the create is refused and nothing below
-			// can run; elsewhere the admin is onboarded as before.
-			floor, err := c.operator.Tenants().GetClusterIsolationPolicy(boundedCtx(t))
-			if err != nil {
-				t.Fatalf("%s: read the cluster isolation floor: %v", tk, err)
-			}
+			// Under a strict cluster floor -- every FIPS 140-3 node sets one
+			// at boot -- the new tenant is strict and its home is sealed
+			// until this admin initializes it; the admin then waits on the
+			// platform store as username and key fingerprint only (ruling
+			// 1888, QR-1a (c)), and the flow below is the same.
 			keyPEM, csrPEM, err := certtest.NewCSR("vera")
 			if err != nil {
 				t.Fatalf("new CSR: %v", err)
@@ -568,10 +558,6 @@ func TestTenantOnboarding_DedicatedTenantAdminInitializesItsBarrier(t *testing.T
 				AdminUsername: "vera",
 				AdminCSRPEM:   string(csrPEM),
 			}))
-			if floor == string(tenant.ClusterIsolationPolicyStrict) {
-				wantStrictSealedHomeRefusal(t, c, tk, "vault", err)
-				return
-			}
 			if err != nil {
 				t.Fatalf("%s: create a barrier-isolated tenant with an admin CSR: %v", tk, err)
 			}
@@ -630,18 +616,18 @@ func TestTenantOnboarding_DedicatedTenantAdminInitializesItsBarrier(t *testing.T
 	}
 }
 
-// TestTenantOnboarding_StrictBarrierTenantAdminCSRRefused proves, in every
-// build, the decided home of a strict tenant's pending admin (owner question
-// 443 Q2, option b: the tenant's home store only, never the system store): a
-// strict barrier-isolated tenant's home is sealed until its first admin
-// initializes it, so a create that names an admin is refused as a failed
-// precondition on every transport and leaves no tenant behind.
+// TestTenantOnboarding_StrictBarrierTenantAdminWaitsForItsSetup proves, in
+// every build, where a strict tenant's first admin waits (ruling 1888,
+// QR-1a (c)): the strict barrier-isolated tenant's home is sealed until its
+// first admin initializes it, so the create keeps that admin on the platform
+// store as username and key fingerprint only, the admin's barrier init is
+// admitted for that key alone, and the account then exists in the tenant.
 //
 // The SDK's CreateTenantRequest carries no per-tenant isolation policy (a
 // tenant opts in to strict by UpdateTenant, after it exists), so the tenant
 // is made strict at create by the cluster floor, the way a FIPS 140-3 node
 // makes every tenant strict.
-func TestTenantOnboarding_StrictBarrierTenantAdminCSRRefused(t *testing.T) {
+func TestTenantOnboarding_StrictBarrierTenantAdminWaitsForItsSetup(t *testing.T) {
 	for _, tk := range remoteTransports {
 		t.Run(string(tk), func(t *testing.T) {
 			c := bootOnboardingCell(t, tk)
@@ -652,63 +638,31 @@ func TestTenantOnboarding_StrictBarrierTenantAdminCSRRefused(t *testing.T) {
 			if err != nil || floor != string(tenant.ClusterIsolationPolicyStrict) {
 				t.Fatalf("%s: cluster isolation floor = %q, %v; want %q", tk, floor, err, tenant.ClusterIsolationPolicyStrict)
 			}
-			_, csrPEM, err := certtest.NewCSR("vera")
+			keyPEM, csrPEM, err := certtest.NewCSR("vera")
 			if err != nil {
 				t.Fatalf("new CSR: %v", err)
 			}
-			_, err = c.operator.Tenants().CreateTenant(boundedCtx(t), withTenantSO(t, &transport.CreateTenantRequest{
+			resp, err := c.operator.Tenants().CreateTenant(boundedCtx(t), withTenantSO(t, &transport.CreateTenantRequest{
 				ID: "vault", Name: "Vault",
 				IsolationType: transport.TenantIsolationBarrier,
 				AdminUsername: "vera",
 				AdminCSRPEM:   string(csrPEM),
 			}))
-			wantStrictSealedHomeRefusal(t, c, tk, "vault", err)
+			if err != nil {
+				t.Fatalf("%s: create a strict tenant with a sealed home and an admin CSR: %v", tk, err)
+			}
+			if !resp.Admin.AwaitsBarrierInit || resp.Admin.CertPEM == "" {
+				t.Fatalf("%s: the strict tenant's admin must be issued now and created at barrier init: %+v", tk, resp.Admin)
+			}
+			vera := c.mustLogin(t, []byte(resp.Admin.CertPEM), keyPEM)
+			if _, err := vera.Tenants().TenantBarrierInit(boundedCtx(t), &transport.TenantBarrierInitRequest{
+				TenantID: "vault", Strategy: "passphrase", Passphrase: []byte("correct horse battery staple"),
+				Signer: pemSigner(t, []byte(resp.Admin.CertPEM), keyPEM),
+			}); err != nil {
+				t.Fatalf("%s: the waiting admin could not initialize its strict tenant's barrier: %v", tk, err)
+			}
+			assertAdminOf(t, tk, c.mustLogin(t, []byte(resp.Admin.CertPEM), keyPEM), "vault")
 		})
-	}
-}
-
-// wantStrictSealedHomeRefusal asserts err is the refusal of a strict
-// tenant's pending account because its home store is sealed
-// (lifecycle.StrictTenantPendingAccountError, class FailedPrecondition), in
-// the status encoding of tk's own wire, and that the refused create left no
-// tenant id behind. Each transport encodes FailedPrecondition in its own
-// vocabulary (see wantPlaintextRestoreRefusal): REST as 409 Conflict, gRPC
-// and the Unix socket as codes.FailedPrecondition, QUIC and MCP in their own
-// wire codes. A bare err != nil, or the retryable unavailable a sealed store
-// alone would report, would not prove the decided refusal.
-func wantStrictSealedHomeRefusal(t *testing.T, c *onboardingCell, tk transportKind, id string, err error) {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("%s: a strict tenant whose home is sealed was created with an admin", tk)
-	}
-	wantByTransport := map[transportKind]int{
-		restTransport: http.StatusConflict,
-		grpcTransport: int(codes.FailedPrecondition),
-		unixTransport: int(codes.FailedPrecondition),
-		quicTransport: int(quicwire.StatusFailedPrecondition),
-		mcpTransport:  int(mcpwire.CodeFailedPrecondition),
-	}
-	want, ok := wantByTransport[tk]
-	if !ok {
-		t.Fatalf("%s: no expected FailedPrecondition status registered for this transport", tk)
-	}
-	// Walk the whole chain: a transport may wrap the status-carrying
-	// *transport.RequestError in an outer one with no status of its own.
-	classified := false
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if reqErr, ok := e.(*transport.RequestError); ok && reqErr.StatusCode == want {
-			classified = true
-			break
-		}
-	}
-	if !classified {
-		t.Fatalf("%s: create = %T %v; want a *transport.RequestError carrying status %d (FailedPrecondition)", tk, err, err, want)
-	}
-	if !strings.Contains(err.Error(), "home store is sealed") {
-		t.Fatalf("%s: create = %v; want the strict tenant's sealed-home refusal", tk, err)
-	}
-	if _, gerr := c.n.Services().Tenant.GetTenant(boundedCtx(t), id); !errors.Is(gerr, tenant.ErrTenantNotFound) {
-		t.Fatalf("%s: GetTenant(%q) after the refused create = %v; want tenant.ErrTenantNotFound", tk, id, gerr)
 	}
 }
 

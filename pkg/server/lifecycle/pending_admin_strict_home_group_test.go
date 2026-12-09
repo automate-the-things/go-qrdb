@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -51,8 +52,14 @@ func (s strictRaftTenant) GetTenant(ctx context.Context, tenantID string) (*tena
 // "beta" a prefix tenant. It returns the node and acme's home group store.
 func strictHomeGroupNode(t *testing.T, unsealed bool, homeErr error) (*Node, *mapKVServicer) {
 	t.Helper()
+	return strictHomeGroupNodeOn(t, newHomeRegistry(t), unsealed, homeErr)
+}
+
+// strictHomeGroupNodeOn is strictHomeGroupNode over the caller's barrier
+// registry, so a test can set up acme's barrier after the node is built.
+func strictHomeGroupNodeOn(t *testing.T, reg *seal.BarrierRegistry, unsealed bool, homeErr error) (*Node, *mapKVServicer) {
+	t.Helper()
 	ctx := context.Background()
-	reg := newHomeRegistry(t)
 	if unsealed {
 		strategy, err := seal.NewSoftwareStrategy(ctx, []byte("acme-passphrase"))
 		if err != nil {
@@ -160,33 +167,88 @@ func TestPendingAccountStores_NonStrictTenantOnPlatform(t *testing.T) {
 // tenant at onboarding), so the record is refused and named, never written to
 // platform storage.
 func TestPendingAccountStores_StrictTenantHomeUnreachableFailsClosed(t *testing.T) {
+	ctx := context.Background()
 	down := errors.New("home group down")
-	for name, tc := range map[string]struct {
-		unsealed bool
-		homeErr  error
-		cause    error
-	}{
-		"home group down": {unsealed: true, homeErr: down, cause: down},
-		"barrier sealed":  {unsealed: false, cause: tenant.ErrTenantSealed},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			n, group := strictHomeGroupNode(t, tc.unsealed, tc.homeErr)
-			platform := kvstore.NewMemoryKVStore()
-			admins, sos := n.newPendingAccountStores(platform)
-			for account, s := range map[string]tenantadmin.Store{"admin": admins, "security officer": sos} {
-				err := s.Create(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp"})
-				var refused *StrictTenantPendingAccountError
-				if !errors.As(err, &refused) || refused.TenantID != "acme" || refused.Account != account || !errors.Is(err, tc.cause) {
-					t.Fatalf("%s Create = %v; want *StrictTenantPendingAccountError for acme wrapping %v", account, err, tc.cause)
-				}
-			}
-			if got, err := tenantadmin.NewKVStore(platform).Get(ctx, "acme"); err != nil || got != nil {
-				t.Fatalf("platform storage holds the refused pending admin (%+v, err=%v)", got, err)
-			}
-			if keys := group.keysWithPrefix(""); len(keys) != 0 {
-				t.Fatalf("the refused record reached the home group: %v", keys)
-			}
-		})
+	n, group := strictHomeGroupNode(t, true, down)
+	platform := kvstore.NewMemoryKVStore()
+	admins, sos := n.newPendingAccountStores(platform)
+	for account, s := range map[string]tenantadmin.Store{"admin": admins, "security officer": sos} {
+		err := s.Create(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp"})
+		var refused *StrictTenantPendingAccountError
+		if !errors.As(err, &refused) || refused.TenantID != "acme" || refused.Account != account || !errors.Is(err, down) {
+			t.Fatalf("%s Create = %v; want *StrictTenantPendingAccountError for acme wrapping %v", account, err, down)
+		}
+	}
+	if got, err := tenantadmin.NewKVStore(platform).Get(ctx, "acme"); err != nil || got != nil {
+		t.Fatalf("platform storage holds the refused pending admin (%+v, err=%v)", got, err)
+	}
+	if keys := group.keysWithPrefix(""); len(keys) != 0 {
+		t.Fatalf("the refused record reached the home group: %v", keys)
+	}
+}
+
+// TestPendingAccountStores_StrictTenantSealedHomeWaitsThenMovesHome: on a
+// raft node, a strict tenant whose barrier is sealed keeps its pending
+// accounts on platform storage as username and fingerprint only (ruling
+// 1888, QR-1a (c)); once the barrier is set up, the first read moves each
+// into the home group and deletes the platform record.
+func TestPendingAccountStores_StrictTenantSealedHomeWaitsThenMovesHome(t *testing.T) {
+	ctx := context.Background()
+	reg := newHomeRegistry(t)
+	n, group := strictHomeGroupNodeOn(t, reg, false, nil)
+	platform := kvstore.NewMemoryKVStore()
+	admins, sos := n.newPendingAccountStores(platform)
+	type stores struct{ routed, platform tenantadmin.Store }
+	all := map[string]stores{
+		"admin":            {admins, tenantadmin.NewKVStore(platform)},
+		"security officer": {sos, tenantadmin.NewSOKVStore(platform)},
+	}
+	for name, s := range all {
+		full := &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp", NotAfter: time.Now().Add(time.Hour), Serial: "0a"}
+		if err := s.routed.Create(ctx, "acme", full); err != nil {
+			t.Fatalf("%s Create with the barrier sealed = %v; want the account waiting on platform storage", name, err)
+		}
+		got, err := s.platform.Get(ctx, "acme")
+		if err != nil || got == nil || got.Username != "acme-admin" || got.Thumbprint != "tp" || !got.NotAfter.IsZero() || got.Serial != "" {
+			t.Fatalf("platform %s record = %+v, %v; want username and fingerprint only", name, got, err)
+		}
+	}
+	if keys := group.keysWithPrefix(""); len(keys) != 0 {
+		t.Fatalf("a sealed home group was written: %v", keys)
+	}
+	// An undo of the create while sealed clears the waiting record.
+	if deleted, err := admins.Delete(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp", Serial: "0a"}); err != nil || !deleted {
+		t.Fatalf("admin Delete while sealed = %v, %v; want true, nil", deleted, err)
+	}
+	if err := admins.Create(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp"}); err != nil {
+		t.Fatalf("admin re-Create while sealed: %v", err)
+	}
+
+	// The tenant's encryption is set up.
+	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("acme-passphrase"))
+	if err != nil {
+		t.Fatalf("NewSoftwareStrategy: %v", err)
+	}
+	tb, err := reg.RegisterTenant(ctx, "acme", seal.NewMemoryBackend(), seal.BarrierConfig{}, strategy)
+	if err != nil {
+		t.Fatalf("RegisterTenant: %v", err)
+	}
+	if err := tb.Barrier().Initialize(ctx, seal.MustCredentials(ctx, []byte("acme-passphrase"))); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	for name, s := range all {
+		got, err := s.routed.Get(ctx, "acme")
+		if err != nil || got == nil || got.Username != "acme-admin" || got.Thumbprint != "tp" {
+			t.Fatalf("%s Get after setup = %+v, %v; want the moved record", name, got, err)
+		}
+		if left, err := s.platform.Get(ctx, "acme"); err != nil || left != nil {
+			t.Fatalf("platform storage still holds the %s record after the move (%+v, err=%v)", name, left, err)
+		}
+		if deleted, err := s.routed.Delete(ctx, "acme", got); err != nil || !deleted {
+			t.Fatalf("%s Delete from the home group = %v, %v; want true, nil", name, deleted, err)
+		}
+	}
+	if keys := group.keysWithPrefix(""); len(keys) != 0 {
+		t.Fatalf("the home group still holds pending records after the completion's deletes: %v", keys)
 	}
 }

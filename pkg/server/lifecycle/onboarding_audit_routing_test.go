@@ -43,6 +43,15 @@ const (
 // one strict and one inherit raft tenant with unsealed homes.
 func buildOnboardingAuditNode(t *testing.T) (*lifecycle.Node, audit.AuditLogger) {
 	t.Helper()
+	node, local, _ := buildOnboardingAuditNodeWithRegistry(t)
+	return node, local
+}
+
+// buildOnboardingAuditNodeWithRegistry is buildOnboardingAuditNode that also
+// returns the node's tenant barrier registry, for a test that initializes a
+// sealed tenant's barrier itself.
+func buildOnboardingAuditNodeWithRegistry(t *testing.T) (*lifecycle.Node, audit.AuditLogger, *seal.BarrierRegistry) {
+	t.Helper()
 	host := newLocalHost()
 	t.Cleanup(func() { _ = host.Close() })
 	hub := watch.NewHub()
@@ -94,7 +103,7 @@ func buildOnboardingAuditNode(t *testing.T) (*lifecycle.Node, audit.AuditLogger)
 			t.Fatalf("InitializeTenant(%s): %v", id, err)
 		}
 	}
-	return node, local
+	return node, local, registry
 }
 
 // onboardEvent is the identifying tenant onboarding event: it names the
