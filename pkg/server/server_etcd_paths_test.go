@@ -18,11 +18,11 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
 	"net"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
@@ -59,12 +59,19 @@ func raftDB(etcdCfg *database.EtcdConfig) database.DatabaseConfig {
 
 // startEtcdPathServer starts a Server over mgr, with the TLS and
 // authentication an etcd listener requires, and stops it at cleanup.
-func startEtcdPathServer(t *testing.T, mgr *database.Manager, extra ...ServerOption) *Server {
+// etcdPathServer is a started Server with the client TLS config that
+// verifies its certificate, which the etcd listener probes need.
+type etcdPathServer struct {
+	*Server
+	clientTLS *tls.Config
+}
+
+func startEtcdPathServer(t *testing.T, mgr *database.Manager, extra ...ServerOption) *etcdPathServer {
 	t.Helper()
 	shared := newSharedMVCC()
 	reg := NewDatabaseServiceRegistry("default")
 	reg.Register("default", &DatabaseServices{Name: "default", KV: shared, MVCC: shared})
-	serverTLS, _ := selfSignedMTLS(t)
+	serverTLS, clientTLS := selfSignedMTLS(t)
 	opts := []ServerOption{
 		WithTLS(serverTLS),
 		WithMVCC(shared),
@@ -78,7 +85,7 @@ func startEtcdPathServer(t *testing.T, mgr *database.Manager, extra ...ServerOpt
 		t.Fatalf("Server.Start: %v", err)
 	}
 	t.Cleanup(srv.Stop)
-	return srv
+	return &etcdPathServer{Server: srv, clientTLS: clientTLS}
 }
 
 // newEtcdPathManager is a manager on its own data dir and catalog.
@@ -91,29 +98,25 @@ func newEtcdPathManager(t *testing.T) *database.Manager {
 
 // assertEtcdServing checks srv runs acme/app's etcd listener and that it
 // accepts a connection, and returns its address.
-func assertEtcdServing(t *testing.T, srv *Server) string {
+func assertEtcdServing(t *testing.T, srv *etcdPathServer) string {
 	t.Helper()
 	addr := srv.EtcdAddr("acme", "app")
 	if addr == "" {
 		t.Fatal("EtcdAddr(acme, app) = \"\", want a running listener")
 	}
-	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err != nil {
-		t.Fatalf("dial the etcd listener at %s: %v", addr, err)
-	}
-	_ = conn.Close()
+	assertEtcdAddrServing(t, srv.clientTLS, addr)
 	return addr
 }
 
 // assertEtcdStopped checks srv runs no listener for acme/app and that the
 // one it ran at addr ("" for none) refuses connections.
-func assertEtcdStopped(t *testing.T, srv *Server, addr string) {
+func assertEtcdStopped(t *testing.T, srv *etcdPathServer, addr string) {
 	t.Helper()
 	if got := srv.EtcdAddr("acme", "app"); got != "" {
 		t.Fatalf("EtcdAddr(acme, app) = %q, want no listener", got)
 	}
 	if addr != "" {
-		assertEtcdAddrRefused(t, addr)
+		assertEtcdAddrRefused(t, srv.clientTLS, addr)
 	}
 }
 
@@ -167,7 +170,7 @@ func TestEtcdListener_FollowsServiceUpdatesAndDrop(t *testing.T) {
 	if got := assertEtcdServing(t, srv); got != moved {
 		t.Fatalf("EtcdAddr after the move = %q, want %q", got, moved)
 	}
-	assertEtcdAddrRefused(t, first)
+	assertEtcdAddrRefused(t, srv.clientTLS, first)
 
 	// Disabled.
 	if _, err := svc.UpdateEtcdForTenant(ctx, "app", &database.EtcdConfig{Enabled: false}); err != nil {
