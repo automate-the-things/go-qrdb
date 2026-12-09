@@ -112,6 +112,35 @@ already holds the key for:
 The response carries the admin's certificate and its SPKI thumbprint — never a
 private key, because none was ever made on the server.
 
+The rule holds below the API too. `TenantServicer.CreateTenant` takes the
+admin steps as a first-admin binder (`tenant.WithFirstAdmin`), runs it once
+the record commits, and undoes the create if it fails. A create that names no
+binder is refused with `FirstAdminRequiredError` before anything is written,
+on every isolation, standalone and raft. The one exempt create is the
+node's internal create of a reserved tenant: the system tenant at first boot.
+
+**The commit-to-bind window.** Create and bind are two writes, not one. The
+tenant record commits first, then the binder writes the admin. Between the
+two, the tenant is visible (it is listed and `GetTenant` returns it) but has
+no admin yet. A create that binds a first admin therefore commits the record
+in the `provisioning` status, and auth refuses every principal of a
+`provisioning` tenant the same way it refuses a suspended or disabled one
+(`TenantNotActiveError`). The binder's success moves the record to `active`,
+and only then does `CreateTenant` return. No status change can set or leave
+`provisioning`. Only the create sets it, and only its activation or undo
+leaves it. The exempt `system` tenant has no binder and is created `active`.
+When the binder fails, the caller's request is cancelled or times out, or
+the activation is refused, the admin's credentials and then the record are
+undone. That undo runs on a context detached from the caller's deadline and
+bounded on its own, and the id is retired as for any undone create. A node
+crash inside the window leaves a `provisioning` record that no one can use.
+`ReconcileProvisioning` undoes it through the same `UndoCreateTenant` once
+it is older than `ProvisioningReconcileAge` (10 minutes). A younger record
+may belong to a create still in flight, so it is left alone. The reconcile
+runs at the start of `ReconcileDeletedTenants`, so at every node's boot and
+on every pass of that reconcile (ruling 1876, item 436, question 3 (b); see
+[docs/plans/1876.md](../plans/1876.md)).
+
 What happens next depends on where the tenant keeps its identity records
 (`tenant.IAMBehindTenantBarrier`):
 
