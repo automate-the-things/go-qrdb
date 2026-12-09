@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -42,6 +43,10 @@ const (
 	RegistrationInviteOnlyTenant = "beta"
 	// RegistrationUnknownTenant does not exist.
 	RegistrationUnknownTenant = "nosuchtenant"
+	// RegistrationSystemTenant is the system tenant. Its record says
+	// registration_mode open, so a refusal can only come from the rule that
+	// the system tenant is always invite-only (ruling 1873 item 461).
+	RegistrationSystemTenant = tenantid.System
 )
 
 // RegistrationTrustDomain is the SPIFFE trust domain the stack's CA issues
@@ -129,6 +134,7 @@ func NewRealRegistration(t testing.TB, nodeDefault tenant.RegistrationMode) *Rea
 		Tenants: registrationTenants{
 			RegistrationOpenTenant:       {ID: RegistrationOpenTenant, Status: tenant.StatusActive, RegistrationMode: tenant.RegistrationModeOpen},
 			RegistrationInviteOnlyTenant: {ID: RegistrationInviteOnlyTenant, Status: tenant.StatusActive, RegistrationMode: tenant.RegistrationModeInviteOnly},
+			RegistrationSystemTenant:     {ID: RegistrationSystemTenant, Status: tenant.StatusActive, RegistrationMode: tenant.RegistrationModeOpen},
 		},
 		TTL:         time.Hour,
 		MaxCertTTL:  24 * time.Hour,

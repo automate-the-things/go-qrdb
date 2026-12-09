@@ -83,6 +83,25 @@ func TestRegister_AnInviteOnlyTenantIsRefusedAsAnUnknownOne(t *testing.T) {
 	}
 }
 
+// TestRegister_TheSystemTenantIsRefusedAsAnUnknownOne: the system tenant is
+// always invite-only (ruling 1873 item 461), even with a record that says
+// open and a node default of open.
+func TestRegister_TheSystemTenantIsRefusedAsAnUnknownOne(t *testing.T) {
+	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeOpen)
+	srv := newRegistrationServer(reg.Service)
+	system := registerOverREST(t, srv, servicetest.RegistrationSystemTenant, "alice")
+	unknown := registerOverREST(t, srv, servicetest.RegistrationUnknownTenant, "alice")
+	assertStatus(t, system, http.StatusForbidden)
+	if system.Code != unknown.Code || system.Body.String() != unknown.Body.String() {
+		t.Fatalf("system = %d %q, unknown = %d %q; want the same answer",
+			system.Code, system.Body.String(), unknown.Code, unknown.Body.String())
+	}
+	ctx := tenant.WithTenantID(context.Background(), servicetest.RegistrationSystemTenant)
+	if u, err := reg.Users.GetUserByUsername(ctx, servicetest.RegistrationSystemTenant, "alice"); err == nil {
+		t.Fatalf("system tenant has account %+v after a refused Register", u)
+	}
+}
+
 func TestRegister_AnOpenTenantCreatesTheAccount(t *testing.T) {
 	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeInviteOnly)
 	rec := registerOverREST(t, newRegistrationServer(reg.Service), servicetest.RegistrationOpenTenant, "alice")
