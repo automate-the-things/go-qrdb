@@ -39,7 +39,7 @@ func retireIDs(t *testing.T, svc TenantServicer, ids ...string) {
 	t.Helper()
 	ctx := context.Background()
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {
@@ -73,7 +73,7 @@ func collectAll(t *testing.T, svc TenantServicer, pageSize int) (ids []string, p
 
 func TestListDeletedTenants_EmptyWhenNothingIsRetired(t *testing.T) {
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(context.Background(), "live", "Live", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "live", "Live", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	page, err := svc.ListDeletedTenants(context.Background(), "", 0)
@@ -254,7 +254,7 @@ func (c *recordingCloser) CloseTenantRuntime(_ context.Context, id string) error
 func TestReconcileDeletedTenants_ReclaimsAReplicaThatMissedTheDelete(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	info, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,11 +305,11 @@ func TestReconcileDeletedTenants_ReclaimsAReplicaThatMissedTheDelete(t *testing.
 func TestReconcileDeletedTenants_NeverTouchesALiveTenant(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	_, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume)
+	_, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume)
+	gone, err := svc.CreateTenant(ctx, "vgone", "Gone", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestReconcileDeletedTenants_NeverTouchesALiveTenant(t *testing.T) {
 func TestReconcileDeletedTenants_StaleAssignmentNamingALiveDirectoryIsSkipped(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	liveDataRoot, err := reg.LocalTenantDataRoot(ctx, "vlive")
@@ -394,7 +394,7 @@ func TestReconcileDeletedTenants_StaleAssignmentNamingALiveDirectoryIsSkipped(t 
 func TestReconcileDeletedTenants_LiveRecordBesideATombstoneIsSkippedWhole(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	_, err := svc.CreateTenant(ctx, "vboth", "Both", IsolationVolume)
+	_, err := svc.CreateTenant(ctx, "vboth", "Both", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestReconcileDeletedTenants_LiveRecordBesideATombstoneIsSkippedWhole(t *tes
 func TestReconcileDeletedTenants_RuntimeCloseFailureStopsBeforeRemoving(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, store := newReconcileService(t)
-	info, err := svc.CreateTenant(ctx, "vbusy", "Busy", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vbusy", "Busy", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatal(err)
 	}
