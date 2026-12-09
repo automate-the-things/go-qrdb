@@ -46,16 +46,20 @@ import (
 // boots and serves without advertising its own features or watching for
 // newly-activated ones -- exactly as if no gate had been built at all --
 // rather than exiting over an accelerator this build never required.
-func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycle.Node, leaders server.LeaderSource, nodeSeal cluster.SealProbe) (io.Closer, error) {
+//
+// advertising reports whether the node advertises its features: false for a
+// nil gate and when self-advertisement is unavailable. A node that does not
+// advertise never sees a feature activate, so its start does not wait for one.
+func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycle.Node, leaders server.LeaderSource, nodeSeal cluster.SealProbe) (closer io.Closer, advertising bool, err error) {
 	if gate == nil {
 		err := server.WhileSystemShardSettling(ctx, leaders, "feature gate activation check", func(actx context.Context) error {
 			return featuregate.CheckActivated(actx, svc.KV)
 		})
-		return nopCloser{}, err
+		return nopCloser{}, false, err
 	}
 	client, err := newEmbeddedClient(svc.KV, svc.Admin, svc.MVCC, svc.Lease, svc.Watch)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var adv *cluster.Advertiser
 	// The attempt's deadline bounds the start's reads, which a leader not yet
@@ -72,11 +76,11 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 			slog.Warn("feature-gate self-advertisement unavailable on this state machine; "+
 				"booting without it",
 				slog.String("reason", unsupported.Message))
-			return nopCloser{}, nil
+			return nopCloser{}, false, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
-	return featureGateCloser{adv: adv, gate: gate}, nil
+	return featureGateCloser{adv: adv, gate: gate}, true, nil
 }
 
 // withdrawFeatures withdraws this node's feature advertisement and stops the
