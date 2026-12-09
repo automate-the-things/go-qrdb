@@ -51,3 +51,52 @@ func TestNewRealRegistration_OpenRegistersAndTheRestAreClosed(t *testing.T) {
 		}
 	}
 }
+
+// pendingGate makes every registration pending.
+type pendingGate struct{}
+
+func (pendingGate) AdmitRegistration(context.Context, service.RegistrationRequest) (service.RegistrationDecision, error) {
+	return service.RegistrationDecision{Pending: true}, nil
+}
+
+// TestNewRealRegistration_APendingAccountIsActivatedOnlyByTheInvitationPath
+// is the activation of an account a RegistrationGate left pending: InviteUser
+// re-invites it (it has no cert binding) and RedeemInvitation activates it.
+// There is no other activation verb.
+func TestNewRealRegistration_APendingAccountIsActivatedOnlyByTheInvitationPath(t *testing.T) {
+	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeInviteOnly)
+	reg.Service.WithRegistrationGate(pendingGate{})
+	tid := servicetest.RegistrationOpenTenant
+	ctx := tenant.WithTenantID(context.Background(), tid)
+
+	res, err := reg.Service.Register(ctx, &service.RegistrationRequest{
+		TenantID: tid, Username: "carol", CSRPEM: []byte(servicetest.RegistrationCSR(t)),
+	})
+	if err != nil || !res.Pending || res.Certificate != nil {
+		t.Fatalf("Register behind a pending gate = %+v, %v; want a pending account and no certificate", res, err)
+	}
+	u, err := reg.Users.GetUserByUsername(ctx, tid, "carol")
+	if err != nil || u.CanAuthenticate() || len(u.CertBindings) != 0 {
+		t.Fatalf("pending account = %+v, %v; want pending with no cert binding", u, err)
+	}
+
+	inv, err := reg.Invitations.InviteUser(ctx, &service.InviteUserRequest{TenantID: tid, Username: "carol"})
+	if err != nil || inv.Created || inv.UserID != res.UserID || inv.Token == "" {
+		t.Fatalf("InviteUser on the pending account = %+v, %v; want a re-invitation of account %d", inv, err, res.UserID)
+	}
+	enrolled, err := reg.Invitations.RedeemInvitation(ctx, &service.RedeemInvitationRequest{
+		TenantID: tid, Token: inv.Token, CSRPEM: []byte(servicetest.RegistrationCSR(t)),
+	})
+	if err != nil || enrolled == nil || len(enrolled.CertPEM) == 0 {
+		t.Fatalf("RedeemInvitation = %+v, %v; want an issued certificate", enrolled, err)
+	}
+	u, err = reg.Users.GetUserByUsername(ctx, tid, "carol")
+	if err != nil || u.ID != res.UserID || !u.CanAuthenticate() || len(u.CertBindings) != 1 {
+		t.Fatalf("redeemed account = %+v, %v; want the same account, active with one cert binding", u, err)
+	}
+
+	// Once active, the account can no longer be re-invited.
+	if _, err := reg.Invitations.InviteUser(ctx, &service.InviteUserRequest{TenantID: tid, Username: "carol"}); err == nil {
+		t.Fatal("InviteUser on the activated account succeeded, want a refusal")
+	}
+}
