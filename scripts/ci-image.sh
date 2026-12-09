@@ -330,12 +330,31 @@ producer_lock() {
 # carries a tag of any other image family is not touched. All of it runs under
 # the image lock held exclusive (see lock_file): while a job holds it shared,
 # prune removes nothing.
+# dk runs one docker call of prune under timeout (handbook reaper v6): a
+# call that does not answer within CI_DOCKER_TIMEOUT seconds (default 30)
+# is sent SIGTERM, then SIGKILL 5 s later, so a daemon under IO pressure
+# cannot hold the job until its timeout.
+dk() { timeout -k 5 "${CI_DOCKER_TIMEOUT:-30}" docker "$@"; }
+
+# dk_timed_out <rc>: the call was cut off (124, or 137 once killed).
+dk_timed_out() { [ "$1" = 124 ] || [ "$1" = 137 ]; }
+
+# dk_failed <rc> <what> says why the docker call <what> gave nothing.
+dk_failed() {
+	if dk_timed_out "$1"; then
+		echo "docker did not answer $2 within ${CI_DOCKER_TIMEOUT:-30}s"
+	else
+		echo "docker $2 failed (exit $1)"
+	fi
+}
+
 prune() {
 	[ $# -le 1 ] || die "usage: prune [hours]"
-	local hours=${1:-24} now cutoff running="" c id ref r t created tagged newest added
+	local hours=${1:-24} now cutoff running="" c id ref r t created tagged newest added out rc img
 	local -a hashed=() force=()
 	local -A refs=() foreign=() digests=()
 	[[ $hours =~ ^[1-9][0-9]{0,3}$ ]] || die "prune bound '$hours' is not a whole number of hours (1-9999)"
+	[[ ${CI_DOCKER_TIMEOUT:-30} =~ ^[1-9][0-9]*$ ]] || die "CI_DOCKER_TIMEOUT='${CI_DOCKER_TIMEOUT}' is not a positive whole number of seconds"
 	# Exclusive, or nothing at all: a job acquiring or reusing an image
 	# holds the lock shared, and an image it reuses may be past the bound
 	# until it refreshes the tag time under that lock.
@@ -356,10 +375,30 @@ prune() {
 	esac
 	now=$(date +%s)
 	cutoff=$((now - hours * 3600))
+	# A list cut short would leave an image in use, or a tag just added,
+	# unseen: a docker call that fails or times out keeps what it covers.
+	rc=0
+	out=$(dk ps -q --no-trunc) || rc=$?
+	if [ "$rc" != 0 ]; then
+		echo "==> prune: kept every image, $(dk_failed "$rc" ps)" >&2
+		return 0
+	fi
 	while IFS= read -r c; do
 		[ -n "$c" ] || continue
-		running+=" $(docker inspect -f '{{.Image}}' "$c" 2>/dev/null || true)"
-	done < <(docker ps -q --no-trunc)
+		rc=0
+		img=$(dk inspect -f '{{.Image}}' "$c" 2>/dev/null) || rc=$?
+		if dk_timed_out "$rc"; then
+			echo "==> prune: kept every image, $(dk_failed "$rc" "inspect of container $c")" >&2
+			return 0
+		fi
+		running+=" $img"
+	done <<< "$out"
+	rc=0
+	out=$(dk image ls --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}') || rc=$?
+	if [ "$rc" != 0 ]; then
+		echo "==> prune: kept every image, $(dk_failed "$rc" "image ls")" >&2
+		return 0
+	fi
 	while read -r id ref; do
 		[[ $id =~ $id_re ]] || continue
 		# A digest-only reference (a pull by digest) is listed with the
@@ -378,7 +417,7 @@ prune() {
 		else
 			foreign[$id]=1
 		fi
-	done < <(docker image ls --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}')
+	done <<< "$out"
 	for id in "${!refs[@]}"; do
 		ref=${refs[$id]# }
 		if [ -n "${foreign[$id]:-}" ]; then
@@ -389,7 +428,12 @@ prune() {
 			echo "==> prune: kept $ref, a running container uses it" >&2
 			continue ;;
 		esac
-		t=$(docker image inspect -f '{{.Created}} {{.Metadata.LastTagTime}}' "$id" 2>/dev/null) || continue
+		rc=0
+		t=$(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime}}' "$id" 2>/dev/null) || rc=$?
+		if [ "$rc" != 0 ]; then
+			dk_timed_out "$rc" && echo "==> prune: kept $ref ($id), $(dk_failed "$rc" "image inspect")" >&2
+			continue
+		fi
 		created=$(epoch "${t%% *}")
 		tagged=$(epoch "${t#* }")
 		newest=$((created > tagged ? created : tagged))
@@ -405,8 +449,8 @@ prune() {
 				hashed+=("$r")
 				continue
 			fi
-			[ "$(docker image inspect -f '{{.Id}}' "$r" 2>/dev/null)" = "$id" ] || continue
-			docker rmi "$r" >/dev/null 2>&1 || true
+			[ "$(dk image inspect -f '{{.Id}}' "$r" 2>/dev/null)" = "$id" ] || continue
+			dk rmi "$r" >/dev/null 2>&1 || true
 		done
 		# A content-hash tag is shared: another job can move it to a fresh
 		# image at any moment, so none is ever removed by name (a check
@@ -419,12 +463,18 @@ prune() {
 		# not take the lock, or a developer) means the image is wanted:
 		# it is kept, and --force never untags a reference it did not check.
 		added=""
+		rc=0
+		out=$(dk image ls --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}') || rc=$?
+		if [ "$rc" != 0 ]; then
+			echo "==> prune: kept $ref ($id), $(dk_failed "$rc" "image ls")" >&2
+			continue
+		fi
 		while read -r c r; do
 			[ "$c" = "$id" ] || continue
 			# As in the snapshot: a digest-only reference is no tag added.
 			case $r in *:'<none>') continue ;; esac
 			case " $ref " in *" $r "*) ;; *) added+=" $r" ;; esac
-		done < <(docker image ls --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}')
+		done <<< "$out"
 		if [ -n "$added" ]; then
 			echo "==> prune: kept $ref ($id), it was tagged$added since the check" >&2
 			continue
@@ -433,8 +483,22 @@ prune() {
 		# The daemon also refuses it while a repo digest of another
 		# repository names the image.
 		[ "${#hashed[@]}" -le 1 ] && [ -z "${digests[$id]:-}" ] || force=(--force)
-		if docker image rm "${force[@]}" "$id" >/dev/null 2>&1 || ! docker image inspect "$id" >/dev/null 2>&1; then
+		rc=0
+		dk image rm "${force[@]}" "$id" >/dev/null 2>&1 || rc=$?
+		if [ "$rc" != 0 ] && ! dk_timed_out "$rc"; then
+			rc=0
+			dk image inspect "$id" >/dev/null 2>&1 || rc=$?
+			# Gone after all (another job removed it): it counts as removed.
+			if [ "$rc" != 0 ] && ! dk_timed_out "$rc"; then
+				rc=0
+			elif [ "$rc" = 0 ]; then
+				rc=1
+			fi
+		fi
+		if [ "$rc" = 0 ]; then
 			echo "==> prune: removed $ref ($id)" >&2
+		elif dk_timed_out "$rc"; then
+			echo "==> prune: kept $ref ($id), $(dk_failed "$rc" "image rm")" >&2
 		else
 			echo "==> prune: kept $ref ($id), the daemon refused its removal" >&2
 		fi
