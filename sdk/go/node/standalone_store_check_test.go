@@ -31,7 +31,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -66,8 +66,8 @@ func TestNewStandaloneNode_BackendMismatch_TouchesNeitherBackupNorDataDir(t *tes
 	if n != nil {
 		_ = n.Close()
 	}
-	var mm *lifecycle.StoreBackendMismatchError
-	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	var mm *localengine.StoreBackendMismatchError
+	require.True(t, errors.As(err, &mm), "err = %v (%T), want *localengine.StoreBackendMismatchError", err, err)
 	var sce *StorageCreateError
 	require.True(t, errors.As(err, &sce), "err = %v (%T), want *StorageCreateError", err, err)
 	require.Equal(t, database.BackendPebble, mm.Found)
@@ -208,7 +208,7 @@ func TestNewStandaloneNode_UnprovenFactoryStoreHoldingCredentials_KeepsTheBindin
 		n, err := NewStandaloneNode(ctx, cfg, nil,
 			WithSealPassphrase([]byte(passphrase)),
 			WithStorageFactory(func(string, filesys.FS) (storage.Storage, error) {
-				stg, err := lifecycle.NewLocalStorage(database.BackendPebble, storeDir, nil, qrdbconfig.StorageConfig{})
+				stg, err := localengine.NewStorage(database.BackendPebble, storeDir, nil, qrdbconfig.StorageConfig{})
 				if err != nil || !wrap {
 					return stg, err
 				}

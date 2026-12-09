@@ -133,6 +133,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
@@ -2007,7 +2008,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	}
 	// An engine that keeps no leases (file, objstore) has nothing to publish
 	// the lease-backed volume-pool health report on.
-	if lifecycle.LocalEngineKeepsLeases(pending.backendType) {
+	if localengine.EngineKeepsLeases(pending.backendType) {
 		n.startVolumeReporter(ctx, svcNode, strconv.FormatUint(pending.cfg.Raft.ReplicaID, 10))
 	}
 
@@ -2091,12 +2092,12 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 }
 
 // startLeaseExpiryStandalone starts the lease-expiry sweeper of a standalone
-// data plane (lifecycle.StartLocalLeaseExpiry): the node is the only replica,
+// data plane (localengine.StartLeaseExpiry): the node is the only replica,
 // so it always sweeps. It runs until this data plane is torn down -- by an
 // in-process encryption migration (teardownDataPlane), which builds a new
 // engine and lessor -- or the node closes.
 func (n *Node) startLeaseExpiryStandalone(lr *lease.Lessor, leaseSvc service.LeaseServicer) {
-	n.stopLeaseExpiry = lifecycle.StartLocalLeaseExpiry(n.background(), lr, leaseSvc, n.logger)
+	n.stopLeaseExpiry = localengine.StartLeaseExpiry(n.background(), lr, leaseSvc, n.logger)
 }
 
 // newStandaloneDatabaseManager builds the standalone node's database manager
@@ -3299,7 +3300,7 @@ func closePreboundOnError(errp *error, serverOpts []server.ServerOption) {
 // and every other backend requires cfg.Raft.DataDir. A cfg.Databases
 // entry's backend records that database only and never picks the node store.
 // A data directory that holds a node store of another backend is refused
-// with a *lifecycle.StoreBackendMismatchError (wrapped; match it with
+// with a *localengine.StoreBackendMismatchError (wrapped; match it with
 // errors.As) before the store is created or opened.
 //
 // Seal lifecycle (when cfg.Seal.Enabled is true):
@@ -5511,7 +5512,7 @@ func checkStandaloneNodeStore(cfg *qrdbconfig.Config) error {
 	if err != nil || dataDir == "" {
 		return err
 	}
-	if err := lifecycle.CheckNodeStoreBackend(dataDir, effectiveNodeBackend(backendType)); err != nil {
+	if err := localengine.CheckNodeStoreBackend(dataDir, effectiveNodeBackend(backendType)); err != nil {
 		return &StorageCreateError{Backend: string(backendType), Err: err}
 	}
 	return nil
@@ -5521,7 +5522,7 @@ func checkStandaloneNodeStore(cfg *qrdbconfig.Config) error {
 // backend type resolveBackend (storage.backend) names: memory, file and
 // objstore as named, and pebble for any other type, the fallback this
 // constructor has always had. NewStandaloneNode and completeStandaloneBoot
-// pass it to lifecycle.CheckNodeStoreBackend before createNodeStorage, so the
+// pass it to localengine.CheckNodeStoreBackend before createNodeStorage, so the
 // store-mismatch refusal judges the store that would actually be opened.
 func effectiveNodeBackend(backendType database.BackendType) database.BackendType {
 	switch backendType {
@@ -5548,7 +5549,7 @@ func effectiveNodeBackend(backendType database.BackendType) database.BackendType
 func createNodeStorage(factory server.StorageFactory, backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, bool, error) {
 	configured := effectiveNodeBackend(backendType)
 	if factory == nil {
-		stg, err := lifecycle.NewLocalStorage(configured, dataDir, enc, storageCfg)
+		stg, err := localengine.NewStorage(configured, dataDir, enc, storageCfg)
 		return stg, err == nil, err
 	}
 	// A composer's storage writes its files through the barrier's
@@ -5559,7 +5560,7 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 	}
 	// The factory serves storage.backend. It runs without the
 	// data-directory lock, so a factory that delegates to
-	// lifecycle.NewLocalStorage takes that lock itself. The store roots are
+	// localengine.NewStorage takes that lock itself. The store roots are
 	// checked read-only before it runs; a store whose type names another
 	// backend than the configured one (a memory store while storage.backend
 	// is pebble, which would move durable credentials into memory) is
@@ -5568,7 +5569,7 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 	// path it may have created can as well be another opener's live store
 	// or the lock file another process holds (docs/plans/923.md: the check
 	// deletes nothing).
-	if err := lifecycle.CheckNodeStoreBackend(dataDir, configured); err != nil {
+	if err := localengine.CheckNodeStoreBackend(dataDir, configured); err != nil {
 		return nil, false, err
 	}
 	// Whether the configured backend's root already holds a store, read
@@ -5576,7 +5577,7 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 	// not existing data.
 	existing, err := nodestore.Holds(dataDir, configured)
 	if err != nil {
-		return nil, false, &lifecycle.LocalStorageError{Backend: configured, Err: err}
+		return nil, false, &localengine.LocalStorageError{Backend: configured, Err: err}
 	}
 	refuse := func(stg storage.Storage, err error) (storage.Storage, bool, error) {
 		if stg != nil {
@@ -5586,25 +5587,25 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 	}
 	stg, err := factory(dataDir, dataPlaneFS)
 	if err != nil {
-		return nil, false, &lifecycle.LocalStorageError{Backend: configured, Err: err}
+		return nil, false, &localengine.LocalStorageError{Backend: configured, Err: err}
 	}
 	// The diagnostic names the factory as the source of the mismatch and
 	// storage.backend as configured, whatever the data directory holds.
 	opened, proven := nodestore.BackendOf(stg)
 	if proven && opened != configured {
-		return refuse(stg, &lifecycle.LocalStorageError{Backend: configured,
+		return refuse(stg, &localengine.LocalStorageError{Backend: configured,
 			Err: &nodestore.FactoryBackendError{Opened: opened, Configured: configured}})
 	}
 	// A factory that wrote another backend's root (an opaque store over
 	// <dataDir>/file while storage.backend is pebble) is refused the same way.
-	if err := lifecycle.CheckNodeStoreBackend(dataDir, configured); err != nil {
+	if err := localengine.CheckNodeStoreBackend(dataDir, configured); err != nil {
 		return refuse(stg, err)
 	}
 	// A store nothing proves is never served over existing data: a wrapped
 	// memory store would show an empty catalog over the data directory's
 	// store and acknowledge writes a restart loses.
 	if !proven && existing {
-		return refuse(stg, &lifecycle.LocalStorageError{Backend: configured,
+		return refuse(stg, &localengine.LocalStorageError{Backend: configured,
 			Err: &nodestore.UnprovenFactoryStoreError{DataDir: dataDir, Configured: configured}})
 	}
 	return stg, proven, nil
@@ -5612,10 +5613,10 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 
 // createNodeEngine creates the appropriate store engine via the canonical
 // raft-free composition in pkg/server/lifecycle (see
-// lifecycle.NewLocalEngine for the engine-boundary, watch-hub and lessor
+// localengine.NewEngine for the engine-boundary, watch-hub and lessor
 // contracts).
 func createNodeEngine(backendType database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
-	return lifecycle.NewLocalEngine(backendType, stg, hub, lr)
+	return localengine.NewEngine(backendType, stg, hub, lr)
 }
 
 // buildClusteredHost creates the quicraft.Host, starts the KV shard and waits
