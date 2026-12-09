@@ -122,6 +122,7 @@ type peerCertInjector struct {
 
 func (p *peerCertInjector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{p.peer}}
+	r.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	p.next.ServeHTTP(w, r)
 }
 
@@ -145,6 +146,7 @@ func deliveryRequest(t *testing.T, peer *x509.Certificate) *http.Request {
 	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
 	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{peer}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	return req
 }
 

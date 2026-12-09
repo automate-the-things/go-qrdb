@@ -238,6 +238,7 @@ func (s *Sender) Deliver(ctx context.Context, target placement.Replica, meta key
 		return errors.Join(ErrDelivery, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	resp, err := s.client.Do(req)
 	if err != nil {
 		if refusal := s.protocolRefusal(target.NodeID, err); refusal != nil {

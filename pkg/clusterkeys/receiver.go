@@ -258,6 +258,15 @@ func (r *Receiver) Handler() http.HandlerFunc {
 				slog.String("negotiated", req.TLS.NegotiatedProtocol))
 			return
 		}
+		// The sender also names its wire versions in a request header
+		// (rolling-upgrades clause (2)); none spoken is refused here,
+		// before the body is read.
+		if offered, ok := keydelivery.SpeaksHeader(req.Header.Get(keydelivery.HeaderWireVersions)); !ok {
+			writeProtocolRefusal(w)
+			r.logger.Warn("clusterkeys: key delivery refused: no key-delivery wire version in the request header",
+				slog.Any("offered", offered))
+			return
+		}
 
 		// --- b: decode envelope ------------------------------------------
 		// Bound the body: the endpoint is RBAC-exempt, so an unbounded body

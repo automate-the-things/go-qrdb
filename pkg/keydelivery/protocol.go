@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -43,6 +44,32 @@ var Protocols = []string{ProtocolV1}
 // is one of Protocols.
 func Negotiated(proto string) bool {
 	return slices.Contains(Protocols, proto)
+}
+
+// HeaderWireVersions is the request header in which a key-delivery sender
+// carries the wire versions it speaks, comma-separated, current first (SPEC
+// row rolling-upgrades clause (2), ruling 1888: the HTTP-carried
+// key-delivery channel carries its version in a request header as well as
+// ALPN). The receiver refuses a request whose header names none of
+// Protocols before it reads the body.
+const HeaderWireVersions = "X-Qrdb-Keydelivery-Wire"
+
+// HeaderValue is the HeaderWireVersions value a sender of this build sends.
+func HeaderValue() string { return strings.Join(Protocols, ", ") }
+
+// SpeaksHeader parses a HeaderWireVersions value into the versions the
+// sender offered and reports whether any is one of Protocols. An absent or
+// empty header offers nothing.
+func SpeaksHeader(value string) (offered []string, ok bool) {
+	for _, p := range strings.Split(value, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			offered = append(offered, p)
+			if Negotiated(p) {
+				ok = true
+			}
+		}
+	}
+	return offered, ok
 }
 
 // ServeProtocols makes srv serve a TLS connection that negotiated one of
