@@ -2233,23 +2233,6 @@ func runStart(f *startFlags) (err error) {
 				_ = shutdownNode(nodeCloser)
 				return err
 			}
-			// FIPS-140 always tightens the cluster-wide isolation-policy
-			// floor to strict (pkg/tenant/isolation_policy.go); an operator
-			// may also raise it explicitly via the isolation-policy verb.
-			// Best-effort: the floor only ever tightens, so a failure here
-			// (e.g. a peer already moved it, or this node raced another to
-			// the first write) leaves the floor exactly as strict or
-			// stricter than this call asked for, never weaker.
-			if fips140.Enabled() {
-				if setter, ok := svcNode.Tenant.(interface {
-					SetClusterIsolationPolicy(ctx context.Context, next tenant.ClusterIsolationPolicy) error
-				}); ok {
-					if err := setter.SetClusterIsolationPolicy(sigCtx, tenant.ClusterIsolationPolicyStrict); err != nil {
-						slog.Warn("tenant isolation: could not confirm the cluster floor is strict under FIPS-140",
-							slog.Any("error", err))
-					}
-				}
-			}
 			// The node's long-lived watchers (Key B cache eviction, undone
 			// tenant acknowledgement), composed in one place shared with
 			// sdk/go/node; see lifecycle.StartNodeWatchers. Unconditional --
@@ -2351,8 +2334,9 @@ func runStart(f *startFlags) (err error) {
 			// the deferred close below runs after shutdownNode, against a
 			// closed host, and is only the backstop for an error return.
 			var gateCloser io.Closer = nopCloser{}
+			advertising := false
 			if host != nil {
-				gateCloser, err = startFeatureGate(bootCtx, featureGate, svcNode, rnode, nodeSeal)
+				gateCloser, advertising, err = startFeatureGate(bootCtx, featureGate, svcNode, rnode, nodeSeal)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					var unsupported *featuregate.UnsupportedFeatureError
@@ -2363,6 +2347,29 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				defer func() { _ = gateCloser.Close() }()
+			}
+
+			// The cluster isolation floor is settled before any listener is
+			// bound: under FIPS 140-3 the node refuses to start unless the
+			// floor is confirmed strict. See preBootOrder.
+			if err := (preBootOrder{
+				gate:            featureGate,
+				advertising:     advertising,
+				tenant:          svcNode.Tenant,
+				fips:            fipsEnabled(),
+				configuredFloor: f.tenantConfig.IsolationPolicy,
+				wait:            preBootWait,
+			}).run(bootCtx); err != nil {
+				_ = shutdownNode(nodeCloser)
+				var unsupported *featuregate.UnsupportedFeatureError
+				if sigCtx.Err() != nil && !errors.As(err, &unsupported) {
+					slog.Info("start order canceled by shutdown signal")
+					return nil
+				}
+				return err
+			}
+			if preBootOrderDone != nil {
+				preBootOrderDone(svcNode)
 			}
 
 			// Unpack the services that the rest of this function references by name.
@@ -3276,10 +3283,6 @@ func runStart(f *startFlags) (err error) {
 			dbRegistry := server.NewDatabaseServiceRegistry(lifecycle.SystemDatabase)
 			dbRegistry.Register(lifecycle.SystemDatabase, svcNode.DatabaseServices(lifecycle.SystemDatabase, shard.ShardKV))
 			serverOpts = append(serverOpts, server.WithDatabaseServiceRegistry(dbRegistry))
-
-			if tenantSvcInst != nil {
-				applyIsolationFloor(bootCtx, tenantSvcInst, f.tenantConfig.IsolationPolicy)
-			}
 
 			// The sockets the sealed-window listener served on, if it ran;
 			// bound here otherwise.
