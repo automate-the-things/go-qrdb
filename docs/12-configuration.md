@@ -46,6 +46,7 @@ protocols:
   rest: true
   grpc: true
   quic: false
+  http3: true
   unix: false
   mcp: false
   mysql: false
@@ -349,6 +350,7 @@ Controls which API protocols are enabled.
 | `rest` | bool | `true`  | `--enable-rest` | Enable the HTTP/REST admin and KV API |
 | `grpc` | bool | `true`  | `--enable-grpc` | Enable the gRPC KV service      |
 | `quic` | bool | `false` | `--enable-quic` | Enable the native QUIC transport |
+| `http3` | bool | `true` | `--enable-http3` | Serve REST over HTTP/3 on the REST port (UDP) and advertise it with `Alt-Svc`. `false` makes the REST port TCP only: no UDP listener and no `Alt-Svc` header. WebTransport is served over HTTP/3 and needs it. Env override: `QRDB_PROTOCOLS_HTTP3` |
 | `unix` | bool | `false` | `--enable-unix` | Enable the gRPC-over-Unix-socket service |
 | `mcp`  | bool | `false` | `--enable-mcp`  | Enable the Model Context Protocol service |
 | `mysql` | bool | `false` | `--enable-mysql` | Enable the MySQL wire protocol server; requires build tag `qrdb_mysql` |
@@ -1302,12 +1304,14 @@ model.
 (`0`), `max_replicas_per_group` (`3`), `max_total_replicas` (`3`),
 `max_storage_bytes` (`1073741824`, 1 GiB), `max_database_size_bytes` (`0`),
 `max_dedicated_wal_groups` (`0`), `system_barrier_quota` (`0`: unavailable;
-`-1` unlimited; greater than 0 a byte cap).
+`-1` unlimited; greater than 0 a byte cap), `max_sqlite_databases` (`0`:
+unlimited, as is `-1`; the most sqlite-vfs databases the tenant may hold).
 
 `default_entitlements` keys: `allowed_isolation_modes` (default
 `["prefix"]`), `allow_dedicated_raft`, `allow_volume_storage`,
 `allow_system_managed_barrier`, `allow_dedicated_wal`,
-`allowed_barrier_modes`, `allowed_volume_pools`, `allow_replicated_audit`
+`allowed_barrier_modes`, `allowed_volume_pools`, `allow_replicated_audit`,
+`allow_sqlite_vfs` (the tenant may create sqlite-vfs databases)
 (the booleans default `false`, the lists empty).
 
 **Vector namespace creation and the cluster isolation-policy floor**

@@ -136,6 +136,15 @@ const ImportStaging feature.Feature = "import-staging"
 // proposed only once every replica of the group can apply it.
 const RangeDelete feature.Feature = "range-delete"
 
+// PrefixMove is protocol.OpMVCCMovePrefix: the move of every live key under a
+// source prefix to the same suffix under a destination prefix, with a few
+// extra puts and single-key deletes, as one entry at one revision -- the
+// sqlite-vfs staged-commit publish (Q2 A of docs/decisions/sqlite-vfs-build.md,
+// Tenant Agent ruling 1115). It is proposed only once every replica of the
+// group can apply it; its apply carries no build tag, so every binary that
+// carries it advertises it.
+const PrefixMove feature.Feature = "prefix-move"
+
 // TransactionReads is a read (protocol.OpMVCCRange) in a transaction branch,
 // answered in the transaction's apply result beside its succeeded flag. A
 // replica built before reads refuses the op while its peers answer it, so a
@@ -322,7 +331,7 @@ const IndexRescope feature.Feature = "index-rescope"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
@@ -447,6 +456,12 @@ type Gate struct {
 	// loaded is set once CheckActivated has read the activations without
 	// finding one this binary lacks; see ActivationsLoaded.
 	loaded atomic.Bool
+
+	// changed is closed and replaced whenever an activation flag flips or
+	// the refusal is stored, so WaitActivated wakes without polling. The
+	// lock is taken only on those changes, never by Enabled or Activated.
+	changeMu sync.Mutex
+	changed  chan struct{}
 
 	runMu   sync.Mutex
 	started bool
@@ -645,6 +660,64 @@ func (g *Gate) Activated(feature feature.Feature) bool {
 	return ok && flag.Load()
 }
 
+// WaitActivated returns nil once every named feature is activated, at once if
+// they already are. It returns the *UnsupportedFeatureError as soon as the
+// gate refuses an activated feature this binary lacks (see Refusal), a
+// *ConfigError at once for a feature this binary does not implement, and a
+// *NotActivatedError naming the features still inactive when ctx ends. A gate
+// whose Start was never called ends with ctx. It starts no goroutine and does
+// not poll: it waits on the gate's change signal.
+func (g *Gate) WaitActivated(ctx context.Context, features ...feature.Feature) error {
+	for _, f := range features {
+		if _, ok := g.activated[f]; !ok {
+			return &ConfigError{Field: "feature"}
+		}
+	}
+	for {
+		// Take the signal before checking, so a change after the check
+		// closes the channel this wait selects on.
+		changed := g.changeSignal()
+		if r := g.refusal.Load(); r != nil {
+			return r
+		}
+		var missing []feature.Feature
+		for _, f := range features {
+			if !g.activated[f].Load() {
+				missing = append(missing, f)
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return &NotActivatedError{Missing: missing, Cause: ctx.Err()}
+		}
+	}
+}
+
+// changeSignal returns the channel the next activation change closes.
+func (g *Gate) changeSignal() <-chan struct{} {
+	g.changeMu.Lock()
+	defer g.changeMu.Unlock()
+	if g.changed == nil {
+		g.changed = make(chan struct{})
+	}
+	return g.changed
+}
+
+// signalChange wakes every WaitActivated: it closes the current change channel
+// and replaces it. Called only when a flag flips or the refusal is stored.
+func (g *Gate) signalChange() {
+	g.changeMu.Lock()
+	defer g.changeMu.Unlock()
+	if g.changed != nil {
+		close(g.changed)
+	}
+	g.changed = make(chan struct{})
+}
+
 // CheckActivated reads the activated features and refuses with
 // *UnsupportedFeatureError when the cluster has activated one this binary
 // does not implement; otherwise it marks every activated feature enabled.
@@ -700,9 +773,11 @@ func (g *Gate) adopt(features []feature.Feature) error {
 		if !ok {
 			refusal := &UnsupportedFeatureError{Feature: f}
 			g.refusal.Store(refusal)
+			g.signalChange()
 			return refusal
 		}
 		if flag.CompareAndSwap(false, true) {
+			g.signalChange()
 			g.logger.Info("feature gate: feature activation observed", "feature", string(f))
 		}
 	}
@@ -999,6 +1074,7 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 		if !g.activated[f].CompareAndSwap(false, true) {
 			continue // adopted meanwhile, and logged there
 		}
+		g.signalChange()
 		if stored {
 			g.logger.Info("feature gate: feature activated cluster-wide", "feature", string(f))
 		} else {

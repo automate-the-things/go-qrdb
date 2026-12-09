@@ -10,7 +10,11 @@ export interface MockDatabaseInfo {
   backend: string;
   status: string;
   /** Wire protocol configuration — matches SDK DatabaseInfo.protocol field. */
-  protocol?: { mysql: boolean; postgresql: boolean };
+  protocol?: {
+    mysql: boolean;
+    postgresql: boolean;
+    etcd?: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] };
+  };
   /** Replication factor of a dedicated-raft database. Absent/zero for non-raft. */
   replicas?: number;
   /** The database's dedicated store, which a barrier needs. */
@@ -108,6 +112,11 @@ export const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 /** Mock state that controls binding responses. */
 export interface MockState {
   isFirstRun: boolean;
+  /**
+   * The caller's own effective permissions RoleBinding.ListOwnPermissions
+   * returns (the my-permissions page); absent, a default admin's set.
+   */
+  ownPermissions?: Array<{ name: string; resource: string; action: string; scope: string }>;
   wizardState: Record<string, unknown> | null;
   configInitialized: boolean;
   /**
@@ -201,6 +210,25 @@ export interface MockState {
    * DatabaseBinding.BarrierStatus reports the Go zero time for it.
    */
   databaseBarrierInitializedAt?: Record<string, string>;
+  /**
+   * The passphrase of each passphrase-barrier database, keyed by database:
+   * DatabaseBinding.Unseal refuses any other secret. A database absent here
+   * unseals with any secret.
+   */
+  databasePassphrases?: Record<string, string>;
+  /**
+   * Databases whose DatabaseBinding.Seal seals the barrier and then returns
+   * the drain timeout (quiesce.DrainTimeoutError), as DatabaseService does
+   * when in-flight work outlives the drain: the database is sealed although
+   * the call failed.
+   */
+  databaseSealDrainTimeout?: string[];
+  /**
+   * Collections (and their documents, keyed by id) the mock starts with.
+   * The collection stores live in the page, so a spec that reloads seeds
+   * its data here: the seed is applied again on every load.
+   */
+  seedCollections?: { database: string; name: string; documents: Record<string, Record<string, unknown>> }[];
   /**
    * Per-tenant barrier state keyed by tenant ID (for the per-tenant unseal
    * tests). Tenants without an entry report "barrier not initialized" from
@@ -584,7 +612,18 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       // SDK CertBinding shape, as the server lists it on the User record.
       certBindings?: { thumbprint: string; kind: string; notAfter?: string }[];
     }>();
-    const roleStore = new Map<string, {
+    // ABAC policy documents keyed "<tenant>/<name>", stored verbatim as the
+// SDK sends them (no key-case conversion), like the server's store.
+type MockABACPolicy = {
+  apiVersion: string;
+  kind: string;
+  metadata: { name: string; tenant?: string; created?: string; updated?: string; [k: string]: unknown };
+  spec: { enabled?: boolean; rules?: unknown[]; [k: string]: unknown };
+};
+const abacPolicyStore = new Map<string, MockABACPolicy>();
+const abacPolicyKey = (tenant: string | undefined, name: string): string => `${tenant || "default"}/${name}`;
+
+const roleStore = new Map<string, {
       id: string;
       name: string;
       tenant: string;
@@ -606,6 +645,10 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
     }>();
     // Group id -> member user ids.
     const groupMembers = new Map<string, string[]>();
+// authFactorStore holds AuthFactorBinding records (wire shape, user_id a
+// decimal string) by factor id.
+const authFactorStore = new Map<string, Record<string, unknown>>();
+let authFactorSetVersion = 0;
 
     // Volume pool catalog store (VolumePoolBinding). Assignments are the
     // tenants placed on each pool; tests seed them through
@@ -734,6 +777,18 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       created_at: string;
     }>();
     const documentStore = new Map<string, Map<string, Record<string, unknown>>>();
+    for (const seed of getState().seedCollections ?? []) {
+      const key = `${seed.database}/${seed.name}`;
+      const docs = new Map(Object.entries(seed.documents).map(([id, doc]) => [id, { ...doc }]));
+      collectionStore.set(key, {
+        name: seed.name,
+        database: seed.database,
+        id_strategy: "unix_nano",
+        document_count: docs.size,
+        created_at: new Date(0).toISOString(),
+      });
+      documentStore.set(key, docs);
+    }
     // Use BigInt for document ID generation to avoid JavaScript precision loss
     // on unix_nano-style IDs (which exceed Number.MAX_SAFE_INTEGER).
     let nextDocId = BigInt("1773108930009562724");
@@ -746,6 +801,15 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       return `00000000-0000-4000-8000-${hex}`;
     }
 
+    // The server keys users by a uint64 and sends the ID as a decimal string
+    // (pkg/api/rest handlers parse it with strconv.ParseUint), so the mock
+    // mints decimal IDs for users, not UUIDs.
+    let userIdCounter = 0;
+    function nextUserId(): string {
+      userIdCounter++;
+      return String(userIdCounter);
+    }
+
     // Watch ID counter for multiple concurrent watches
     let nextWatchId = 0;
 
@@ -756,6 +820,12 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       2: "DELETE",
       3: "RANGE",
     };
+
+    // The store revision of the last batch that wrote, as the server keeps
+    // it: a batch with a PUT or DELETE commits at the next revision, a
+    // read-only batch answers 0 (pkg/service BatchService.Execute). It
+    // starts at 100 so a test can tell it apart from a count of ops.
+    let batchRevision = 100;
 
     // Mock Wails runtime for event bus (used by WatchClient)
     w.runtime = {
@@ -1265,6 +1335,46 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             }
             return val;
           },
+          // #1880: the mock has one replica, so every level and mode reads
+          // and writes the same store; an unknown one is refused as Go does.
+          PutWithMode: async (database: string, key: string, value: string, mode: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.PutWithMode");
+            if (!["sync", "wal_durable", "batched"].includes(mode)) {
+              throw new Error(`unknown write mode "${mode}"`);
+            }
+            kvStore.set(key, value);
+            kvLeaseBindings.delete(key);
+            recordRevision(key, value);
+          },
+          GetWithConsistency: async (database: string, key: string, level: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.GetWithConsistency");
+            if (!["strong", "linearizable", "eventual"].includes(level)) {
+              throw new Error(`unknown consistency level "${level}"`);
+            }
+            const val = kvStore.get(key);
+            if (val === undefined) {
+              throw new Error(`key "${key}" not found`);
+            }
+            return val;
+          },
+          PutIfAbsent: async (database: string, key: string, value: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.PutIfAbsent");
+            if (kvStore.has(key)) return false;
+            kvStore.set(key, value);
+            recordRevision(key, value);
+            return true;
+          },
+          CompareAndSwap: async (database: string, key: string, expected: string, next: string) => {
+            useDatabase(database);
+            maybeReject("KVBinding.CompareAndSwap");
+            if (!kvStore.has(key) || kvStore.get(key) !== expected) return false;
+            kvStore.set(key, next);
+            recordRevision(key, next);
+            return true;
+          },
           Delete: async (database: string, key: string) => {
             // Held per database ("KVBinding.Delete@<database>"); a held
             // Delete still deletes in the database it was sent to.
@@ -1393,6 +1503,27 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           },
           StopShard: async () => {
             maybeReject("AdminBinding.StopShard");
+          },
+          Metrics: async () => {
+            maybeReject("AdminBinding.Metrics");
+            // The Prometheus text exposition the embedded server's
+            // registries answer: a counter, a histogram and a gauge.
+            return [
+              "# HELP qrdb_raft_proposals_total Raft proposals.",
+              "# TYPE qrdb_raft_proposals_total counter",
+              'qrdb_raft_proposals_total{shard="1"} 12',
+              'qrdb_raft_proposals_total{shard="2"} 7',
+              "# HELP qrdb_request_seconds Request latency.",
+              "# TYPE qrdb_request_seconds histogram",
+              'qrdb_request_seconds_bucket{le="0.1"} 5',
+              'qrdb_request_seconds_bucket{le="+Inf"} 7',
+              "qrdb_request_seconds_sum 0.25",
+              "qrdb_request_seconds_count 7",
+              "# HELP go_goroutines Number of goroutines that currently exist.",
+              "# TYPE go_goroutines gauge",
+              "go_goroutines 42",
+              "",
+            ].join("\n");
           },
           StateHashes: async () => {
             maybeReject("AdminBinding.StateHashes");
@@ -1738,6 +1869,7 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
           Execute: async (database: string, ops: { type: number | string; key: string; value?: string }[]) => {
             maybeReject("BatchBinding.Execute");
             useDatabase(database);
+            let writes = false;
             const responses = ops.map((op: { type: number | string; key: string; value?: string }) => {
               // Handle both numeric (from SDK) and string op types
               const typeStr = typeof op.type === "number"
@@ -1745,6 +1877,7 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
                 : String(op.type).toUpperCase();
               switch (typeStr) {
                 case "PUT":
+                  writes = true;
                   kvStore.set(op.key, op.value ?? "");
                   return { key: op.key, value: "" };
                 case "GET": {
@@ -1752,13 +1885,16 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
                   return { key: op.key, value: val ?? "" };
                 }
                 case "DELETE":
+                  writes = true;
                   kvStore.delete(op.key);
                   return { key: op.key, value: "" };
                 default:
                   return { key: op.key, value: "" };
               }
             });
-            return { responses };
+            if (!writes) return { responses, revision: 0 };
+            batchRevision += 1;
+            return { responses, revision: batchRevision };
           },
           ImportFile: async (_database: string, _filePath: string, _opts: unknown) => {
             maybeReject("BatchBinding.ImportFile");
@@ -2127,7 +2263,7 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!["pending", "active", "disabled"].includes(initial)) {
               throw new Error(`cannot create a user in lifecycle "${initial}"`);
             }
-            const id = fakeUUID();
+            const id = nextUserId();
             const now = new Date().toISOString();
             const user = {
               id,
@@ -2166,10 +2302,14 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             maybeReject("UserBinding.Delete");
             userStore.delete(id);
           },
-          List: async () => {
+          List: async (req?: { page?: number; page_size?: number }) => {
             maybeReject("UserBinding.List");
-            const users = Array.from(userStore.values());
-            return { users, total: users.length };
+            // Pages like pkg/user/store.go: 100 users unless asked otherwise.
+            const all = Array.from(userStore.values());
+            const size = req?.page_size !== undefined && req.page_size > 0 ? req.page_size : 100;
+            const page = req?.page !== undefined && req.page > 0 ? req.page : 1;
+            const users = all.slice((page - 1) * size, page * size);
+            return { users, total: all.length, hasMore: page * size < all.length };
           },
           Enable: async (id: string) => {
             maybeReject("UserBinding.Enable");
@@ -2436,6 +2576,79 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
           },
+          ListOwnPermissions: async () => {
+            maybeReject("RoleBinding.ListOwnPermissions");
+            return (
+              getState().ownPermissions ?? [
+                { name: "kv:get", resource: "kv", action: "get", scope: "self" },
+                { name: "kv:put", resource: "kv", action: "put", scope: "self" },
+                { name: "tenants:list", resource: "tenants", action: "list", scope: "cross" },
+              ]
+            );
+          },
+        },
+        // Mirrors the server's /v1/abac/policies semantics: a duplicate name
+        // conflicts, a missing one is not found, an update keeps created.
+        ABACPolicyBinding: {
+          Create: async (policy: MockABACPolicy) => {
+            maybeReject("ABACPolicyBinding.Create");
+            if (!policy?.metadata?.name) throw new Error("invalid policy: metadata.name is required");
+            const tenant = policy.metadata.tenant || "default";
+            const key = abacPolicyKey(tenant, policy.metadata.name);
+            if (abacPolicyStore.has(key)) {
+              throw new Error(`policy "${policy.metadata.name}" already exists`);
+            }
+            const now = new Date().toISOString();
+            const stored = structuredClone({
+              ...policy,
+              metadata: { ...policy.metadata, tenant, created: now, updated: now },
+            });
+            abacPolicyStore.set(key, stored);
+            return structuredClone(stored);
+          },
+          Get: async (tenantId: string, name: string) => {
+            maybeReject("ABACPolicyBinding.Get");
+            const p = abacPolicyStore.get(abacPolicyKey(tenantId, name));
+            if (!p) throw new Error(`policy "${name}" not found`);
+            return structuredClone(p);
+          },
+          List: async (tenantId: string) => {
+            await maybeHold("ABACPolicyBinding.List");
+            maybeReject("ABACPolicyBinding.List");
+            const tenant = tenantId || "default";
+            const policies = Array.from(abacPolicyStore.values())
+              .filter((p) => p.metadata.tenant === tenant)
+              .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
+              .map((p) => structuredClone(p));
+            return { policies };
+          },
+          Update: async (policy: MockABACPolicy) => {
+            // A held update settles (or rejects) only when the spec releases it.
+            await maybeHold("ABACPolicyBinding.Update");
+            maybeReject("ABACPolicyBinding.Update");
+            const tenant = policy.metadata.tenant || "default";
+            const key = abacPolicyKey(tenant, policy.metadata.name);
+            const prev = abacPolicyStore.get(key);
+            if (!prev) throw new Error(`policy "${policy.metadata.name}" not found`);
+            // As PolicyService.UpdatePolicy: a document carrying metadata.updated
+            // replaces only that version, and every write moves the version on.
+            if (policy.metadata.updated && policy.metadata.updated !== prev.metadata.updated) {
+              throw new Error(`service: abac policy "${policy.metadata.name}" in tenant "${tenant}" changed concurrently`);
+            }
+            const updated = new Date(Math.max(Date.now(), Date.parse(prev.metadata.updated ?? "") + 1 || 0)).toISOString();
+            const stored = structuredClone({
+              ...policy,
+              metadata: { ...policy.metadata, tenant, created: prev.metadata.created, updated },
+            });
+            abacPolicyStore.set(key, stored);
+            return structuredClone(stored);
+          },
+          Delete: async (tenantId: string, name: string) => {
+            maybeReject("ABACPolicyBinding.Delete");
+            if (!abacPolicyStore.delete(abacPolicyKey(tenantId, name))) {
+              throw new Error(`policy "${name}" not found`);
+            }
+          },
         },
         // GroupBinding speaks the Go transport group types: requests and
         // responses use the keys tenantID, roleIDs, groupID and userID, as
@@ -2524,6 +2737,76 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               tenantID: group.tenantID,
             }));
             return { members };
+          },
+        },
+        AuthFactorBinding: {
+          Add: async (req: Record<string, unknown>) => {
+            maybeReject("AuthFactorBinding.Add");
+            const id = fakeUUID();
+            const factor = {
+              id,
+              user_id: String(req.user_id ?? ""),
+              type: req.type,
+              label: req.label ?? "",
+              credential: req.credential ?? "",
+              metadata: req.metadata ?? {},
+              registered_at: new Date().toISOString(),
+              created_by: req.created_by ?? "admin",
+            };
+            authFactorStore.set(id, factor);
+            authFactorSetVersion += 1;
+            return { factor: { ...factor }, factor_set_version: authFactorSetVersion };
+          },
+          List: async (userID: string) => {
+            await maybeHold("AuthFactorBinding.List");
+            maybeReject("AuthFactorBinding.List");
+            const factors = [...authFactorStore.values()].filter((f) => f.user_id === userID).map((f) => ({ ...f }));
+            return { factors, total: factors.length, factor_set_version: authFactorSetVersion };
+          },
+          Get: async (factorID: string) => {
+            maybeReject("AuthFactorBinding.Get");
+            const factor = authFactorStore.get(factorID);
+            if (!factor) throw new Error(`auth factor "${factorID}" not found`);
+            return { ...factor };
+          },
+          Remove: async (factorID: string, force: boolean) => {
+            maybeReject("AuthFactorBinding.Remove");
+            const factor = authFactorStore.get(factorID);
+            if (!factor) throw new Error(`auth factor "${factorID}" not found`);
+            const active = [...authFactorStore.values()].filter((f) => f.user_id === factor.user_id && !f.revoked_at);
+            if (!force && active.length === 1 && active[0].id === factorID) {
+              throw new Error("refusing to remove the user's last active factor without force");
+            }
+            authFactorStore.set(factorID, { ...factor, revoked_at: new Date().toISOString() });
+            authFactorSetVersion += 1;
+          },
+          Rotate: async (req: { old_factor_id: string; new_factor: Record<string, unknown> }) => {
+            maybeReject("AuthFactorBinding.Rotate");
+            const old = authFactorStore.get(req.old_factor_id);
+            if (!old) throw new Error(`auth factor "${req.old_factor_id}" not found`);
+            authFactorStore.set(req.old_factor_id, { ...old, revoked_at: new Date().toISOString() });
+            const id = fakeUUID();
+            const factor = {
+              id,
+              user_id: old.user_id,
+              type: req.new_factor.type,
+              label: req.new_factor.label ?? "",
+              credential: req.new_factor.credential ?? "",
+              metadata: req.new_factor.metadata ?? {},
+              registered_at: new Date().toISOString(),
+              created_by: req.new_factor.created_by ?? "admin",
+            };
+            authFactorStore.set(id, factor);
+            authFactorSetVersion += 1;
+            return { ...factor };
+          },
+          Relabel: async (factorID: string, label: string) => {
+            maybeReject("AuthFactorBinding.Relabel");
+            const factor = authFactorStore.get(factorID);
+            if (!factor) throw new Error(`auth factor "${factorID}" not found`);
+            const next = { ...factor, label };
+            authFactorStore.set(factorID, next);
+            return { ...next };
           },
         },
         CertBinding: {
@@ -2816,12 +3099,60 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
               | undefined;
             if (!db) throw new Error(`database "${name}" not found`);
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            const initializedAt = s.databaseBarrierInitializedAt?.[name];
             return {
               sealed: db.status === "sealed",
-              strategy: db.barrier.mode === "shamir" ? "shamir" : "passphrase",
+              // The barrier's strategy ID: passphrase by default, shamir, or
+              // a registered device strategy (WithBarrierStrategyRegistry).
+              // Like StorageBarrier.Status, a barrier never initialized
+              // reports no strategy.
+              strategy: initializedAt === undefined ? "" : db.barrier.mode || "passphrase",
               hardware_backed: false,
-              initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
+              initialized_at: initializedAt ?? "0001-01-01T00:00:00Z",
             };
+          },
+          // Seal / Unseal mirror DatabaseBinding.Seal and .Unseal: a database
+          // with no barrier is refused, a Shamir database is refused both
+          // (DatabaseService.SealDatabase returns
+          // seal.ErrShamirBarrierRequiresQuorum before changing state, and a
+          // Shamir barrier unseals only through its holders' quorum), a
+          // sealed database reports status "sealed", and a passphrase
+          // database unseals only with the passphrase recorded in
+          // databasePassphrases (any secret when none is recorded). A
+          // database in databaseSealDrainTimeout is sealed and then the call
+          // fails with the drain timeout, as the service does.
+          Seal: async (name: string) => {
+            maybeReject("DatabaseBinding.Seal");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean; mode?: string } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            if (db.barrier.mode === "shamir") {
+              throw new Error("seal: shamir barrier requires a seal quorum of share holders");
+            }
+            db.status = "sealed";
+            if (s.databaseSealDrainTimeout?.includes(name) === true) {
+              throw new Error(
+                "qrdb/seal/quiesce: in-flight work did not drain before the barrier sealed: after 5s, stores still in flight: kv",
+              );
+            }
+          },
+          Unseal: async (name: string, secret: string) => {
+            maybeReject("DatabaseBinding.Unseal");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean; mode?: string } })
+              | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            if (db.barrier.mode === "shamir") {
+              throw new Error("qrdb/seal: a Shamir barrier unseals through a quorum of its share holders");
+            }
+            const want = s.databasePassphrases?.[name];
+            if (want !== undefined && secret !== want) throw new Error("seal: invalid passphrase");
+            db.status = "open";
           },
           List: async () => {
             maybeReject("DatabaseBinding.List");
@@ -2841,6 +3172,21 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!db) throw new Error(`database "${name}" not found`);
             // Store under `protocol` to match SDK DatabaseInfo.protocol field.
             db.protocol = { ...protocol };
+            return db;
+          },
+          // UpdateEtcd mirrors DatabaseBinding.UpdateEtcd: the Go
+          // UpdateDatabaseEtcdRequest {enabled, listenAddr, advertiseClientUrls}
+          // replaces the database's etcd listener; the SQL protocols stay.
+          UpdateEtcd: async (
+            name: string,
+            etcd: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] },
+          ) => {
+            maybeReject("DatabaseBinding.UpdateEtcd");
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as Record<string, unknown> | undefined;
+            if (!db) throw new Error(`database "${name}" not found`);
+            const current = (db.protocol ?? { mysql: false, postgresql: false }) as Record<string, unknown>;
+            db.protocol = { ...current, etcd: { ...etcd } };
             return db;
           },
           // UpdateSQL mirrors DatabaseBinding.UpdateSQL: the Go
@@ -3290,8 +3636,15 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
             if (!t) throw new Error(`tenant "${tenantId}" not found`);
             if (req?.name) t.name = req.name;
             if (req?.isolation_type) t.isolation_type = req.isolation_type;
-            if (req?.description !== undefined && req.description !== null) t.description = req.description;
-            if (req?.metadata !== undefined) t.metadata = req.metadata;
+            // As the server: "" and {} clear, and a cleared field is absent.
+            if (req?.description !== undefined && req.description !== null) {
+              if (req.description === "") delete t.description;
+              else t.description = req.description;
+            }
+            if (req?.metadata !== undefined && req.metadata !== null) {
+              if (Object.keys(req.metadata).length === 0) delete t.metadata;
+              else t.metadata = { ...req.metadata };
+            }
             if (req?.status !== undefined) {
               // pkg/tenant/status.go: active->suspended|disabled,
               // suspended->active|disabled, disabled->active.
