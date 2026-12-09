@@ -390,6 +390,9 @@ func TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants(t *testing.T) {
 		permission.VectorUpdateMetadata, permission.VectorSearchSimilar,
 		permission.VectorSearchByMetadata, permission.VectorHybridSearch,
 		permission.VectorSearchByID,
+		permission.VectorNamespaceList, permission.VectorNamespaceInfo,
+		permission.VectorGetIndexStats, permission.VectorGetRebuildProg,
+		permission.VectorGetCompactProg,
 	}
 	current := canonicalPermissions(t, tenantID, RoleNameTenantAgent)
 	for _, p := range slice4 {

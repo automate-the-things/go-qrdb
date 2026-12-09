@@ -746,5 +746,9 @@ func registerTenantAgentGrants() {
 		VectorBatchUpsert, VectorBatchDelete, VectorList,
 		VectorUpdateMetadata, VectorSearchSimilar,
 		VectorSearchByMetadata, VectorHybridSearch, VectorSearchByID,
+		// Vector reads: namespaces, index stats, rebuild and compaction
+		// progress
+		VectorNamespaceList, VectorNamespaceInfo, VectorGetIndexStats,
+		VectorGetRebuildProg, VectorGetCompactProg,
 	)
 }
