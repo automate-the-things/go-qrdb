@@ -83,7 +83,7 @@ func provisionWithSO(t *testing.T, so *firstboot.SOConfig, users firstboot.UserC
 	}
 	deps.TrustDomain = onboardingTrustDomain
 	deps.Logger = discardLogger()
-	return ProvisionTenant(context.Background(), TenantProvisionConfig{
+	return ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -152,7 +152,7 @@ func TestProvisionTenant_SO_UsesTheInjectedBYOCVerification(t *testing.T) {
 	so := &firstboot.SOConfig{Username: "officer", CertPEM: onboardingPEM(root.clientLeaf(t, "officer", "acme")), PIN: sealedPIN(t, "pin")}
 	signer := &fakeSigner{cert: realCertPEM(t)}
 	users := &fakeCertBindingUsers{}
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t), TrustAnchorsPEM: onboardingPEM(root.cert), SO: so,
 	}, Dependencies{
@@ -208,7 +208,7 @@ func TestProvisionTenant_SO_RefusedBeforeTheTenantIsCreated(t *testing.T) {
 			tc.deps.Users, tc.deps.Roles = users, &fakeRoles{}
 			tc.deps.Signer = &fakeSigner{cert: realCertPEM(t)}
 			tc.deps.TrustDomain, tc.deps.Logger = onboardingTrustDomain, discardLogger()
-			_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+			_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 				TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: admin, SO: so,
 			}, tc.deps)
 			if !tc.check(err) {
@@ -251,7 +251,7 @@ func errAs[E error](err error) bool {
 }
 
 func TestPlanSO_RefusesADeferredAdmin(t *testing.T) {
-	_, err := planSO(TenantProvisionConfig{TenantID: "acme", SO: soConfig(t)}, Dependencies{SOPINs: &fakeSOPINs{}}, AdminEnrollDeferred, "admin", &adminPlan{}, false)
+	_, err := planSO(TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", SO: soConfig(t)}, Dependencies{SOPINs: &fakeSOPINs{}}, AdminEnrollDeferred, "admin", &adminPlan{}, false)
 	var conflict *ConflictingAdminEnrollmentError
 	if !errors.As(err, &conflict) {
 		t.Fatalf("err = %v, want *ConflictingAdminEnrollmentError", err)
@@ -259,7 +259,7 @@ func TestPlanSO_RefusesADeferredAdmin(t *testing.T) {
 }
 
 func TestPlanSO_NoSOPlansNothing(t *testing.T) {
-	p, err := planSO(TenantProvisionConfig{TenantID: "acme"}, Dependencies{}, AdminEnrollCert, "admin", &adminPlan{}, false)
+	p, err := planSO(TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{}, AdminEnrollCert, "admin", &adminPlan{}, false)
 	if p != nil || err != nil {
 		t.Fatalf("planSO = %v, %v; want nil, nil", p, err)
 	}
@@ -292,21 +292,21 @@ func TestProvisionTenant_StrictSOIsOptional(t *testing.T) {
 
 func TestPlanSO_PendingNeedsPendingSOsAndAValidName(t *testing.T) {
 	deps := Dependencies{SOPINs: &fakeSOPINs{}, TrustDomain: onboardingTrustDomain, PendingAdminSigner: &fakeSigner{}}
-	_, err := planSO(TenantProvisionConfig{TenantID: "acme", SO: soConfig(t)}, deps, AdminEnrollCert, "admin", &adminPlan{}, true)
+	_, err := planSO(TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", SO: soConfig(t)}, deps, AdminEnrollCert, "admin", &adminPlan{}, true)
 	if !errAs[*MissingProvisioningSeamError](err) {
 		t.Fatalf("err = %v, want *MissingProvisioningSeamError for PendingSOs", err)
 	}
 	deps.PendingSOs = tenantadmin.NewSOKVStore(kvstore.NewMemoryKVStore())
 	so := soConfig(t)
 	so.Username = "bad name"
-	_, err = planSO(TenantProvisionConfig{TenantID: "acme", SO: so}, deps, AdminEnrollCert, "admin", &adminPlan{}, true)
+	_, err = planSO(TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", SO: so}, deps, AdminEnrollCert, "admin", &adminPlan{}, true)
 	if !errAs[*InvalidAdminUsernameError](err) {
 		t.Fatalf("err = %v, want *InvalidAdminUsernameError", err)
 	}
 }
 
 func TestPlanSO_PropagatesAMissingSigner(t *testing.T) {
-	_, err := planSO(TenantProvisionConfig{TenantID: "acme", SO: soConfig(t)}, Dependencies{SOPINs: &fakeSOPINs{}, TrustDomain: onboardingTrustDomain}, AdminEnrollCert, "admin", &adminPlan{}, false)
+	_, err := planSO(TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", SO: soConfig(t)}, Dependencies{SOPINs: &fakeSOPINs{}, TrustDomain: onboardingTrustDomain}, AdminEnrollCert, "admin", &adminPlan{}, false)
 	if err == nil || errAs[*SOCredentialRejectedError](err) {
 		t.Fatalf("err = %v, want the missing-signer error unchanged", err)
 	}
@@ -332,7 +332,7 @@ func TestProvisionTenant_SO_ExclusivePINFailureUndoesEverything(t *testing.T) {
 	users := &fakeCertBindingUsers{}
 	tenants := &fakeTenants{}
 	pinErr := errors.New("pin store down")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
@@ -349,7 +349,7 @@ func TestProvisionTenant_SO_ExclusivePINFailureUndoesEverything(t *testing.T) {
 }
 
 func TestProvisionTenant_SO_ExclusiveRefusesACommittedPIN(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
@@ -404,7 +404,7 @@ func TestProvisionTenant_SO_BarrierIsolation_RecordsThePendingSOAndCompletesIt(t
 	sos := tenantadmin.NewSOKVStore(store)
 	pins := &fakeSOPINs{}
 	users := &fakeCertBindingUsers{}
-	result, err := ProvisionTenant(ctx, TenantProvisionConfig{TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
+	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{},
 		PendingAdminSigner: &fakeSigner{cert: realCertPEM(t)}, TrustDomain: onboardingTrustDomain,
 		PendingAdmins: admins, PendingSOs: sos, SOPINs: pins, Logger: discardLogger(),
@@ -442,7 +442,7 @@ func TestProvisionTenant_SO_BarrierIsolation_RecordsThePendingSOAndCompletesIt(t
 
 func TestProvisionTenant_SO_BarrierIsolation_AutoUnsealLeavesTheSOToTheCompletion(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
+	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
 		Tenants: &fakeTenants{autoUnseal: true}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{},
 		PendingAdminSigner: &fakeSigner{cert: realCertPEM(t)}, TrustDomain: onboardingTrustDomain,
 		PendingAdmins: tenantadmin.NewKVStore(store), PendingSOs: tenantadmin.NewSOKVStore(store), SOPINs: &fakeSOPINs{}, Logger: discardLogger(),
@@ -464,7 +464,7 @@ func TestProvisionTenant_SO_BarrierIsolation_ReRunKeepsTheRecordedSO(t *testing.
 		t.Fatal(err)
 	}
 	signer := &fakeSigner{cert: realCertPEM(t)}
-	result, err := ProvisionTenant(ctx, TenantProvisionConfig{TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
+	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
 		Tenants: &fakeTenants{createAlreadyErr: true}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{},
 		PendingAdminSigner: signer, TrustDomain: onboardingTrustDomain,
 		PendingAdmins: tenantadmin.NewKVStore(store), PendingSOs: sos, SOPINs: &fakeSOPINs{err: auth.ErrSOPINAlreadySet}, Logger: discardLogger(),
@@ -480,7 +480,7 @@ func TestProvisionTenant_SO_BarrierIsolation_ReRunKeepsTheRecordedSO(t *testing.
 func TestProvisionTenant_SO_BarrierIsolation_PendingSOReadErrorIsTyped(t *testing.T) {
 	readErr := errors.New("read failed")
 	store := kvstore.NewMemoryKVStore()
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{},
 		PendingAdminSigner: &fakeSigner{cert: realCertPEM(t)}, TrustDomain: onboardingTrustDomain,
 		PendingAdmins: tenantadmin.NewKVStore(store),
@@ -496,7 +496,7 @@ func TestProvisionTenant_SO_BarrierIsolation_PendingSOReadErrorIsTyped(t *testin
 func TestProvisionTenant_SO_BarrierIsolation_PendingSORecordErrorIsTyped(t *testing.T) {
 	putErr := errors.New("put failed")
 	store := kvstore.NewMemoryKVStore()
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{},
 		PendingAdminSigner: &fakeSigner{cert: realCertPEM(t)}, TrustDomain: onboardingTrustDomain,
 		PendingAdmins: tenantadmin.NewKVStore(store),

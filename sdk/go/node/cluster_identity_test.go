@@ -31,6 +31,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // leafURIs is the URI SANs of the leaf certificate in certPEM.
@@ -181,7 +182,7 @@ func TestNode_ClusteredIsolationRaft_WithoutAnIdentityRefusesTheCreate(t *testin
 
 	createDefaultPool(t, n)
 	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-		tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	var required *tenant.InitStatementRequiredError
 	require.ErrorAs(t, err, &required, "an identity-less node must refuse the create")
 }
