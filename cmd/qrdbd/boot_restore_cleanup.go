@@ -13,6 +13,11 @@ import (
 // retry. Tests set it; production never does.
 var bootRestoreFault func() error
 
+// bootRestoreDone, when set, is called once a standalone boot restore has
+// imported every part (audit, system and tenants), before any listener
+// opens. Tests set it to prove that order; production never does.
+var bootRestoreDone func()
+
 // bootRestoreTrail undoes the audit phase of a standalone boot restore that
 // does not complete. The audit phase imports the backup's trail into an
 // empty one, and RestoreAudit refuses a trail that is not empty, so a boot

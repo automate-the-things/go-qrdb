@@ -172,18 +172,22 @@ type startFlags struct {
 	enableREST            bool
 	enableGRPC            bool
 	enableQUIC            bool
-	quicPort              int
-	enableUnix            bool
-	unixSocketPath        string
-	enableMCP             bool
-	mcpPort               int
-	mcpEndpoint           string
-	enableMySQL           bool
-	mysqlPort             int
-	enablePgSQL           bool
-	pgsqlPort             int
-	authEnabled           bool
-	separationOfDuties    bool
+	// disableHTTP3 is --enable-http3 inverted, so the zero value serves
+	// HTTP/3 like the flag's default and protocols.http3's: a startFlags
+	// built without the flag set keeps the REST port's UDP listener.
+	disableHTTP3       bool
+	quicPort           int
+	enableUnix         bool
+	unixSocketPath     string
+	enableMCP          bool
+	mcpPort            int
+	mcpEndpoint        string
+	enableMySQL        bool
+	mysqlPort          int
+	enablePgSQL        bool
+	pgsqlPort          int
+	authEnabled        bool
+	separationOfDuties bool
 
 	invitationTTL           string
 	pendingUserSweep        string
@@ -283,6 +287,26 @@ type startFlags struct {
 	// before any API listener opens. It requires backupDir or
 	// backupDestination. See restore.go.
 	restoreBackupID string
+
+	// unsealCredentialsFile is where a --restore-backup-id boot of a
+	// credential-sealed node reads the system barrier's unseal secret
+	// from, "-" for stdin: the boot unseals offline, before any listener
+	// opens, and never through the unseal listener (SPEC row 78, Tenant
+	// ruling 12-07 16:35Z). The secret is the one `qrdb barrier unseal
+	// --passphrase` sends. See offline_unseal.go.
+	unsealCredentialsFile string
+
+	// restoreAdminCertFile, restoreSOPINFile and restoreUserPINFile feed
+	// the bootstrap ceremony a --restore-backup-id boot runs offline when
+	// the system barrier is not initialized yet (an emptied data
+	// directory): the operator's own admin certificate (PEM, the
+	// bring-your-own-certificate path) and the SO and user PINs. The
+	// barrier is initialized from unsealCredentialsFile in the same step,
+	// before the restore and before any listener opens (docs/plans/1777.md
+	// Owner question 3). See bootstrapOffline.
+	restoreAdminCertFile string
+	restoreSOPINFile     string
+	restoreUserPINFile   string
 
 	// backupDestination, from the config file's backup.destination block,
 	// names the go-objstore provider the backup repository lives on. It and
@@ -720,6 +744,7 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().BoolVar(&f.enableGRPC, "enable-grpc", true, "Enable gRPC API server")
 	cmd.Flags().BoolVar(&f.enableQUIC, "enable-quic", false, "Enable native QUIC transport server")
 	cmd.Flags().IntVar(&f.quicPort, "quic-port", 63004, "Native QUIC transport server port")
+	cmd.Flags().VarPF(&negatedBoolFlag{p: &f.disableHTTP3}, "enable-http3", "", "Serve REST over HTTP/3 on the admin port (UDP) and advertise it with Alt-Svc; WebTransport needs it").NoOptDefVal = "true"
 	cmd.Flags().BoolVar(&f.enableUnix, "enable-unix", false, "Enable Unix socket server")
 	cmd.Flags().StringVar(&f.unixSocketPath, "unix-socket-path", "/var/run/qrdbd/qrdbd.sock", "Unix socket file path")
 	cmd.Flags().BoolVar(&f.enableMCP, "enable-mcp", false, "Enable MCP server")
@@ -764,6 +789,14 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 		"Directory for a durable, file-backed backup repository; exclusive with the config file's backup.destination (object storage). Neither = in-memory only, lost on restart")
 	cmd.Flags().StringVar(&f.restoreBackupID, "restore-backup-id", "",
 		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (requires --backup-dir or backup.destination)")
+	cmd.Flags().StringVar(&f.unsealCredentialsFile, "unseal-credentials-file", "",
+		"File holding the system barrier's unseal passphrase, or - for stdin; required by --restore-backup-id on a sealed node, which unseals offline before any listener opens (or, on an empty data directory, initializes the barrier with it)")
+	cmd.Flags().StringVar(&f.restoreAdminCertFile, "restore-admin-cert-file", "",
+		"PEM admin certificate (your own, chaining to the node's client CA) for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+	cmd.Flags().StringVar(&f.restoreSOPINFile, "restore-so-pin-file", "",
+		"File holding the SO PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+	cmd.Flags().StringVar(&f.restoreUserPINFile, "restore-user-pin-file", "",
+		"File holding the user PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,
@@ -777,6 +810,29 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 
 	return cmd, f
 }
+
+// negatedBoolFlag is a boolean flag stored inverted in *p: the flag true
+// leaves *p false. It lets an on-by-default flag (--enable-http3) live in a
+// startFlags field whose zero value means on.
+type negatedBoolFlag struct{ p *bool }
+
+func (v *negatedBoolFlag) String() string {
+	if v == nil || v.p == nil {
+		return "true"
+	}
+	return strconv.FormatBool(!*v.p)
+}
+
+func (v *negatedBoolFlag) Set(s string) error {
+	b, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	*v.p = !b
+	return nil
+}
+
+func (v *negatedBoolFlag) Type() string { return "bool" }
 
 // applyConfigToFlags applies YAML configuration values to startFlags for
 // fields that were not explicitly set via CLI flags. CLI flags always take
@@ -917,6 +973,9 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	}
 	if !cmd.Flags().Changed("enable-quic") {
 		f.enableQUIC = cfg.Protocols.QUIC
+	}
+	if !cmd.Flags().Changed("enable-http3") {
+		f.disableHTTP3 = !cfg.Protocols.HTTP3Enabled()
 	}
 	if !cmd.Flags().Changed("quic-port") {
 		f.quicPort = cfg.Server.QUICPort
@@ -1355,6 +1414,27 @@ func recordSecureMemoryWipe(err *error) {
 // first (typically the RLIMIT-sized lazy default), which is exactly the
 // silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
 // is fatal precisely because a MATCH is what makes the non-fatal case safe.
+// standaloneNodeBackend returns the backend of a standalone node's store:
+// storage.backend alone selects it (empty = pebble); a databases[] entry's
+// backend records that database only and never picks the store. A standalone
+// node has no raft, so storage.backend "raft" and every databases[] entry
+// naming raft are refused with a *StandaloneRaftBackendError.
+func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
+	backend := database.BackendPebble
+	if f.storageConfig.Backend != "" {
+		backend = database.BackendType(f.storageConfig.Backend)
+	}
+	if backend == database.BackendRaft {
+		return "", &StandaloneRaftBackendError{}
+	}
+	for _, db := range f.databases {
+		if database.BackendType(db.Backend) == database.BackendRaft {
+			return "", &StandaloneRaftBackendError{Database: db.Name}
+		}
+	}
+	return backend, nil
+}
+
 func runStart(f *startFlags) (err error) {
 	// Discovery/peer flag validation runs FIRST, before anything with a
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
@@ -1367,8 +1447,14 @@ func runStart(f *startFlags) (err error) {
 	// instead of exiting with a typed error. cluster.ValidateOptions
 	// performs the identical checks BuildDiscovery's own builders apply,
 	// without constructing anything or starting a side effect of its own.
-	if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
-		return err
+	// A standalone node has no raft and never builds a discovery, so a
+	// standalone start that names no discovery method and no peer skips the
+	// check; one that supplies either is validated like any other, before
+	// the enrollment resolver can read it and persist a role.
+	if f.mode != capabilities.ModeStandalone || f.discoveryMethod != "" || len(f.peers) > 0 {
+		if err := cluster.ValidateOptions(f.clusterOptions()); err != nil {
+			return err
+		}
 	}
 
 	// Refuse a protocol the config enables but this binary was not built
@@ -1431,6 +1517,22 @@ func runStart(f *startFlags) (err error) {
 	)
 	defer recordSecureMemoryWipe(&err)
 
+	// A standalone node refuses a raft entry, or a data directory holding
+	// another backend's node store, before it claims the run mode, resolves
+	// TLS, opens the audit trail or waits for unseal: the preflight reads the
+	// store roots and writes nothing (lifecycle.CheckNodeStoreBackend), so a refused
+	// daemon neither leaves files behind nor waits for an operator.
+	// NewLocalStorage checks again, under the data-directory lock, at the open.
+	if f.mode == capabilities.ModeStandalone {
+		backend, perr := standaloneNodeBackend(f)
+		if perr != nil {
+			return perr
+		}
+		if perr := lifecycle.CheckNodeStoreBackend(f.dataDir, backend); perr != nil {
+			return perr
+		}
+	}
+
 	// The data directory must belong to this run mode before anything opens or writes into it.
 	if err := lifecycle.ClaimRunMode(f.dataDir, f.mode); err != nil {
 		return err
@@ -1456,7 +1558,10 @@ func runStart(f *startFlags) (err error) {
 	//
 	// Stop is nil-safe and idempotent, so this is safe both when no advertiser
 	// was started and alongside the explicit Stop on the shutdown path.
-	defer bootServers.Stop()
+	//
+	// A closure, because a boot restore starts the advertiser only once the
+	// restore has ended (startAnchorAdvertisement below).
+	defer func() { bootServers.Stop() }()
 
 	// clusterJoin is the member-side CSR-sign (Noise_NK) listener started
 	// below once the cluster CA provider is confirmed persisted, mirroring
@@ -1480,6 +1585,45 @@ func runStart(f *startFlags) (err error) {
 	// in a closure because its final value is not known yet.
 	var memberAnchorAdv *clusterenroll.Advertiser
 	defer func() { memberAnchorAdv.Stop() }()
+
+	// startAnchorAdvertisement starts this node's trust-anchor
+	// advertisement. A boot restore runs it only once the restore has
+	// ended (SPEC row 78, Tenant ruling 12-07 16:35Z): resolveTLS deferred
+	// the first node's own listener (deferAnchorAdvertisement), which
+	// comes up here from the recorded role, and every other member starts
+	// the anchor-only listener as it always has.
+	anchorDeferred := deferAnchorAdvertisement(f)
+	startAnchorAdvertisement := func() error {
+		if anchorDeferred {
+			adv, err := resumeAnchorAdvertiser(f, bundle, slog.Default())
+			if err != nil {
+				return err
+			}
+			bootServers = adv
+			anchorDeferred = false
+		}
+		// Every admitted, unsealed member serves the trust anchor from
+		// here on, not only the node that generated it: once that node
+		// is gone for good, FetchAnchor/Join can still reach any
+		// surviving member. The node that generated the CA already
+		// advertises via bootServers (resolveTLS's first-node path);
+		// every other member -- joined, or restarted from a cached,
+		// non-generating data directory -- starts the identical
+		// listener here, from the same locally-cached certificate
+		// (bundle.CACertPEM) rather than a second copy of the cluster
+		// CA.
+		if bootServers == nil && servesAnchor(bundle) {
+			adv, err := startMemberAnchorAdvertiser(f, bundle.CACertPEM, slog.Default())
+			if err != nil {
+				return err
+			}
+			memberAnchorAdv = adv
+		}
+		if anchorAdvertised != nil {
+			anchorAdvertised()
+		}
+		return nil
+	}
 
 	// Enable TLS certificate hot-reload when certs are file-backed.
 	// The CertReloader watches the data directory for cert changes and
@@ -1839,7 +1983,21 @@ func runStart(f *startFlags) (err error) {
 			// registrations and enclave-held shares from the sealed window
 			// survive into the post-unseal service graph.
 			var sealedWindowNode *lifecycle.Node
-			if sealSub != nil && sealSub.SealBarrier.IsSealed() {
+			// A pending boot restore (standalone's full restore, or raft's
+			// shard restore) unseals offline from --unseal-credentials-file
+			// and never opens the unseal listener: no listener binds before
+			// the restore ends (docs/plans/1777.md F18).
+			restorePending := bootRestore || (f.mode != capabilities.ModeStandalone && f.restoreBackupID != "")
+			if sealSub != nil && sealSub.SealBarrier.IsSealed() && restorePending {
+				sealNode, err := unsealOffline(sigCtx, f, bundle, sealSub, ceremonyCA, carriedCeremony, complianceAudit)
+				if err != nil {
+					return err
+				}
+				if barrierUnsealed != nil {
+					barrierUnsealed()
+				}
+				sealedWindowNode = sealNode
+			} else if sealSub != nil && sealSub.SealBarrier.IsSealed() {
 				sealedCfg, err := buildServerConfig(f)
 				if err != nil {
 					return err
@@ -1886,12 +2044,15 @@ func runStart(f *startFlags) (err error) {
 			// already correct there.
 			localBackend := database.BackendPebble
 			if standalone {
-				if len(f.databases) > 0 && f.databases[0].Backend != "" {
-					localBackend = database.BackendType(f.databases[0].Backend)
+				var berr error
+				localBackend, berr = standaloneNodeBackend(f)
+				if berr != nil {
+					return berr
 				}
-				if localBackend == database.BackendRaft {
-					return &StandaloneRaftBackendError{}
-				}
+				// NewLocalStorage refuses a data directory holding another
+				// backend's node store (*StoreBackendMismatchError) before
+				// it creates anything; runStart returns it, so the process
+				// exits non-zero.
 				stg, lerr := lifecycle.NewLocalStorage(localBackend, f.dataDir, enc, f.storageConfig)
 				if lerr != nil {
 					return lerr
@@ -2268,19 +2429,11 @@ func runStart(f *startFlags) (err error) {
 				}
 			}()
 
-			// Every admitted, unsealed member serves the trust anchor from
-			// here on, not only the node that generated it: once that node
-			// is gone for good, FetchAnchor/Join can still reach any
-			// surviving member. The node that generated the CA already
-			// advertises via bootServers (resolveTLS's first-node path);
-			// every other member -- joined, or restarted from a cached,
-			// non-generating data directory -- starts the identical
-			// listener here, from the same locally-cached certificate
-			// (bundle.CACertPEM) rather than a second copy of the cluster
-			// CA.
-			if bootServers == nil && servesAnchor(bundle) {
-				memberAnchorAdv, err = startMemberAnchorAdvertiser(f, bundle.CACertPEM, slog.Default())
-				if err != nil {
+			// The trust anchor is advertised from here on; a standalone
+			// boot restore advertises it only once its tenant part has
+			// imported, below.
+			if !bootRestore {
+				if err := startAnchorAdvertisement(); err != nil {
 					_ = shutdownNode(nodeCloser)
 					return err
 				}
@@ -2347,6 +2500,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if standalone && svcNode.Vector != nil {
 				units.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+				if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
+					units.AttachVectorPorter(porter)
+				}
 			}
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier
@@ -2687,6 +2843,13 @@ func runStart(f *startFlags) (err error) {
 				// not repeat it, and the trail it imported stays.
 				bootRestore = false
 				restoreTrail.complete()
+				if bootRestoreDone != nil {
+					bootRestoreDone()
+				}
+				if err := startAnchorAdvertisement(); err != nil {
+					_ = shutdownNode(nodeCloser)
+					return err
+				}
 			}
 			shardPauser.SetTenants(raftBackendReg, tenantHostReg)
 			// Security review item 4(a): publish the just-built registry to
@@ -3641,6 +3804,7 @@ func buildServerConfig(f *startFlags) (*qrdbconfig.Config, error) {
 			REST:       f.enableREST,
 			GRPC:       f.enableGRPC,
 			QUIC:       f.enableQUIC,
+			HTTP3:      qrdbconfig.BoolPtr(!f.disableHTTP3),
 			Unix:       f.enableUnix,
 			MCP:        f.enableMCP,
 			MySQL:      f.enableMySQL,
@@ -5665,6 +5829,16 @@ var serverServing func()
 // satisfied by the sealed window and never reached full startup at all, while
 // being named for it (go-qrdb#83, #96).
 var barrierUnsealed func()
+
+// sealedWindowOpening is invoked by awaitUnseal just before it serves the
+// sealed-window (unseal) listener, and anchorAdvertised once this node's
+// trust-anchor advertisement has started (startAnchorAdvertisement). Both are
+// nil in production and set only by tests, which order them against a boot
+// restore's own milestones (bootRestoreFault, bootRestoreDone).
+var (
+	sealedWindowOpening func()
+	anchorAdvertised    func()
+)
 
 // volumePoolAttached is invoked once the volume pool has been attached to the
 // barrier registry. It is nil in production and set only by tests.

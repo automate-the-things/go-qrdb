@@ -10,10 +10,12 @@ import { isDesktop } from "@qrdb/sdk";
 import {
   Activity,
   Archive,
+  Binary,
   Building2,
   ChartLine,
   ClipboardList,
   FileText,
+  Fingerprint,
   GitBranch,
   HardDrive,
   KeyRound,
@@ -24,8 +26,10 @@ import {
   Server,
   Settings as SettingsIcon,
   Shield,
+  ShieldCheck,
   Users,
   UsersRound,
+  ScrollText,
 } from "@lucide/svelte";
 import type { AdminView } from "../../stores/navigation.svelte.ts";
 import { adminViewAllowed, hasAdminViews } from "../../stores/connection-manager.svelte.ts";
@@ -60,7 +64,14 @@ export function railGroups(
   serverMode: "standalone" | "raft",
   profileType: "embedded" | "external",
 ): RailGroup[] {
-  if (!hasAdminViews(profileId)) return [];
+  // The caller's own page: identity-gated, so every authenticated caller,
+  // a plain user with no admin view included, is offered it.
+  const you: RailGroup = {
+    id: "you",
+    title: "You",
+    items: [{ view: "my-permissions", label: "My permissions", icon: ShieldCheck }],
+  };
+  if (!hasAdminViews(profileId)) return [you];
   const groups: RailGroup[] = [
     {
       id: "home",
@@ -83,6 +94,8 @@ export function railGroups(
         { view: "users", label: "Users", icon: Users },
         { view: "roles", label: "Roles", icon: Shield },
         { view: "groups", label: "Groups", icon: UsersRound },
+        { view: "policies", label: "Policies", icon: ScrollText },
+        { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },
         { view: "certificates", label: "Certificates", icon: FileText },
       ],
     },
@@ -114,6 +127,7 @@ export function railGroups(
         { view: "backups", label: "Backups", icon: Archive },
         { view: "audit-log", label: "Audit Log", icon: ClipboardList },
         { view: "metrics", label: "Metrics", icon: ChartLine },
+        { view: "embeddings", label: "Embeddings", icon: Binary },
         { view: "settings", label: "Settings", icon: SettingsIcon },
         // Only an external profile has a qrdbd OS process to start and stop.
         ...(isDesktop() && profileType === "external"
@@ -122,7 +136,10 @@ export function railGroups(
       ],
     },
   ];
-  return groups
-    .map((g) => ({ ...g, items: g.items.filter((i) => adminViewAllowed(profileId, i.view)) }))
-    .filter((g) => g.items.length > 0);
+  return [
+    ...groups
+      .map((g) => ({ ...g, items: g.items.filter((i) => adminViewAllowed(profileId, i.view)) }))
+      .filter((g) => g.items.length > 0),
+    you,
+  ];
 }

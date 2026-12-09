@@ -125,7 +125,7 @@ func TestStandaloneBackup_TenantCatalogRecordReadUnderTheFence(t *testing.T) {
 	if len(capt.Units) != 1 {
 		t.Fatalf("captured %d units, want 1", len(capt.Units))
 	}
-	_, _, record, err := decodeUnitParts(capt.Units[0].Data)
+	_, _, record, _, err := decodeUnitParts(capt.Units[0].Data)
 	if err != nil {
 		t.Fatalf("decodeUnitParts: %v", err)
 	}

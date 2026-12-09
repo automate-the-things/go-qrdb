@@ -123,45 +123,45 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 		},
 		"store part without a store": {
 			src:  StandaloneUnitSource{Unit: unit},
-			data: encodeUnitParts(storePart, nil, nil),
+			data: encodeUnitParts(storePart, nil, nil, nil),
 			want: "part the target unit does not have",
 		},
 		"shard unit without a shard part": {
 			src:  StandaloneUnitSource{Unit: unit, Shard: loadShard{empty: true}},
-			data: encodeUnitParts(nil, nil, nil),
+			data: encodeUnitParts(nil, nil, nil, nil),
 			want: "holds no shard part",
 		},
 		"truncated store key": {
 			src:  StandaloneUnitSource{Unit: unit, Store: memory.NewStorage()},
-			data: encodeUnitParts([]byte{0x05}, nil, nil),
+			data: encodeUnitParts([]byte{0x05}, nil, nil, nil),
 			want: "restore",
 		},
 		"truncated store value": {
 			src:  StandaloneUnitSource{Unit: unit, Store: memory.NewStorage()},
-			data: encodeUnitParts(append(records("default/k"), 0x05), nil, nil),
+			data: encodeUnitParts(append(records("default/k"), 0x05), nil, nil, nil),
 			want: "restore",
 		},
 		"shard import": {
 			src:  StandaloneUnitSource{Unit: unit, Store: memory.NewStorage(), Shard: loadShard{empty: true, importErr: errCaptureFault}, Created: true},
-			data: encodeUnitParts(storePart, []byte("snap"), nil),
+			data: encodeUnitParts(storePart, []byte("snap"), nil, nil),
 			want: errCaptureFault.Error(),
 		},
 		"catalog restore, revert fails": {
 			src: StandaloneUnitSource{Unit: unit, Shard: loadShard{revertErr: errors.New("revert fault")}, Created: true,
 				Catalog: restoreCatalog{restoreErr: errCaptureFault}},
-			data: encodeUnitParts(nil, []byte("snap"), []byte("record")),
+			data: encodeUnitParts(nil, []byte("snap"), []byte("record"), nil),
 			want: "revert fault",
 		},
 		"open databases, catalog cannot remove": {
 			src: StandaloneUnitSource{Unit: dbUnit, Store: memory.NewStorage(), DatabasePrefix: dbPrefix, Created: true,
 				Catalog: restoreCatalog{}, OpenDatabases: func(context.Context, []string) error { return errCaptureFault }},
-			data: encodeUnitParts(storePart, nil, []byte("record")),
+			data: encodeUnitParts(storePart, nil, []byte("record"), nil),
 			want: "cannot remove the restored record",
 		},
 		"open databases, catalog remove fails": {
 			src: StandaloneUnitSource{Unit: dbUnit, Store: memory.NewStorage(), DatabasePrefix: dbPrefix, Created: true,
 				Catalog: removingCatalog{removeErr: errors.New("remove fault")}, OpenDatabases: func(context.Context, []string) error { return errCaptureFault }},
-			data: encodeUnitParts(storePart, nil, []byte("record")),
+			data: encodeUnitParts(storePart, nil, []byte("record"), nil),
 			want: "remove fault",
 		},
 	} {
@@ -181,7 +181,7 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 	// back through a catalog that can remove it.
 	err := loadUnit(ctx, StandaloneUnitSource{Unit: dbUnit, Store: memory.NewStorage(), DatabasePrefix: dbPrefix, Created: true,
 		Catalog: removingCatalog{}, OpenDatabases: func(context.Context, []string) error { return errCaptureFault }},
-		encodeUnitParts(storePart, nil, []byte("record")), openFence())
+		encodeUnitParts(storePart, nil, []byte("record"), nil), openFence())
 	if !errors.Is(err, errCaptureFault) || strings.Contains(err.Error(), "remove") {
 		t.Fatalf("loadUnit = %v, want only the open fault", err)
 	}
@@ -189,7 +189,7 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 	// A shard part that reverts its import does so when a later step fails.
 	reverted := false
 	err = loadUnit(ctx, StandaloneUnitSource{Unit: unit, Shard: loadShard{reverted: &reverted}, Created: true,
-		Catalog: restoreCatalog{restoreErr: errCaptureFault}}, encodeUnitParts(nil, []byte("snap"), []byte("record")), openFence())
+		Catalog: restoreCatalog{restoreErr: errCaptureFault}}, encodeUnitParts(nil, []byte("snap"), []byte("record"), nil), openFence())
 	if !errors.Is(err, errCaptureFault) || !reverted {
 		t.Fatalf("loadUnit = %v (reverted %v), want the catalog fault and a revert", err, reverted)
 	}

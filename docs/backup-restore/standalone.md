@@ -36,6 +36,12 @@ addressed by name, never by a synthetic shard ID:
 | `tenant` | one isolated tenant's barrier backend at its data root: the home store (keyspace `__home/`), the verifiable logs (`service.BarrierLogKeyspace`), the tenant's databases | tenant ID, then database names |
 | `audit` | the compliance audit trail file (`audit.OpenTrailIn` in `DataDir`) | none, always captured |
 
+A whole `system` or `tenant` unit also carries the unit's namespaces in the
+node's vector store, as the unit's vector part, sealed under the unit's own
+key; a whole-unit restore imports them and rebuilds their indexes. A
+strict-isolation tenant's vectors therefore stay under the tenant's key with
+the rest of its unit (see [Encryption](#encryption)).
+
 A database served from its own dedicated local store (barrier enabled, a non-raft backend and its own `DataDir`) is carried by no unit, so a backup or restore whose selection covers it (a whole unit, or one naming it) is refused with `*BackupCreateError` wrapping `*BackupDedicatedStoreError`, which names the database; selecting the unit's other databases still works.
 
 ## Consistency under writes
@@ -139,17 +145,59 @@ The target is a **fresh** standalone node.
   file. A trail that held records before is never touched. If the boot
   stopped after it opened the data stores, they stay, so empty them before
   you run the same command again.
+- A sealed node unseals offline: the boot reads the system barrier's
+  passphrase from `--unseal-credentials-file` (a file, or `-` for stdin)
+  and unseals before any listener opens. No sealed-window unseal listener
+  opens during a boot restore. Missing, empty or wrong credentials stop
+  the boot with no port bound.
 - A target unit that holds any record refuses with `*RestoreTargetNotEmptyError`.
 - Tenants are re-created on the target under the target's own barriers, and
   the data is re-encrypted there.
 - The audit trail is restored byte-for-byte to the captured offset; records
   the restore itself appends come after it.
 
+### Boot restore onto an empty data directory
+
+Disaster recovery restores onto an emptied data directory, whose system
+barrier is not initialized. The boot initializes it and runs the
+single-admin bootstrap ceremony in-process, with your own admin
+certificate, before the restore and before any listener opens:
+
+```
+qrdbd start --mode standalone --data-dir <empty dir> \
+  --tls-ca-file ca.pem --tls-cert-file node-cert.pem --tls-key-file node-key.pem \
+  --backup-dir <repo> --backup-key-dir <keys> --restore-backup-id <id> \
+  --unseal-credentials-file passphrase.txt \
+  --restore-admin-cert-file admin-cert.pem \
+  --restore-so-pin-file so.pin --restore-user-pin-file user.pin
+```
+
+| Flag | Holds |
+|---|---|
+| `--unseal-credentials-file` | the passphrase the barrier is initialized with (not needed under the `none` seal strategy) |
+| `--restore-admin-cert-file` | your admin certificate (PEM), issued by the node's client CA; the ceremony binds it, as the bring-your-own-certificate path of `ceremony initialize` does |
+| `--restore-so-pin-file` | the SO PIN |
+| `--restore-user-pin-file` | the user PIN |
+
+- A missing flag stops the boot with `*BootRestoreBootstrapFlagRequiredError`
+  naming it; an unreadable or rejected value stops it with
+  `*BootRestoreBootstrapError` naming its flag. Nothing listens either way.
+- The `shamir` strategy is refused (`*BootRestoreBootstrapStrategyError`):
+  its barrier stays sealed until officers unseal it, which needs a
+  listener. Initialize such a node first, then boot the restore onto it.
+- A node whose barrier is already initialized ignores the three
+  `--restore-*` ceremony flags and unseals as above.
+
 ## Run-mode refusals
 
 - A restore in either mode of a backup of the other mode refuses with
   `*BackupRunModeMismatchError` (backup mode, node mode). There is no
   conversion.
+- A restore of a self-managed tenant's unit (a tenant whose barrier its own
+  administrator initializes and unseals) refuses with
+  `TenantPostureUnknownError{SelfManaged}`. The restore holds no
+  administrator credentials, so it never re-creates the tenant and never
+  converts it to auto-unseal (ruling 1873 item 5).
 - `BackupRequest` / `RestoreRequest` gain `Tenants []string` and
   `Databases []string`. `ShardIDs` / `TargetShards` in standalone, and
   `Tenants` / `Databases` in raft, refuse with `*BackupAddressingModeError`

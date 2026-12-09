@@ -241,17 +241,21 @@ func expectRefused(t *testing.T, proto multiProtocol, what, out string, err erro
 }
 
 // bootRestoreEmptied empties a stopped node's data dir and boots it with
-// --restore-backup-id: a fresh barrier is initialized and unsealed, the
-// restore runs before any listener, then every transport serves.
+// --restore-backup-id and the offline bootstrap flags (offlineBootstrapArgs):
+// the boot initializes and unseals a fresh barrier and binds the harness
+// admin, the restore runs, all before any listener; then every transport
+// serves.
 func bootRestoreEmptied(t *testing.T, n *multiProtoNode, backupID string, raft bool) {
 	t.Helper()
 	if err := os.RemoveAll(n.dataDir); err != nil {
 		t.Fatalf("wipe data dir: %v", err)
 	}
-	args := append(append([]string{}, n.startArgs...), "--restore-backup-id", backupID)
+	bootstrap, certPath, keyPath := offlineBootstrapArgs(t, n.ca, n.passphrase)
+	args := append(append(append([]string{}, n.startArgs...), "--restore-backup-id", backupID), bootstrap...)
 	n.proc = startNode(t, n.bin, args, "[boot-restore "+backupID+"] ")
 	waitForBarrierStatusReachable(t, n.ca, n.restPort, 90*time.Second)
-	n.clientCert, n.clientKey = initAndUnsealBarrier(t, n.ca, n.restPort, n.passphrase)
+	waitForSelfUnsealed(t, n.ca, n.restPort)
+	n.clientCert, n.clientKey = certPath, keyPath
 	if raft {
 		waitForHealthy(t, n.dataDir, 90*time.Second)
 	}

@@ -56,6 +56,12 @@ func (b *EmbeddedServerBinding) StopEmbedded() error {
 	return &FeatureDisabledError{Feature: "embedded"}
 }
 
+// metricsText returns a FeatureDisabledError: this build has no embedded
+// server whose registries it could gather.
+func (b *EmbeddedServerBinding) metricsText() (string, error) {
+	return "", &FeatureDisabledError{Feature: "embedded"}
+}
+
 // RestoreEmbedded returns a FeatureDisabledError.
 func (b *EmbeddedServerBinding) RestoreEmbedded() error {
 	return &FeatureDisabledError{Feature: "embedded"}

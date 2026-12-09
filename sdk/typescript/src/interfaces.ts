@@ -13,6 +13,11 @@
 // limitations under the License.
 
 import type {
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    RotateUserAuthFactorRequest,
+    UserAuthFactor,
+    UserAuthFactorList,
     // Admin / health
     HealthResponse,
     StatusResponse,
@@ -144,6 +149,7 @@ import type {
     ListRolesRequest,
     ListRolesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
 
     // Cert
     IssueCertRequest,
@@ -161,6 +167,7 @@ import type {
     DatabaseInfo,
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     DatabaseCompactionConfig,
     DatabaseRaftConfig,
@@ -202,6 +209,9 @@ import type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -219,6 +229,9 @@ import type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -232,6 +245,7 @@ import type {
 
     // Volume pool
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     CreateVolumePoolRequest,
@@ -264,6 +278,11 @@ import type {
     // Credentials
     CredentialVersionInfo,
     CredentialRotateResult,
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 
@@ -304,27 +323,73 @@ export interface ConnectionClient {
 // ---------------------------------------------------------------------------
 
 /**
+ * KVReadConsistency is a read's consistency level, as the server's
+ * `?consistency=` parameter names it: `strong` (full consensus),
+ * `linearizable` (ReadIndex, the default) or `eventual` (local, may be stale).
+ */
+export type KVReadConsistency = 'strong' | 'linearizable' | 'eventual';
+
+/**
+ * KVWriteMode is a write's durability mode, as the server's `?write_mode=`
+ * parameter names it: `sync` (committed through consensus, the default),
+ * `wal_durable` (local WAL only) or `batched` (amortised consensus).
+ */
+export type KVWriteMode = 'sync' | 'wal_durable' | 'batched';
+
+/** KVGetOptions configures {@link KVClient.get}. */
+export interface KVGetOptions {
+    /** Read consistency; absent means the server default (linearizable). */
+    readonly consistency?: KVReadConsistency;
+}
+
+/** KVPutOptions configures {@link KVClient.put}. */
+export interface KVPutOptions {
+    /** Write mode; absent means the server default (sync). */
+    readonly writeMode?: KVWriteMode;
+}
+
+/**
  * KVClient provides data-plane key-value operations. Values are
  * represented as strings; binary data should be base64-encoded by the
  * caller.
  */
 export interface KVClient {
     /**
-     * Stores a key-value pair through Raft consensus.
+     * Stores a key-value pair through Raft consensus, with the server's
+     * default write mode (sync) unless `options.writeMode` names another.
      *
      * @param key - The key to store.
      * @param value - The value to associate with the key.
      */
-    put(key: string, value: string): Promise<void>;
+    put(key: string, value: string, options?: KVPutOptions): Promise<void>;
 
     /**
-     * Retrieves a value by key with a linearizable read.
+     * Retrieves a value by key; a linearizable read unless
+     * `options.consistency` names another level.
      *
      * @param key - The key to retrieve.
      * @returns The stored value.
      * @throws {@link import('./errors.js').KeyNotFoundError} when the key does not exist.
      */
-    get(key: string): Promise<string>;
+    get(key: string, options?: KVGetOptions): Promise<string>;
+
+    /**
+     * Stores value under key only when the key does not exist, in one
+     * server-evaluated step (POST /kv/put-if-absent).
+     *
+     * @returns true when it stored, false when the key already existed.
+     */
+    putIfAbsent(key: string, value: string): Promise<boolean>;
+
+    /**
+     * Replaces key's value with next only when its stored value equals
+     * expected, in one server-evaluated step (POST /kv/compare-and-swap).
+     * An absent key stays absent: a swap is not a create.
+     *
+     * @returns true when it swapped, false when the value did not match or
+     * the key does not exist.
+     */
+    compareAndSwap(key: string, expected: string, next: string): Promise<boolean>;
 
     /**
      * Removes a key through Raft consensus.
@@ -497,8 +562,9 @@ export interface AdminClient {
 
     /**
      * Returns the node's Prometheus metrics, parsed from the text
-     * exposition format into metric families. Maps to GET /metrics. The
-     * desktop (Wails) binding rejects with NotImplementedError.
+     * exposition format into metric families. Maps to GET /metrics; on the
+     * desktop (Wails) to AdminBinding.Metrics, which reads the embedded
+     * server's registries or a remote REST profile's /metrics.
      */
     metrics(): Promise<MetricFamily[]>;
 }
@@ -1183,6 +1249,52 @@ export interface UserClient {
     disable(id: string): Promise<void>;
 
     /**
+     * Activates a pending account (POST /users/{id}/activate). Only a
+     * pending account activates; the server refuses any other lifecycle and
+     * a pending account whose activation window has expired.
+     *
+     * @param id - User identifier.
+     * @returns The activated user.
+     */
+    activatePending(id: string): Promise<User>;
+
+    /**
+     * Puts an active account on hold (POST /users/{id}/suspend). Only an
+     * active account suspends.
+     *
+     * @param id - User identifier.
+     */
+    suspend(id: string): Promise<void>;
+
+    /**
+     * Returns a suspended account to active (POST /users/{id}/unsuspend).
+     * Only a suspended account unsuspends.
+     *
+     * @param id - User identifier.
+     */
+    unsuspend(id: string): Promise<void>;
+
+    /**
+     * Looks a user up by username (GET /users/by-username/{username}).
+     *
+     * @param username - The username to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByUsername(username: string, tenantId?: string): Promise<User>;
+
+    /**
+     * Looks a user up by email login key (POST /users/lookup).
+     *
+     * @param email - The email address to look up.
+     * @param tenantId - Tenant to look in; omitted means the caller's tenant.
+     *   Another tenant needs users:read:cross.
+     * @returns The user entity.
+     */
+    getUserByEmail(email: string, tenantId?: string): Promise<User>;
+
+    /**
      * Resolves a user by an mTLS certificate's SPKI thumbprint via the
      * secondary index (the mTLS-auth hot path).
      *
@@ -1319,6 +1431,29 @@ export interface GroupClient {
 }
 
 /**
+ * A user's authentication factors (/v1/users/factors). RestClient and
+ * WailsClient (the desktop AuthFactorBinding) both implement it. PINs have no
+ * wire capability here: they are set by the ceremony and the barrier lifecycle.
+ */
+export interface UserAuthFactorClient {
+    /** Enrol a factor. A conditional add that is refused enrols nothing. */
+    add(req: AddUserAuthFactorRequest): Promise<AddUserAuthFactorResult>;
+    /** Every factor of a user, active and revoked, with the factor-set version. */
+    list(userId: string): Promise<UserAuthFactorList>;
+    /** One factor by ID. */
+    get(factorId: string): Promise<UserAuthFactor>;
+    /**
+     * Revoke a factor. The server refuses the user's last active factor
+     * unless `force` is set.
+     */
+    remove(factorId: string, opts?: { readonly force?: boolean }): Promise<void>;
+    /** Revoke a factor and enrol its replacement; resolves to the replacement. */
+    rotate(req: RotateUserAuthFactorRequest): Promise<UserAuthFactor>;
+    /** Rename a factor; resolves to the updated record. */
+    relabel(factorId: string, label: string): Promise<UserAuthFactor>;
+}
+
+/**
  * RoleClient provides role management operations. Roles aggregate
  * fine-grained permissions and can be assigned to users.
  */
@@ -1385,6 +1520,16 @@ export interface RoleClient {
      * @returns Permission categories grouped by logical area.
      */
     listPermissions(): Promise<ListPermissionsResponse>;
+
+    /**
+     * Returns the authenticated caller's own effective permissions,
+     * wildcards expanded, each with its tenancy scope, sorted by name (Go
+     * RBACClient.ListOwnPermissions). Any authenticated caller may read its
+     * own grants; no permission beyond authentication is needed.
+     *
+     * @returns The caller's permissions; empty when it holds none.
+     */
+    listOwnPermissions(): Promise<PermissionInfo[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1504,6 +1649,37 @@ export interface DatabaseClient {
      * @returns The updated database information.
      */
     updateProtocol(name: string, protocol: DatabaseProtocolConfig): Promise<DatabaseInfo>;
+
+    /**
+     * Turns a database's etcd v3 wire protocol listener on or off and sets
+     * the address it binds (PATCH /v1/databases/{name}/etcd).
+     *
+     * @param name - Database name.
+     * @param etcd - Whether the listener serves, its bind address and the
+     *   client URLs it advertises.
+     * @returns The updated database information.
+     */
+    updateEtcd(name: string, etcd: DatabaseEtcdProtocolInfo): Promise<DatabaseInfo>;
+
+    /**
+     * Seals a database's encryption barrier (POST /v1/databases/{name}/seal):
+     * its data stays on disk but is unreadable until the database is
+     * unsealed. The node and every other database are unaffected.
+     *
+     * @param name - Database name.
+     */
+    seal(name: string): Promise<void>;
+
+    /**
+     * Unseals a passphrase-sealed database barrier with its passphrase
+     * (POST /v1/databases/{name}/unseal). A Shamir database barrier is
+     * unsealed by a quorum of its holders from the qrdb CLI.
+     *
+     * @param name - Database name.
+     * @param secret - The database barrier passphrase; empty for a strategy
+     *   that takes no secret.
+     */
+    unseal(name: string, secret: string): Promise<void>;
 
     /**
      * Updates a database's SQL settings: its default concurrency mode.
@@ -1704,6 +1880,36 @@ export interface SealClient {
      *   501 (migration provider unavailable).
      */
     enableEncryption(req: EnableEncryptionRequest): Promise<EnableEncryptionResponse>;
+
+    /**
+     * Generates the system barrier's recovery key and splits it to every
+     * enrolled recovery-domain holder (OfficerClient.registerRecoveryOfficer).
+     * Each share is sealed to its holder, who claims it from the CLI or the
+     * desktop app; no share is returned. Requires `seal:generate_recovery`
+     * and the SO PIN.
+     *
+     * @param req - Threshold, factor policy and the SO PIN.
+     * @returns The share-free split.
+     */
+    generateRecoveryKeys(req: RecoveryKeysGenerateRequest): Promise<RecoveryKeysInfo>;
+
+    /**
+     * Reports whether the system barrier has a recovery key. Requires
+     * `seal:status`.
+     *
+     * @returns The recovery key status.
+     */
+    recoveryStatus(): Promise<RecoveryKeyStatus>;
+
+    /**
+     * Deletes the system barrier's recovery key: the recovery holders' shares
+     * stop working, and the barrier can no longer be recovered until a new
+     * key is generated. Requires `seal:generate_recovery` and, where the SO
+     * dual factor is enforced, the SO PIN.
+     *
+     * @param soPin - The Security Officer PIN; omitted or empty sends none.
+     */
+    deleteRecoveryKeys(soPin?: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,6 +2357,33 @@ export interface TenantClient {
     barrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
 
     /**
+     * Seals a tenant's encryption barrier (POST /v1/tenants/{id}/barrier/seal):
+     * the tenant's data is unreadable until the barrier is unsealed again.
+     *
+     * @param tenantId - Tenant identifier.
+     */
+    barrierSeal(tenantId: string): Promise<void>;
+
+    /**
+     * Returns one page of retired tenant ids (GET /v1/tenants/deleted/list):
+     * ids of deleted tenants, which can never be used again.
+     *
+     * @param req - Optional page size and page token.
+     * @returns The page and the token for the next one.
+     */
+    listDeleted(req?: ListDeletedTenantsRequest): Promise<ListDeletedTenantsResponse>;
+
+    /**
+     * Reclaims, on the node the client is connected to, the directories of
+     * retired tenant ids (POST /v1/tenants/deleted/reconcile). A directory a
+     * live tenant claims is never removed. A pass that failed for some ids
+     * still resolves with its report; `failed` names them.
+     *
+     * @returns The pass's report.
+     */
+    reconcileDeleted(): Promise<ReconcileDeletedTenantsResponse>;
+
+    /**
      * Updates the resource quotas for a tenant.
      *
      * @param req - Quota update parameters.
@@ -2203,6 +2436,40 @@ export interface TenantClient {
  * VolumePoolClient provides volume pool management: list, inspect, create,
  * update and delete a pool, and list a pool's assigned tenants.
  */
+/**
+ * ABACPolicyClient manages a tenant's ABAC policy documents
+ * (`/v1/abac/policies`). Documents travel verbatim: the client converts
+ * no keys, so `apiVersion` and the label, variable and match maps arrive
+ * as written. Every caller manages only its own tenant's policies: an
+ * empty `tenantId` is the caller's tenant, and any other tenant, the
+ * system tenant's callers included, is refused with PermissionDenied.
+ */
+export interface ABACPolicyClient {
+    /**
+     * Validates and stores a new policy; refuses a name the tenant holds.
+     *
+     * @returns The stored document.
+     */
+    create(policy: ABACPolicy): Promise<ABACPolicy>;
+
+    /** Returns one stored policy, or rejects with not found. */
+    get(name: string, tenantId?: string): Promise<ABACPolicy>;
+
+    /** Returns every policy the tenant holds, sorted by name. */
+    list(tenantId?: string): Promise<ABACPolicy[]>;
+
+    /**
+     * Replaces an existing policy's document, named by
+     * `policy.metadata.name`.
+     *
+     * @returns The stored document.
+     */
+    update(policy: ABACPolicy): Promise<ABACPolicy>;
+
+    /** Removes a policy, or rejects with not found. */
+    delete(name: string, tenantId?: string): Promise<void>;
+}
+
 export interface VolumePoolClient {
     /**
      * Lists every pool in the catalog with its capacity, reservation,
@@ -2780,6 +3047,30 @@ export interface VlogClient {
 }
 
 // ---------------------------------------------------------------------------
+// Embedding operations
+// ---------------------------------------------------------------------------
+
+/**
+ * EmbeddingClient turns text into vectors through the server's configured
+ * embedding providers (docs/embeddings/user.md). The service is node-wide: it
+ * takes no database scope. A server with no provider configured does not serve
+ * it (REST answers 404 on every path).
+ */
+export interface EmbeddingClient {
+    /** Embeds the texts in one provider call (permission `embedding:embed`). */
+    embed(req: EmbedRequest): Promise<EmbedResponse>;
+
+    /** Embeds the texts in provider-sized batches (permission `embedding:embed`). */
+    batchEmbed(req: BatchEmbedRequest): Promise<BatchEmbedResponse>;
+
+    /**
+     * Lists the models a provider offers; with no provider, the default
+     * provider's (permission `embedding:list_models`).
+     */
+    listModels(provider?: string): Promise<ListEmbeddingModelsResponse>;
+}
+
+// ---------------------------------------------------------------------------
 // Connection manager operations
 // ---------------------------------------------------------------------------
 
@@ -2891,6 +3182,9 @@ export interface Client {
     /** IAM group management. */
     readonly groups: GroupClient;
 
+    /** A user's authentication factors (mTLS, FIDO2, PIV, PKCS#11). */
+    readonly authFactors: UserAuthFactorClient;
+
     /** Certificate management. */
     readonly certs: CertClient;
 
@@ -2930,6 +3224,9 @@ export interface Client {
     /** Volume pool management (docs/volume-pools/api.md). */
     readonly volumePools: VolumePoolClient;
 
+    /** ABAC policy management (/v1/abac/policies). */
+    readonly abacPolicies: ABACPolicyClient;
+
     /** Cluster backup and restore operations. */
     readonly backups: BackupClient;
 
@@ -2944,6 +3241,9 @@ export interface Client {
 
     /** Verifiable (RFC 9162 transparency) logs of the database. */
     readonly vlog: VlogClient;
+
+    /** Text embedding through the server's providers (node-wide). */
+    readonly embedding: EmbeddingClient;
 
     /** Server configuration queries. */
     readonly config: ServerConfigClient;

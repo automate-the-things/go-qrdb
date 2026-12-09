@@ -33,6 +33,10 @@ export type {
     Client,
     ConnectionClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
+    KVReadConsistency,
+    KVWriteMode,
     AdminClient,
     MVCCClient,
     TransactionClient,
@@ -48,7 +52,9 @@ export type {
     InvitationClient,
     RedeemInvitationOptions,
     RoleClient,
+    ABACPolicyClient,
     GroupClient,
+    UserAuthFactorClient,
     CertClient,
     DatabaseClient,
     CollectionClient,
@@ -64,6 +70,7 @@ export type {
     CredentialClient,
     AuditQueryClient,
     VlogClient,
+    EmbeddingClient,
     VlogSignatureType,
     VlogHeadKey,
     VlogCreateRequest,
@@ -302,6 +309,15 @@ export type {
     ListGroupsRequest,
     ListGroupsResponse,
     GroupMember,
+    // User authentication factors
+    UserAuthFactor,
+    UserAuthFactorType,
+    UserAuthFactorCreatedBy,
+    AddUserAuthFactorRequest,
+    AddUserAuthFactorResult,
+    UserAuthFactorList,
+    RotateUserAuthFactorNew,
+    RotateUserAuthFactorRequest,
     // Role management
     Role,
     CreateRoleRequest,
@@ -312,6 +328,8 @@ export type {
     UnassignRoleRequest,
     PermissionCategory,
     ListPermissionsResponse,
+    PermissionInfo,
+    PermissionScope,
 
     // Certificate management
     IssueCertRequest,
@@ -349,6 +367,7 @@ export type {
     CreateDatabaseRequest,
     DatabaseProtocolConfig,
     DatabaseCreateProtocolConfig,
+    DatabaseEtcdProtocolInfo,
     DatabaseSQLConfig,
     CompactionMode,
     DatabaseCompactionConfig,
@@ -401,6 +420,9 @@ export type {
     OfficerRevokeRequest,
     QuorumRound,
     RekeyStartRequest,
+    RecoveryKeysGenerateRequest,
+    RecoveryKeysInfo,
+    RecoveryKeyStatus,
     ShamirInitializeRequest,
     TenantOfficerRegisterRequest,
     TenantOfficerRevokeRequest,
@@ -430,6 +452,12 @@ export type {
     GetTenantResponse,
     ListTenantsResponse,
     UpdateTenantRequest,
+    DeletedTenant,
+    ListDeletedTenantsRequest,
+    ListDeletedTenantsResponse,
+    TenantResiduePath,
+    TenantResidueFailure,
+    ReconcileDeletedTenantsResponse,
     UpdateTenantResponse,
     TenantBarrierInitRequest,
     TenantBarrierInitResponse,
@@ -474,10 +502,26 @@ export type {
     ConnectionProfile,
     ConnectionState,
     ExternalConnectionConfig,
-
+    EmbedRequest,
+    EmbedResponse,
+    BatchEmbedRequest,
+    BatchEmbedResponse,
+    EmbeddingUsage,
+    EmbeddingModelInfo,
+    ListEmbeddingModelsResponse,
 } from './types.js';
 
 // Audit event retrieval (Phase 6 compliance)
+export { isABACPolicyEnabled } from './types.js';
+export type {
+    ABACPolicy,
+    ABACPolicyMetadata,
+    ABACPolicySpec,
+    ABACSubjectSelector,
+    ABACRule,
+    ABACCondition,
+    ABACEffect,
+} from './types.js';
 export { AuditClient } from './audit.js';
 export type {
     AuditEvent,
