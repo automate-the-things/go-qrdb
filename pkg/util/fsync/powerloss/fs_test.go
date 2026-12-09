@@ -187,6 +187,19 @@ func setEnv(t *testing.T, env []string) {
 	}
 }
 
+// mkDirs creates base/root and base/image, as the parent of a FromEnv child
+// does before it starts the child.
+func mkDirs(t *testing.T, base string) (root, image string) {
+	t.Helper()
+	root, image = filepath.Join(base, "root"), filepath.Join(base, "image")
+	for _, dir := range []string{root, image} {
+		if err := os.Mkdir(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, image
+}
+
 func TestFromEnvWithoutACutRecordsEveryBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -197,7 +210,7 @@ func TestFromEnvWithoutACutRecordsEveryBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
-			root, image := filepath.Join(base, "root"), filepath.Join(base, "image")
+			root, image := mkDirs(t, base)
 			setEnv(t, tc.env(image))
 			r := FromEnv(t, root)
 			if r == nil {
@@ -216,9 +229,9 @@ func TestFromEnvWithoutACutRecordsEveryBoundary(t *testing.T) {
 }
 
 func TestFromEnvArmsTheKillAtTheCut(t *testing.T) {
-	base := t.TempDir()
-	setEnv(t, Env(filepath.Join(base, "image"), 3))
-	r := FromEnv(t, filepath.Join(base, "root"))
+	root, image := mkDirs(t, t.TempDir())
+	setEnv(t, Env(image, 3))
+	r := FromEnv(t, root)
 	r.mu.Lock()
 	cutAt, kill, fn := r.cutAt, r.kill, r.cutFn
 	r.mu.Unlock()

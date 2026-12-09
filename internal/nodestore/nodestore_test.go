@@ -68,6 +68,24 @@ func mkStore(t *testing.T, dataDir, root string) {
 	}
 }
 
+// chmodDirHeld sets dir's mode through a handle opened on it first, and at
+// cleanup puts owner rwx back through the same handle, so t.TempDir can
+// remove the tree whatever mode the test left on dir.
+func chmodDirHeld(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.Chmod(0o700)
+		_ = d.Close()
+	})
+	if err := d.Chmod(mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFindOther(t *testing.T) {
 	t.Run("no data dir", func(t *testing.T) {
 		b, found, err := FindOther("", database.BackendPebble)
@@ -118,10 +136,7 @@ func TestFindOther(t *testing.T) {
 		}
 		dir := t.TempDir()
 		mkStore(t, dir, "file")
-		if err := os.Chmod(filepath.Join(dir, "file"), 0); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "file"), 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
+		chmodDirHeld(t, filepath.Join(dir, "file"), 0)
 		if _, _, err := FindOther(dir, database.BackendPebble); !errors.Is(err, fs.ErrPermission) {
 			t.Fatalf("err = %v, want permission denied", err)
 		}

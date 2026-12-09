@@ -249,16 +249,28 @@ func TestRunStart_Standalone_StoreFollowsStorageBackend(t *testing.T) {
 // directory, with storage.backend "file" and a memory databases[] entry:
 // the node store follows storage.backend, so the write lands in the durable
 // file store, not in memory.
-func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
-	client := &http.Client{
+// daemonCAClient is an HTTPS client that trusts only the CA a daemon booted on
+// dataDir wrote there (ca.pem), so the test verifies the daemon's certificate
+// rather than skipping verification.
+func daemonCAClient(dataDir string) (*http.Client, error) {
+	pool, err := loadCACertPool(filepath.Join(dataDir, "ca.pem"))
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- dials this test's own daemon on loopback, whose self-signed certificate is made at boot; the test checks write durability across a restart, not certificate trust
+			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		},
-	}
+	}, nil
+}
+
+func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
 	dataDir := t.TempDir()
+	var client *http.Client
 	boot := func() (string, <-chan error) {
 		var base string
+		client = nil
 		done := startDaemon(t, func(p daemonPorts) daemonLaunch {
 			f := &startFlags{
 				mode:          "standalone",
@@ -272,6 +284,13 @@ func TestRunStart_Standalone_WriteSurvivesRestart(t *testing.T) {
 			}
 			base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
 			return runStartLaunch(t, f, func() bool {
+				if client == nil {
+					c, err := daemonCAClient(dataDir)
+					if err != nil {
+						return false // the daemon has not written its CA yet
+					}
+					client = c
+				}
 				resp, err := client.Get(base + "/health")
 				if err != nil {
 					return false

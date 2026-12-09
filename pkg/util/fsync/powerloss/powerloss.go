@@ -110,12 +110,24 @@ type Recorder struct {
 // default Pebble file system, and uninstalls it when the test ends.
 func New(t testing.TB, root, imageDir string) *Recorder {
 	t.Helper()
-	r := &Recorder{t: t, blobs: map[string]bool{}}
-	var err error
-	if r.root, err = resolveDir(root, true); err != nil {
+	if err := os.MkdirAll(root, 0o750); err != nil {
 		t.Fatalf("powerloss: root %s: %v", root, err)
 	}
-	if r.imageDir, err = resolveDir(imageDir, true); err != nil {
+	if err := os.MkdirAll(imageDir, 0o750); err != nil {
+		t.Fatalf("powerloss: image dir %s: %v", imageDir, err)
+	}
+	return record(t, root, imageDir)
+}
+
+// record is New on a root and an image directory that both exist.
+func record(t testing.TB, root, imageDir string) *Recorder {
+	t.Helper()
+	r := &Recorder{t: t, blobs: map[string]bool{}}
+	var err error
+	if r.root, err = resolveDir(root); err != nil {
+		t.Fatalf("powerloss: root %s: %v", root, err)
+	}
+	if r.imageDir, err = resolveDir(imageDir); err != nil {
 		t.Fatalf("powerloss: image dir %s: %v", imageDir, err)
 	}
 	if within(r.root, r.imageDir) || within(r.imageDir, r.root) {
@@ -143,7 +155,8 @@ func New(t testing.TB, root, imageDir string) *Recorder {
 }
 
 // FromEnv is New for a child process the parent started with Env: root is
-// recorded into the image directory EnvImage names and, when EnvCut names a
+// recorded into the image directory EnvImage names (the parent creates both
+// directories; the child creates neither) and, when EnvCut names a
 // boundary n > 0, the child kills itself with SIGKILL right after the n-th
 // sync boundary, with the image frozen there. It returns nil, installing
 // nothing, when EnvImage is unset, so a child test can skip outside a child.
@@ -161,7 +174,7 @@ func FromEnv(t testing.TB, root string) *Recorder {
 		}
 		cut = n
 	}
-	r := New(t, root, imageDir)
+	r := record(t, root, imageDir)
 	if cut > 0 {
 		r.mu.Lock()
 		r.cutAt, r.kill = cut, true
@@ -225,7 +238,7 @@ func (r *Recorder) Unobserved() ([]string, error) {
 
 // DirSynced implements fsync.Observer.
 func (r *Recorder) DirSynced(dir string) {
-	p, err := resolveDir(dir, false)
+	p, err := resolveDir(dir)
 	if err != nil {
 		r.t.Errorf("powerloss: synced dir %s: %v", dir, err)
 		return
@@ -241,7 +254,7 @@ func (r *Recorder) FileSynced(f *os.File) { r.fileBoundary(f, f.Name()) }
 // the DropUnsynced image, where a removal whose parent was not synced is
 // undone; it is recorded for the DropUnsyncedKeepRemoves image.
 func (r *Recorder) Removed(path string) {
-	parent, err := resolveDir(filepath.Dir(path), false)
+	parent, err := resolveDir(filepath.Dir(path))
 	if err != nil {
 		r.t.Errorf("powerloss: removed %s: %v", path, err)
 		return
@@ -672,18 +685,11 @@ func resetImage(imageDir string) (err error) {
 	return rt.Mkdir(blobDir, 0o700)
 }
 
-// resolveDir returns dir absolute with symlinks resolved, creating it first
-// when create is set.
-func resolveDir(dir string, create bool) (string, error) {
+// resolveDir returns dir absolute with symlinks resolved.
+func resolveDir(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
-	}
-	if create {
-		// #nosec G703 -- dir is the test's own root or the image dir its parent test process named in EnvImage; creating it is the point
-		if err := os.MkdirAll(abs, 0o750); err != nil {
-			return "", err
-		}
 	}
 	return filepath.EvalSymlinks(abs)
 }

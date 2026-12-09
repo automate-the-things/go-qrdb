@@ -225,6 +225,24 @@ func TestNewLocalStorage_StorePathInOtherBackendRoot_Refused(t *testing.T) {
 // leaves an existing directory as it was (no lock file), and a directory the
 // node may read but not write is refused with the typed mismatch, not with a
 // lock-creation error.
+// chmodDirHeld sets dir's mode through a handle opened on it first, and at
+// cleanup puts owner rwx back through the same handle, so t.TempDir can
+// remove the tree whatever mode the test left on dir.
+func chmodDirHeld(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.Chmod(0o700)
+		_ = d.Close()
+	})
+	if err := d.Chmod(mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNewLocalStorage_MismatchRefusalCreatesNothing(t *testing.T) {
 	dataDir := t.TempDir()
 	writeNodeStore(t, database.BackendFile, dataDir, []byte("k"), []byte("v"))
@@ -245,10 +263,7 @@ func TestNewLocalStorage_MismatchRefusalCreatesNothing(t *testing.T) {
 	if os.Geteuid() == 0 {
 		return // root writes through the mode bits
 	}
-	if err := os.Chmod(dataDir, 0o500); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
+	chmodDirHeld(t, dataDir, 0o500)
 	stg, err = lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	if stg != nil {
 		_ = stg.Close()

@@ -34,6 +34,9 @@ const (
 	envChildFixture = "QRDB_POWERLOSS_TEST_FIXTURE"
 )
 
+// selfExe names the running executable on Linux.
+const selfExe = "/proc/self/exe"
+
 // commitName and commitData are what each fixture commits.
 const (
 	commitName = "commit"
@@ -80,7 +83,9 @@ func TestPowerlossChild(t *testing.T) {
 // failure fails the test.
 func runChild(t *testing.T, root, fixture string, extra ...string) (killed bool) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestPowerlossChild$", "-test.count=1") // #nosec G204 G702 -- re-executes this test binary itself, with fixed arguments
+	// /proc/self/exe is this test binary (the file is linux-only): the child
+	// re-executes it with fixed arguments.
+	cmd := exec.Command(selfExe, "-test.run=^TestPowerlossChild$", "-test.count=1")
 	cmd.Env = append(os.Environ(), envChildRoot+"="+root, envChildFixture+"="+fixture)
 	cmd.Env = append(cmd.Env, extra...)
 	out, err := cmd.CombinedOutput()
@@ -128,6 +133,9 @@ func commitSurvives(root string) bool {
 func powerLossChild(t *testing.T, fixture string) string {
 	t.Helper()
 	root, image := dirs(t)
+	if err := os.Mkdir(image, 0o750); err != nil {
+		t.Fatal(err) // FromEnv records into the image directory its parent made
+	}
 	if runChild(t, root, fixture, powerloss.Env(image, 0)...) {
 		t.Fatalf("child %s was killed in the run without a cut", fixture)
 	}

@@ -171,16 +171,31 @@ func TestNewLocalStorage_SealedObjstore_FreshPathCreatesNothing(t *testing.T) {
 
 // On a read-only data directory a sealed objstore open reports the sealed
 // barrier, not a lock-creation error, and leaves no lock behind.
+// chmodDirHeld sets dir's mode through a handle opened on it first, and at
+// cleanup puts owner rwx back through the same handle, so t.TempDir can
+// remove the tree whatever mode the test left on dir.
+func chmodDirHeld(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.Chmod(0o700)
+		_ = d.Close()
+	})
+	if err := d.Chmod(mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNewLocalStorage_SealedObjstore_ReadOnlyPathReportsSealed(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes through the mode bits")
 	}
 	enc := atrest.New(newObjstoreLSMBarrier(t, true))
 	dataDir := t.TempDir()
-	if err := os.Chmod(dataDir, 0o500); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
+	chmodDirHeld(t, dataDir, 0o500)
 
 	stg, err := NewLocalStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
 	if stg != nil {

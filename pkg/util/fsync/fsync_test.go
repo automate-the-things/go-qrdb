@@ -418,6 +418,24 @@ func TestRemoveAll_UninspectablePathIsReturned(t *testing.T) {
 
 // A directory whose entries cannot be listed stops the removal before it
 // removes anything.
+// chmodDirHeld sets dir's mode through a handle opened on it first, and at
+// cleanup puts owner rwx back through the same handle, so t.TempDir can
+// remove the tree whatever mode the test left on dir.
+func chmodDirHeld(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.Chmod(0o700)
+		_ = d.Close()
+	})
+	if err := d.Chmod(mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemoveAll_UnreadableDirectoryIsReturned(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-0 directory")
@@ -430,10 +448,7 @@ func TestRemoveAll_UnreadableDirectoryIsReturned(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tree, "a"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(tree, 0o300); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(tree, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
+	chmodDirHeld(t, tree, 0o300)
 	seen := recorder(t, nil)
 	if err := RemoveAll(tree); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("RemoveAll of an unreadable directory = %v, want ErrPermission", err)

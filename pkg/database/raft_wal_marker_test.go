@@ -136,24 +136,36 @@ func TestClaimWALFormat_RenameSyncFails(t *testing.T) {
 	}
 }
 
+// chmodDirHeld sets dir's mode through a handle opened on it first, and at
+// cleanup puts owner rwx back through the same handle, so t.TempDir can
+// remove the tree whatever mode the test left on dir.
+func chmodDirHeld(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.Chmod(0o700)
+		_ = d.Close()
+	})
+	if err := d.Chmod(mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestClaimWALFormat_PermissionErrors(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
 	t.Run("unreadable directory", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.Chmod(dir, 0o300); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
+		chmodDirHeld(t, dir, 0o300)
 		wantMarkerError(t, claimWALFormat(dir, WALFormatBarrier, WALFormatBarrier))
 	})
 	t.Run("parent not writable", func(t *testing.T) {
 		parent := t.TempDir()
-		if err := os.Chmod(parent, 0o500); err != nil { // #nosec G302 -- a test directory, its bits dropped to drive the error path; a directory needs its search bit
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(parent, 0o700) }) // #nosec G302 -- restores owner rwx on a test directory so t.TempDir can remove it
+		chmodDirHeld(t, parent, 0o500)
 		wantMarkerError(t, claimWALFormat(filepath.Join(parent, "wal"), WALFormatBarrier, WALFormatBarrier))
 	})
 }
