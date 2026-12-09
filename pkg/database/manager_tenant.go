@@ -212,7 +212,27 @@ func (m *Manager) release(ctx context.Context, cat Catalog, key dbKey, db *Datab
 	}
 	m.logger.Info("database released: its catalog record is gone",
 		slog.String("tenant", key.tenant), slog.String("name", key.name))
+	m.logObjectsKeptOnRelease(key, db)
 	return nil
+}
+
+// logObjectsKeptOnRelease records the provider namespace an object-storage
+// database owned when release forgets it. release never reclaims or
+// releases that namespace (ruling 1888, QR-9c (a)): a record can be gone
+// because a drop finished, and also because the catalog was restored to an
+// earlier state, and a wrongly deleted database cannot be recovered while an
+// orphan can be cleaned up later. The line names the namespace -- provider,
+// tenant, database and incarnation -- and never a setting, credential or
+// key.
+func (m *Manager) logObjectsKeptOnRelease(key dbKey, db *Database) {
+	cfg := db.Config()
+	if !ownsObjectStorage(cfg) {
+		return
+	}
+	m.logger.Warn("released database's provider objects kept: release deletes no object",
+		slog.String("provider", cfg.Objstore.Provider),
+		slog.String("tenant", key.tenant), slog.String("name", key.name),
+		slog.String("incarnation", db.Incarnation()))
 }
 
 // clearDropFence clears the drop fence of a local entry whose listed record

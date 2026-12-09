@@ -15,6 +15,7 @@
 package database_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -302,6 +304,8 @@ type dropRig struct {
 	reclaimer *faultReclaimer
 	claimer   database.ShardIDClaimer
 	stopped   map[*database.Manager]bool
+	// logger, when set, is the logger of every manager the rig makes.
+	logger *slog.Logger
 }
 
 func newDropRig(t *testing.T, mode objstoreDropMode) *dropRig {
@@ -328,7 +332,7 @@ func (r *dropRig) manager() *database.Manager {
 	if r.reclaimer != nil {
 		opts = append(opts, database.WithKeyspaceReclaimer(r.reclaimer))
 	}
-	mgr := databasetest.NewManager(nil, r.dataDir, opts...)
+	mgr := databasetest.NewManager(r.logger, r.dataDir, opts...)
 	if r.claimer != nil {
 		mgr.SetShardIDClaimer(r.claimer)
 	}
@@ -851,6 +855,170 @@ func TestManager_Drop_PowerLossBeforeLedgerSyncKeepsTheRecord(t *testing.T) {
 				t.Fatalf("retried Drop: %v", err)
 			}
 			r.requireReleased()
+		})
+	}
+}
+
+// logBuffer is a log sink safe for the concurrent writes of a manager's
+// goroutines.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// providerSnapshot reads every object under root: path to contents.
+func providerSnapshot(t *testing.T, root string) map[string][]byte {
+	t.Helper()
+	snap := map[string][]byte{}
+	for _, path := range objects(t, root) {
+		data, err := os.ReadFile(filepath.Clean(path))
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		snap[path] = data
+	}
+	return snap
+}
+
+// requireProviderUnchanged checks that the provider holds exactly the
+// objects of before, each byte-identical.
+func requireProviderUnchanged(t *testing.T, root string, before map[string][]byte) {
+	t.Helper()
+	after := providerSnapshot(t, root)
+	for path, data := range before {
+		got, ok := after[path]
+		if !ok {
+			t.Fatalf("release deleted the provider object %s", path)
+		}
+		if !bytes.Equal(got, data) {
+			t.Fatalf("release changed the provider object %s", path)
+		}
+	}
+	for path := range after {
+		if _, ok := before[path]; !ok {
+			t.Fatalf("release wrote the provider object %s", path)
+		}
+	}
+}
+
+// releaseRig creates "blobs" on a rig whose managers log to the returned
+// buffer, and snapshots the objects the provider holds for it.
+func releaseRig(t *testing.T, mode objstoreDropMode) (*dropRig, *database.Manager, *database.Database, *logBuffer, map[string][]byte) {
+	t.Helper()
+	r := newDropRig(t, mode)
+	logs := &logBuffer{}
+	r.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	mgr := r.manager()
+	db := r.create(mgr)
+	return r, mgr, db, logs, providerSnapshot(t, r.root)
+}
+
+// requireObjectsKeptLine checks the release logged the namespace whose
+// objects it kept, and no setting of the provider.
+func requireObjectsKeptLine(t *testing.T, logs *logBuffer, incarnation, root string) {
+	t.Helper()
+	out := logs.String()
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "provider objects kept") {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatalf("no log line names the kept provider objects; log:\n%s", out)
+	}
+	for _, want := range []string{"provider=local", "name=blobs", "incarnation=" + incarnation} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log line %q lacks %q", line, want)
+		}
+	}
+	if strings.Contains(line, root) {
+		t.Fatalf("log line %q carries a provider setting", line)
+	}
+}
+
+// A node that finds the catalog record of an object-storage database it
+// owns gone releases its entry and deletes no object: every object stays
+// byte-identical, and the release logs the namespace it kept (ruling 1888,
+// QR-9c (a); go-qrdb#1599 slice 6).
+func TestManager_ReleaseOfAnOwnedObjstoreDatabaseWhoseRecordIsGone(t *testing.T) {
+	for _, mode := range objstoreDropModes(false) {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := context.Background()
+			r, mgr, db, logs, before := releaseRig(t, mode)
+			incarnation := db.Incarnation()
+			// The record goes behind the node's back: a drop finished
+			// elsewhere, or the catalog was restored to an earlier state.
+			if err := databasetest.Catalog(r.dataDir).Delete(ctx, "", "blobs", incarnation, ""); err != nil {
+				t.Fatalf("catalog Delete: %v", err)
+			}
+
+			var notFound *database.NotFoundError
+			if _, err := mgr.GetOwnedIgnoringFence("blobs", ""); !errors.As(err, &notFound) {
+				t.Fatalf("lookup after the record went = %v, want *database.NotFoundError", err)
+			}
+			if _, ok := mgr.Local("blobs", ""); ok {
+				t.Fatal("the entry was kept although its record is gone")
+			}
+			requireProviderUnchanged(t, r.root, before)
+			requireObjectsKeptLine(t, logs, incarnation, r.root)
+			if len(r.ledgerEntries()) != 0 {
+				t.Fatal("release wrote a namespace release entry")
+			}
+
+			// A restart does not reclaim them either.
+			r.stop(mgr)
+			next := r.manager()
+			if err := next.OpenAll(ctx); err != nil {
+				t.Fatalf("OpenAll: %v", err)
+			}
+			requireProviderUnchanged(t, r.root, before)
+		})
+	}
+}
+
+// A node that finds the record of an object-storage database it owns
+// replaced by another incarnation releases the old entry and deletes no
+// object of it: every object stays byte-identical, and the release logs the
+// old incarnation's namespace (ruling 1888, QR-9c (a); go-qrdb#1599 slice 6).
+func TestManager_ReleaseOfAnOwnedObjstoreDatabaseOfAnotherIncarnation(t *testing.T) {
+	for _, mode := range objstoreDropModes(false) {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := context.Background()
+			r, mgr, db, logs, before := releaseRig(t, mode)
+			incarnation := db.Incarnation()
+			cat := databasetest.Catalog(r.dataDir)
+			if err := cat.Delete(ctx, "", "blobs", incarnation, ""); err != nil {
+				t.Fatalf("catalog Delete: %v", err)
+			}
+			if err := cat.Create(ctx, database.DatabaseMeta{Name: "blobs", Backend: database.BackendMemory, Incarnation: "successor"}); err != nil {
+				t.Fatalf("catalog Create of the successor: %v", err)
+			}
+
+			got, err := mgr.GetOwnedIgnoringFence("blobs", "")
+			if err != nil {
+				t.Fatalf("lookup after the record was replaced: %v", err)
+			}
+			if got.Incarnation() != "successor" {
+				t.Fatalf("lookup resolved incarnation %q, want the successor", got.Incarnation())
+			}
+			requireProviderUnchanged(t, r.root, before)
+			requireObjectsKeptLine(t, logs, incarnation, r.root)
+			if len(r.ledgerEntries()) != 0 {
+				t.Fatal("release wrote a namespace release entry")
+			}
 		})
 	}
 }
