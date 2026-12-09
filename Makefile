@@ -1063,7 +1063,7 @@ integration-down:
 	@cd test/integration/api && { timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose -p $(INT_PROJECT) down -v --remove-orphans; \
 		rc=$$?; case $$rc in 124|137) echo "integration-down: compose down of $(INT_PROJECT) did not answer within $(CI_DOCKER_TIMEOUT)s, killed";; esac; } || true
 	@timeout -k 5 $(CI_DOCKER_TIMEOUT) docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) >/dev/null 2>&1; \
-		case $$? in 124|137) echo "integration-down: docker image rm for $(INT_PROJECT) did not answer within $(CI_DOCKER_TIMEOUT)s, kept the images";; esac; true
+		case $$? in 124|137) echo "integration-down: the image removal for $(INT_PROJECT) did not answer within $(CI_DOCKER_TIMEOUT)s, kept the images";; esac; true
 
 # integration-down-<feature> is integration-down for the names integration-test-<feature> derives.
 .PHONY: integration-down-%
