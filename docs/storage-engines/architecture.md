@@ -438,11 +438,18 @@ questions on what it still lacks are in
 - **An object-storage credential crosses into go-objstore as a handle, never
   as a value.** Configuration carries only file references
   (`storage.objstore.credentials.{key_file,secret_file}`); a credential in the
-  YAML is refused at load. `objstore.New` reads each owner-only file straight
-  into a go-enclave locked-memory handle through `pkg/secure`, passes the
-  handles as go-objstore's `common.Credentials`, and destroys them before it
-  returns: go-objstore copies the bytes out only inside `Credentials.Open`,
-  zeroizes them after configuring the provider, and keeps no handle. File
+  YAML is refused at load. `objstore.New` and `objstore.OpenStore` read each
+  owner-only file straight into a go-enclave locked-memory handle through
+  `pkg/secure`, pass the handles as go-objstore's `common.Credentials`, and
+  destroy them before they return: go-objstore copies the bytes out only
+  inside `Credentials.Open`, zeroizes them after configuring the provider, and
+  keeps no handle. Every opener goes through one of the two: the node-wide
+  store and a database without its own `objstore` block (`OpenStore`, the
+  node's credential files; `NewRemote` then gets the opened store and never a
+  credential), the backup destination, and the per-database opener
+  `objstoredb.Open` for a database's own `objstore` block (`New`, with that
+  block's `key_file` and `secret_file`, on create, reopen and the drop's
+  reclaim reopen). File
   references were chosen because the alternatives cannot hold this
   credential: an environment variable is readable through `/proc` and lands in
   an unzeroizable Go string, and `pkg/credentials` stores through a
@@ -727,8 +734,8 @@ already absorbs the common case (repeated reads of the same block range).
 
 **OS-7 — Lifting "objstore is refused as a hot apply path."**
 Today [engineering.md](engineering.md)'s error table refuses objstore as
-`raft.sm_storage` outright, and a database's `backend: objstore` is refused
-when the database opens. With Pebble's native atomic batch and WAL, an
+`raft.sm_storage` outright. A database's `backend: objstore` was refused when
+the database opened; that refusal is gone (see "Phase 2" below). With Pebble's native atomic batch and WAL, an
 `objstore`-backed store is the `pebble` engine, so the per-database refusal
 has nothing left to protect. Whether to also allow it as a Raft
 `sm_storage`/`state_storage` choice is a separate question with its own blast
