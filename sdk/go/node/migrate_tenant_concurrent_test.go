@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // TestNode_EnableEncryption_TenantScope_DuringSystemShamirSealedWindow is the
@@ -84,7 +85,7 @@ func TestNode_EnableEncryption_TenantScope_DuringSystemShamirSealedWindow(t *tes
 	// A dedicated IsolationVolume tenant on its OWN none-strategy barrier,
 	// entirely independent of the system barrier this test migrates.
 	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err, "CreateTenant(IsolationVolume) must succeed with volume entitlements")
 
 	svc, err := n.tenantHosts.Services(ctx, "acme")

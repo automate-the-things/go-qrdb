@@ -53,7 +53,7 @@ func newLiveRecordFixture(t *testing.T, ctx context.Context, svc identityTeardow
 	f := &liveRecordFixture{svc: svc, index: kv, releaser: &gatedReleaser{inner: kv}}
 	svc.SetIdentityReleaser(f.releaser)
 	svc.SetIdentityCounter(counter)
-	if _, err := svc.CreateTenant(ctx, "acme", "acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	return f

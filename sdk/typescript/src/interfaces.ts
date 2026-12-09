@@ -1185,6 +1185,137 @@ export interface VectorClient {
     getCompactionProgress(req: GetCompactionProgressRequest): Promise<CompactionProgress>;
 }
 
+/** Request to ingest a document into a RAG namespace (POST /v1/rag/ingest). */
+export interface RAGIngestRequest {
+    /** Document identifier; ingesting the same id again replaces it. */
+    readonly documentId: string;
+    /** Document text to chunk and embed. */
+    readonly text: string;
+    /** Vector namespace the chunks are stored in; created on first use. */
+    readonly namespace: string;
+    /** Embedding model; blank means the server default. */
+    readonly model?: string;
+    /** Embedding provider; blank means the server default. */
+    readonly provider?: string;
+    /** Metadata stored with every chunk. Keys are sent as given. */
+    readonly metadata?: Readonly<Record<string, string>>;
+    /** Chunking strategy; blank means the server default. */
+    readonly chunkStrategy?: string;
+    /** Chunk size; zero means the server default. */
+    readonly chunkSize?: number;
+    /** Chunk overlap; zero means the server default. */
+    readonly chunkOverlap?: number;
+    /** Minimum chunk size; zero means the server default. */
+    readonly chunkMinSize?: number;
+}
+
+/** Result of a RAG ingest. */
+export interface RAGIngestResponse {
+    readonly documentId: string;
+    /** Number of chunks stored. */
+    readonly chunkCount: number;
+    readonly namespace: string;
+}
+
+/** Request for a semantic query (POST /v1/rag/query). */
+export interface RAGQueryRequest {
+    /** Query text, embedded with the same provider as the documents. */
+    readonly query: string;
+    readonly namespace: string;
+    /** Number of chunks to return; zero means the server default. */
+    readonly topK?: number;
+    readonly model?: string;
+    readonly provider?: string;
+    /** Exact-match metadata filter. Keys are sent as given. */
+    readonly filter?: Readonly<Record<string, string>>;
+}
+
+/** One retrieved chunk. */
+export interface RAGQueryResult {
+    readonly chunkText: string;
+    /** Raw score; its scale follows the namespace's distance metric. */
+    readonly score: number;
+    readonly documentId: string;
+    readonly chunkIndex: number;
+    readonly metadata?: Readonly<Record<string, string>>;
+}
+
+/** Result of a semantic query, in the server's ranking order. */
+export interface RAGQueryResponse {
+    readonly results: readonly RAGQueryResult[];
+}
+
+/** Request to delete a document and all its chunks. */
+export interface RAGDeleteDocumentRequest {
+    readonly documentId: string;
+    readonly namespace: string;
+}
+
+/** Result of a document delete. */
+export interface RAGDeleteDocumentResponse {
+    readonly documentId: string;
+    readonly chunksRemoved: number;
+}
+
+/** Request for one page of a namespace's documents (GET /v1/rag/documents). */
+export interface RAGListDocumentsRequest {
+    readonly namespace: string;
+    /** Page size; zero means the server default. */
+    readonly limit?: number;
+    /** Number of documents to skip. */
+    readonly offset?: number;
+}
+
+/** An ingested document. */
+export interface RAGDocumentInfo {
+    readonly id: string;
+    readonly namespace: string;
+    readonly chunkCount: number;
+    readonly metadata?: Readonly<Record<string, string>>;
+}
+
+/** One page of documents and the namespace's total document count. */
+export interface RAGListDocumentsResponse {
+    readonly documents: readonly RAGDocumentInfo[];
+    readonly total: number;
+}
+
+/**
+ * RAGClient ingests documents into a vector namespace and runs semantic
+ * queries over them (docs/rag/api.md). Every call is scoped to the client's
+ * database.
+ */
+export interface RAGClient {
+    /**
+     * Chunks, embeds and stores a document.
+     *
+     * @throws RAGIngestError on a refused document or an unknown provider.
+     * @throws DocumentTooLargeError when the document is over the server limit.
+     */
+    ingestDocument(req: RAGIngestRequest): Promise<RAGIngestResponse>;
+
+    /**
+     * Returns the chunks closest to the query, in the server's order.
+     *
+     * @throws NamespaceNotFoundError when the namespace does not exist.
+     */
+    query(req: RAGQueryRequest): Promise<RAGQueryResponse>;
+
+    /**
+     * Returns one page of a namespace's documents.
+     *
+     * @throws NotImplementedError when the server has no RAG service.
+     */
+    listDocuments(req: RAGListDocumentsRequest): Promise<RAGListDocumentsResponse>;
+
+    /**
+     * Deletes a document and all its chunks.
+     *
+     * @throws RAGDocumentNotFoundError when the document does not exist.
+     */
+    deleteDocument(req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse>;
+}
+
 // ---------------------------------------------------------------------------
 // User management operations
 // ---------------------------------------------------------------------------
@@ -3169,6 +3300,9 @@ export interface Client {
 
     /** Vector database operations (null when disabled). */
     readonly vector: VectorClient | null;
+
+    /** RAG ingestion and semantic retrieval (null when disabled). */
+    readonly rag: RAGClient | null;
 
     /** User management. */
     readonly users: UserClient;
