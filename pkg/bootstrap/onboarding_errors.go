@@ -157,6 +157,18 @@ type InvalidAdminUsernameError struct {
 	Username string
 }
 
+// AdminUsernameRequiredError is returned by ProvisionTenant when the request
+// names no first admin (an empty AdminUsername). A tenant exists only with
+// its first admin bound, so nothing is written.
+type AdminUsernameRequiredError struct {
+	TenantID string
+}
+
+// Error implements error.
+func (e *AdminUsernameRequiredError) Error() string {
+	return "bootstrap: provisioning tenant " + strconv.Quote(e.TenantID) + " requires its first admin's username"
+}
+
 // Error implements error.
 func (e *InvalidAdminUsernameError) Error() string {
 	return "bootstrap: admin username " + strconv.Quote(e.Username) + " is not valid: 1-64 characters from [A-Za-z0-9._@-]"
