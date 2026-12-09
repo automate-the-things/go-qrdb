@@ -128,13 +128,22 @@ for (const mode of ["raft", "standalone"] as const) {
   });
 }
 
-// The system admin is of the system tenant, which the API refuses: the card
-// shows the server's refusal, not an empty list, and offers no write.
-test("delegation policies: the system tenant is refused and offered no write (UI ↔ live daemon)", async ({ page }) => {
+// The system admin is of the system tenant, which the API refuses. Its page
+// for acme is not proven its own, so the card says it can't confirm this is
+// the caller's tenant and sends no delegation-policy request at all (ruling
+// 1876, item 436): no list, no write, no form, no delete.
+test("delegation policies: the system tenant's page says can't confirm and sends nothing (UI ↔ live daemon)", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
+  const policyRequests: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes(POLICIES)) {
+      policyRequests.push(`${req.method()} ${req.url()}`);
+    }
+  });
   daemon = await startDaemon({ seal: "none-committed", tenantAdmin: { tenant: TENANT } });
   const d = daemon;
+  // The server would refuse this caller; the page must not ask it.
   const sys = await daemonRequest(d.adminUrl, "GET", POLICIES, undefined, d.systemAdmin);
   expect(sys.status, sys.text).toBe(403);
   expect(sys.text).toContain(REFUSED);
@@ -143,13 +152,14 @@ test("delegation policies: the system tenant is refused and offered no write (UI
   // The Vite proxy presents the system admin instead of the tenant admin.
   setProxyClientCert(d.systemAdmin!);
   await openTenantDetail(page);
-  await expect(page.getByTestId("delegation-policies-error")).toContainText(REFUSED, {
-    timeout: LOAD_TIMEOUT,
-  });
-  await expect(page.getByText("No delegation policies.")).toHaveCount(0);
   await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "unproven", { timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("delegation-policies-not-own")).toHaveText("Can't confirm this is your tenant.");
+  await expect(page.getByTestId("delegation-policies-error")).toHaveCount(0);
+  await expect(page.getByText("No delegation policies.")).toHaveCount(0);
+  await expect(page.getByTestId("delegation-policies-table")).toHaveCount(0);
   await expect(page.getByTestId("add-delegation-policy-form")).toHaveCount(0);
   await expect(page.getByTestId("delete-delegation-policy-btn")).toHaveCount(0);
+  expect(policyRequests).toEqual([]);
 
   expect(errors).toEqual([]);
 });
