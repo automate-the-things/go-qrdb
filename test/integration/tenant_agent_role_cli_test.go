@@ -431,6 +431,8 @@ func testTenantAgentPerProtocol(t *testing.T, n *multiProtoNode) {
 					c.adminAssigns()
 					c.agentReadsAndWrites()
 					c.agentRefusedPrivileged()
+					c.agentDataFamilies()
+					c.agentRefusedSchemaAndMaintenance()
 					c.agentRoleChanges()
 					c.foreignAndSystemAssignRefused()
 					c.roleUpdateDeleteRefused()
@@ -516,6 +518,119 @@ func (c tenantAgentCase) agentRefusedPrivileged() {
 		{"read of another tenant's users", []string{"users", "list", "--tenant-id", c.otherID}},
 	} {
 		out, err := runQRDB(c.t, c.n.cli, c.agentConn, op.args...)
+		assertGrantRefused(c.t, c.proto, c.kind+" tenant: agent "+op.what, out, err)
+	}
+}
+
+// agentDataFamilies runs one case per family slice 4 grants (ruling 1873
+// item 464) as the agent, in the tenant's database: SQL on a table, watch,
+// lease with a leased put, index query, time series write and query, vector
+// data, and group read. Schema objects the agent may not create (the index,
+// the vector namespace, the group) are created by the tenant's Admin.
+func (c tenantAgentCase) agentDataFamilies() {
+	c.t.Helper()
+	db := []string{"--database", c.dbName}
+	agent := func(args ...string) string { return c.run(c.agentConn, append(append([]string{}, db...), args...)...) }
+	admin := func(args ...string) string { return c.run(c.adminConn, append(append([]string{}, db...), args...)...) }
+	p := c.proto.name
+
+	// SQL: a statement on the kv table reads the key the agent put.
+	key, value := "ta-key-"+p, "ta-value-"+c.kind+"-"+p
+	if out := agent("sql", "query", "--output", "json", fmt.Sprintf("SELECT * FROM kv WHERE `key` = '%s'", key)); !strings.Contains(out, value) {
+		c.t.Fatalf("%sagent sql query of %s = %q, want %q", c.label(), key, out, value)
+	}
+
+	// Watch: a replay from the revision before a put returns the put.
+	var rev struct {
+		Revision int64 `json:"revision"`
+	}
+	if out := agent("--output", "json", "kv", "revision"); json.Unmarshal([]byte(out), &rev) != nil {
+		c.t.Fatalf("%sagent kv revision: undecodable %q", c.label(), out)
+	}
+	watchKey, watchValue := "ta-watch-"+p, "ta-watched-"+c.kind+"-"+p
+	agent("kv", "put", watchKey, watchValue)
+	if out := agent("watch", watchKey, "--start-revision", fmt.Sprintf("%d", rev.Revision+1), "--timeout", watchReplayTimeout); !strings.Contains(out, watchValue) {
+		c.t.Fatalf("%sagent watch %s = %q, want %q", c.label(), watchKey, out, watchValue)
+	}
+
+	// Lease: grant one and attach it to a put (mvcc:put_with_lease).
+	var lease leaseInfoDisplay
+	if out := agent("--output", "json", "lease", "grant", "--ttl", "60"); json.Unmarshal([]byte(out), &lease) != nil || lease.ID == 0 {
+		c.t.Fatalf("%sagent lease grant: %q", c.label(), out)
+	}
+	leaseID := fmt.Sprintf("%d", lease.ID)
+	leasedKey := "ta-leased-" + p
+	agent("kv", "put", leasedKey, "leased", "--lease-id", leaseID)
+	if out := agent("kv", "get", leasedKey); !strings.Contains(out, "leased") {
+		c.t.Fatalf("%sagent kv get %s = %q, want the leased value", c.label(), leasedKey, out)
+	}
+	agent("lease", "revoke", leaseID)
+
+	// Index query: the Admin creates the index, the agent's document is
+	// found by it.
+	idx, field := "ta-idx-"+c.kind+"-"+p, "ta-field-"+c.kind+"-"+p
+	admin("index", "create", idx, "--field", field)
+	docKey := "ta-doc-" + p
+	agent("kv", "put", docKey, `{"`+field+`":"wanted"}`)
+	if out := agent("--output", "json", "index", "query", idx, "--value", "wanted"); !strings.Contains(out, docKey) {
+		c.t.Fatalf("%sagent index query %s = %q, want %s", c.label(), idx, out, docKey)
+	}
+
+	// Time series: write a point and read it back.
+	metric := "ta_metric_" + c.kind + "_" + p
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	agent("ts", "write", "--metric", metric, "--value", "42.5", "--timestamp", fmt.Sprintf("%d", ts))
+	if out := agent("--output", "json", "ts", "query", "--metric", metric,
+		"--start", fmt.Sprintf("%d", ts), "--end", fmt.Sprintf("%d", ts+int64(time.Minute))); !strings.Contains(out, "42.5") {
+		c.t.Fatalf("%sagent ts query %s = %q, want the written 42.5", c.label(), metric, out)
+	}
+
+	// Vector data: the Admin creates the namespace; the agent upserts,
+	// gets, searches, lists and deletes in it.
+	ns := "ta-ns-" + c.kind + "-" + p
+	admin("vector", "namespace", "create", "--namespace", ns, "--dimension", "4", "--distance-metric", "cosine", "--index-type", "hnsw")
+	agent("vector", "upsert", "--namespace", ns, "--id", "1", "--vector", "1,0,0,0")
+	agent("vector", "get", "--namespace", ns, "--id", "1")
+	if out := agent("--output", "json", "vector", "search", "--namespace", ns, "--vector", "1,0,0,0", "--k", "1"); !strings.Contains(out, "1") {
+		c.t.Fatalf("%sagent vector search in %s = %q, want id 1", c.label(), ns, out)
+	}
+	agent("vector", "list", "--namespace", ns, "--limit", "10")
+	agent("vector", "delete", "--namespace", ns, "--id", "1")
+
+	// Group read: the Admin creates a group, the agent reads and lists it.
+	group := "ta-grp-" + c.kind + "-" + p
+	var created struct {
+		ID string `json:"id"`
+	}
+	if out := c.run(c.adminConn, "--output", "json", "groups", "create", "--name", group); json.Unmarshal([]byte(out), &created) != nil || created.ID == "" {
+		c.t.Fatalf("%sadmin groups create %s: %q", c.label(), group, out)
+	}
+	if out := c.run(c.agentConn, "groups", "get", created.ID); !strings.Contains(out, group) {
+		c.t.Fatalf("%sagent groups get %s = %q, want %s", c.label(), created.ID, out, group)
+	}
+	if out := c.run(c.agentConn, "--output", "json", "groups", "list", "--page-size", "1000"); !strings.Contains(out, group) {
+		c.t.Fatalf("%sagent groups list = %q, want %s", c.label(), out, group)
+	}
+}
+
+// agentRefusedSchemaAndMaintenance: the slice 4 grants stop at data. The
+// agent is refused an index create, a vector namespace create and a compaction
+// (mvcc:compact). secrets:* has no route on any go-qrdb transport, so its
+// refusal is pinned by TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions.
+func (c tenantAgentCase) agentRefusedSchemaAndMaintenance() {
+	c.t.Helper()
+	db := []string{"--database", c.dbName}
+	p := c.proto.name
+	for _, op := range []struct {
+		what string
+		args []string
+	}{
+		{"index create", []string{"index", "create", "ta-refused-idx-" + c.kind + "-" + p, "--field", "ta-refused-" + p}},
+		{"vector namespace create", []string{"vector", "namespace", "create", "--namespace", "ta-refused-ns-" + c.kind + "-" + p,
+			"--dimension", "4", "--distance-metric", "cosine", "--index-type", "hnsw"}},
+		{"kv compact", []string{"kv", "compact", "--revision", "1"}},
+	} {
+		out, err := runQRDB(c.t, c.n.cli, c.agentConn, append(append([]string{}, db...), op.args...)...)
 		assertGrantRefused(c.t, c.proto, c.kind+" tenant: agent "+op.what, out, err)
 	}
 }
