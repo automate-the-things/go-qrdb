@@ -391,7 +391,7 @@ type TenantConfig struct {
 
 	// DefaultEntitlements are the feature entitlements applied to tenants whose
 	// own entitlements are unset (nil). Conservative production defaults: only
-	// shared prefix isolation, no dedicated raft/volume tiers.
+	// barrier isolation, no dedicated raft/volume tiers.
 	DefaultEntitlements TenantEntitlementDefaults `yaml:"default_entitlements"`
 
 	// QuotaReconcileInterval is how often the background storage-quota
@@ -555,7 +555,7 @@ type TenantEntitlementDefaults struct {
 func (d TenantEntitlementDefaults) ToEntitlements() *quota.Entitlements {
 	modes := d.AllowedIsolationModes
 	if len(modes) == 0 {
-		modes = []string{quota.IsolationModePrefix}
+		modes = []string{quota.IsolationModeBarrier}
 	}
 	return &quota.Entitlements{
 		AllowedIsolationModes:     modes,
@@ -2126,7 +2126,7 @@ func DefaultConfig() *Config {
 		Tenant: TenantConfig{
 			// Conservative multi-tenant defaults: a tenant with no explicit
 			// quotas/entitlements may create up to 5 databases, consume up to
-			// 1 GiB, and use only shared prefix isolation. Dedicated raft and
+			// 1 GiB, and use only barrier isolation. Dedicated raft and
 			// volume tiers are denied until the operator grants them.
 			DefaultQuotas: TenantQuotaDefaults{
 				MaxDatabases:        5,
@@ -2136,7 +2136,7 @@ func DefaultConfig() *Config {
 				MaxStorageBytes:     1 << 30, // 1 GiB
 			},
 			DefaultEntitlements: TenantEntitlementDefaults{
-				AllowedIsolationModes: []string{quota.IsolationModePrefix},
+				AllowedIsolationModes: []string{quota.IsolationModeBarrier},
 				AllowDedicatedRaft:    false,
 				AllowVolumeStorage:    false,
 			},

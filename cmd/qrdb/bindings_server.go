@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -459,7 +460,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 
 	// Expire the local engine's leases. A raft binding runs no local lessor.
 	if b.lessor != nil {
-		b.stopLeaseExpiry = lifecycle.StartLocalLeaseExpiry(context.Background(), b.lessor, svcNode.Lease, slog.Default())
+		b.stopLeaseExpiry = localengine.StartLeaseExpiry(context.Background(), b.lessor, svcNode.Lease, slog.Default())
 	}
 
 	// Store the watch hub for cleanup on shutdown.
@@ -807,7 +808,7 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 	// Create store engine. Every backend -- memory, file, pebble and objstore
 	// alike -- defaults to "mvcc": secondary indexes and time series are
 	// storage-backed, so they work identically over any storage.Storage (see
-	// pkg/server/lifecycle.NewLocalEngine). "kv" is kept as an explicit,
+	// pkg/localengine.NewEngine). "kv" is kept as an explicit,
 	// non-default opt-in only; it is never chosen silently.
 	engineType := cfg.StoreEngine
 	if engineType == "" {
@@ -828,7 +829,7 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 		// binding sweeps (see StartEmbedded): an engine whose lessor nothing
 		// sweeps grants leases whose keys are never deleted.
 		lr := lease.NewLessor()
-		eng, engErr := lifecycle.NewLocalEngine(localBackendType(cfg.StorageBackend), stg, hub, lr)
+		eng, engErr := localengine.NewEngine(localBackendType(cfg.StorageBackend), stg, hub, lr)
 		if engErr != nil {
 			return nil, &SMOpenError{Backend: engineType, Err: engErr}
 		}
@@ -843,7 +844,7 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 }
 
 // localBackendType maps the binding's storage backend name onto the database
-// backend type lifecycle.NewLocalEngine composes an engine for. An empty
+// backend type localengine.NewEngine composes an engine for. An empty
 // name and "pebbledb" mean pebble, as in createStorage.
 func localBackendType(name string) database.BackendType {
 	switch name {

@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
@@ -339,7 +340,7 @@ func TestLifecycleErrorMessages(t *testing.T) {
 		{"database catalog", &DatabaseCatalogError{Err: cause}, "database catalog", true},
 		{"group service", &GroupServiceError{Err: cause}, "cause", true},
 		{"rag chunk defaults", &RAGChunkDefaultsError{Err: cause}, "rag chunking defaults", true},
-		{"objstore barrier sealed", &ObjstoreBarrierSealedError{}, "storage barrier is sealed", false},
+		{"objstore barrier sealed", &localengine.ObjstoreBarrierSealedError{}, "storage barrier is sealed", false},
 		{"node identity with cause", &NodeIdentityError{Reason: "bad pair", Err: cause}, "node identity: bad pair: cause", true},
 		{"node identity", &NodeIdentityError{Reason: "no node certificate"}, "node identity: no node certificate", false},
 		{"run-mode marker unknown", &RunModeMarkerError{Path: "p", Content: "x"}, `records unknown mode "x"`, false},

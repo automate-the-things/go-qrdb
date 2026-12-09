@@ -49,7 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -170,13 +170,13 @@ func TestAdmission_JoinerIsAdmittedWhileAFeatureGateIsActive(t *testing.T) {
 	)
 
 	// --- Build one real, raft-free store (lease + MVCC) everything shares. ---
-	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage: %v", err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 	lr := lease.NewLessor()
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, lr)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr)
 	if err != nil {
 		t.Fatalf("NewLocalEngine: %v", err)
 	}
