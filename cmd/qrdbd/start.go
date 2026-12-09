@@ -1785,7 +1785,22 @@ func runStart(f *startFlags) (err error) {
 			if volRegErr != nil {
 				return volRegErr
 			}
-			openVolumes, volumePoolRows := lifecycle.OpenConfiguredVolumes(sigCtx, nodeID, f.storageConfig.VolumePools, volumeRegistry, slog.Default())
+			// Every tenant's data root is placed in a pool: a node whose
+			// storage.volume_pools names none serves the built-in pool
+			// "node" at <data_dir>/tenants (row #1729). A node with the
+			// seal disabled has no barrier registry to place a tenant
+			// through and keeps the configured list (open question Q2).
+			volumePools := f.storageConfig.VolumePools
+			nodePoolBuiltIn := false
+			if sealSub != nil && sealSub.BarrierRegistry != nil {
+				pools, npErr := lifecycle.NodeVolumePools(f.dataDir, f.storageConfig.VolumePools)
+				if npErr != nil {
+					return npErr
+				}
+				nodePoolBuiltIn = len(f.storageConfig.VolumePools) == 0 && len(pools) > 0
+				volumePools = pools
+			}
+			openVolumes, volumePoolRows := lifecycle.OpenConfiguredVolumes(sigCtx, nodeID, volumePools, volumeRegistry, slog.Default())
 			defer lifecycle.CloseOpenedVolumes(context.Background(), volumePoolRows, slog.Default())
 			// Owner ruling 2026-10-06: a volume pool that fails to open at
 			// boot fails qrdbd start outright by default, naming every
@@ -1830,7 +1845,7 @@ func runStart(f *startFlags) (err error) {
 				// operator unseal never reaches that later attach at all, so
 				// a test naming BOTH seal and a volume pool configured
 				// together observes the wiring here.
-				if len(f.storageConfig.VolumePools) > 0 && volumePoolAttached != nil {
+				if len(volumePools) > 0 && volumePoolAttached != nil {
 					volumePoolAttached()
 				}
 			}
@@ -2057,6 +2072,17 @@ func runStart(f *startFlags) (err error) {
 				}
 				volumeCatalog = catalog
 				barrierRegistry.Attach(seal.WithVolumeAllocator(catalog))
+				if nodePoolBuiltIn {
+					// The system shard may have no leader yet at this point
+					// of boot: record the built-in pool in the background,
+					// retrying until the catalog takes the write.
+					go func() {
+						if err := lifecycle.RecordNodePool(sigCtx, catalog, slog.Default()); err != nil {
+							slog.Default().Warn("volume pool: built-in pool not recorded in the catalog",
+								slog.String("pool", lifecycle.NodePoolName), slog.Any("error", err))
+						}
+					}()
+				}
 				if volumePoolAttached != nil {
 					volumePoolAttached()
 				}
