@@ -82,3 +82,7 @@ var (
 
 // wtCodeKind compiles only for a code type whose underlying type is uint32.
 func wtCodeKind[T ~uint32]() {}
+
+// webtransportStream is the bidirectional stream a session's AcceptStream
+// and OpenStream return.
+type webtransportStream = webtransport.Stream

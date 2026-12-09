@@ -48,6 +48,9 @@ type wtRawPeerOptions struct {
 	// streamWindow, when non-zero, is the QUIC stream receive window, so
 	// the peer can withhold stream data credit.
 	streamWindow uint64
+	// maxIncomingStreams, when non-zero, is the QUIC limit of bidirectional
+	// streams the server may open to the peer.
+	maxIncomingStreams int64
 }
 
 // wtRawPeer is one QUIC connection to the server with one WebTransport
@@ -74,6 +77,9 @@ func dialWTRawPeer(t *testing.T, srv *Server, pool *x509.CertPool, opts wtRawPee
 	if opts.streamWindow > 0 {
 		qcfg.InitialStreamReceiveWindow = opts.streamWindow
 		qcfg.MaxStreamReceiveWindow = opts.streamWindow
+	}
+	if opts.maxIncomingStreams > 0 {
+		qcfg.MaxIncomingStreams = opts.maxIncomingStreams
 	}
 	conn, err := quic.DialAddr(ctx, srv.Addr(), wtClientTLS(pool), qcfg)
 	if err != nil {
