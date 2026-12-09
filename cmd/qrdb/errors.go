@@ -264,12 +264,25 @@ func (e *PINsNotAllowedError) Error() string {
 	return "qrdb: barrier " + e.Op + ": an SO PIN or user PIN source (--so-pin-file/--so-pin-stdin/--user-pin-file/--user-pin-stdin) is not allowed when --barrier-strategy=" + e.Strategy
 }
 
+// PINName is the human name of a PIN the CLI reads, such as
+// "Security Officer PIN": it names which PIN an error is about and never
+// holds PIN bytes. The PIN value itself stays a []byte the reader
+// zeroes (pin_input.go); no string type carries it.
+type PINName string
+
+// The PINs the CLI reads, as named in flag help, prompts and errors.
+const (
+	PINNameSO       PINName = "Security Officer PIN"
+	PINNameUser     PINName = "User PIN"
+	PINNameTenantSO PINName = "SO PIN (the second factor the SO gate asks for)"
+)
+
 // PINInputError reports a PIN source that was refused or unreadable:
 // a PIN file that is not a regular file, not owned by the caller or
 // readable by group/other, an empty PIN, or a read failure. The PIN
 // bytes are never part of the message.
 type PINInputError struct {
-	Which  string
+	Which  PINName
 	Source string
 	Reason string
 	// Err is the underlying cause when one is matchable, such as
@@ -283,20 +296,20 @@ func (e *PINInputError) Unwrap() error { return e.Err }
 
 // Error implements error.
 func (e *PINInputError) Error() string {
-	return "qrdb: " + e.Which + " from " + e.Source + ": " + e.Reason
+	return "qrdb: " + string(e.Which) + " from " + e.Source + ": " + e.Reason
 }
 
 // PINSourceMissingError reports a required PIN with no source: no
 // --<pin>-file, no --<pin>-stdin and stdin is not a terminal, so the
 // no-echo prompt cannot run. The CLI never blocks on a prompt here.
 type PINSourceMissingError struct {
-	Which string
+	Which PINName
 	Flag  string
 }
 
 // Error implements error.
 func (e *PINSourceMissingError) Error() string {
-	return "qrdb: " + e.Which + " required: stdin is not a terminal; pass --" + e.Flag + "-file PATH or --" + e.Flag + "-stdin"
+	return "qrdb: " + string(e.Which) + " required: stdin is not a terminal; pass --" + e.Flag + "-file PATH or --" + e.Flag + "-stdin"
 }
 
 // UserAbortError is returned when an interactive operator declines a
@@ -355,6 +368,41 @@ type RestoreConflictsError struct {
 	Revision   int64
 	Conflicted int
 }
+
+// SQLiteBusyError reports a `qrdb sqlite` statement refused with
+// SQLITE_BUSY: another writer holds the database's writer lock, or (in
+// optimistic mode) another commit changed what the statement read. The
+// command exits with SQLite's result code 5.
+type SQLiteBusyError struct {
+	DB  string
+	Err error
+}
+
+func (e *SQLiteBusyError) Error() string {
+	return "sqlite database " + strconv.Quote(e.DB) + " is busy: " + e.Err.Error()
+}
+
+func (e *SQLiteBusyError) Unwrap() error { return e.Err }
+
+// ExitCode is SQLITE_BUSY.
+func (e *SQLiteBusyError) ExitCode() int { return 5 }
+
+// SQLiteFullError reports a `qrdb sqlite` statement refused with
+// SQLITE_FULL: the tenant's storage quota refused the commit. The command
+// exits with SQLite's result code 13.
+type SQLiteFullError struct {
+	DB  string
+	Err error
+}
+
+func (e *SQLiteFullError) Error() string {
+	return "sqlite database " + strconv.Quote(e.DB) + " is full: " + e.Err.Error()
+}
+
+func (e *SQLiteFullError) Unwrap() error { return e.Err }
+
+// ExitCode is SQLITE_FULL.
+func (e *SQLiteFullError) ExitCode() int { return 13 }
 
 // Error returns a human-readable description.
 func (e *RestoreConflictsError) Error() string {

@@ -52,7 +52,7 @@ const webOnlyRead = "needs.preflight.outputs.web_only != 'true'"
 // webOnlySkipJobs are the jobs in ci-gate's needs a web-only pull request
 // skips: every Go, integration, coverage and fips job.
 var webOnlySkipJobs = []string{
-	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk",
+	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags",
 	"integration-cluster", "integration-standalone", "integration-features", "fips",
 }
 
@@ -73,8 +73,9 @@ var goTestsReadingTypeScript = map[string][]string{
 		"sdk/typescript/src/rest.ts",
 		"cmd/qrdb/frontend/e2e/fixtures/wails-mock.ts",
 	},
-	"cmd/qrdb/bindings_users_test.go":  {"sdk/typescript/src/wails.ts"},
-	"cmd/qrdb/bindings_groups_test.go": {"sdk/typescript/src/wails.ts"},
+	"cmd/qrdb/bindings_users_test.go":        {"sdk/typescript/src/wails.ts"},
+	"cmd/qrdb/bindings_groups_test.go":       {"sdk/typescript/src/wails.ts"},
+	"cmd/qrdb/bindings_auth_factors_test.go": {"sdk/typescript/src/wails.ts"},
 	"pkg/api/rest/database_info_wire_contract_test.go": {
 		"sdk/typescript/test/fixtures/rest-database-info.json",
 	},

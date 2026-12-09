@@ -484,7 +484,17 @@ UNIT_LEG_sdk-transport := ./transport/...
 UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys
 UNIT_SDK_LEGS  := sdk-transport
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
-FIPS_LEGS      := $(UNIT_LEGS)
+
+# FIPS 140-3 shards (Tenant 12:55Z review of #1902): the FIPS legs test every package the unit legs
+# test, `make test` and `make test-sdk` (print-fips-packages), each package once and whole, split
+# into the FIPS_LEGS shards by a sorted round-robin. The order is the FIPS_SHARD_FIRST packages (the
+# slowest, each split by test name over two unit legs) first, then the rest of the root module
+# sorted by import path, then the SDK module sorted; shard-k takes positions k-1, k-1+N, k-1+2N, ...
+# for N shards. The last shard also runs test-clusterproof, as the `rest` leg did.
+FIPS_LEGS        := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6
+FIPS_SHARD_FIRST := ./pkg/tenant ./pkg/seal ./pkg/server
+fips-leg-check = case " $(FIPS_LEGS) " in *" $(1) "*) ;; \
+	*) echo "FIPS_LEG must be one of: $(FIPS_LEGS)" >&2; exit 2 ;; esac
 
 # Helpers for the unit legs: module directory, leg check, test filter and taken packages.
 unit-leg-dir = $(if $(filter $(1),$(UNIT_SDK_LEGS) sdk),$(SDK_DIR),.)
@@ -494,11 +504,35 @@ unit-leg-filter = $(if $(UNIT_RUN_$(1)),-run '$(UNIT_RUN_$(1))') \
 	$(if $(UNIT_SKIP_$(1)),-skip '$(UNIT_SKIP_$(1))')
 unit-leg-taken = $(GO) list $(TAG_FLAG) $(foreach l,$(if $(filter $(1),sdk),$(UNIT_SDK_LEGS),$(UNIT_ROOT_LEGS)),$(UNIT_LEG_$(l)))
 
-# print-fips-leg-filter prints the -run and -skip patterns FIPS_LEG passes to go test.
-.PHONY: print-fips-leg-filter
-print-fips-leg-filter:
-	@$(call unit-leg-check,$(FIPS_LEG),FIPS_LEG)
-	@printf 'run=%s\nskip=%s\n' '$(UNIT_RUN_$(FIPS_LEG))' '$(UNIT_SKIP_$(FIPS_LEG))'
+# print-fips-packages prints every package the FIPS shards run, one `<module dir> <import path>`
+# per line in shard order: the packages of `make test` (dir .) and of `make test-sdk` ($(SDK_DIR)),
+# the packages every unit leg together runs.
+.PHONY: print-fips-packages
+print-fips-packages:
+	@set -e; \
+	first=$$($(GO) list $(TAG_FLAG) $(FIPS_SHARD_FIRST)); \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)); \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...); \
+	rest=$$(printf '%s\n' "$$all" | LC_ALL=C sort -u | grep -vxF "$$first" || true); \
+	sdk=$$(printf '%s\n' "$$sdk" | LC_ALL=C sort -u); \
+	for p in $$first $$rest; do printf '. %s\n' "$$p"; done; \
+	for p in $$sdk; do printf '%s %s\n' '$(SDK_DIR)' "$$p"; done
+
+# print-fips-leg-packages prints FIPS_LEG's share of print-fips-packages, in the same format.
+.PHONY: print-fips-leg-packages
+print-fips-leg-packages:
+	@$(call fips-leg-check,$(FIPS_LEG))
+	@set -e; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
+	printf '%s\n' "$$list" | { i=0; while read -r d p; do \
+		if [ $$((i % $(words $(FIPS_LEGS)))) -eq $$(($(patsubst shard-%,%,$(FIPS_LEG)) - 1)) ]; then printf '%s %s\n' "$$d" "$$p"; fi; \
+		i=$$((i + 1)); done; }
+
+# print-unit-leg-filter prints the -run and -skip patterns UNIT_LEG passes to go test.
+.PHONY: print-unit-leg-filter
+print-unit-leg-filter:
+	@$(call unit-leg-check,$(UNIT_LEG),UNIT_LEG)
+	@printf 'run=%s\nskip=%s\n' '$(UNIT_RUN_$(UNIT_LEG))' '$(UNIT_SKIP_$(UNIT_LEG))'
 
 .PHONY: print-fips-legs
 print-fips-legs:
@@ -525,10 +559,17 @@ print-unit-leg-packages:
 
 .PHONY: test-fips-leg
 test-fips-leg:
-	@$(call unit-leg-check,$(FIPS_LEG),FIPS_LEG)
-	$(if $(filter rest,$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
-	pkgs=$$($(MAKE) -s --no-print-directory print-unit-leg-packages UNIT_LEG=$(FIPS_LEG)) && \
-		cd $(call unit-leg-dir,$(FIPS_LEG)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(FIPS_LEG)) $$pkgs
+	@$(call fips-leg-check,$(FIPS_LEG))
+	$(if $(filter $(lastword $(FIPS_LEGS)),$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
+	@set -e; \
+	list=$$($(MAKE) -s --no-print-directory print-fips-leg-packages FIPS_LEG=$(FIPS_LEG)); \
+	root=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = . ]; then echo "$$p"; fi; done); \
+	sdk=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = '$(SDK_DIR)' ]; then echo "$$p"; fi; done); \
+	if [ -z "$$root$$sdk" ]; then echo "test-fips-leg: $(FIPS_LEG) runs no package" >&2; exit 1; fi; \
+	rc=0; \
+	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
+	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
+	exit $$rc
 
 # Unit tests of the cluster proof harness, a separate module under the clusterproof tag.
 .PHONY: test-clusterproof
@@ -579,7 +620,7 @@ CLUSTERPROOF_CI_PROOF = PROOF_NODES=$(CLUSTERPROOF_CI_NODES) \
 # The image the CI cluster's fault commands run in.
 .PHONY: cluster-proof-fault-image
 cluster-proof-fault-image:
-	docker buildx build --load -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
+	docker buildx build --load $(DEVCACHE_APT_SECRET) -f test/clusterproof/fault.Dockerfile -t clusterproof-fault:$(BUILD_VERSION) test/clusterproof
 
 .PHONY: cluster-proof-ci
 cluster-proof-ci:
@@ -872,20 +913,6 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
 
-# test-sdk-leg runs one SDK_LEG of test-sdk; TEST_SDK_LEGS together are exactly `make test-sdk`.
-TEST_SDK_LEGS := $(UNIT_SDK_LEGS) sdk
-
-.PHONY: print-test-sdk-legs
-print-test-sdk-legs:
-	@printf '%s\n' $(TEST_SDK_LEGS)
-
-.PHONY: test-sdk-leg
-test-sdk-leg:
-	@case " $(TEST_SDK_LEGS) " in *" $(SDK_LEG) "*) ;; \
-		*) echo "SDK_LEG must be one of: $(TEST_SDK_LEGS)" >&2; exit 2 ;; esac
-	pkgs=$$($(MAKE) -s --no-print-directory print-unit-leg-packages UNIT_LEG=$(SDK_LEG)) && \
-		cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(SDK_LEG)) $$pkgs
-
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
@@ -931,7 +958,7 @@ test-e2e-real:
 	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e-real
 
 .PHONY: _test-e2e-real
-_test-e2e-real: build-server build-cli-headless build-sdk install-frontend
+_test-e2e-real: build-server build-cli-headless build-frontend
 	cd cmd/qrdb/frontend && npx playwright install chromium
 	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) QRDB_BIN=$(QRDB_E2E_CLI) npx playwright test --config=playwright.real.config.ts
 
@@ -973,6 +1000,7 @@ integration-image:
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(SCANNER_BUILD_ARGS) \
+	  $(DEVCACHE_SECRETS) \
 	  --build-arg QRDB_BUILD_TAGS="$(strip $(BUILD_TAGS))" \
 	  --target dev-integration \
 	  -f build/docker/devcontainer/Dockerfile \
@@ -1808,6 +1836,7 @@ test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 .PHONY: test-ci-image
 test-ci-image: ## Test the CI image hand-off (save, load, GHCR push)
 	@./scripts/ci-image_test.sh
+	@./scripts/ci-image-history_test.sh
 
 # Tests for scripts/in-toolchain-image.sh.
 .PHONY: test-in-toolchain-image
@@ -2167,6 +2196,7 @@ docker-build-release:
 	@$(stage-gomodauth) \
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
+	  $(DEVCACHE_APT_SECRET) \
 	  -t qrdbd:$(BUILD_VERSION) .
 
 .PHONY: docker-run-release
@@ -2207,6 +2237,22 @@ it-require-prebuilt = docker image inspect '$(IT_IMAGE)' >/dev/null 2>&1 || { ec
 # it-image-step is integration-test's image step.
 it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE))$(filter sha256:%,$(IT_IMAGE)),$(it-require-prebuilt),$(MAKE) -s -C $(CURDIR) docker-build-it || exit $$?)
 
+# The dev caches (#2061): every Dockerfile that runs apt-get mounts the
+# devcache_apt BuildKit secret in that RUN and uses the address when
+# reachable; the devcontainer's dev stage reads devcache_npm the same way. A
+# secret, never a build argument: no layer and no history entry keeps it
+# (scripts/ci-image-history.sh fails an image that does). Unset, no secret
+# and the same image from the public mirrors.
+DEVCACHE_APT_SECRET = $(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt$(DEVCACHE_COMMA)env=DEVCACHE_APT_PROXY)
+DEVCACHE_SECRETS = $(DEVCACHE_APT_SECRET) $(if $(DEVCACHE_NPM_REGISTRY),--secret id=devcache_npm$(DEVCACHE_COMMA)env=DEVCACHE_NPM_REGISTRY)
+DEVCACHE_COMMA := ,
+# The Go build proxy (DS-11899) the same way: the devcontainer's module and
+# tool downloads mount the goproxy secret and set GOPROXY for that RUN only,
+# so neither the history nor the image config records the address. Its value
+# is GO_BUILD_PROXY when set, else GOPROXY when set; with neither, no secret
+# and the RUNs use https://proxy.golang.org.
+GOPROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(DEVCACHE_COMMA)env=GO_BUILD_PROXY,$(if $(GOPROXY),--secret id=goproxy$(DEVCACHE_COMMA)env=GOPROXY))
+
 REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx is required (the Dockerfile mounts the gomodauth BuildKit secret)" >&2; exit 1; }
 
 # Image builds pass the module credentials as a BuildKit secret.
@@ -2221,7 +2267,8 @@ DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
-	$(if $(GO_BUILD_PROXY),--build-arg GO_BUILD_PROXY="$(GO_BUILD_PROXY)",$(if $(GOPROXY),--build-arg GO_BUILD_PROXY="$$GOPROXY")) \
+	$(DEVCACHE_SECRETS) \
+	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 
 # concurrent-load tolerates a concurrent build of the same content-tagged image.

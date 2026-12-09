@@ -17,8 +17,6 @@ package objstore
 import (
 	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
 	objfactory "github.com/jeremyhahn/go-objstore/pkg/factory"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
 // archiveProviders are the go-objstore providers that are archive tiers:
@@ -30,6 +28,11 @@ var archiveProviders = map[string]struct{}{
 	"azurearchive": {},
 }
 
+// Store is the go-objstore store OpenStore returns. Callers outside the
+// storage seam name it through this alias, so only this package imports
+// go-objstore.
+type Store = objcommon.Storage
+
 // OpenStore resolves provider to a go-objstore store exactly as New does (an
 // inline credential setting refused, the provider resolved from the registry,
 // credential files read only when the provider declares it reads them) but
@@ -37,17 +40,13 @@ var archiveProviders = map[string]struct{}{
 // for the LSM layout (object-storage-lsm): call EnsureLSMFormat on it before
 // the first NewRemote.
 //
-// An empty provider is storage.ErrInvalidPath. An archive-tier provider
-// (glacier, azurearchive) is a *ArchiveTierUnsupportedError, refused before
-// any setting is checked or credential file read. The credential handles are
+// Before any credential file is read it makes the refusals CheckProvider
+// reports, in the same order: an empty provider is storage.ErrInvalidPath; an
+// archive-tier provider (glacier, azurearchive) is a
+// *ArchiveTierUnsupportedError, refused before any setting is checked or
+// credential file read, by New as well. The credential handles are
 // released before OpenStore returns; the caller owns the store.
-func OpenStore(provider string, settings map[string]string, opts ...Option) (objcommon.Storage, error) {
-	if provider == "" {
-		return nil, storage.ErrInvalidPath
-	}
-	if _, archive := archiveProviders[provider]; archive {
-		return nil, &ArchiveTierUnsupportedError{Provider: provider}
-	}
+func OpenStore(provider string, settings map[string]string, opts ...Option) (Store, error) {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
@@ -75,21 +74,8 @@ func OpenStore(provider string, settings map[string]string, opts ...Option) (obj
 // needed; release is never nil.
 func openStore(provider string, settings map[string]string, o options) (store objcommon.Storage, creator objfactory.StorageCreator, creds objcommon.Credentials, release func(), err error) {
 	release = func() {}
-	// A registered creator need not delegate to a go-objstore Configure, so
-	// an inline credential is refused here, before any provider sees it.
-	if err := RejectCredentialSettings(settings); err != nil {
-		return nil, nil, objcommon.Credentials{}, release, err
-	}
-	// The provider is resolved once, and an unknown one refused before any
-	// credential file is read: the declaration checked below and the creator
-	// that opens the store are one registration, whatever RegisterProvider
-	// does meanwhile.
-	resolved, known := resolveProvider(provider)
-	providerResolved(provider)
-	if !known {
-		return nil, nil, objcommon.Credentials{}, release, &UnsupportedProviderError{Provider: provider}
-	}
-	if err := checkCredentialUse(provider, resolved.reads, o.credentials); err != nil {
+	resolved, err := preflight(provider, settings, o)
+	if err != nil {
 		return nil, nil, objcommon.Credentials{}, release, err
 	}
 	creds, release, err = openCredentials(o.credentials)

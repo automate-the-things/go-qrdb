@@ -54,6 +54,8 @@ var wailsBindingTypes = map[string]reflect.Type{
 	"InvitationBinding":        reflect.TypeOf((*InvitationBinding)(nil)),
 	"RoleBinding":              reflect.TypeOf((*RoleBinding)(nil)),
 	"GroupBinding":             reflect.TypeOf((*GroupBinding)(nil)),
+	"ABACPolicyBinding":        reflect.TypeOf((*ABACPolicyBinding)(nil)),
+	"AuthFactorBinding":        reflect.TypeOf((*AuthFactorBinding)(nil)),
 	"CertBinding":              reflect.TypeOf((*CertBinding)(nil)),
 	"DatabaseBinding":          reflect.TypeOf((*DatabaseBinding)(nil)),
 	"CollectionBinding":        reflect.TypeOf((*CollectionBinding)(nil)),
@@ -70,6 +72,7 @@ var wailsBindingTypes = map[string]reflect.Type{
 	"AuditBinding":             reflect.TypeOf((*AuditBinding)(nil)),
 	"VolumePoolBinding":        reflect.TypeOf((*VolumePoolBinding)(nil)),
 	"VlogBinding":              reflect.TypeOf((*VlogBinding)(nil)),
+	"EmbeddingBinding":         reflect.TypeOf((*EmbeddingBinding)(nil)),
 	"DaemonBinding":            reflect.TypeOf((*DaemonBinding)(nil)),
 }
 

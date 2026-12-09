@@ -276,12 +276,23 @@ test.describe("Admin - Topology view", () => {
     await expect(page.getByTestId("topology-sheet-members")).not.toBeEmpty();
   });
 
-  test("the shard sheet says when the connection cannot read state hashes", async ({ page }) => {
+  test("the shard sheet shows the replica's state hash", async ({ page }) => {
     await loadApp(page);
     await navigateToTopology(page);
     await page.locator("main").getByTestId("topology-shard-row").first().click();
+    const hashes = page.getByTestId("topology-sheet-hashes");
+    await expect(hashes).toContainText("index 42, 3 records", { timeout: LOAD_TIMEOUT });
+    await expect(hashes).toContainText("9f86d081884c7d659a2feaa0c55ad015");
+    await expect(page.getByTestId("topology-sheet-hashes-note")).toHaveCount(0);
+  });
+
+  test("the shard sheet shows the node's refusal to return state hashes", async ({ page }) => {
+    await loadApp(page);
+    await injectError(page, "AdminBinding.StateHashes", "hashes unavailable");
+    await navigateToTopology(page);
+    await page.locator("main").getByTestId("topology-shard-row").first().click();
     await expect(page.getByTestId("topology-sheet-hashes-note")).toContainText(
-      "cannot read state hashes",
+      "did not return state hashes",
       { timeout: LOAD_TIMEOUT },
     );
   });
@@ -297,6 +308,17 @@ test.describe("Admin - Topology view", () => {
     await expect(confirm).toBeHidden();
   });
 
+  test("confirming stop shard stops it", async ({ page }) => {
+    await loadApp(page);
+    await navigateToTopology(page);
+    await page.locator("main").getByTestId("topology-shard-row").first().click();
+    await page.getByTestId("topology-stop-shard").click();
+    const confirm = page.getByTestId("topology-stop-confirm");
+    await expect(confirm).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await confirm.getByRole("button", { name: "Stop shard" }).click();
+    await expect(page.getByText("Shard 1 stopped")).toBeVisible({ timeout: 5_000 });
+  });
+
   test("start shard opens its sheet with a deep link and checks the members", async ({ page }) => {
     await loadApp(page);
     await navigateToTopology(page);
@@ -309,10 +331,29 @@ test.describe("Admin - Topology view", () => {
     await sheet.getByTestId("topology-start-submit").click();
     await expect(sheet).toContainText("members as replica=address");
 
-    // The desktop binding has no StartShard: the node's refusal is shown.
     await sheet.getByLabel("Initial members").fill("1=node-1:7000");
     await sheet.getByTestId("topology-start-submit").click();
-    await expect(page.getByText(/admin\.startShard/)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText("Shard 7 started")).toBeVisible({ timeout: 5_000 });
+  });
+
+  // A host with a Raft transport refuses a join that names no existing
+  // member to take its identity from, so the join form keeps the members
+  // field as its anchors and sends them.
+  test("a join sends its anchor members", async ({ page }) => {
+    await loadApp(page);
+    await navigateToTopology(page);
+    await page.getByTestId("topology-start-shard").click();
+    const sheet = page.getByTestId("topology-start-sheet");
+    await sheet.getByLabel("Shard id").fill("7");
+    await sheet.getByLabel("Replica id").fill("3");
+    await sheet.getByTestId("topology-start-join").click();
+    await sheet.getByLabel("Anchor members").fill("1=node-1:7000");
+    await sheet.getByTestId("topology-start-submit").click();
+    await expect(page.getByText("Shard 7 started")).toBeVisible({ timeout: 5_000 });
+    const sent = await page.evaluate(() =>
+      JSON.stringify((window as unknown as Record<string, unknown>).__lastStartShard),
+    );
+    expect(JSON.parse(sent)).toMatchObject({ join: true, members: { 1: "node-1:7000" } });
   });
 
   test("clearing the injected error restores the shards table", async ({ page }) => {

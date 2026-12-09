@@ -78,7 +78,7 @@ test.describe("Database Navigation", () => {
       const sidebar = page.locator("aside");
       await expect(sidebar.getByText("orders")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(sidebar.getByText("metrics", { exact: true })).toBeVisible();
-      await expect(sidebar.getByText("embeddings")).toBeVisible();
+      await expect(sidebar.getByText("embeddings", { exact: true })).toBeVisible();
     });
   });
 
@@ -103,16 +103,16 @@ test.describe("Database Navigation", () => {
       await expect(page.locator(".breadcrumbs").getByText("mydb", { exact: false })).toBeVisible();
 
       // Verify KV tab bar with all 6 tabs
-      // DbNavRail: use page.locator("main nav") for tool navigation
-      await expect(page.locator("main nav").getByText("Data", { exact: true })).toBeVisible();
-      await expect(page.locator("main nav").getByText("Collections", { exact: true })).toBeVisible();
-      await expect(page.locator("main nav").getByText("Transactions", { exact: true })).toBeVisible();
-      await expect(page.locator("main nav").getByText("Watch", { exact: true })).toBeVisible();
-      await expect(page.locator("main nav").getByText("Batch", { exact: true })).toBeVisible();
-      await expect(page.locator("main nav").getByText("Leases", { exact: true })).toBeVisible();
+      // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Data", { exact: true })).toBeVisible();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Collections", { exact: true })).toBeVisible();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true })).toBeVisible();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true })).toBeVisible();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true })).toBeVisible();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Leases", { exact: true })).toBeVisible();
 
       // Data tab is active by default
-      await expect(page.locator("main nav").getByText("Data", { exact: true })).toBeVisible();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Data", { exact: true })).toBeVisible();
     });
 
     test("KV workspace tab switching works", async ({ page }) => {
@@ -121,28 +121,28 @@ test.describe("Database Navigation", () => {
       const sidebar = page.locator("aside");
       await sidebar.getByText("mydb").click();
 
-      // DbNavRail: use page.locator("main nav") for tool navigation
+      // The database tools are ui Tabs: use page.getByRole("tablist", { name: "Database tools" }) for tool navigation
 
       // Switch to Transactions tab
-      await page.locator("main nav").getByText("Transactions", { exact: true }).click();
-      await expect(page.locator("main nav").getByText("Transactions", { exact: true })).toBeVisible();
+      await page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true }).click();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true })).toBeVisible();
 
       // Verify transaction content is shown (step 1 header)
       await expect(page.getByText("Conditions").first()).toBeVisible();
 
       // Switch to Watch tab
-      await page.locator("main nav").getByText("Watch", { exact: true }).click();
-      await expect(page.locator("main nav").getByText("Watch", { exact: true })).toBeVisible();
+      await page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true }).click();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true })).toBeVisible();
 
       // Verify watch content is shown (start watch button)
       await expect(page.getByRole("button", { name: "Start Watch" })).toBeVisible();
 
       // Switch to Batch tab
-      await page.locator("main nav").getByText("Batch", { exact: true }).click();
-      await expect(page.locator("main nav").getByText("Batch", { exact: true })).toBeVisible();
+      await page.getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true }).click();
+      await expect(page.getByRole("tablist", { name: "Database tools" }).getByText("Batch", { exact: true })).toBeVisible();
 
       // Verify batch content is shown
-      await expect(page.getByRole("button", { name: "Add Operation" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Add operation" })).toBeVisible();
     });
 
     test("navigating to an admin section clears database selection", async ({ page }) => {
@@ -194,7 +194,7 @@ test.describe("Database Navigation", () => {
       await expect(page.locator(".breadcrumbs").getByText("metrics", { exact: false })).toBeVisible();
 
       // Every database exposes every engine as a tab.
-      const tab = page.getByRole("tab", { name: "Time Series", exact: true });
+      const tab = page.getByRole("tab", { name: "Time series", exact: true });
       await expect(tab).toBeVisible();
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
@@ -215,7 +215,7 @@ test.describe("Database Navigation", () => {
       await page.goto("/");
 
       const sidebar = page.locator("aside");
-      await sidebar.getByText("embeddings").click();
+      await sidebar.getByText("embeddings", { exact: true }).click();
 
       // Verify workspace header
       await expect(page.locator(".breadcrumbs").getByText("embeddings", { exact: false })).toBeVisible();
@@ -371,7 +371,7 @@ test.describe("Transaction View", () => {
     // Navigate to the database and click Transactions tab
     const sidebar = page.locator("aside");
     await sidebar.getByText("txn-db").click();
-    await page.locator("main nav").getByText("Transactions", { exact: true }).click();
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true }).click();
 
     // Verify step badges
     await expect(page.getByText("Conditions").first()).toBeVisible();
@@ -387,7 +387,7 @@ test.describe("Transaction View", () => {
 
     const sidebar = page.locator("aside");
     await sidebar.getByText("txn-db").click();
-    await page.locator("main nav").getByText("Transactions", { exact: true }).click();
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true }).click();
 
     // Add a condition to see the renamed fields
     await page.getByRole("button", { name: "Add Condition" }).click();
@@ -403,7 +403,7 @@ test.describe("Transaction View", () => {
 
     const sidebar = page.locator("aside");
     await sidebar.getByText("txn-db").click();
-    await page.locator("main nav").getByText("Transactions", { exact: true }).click();
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Transactions", { exact: true }).click();
 
     // Click execute without any conditions
     await page.getByRole("button", { name: "Execute Transaction" }).click();
@@ -432,7 +432,7 @@ test.describe("Watch View", () => {
 
     const sidebar = page.locator("aside");
     await sidebar.getByText("watch-db").click();
-    await page.locator("main nav").getByText("Watch", { exact: true }).click();
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true }).click();
 
     // Verify inline creation form elements
     await expect(page.locator("input[placeholder='Exact key...']")).toBeVisible();
@@ -447,11 +447,11 @@ test.describe("Watch View", () => {
 
     const sidebar = page.locator("aside");
     await sidebar.getByText("watch-db").click();
-    await page.locator("main nav").getByText("Watch", { exact: true }).click();
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true }).click();
 
     // Verify event stream zone
-    await expect(page.getByText("Waiting for events...")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Events" })).toBeVisible();
+    await expect(page.getByText("Waiting for events")).toBeVisible();
+    await expect(page.getByRole("table", { name: "Events" })).toBeVisible();
   });
 
   test("start watch without key shows warning", async ({ page }) => {
@@ -459,7 +459,7 @@ test.describe("Watch View", () => {
 
     const sidebar = page.locator("aside");
     await sidebar.getByText("watch-db").click();
-    await page.locator("main nav").getByText("Watch", { exact: true }).click();
+    await page.getByRole("tablist", { name: "Database tools" }).getByText("Watch", { exact: true }).click();
 
     // Click start without filling key
     await page.getByRole("button", { name: "Start Watch" }).click();

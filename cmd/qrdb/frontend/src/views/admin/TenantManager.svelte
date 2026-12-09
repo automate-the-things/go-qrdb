@@ -49,6 +49,8 @@
   import HolderRekeyPanel from "../../components/HolderRekeyPanel.svelte";
   import HolderEnrolmentForms from "../../components/wizard/HolderEnrolmentForms.svelte";
   import TenantDetail from "./TenantDetail.svelte";
+  import TenantLifecycleSection from "./TenantLifecycleSection.svelte";
+  import DeletedTenantsSection from "./DeletedTenantsSection.svelte";
 
   let { client }: { client: Client } = $props();
 
@@ -324,6 +326,16 @@
       filterType: "text",
     },
     {
+      // Operator text: no render callback, which the DataTable would pass
+      // to {@html}; the plain accessor value is escaped.
+      id: "description",
+      header: "Description",
+      accessor: (row) => row.description ?? "",
+      sortable: true,
+      filterable: true,
+      filterType: "text",
+    },
+    {
       id: "isolationType",
       header: "Isolation",
       accessor: (row: TenantInfo) => row.isolationType ?? "prefix",
@@ -526,8 +538,13 @@
       const msg = `Deleted ${deletedCount} tenant${deletedCount !== 1 ? "s" : ""} (${failed.length} failed: ${failed.join(", ")}).`;
       showToast("error", msg);
     }
+    // A deleted tenant's id is now retired: re-read the deleted list too.
+    if (deletedCount > 0) deletedListVersion++;
     await fetchTenants();
   }
+
+  /** Bumped to re-mount the deleted-tenants section so it re-reads its list. */
+  let deletedListVersion: number = $state(0);
 
   /** Resets the barrier-init form fields to defaults. */
   function resetBarrierForm(): void {
@@ -1747,5 +1764,13 @@
         </div>
       </div>
     {/if}
+
+    {#if tenants.length > 0}
+      <TenantLifecycleSection {client} {tenants} onchanged={fetchTenants} />
+    {/if}
+
+    {#key deletedListVersion}
+      <DeletedTenantsSection {client} />
+    {/key}
   </div>
 {/if}

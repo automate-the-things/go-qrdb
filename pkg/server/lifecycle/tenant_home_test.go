@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -509,6 +510,96 @@ func TestAttachHomeSource_AttachesResolversAndCredentials(t *testing.T) {
 	}
 	if router.src != next || served.src != next || creds.src != next {
 		t.Fatalf("after re-attach sources = %v, %v, %v, want %v", router.src, served.src, creds.src, next)
+	}
+	// TenantHomes reports the source attached last.
+	if got := n.TenantHomes(); got != next {
+		t.Fatalf("TenantHomes() = %v after re-attach, want %v", got, next)
+	}
+}
+
+func TestNode_TenantHomesNilUntilAttached(t *testing.T) {
+	var nilNode *Node
+	if got := nilNode.TenantHomes(); got != nil {
+		t.Fatalf("nil node TenantHomes() = %v, want nil", got)
+	}
+	n := &Node{StoreResolver: &homeRouterResolver{}}
+	if got := n.TenantHomes(); got != nil {
+		t.Fatalf("TenantHomes() before attach = %v, want nil", got)
+	}
+	src := &homeSourceStub{id: 1}
+	if !attachHomeSource(n, src, nil) {
+		t.Fatal("attachHomeSource = false, want true")
+	}
+	if got := n.TenantHomes(); got != src {
+		t.Fatalf("TenantHomes() = %v, want %v", got, src)
+	}
+	// A node that cannot route homes attaches nothing.
+	refused := &Node{StoreResolver: plainResolver{}}
+	if attachHomeSource(refused, src, nil) {
+		t.Fatal("attachHomeSource on a non-routing resolver = true, want false")
+	}
+	if got := refused.TenantHomes(); got != nil {
+		t.Fatalf("TenantHomes() after a refused attach = %v, want nil", got)
+	}
+}
+
+// TestNode_TenantScopedCredentialRetrieve_MissingPartIsTyped proves the
+// builder refuses with the typed error when any part is missing, on a nil
+// node too, and returns no retrieve.
+func TestNode_TenantScopedCredentialRetrieve_MissingPartIsTyped(t *testing.T) {
+	registry := newCredentialOptionsRegistry(t)
+	core := newCredentialOptionsCore(t)
+	withHomes := func() *Node {
+		n := &Node{StoreResolver: &homeRouterResolver{}}
+		if !attachHomeSource(n, &homeSourceStub{id: 1}, nil) {
+			t.Fatal("attachHomeSource = false, want true")
+		}
+		return n
+	}
+	var nilNode *Node
+	noCore := withHomes()
+	for name, tc := range map[string]struct {
+		node     *Node
+		registry *seal.BarrierRegistry
+	}{
+		"nil node":    {node: nilNode, registry: registry},
+		"no homes":    {node: &Node{credentialCore: core}, registry: registry},
+		"no registry": {node: withHomes(), registry: nil},
+		"no core":     {node: noCore, registry: registry},
+		"empty node":  {node: &Node{}, registry: registry},
+	} {
+		t.Run(name, func(t *testing.T) {
+			retrieve, err := tc.node.TenantScopedCredentialRetrieve(tc.registry, nil)
+			if !errors.Is(err, secret.ErrTenantScopedRetrieveUnavailable) {
+				t.Fatalf("err = %v, want ErrTenantScopedRetrieveUnavailable", err)
+			}
+			if retrieve != nil {
+				t.Fatal("retrieve != nil on a missing part")
+			}
+		})
+	}
+}
+
+// TestNode_TenantScopedCredentialRetrieve_ResolvesPartsPerCall proves the
+// retrieve reads the node's parts on every call: once a part is gone, a call
+// fails with the typed error instead of serving from a captured service.
+func TestNode_TenantScopedCredentialRetrieve_ResolvesPartsPerCall(t *testing.T) {
+	n := &Node{StoreResolver: &homeRouterResolver{}, credentialCore: newCredentialOptionsCore(t)}
+	if !attachHomeSource(n, &homeSourceStub{id: 1}, nil) {
+		t.Fatal("attachHomeSource = false, want true")
+	}
+	retrieve, err := n.TenantScopedCredentialRetrieve(newCredentialOptionsRegistry(t), nil)
+	if err != nil {
+		t.Fatalf("TenantScopedCredentialRetrieve: %v", err)
+	}
+	n.credentialCore = nil
+	buf, err := retrieve(context.Background(), "db-password")
+	if buf != nil {
+		buf.Destroy()
+		t.Fatal("retrieve served a credential without a core credential service")
+	}
+	if !errors.Is(err, secret.ErrTenantScopedRetrieveUnavailable) {
+		t.Fatalf("err = %v, want ErrTenantScopedRetrieveUnavailable", err)
 	}
 }
 

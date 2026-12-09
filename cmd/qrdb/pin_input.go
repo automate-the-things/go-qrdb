@@ -68,20 +68,20 @@ const (
 
 // pinInput is the source a command was given for one PIN.
 type pinInput struct {
-	flag  string // flag stem, e.g. "so-pin"
-	label string // human name, e.g. "SO PIN"
-	file  string // --<flag>-file PATH
-	stdin bool   // --<flag>-stdin
+	flag  string  // flag stem, e.g. "so-pin"
+	label PINName // human name, e.g. "SO PIN"; never PIN bytes
+	file  string  // --<flag>-file PATH
+	stdin bool    // --<flag>-stdin
 }
 
 // bindPINInput registers --<flag>-file and --<flag>-stdin on cmd for
 // p. The two are mutually exclusive.
-func bindPINInput(cmd *cobra.Command, p *pinInput, flag, label string) {
+func bindPINInput(cmd *cobra.Command, p *pinInput, flag string, label PINName) {
 	p.flag, p.label = flag, label
 	cmd.Flags().StringVar(&p.file, flag+"-file", "",
-		"read the "+label+" from PATH (a regular file owned by you, mode 0600 or stricter; one trailing newline is stripped)")
+		"read the "+string(label)+" from PATH (a regular file owned by you, mode 0600 or stricter; one trailing newline is stripped)")
 	cmd.Flags().BoolVar(&p.stdin, flag+"-stdin", false,
-		"read the "+label+" as one line from stdin")
+		"read the "+string(label)+" as one line from stdin")
 	cmd.MarkFlagsMutuallyExclusive(flag+"-file", flag+"-stdin")
 }
 
@@ -161,7 +161,7 @@ func readPIN(cmd *cobra.Command, p *pinInput, need pinNeed) (transport.Secret, e
 		}
 		return nil, nil
 	}
-	prompt := p.label
+	prompt := string(p.label)
 	if need == pinOptional {
 		prompt += " (empty for none)"
 	}

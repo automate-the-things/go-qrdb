@@ -114,6 +114,11 @@ type AuthMiddleware struct {
 	// tenant status.
 	tenants TenantStatusReader
 
+	// isolation resolves a target tenant's effective isolation policy for
+	// AuthorizeCrossTenantRead, uncached: a cross read reaches only an
+	// operator-access tenant. Nil refuses every cross read (fail closed).
+	isolation IsolationPolicyReader
+
 	// initChallenges holds the tenant barrier init nonces this node issued
 	// and has not yet seen completed (BeginTenantBarrierInit). New supplies
 	// one on the real clock when WithInitChallengeBook did not.

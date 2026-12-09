@@ -537,8 +537,57 @@ refuse a RESERVED id
   -> retire the home group, close the runtimes      (seal-enabled only)
   -> destroy the barrier and its durable records   (seal-enabled only)
   -> reclaim the keyspace, the tenant DEK keyring included
+  -> release the tenant's identity-index claims     (its users, roles and groups)
   -> mark the teardown complete                     (an undo acknowledgement waits on it)
+  -> audit tenant_deleted                           (system trail, once per deletion_id; tenant_id, deletion_id, actor_tenant, users_removed, roles_removed or identities_not_counted)
 ```
+
+The tenant's users and roles are removed by the delete itself; no caller lists
+and deletes them first. Their records and their name and email indexes are
+under `<tenant>/`, which the keyspace reclaim covers. The identity index that
+routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
+system tenant's namespace, so the reclaim never reaches it:
+`IdentityReleaser.ReleaseTenantIdentities` deletes each claim the tenant holds,
+each guarded on the token it read, so a claim another tenant holds is left
+alone. A failed release is a `*TeardownError` wrapping
+`*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
+only once the teardown is complete.
+
+The counts come from the tenant's own store, read before the fence. A tenant
+whose home is sealed or uninitialized on this node (the resolver's
+`ErrTenantSealed`) is not read: the deletion record says the identities were
+not counted (`identities_not_counted: sealed`) instead of carrying counts, and
+the teardown destroys the store unread, with the users and roles it holds. Any
+other failure to resolve or count the store refuses the delete.
+
+The deletion record carries a random deletion id. The fence writes the record
+once: overlapping deletes of one tenant, on one node or several, each stamp
+their own, and a pass that finds a retirement already written keeps it. Every
+pass therefore delivers `tenant_deleted` under the same `deletion_id`. A
+metadata store without put-if-absent and compare-and-swap is refused
+(`ErrTombstoneStoreNotAtomic`) before anything is written.
+
+"Once" is per trail. The teardown auditor delivers to each destination of the
+audit sink on its own (`audit.Destinations` flattens the aggregates), because
+an aggregate's `Emit` fails when any child fails after the others appended and
+its `Query` answers from the first child that holds anything. The deletion
+record keeps a per-trail ledger: a pass appends to a trail only under its
+claim on it, taken by a compare-and-swap of the tombstone, so passes on
+several nodes over one shared store append to each trail once, and a pass that
+finds a live claim leaves the mark to its holder. A failed trail's claim is
+released, and the re-issued delete delivers to that trail alone; the record is
+marked audited only once every trail holds the event. A claim older than its
+lease (two minutes) is taken over by the re-issued delete, which first checks
+the trail for the event. A trail local to a node (its chain file, ring buffer
+and log) is a trail of the node that delivered: another node's local trails do
+not receive the event. The auditor delivers before it marks, so a crash
+between the two re-delivers nothing to a trail the ledger marks delivered and
+loses no event.
+
+A tenant deleted before identity release existed left its identity-index
+claims behind. Issuing its delete again resumes the teardown, which releases
+those claims; its tombstone carries no deletion record, so no
+`tenant_deleted` is recorded for it.
 
 ### Persist the retirement before anything irreversible
 
@@ -579,6 +628,7 @@ a requirement on the seams, not an accident:
 |---|---|
 | `BarrierRegistry.DestroyTenant` | returns `ErrTenantNotFound`, which `DeleteTenant` treats as success |
 | `KeyspaceReclaimer.ReclaimTenantKeyspace` | an already-empty keyspace is success |
+| `IdentityReleaser.ReleaseTenantIdentities` | a claim already gone is success; the count is what this pass removed |
 
 So re-issuing `DeleteTenant` over a partly finished teardown completes it.
 
@@ -661,6 +711,25 @@ the security half — and which the fence commits before any is called.
 | `tenant.KeyspaceReclaimer` | `*service.KeyspaceReclaimService` | `lifecycle.BuildServices` |
 | `tenant.HomeRetirer` | `*service.DatabaseService` (`RetireTenantHome`) | `lifecycle.BuildServices` |
 | `tenant.TenantRuntimeCloser` | `server.NewTenantRuntimeCloser` | `server.WireTenantRuntimeCloser`, through `tenant.ResidueWiring` |
+| `tenant.CredentialRevoker` | the auth wiring's credential revoker (`pkg/auth/wiring/credential_teardown.go`) | `wiring.BuildAuthMiddleware`, through `tenant.CredentialTeardownWiring` |
+
+**The tenant's credentials are revoked at once, and fail closed.** The
+credential revoker runs in `finishTeardown` right after the teardown guard and
+before the keyspace reclaim and the identity release, on both services. It
+drops the tenant's entry from the auth chain's tenant status cache (a
+generation counter voids a status read already in flight) and from the RBAC
+decision cache (`RBACAuthorizer.InvalidateTenant`). The refusal itself does not
+depend on the revoker or on the tenant's users being gone: the tenant gate
+(`checkTenantActive`) reads a tenant with no record but a tombstone
+(`TenantTombstoned`) as `TenantNotActiveError{Status: "deleted"}`, and a
+tombstone read error refuses too. So every credential of the tenant is refused
+on its first use after `DeleteTenant` returns, on every transport and embedded:
+an mTLS certificate already at authentication (its trust domain names a tenant
+that no longer exists, `auth.UnknownTenantError`), and a delegation, an
+embedder's bearer token or API key, an embedded identity or an open SQL
+session's re-admission with `tenant is not active: <id> (status deleted)`
+(`test/integration/tenant_delete_credentials_cli_test.go`). A revoker failure fails the delete with a `TeardownError` wrapping
+`CredentialRevocationError`; re-issuing the delete runs it again.
 
 **Everything that runs under the tenant's barrier stops before the barrier is
 destroyed.** `RetireTenantHome` deletes the home group's placement, so every
@@ -1080,6 +1149,20 @@ is refused with the entitlement or quota error, never downgraded to the shared
 WAL. On any other backend the flag is ignored. A strict tenant's database
 requires one (§ "Strict isolation").
 
+A tenant creates SQLite databases in the sqlite-vfs page store only with the
+`allow_sqlite_vfs` entitlement (`TenantEntitlements` field 8, default `false`),
+and holds at most `max_sqlite_databases` of them (`TenantQuotas` field 17;
+`0` or `-1` is unlimited). An operator sets both on any transport with
+`qrdb tenant set-entitlement --allow-sqlite-vfs` and
+`qrdb tenant update-quotas --max-sqlite-databases N`; config sets the cluster
+defaults (`tenant.default_entitlements.allow_sqlite_vfs`,
+`tenant.default_quotas.max_sqlite_databases`). The database count cap is a soft
+bound ([../sqlite-vfs/architecture.md](../sqlite-vfs/architecture.md)): two
+concurrent creators can both pass at the limit minus one, so it limits growth
+and the storage quota stays the hard bound. It gates only the creation of a
+new database, and a database the tenant already
+holds opens with neither the entitlement nor a free slot.
+
 ## Deployment requirement
 
 **The tenant service must be configured in production.**
@@ -1438,12 +1521,23 @@ Store key:
     tenant through it. This is the layer that routes `CreateUser`,
     `CreateRole` and factor enrolment, independent of the RBAC entry check.
   - Cross-tenant reach exists only through `ScopeCross` permissions, and they
-    act on system records. Operator access to identity records in a named
-    tenant whose effective policy is `operator-access` is not built: under
-    every floor, cross-tenant identity reach is absent.
+    act on system records, plus the system admin's read-only
+    `roles:read:cross`, `roles:list:cross`, `users:read:cross` and
+    `users:list:cross`. Those reach only a tenant whose effective policy is
+    `operator-access`. A strict tenant, the default on every FIPS node, is
+    never reachable from outside: the read is refused with
+    `middleware.CrossTenantIsolationError`, as is a read whose policy cannot
+    be resolved. Each cross read, admitted or refused, is recorded in the
+    platform trail naming the principal (`principal`, `principal_tenant`) and
+    the target tenant (`target_tenant`); an admitted read whose record cannot
+    be written is refused, whatever the audit failure policy. There is no
+    cross-tenant identity write under any floor.
   - `tenants:read:cross`, `tenants:delete:cross` and `tenants:update:cross`
     (`pkg/permission/cross_scope.go`) cover reading, deleting and updating
-    another tenant. `tenants:update` stays self-scoped (see its row in
+    another tenant. `roles:read:cross`, `roles:list:cross`, `users:read:cross` and
+    `users:list:cross` cover reading and listing another tenant's roles and
+    users (`AuthMiddleware.AuthorizeCrossTenantRead`, #1768); no cross-tenant
+    role or user write exists. `tenants:update` stays self-scoped (see its row in
     [Tenant-administration
     authorization](#tenant-administration-authorization) above).
     `AuthMiddleware.AuthorizeTenantTarget`
@@ -1762,7 +1856,7 @@ to 12, in the table after it, are the plan.
 
 | Phase | Delivers | Red test (fails before, passes after) | Depends on |
 |---|---|---|---|
-| **5. Isolation policy and RBAC (S4: G1 for databases)** | **Built:** the floor and the tenant policy, tighten-only (`tenant.ClusterIsolationPolicy`, `tenant.TenantIsolationPolicy`; a loosening is refused with `IsolationPolicyChangeError`), the floor set from `tenant.isolation_policy`. `ScopeSelf` has no system lift, `EffectiveTenant` has no system branch, and `tenants:read:cross` and `tenants:delete:cross` exist. **To build:** register a strict-isolation feature; get and set of the floor and the tenant policy on six transports and the CLI; tenant-qualified operator permissions to read and write a tenant's identity records, audited in both trails. The policy governs isolated tenants only; a shared tenant is never refused. **G1:** every database of a strict tenant is created with a dedicated WAL, and a request to create one without it is refused. A strict tenant never has a log under a node key. Before activation, behaviour is unchanged and the new verbs return `feature.NotActiveError`. | Under `operator-access`, the operator's read of a tenant's identity records succeeds and appears in both trails, and a `prefix` create under a strict floor succeeds. **G1:** a strict tenant's raft database is created today with its log on the shared WAL; it must be created on a dedicated WAL, and the system-shard LogDB must hold no entry of its shard. | 3, 4 |
+| **5. Isolation policy and RBAC (S4: G1 for databases)** | **Built:** the floor and the tenant policy, tighten-only (`tenant.ClusterIsolationPolicy`, `tenant.TenantIsolationPolicy`; a loosening is refused with `IsolationPolicyChangeError`), the floor set from `tenant.isolation_policy`. `ScopeSelf` has no system lift, `EffectiveTenant` has no system branch, and `tenants:read:cross` and `tenants:delete:cross` exist. The system admin's read-only `roles:read:cross`, `roles:list:cross`, `users:read:cross` and `users:list:cross` read an `operator-access` tenant's roles and users on every transport, are refused for a strict tenant, and are recorded in the platform trail (#1768). **To build:** register a strict-isolation feature; get and set of the floor and the tenant policy on six transports and the CLI; operator writes of a tenant's identity records; the record of a cross read in the tenant's own trail (phase 10). The policy governs isolated tenants only; a shared tenant is never refused. **G1:** every database of a strict tenant is created with a dedicated WAL, and a request to create one without it is refused. A strict tenant never has a log under a node key. Before activation, behaviour is unchanged and the new verbs return `feature.NotActiveError`. | Under `operator-access`, the operator's read of a tenant's identity records succeeds and appears in both trails, and a `prefix` create under a strict floor succeeds. **G1:** a strict tenant's raft database is created today with its log on the shared WAL; it must be created on a dedicated WAL, and the system-shard LogDB must hold no entry of its shard. | 3, 4 |
 | **6. Tenant home group and replicated catalog (S4: G1 for the home group)** | **Built:** the home group of every isolated tenant, its log on a dedicated WAL from its first entry (see [Remaining work](#remaining-work)). **To build:** the database catalog, node-local today (a `meta.json` per database), moves into the home store. Placement is keyed by opaque database id (S5). Database groups are confined to the serving set. | A database created through node A is unknown to node B's catalog today; it must resolve on every serving node. A scan of the system shard finds the database name in placement keys today; it must find only the opaque id. | 2, 5 |
 | **7. Per-replica keys (S4: G10)** | The work packages above. **Built:** every serving node initializes its own key from the barrier owner's signed init statement (`featuregate.PerNodeBarrierKeys`), and the CLI sends a tenant barrier init to every serving node. **To build:** delete tenant-key transport (`StorageBarrier.ImportSealedBlob`, `clusterkeys.Sender.DistributeTenantKey`). Client fan-out for unseal and rekey. Verifier delivery through `clusterkeys`. Per-node tenant bootstrap records. Each node's dedicated WALs are keyed by **its own** replica key. Unseal is per node, against the cluster seal record. | Two replicas of one tenant must have distinct key fingerprints. One replica's key must fail to open another replica's store and WAL. A Raft snapshot catch-up across distinct keys must succeed. | 6, cluster-wide sealing record |
 | **8. Move the records; delete the shared store paths** | The records [Remaining work](#remaining-work) lists as still in the system shard move into the home store; the SO PIN commitment and the unseal roster go to the bootstrap record. The CA chain is pinned per tenant, and the binding policy is `required` for strict tenants. `tenant.IdentityIndex`, `tenant.OwningTenant` and the resolver's shared-store branch are deleted. | **The residue test** (below) must pass. A cluster-CA certificate naming a strict tenant authenticates today; it must be refused. | 7 |

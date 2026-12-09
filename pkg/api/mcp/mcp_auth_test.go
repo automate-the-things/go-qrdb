@@ -722,7 +722,7 @@ func TestUserDeleteTool_ServiceError(t *testing.T) {
 
 func TestUserListTool_Success(t *testing.T) {
 	svc := &mockUserService{}
-	handler := handleUserList(svc, nil)
+	handler := handleUserList(svc, nil, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{}))
 	if err != nil {
@@ -753,7 +753,7 @@ func TestUserListTool_WithPagination(t *testing.T) {
 			}, nil
 		},
 	}
-	handler := handleUserList(svc, nil)
+	handler := handleUserList(svc, nil, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{
 		"tenant_id": "tenant-42",
@@ -794,7 +794,7 @@ func TestUserListTool_ServiceError(t *testing.T) {
 			return nil, errors.New("storage unavailable")
 		},
 	}
-	handler := handleUserList(svc, nil)
+	handler := handleUserList(svc, nil, nil)
 
 	_, err := handler(context.Background(), makeReq(map[string]any{}))
 	if err == nil {
@@ -1395,7 +1395,7 @@ func TestRoleDeleteTool_ServiceError(t *testing.T) {
 
 func TestRoleListTool_Success(t *testing.T) {
 	svc := &mockRoleService{}
-	handler := handleRoleList(svc)
+	handler := handleRoleList(svc, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{}))
 	if err != nil {
@@ -1426,7 +1426,7 @@ func TestRoleListTool_WithPagination(t *testing.T) {
 			}, nil
 		},
 	}
-	handler := handleRoleList(svc)
+	handler := handleRoleList(svc, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{
 		"tenant_id": "tenant-42",
@@ -1464,7 +1464,7 @@ func TestRoleListTool_ServiceError(t *testing.T) {
 			return nil, errors.New("storage unavailable")
 		},
 	}
-	handler := handleRoleList(svc)
+	handler := handleRoleList(svc, nil)
 
 	_, err := handler(context.Background(), makeReq(map[string]any{}))
 	if err == nil {
@@ -1824,7 +1824,7 @@ func TestRoleGetByNameTool_Success(t *testing.T) {
 			}, nil
 		},
 	}
-	handler := handleRoleGetByName(svc)
+	handler := handleRoleGetByName(svc, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{
 		"name":      "auditor",
@@ -1851,7 +1851,7 @@ func TestRoleGetByNameTool_Success(t *testing.T) {
 
 func TestRoleGetByNameTool_MissingName(t *testing.T) {
 	svc := &mockRoleService{}
-	handler := handleRoleGetByName(svc)
+	handler := handleRoleGetByName(svc, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{
 		"tenant_id": "tenant-1",
@@ -1870,7 +1870,7 @@ func TestRoleGetByNameTool_ServiceError(t *testing.T) {
 			return nil, errors.New("role not found")
 		},
 	}
-	handler := handleRoleGetByName(svc)
+	handler := handleRoleGetByName(svc, nil)
 
 	_, err := handler(context.Background(), makeReq(map[string]any{
 		"name":      "nonexistent",
@@ -1896,7 +1896,7 @@ func TestRoleGetByNameTool_NoTenantID(t *testing.T) {
 			return &role.Role{ID: "r-001", Name: "admin", TenantID: tenantID}, nil
 		},
 	}
-	handler := handleRoleGetByName(svc)
+	handler := handleRoleGetByName(svc, nil)
 
 	result, err := handler(context.Background(), makeReq(map[string]any{
 		"name": "admin",

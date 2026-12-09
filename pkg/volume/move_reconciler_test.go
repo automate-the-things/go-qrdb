@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // scriptedRunner is a MoveStepRunner double: it records every step and
@@ -1405,6 +1406,114 @@ func TestMoveReconciler_CancelDuringSealedSettleAborts(t *testing.T) {
 	m := storedMove(t, kv, "acme")
 	if m == nil || m.State != MoveStateAborting || m.CancelRequested || !contains(m.NodesCopied, "n1") {
 		t.Fatalf("move after the cancelled sealed settle = %+v, want aborting with n1 copied", m)
+	}
+}
+
+// errTestLeadershipTransient stands in for a quicraft timeout or not-leader
+// error: the classifier pkg/server wires (service.LeadershipTransient) is
+// out of this package's reach.
+var errTestLeadershipTransient = errors.New("test: shard leader unknown")
+
+func isTestLeadershipTransient(err error) bool {
+	return errors.Is(err, errTestLeadershipTransient)
+}
+
+// moveTestClock is the reconciler's clock, offset from the wall clock the
+// journal stamps UpdatedAt with.
+type moveTestClock struct{ offset time.Duration }
+
+func (c *moveTestClock) now() time.Time { return time.Now().Add(c.offset) }
+
+func withMoveReconcilerClock(now func() time.Time) MoveReconcilerOption {
+	return func(r *MoveReconciler) { r.now = now }
+}
+
+const transientSettleReason = "move copy step waiting: shard leader election"
+
+// TestMoveReconciler_TransientSettleWaitsUncounted: a copy settle failing
+// on leadership-transient errors (the tenant's shard re-electing after the
+// replica restarted, #1932) more often than maxAttempts keeps the step
+// settling, uncounted, within the window, and completes once it settles.
+func TestMoveReconciler_TransientSettleWaitsUncounted(t *testing.T) {
+	cat, kv, _ := newAdmittedMove(t)
+	cat.SetMoveCutoverRecorder(&fakeRecorder{})
+	log := &transitionLog{}
+	runner := &sealedSettleRunner{node: "n1", err: fmt.Errorf("reopen tenant: %w", errTestLeadershipTransient)}
+	clock := &moveTestClock{}
+	r := newTestReconciler(t, cat, runner, WithMoveStepAttempts(3), WithMoveTransitionRecorder(log),
+		WithMoveSettleTransient(isTestLeadershipTransient, time.Minute), withMoveReconcilerClock(clock.now))
+	for pass := 0; pass < 6; pass++ {
+		reconcilePasses(t, r, 1)
+		clock.offset += 5 * time.Second
+	}
+	m := storedMove(t, kv, "acme")
+	if m == nil {
+		t.Fatal("journal deleted: the move aborted on leadership-transient settle errors")
+	}
+	if m.State != MoveStateCopying || m.StepNode != "n1" || !m.StepSettling || m.StepAttempts != 0 {
+		t.Fatalf("move = state %q step %q settling %v attempts %d, want copying, n1 settling, 0 attempts",
+			m.State, m.StepNode, m.StepSettling, m.StepAttempts)
+	}
+	if m.Error != transientSettleReason {
+		t.Fatalf("move error = %q, want %q", m.Error, transientSettleReason)
+	}
+	if len(runner.settles) <= 3 {
+		t.Fatalf("settles = %d, want more than maxAttempts", len(runner.settles))
+	}
+	for _, c := range log.calls {
+		if c.transition == MoveTransitionFail {
+			t.Fatalf("transition %+v recorded for a transient settle", c)
+		}
+	}
+	runner.err = nil
+	reconcilePasses(t, r, 8)
+	if m := storedMove(t, kv, "acme"); m != nil {
+		t.Fatalf("journal = %+v, want deleted after the move completed", m)
+	}
+}
+
+// TestMoveReconciler_HardSettleErrorStillCounts: with the transient
+// classifier wired, an error it does not recognise still counts, and the
+// move aborts at maxAttempts.
+func TestMoveReconciler_HardSettleErrorStillCounts(t *testing.T) {
+	cat, kv, _ := newAdmittedMove(t)
+	ctx := context.Background()
+	runner := &sealedSettleRunner{node: "n1", err: errors.New("disk failed")}
+	r := newTestReconciler(t, cat, runner, WithMoveStepAttempts(3),
+		WithMoveSettleTransient(isTestLeadershipTransient, time.Hour))
+	for i := 1; i <= 3; i++ {
+		if err := tick(ctx, r); err == nil {
+			t.Fatalf("tick %d with a failing settle: nil error", i)
+		}
+	}
+	if m := storedMove(t, kv, "acme"); m == nil || m.State != MoveStateAborting {
+		t.Fatalf("move after max failed settles = %+v, want aborting", m)
+	}
+}
+
+// TestMoveReconciler_TransientSettleBudgetAborts: a settle that keeps
+// failing on leadership-transient errors past the window counts them, so
+// the move still aborts after maxAttempts.
+func TestMoveReconciler_TransientSettleBudgetAborts(t *testing.T) {
+	cat, kv, _ := newAdmittedMove(t)
+	ctx := context.Background()
+	runner := &sealedSettleRunner{node: "n1", err: errTestLeadershipTransient}
+	clock := &moveTestClock{}
+	r := newTestReconciler(t, cat, runner, WithMoveStepAttempts(3),
+		WithMoveSettleTransient(isTestLeadershipTransient, 10*time.Second), withMoveReconcilerClock(clock.now))
+	reconcilePasses(t, r, 1)
+	if m := storedMove(t, kv, "acme"); m == nil || !m.StepSettling || m.StepAttempts != 0 || m.Error != transientSettleReason {
+		t.Fatalf("move inside the window = %+v, want n1 settling uncounted", m)
+	}
+	aborted := false
+	for pass := 0; pass < 12 && !aborted; pass++ {
+		clock.offset += 11 * time.Second
+		_ = tick(ctx, r)
+		m := storedMove(t, kv, "acme")
+		aborted = m == nil || m.State == MoveStateAborting
+	}
+	if !aborted {
+		t.Fatalf("move = %+v, want aborting once the transient window ran out maxAttempts times", storedMove(t, kv, "acme"))
 	}
 }
 

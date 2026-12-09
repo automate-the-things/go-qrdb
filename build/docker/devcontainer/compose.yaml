@@ -40,10 +40,10 @@ x-scanner-pins: &scanner-pins
   <<: *go-scanner-pins
   TRIVY_VERSION:
 
-# Optional dev-cache passthrough.
-x-devcache-build-args: &devcache-build-args
-  DEVCACHE_APT_PROXY: ${DEVCACHE_APT_PROXY:-}
-  DEVCACHE_NPM_REGISTRY: ${DEVCACHE_NPM_REGISTRY:-}
+# Optional dev-cache passthrough. The image builds take the apt cache and the
+# npm registry as the devcache_apt and devcache_npm build secrets (top-level
+# secrets below), never as build args, so no history entry records them
+# (#2061); unset, the secrets are empty and the build uses the public mirrors.
 
 # GOPRIVATE keeps first-party modules off any proxy.
 x-devcache-env: &devcache-env
@@ -95,10 +95,11 @@ services:
       context: ../../..
       dockerfile: build/docker/devcontainer/Dockerfile
       target: dev-deps
-      args:
-        <<: [*scanner-pins, *devcache-build-args]
+      args: *scanner-pins
       secrets:
         - gomodauth
+        - devcache_apt
+        - devcache_npm
     image: go-qrdb-dev:latest
     volumes:
       - ../../..:/workspace/go-qrdb
@@ -122,10 +123,11 @@ services:
       context: ../../..
       dockerfile: build/docker/devcontainer/Dockerfile
       target: dev-deps
-      args:
-        <<: [*scanner-pins, *devcache-build-args]
+      args: *scanner-pins
       secrets:
         - gomodauth
+        - devcache_apt
+        - devcache_npm
     image: go-qrdb-dev:latest
     volumes:
       - ../../..:/workspace/go-qrdb
@@ -152,10 +154,11 @@ services:
       context: ../../..
       dockerfile: build/docker/devcontainer/Dockerfile
       target: dev-deps
-      args:
-        <<: [*scanner-pins, *devcache-build-args]
+      args: *scanner-pins
       secrets:
         - gomodauth
+        - devcache_apt
+        - devcache_npm
     image: go-qrdb-e2e:latest
     volumes:
       - ../../..:/workspace/go-qrdb
@@ -224,10 +227,11 @@ services:
       context: ../../..
       dockerfile: build/docker/devcontainer/Dockerfile
       target: dev-deps
-      args:
-        <<: [*scanner-pins, *devcache-build-args]
+      args: *scanner-pins
       secrets:
         - gomodauth
+        - devcache_apt
+        - devcache_npm
     image: go-qrdb-dev:latest
     volumes:
       - ../../..:/workspace/go-qrdb
@@ -250,6 +254,10 @@ services:
 secrets:
   gomodauth:
     environment: GOMODAUTH
+  devcache_apt:
+    environment: DEVCACHE_APT_PROXY
+  devcache_npm:
+    environment: DEVCACHE_NPM_REGISTRY
 
 # go-build-cache backs the dev-deps services' /root/.cache/go-build.
 volumes:
