@@ -267,7 +267,7 @@ func (s *collectionSweeper) settleWork(ctx context.Context, t collectionSweepTar
 // A journal entry whose tenant no longer exists, and that is older than the
 // staleness threshold, is removed: the tenant's data went with it.
 func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepTarget, error) {
-	isolation := map[string]tenant.IsolationType{tenantid.System: tenant.IsolationPrefix}
+	isolation := map[string]tenant.IsolationType{tenantid.System: ""}
 	var known map[string]bool
 	if s.opts.tenantSvc != nil {
 		infos, err := s.opts.tenantSvc.ListTenants(ctx)
