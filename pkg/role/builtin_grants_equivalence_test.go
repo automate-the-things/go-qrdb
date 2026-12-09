@@ -418,6 +418,7 @@ func TestBuiltinRoleGrants_AuditorMatchesGoldenSet(t *testing.T) {
 var goldenTenantAgentPermissions = []permission.Permission{
 	permission.UsersRead, permission.UsersList,
 	permission.RolesRead, permission.RolesList, permission.PermissionsList,
+	permission.GroupsRead, permission.GroupsList,
 	permission.RolesAssign, permission.RolesUnassign,
 	permission.AuditRead, permission.AuditQuery,
 	permission.KVPut, permission.KVGet, permission.KVDelete,
@@ -426,6 +427,16 @@ var goldenTenantAgentPermissions = []permission.Permission{
 	permission.MVCCRange, permission.MVCCCurrentRevision,
 	permission.TransactionExecute, permission.BatchExecute,
 	permission.DatabasesRead, permission.DatabasesList,
+	permission.WatchWatch, permission.WatchWatchPrefix,
+	permission.LeaseGrant, permission.LeaseRevoke, permission.LeaseKeepAlive,
+	permission.LeaseTTL, permission.LeaseList, permission.MVCCPutWithLease,
+	permission.IndexQuery, permission.IndexScan,
+	permission.TSWrite, permission.TSWriteBatch, permission.TSQuery, permission.TSAggregate,
+	permission.VectorUpsert, permission.VectorGet, permission.VectorDelete,
+	permission.VectorBatchUpsert, permission.VectorBatchDelete, permission.VectorList,
+	permission.VectorUpdateMetadata, permission.VectorSearchSimilar,
+	permission.VectorSearchByMetadata, permission.VectorHybridSearch,
+	permission.VectorSearchByID,
 }
 
 func TestBuiltinRoleGrants_TenantAgentMatchesGoldenSet(t *testing.T) {

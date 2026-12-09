@@ -365,6 +365,70 @@ func TestReconcileBuiltInRoles_TenantAgentGainsRoleAssignment(t *testing.T) {
 	}
 }
 
+// TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants: a tenant whose
+// stored tenant-agent record holds the slice 3 set gains the slice 4 grants
+// of ruling 1873 item 464 (groups read, watch, lease, index query, time
+// series and vector data) from ReconcileBuiltInRoles, and loses nothing.
+func TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemKVStore()
+	svc, err := NewStore(kv)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	const tenantID = "acme"
+
+	slice4 := []permission.Permission{
+		permission.GroupsRead, permission.GroupsList,
+		permission.WatchWatch, permission.WatchWatchPrefix,
+		permission.LeaseGrant, permission.LeaseRevoke, permission.LeaseKeepAlive,
+		permission.LeaseTTL, permission.LeaseList, permission.MVCCPutWithLease,
+		permission.IndexQuery, permission.IndexScan,
+		permission.TSWrite, permission.TSWriteBatch, permission.TSQuery, permission.TSAggregate,
+		permission.VectorUpsert, permission.VectorGet, permission.VectorDelete,
+		permission.VectorBatchUpsert, permission.VectorBatchDelete, permission.VectorList,
+		permission.VectorUpdateMetadata, permission.VectorSearchSimilar,
+		permission.VectorSearchByMetadata, permission.VectorHybridSearch,
+		permission.VectorSearchByID,
+	}
+	current := canonicalPermissions(t, tenantID, RoleNameTenantAgent)
+	for _, p := range slice4 {
+		if !containsPermission(current, p) {
+			t.Fatalf("the build's tenant-agent set lacks %s", p)
+		}
+	}
+	var slice3 []permission.Permission
+	for _, p := range current {
+		if !containsPermission(slice4, p) {
+			slice3 = append(slice3, p)
+		}
+	}
+	seedStaleBuiltIn(t, kv, tenantID, RoleNameTenantAgent, slice3)
+
+	report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles: %v", err)
+	}
+	got := resultFor(report, RoleNameTenantAgent)
+	if got == nil || got.Created {
+		t.Fatalf("reconcile result for tenant-agent = %+v, want an update of the stored record", got)
+	}
+	if !permissionSetsEqual(got.Added, slice4) {
+		t.Errorf("added = %v, want exactly the slice 4 set %v", got.Added, slice4)
+	}
+	if len(got.Removed) != 0 {
+		t.Errorf("removed = %v, want none", got.Removed)
+	}
+
+	stored, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent)
+	if err != nil {
+		t.Fatalf("GetRoleByName after reconcile: %v", err)
+	}
+	if !permissionSetsEqual(stored.Permissions, current) {
+		t.Errorf("stored tenant-agent permissions = %v, want the build's set %v", stored.Permissions, current)
+	}
+}
+
 // TestReconcileBuiltInRoles_ConcurrentCallersConverge covers seedMissingRole's
 // idempotent-collision handling directly: two goroutines calling
 // ReconcileBuiltInRoles for the SAME fresh tenant concurrently both read the

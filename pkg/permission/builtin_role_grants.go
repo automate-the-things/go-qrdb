@@ -712,17 +712,39 @@ func registerTenantAgentGrants() {
 	RegisterRoleGrant(RoleTenantAgent,
 		// Users, roles, permissions (read)
 		UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
+		// Groups (read, slice 4, ruling 1873 item 464)
+		GroupsRead, GroupsList,
 		// Role assignment (slice 3, ruling 1876 item 436): custom roles
 		// only, under role-grant-rule. pkg/role and pkg/auth/middleware
 		// refuse every built-in role to a holder without Admin.
 		RolesAssign, RolesUnassign,
 		// Audit (read)
 		AuditRead, AuditQuery,
-		// Data (read and write)
+		// Data (read and write). SQL statements on tables need nothing
+		// more: the ad-hoc SQL surface is authorized as kv:range on every
+		// transport, and CREATE/DROP DATABASE need databases:create and
+		// databases:delete, which this role does not hold.
 		KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
 		MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
 		TransactionExecute, BatchExecute,
 		// The database the holder reads and writes
 		DatabasesRead, DatabasesList,
+		// Slice 4 (ruling 1873 item 464): the further data families.
+		// Schema (index create/drop, vector namespaces), compaction,
+		// restore and time-series retention and series deletion stay out.
+		// Watch
+		WatchWatch, WatchWatchPrefix,
+		// Lease, and the put that attaches one
+		LeaseGrant, LeaseRevoke, LeaseKeepAlive, LeaseTTL, LeaseList,
+		MVCCPutWithLease,
+		// Index (query and scan)
+		IndexQuery, IndexScan,
+		// Time series (read and write)
+		TSWrite, TSWriteBatch, TSQuery, TSAggregate,
+		// Vector data: upsert, get, delete, metadata, search and list
+		VectorUpsert, VectorGet, VectorDelete,
+		VectorBatchUpsert, VectorBatchDelete, VectorList,
+		VectorUpdateMetadata, VectorSearchSimilar,
+		VectorSearchByMetadata, VectorHybridSearch, VectorSearchByID,
 	)
 }
