@@ -217,7 +217,9 @@ MVCC-read data permissions, `transaction:execute`, `batch:execute`,
 vector data permissions (`vector:upsert`, `vector:get`, `vector:delete`,
 `vector:batch_upsert`, `vector:batch_delete`, `vector:list`,
 `vector:update_metadata`, `vector:search_similar`,
-`vector:search_by_metadata`, `vector:hybrid_search`, `vector:search_by_id`).
+`vector:search_by_metadata`, `vector:hybrid_search`, `vector:search_by_id`,
+`vector:namespace_list`, `vector:namespace_info`, `vector:get_index_stats`,
+`vector:get_rebuild_progress`, `vector:get_compaction_progress`).
 SQL data statements are authorized as `kv:range`. Any other call, including
 schema changes, compaction, `secrets:*` and `credentials:*`, returns
 `PermissionDenied`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
