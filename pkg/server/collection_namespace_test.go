@@ -62,7 +62,7 @@ func twoTenantCollectionRegistry(t *testing.T) (*mockKVService, *restServiceRegi
 	kv, svcs := sharedCollectionStore()
 	dbReg := NewDatabaseServiceRegistry("appdb")
 	dbReg.Register("appdb", svcs)
-	return kv, NewRESTServiceRegistry(dbReg, nil, tenantid.System).(*restServiceRegistry)
+	return kv, NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(&knownTenantServicer{})).(*restServiceRegistry)
 }
 
 // storeKeys returns the store's keys, sorted, for stable assertions.
@@ -264,7 +264,7 @@ func TestCollectionServiceResolvesThroughTheRegistryLikeItsSiblings(t *testing.T
 	t.Run("a bundle with no KV reports not implemented", func(t *testing.T) {
 		dbReg := NewDatabaseServiceRegistry("appdb")
 		dbReg.Register("appdb", &DatabaseServices{Name: "appdb"})
-		reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System).(*restServiceRegistry)
+		reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(&knownTenantServicer{})).(*restServiceRegistry)
 		if _, err := reg.CollectionService(tenantid.System, "appdb"); err == nil {
 			t.Fatal("expected an error for a bundle with no collection surface")
 		} else if _, ok := err.(*service.CapabilityUnsupportedError); !ok {
@@ -289,7 +289,7 @@ func TestApplyCompositeNamespacesTheCollectionEngines(t *testing.T) {
 	kv, svcs := sharedCollectionStore()
 	dbReg := NewDatabaseServiceRegistry("appdb")
 	dbReg.Register("appdb", svcs)
-	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System).(*restServiceRegistry)
+	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(&knownTenantServicer{})).(*restServiceRegistry)
 	ctx := context.Background()
 
 	a := reg.applyComposite(svcs, "tenant-a", "appdb", databaseFence{})
@@ -348,7 +348,7 @@ func TestCollectionIndexScopeMatchesTheNamespacedDocumentKeys(t *testing.T) {
 	}
 	dbReg := NewDatabaseServiceRegistry("appdb")
 	dbReg.Register("appdb", svcs)
-	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System).(*restServiceRegistry)
+	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(&knownTenantServicer{})).(*restServiceRegistry)
 
 	col, err := reg.CollectionService("tenant-a", "appdb")
 	if err != nil {
@@ -412,7 +412,7 @@ func TestRegistryImplementationsAnswerEveryAccessor(t *testing.T) {
 	_, svcs := sharedCollectionStore()
 	dbReg := NewDatabaseServiceRegistry("appdb")
 	dbReg.Register("appdb", svcs)
-	base := NewRESTServiceRegistry(dbReg, nil, tenantid.System)
+	base := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(&knownTenantServicer{}))
 
 	impls := map[string]service.Registry{
 		"restServiceRegistry": base,

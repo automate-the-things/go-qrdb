@@ -78,3 +78,33 @@ func TestRESTServiceRegistry_FailsClosedWhenIsolationBackendUnwired(t *testing.T
 		})
 	}
 }
+
+// TestRESTServiceRegistry_NoTenantServiceRefusesCustomerTenants pins row 1729
+// slice 6 (ruling 1897): with no tenant service wired, no customer tenant is
+// registered, so a customer tenant id resolves to no store -- never to a
+// namespace of the shared store that holds the system tenant's data and the
+// cluster metadata. The system tenant itself still resolves.
+func TestRESTServiceRegistry_NoTenantServiceRefusesCustomerTenants(t *testing.T) {
+	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system")
+
+	for _, id := range []string{"acme", "systemx", "System"} {
+		svc, err := r.KVService(id, "default")
+		if svc != nil {
+			t.Fatalf("KVService(%q) returned a store for an unregistered tenant", id)
+		}
+		var nf *rest.TenantNotFoundError
+		if !errors.As(err, &nf) || nf.TenantID != id {
+			t.Fatalf("KVService(%q) err = %v, want *rest.TenantNotFoundError", id, err)
+		}
+		if lock, lerr := r.LockService(id, "default"); lock != nil || lerr == nil {
+			t.Fatalf("LockService(%q) = (%v, %v), want a refusal", id, lock, lerr)
+		}
+		if coll, cerr := r.CollectionService(id, "default"); coll != nil || cerr == nil {
+			t.Fatalf("CollectionService(%q) = (%v, %v), want a refusal", id, coll, cerr)
+		}
+	}
+
+	if svc, err := r.KVService("system", "default"); err != nil || svc == nil {
+		t.Fatalf("KVService(system) = (%v, %v), want the system tenant's store", svc, err)
+	}
+}

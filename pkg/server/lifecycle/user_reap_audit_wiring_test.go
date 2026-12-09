@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -60,6 +61,10 @@ func TestBuildServices_PendingReapIsAudited(t *testing.T) {
 	}
 	defer func() { _ = node.Stop(context.Background()) }()
 
+	// Row 1729: the store resolver refuses an unregistered tenant.
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(acme): %v", err)
+	}
 	ctx = tenant.WithTenantID(ctx, "acme")
 	u, err := node.User.CreateUser(ctx, &user.CreateUserRequest{
 		Username:   "lapsed",

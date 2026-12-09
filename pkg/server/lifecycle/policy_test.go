@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -47,6 +48,10 @@ func TestBuildServices_PolicyRidesTheStoreResolver(t *testing.T) {
 	defer func() { _ = node.Stop(context.Background()) }()
 	if node.Policy == nil {
 		t.Fatal("Policy is nil on a node with a StoreResolver")
+	}
+	// Row 1729: the store resolver refuses an unregistered tenant.
+	if _, err := node.Tenant.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(acme): %v", err)
 	}
 
 	ctx := tenant.WithTenantID(context.Background(), "acme")

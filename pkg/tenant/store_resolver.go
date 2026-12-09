@@ -199,25 +199,24 @@ func (r *defaultStoreResolver) Resolve(ctx context.Context, tenantID string) (kv
 		return r.sharedFor(ctx, tenantID)
 	}
 
+	// Refuse a malformed id before it reaches the tenant lookup: an id with
+	// a separator or a reserved prefix names no tenant and must not be
+	// answered as if it might.
+	if err := validateTenantIDCharset(tenantID); err != nil {
+		return nil, err
+	}
+
 	info, err := r.tenants.GetTenant(ctx, tenantID)
 	if err != nil {
-		// An unknown tenant (no metadata) is treated as a logical-prefix
-		// tenant against the shared store: this preserves the pre-isolation
-		// behavior and keeps lookups by global ID working for callers that
-		// have not (yet) registered tenant metadata. Only a tenant that is
-		// explicitly barrier-isolated is routed through a barrier.
+		// An unknown tenant (no metadata) resolves to no store (row 1729,
+		// ruling 1897): never to the shared store, where the system tenant's
+		// records and the cluster metadata live. A DELETED tenant keeps its
+		// own, more precise refusal so a caller learns the id is retired.
 		if errors.Is(err, ErrTenantNotFound) {
-			// "No metadata" has two meanings, and only one of them may fall
-			// through to the shared store. A tenant that was never
-			// registered is served as a logical-prefix tenant, which is what
-			// keeps lookups by global id working for callers that have not
-			// registered metadata. A tenant that was DELETED must not be:
-			// its id is retired, and resolving it would hand a caller the
-			// keyspace the deletion just reclaimed.
 			if dErr := r.refuseIfDeleted(ctx, tenantID); dErr != nil {
 				return nil, dErr
 			}
-			return r.sharedFor(ctx, tenantID)
+			return nil, &TenantNotRegisteredError{TenantID: tenantID}
 		}
 		return nil, err
 	}

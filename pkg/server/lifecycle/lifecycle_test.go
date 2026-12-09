@@ -1663,6 +1663,13 @@ func TestBuildServices_SealDisabled_StillIsolatesPrefixTenants(t *testing.T) {
 		t.Fatal("no StoreResolver on a seal-disabled node: IAM is unconfined, " +
 			"so every prefix tenant shares one keyspace")
 	}
+	// Row 1729: the store resolver refuses an unregistered tenant, so both
+	// tenants are registered before their IAM records are written.
+	for _, id := range []string{"acme", "globex"} {
+		if _, err := node.Tenant.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+			t.Fatalf("CreateTenant(%s): %v", id, err)
+		}
+	}
 
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	acme, err := node.User.CreateUser(ctx, &user.CreateUserRequest{WithoutEmailLoginKey: true,

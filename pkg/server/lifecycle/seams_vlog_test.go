@@ -68,6 +68,10 @@ func TestBuildServices_HeadSignerProviderCreatesTheLogsKeys(t *testing.T) {
 	if node.Log == nil {
 		t.Fatal("Log is nil in a build with the verifiable log compiled in")
 	}
+	// Row 1729: the store resolver refuses an unregistered tenant.
+	if _, err := node.Tenant.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(acme): %v", err)
+	}
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	_, err := node.Log.CreateLog(ctx, &service.CreateLogRequest{
 		LogRef: service.LogRef{Database: "ledger", Log: "events"}, Origin: "db.example.com/events", SigningKeyType: vlog.SignatureEd25519,
@@ -277,6 +281,10 @@ func TestBuildServices_LogServiceServesBarrierDatabases(t *testing.T) {
 	}, seal.MustCredentials(ctx, []byte("db-pass"))); err != nil {
 		t.Fatalf("create the barrier database: %v", err)
 	}
+	// Row 1729: the store resolver refuses an unregistered tenant.
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(acme): %v", err)
+	}
 	_, err := node.Log.CreateLog(tenant.WithTenantID(ctx, "acme"), &service.CreateLogRequest{
 		LogRef: service.LogRef{Database: "secure", Log: "events"}, Origin: "db.example.com/events", SigningKeyType: vlog.SignatureEd25519,
 	})
@@ -321,6 +329,10 @@ func TestBuildServices_LogServiceSealsWithTheBarrierDatabase(t *testing.T) {
 		Barrier: &database.DatabaseBarrierConfig{Enabled: true, Mode: database.BarrierModePassphrase},
 	}, seal.MustCredentials(ctx, []byte("db-pass"))); err != nil {
 		t.Fatalf("create the barrier database: %v", err)
+	}
+	// Row 1729: the store resolver refuses an unregistered tenant.
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(acme): %v", err)
 	}
 	acme := tenant.WithTenantID(ctx, "acme")
 	ref := service.LogRef{Database: "secure", Log: "events"}
@@ -395,6 +407,10 @@ func TestBuildServices_SharedTenantLogsAreFencedInTheirLogGroup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = node.Stop(context.Background()) })
 	ctx := context.Background()
+	// Row 1729: the store resolver refuses an unregistered tenant.
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(acme): %v", err)
+	}
 	acme := tenant.WithTenantID(ctx, "acme")
 	fenceKey := service.DropFenceKey("acme", "ledger")
 	marker := func() string {

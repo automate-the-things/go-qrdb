@@ -58,7 +58,7 @@ func TestResolve_CatalogExistence(t *testing.T) {
 		"system": {"reports": true},
 		"acme":   {"reports": true},
 	}}
-	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system", WithDatabaseCatalog(cat)).(*restServiceRegistry)
+	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system", WithTenantServicer(&knownTenantServicer{}), WithDatabaseCatalog(cat)).(*restServiceRegistry)
 
 	// Named db that exists for the system tenant resolves.
 	if _, err := r.KVService("system", "reports"); err != nil {
@@ -87,7 +87,7 @@ func kvRegistry(t *testing.T) (*restServiceRegistry, *mockKVService) {
 		"system": {"reports": true},
 		"acme":   {"reports": true},
 	}}
-	r := NewRESTServiceRegistry(reg, nil, "system", WithDatabaseCatalog(cat)).(*restServiceRegistry)
+	r := NewRESTServiceRegistry(reg, nil, "system", WithTenantServicer(&knownTenantServicer{}), WithDatabaseCatalog(cat)).(*restServiceRegistry)
 	return r, store
 }
 

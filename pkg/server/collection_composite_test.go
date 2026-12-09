@@ -190,7 +190,7 @@ func TestApplyCompositeReusesOneCollectionServicePerScope(t *testing.T) {
 	_, svcs := sharedCollectionStore()
 	dbReg := NewDatabaseServiceRegistry("appdb")
 	dbReg.Register("appdb", svcs)
-	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System).(*restServiceRegistry)
+	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(&knownTenantServicer{})).(*restServiceRegistry)
 
 	first, err := reg.CollectionService("tenant-a", "appdb")
 	if err != nil {

@@ -151,13 +151,28 @@ func TestStoreResolver_LegacyEmptyIsolationUsesSharedStore(t *testing.T) {
 
 // An unknown tenant (no metadata) resolves to the shared store, preserving
 // pre-isolation behaviour.
-func TestStoreResolver_UnknownTenantUsesSharedStore(t *testing.T) {
+func TestStoreResolver_UnknownTenantIsRefused(t *testing.T) {
 	shared, _, _, resolver := newResolverFixture(t)
 	got, err := resolver.Resolve(context.Background(), "ghost")
-	if err != nil {
-		t.Fatalf("Resolve(ghost): %v", err)
+	var notReg *TenantNotRegisteredError
+	if !errors.As(err, &notReg) || notReg.TenantID != "ghost" {
+		t.Fatalf("Resolve(ghost) = (%v, %v); want *TenantNotRegisteredError", got, err)
 	}
-	requireBackedByShared(t, shared, got, "ghost")
+	if !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("Resolve(ghost) error %v does not match ErrTenantNotFound", err)
+	}
+	if got != nil {
+		t.Fatal("an unregistered tenant was handed a store")
+	}
+	// Nothing was written through a fall-through: the shared store holds no
+	// key under the unknown tenant's namespace.
+	keys, err := shared.List(context.Background(), IdentityNamespace("ghost"))
+	if err != nil {
+		t.Fatalf("List shared: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("shared store holds %d keys for an unregistered tenant", len(keys))
+	}
 }
 
 // (a) A barrier tenant resolves to a per-tenant barrier-backed store that
@@ -767,29 +782,14 @@ func TestStoreResolver_WithoutRegistry(t *testing.T) {
 		t.Fatalf("NewStoreResolver without a registry: %v", err)
 	}
 
-	// Two prefix tenants are confined to their own keyspaces.
-	acme, err := resolver.Resolve(ctx, "acme")
-	if err != nil {
-		t.Fatalf("Resolve(acme): %v", err)
+	// An unregistered tenant resolves to no store, with or without a
+	// registry: a seal-disabled node does not fall back to the shared store
+	// (row 1729, ruling 1897).
+	if got, rerr := resolver.Resolve(ctx, "acme"); !errors.Is(rerr, ErrTenantNotFound) || got != nil {
+		t.Fatalf("Resolve(unregistered acme) without a registry = (%v, %v), want ErrTenantNotFound", got, rerr)
 	}
-	globex, err := resolver.Resolve(ctx, "globex")
-	if err != nil {
-		t.Fatalf("Resolve(globex): %v", err)
-	}
-	if err := acme.Put(ctx, "__sys:users/id/1", []byte("acme-user")); err != nil {
-		t.Fatalf("Put through acme: %v", err)
-	}
-	crossed, err := globex.Get(ctx, "__sys:users/id/1")
-	if err != nil {
-		t.Fatalf("Get through globex: %v", err)
-	}
-	if crossed != nil {
-		t.Fatalf("globex read acme's user (%q) — a seal-disabled node still "+
-			"shares one IAM keyspace across prefix tenants", crossed)
-	}
-	own, err := acme.Get(ctx, "__sys:users/id/1")
-	if err != nil || own == nil {
-		t.Fatalf("acme cannot read its own record: (%v, %v)", own, err)
+	if keys, lerr := shared.List(ctx, ""); lerr != nil || len(keys) != 0 {
+		t.Fatalf("shared store after a refused resolve = (%v, %v), want empty", keys, lerr)
 	}
 
 	// A dedicated-isolation tenant has no barrier to route through here, so

@@ -54,27 +54,36 @@ func TestSystemShardAuditResolver_RoutesSystemTenantToTheSystemShard(t *testing.
 	}
 }
 
-func TestSystemShardAuditResolver_NilIsolationRoutesEveryTenantToTheSystemShard(t *testing.T) {
+func TestSystemShardAuditResolver_NilIsolationRefusesCustomerTenants(t *testing.T) {
 	host := &mockHost{}
 	r := NewSystemShardLogResolver(host, 1, nil, nil)
-	_, shardID, err := r.ResolveAuditShard(context.Background(), "acme")
-	if err != nil {
-		t.Fatalf("ResolveAuditShard: %v", err)
+	got, shardID, err := r.ResolveAuditShard(context.Background(), "acme")
+	var notReg *tenant.TenantNotRegisteredError
+	if !errors.As(err, &notReg) || notReg.TenantID != "acme" {
+		t.Fatalf("ResolveAuditShard(acme) err = %v, want *tenant.TenantNotRegisteredError", err)
 	}
-	if shardID != 1 {
-		t.Fatalf("shardID = %d, want 1", shardID)
+	if got != nil || shardID != 0 {
+		t.Fatalf("refused resolve returned (%v, %d), want (nil, 0)", got, shardID)
+	}
+	// The system tenant still reaches the system shard.
+	if _, sid, serr := r.ResolveAuditShard(context.Background(), tenantid.System); serr != nil || sid != 1 {
+		t.Fatalf("ResolveAuditShard(system) = (%d, %v), want (1, nil)", sid, serr)
 	}
 }
 
-func TestSystemShardAuditResolver_RoutesUnregisteredTenantToTheSystemShard(t *testing.T) {
+func TestSystemShardAuditResolver_RefusesUnregisteredTenant(t *testing.T) {
 	host := &mockHost{}
 	r := NewSystemShardLogResolver(host, 1, &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{}}, nil)
-	_, shardID, err := r.ResolveAuditShard(context.Background(), "ghost")
-	if err != nil {
-		t.Fatalf("ResolveAuditShard: %v", err)
+	got, shardID, err := r.ResolveAuditShard(context.Background(), "ghost")
+	if !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("ResolveAuditShard(ghost) err = %v, want tenant.ErrTenantNotFound", err)
 	}
-	if shardID != 1 {
-		t.Fatalf("shardID = %d, want 1", shardID)
+	var notReg *tenant.TenantNotRegisteredError
+	if !errors.As(err, &notReg) {
+		t.Fatalf("ResolveAuditShard(ghost) err = %T, want *tenant.TenantNotRegisteredError", err)
+	}
+	if got != nil || shardID != 0 {
+		t.Fatalf("refused resolve returned (%v, %d), want (nil, 0)", got, shardID)
 	}
 }
 
@@ -167,10 +176,14 @@ func TestSystemShardAuditResolver_RoutesNonBarrierTenantsAsWithoutGroups(t *test
 		"vault": {ID: "vault", IsolationType: tenant.IsolationVolume},
 	}}
 	r := NewSystemShardLogResolver(&mockHost{}, 1, lookup, &fakeLogGroups{})
-	for _, id := range []string{tenantid.System, "acme", "ghost"} {
+	for _, id := range []string{tenantid.System, "acme"} {
 		if _, shardID, err := r.ResolveAuditShard(context.Background(), id); err != nil || shardID != 1 {
 			t.Fatalf("ResolveAuditShard(%q) = %d, %v; want shard 1", id, shardID, err)
 		}
+	}
+	// An unregistered id is refused with groups wired too (row 1729).
+	if _, _, err := r.ResolveAuditShard(context.Background(), "ghost"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("ResolveAuditShard(ghost) = %v, want tenant.ErrTenantNotFound", err)
 	}
 	var dedicated *DedicatedTenantAuditNotSupportedError
 	if _, _, err := r.ResolveAuditShard(context.Background(), "vault"); !errors.As(err, &dedicated) {

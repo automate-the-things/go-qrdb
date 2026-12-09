@@ -804,6 +804,25 @@ func (e *TenantHomeUnavailableError) Unwrap() []error {
 	return []error{ErrTenantSealed, e.Err}
 }
 
+// TenantNotRegisteredError reports a store or route resolution for a tenant
+// id that has no tenant record (row 1729, ruling 1897). Such an id resolves to
+// nothing: never to the shared store, the system tenant's store or the
+// cluster metadata. It matches ErrTenantNotFound, so every transport answers
+// it as an unknown tenant.
+type TenantNotRegisteredError struct {
+	TenantID string
+}
+
+// Error implements error.
+func (e *TenantNotRegisteredError) Error() string {
+	return "tenant: " + strconv.Quote(e.TenantID) + " is not registered; it resolves to no store"
+}
+
+// Unwrap lets errors.Is(err, ErrTenantNotFound) match.
+func (e *TenantNotRegisteredError) Unwrap() error {
+	return ErrTenantNotFound
+}
+
 // FirstAdminRequiredError is returned by CreateTenant when the request names
 // no first admin (WithFirstAdmin) and is not exempt (FirstAdminExempt). It is
 // returned before anything is written.

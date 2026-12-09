@@ -584,8 +584,12 @@ func TestStoreResolver_ForeignTenantServicerSkipsTheTombstoneCheck(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewStoreResolver: %v", err)
 	}
-	if _, err := resolver.Resolve(context.Background(), "acme"); err != nil {
-		t.Errorf("Resolve with a foreign servicer = %v, want the shared-store fall-through", err)
+	// Without a tombstone lookup the resolver cannot tell a deleted id from
+	// one never registered; either way the id resolves to no store.
+	_, err = resolver.Resolve(context.Background(), "acme")
+	var notReg *TenantNotRegisteredError
+	if !errors.As(err, &notReg) {
+		t.Errorf("Resolve with a foreign servicer = %v, want *TenantNotRegisteredError", err)
 	}
 }
 

@@ -157,6 +157,7 @@ func newEtcdScopeFixture(t *testing.T, withAuth bool, extra ...ServerOption) *et
 		WithMVCC(shared),
 		WithDatabaseServiceRegistry(reg),
 		WithDatabaseManager(mgr),
+		WithTenantService(&knownTenantServicer{}),
 	}
 	if withAuth {
 		opts = append(opts, WithAuthMiddleware(authmw.New(allowAll{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),

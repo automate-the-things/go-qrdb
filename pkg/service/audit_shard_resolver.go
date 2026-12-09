@@ -146,15 +146,21 @@ var ErrLogStoreReplaced = errors.New("verifiable log: the tenant barrier was rep
 // ResolveAuditShard implements AuditShardResolver.
 func (r *SystemShardAuditResolver) ResolveAuditShard(ctx context.Context, tenantID string) (Host, uint64, error) {
 	routed := tenantid.Normalize(tenantID)
-	if tenantid.IsSystem(routed) || r.isolation == nil {
+	if tenantid.IsSystem(routed) {
 		return r.host, r.shardID, nil
+	}
+	if r.isolation == nil {
+		// No tenant lookup: no customer tenant can be told apart from an
+		// unknown id, and none is routed to the system shard (row 1729,
+		// ruling 1897).
+		return nil, 0, &tenant.TenantNotRegisteredError{TenantID: routed}
 	}
 	info, err := r.isolation.GetTenant(ctx, routed)
 	if err != nil {
 		if errors.Is(err, tenant.ErrTenantNotFound) {
-			// No metadata: served as a logical-prefix tenant, the same
-			// fall-through tenant.StoreResolver.Resolve performs.
-			return r.host, r.shardID, nil
+			// No metadata: the id resolves to no shard, never the system
+			// shard, the same refusal tenant.StoreResolver.Resolve makes.
+			return nil, 0, &tenant.TenantNotRegisteredError{TenantID: routed}
 		}
 		return nil, 0, err
 	}

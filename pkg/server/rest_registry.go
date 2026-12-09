@@ -750,6 +750,13 @@ func (r *restServiceRegistry) resolveTenant(tenantID string) (tenant.IsolationTy
 		if err := validateTenantScopeCharset(tenantID); err != nil {
 			return "", nil, err
 		}
+		// Without a tenant service no customer tenant is registered here, so
+		// only the system tenant resolves (row 1729, ruling 1897): any other
+		// id is an unknown tenant, never a namespace of the shared store
+		// that holds the system tenant's data and the cluster metadata.
+		if tenantID != r.systemTenant {
+			return "", nil, &rest.TenantNotFoundError{TenantID: tenantID}
+		}
 		return tenant.IsolationBarrier, nil, r.checkTenantBarrier(tenantID)
 	}
 
