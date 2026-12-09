@@ -314,6 +314,57 @@ func TestReconcileBuiltInRoles_SeedsTenantAgentInTenantsOnly(t *testing.T) {
 	}
 }
 
+// TestReconcileBuiltInRoles_TenantAgentGainsRoleAssignment: a tenant-agent
+// record stored by slice 1 (without roles:assign and roles:unassign) gains
+// both on reconcile (row #1877 slice 3, ruling 1876, item 436 (c)), and
+// loses nothing else.
+func TestReconcileBuiltInRoles_TenantAgentGainsRoleAssignment(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemKVStore()
+	svc, err := NewStore(kv)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	const tenantID = "acme"
+
+	current := canonicalPermissions(t, tenantID, RoleNameTenantAgent)
+	for _, p := range []permission.Permission{permission.RolesAssign, permission.RolesUnassign} {
+		if !containsPermission(current, p) {
+			t.Fatalf("the build's tenant-agent set lacks %s", p)
+		}
+	}
+	var slice1 []permission.Permission
+	for _, p := range current {
+		if p != permission.RolesAssign && p != permission.RolesUnassign {
+			slice1 = append(slice1, p)
+		}
+	}
+	seedStaleBuiltIn(t, kv, tenantID, RoleNameTenantAgent, slice1)
+
+	report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles: %v", err)
+	}
+	got := resultFor(report, RoleNameTenantAgent)
+	if got == nil || got.Created {
+		t.Fatalf("reconcile result for tenant-agent = %+v, want an update of the stored record", got)
+	}
+	if !permissionSetsEqual(got.Added, []permission.Permission{permission.RolesAssign, permission.RolesUnassign}) {
+		t.Errorf("added = %v, want exactly [%s %s]", got.Added, permission.RolesAssign, permission.RolesUnassign)
+	}
+	if len(got.Removed) != 0 {
+		t.Errorf("removed = %v, want none", got.Removed)
+	}
+
+	stored, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent)
+	if err != nil {
+		t.Fatalf("GetRoleByName after reconcile: %v", err)
+	}
+	if !permissionSetsEqual(stored.Permissions, current) {
+		t.Errorf("stored tenant-agent permissions = %v, want the build's set %v", stored.Permissions, current)
+	}
+}
+
 // TestReconcileBuiltInRoles_ConcurrentCallersConverge covers seedMissingRole's
 // idempotent-collision handling directly: two goroutines calling
 // ReconcileBuiltInRoles for the SAME fresh tenant concurrently both read the

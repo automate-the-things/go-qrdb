@@ -7,6 +7,11 @@
 // an unknown role (*role.ReferenceError): the assigner's role lookup is
 // confined to its own tenant, so the refusal names no other tenant. Both
 // hold on the unix transport and on the embedded SDK client alike.
+//
+// Slice 3 (ruling 1876, item 436 (c)): the tenant-agent assigns and
+// unassigns custom roles within its own permissions, and is refused every
+// built-in role, to and from any account, with
+// *role.TenantAgentBuiltInRoleError (a permission denial).
 
 package integration_test
 
@@ -40,8 +45,9 @@ const tenantAgentScopeText = "the tenant-agent role is assignable only within a 
 // unix socket: (1) the system Admin assigning the system tenant's
 // tenant-agent id to a system account is refused with the scope error, not a
 // permission denial; (2) tenant B's Admin assigning tenant A's tenant-agent
-// role to an account of tenant B is refused as an unknown role. Neither
-// account's roles change.
+// role to an account of tenant B is refused as an unknown role; (3) tenant
+// B's tenant-agent is refused a built-in role's assign and unassign with
+// *role.TenantAgentBuiltInRoleError (slice 3). No account's roles change.
 func TestTenantAgentRole_Unix_ScopeErrors(t *testing.T) {
 	t.Parallel()
 	n := startMultiProtocolNode(t)
@@ -95,6 +101,50 @@ func TestTenantAgentRole_Unix_ScopeErrors(t *testing.T) {
 	if ids := userRoleIDs(t, unix, n, connB, memberB); !slices.Contains(ids, agentB) {
 		t.Fatalf("tenant B account roles = %v, want %s", ids, agentB)
 	}
+
+	// (3) Tenant B's tenant-agent (memberB, bound to its own certificate)
+	// is refused a built-in role's assign and unassign with
+	// *role.TenantAgentBuiltInRoleError (ruling 1876, item 436 (c)).
+	agentConn := tenantAgentConn(t, n, unix, tenantB, "ta-agent-"+suffix)
+	operatorB := role.SystemRoleID(tenantB, role.RoleNameOperator)
+	for _, step := range []struct{ verb, op string }{{"assign", "assigned"}, {"unassign", "unassigned"}} {
+		if step.verb == "unassign" {
+			if out, err := runQRDB(t, n.cli, connB, "roles", "assign", "--user", memberB, "--role", operatorB); err != nil {
+				t.Fatalf("roles assign of Operator by tenant B's Admin: %v\noutput: %s", err, out)
+			}
+		}
+		before := userRoleIDs(t, unix, n, connB, memberB)
+		out, err := runQRDB(t, n.cli, agentConn, "roles", step.verb, "--user", memberB, "--role", operatorB)
+		assertGrantRefused(t, unix, "the agent's roles "+step.verb+" of Operator", out, err)
+		if !strings.Contains(out, tenantAgentBuiltInText+step.op) {
+			t.Fatalf("the agent's roles %s of Operator must carry the built-in role error, got: %s", step.verb, out)
+		}
+		if after := userRoleIDs(t, unix, n, connB, memberB); !slices.Equal(after, before) {
+			t.Fatalf("tenant B account roles after the agent's refused %s = %v, want %v", step.verb, after, before)
+		}
+	}
+}
+
+// tenantAgentConn creates, in tenantID (whose Admin credential is
+// registered), an account named name bound to its own certificate and
+// holding the tenant-agent role only, and returns its CLI arguments on proto.
+func tenantAgentConn(t *testing.T, n *multiProtoNode, proto multiProtocol, tenantID, name string) []string {
+	t.Helper()
+	cred, ok := lookupTenantAdminCred(tenantID)
+	if !ok {
+		t.Fatalf("no registered admin credential for tenant %s", tenantID)
+	}
+	adminClient := mtlsHTTPClientFromFiles(t, n.ca, cred.certPath, cred.keyPath, 15*time.Second)
+	kp := n.ca.issue(t, t.TempDir(), qrdbdharness.WithSubject(name, tenantID))
+	createBoundUser(t, adminClient, n.restPort, map[string]any{
+		"username":  name,
+		"email":     name + "@" + tenantID + ".example.com",
+		"tenant_id": tenantID,
+		"role_ids":  []string{role.SystemRoleID(tenantID, role.RoleNameTenantAgent)},
+	}, kp.CertPath)
+	awaitTenantAccountID(t, n.restPort, tenantID, name,
+		mtlsHTTPClientFromFiles(t, n.ca, kp.CertPath, kp.KeyPath, 15*time.Second))
+	return tenantCLIArgsForProto(n, proto, kp.CertPath, kp.KeyPath)
 }
 
 // createCLIAccount creates an account with the qrdb CLI on conn and returns
@@ -117,7 +167,9 @@ func createCLIAccount(t *testing.T, n *multiProtoNode, proto multiProtocol, conn
 // system Admin assigning the system tenant's tenant-agent id is
 // *sdk.RoleTenantAgentScopeError; (2) tenant B's Admin assigning tenant A's
 // tenant-agent role is *role.ReferenceError; (3) tenant A's Admin
-// assigns tenant A's own tenant-agent role and the account holds it.
+// assigns tenant A's own tenant-agent role and the account holds it; (4)
+// that tenant-agent's built-in role assign and unassign are
+// *sdk.RoleTenantAgentBuiltInRoleError (slice 3).
 func TestTenantAgentRole_Embedded_ScopeErrors(t *testing.T) {
 	modes := map[string]func(t *testing.T, cfg *qrdbconfig.Config) (*node.Node, error){
 		"standalone": func(t *testing.T, cfg *qrdbconfig.Config) (*node.Node, error) {
@@ -234,6 +286,37 @@ func testEmbeddedTenantAgentScope(t *testing.T, n *node.Node) {
 	if ids := roleIDsOf(ctxA, memberA); !slices.Contains(ids, agentA) {
 		t.Fatalf("tenant A account roles = %v, want %s", ids, agentA)
 	}
+
+	// (4) memberA, now tenant A's tenant-agent, is refused a built-in role's
+	// assign and unassign with *sdk.RoleTenantAgentBuiltInRoleError
+	// (ruling 1876, item 436 (c)); the account's roles are unchanged.
+	target, err := svc.User.CreateUser(tenant.WithTenantID(context.Background(), tenantA), &user.CreateUserRequest{
+		Username: "ta-target-" + tenantA, Email: "ta-target-" + tenantA + "@example.com", TenantID: tenantA,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser target (%s): %v", tenantA, err)
+	}
+	operatorA := role.SystemRoleID(tenantA, sdk.RoleNameOperator)
+	agentID := &auth.Identity{TenantID: tenantA, Roles: []string{agentA}}
+	agentID.BindUser(memberA, "ta-member-"+tenantA)
+	agentCtx := auth.WithIdentity(tenant.WithTenantID(context.Background(), tenantA), agentID)
+	refused := func(op string, call func() error) {
+		t.Helper()
+		before := roleIDsOf(ctxA, target.ID)
+		err := call()
+		var builtIn *sdk.RoleTenantAgentBuiltInRoleError
+		if !errors.As(err, &builtIn) || builtIn.RoleID != operatorA || builtIn.Op != op {
+			t.Fatalf("the agent's Operator %s = %T(%v), want *sdk.RoleTenantAgentBuiltInRoleError", op, err, err)
+		}
+		if after := roleIDsOf(ctxA, target.ID); !slices.Equal(after, before) {
+			t.Fatalf("tenant A account roles after the agent's refused %s = %v, want %v", op, after, before)
+		}
+	}
+	refused("assigned", func() error { return client.Roles().AssignRole(agentCtx, target.ID, operatorA) })
+	if err := client.Roles().AssignRole(ctxA, target.ID, operatorA); err != nil {
+		t.Fatalf("AssignRole of Operator by tenant A's Admin: %v", err)
+	}
+	refused("unassigned", func() error { return client.Roles().UnassignRole(agentCtx, target.ID, operatorA) })
 }
 
 // tenantAgentKind is one tenant layout TestTenantAgentRole_CLI_PerProtocol
@@ -255,7 +338,10 @@ var tenantAgentKinds = []tenantAgentKind{
 // Tests, slice 2): the tenant Admin assigns it; its holder reads users,
 // roles, permissions and audit and reads and writes keys; it is refused
 // every tenant, barrier, seal, volume pool and cluster operation, another
-// tenant's records, and every role assignment change; the role cannot be
+// tenant's records, and every built-in role's assign and unassign
+// (*role.TenantAgentBuiltInRoleError, slice 3); it assigns and unassigns a
+// custom role within its own permissions and is refused one beyond them;
+// the role cannot be
 // assigned from another tenant or in the system tenant, and cannot be
 // updated or deleted.
 func TestTenantAgentRole_CLI_PerProtocol(t *testing.T) {
@@ -330,12 +416,14 @@ func testTenantAgentPerProtocol(t *testing.T, n *multiProtoNode) {
 				t.Fatalf("[%s] %s tenant: database create %s: %v\noutput: %s", setup.name, kind.name, dbName, err, out)
 			}
 			custom := runRoleCLI(t, n, setup, setupConn, "create", "--name", "ta-custom", "--permissions", "users:read", "--tenant-id", tenantID)
+			// roles:create is not in the tenant-agent's grant set.
+			wide := runRoleCLI(t, n, setup, setupConn, "create", "--name", "ta-wide", "--permissions", "users:read,roles:create", "--tenant-id", tenantID)
 
 			for _, proto := range multiProtocols {
 				t.Run(proto.name, func(t *testing.T) {
 					c := tenantAgentCase{
 						t: t, n: n, proto: proto, kind: kind.name, tenantID: tenantID, otherID: otherID,
-						agentRole: agentRole, customRole: custom.ID, dbName: dbName,
+						agentRole: agentRole, customRole: custom.ID, wideRole: wide.ID, dbName: dbName,
 						adminConn: tenantCLIArgsForProto(n, proto, cred.certPath, cred.keyPath),
 						agentConn: tenantCLIArgsForProto(n, proto, agentKP.CertPath, agentKP.KeyPath),
 						otherConn: tenantCLIArgsForProto(n, proto, otherCred.certPath, otherCred.keyPath),
@@ -343,7 +431,7 @@ func testTenantAgentPerProtocol(t *testing.T, n *multiProtoNode) {
 					c.adminAssigns()
 					c.agentReadsAndWrites()
 					c.agentRefusedPrivileged()
-					c.agentRefusedRoleChanges()
+					c.agentRoleChanges()
 					c.foreignAndSystemAssignRefused()
 					c.roleUpdateDeleteRefused()
 				})
@@ -360,6 +448,7 @@ type tenantAgentCase struct {
 	proto                           multiProtocol
 	kind, tenantID, otherID         string
 	agentRole, customRole, dbName   string
+	wideRole                        string
 	adminConn, agentConn, otherConn []string
 }
 
@@ -431,31 +520,53 @@ func (c tenantAgentCase) agentRefusedPrivileged() {
 	}
 }
 
-// agentRefusedRoleChanges: the agent assigns and unassigns no role,
-// built-in or custom, to or from any account.
-func (c tenantAgentCase) agentRefusedRoleChanges() {
+// tenantAgentBuiltInText is the message of *role.TenantAgentBuiltInRoleError,
+// up to its operation ("assigned" or "unassigned").
+const tenantAgentBuiltInText = "a built-in role cannot be "
+
+// agentRoleChanges (slice 3, ruling 1876, item 436 (c)): the agent assigns
+// and unassigns no built-in role, to or from any account, refused with
+// *role.TenantAgentBuiltInRoleError (a permission denial); it assigns and
+// unassigns a custom role within its own permissions, and is refused a
+// custom role beyond them by the grant rule.
+func (c tenantAgentCase) agentRoleChanges() {
 	c.t.Helper()
+	admin := role.SystemRoleID(c.tenantID, role.RoleNameAdmin)
 	operator := role.SystemRoleID(c.tenantID, role.RoleNameOperator)
 	target := c.account(c.adminConn, "target")
 	holder := c.account(c.adminConn, "holder")
-	for _, r := range []string{operator, c.agentRole, c.customRole} {
+	for _, r := range []string{admin, operator, c.agentRole} {
 		c.run(c.adminConn, "roles", "assign", "--user", holder, "--role", r)
 	}
-	for _, step := range []struct {
-		verb, user string
-		roles      []string
-	}{
-		{"assign", target, []string{operator, c.agentRole, c.customRole}},
-		{"unassign", holder, []string{operator, c.agentRole, c.customRole}},
-	} {
-		for _, r := range step.roles {
-			before := userRoleIDs(c.t, c.proto, c.n, c.adminConn, step.user)
-			out, err := runQRDB(c.t, c.n.cli, c.agentConn, "roles", step.verb, "--user", step.user, "--role", r)
-			assertGrantRefused(c.t, c.proto, c.kind+" tenant: agent roles "+step.verb+" "+r, out, err)
-			if after := userRoleIDs(c.t, c.proto, c.n, c.adminConn, step.user); !slices.Equal(after, before) {
-				c.t.Fatalf("%saccount roles after the agent's refused %s of %s = %v, want %v", c.label(), step.verb, r, after, before)
-			}
+	// refused runs the agent's verb of r on user, wants a permission
+	// denial carrying want (when set), and the account's roles unchanged.
+	refused := func(verb, user, r, want string) {
+		c.t.Helper()
+		before := userRoleIDs(c.t, c.proto, c.n, c.adminConn, user)
+		out, err := runQRDB(c.t, c.n.cli, c.agentConn, "roles", verb, "--user", user, "--role", r)
+		assertGrantRefused(c.t, c.proto, c.kind+" tenant: agent roles "+verb+" "+r, out, err)
+		if want != "" && !strings.Contains(out, want) {
+			c.t.Fatalf("%sthe agent's refused %s of %s must carry %q, got: %s", c.label(), verb, r, want, out)
 		}
+		if after := userRoleIDs(c.t, c.proto, c.n, c.adminConn, user); !slices.Equal(after, before) {
+			c.t.Fatalf("%saccount roles after the agent's refused %s of %s = %v, want %v", c.label(), verb, r, after, before)
+		}
+	}
+	for _, r := range []string{admin, operator, c.agentRole} {
+		refused("assign", target, r, tenantAgentBuiltInText+"assigned")
+		refused("unassign", holder, r, tenantAgentBuiltInText+"unassigned")
+	}
+	// A custom role granting more than the agent holds: the grant rule.
+	refused("assign", target, c.wideRole, "")
+
+	// A custom role within the agent's permissions.
+	c.run(c.agentConn, "roles", "assign", "--user", target, "--role", c.customRole)
+	if ids := userRoleIDs(c.t, c.proto, c.n, c.adminConn, target); !slices.Contains(ids, c.customRole) {
+		c.t.Fatalf("%saccount roles after the agent's assign of %s = %v, want it", c.label(), c.customRole, ids)
+	}
+	c.run(c.agentConn, "roles", "unassign", "--user", target, "--role", c.customRole)
+	if ids := userRoleIDs(c.t, c.proto, c.n, c.adminConn, target); slices.Contains(ids, c.customRole) {
+		c.t.Fatalf("%saccount roles after the agent's unassign of %s = %v, want it gone", c.label(), c.customRole, ids)
 	}
 }
 
