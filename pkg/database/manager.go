@@ -2039,10 +2039,16 @@ func (m *Manager) Close() error {
 func (m *Manager) CloseTenant(tenantID string) error {
 	var firstErr error
 	m.databases.Range(func(key, value any) bool {
-		if key.(dbKey).tenant != tenantID { //nolint:errcheck // type assertion on a key this container only ever holds
+		k, db, err := openEntry(key, value)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			return true
 		}
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		if k.tenant != tenantID {
+			return true
+		}
 		// A database the factory materializes in a memory store of its
 		// own holds its contents nowhere else: closing it would lose them.
 		// It stays open across the barrier change; its seal gate resolves
@@ -2070,6 +2076,19 @@ func (m *Manager) CloseTenant(tenantID string) error {
 		return true
 	})
 	return firstErr
+}
+
+// openEntry returns the key and database of one open-database map entry.
+// The map only ever holds dbKey keys and non-nil *Database values; an entry
+// that is anything else is a broken invariant, reported as an error and
+// never served.
+func openEntry(key, value any) (dbKey, *Database, error) {
+	k, kok := key.(dbKey)
+	db, dok := value.(*Database)
+	if !kok || !dok || db == nil {
+		return dbKey{}, nil, fmt.Errorf("database: open-database map entry %T => %T is not a database", key, value)
+	}
+	return k, db, nil
 }
 
 // OpenAll opens on this node every database the catalog lists in the system
@@ -2818,11 +2837,16 @@ func (m *Manager) ownedByAnother(ctx context.Context, self dbKey, dir string) bo
 	}
 	owned := false
 	m.databases.Range(func(key, value any) bool {
-		other, _ := key.(dbKey)
+		other, db, err := openEntry(key, value)
+		if err != nil {
+			// An entry that is not a database cannot be shown not to own
+			// dir: the directory is treated as owned, never removed.
+			owned = true
+			return false
+		}
 		if other == self {
 			return true
 		}
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
 		for _, r := range []string{m.dbDir(other.tenant, other.name), db.DataDir()} {
 			if otherRoot, rerr := resolveDataDir(r); rerr == nil && pathContains(resolved, otherRoot) {
 				owned = true

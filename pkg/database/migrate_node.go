@@ -393,7 +393,7 @@ func SyncStoreTree(dir string) error {
 
 // syncFile fsyncs the regular file at path.
 func syncFile(path string) error {
-	f, err := os.Open(path) // #nosec G304 -- a file under a store directory the migration owns
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}

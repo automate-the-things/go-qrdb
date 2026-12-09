@@ -88,7 +88,7 @@ func (m *Manager) noteAdoptedRoot(dbDir, root string) error {
 // readAdoptedRoots reads dbDir's adoptedRootsFile: an empty map when there is
 // none.
 func readAdoptedRoots(dbDir string) (map[string][]string, error) {
-	data, err := os.ReadFile(filepath.Join(dbDir, adoptedRootsFile)) //nolint:gosec // path is the manager's own catalog directory
+	data, err := readUnder(dbDir, adoptedRootsFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string][]string{}, nil
 	}
@@ -100,6 +100,21 @@ func readAdoptedRoots(dbDir string) (map[string][]string, error) {
 		return nil, err
 	}
 	return adopted, nil
+}
+
+// readUnder reads the file name inside dir through an os.Root opened on dir,
+// so the read cannot leave the directory the caller owns. A missing dir or
+// file reports fs.ErrNotExist.
+func readUnder(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	data, err := root.ReadFile(name)
+	if cerr := root.Close(); err == nil && cerr != nil {
+		return nil, cerr
+	}
+	return data, err
 }
 
 // removeStoreRoot removes a dropped database's store root. A root its create
