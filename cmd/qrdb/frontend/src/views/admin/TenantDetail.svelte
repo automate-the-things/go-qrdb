@@ -454,7 +454,19 @@
     }
     ownTenant = "unproven";
     ownTenantReason = proof.reason;
+    delegationPolicies = [];
     return false;
+  }
+
+  /**
+   * Proves the page is the caller's own tenant, then loads its delegation
+   * policies. On a page not proven to be the caller's own no delegation-policy
+   * call is made (ruling 1876, item 436).
+   */
+  async function loadDelegationCard(): Promise<void> {
+    if (await checkOwnTenant()) {
+      await loadDelegationPolicies();
+    }
   }
 
   /** Loads the delegation policies the server holds for the caller's tenant. */
@@ -538,8 +550,7 @@
   onMount(() => {
     void loadTenant();
     void loadTrustAnchors();
-    void checkOwnTenant();
-    void loadDelegationPolicies();
+    void loadDelegationCard();
   });
 </script>
 
@@ -1186,7 +1197,11 @@
           the scope they may delegate and the longest lifetime they may grant.
         </p>
 
-        {#if delegationPoliciesLoading}
+        {#if ownTenant === "unproven"}
+          <p class="text-base-content/70 text-sm" data-testid="delegation-policies-not-own">
+            Can't confirm this is your tenant.
+          </p>
+        {:else if ownTenant === "checking" || delegationPoliciesLoading}
           <div class="flex justify-center py-6">
             <span class="loading loading-spinner loading-md"></span>
           </div>
@@ -1214,21 +1229,19 @@
                     <td class="text-xs">{policy.scope.join(", ")}</td>
                     <td class="whitespace-nowrap text-xs">{policy.ttl}</td>
                     <td>
-                      {#if ownTenant === "proven"}
-                        <button
-                          class="btn btn-ghost btn-xs text-error"
-                          title="Delete this delegation policy"
-                          data-testid="delete-delegation-policy-btn"
-                          disabled={removingPrincipal === policy.principal}
-                          onclick={() => (confirmDeletePrincipal = policy.principal)}
-                        >
-                          {#if removingPrincipal === policy.principal}
-                            <span class="loading loading-spinner loading-xs"></span>
-                          {:else}
-                            <Trash2 class="h-3.5 w-3.5" />
-                          {/if}
-                        </button>
-                      {/if}
+                      <button
+                        class="btn btn-ghost btn-xs text-error"
+                        title="Delete this delegation policy"
+                        data-testid="delete-delegation-policy-btn"
+                        disabled={removingPrincipal === policy.principal}
+                        onclick={() => (confirmDeletePrincipal = policy.principal)}
+                      >
+                        {#if removingPrincipal === policy.principal}
+                          <span class="loading loading-spinner loading-xs"></span>
+                        {:else}
+                          <Trash2 class="h-3.5 w-3.5" />
+                        {/if}
+                      </button>
                     </td>
                   </tr>
                 {/each}
@@ -1284,10 +1297,6 @@
               Save Delegation Policy
             </button>
           </div>
-        {:else if ownTenant === "unproven"}
-          <p class="text-base-content/70 text-sm" data-testid="delegation-policies-not-own">
-            Delegation policies can only be changed on your own tenant's page: {ownTenantReason}
-          </p>
         {/if}
       </div>
     </div>

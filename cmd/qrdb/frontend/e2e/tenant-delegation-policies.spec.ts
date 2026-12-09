@@ -46,6 +46,50 @@ async function openDefaultTenant(page: Page, listOpen = false): Promise<void> {
   await expect(page.getByRole("heading", { name: "Delegation Policies" })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
+const DELEGATION_METHODS = ["ListDelegationPolicies", "PutDelegationPolicy", "DeleteDelegationPolicy"] as const;
+
+/**
+ * Records every CertBinding delegation-policy call from now on, and every
+ * browser request to the REST delegation-policy paths. Install it on the
+ * tenant list, before the tenant page opens.
+ */
+async function spyDelegationCalls(page: Page): Promise<string[]> {
+  const restCalls: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/certs/delegate/policies")) {
+      restCalls.push(`${req.method()} ${req.url()}`);
+    }
+  });
+  await page.evaluate((methods: readonly string[]) => {
+    type Fn = (...args: unknown[]) => Promise<unknown>;
+    const w = window as unknown as {
+      go: { main: { CertBinding: Record<string, Fn> } };
+      __DELEGATION_CALLS__?: string[];
+    };
+    w.__DELEGATION_CALLS__ = [];
+    const binding = w.go.main.CertBinding;
+    for (const m of methods) {
+      const original = binding[m]!;
+      binding[m] = (...args: unknown[]) => {
+        w.__DELEGATION_CALLS__!.push(m);
+        return original.apply(binding, args);
+      };
+    }
+  }, DELEGATION_METHODS);
+  return restCalls;
+}
+
+/** Returns the CertBinding delegation-policy calls recorded by spyDelegationCalls. */
+async function delegationCalls(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __DELEGATION_CALLS__?: string[] };
+    if (w.__DELEGATION_CALLS__ === undefined) {
+      throw new Error("spyDelegationCalls was not installed");
+    }
+    return w.__DELEGATION_CALLS__;
+  });
+}
+
 async function storedPolicies(page: Page): Promise<MockDelegationPolicy[]> {
   return page.evaluate(() => {
     const w = window as unknown as { __QRDB_MOCK_STATE__: { delegationPolicies?: MockDelegationPolicy[] } };
@@ -58,7 +102,9 @@ test.describe("Admin - Tenant delegation policies", () => {
     test.use({ mockState: baseState });
 
     test("add, list and delete a policy on the caller's own tenant", async ({ page }) => {
-      await openDefaultTenant(page);
+      await openTenantList(page);
+      await spyDelegationCalls(page);
+      await openDefaultTenant(page, true);
       await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "proven", { timeout: LOAD_TIMEOUT });
       await expect(page.getByText("No delegation policies.")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
@@ -76,6 +122,11 @@ test.describe("Admin - Tenant delegation policies", () => {
       await page.locator("dialog").getByRole("button", { name: "Delete", exact: true }).click();
       await expect(page.getByText("No delegation policies.")).toBeVisible({ timeout: LOAD_TIMEOUT });
       expect(await storedPolicies(page)).toEqual([]);
+      // The spy sees the card's calls on a proven page, so its empty record
+      // on a non-own page means no call was made.
+      expect(await delegationCalls(page)).toEqual(
+        expect.arrayContaining(["ListDelegationPolicies", "PutDelegationPolicy", "DeleteDelegationPolicy"]),
+      );
     });
 
     test("a refused list shows the reason, never an empty list", async ({ page }) => {
@@ -100,7 +151,7 @@ test.describe("Admin - Tenant delegation policies", () => {
 
       await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "unproven", { timeout: LOAD_TIMEOUT });
       await expect(page.getByTestId("add-delegation-policy-form")).toHaveCount(0);
-      await expect(page.getByTestId("delegation-policies-not-own")).toContainText("cross-tenant access denied");
+      await expect(page.getByTestId("delegation-policies-not-own")).toHaveText("Can't confirm this is your tenant.");
       expect(await storedPolicies(page)).toEqual([]);
     });
   });
@@ -125,7 +176,8 @@ test.describe("Admin - Tenant delegation policies", () => {
 
       await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "unproven", { timeout: LOAD_TIMEOUT });
       await expect(page.getByTestId("delete-delegation-policy-btn")).toHaveCount(0);
-      await expect(row).toBeVisible();
+      await expect(page.getByTestId("delegation-policies-not-own")).toHaveText("Can't confirm this is your tenant.");
+      await expect(page.getByTestId("delegation-policies-table")).toHaveCount(0);
       expect((await storedPolicies(page)).map((p) => p.principal)).toEqual(["svc-own"]);
       await clearError(page, "TenantBinding.ListTrustAnchors");
     });
@@ -159,19 +211,40 @@ test.describe("Admin - Tenant delegation policies", () => {
       },
     });
 
+    test("a non-own tenant page shows can't confirm and calls nothing", async ({ page }) => {
+      await openTenantList(page);
+      const restCalls = await spyDelegationCalls(page);
+      await openDefaultTenant(page, true);
+      await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "unproven", { timeout: LOAD_TIMEOUT });
+      await expect(page.getByTestId("delegation-policies-not-own")).toHaveText("Can't confirm this is your tenant.");
+      await expect(page.getByTestId("delegation-policies-table")).toHaveCount(0);
+      await expect(page.getByTestId("delegation-policies-empty")).toHaveCount(0);
+      await expect(page.getByTestId("delegation-policies-error")).toHaveCount(0);
+      expect(await delegationCalls(page)).toEqual([]);
+      expect(restCalls).toEqual([]);
+    });
+
     test("add is not offered", async ({ page }) => {
-      await openDefaultTenant(page);
+      await openTenantList(page);
+      await spyDelegationCalls(page);
+      await openDefaultTenant(page, true);
       await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "unproven", { timeout: LOAD_TIMEOUT });
       await expect(page.getByTestId("add-delegation-policy-form")).toHaveCount(0);
       await expect(page.getByTestId("add-delegation-policy-btn")).toHaveCount(0);
       await expect(page.getByTestId("delegation-policies-not-own")).toBeVisible();
+      expect(await delegationCalls(page)).toEqual([]);
+      expect((await storedPolicies(page)).map((p) => p.principal)).toEqual(["svc-x"]);
     });
 
     test("delete is not offered", async ({ page }) => {
-      await openDefaultTenant(page);
+      await openTenantList(page);
+      await spyDelegationCalls(page);
+      await openDefaultTenant(page, true);
       await expect(page.locator("[data-own-tenant]")).toHaveAttribute("data-own-tenant", "unproven", { timeout: LOAD_TIMEOUT });
-      await expect(page.getByTestId("delegation-policies-table")).toContainText("svc-x");
+      await expect(page.getByTestId("delegation-policies-not-own")).toBeVisible();
       await expect(page.getByTestId("delete-delegation-policy-btn")).toHaveCount(0);
+      expect(await delegationCalls(page)).toEqual([]);
+      expect((await storedPolicies(page)).map((p) => p.principal)).toEqual(["svc-x"]);
     });
   });
 });
