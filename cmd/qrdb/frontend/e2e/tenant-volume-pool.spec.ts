@@ -56,13 +56,13 @@ async function openCreateTenantForm(page: Page): Promise<void> {
 test.describe("Admin - Tenant create - Volume Pool field", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  test("pool field is hidden for prefix isolation (the default)", async ({
+  test("pool field is hidden for the default isolation (barrier)", async ({
     page,
   }) => {
     await openCreateTenantForm(page);
 
     const main = page.locator("main");
-    await expect(main.locator("#tenant-isolation")).toHaveValue("prefix");
+    await expect(main.locator("#tenant-isolation")).toHaveValue("barrier");
     await expect(main.getByTestId("create-tenant-volume-pool")).not.toBeVisible();
   });
 
@@ -90,7 +90,7 @@ test.describe("Admin - Tenant create - Volume Pool field", () => {
     await expect(main.getByTestId("create-tenant-volume-pool")).toBeVisible();
   });
 
-  test("switching from volume back to prefix hides and clears the pool field", async ({
+  test("switching from volume back to barrier hides and clears the pool field", async ({
     page,
   }) => {
     await openCreateTenantForm(page);
@@ -101,7 +101,7 @@ test.describe("Admin - Tenant create - Volume Pool field", () => {
     await expect(poolInput).toBeVisible();
     await poolInput.fill("fast");
 
-    await main.locator("#tenant-isolation").selectOption("prefix");
+    await main.locator("#tenant-isolation").selectOption("barrier");
     await expect(poolInput).not.toBeVisible();
 
     // Switching back to volume must show an empty field — the stale value
@@ -158,19 +158,19 @@ test.describe("Admin - Tenant create - Volume Pool field", () => {
     expect(req?.isolation_type).toBe("volume");
   });
 
-  test("create request omits volume_pool for a prefix-isolation tenant even if a value was set and cleared", async ({
+  test("create request omits volume_pool for a barrier-isolation tenant even if a value was set and cleared", async ({
     page,
   }) => {
     await openCreateTenantForm(page);
 
     const main = page.locator("main");
-    await main.locator("#tenant-id").fill("acme-prefix");
-    await main.locator("#tenant-name").fill("Acme Prefix");
-    await main.getByTestId("create-tenant-admin-username").fill("acme-prefix-admin");
+    await main.locator("#tenant-id").fill("acme-barrier");
+    await main.locator("#tenant-name").fill("Acme Barrier");
+    await main.getByTestId("create-tenant-admin-username").fill("acme-barrier-admin");
     await main.getByTestId("create-tenant-admin-csr").fill(
       "-----BEGIN CERTIFICATE REQUEST-----\nmock-csr\n-----END CERTIFICATE REQUEST-----",
     );
-    // No isolation change — stays at the default "prefix" — the pool
+    // No isolation change — stays at the default "barrier" — the pool
     // input is never rendered, so there is nothing to fill.
     await main.getByTestId("create-tenant-submit").click();
 
@@ -192,9 +192,12 @@ test.describe("Admin - Tenant create - Volume Pool field", () => {
     const req = await page.evaluate(
       () =>
         (
-          window as unknown as { __tenantCreateReq?: { volume_pool?: string } }
+          window as unknown as {
+            __tenantCreateReq?: { isolation_type?: string; volume_pool?: string };
+          }
         ).__tenantCreateReq,
     );
+    expect(req?.isolation_type).toBe("barrier");
     expect(req?.volume_pool).toBeUndefined();
   });
 
