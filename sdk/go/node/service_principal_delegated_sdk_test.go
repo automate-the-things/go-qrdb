@@ -171,8 +171,11 @@ func TestServicePrincipal_SDKOnly_DelegatedIssuesCertsInItsOwnTenantOnly(t *test
 		t.Fatalf("NewStandaloneNode: %v", err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	// The test is not about the first admin: a binder that binds no
+	// principal satisfies CreateTenant's first-admin requirement.
+	noFirstAdmin := sdk.WithFirstAdmin(sdk.FirstAdminBinderFunc(func(context.Context, *sdk.ServiceTenantInfo) error { return nil }))
 	for _, id := range []string{tenantA, tenantB} {
-		if _, err := n.Services().Tenant.CreateTenant(context.Background(), id, id, sdk.TenantIsolationPrefix); err != nil {
+		if _, err := n.Services().Tenant.CreateTenant(context.Background(), id, id, sdk.TenantIsolationPrefix, noFirstAdmin); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
