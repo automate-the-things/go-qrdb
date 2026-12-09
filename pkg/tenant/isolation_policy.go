@@ -252,9 +252,33 @@ func (s *TenantService) ClusterIsolationPolicy(ctx context.Context) (ClusterIsol
 }
 
 // SetClusterIsolationPolicy tightens the cluster-wide isolation floor. See
-// clusterIsolationTransitionAllowed for the legal transitions.
+// clusterIsolationTransitionAllowed for the legal transitions. The strict
+// floor admits only tenants with an isolated store (row 1729): it is
+// refused with *NoIsolatedStoreError while a tenant RefusesSharedStore
+// refuses under it exists.
 func (s *TenantService) SetClusterIsolationPolicy(ctx context.Context, next ClusterIsolationPolicy) error {
+	if next == ClusterIsolationPolicyStrict {
+		if err := s.refuseSharedTenants(ctx); err != nil {
+			return err
+		}
+	}
 	return setClusterIsolationPolicy(ctx, s.store, next)
+}
+
+// refuseSharedTenants returns *NoIsolatedStoreError for the first tenant
+// RefusesSharedStore refuses under the strict floor.
+func (s *TenantService) refuseSharedTenants(ctx context.Context) error {
+	tenants, err := s.ListTenants(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range tenants {
+		info := &tenants[i]
+		if RefusesSharedStore(info.ID, info.EffectiveIsolationType(), true) {
+			return &NoIsolatedStoreError{TenantID: info.ID, IsolationType: info.EffectiveIsolationType()}
+		}
+	}
+	return nil
 }
 
 // ClusterIsolationPolicy returns the cluster-wide isolation floor. A

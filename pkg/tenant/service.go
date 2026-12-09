@@ -963,14 +963,15 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	if isolationType == "" {
 		isolationType = IsolationPrefix
 	}
-	// The isolation policy governs isolated tenants only: a shared (prefix)
-	// tenant is never refused by the cluster floor or by its own opt-in, and
-	// an isolated tenant of any type may be strict, since every one has a
-	// home store. Checked before any side effect.
+	// Under a strict isolation policy (the cluster floor, which FIPS 140-3
+	// mode forces, or the tenant's own opt-in) only a tenant with an
+	// isolated store is admitted (row 1729; see RefusesSharedStore); an
+	// isolated tenant of any type may be strict, since every one has a home
+	// store. Checked before any side effect.
 	if cfg.isolationPolicy != "" && !cfg.isolationPolicy.Valid() {
 		return nil, &InvalidIsolationPolicyError{Value: string(cfg.isolationPolicy)}
 	}
-	if err := s.admitIsolated(isolationType); err != nil {
+	if err := s.admitIsolated(ctx, id, isolationType, cfg.isolationPolicy); err != nil {
 		return nil, err
 	}
 	// The system tenant is structurally a prefix tenant: its IAM data must
@@ -1469,8 +1470,15 @@ func (s *TenantService) readTenantRecord(ctx context.Context, tenantID string) (
 // checkTenantUpdate runs UpdateTenant's admission and isolation checks of
 // patch against info. See tenantRecordUpdater.
 func (s *TenantService) checkTenantUpdate(ctx context.Context, info *TenantInfo, patch TenantPatch) error {
-	if patch.IsolationType != "" && patch.IsolationType != info.EffectiveIsolationType() {
-		if err := s.admitIsolated(patch.IsolationType); err != nil {
+	nextType, nextPolicy := info.EffectiveIsolationType(), info.IsolationPolicy
+	if patch.IsolationType != "" {
+		nextType = patch.IsolationType
+	}
+	if patch.IsolationPolicy != "" {
+		nextPolicy = patch.IsolationPolicy
+	}
+	if nextType != info.EffectiveIsolationType() || (nextPolicy != info.IsolationPolicy && !nextType.HasIsolatedStore()) {
+		if err := s.admitIsolated(ctx, info.ID, nextType, nextPolicy); err != nil {
 			return err
 		}
 	}
