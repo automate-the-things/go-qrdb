@@ -1214,3 +1214,123 @@ func TestGate_RefreshSurvivesUnreadableStores(t *testing.T) {
 	assert.True(t, g.ActivationsLoaded())
 	assert.False(t, g.Activated(GuardedWrites))
 }
+
+// waitResult runs WaitActivated on its own goroutine, bounded by timeout, and
+// returns the channel its result arrives on.
+func waitResult(g *Gate, timeout time.Duration, features ...feature.Feature) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		done <- g.WaitActivated(ctx, features...)
+	}()
+	return done
+}
+
+func TestGate_WaitActivated_ReturnsAtOnceWhenActivated(t *testing.T) {
+	kv := newMemKV()
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(GuardedWrites), []byte(`{}`))
+	require.NoError(t, err)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), kv, newLeaseStore()))
+
+	// An ended context proves the call does not wait for anything.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.NoError(t, g.WaitActivated(ctx, GuardedWrites))
+	require.NoError(t, g.WaitActivated(ctx), "no feature named is nothing to wait for")
+}
+
+func TestGate_WaitActivated_ReturnsWhenTheLastMemberAdvertises(t *testing.T) {
+	store, kv := newLeaseStore(), newMemKV()
+	store.advertise(t, 2, "n2:7000", SupportedNames()...)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), kv, store))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var notActivated *NotActivatedError
+	require.ErrorAs(t, g.WaitActivated(ctx, GuardedWrites), &notActivated, "two of three members advertise")
+
+	done := waitResult(g, 10*time.Second, GuardedWrites)
+	select {
+	case err := <-done:
+		t.Fatalf("the wait ended before the last member advertised: %v", err)
+	default:
+	}
+	store.advertise(t, 3, "n3:7000", SupportedNames()...)
+	require.NoError(t, <-done)
+	assert.True(t, kv.has(ActivationPrefix+string(GuardedWrites)), "this node recorded the activation")
+}
+
+func TestGate_WaitActivated_SeesAnActivationWrittenByAnotherNode(t *testing.T) {
+	kv := newMemKV()
+	g := newFastGate(t)
+	require.NoError(t, g.Start(context.Background(), kv, newLeaseStore()))
+	require.False(t, g.Activated(GuardedWrites))
+
+	done := waitResult(g, 10*time.Second, GuardedWrites)
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(GuardedWrites), []byte(`{}`))
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	assert.True(t, g.Activated(GuardedWrites))
+}
+
+func TestGate_WaitActivated_ContextEndNamesTheMissingFeatures(t *testing.T) {
+	kv := newMemKV()
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+string(GuardedWrites), []byte(`{}`))
+	require.NoError(t, err)
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), kv, newLeaseStore()))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err = g.WaitActivated(ctx, VectorEngine, GuardedWrites, ClusterShardIDs)
+	var notActivated *NotActivatedError
+	require.ErrorAs(t, err, &notActivated)
+	assert.Equal(t, []feature.Feature{VectorEngine, ClusterShardIDs}, notActivated.Missing)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(), string(VectorEngine))
+	assert.Contains(t, err.Error(), string(ClusterShardIDs))
+}
+
+func TestGate_WaitActivated_UnknownFeatureIsRefusedAtOnce(t *testing.T) {
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.Start(context.Background(), newMemKV(), newLeaseStore()))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := g.WaitActivated(ctx, GuardedWrites, "future-opcode")
+	var config *ConfigError
+	require.ErrorAs(t, err, &config)
+	assert.Equal(t, "feature", config.Field)
+	assert.NoError(t, ctx.Err(), "the refusal did not wait for the context")
+}
+
+func TestGate_WaitActivated_RefusalEndsTheWait(t *testing.T) {
+	kv := newMemKV()
+	g := newFastGate(t)
+	require.NoError(t, g.Start(context.Background(), kv, newLeaseStore()))
+
+	done := waitResult(g, 10*time.Second, GuardedWrites)
+	_, err := kv.PutIfAbsent(context.Background(), ActivationPrefix+"future-opcode", []byte(`{}`))
+	require.NoError(t, err)
+	err = <-done
+	var unsupported *UnsupportedFeatureError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, feature.Feature("future-opcode"), unsupported.Feature)
+	var notActivated *NotActivatedError
+	assert.False(t, errors.As(err, &notActivated), "a refusal is not a timeout")
+}
+
+func TestGate_WaitActivated_NeverStartedGateEndsWithTheContext(t *testing.T) {
+	g := newGate(t, threeNodes())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := g.WaitActivated(ctx, GuardedWrites)
+	var notActivated *NotActivatedError
+	require.ErrorAs(t, err, &notActivated)
+	assert.Equal(t, []feature.Feature{GuardedWrites}, notActivated.Missing)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
