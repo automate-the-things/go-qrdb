@@ -631,9 +631,20 @@ Every tenant other than `system` also carries a sixth built-in, `tenant-agent`
 when `!tenantid.IsSystem(tenantID)`, so it is seeded at tenant create and
 reconciled like the five. Its grant set (`registerTenantAgentGrants`) reads
 the tenant's users, roles, permissions and audit and reads and writes its KV
-data; every grant is one the tenant's Admin or Operator holds, and none is a
-role write, so under [the grant rule](#the-grant-rule) a holder can grant
-nothing. Its name is reserved in every tenant, `system` included
+data, and assigns and unassigns roles (`roles:assign`, `roles:unassign`, row
+#1877 slice 3); every grant is one the tenant's Admin or Operator holds, and
+it holds no `roles:create`, `roles:update` or `roles:delete`. The agent
+assigns and unassigns custom roles only (ruling 1876, item 436 (c)): a custom
+role passes [the grant rule](#the-grant-rule) like any other, so it may carry
+only permissions the agent holds, and every built-in role is refused, to and
+from any account, the agent's own included, with
+`*role.TenantAgentBuiltInRoleError` (`PermissionDenied`) when the caller
+holds `tenant-agent` and not `admin` in the tenant
+(`role.HoldsTenantAgentWithoutAdmin`). `validateAssignable` refuses the
+assignment, and `AuthMiddleware.AuthorizeRoleUnassignment` the removal, which
+recognises a built-in role by its canonical id (`role.SystemRoleIDs`). A
+caller that also holds `admin` is unaffected. Further agent grants (owner
+questions 2 and 3 of row #1877) are open. Its name is reserved in every tenant, `system` included
 (`systemRoleNames`). `validateAssignable` refuses the system tenant's
 would-be id, `SystemRoleID(tenantid.System, "tenant-agent")`, before it
 resolves the role, with `*role.TenantAgentScopeError`; the tenant's own copy

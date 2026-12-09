@@ -200,6 +200,12 @@ Every tenant other than `system` has the built-in `tenant-agent` role
 (`sdk.RoleNameTenantAgent`); the `system` tenant has none, and assigning
 `sdk.SystemRoleID("system", sdk.RoleNameTenantAgent)` returns
 `*sdk.RoleTenantAgentScopeError` (`InvalidArgument` on every transport).
+A caller holding `tenant-agent` and not `admin` assigns and unassigns custom
+roles only, each within its own permissions (the grant rule); its
+`AssignRole` or `UnassignRole` of any built-in role, on any account, its own
+included, returns `*sdk.RoleTenantAgentBuiltInRoleError`
+(`*role.TenantAgentBuiltInRoleError`, `PermissionDenied` on every transport;
+`Op` is `"assigned"` or `"unassigned"`) and changes nothing.
 
 ## Capability matrix — IAM groups
 

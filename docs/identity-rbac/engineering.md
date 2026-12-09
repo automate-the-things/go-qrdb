@@ -1205,7 +1205,13 @@ the status means "not found", so a bad ROLE reference reported that way would
 name the wrong subject as missing. The `ReferenceError` row sits above the
 `RoleNotFoundError` row for exactly that reason. `*role.ServiceRequiredError`
 is `Unimplemented` (501): a composition fault, not a caller error. A target
-user the gate cannot find is the ordinary `*user.UserNotFoundError`.
+user the gate cannot find is the ordinary `*user.UserNotFoundError`. A
+built-in role assigned or unassigned by a caller holding `tenant-agent` and
+not `admin` (row #1877 slice 3, ruling 1876, item 436 (c)) is
+`*role.TenantAgentBuiltInRoleError`, `PermissionDenied` (403) unlike the
+`InvalidArgument` trio above: the role exists and is assignable, the caller
+lacks the authority. `validateAssignable` raises it on assignment and
+`AuthMiddleware.AuthorizeRoleUnassignment` on removal.
 
 `pkg/auth/rbac.RBACAuthorizer.Authorize` consumes `RoleBindings` on the READ
 side. `finalizeIdentity` clears `auth.Identity.RoleBindings` and

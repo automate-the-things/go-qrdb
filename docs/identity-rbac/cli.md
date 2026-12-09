@@ -639,7 +639,10 @@ Five roles exist from bootstrap and **cannot be deleted**: `so` (Security
 Officer), `admin`, `operator`, `user` and `auditor`; `get-by-name` takes these
 names. Every tenant other than `system` also has a sixth, `tenant-agent`,
 which reads the tenant's users, roles, permissions and audit and reads and
-writes its data, and assigns no role; `qrdb roles assign` of the `system`
+writes its data, and assigns and unassigns custom roles within its own
+permissions; its `qrdb roles assign` or `unassign` of a built-in role is
+refused with "a built-in role cannot be assigned (unassigned) by a
+tenant-agent without the Admin role"; `qrdb roles assign` of the `system`
 tenant's `tenant-agent` id is refused with "the tenant-agent role is
 assignable only within a non-system tenant" (see
 [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role)).
