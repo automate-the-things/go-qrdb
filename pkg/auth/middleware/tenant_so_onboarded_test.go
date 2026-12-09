@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // ---------------------------------------------------------------------------
@@ -54,8 +55,8 @@ const onboardedSOTenant = "acme"
 // reads, so it creates the tenant by answering for it.
 type onboardedTenants struct{}
 
-func (onboardedTenants) CreateTenant(_ context.Context, id, _ string, isolation tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
-	return &tenant.TenantInfo{ID: id, IsolationType: isolation}, nil
+func (onboardedTenants) CreateTenant(ctx context.Context, id, _ string, isolation tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
+	return tenanttest.Bind(ctx, &tenant.TenantInfo{ID: id, IsolationType: isolation}, nil, opts...)
 }
 
 // mintingSigner signs each account's CSR with a certificate minted for the
@@ -115,7 +116,7 @@ func newOnboardedSOFixture(t *testing.T) *onboardedSOFixture {
 		soRealFixture: &soRealFixture{roles: roles, users: newRealUserStore(t), verifier: verifier},
 	}
 	ctx := tenant.WithTenantID(context.Background(), onboardedSOTenant)
-	f.result, err = bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{
+	f.result, err = bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    onboardedSOTenant,
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: newCSRPEM(t, "admin"),
