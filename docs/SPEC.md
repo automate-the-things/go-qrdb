@@ -206,7 +206,7 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 | maintenance | in progress | The standing maintenance row (owner ruling 1234): dependency updates, dependabot and manual, and CI configuration changes (ci.yml template adoptions, workflow fixes) are worked on `row/1708-maintenance` and land as pull requests from that branch; no `dependabot/*`, `deps/*` or `ci/*` branch lives outside it, and a branch whose commits main already carries is deleted. The row stays open and carries no Dev complete milestone, so it never gates a release. | #1708, #1851, #1852 |
 | multi-model-databases | future | A database is an independently configured multi-model container inside a tenant, with one storage choice that every engine it serves is built over. | [databases/](databases/), [vectors/](vectors/), [time-series/](time-series/), #923 |
 | object-storage-lsm | future | The object-storage LSM segment layout, proposed and pending decision. | [storage-engines/](storage-engines/), #1864 |
-| volume-pool-tenant-moves | future | Tenant moves between volume pools, in phase 2. | [volume-pools/](volume-pools/), #1865 |
+| volume-pool-tenant-moves | shipped | Tenant moves between volume pools, in phase 2. | [volume-pools/](volume-pools/), #1865 |
 | sqlite-vfs | future | go-qrdb as a SQLite storage backend through a VFS. | [sqlite-vfs/](sqlite-vfs/), #926 |
 
 ## Interfaces
