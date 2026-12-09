@@ -27,7 +27,10 @@ func (m *Manager) SetEtcdObserver(fn EtcdObserver) {
 	}
 	m.etcdObserver.Store(&etcdObserverRef{fn: fn})
 	m.databases.Range(func(_, value any) bool {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db, ok := value.(*Database)
+		if !ok {
+			return true
+		}
 		if cfg := db.ProtocolConfig().Etcd; cfg != nil && cfg.Enabled && !db.Dropping() {
 			m.observeEtcd(db.TenantID(), db.Name(), cfg)
 		}
