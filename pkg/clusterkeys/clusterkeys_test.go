@@ -828,6 +828,7 @@ func (f *releaseGapFixture) post(t *testing.T, body []byte) (int, map[string]str
 		t.Fatalf("NewRequest: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	resp, err := f.srv.Client().Do(req)
 	if err != nil {
 		t.Fatalf("POST keydelivery: %v", err)
@@ -1170,6 +1171,7 @@ func TestHandler_EvilClusterNode_RejectedAtPlacement(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
 	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{evil.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1210,6 +1212,7 @@ func TestHandler_InvalidPeerCert(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
 	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{rogue.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1960,6 +1963,7 @@ func TestHandler_CertWithoutNodeSAN_401(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{not valid json"))
 	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{notNode.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -1997,6 +2001,7 @@ func TestHandler_TrustDomainMismatch(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(body))
 	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{wrongDomain.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
@@ -2025,6 +2030,7 @@ func TestHandler_CorrectNodeSAN_Proceeds(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery",
 		strings.NewReader("{bad json"))
 	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{follower.cert}}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	rec := httptest.NewRecorder()
 	recv.Handler()(rec, req)
 
