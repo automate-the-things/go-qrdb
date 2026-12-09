@@ -94,10 +94,11 @@ var isolationPlacements = map[tenant.IsolationType]isolationPlacement{
 // names, visible to anyone who can list the directory or bucket. A tenant
 // whose contract is that its data lives under its own root and key may not
 // use them (OD-7, ruled B), as a database backend or as a raft group's state
-// storage.
-var nameVisibleBackends = map[BackendType]struct{}{
-	BackendFile:     {},
-	BackendObjstore: {},
+// storage. Each maps to the OD-7 reason its refusal carries: an object-store
+// provider also places the data outside the tenant's data root.
+var nameVisibleBackends = map[BackendType]BackendIsolationReason{
+	BackendFile:     BackendIsolationKeyNamesVisible,
+	BackendObjstore: BackendIsolationKeyNamesVisibleDataOutsideRoot,
 }
 
 // raftStateStorages are the stores a raft binding's state machine may run
@@ -329,8 +330,8 @@ func refuseNameVisible(name string, backend BackendType, isolation tenant.Isolat
 	if !isolationPlacements[isolation].tenantRoot {
 		return nil
 	}
-	if _, visible := nameVisibleBackends[backend]; visible {
-		return &BackendIsolationConflictError{Name: name, Backend: backend, Isolation: string(isolation)}
+	if reason, visible := nameVisibleBackends[backend]; visible {
+		return &BackendIsolationConflictError{Name: name, Backend: backend, Isolation: string(isolation), Reason: reason}
 	}
 	return nil
 }

@@ -101,6 +101,15 @@ func TestDatabaseService_CreateForTenant_ObjstoreIsolationRefused(t *testing.T) 
 			if conflict.Backend != database.BackendObjstore || conflict.Isolation != string(isolation) || conflict.Name != "objs-db" {
 				t.Errorf("conflict = %+v, want objstore / %s / objs-db", conflict, isolation)
 			}
+			// OD-7 (ruling 1888 QR-9e): both reasons for a tenant with a
+			// root; the node-key seal for a barrier tenant.
+			wantReason := database.BackendIsolationKeyNamesVisibleDataOutsideRoot
+			if isolation == tenant.IsolationBarrier {
+				wantReason = database.BackendIsolationNotSealedUnderTenantKey
+			}
+			if conflict.Reason != wantReason {
+				t.Errorf("conflict.Reason = %q, want %q", conflict.Reason, wantReason)
+			}
 			if *quotaChecks != 0 {
 				t.Errorf("quota checked %d times before the refusal, want 0", *quotaChecks)
 			}

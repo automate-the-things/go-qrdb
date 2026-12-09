@@ -266,7 +266,7 @@ database's barrier layers on its own binding, which is its data path.
 | a per-database barrier on `backend: memory` | `database.BarrierRequiresPersistentBackendError` | nothing is at rest to encrypt; the barrier would be decorative |
 | etcd protocol on a non-raft backend | `database.EtcdRequiresRaftBackendError` | etcd's revision counter needs a replicated log |
 | `data_dir` outside the tenant's data root (volume, raft tenants) | `database.DataDirOutsideTenantRootError` | the tenant's contract is that its data lives under its root |
-| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError` (OD-7) | those backends expose key names outside the tenant's encryption |
+| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError` (OD-7), `Reason` `KEY_NAMES_VISIBLE` (file) or `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` (objstore) | those backends expose key names outside the tenant's encryption; `objstore` also places the data outside the tenant's data root |
 | any backend while the tenant's or the database's barrier is sealed | `service.BarrierSealedError` at request time | fail closed |
 
 A non-replicated backend in a multi-node cluster is **not** refused (OD-2): the catalog records its owning node and every other node forwards its
@@ -1865,7 +1865,15 @@ creating them; both are prefixes in the shared system shard.
 encrypted on every backend. Pebble encrypts whole files, keys included. The file
 backend's keys are file names and objstore's are object names, so key names are
 visible to anyone who can list the directory or bucket. A remote object-store
-provider also places data outside the tenant's data root.
+provider also places data outside the tenant's data root. So `file` has one
+reason against a tenant with its own root (key names leak) and `objstore`
+has two (key names leak, and the data leaves the tenant's root). The
+refusal names every reason that applies, in its message and in its typed
+`Reason` field (`KEY_NAMES_VISIBLE` for `file`,
+`KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` for `objstore`), which every
+transport carries to the client as the metadata `reason` of the structured
+refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
+1888, QR-9e).
 - A: accept and document it, for every isolation mode.
 - B: refuse `file` and `objstore` for volume and raft tenants, whose contract is
   that their data lives under their root and their key; allow them, documented,

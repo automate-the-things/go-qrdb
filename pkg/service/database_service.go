@@ -1761,7 +1761,11 @@ func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.Isola
 	if cfg.Backend != database.BackendObjstore || isolation == tenant.IsolationPrefix {
 		return nil
 	}
-	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation)}
+	reason := database.BackendIsolationKeyNamesVisibleDataOutsideRoot
+	if isolation == tenant.IsolationBarrier {
+		reason = database.BackendIsolationNotSealedUnderTenantKey
+	}
+	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation), Reason: reason}
 }
 
 // resolveTenantDataRoot resolves an IsolationVolume / IsolationRaft
