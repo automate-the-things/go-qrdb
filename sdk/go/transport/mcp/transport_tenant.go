@@ -409,7 +409,6 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 		"allow_dedicated_raft":         req.Entitlements.AllowDedicatedRaft,
 		"allow_volume_storage":         req.Entitlements.AllowVolumeStorage,
 		"allow_system_managed_barrier": req.Entitlements.AllowSystemManagedBarrier,
-		"allow_dedicated_wal":          req.Entitlements.AllowDedicatedWAL,
 		"allow_sqlite_vfs":             req.Entitlements.AllowSQLiteVFS,
 		"allowed_barrier_modes":        strings.Join(req.Entitlements.AllowedBarrierModes, ","),
 	}

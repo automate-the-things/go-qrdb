@@ -514,15 +514,11 @@ type DatabaseConfig struct {
 	// actual multi-node placement is performed by a later stage; this stage
 	// carries, validates, and quota-meters the value.
 	Replicas int `yaml:"replicas,omitempty"      json:"replicas,omitempty"`
-	// DedicatedWAL opts a dedicated-raft (IsolationRaft) database into a
-	// per-tenant-KEY WAL: its Raft log is written to a dedicated WAL store
-	// barrier-encrypted under the owning tenant's barrier instead of the shared
-	// system-barrier WAL (4d Option C). It is meaningful only for raft-backed
-	// databases and is gated by the dedicated_wal entitlement plus the
-	// MaxDedicatedWALGroups quota; when either refuses, the create fails with
-	// that error rather than falling back to the shared WAL. For any other
-	// backend the service clears the flag, so it is neither persisted nor
-	// metered.
+	// DedicatedWAL records that the database's Raft log is written to a WAL
+	// store barrier-encrypted under the owning tenant's barrier rather than the
+	// node WAL. Every raft-backed tenant database is on such a WAL (row 1729),
+	// so the service sets it from the backend and ignores the caller's value;
+	// for any other backend it is cleared.
 	DedicatedWAL bool                      `yaml:"dedicated_wal,omitempty" json:"dedicated_wal,omitempty"`
 	Raft         *DatabaseRaftConfig       `yaml:"raft"                    json:"raft,omitempty"`
 	Barrier      *DatabaseBarrierConfig    `yaml:"barrier"                 json:"barrier,omitempty"`
