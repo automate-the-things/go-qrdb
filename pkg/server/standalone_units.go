@@ -569,7 +569,7 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 // brought a self-managed tenant's carried keyring onto a node holding no
 // barrier for it: the keyring imported, but only the tenant's own
 // credential unseals the barrier, and the restore carries none.
-var ErrTenantKeyringSealed = errors.New("the tenant's carried keyring is imported sealed: only the tenant's own credential unseals it")
+var ErrTenantKeyringSealed = errors.New("the tenant's carried keyring is imported sealed: only the credential it was sealed under unseals it, and a restore takes none")
 
 // ImportTenantKeyring implements service.StandaloneTenantKeyrings (ruling
 // 1888). On a node holding no barrier for unit's tenant, the tenant's id
