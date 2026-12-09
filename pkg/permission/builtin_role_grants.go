@@ -458,9 +458,13 @@ func registerOperatorGrants() {
 		// Index
 		IndexCreate, IndexDrop,
 		IndexQuery, IndexScan,
-		// TimeSeries
+		// TimeSeries. Write point, rich query, retention read and metric
+		// listing are the Operator's too, so the tenant-agent holds them
+		// within the rule that it holds nothing the tenant's Admin,
+		// Operator or Auditor lacks (owner ruling 1888, QR-10b).
 		TSWrite, TSWriteBatch,
 		TSQuery, TSAggregate,
+		TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
 		// Vector
 		VectorNamespaceCreate, VectorNamespaceUpdate, VectorNamespaceDelete,
 		VectorNamespaceList, VectorNamespaceInfo,
@@ -700,7 +704,7 @@ func init() {
 // registerTenantAgentGrants registers the tenant-agent role's grant set
 // (row #1877, slice 1): read the tenant's users, roles, permissions and
 // audit, and read and write its data. Every member is held by the built-in
-// Admin or Operator, and none is cross-scope, tenant-only, seal, barrier,
+// Admin, Operator or Auditor (owner ruling 1888, QR-10b), and none is cross-scope, tenant-only, seal, barrier,
 // cluster, volume-pool, tenant, ceremony or key permission.
 //
 // roles:assign and roles:unassign (slice 3, ruling 1876 item 436) let the
@@ -718,8 +722,9 @@ func registerTenantAgentGrants() {
 		// only, under role-grant-rule. pkg/role and pkg/auth/middleware
 		// refuse every built-in role to a holder without Admin.
 		RolesAssign, RolesUnassign,
-		// Audit (read)
-		AuditRead, AuditQuery,
+		// Audit (read, and the stream the tenant's Auditor holds; owner
+		// ruling 1888, QR-10b)
+		AuditRead, AuditQuery, AuditStream,
 		// Data (read and write). SQL statements on tables need nothing
 		// more: the ad-hoc SQL surface is authorized as kv:range on every
 		// transport, and CREATE/DROP DATABASE need databases:create and
@@ -739,8 +744,10 @@ func registerTenantAgentGrants() {
 		MVCCPutWithLease,
 		// Index (query and scan)
 		IndexQuery, IndexScan,
-		// Time series (read and write)
+		// Time series (read and write); write point, rich query,
+		// retention read and metric listing (owner ruling 1888, QR-10b)
 		TSWrite, TSWriteBatch, TSQuery, TSAggregate,
+		TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
 		// Vector data: upsert, get, delete, metadata, search and list
 		VectorUpsert, VectorGet, VectorDelete,
 		VectorBatchUpsert, VectorBatchDelete, VectorList,
