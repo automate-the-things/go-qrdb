@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net"
 	"os"
@@ -15,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // offlineUnsealPassphrase is the passphrase the sealed data directories of
@@ -220,6 +224,186 @@ func TestBootRestore_SealedNodeRefusesWithoutGoodCredentials(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// emptyNodeBootstrap is the material a boot restore onto an empty data
+// directory reads: the node's TLS (the operator's CA, by file), an admin
+// certificate that CA issued, and the SO and user PIN files.
+type emptyNodeBootstrap struct {
+	caFile, certFile, keyFile string
+	adminCertFile             string
+	soPINFile, userPINFile    string
+}
+
+// newEmptyNodeBootstrap writes a CA and node certificate for the daemon to
+// load from --tls-*-file, and an admin certificate for the system tenant's
+// admin issued from that same CA, beside the two PIN files.
+func newEmptyNodeBootstrap(t *testing.T) emptyNodeBootstrap {
+	t.Helper()
+	dir := t.TempDir()
+	bundle, err := generateCATLS()
+	if err != nil {
+		t.Fatalf("generate the node's CA: %v", err)
+	}
+	caBlock, _ := pem.Decode(bundle.CACertPEM)
+	keyBlock, _ := pem.Decode(bundle.CAKeyPEM)
+	if caBlock == nil || keyBlock == nil {
+		t.Fatal("the generated CA material holds no PEM block")
+	}
+	caCert, err := x509.ParseCertificate(caBlock.Bytes)
+	if err != nil {
+		t.Fatalf("parse the CA certificate: %v", err)
+	}
+	caKey, err := x509.ParseECPrivateKey(keyBlock.Bytes)
+	if err != nil {
+		t.Fatalf("parse the CA key: %v", err)
+	}
+	adminCertPEM, _, err := clustertls.GenerateClientCert(caCert, caKey, qrdbconfig.DefaultClusterTrustDomain, tenantid.System, "admin", clustertls.ClientValidity)
+	if err != nil {
+		t.Fatalf("issue the admin certificate: %v", err)
+	}
+	b := emptyNodeBootstrap{
+		caFile:        filepath.Join(dir, "ca.pem"),
+		certFile:      filepath.Join(dir, "node-cert.pem"),
+		keyFile:       filepath.Join(dir, "node-key.pem"),
+		adminCertFile: filepath.Join(dir, "admin-cert.pem"),
+		soPINFile:     filepath.Join(dir, "so.pin"),
+		userPINFile:   filepath.Join(dir, "user.pin"),
+	}
+	for path, data := range map[string][]byte{
+		b.caFile:        bundle.CACertPEM,
+		b.certFile:      bundle.CertPEM,
+		b.keyFile:       bundle.KeyPEM,
+		b.adminCertFile: adminCertPEM,
+		b.soPINFile:     []byte("boot-restore-so-pin"),
+		b.userPINFile:   []byte("boot-restore-user-pin"),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	return b
+}
+
+// apply points f at the material; the admin certificate only when withCert.
+func (b emptyNodeBootstrap) apply(f *startFlags, withCert bool) {
+	f.tlsCAFile, f.tlsCertFile, f.tlsKeyFile = b.caFile, b.certFile, b.keyFile
+	if withCert {
+		f.restoreAdminCertFile = b.adminCertFile
+	}
+	f.restoreSOPINFile, f.restoreUserPINFile = b.soPINFile, b.userPINFile
+}
+
+// TestBootRestore_EmptyDataDirBootstrapsOfflineBeforeAnyListener boots a
+// restore onto an empty data directory: the barrier is initialized from
+// --unseal-credentials-file and the bootstrap ceremony binds the operator's
+// admin certificate, issued from the node's CA, before the restore; no port
+// is bound until the restore has ended, and the restored node serves.
+func TestBootRestore_EmptyDataDirBootstrapsOfflineBeforeAnyListener(t *testing.T) {
+	backupDir, keyDir, _ := seedBootRestoreBackup(t)
+	dataDir := t.TempDir()
+	material := newEmptyNodeBootstrap(t)
+	credentials := writeUnsealCredentials(t, offlineUnsealPassphrase)
+	window := noSealedWindow(t)
+
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	var f *startFlags
+	bound := func(when string) {
+		host := resolveNoiseHost(f)
+		for name, port := range map[string]int{"admin": f.adminPort, "grpc": f.grpcPort, "noise": f.bootstrapNoisePort} {
+			if tcpBound(host, port) {
+				t.Errorf("%s: the %s port %d is bound before the restore ended", when, name, port)
+			}
+		}
+	}
+
+	prevFault, prevDone, prevUnsealed := bootRestoreFault, bootRestoreDone, barrierUnsealed
+	t.Cleanup(func() {
+		bootRestoreFault, bootRestoreDone, barrierUnsealed = prevFault, prevDone, prevUnsealed
+	})
+	bootRestoreFault = func() error { record("trail-open"); return nil }
+	barrierUnsealed = func() { bound("unsealed"); record("unsealed") }
+	bootRestoreDone = func() { bound("restore-complete"); record("restore-complete") }
+	serving := servingHook(t)
+	inner := serverServing
+	serverServing = func() {
+		record("serving")
+		inner()
+	}
+
+	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+		f = standaloneStartFlags(dataDir, p, "")
+		f.sealConfig = sealedSystemConfig()
+		f.backupDir, f.backupKeyDir, f.restoreBackupID = backupDir, keyDir, "boot"
+		f.unsealCredentialsFile = credentials
+		material.apply(f, true)
+		return runStartLaunch(t, f, hookFired(serving))
+	})
+	if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+		t.Fatalf("empty-node boot restore = %v, want a node that serves and stops cleanly", err)
+	}
+	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+
+	if window.Load() {
+		t.Fatal("the sealed-window unseal listener opened during an empty-node boot restore")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"trail-open", "unsealed", "restore-complete", "serving"}; !reflect.DeepEqual(events, want) {
+		t.Fatalf("boot events = %v, want %v", events, want)
+	}
+}
+
+// TestBootRestore_EmptyDataDirRefusesWithoutAdminCert refuses a boot
+// restore onto an empty data directory that names no admin certificate,
+// naming --restore-admin-cert-file, before the barrier is initialized and
+// before any port is bound.
+func TestBootRestore_EmptyDataDirRefusesWithoutAdminCert(t *testing.T) {
+	backupDir, keyDir, _ := seedBootRestoreBackup(t)
+	dataDir := t.TempDir()
+	material := newEmptyNodeBootstrap(t)
+	window := noSealedWindow(t)
+	var unsealed atomic.Bool
+	prevUnsealed := barrierUnsealed
+	t.Cleanup(func() { barrierUnsealed = prevUnsealed })
+	barrierUnsealed = func() { unsealed.Store(true) }
+
+	p, err := drawDaemonPorts()
+	if err != nil {
+		t.Fatalf("draw ports: %v", err)
+	}
+	f := standaloneStartFlags(dataDir, p, "")
+	f.sealConfig = sealedSystemConfig()
+	f.backupDir, f.backupKeyDir, f.restoreBackupID = backupDir, keyDir, "boot"
+	f.unsealCredentialsFile = writeUnsealCredentials(t, offlineUnsealPassphrase)
+	material.apply(f, false)
+	err = runStartUntilExit(t, f)
+
+	var target *BootRestoreBootstrapFlagRequiredError
+	if !errors.As(err, &target) || target.BackupID != "boot" || target.Flag != "--restore-admin-cert-file" {
+		t.Fatalf("runStart = %v (%T), want *BootRestoreBootstrapFlagRequiredError for --restore-admin-cert-file", err, err)
+	}
+	if !strings.Contains(err.Error(), "--restore-admin-cert-file is not set") {
+		t.Fatalf("refusal %q does not name --restore-admin-cert-file as the missing flag", err)
+	}
+	if window.Load() {
+		t.Fatal("the refused boot restore opened the sealed-window unseal listener")
+	}
+	if unsealed.Load() {
+		t.Fatal("the refused boot restore reported the barrier unsealed")
+	}
+	host := resolveNoiseHost(f)
+	for name, port := range map[string]int{"admin": f.adminPort, "grpc": f.grpcPort, "noise": f.bootstrapNoisePort} {
+		if tcpBound(host, port) {
+			t.Errorf("the %s port %d is bound after a refused boot restore", name, port)
+		}
 	}
 }
 
