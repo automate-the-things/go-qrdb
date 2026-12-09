@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build qrdb_upgrade_probe
+//go:build qrdb_upgrade_probe && !qrdb_upgrade_gap
 
 package wire
 
@@ -23,6 +23,6 @@ package wire
 // Protocols documents) while two N+1 nodes negotiate the newer name.
 const ProtocolV4Probe = "qrdb-quic/4-probe"
 
-func init() {
-	Protocols = []string{ProtocolV4Probe, ProtocolV3}
-}
+// buildProtocols is the synthetic N+1 list: its own identifier first, then
+// the release's.
+var buildProtocols = []string{ProtocolV4Probe, ProtocolV3}

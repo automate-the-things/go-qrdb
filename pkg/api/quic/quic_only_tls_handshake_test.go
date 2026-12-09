@@ -153,13 +153,13 @@ func TestQUICListener_RefusesGapProtocolWithAlert120(t *testing.T) {
 	}
 
 	// The same listener still serves the current protocol.
-	ok, err := dialALPN(addr, bundle.clientCfg, wire.Protocols...)
+	ok, err := dialALPN(addr, bundle.clientCfg, wire.Protocols()...)
 	if err != nil {
 		t.Fatalf("dial offering wire.Protocols: %v", err)
 	}
 	defer func() { _ = ok.CloseWithError(0, "test done") }()
-	if got := ok.ConnectionState().TLS.NegotiatedProtocol; got != wire.Protocols[0] {
-		t.Fatalf("negotiated %q, want %q", got, wire.Protocols[0])
+	if got := ok.ConnectionState().TLS.NegotiatedProtocol; got != wire.Protocols()[0] {
+		t.Fatalf("negotiated %q, want %q", got, wire.Protocols()[0])
 	}
 }
 
