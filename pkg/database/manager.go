@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
 const (
@@ -67,7 +69,43 @@ const (
 // defense-in-depth complement to -- not a substitute for -- the exhaustive
 // per-database collision check in validateDataDir, which is what actually
 // prevents one database's DataDir from being pointed at another's.
-var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta"}
+var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta",
+	// The node's own control-plane stores, one per storage engine.
+	"pebble", "file", "vector", "objstore",
+	// The default local object store's commit-journal sibling.
+	"objstore.journal",
+	// The objstore backend's local Pebble state and its object cache.
+	"objstore-lsm", "objstore-lsm-cache"}
+
+// ReservedRootsReporter is implemented by a BackendFactory that knows node
+// stores at the paths storage opens them (the write-ahead log directory, a
+// local object store, its physical root and its commit-journal sibling). The
+// Manager refuses a database data directory overlapping any of them, and never
+// removes one. An error means a store's location cannot be resolved; the
+// Manager then refuses the data directory (fail closed).
+type ReservedRootsReporter interface {
+	ReservedRoots() ([]string, error)
+}
+
+// TenantHomeRoot is one known tenant's home directory on this node: the
+// directory holding its home store, its barrier metadata and its databases'
+// default stores.
+type TenantHomeRoot struct {
+	TenantID string
+	Root     string
+}
+
+// TenantHomeRootsReporter is implemented by a BackendFactory that knows the
+// home directory of every tenant on this node -- the default
+// <dataDir>/tenants/<id> and a volume-pool tenant's data root -- whether or
+// not the tenant is sealed and whether or not it has databases. No
+// database's data directory may equal or contain any tenant's home, nor lie
+// inside another tenant's home: a drop removes the directory it owns, and
+// that would take the tenant's IAM and barrier store with it. An error
+// means a home cannot be located, and the data directory is refused.
+type TenantHomeRootsReporter interface {
+	TenantHomeRoots() ([]TenantHomeRoot, error)
+}
 
 // Manager manages the lifecycle of all databases. It creates isolated
 // storage directories for each database and provides CRUD operations.
@@ -83,6 +121,11 @@ var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "syst
 // A database's DatabaseMeta is its record in the replicated Catalog, not a
 // file under its directory.
 type Manager struct {
+	// raftReplicas names the replica nodes of a backend: raft database's
+	// own Raft group for the binding block; unset, no nodes are reported
+	// (see SetRaftReplicaNodes).
+	raftReplicas atomic.Pointer[RaftReplicaNodes]
+
 	logger    *slog.Logger
 	dataDir   string
 	databases sync.Map // dbKey -> *Database
@@ -119,6 +162,52 @@ type Manager struct {
 	// teardown must not interleave with either. The channel is closed when
 	// the claim is released, for a drop waiting to take it (awaitClaim).
 	inFlight sync.Map // dbKey -> chan struct{}
+
+	// createRoots holds the data roots of every create in flight, from
+	// before its root checks until it commits or rolls back
+	// (reserveCreateRoots). The root checks see only committed databases;
+	// without it a create of /x and one of /x/child could both pass them,
+	// and the rollback of the one that then failed its post-open check
+	// would remove the other's committed store. Guarded by createRootsMu.
+	createRootsMu sync.Mutex
+	createRoots   map[*createRootReservation]struct{}
+
+	// createFence is read-held by every create from its start to its
+	// return; FenceCreates write-locks it to wait out the creates in
+	// flight and set createsFenced, which refuses every later create until
+	// the fence is released. An encryption migration enumerates the
+	// database stores under the fence, so no store is created after the
+	// listing and left unmigrated. createsFenced is guarded by createFence.
+	createFence   sync.RWMutex
+	createsFenced bool
+}
+
+// FenceCreates refuses every database create that starts after it returns
+// (*CreatesFencedError) until release is called, and returns only once
+// every create already in flight has finished, committed or rolled back.
+// release is idempotent. A nil manager fences nothing.
+func (m *Manager) FenceCreates() (release func()) {
+	if m == nil {
+		return func() {}
+	}
+	m.createFence.Lock()
+	m.createsFenced = true
+	m.createFence.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.createFence.Lock()
+			m.createsFenced = false
+			m.createFence.Unlock()
+		})
+	}
+}
+
+// createRootReservation is the set of canonical data roots one in-flight
+// create holds (see Manager.createRoots).
+type createRootReservation struct {
+	key   dbKey
+	roots []string
 }
 
 // dbKey identifies a database on this node: its owning tenant, normalized,
@@ -166,6 +255,35 @@ func WithBackendFactory(f BackendFactory) ManagerOption {
 	return func(m *Manager) {
 		m.factory = f
 	}
+}
+
+// SetBackendFactory installs the factory every later open uses, for a
+// node that can build its factory only after the Manager exists (the
+// standalone start builds the binding factory once the node encryptor is
+// up). It is refused with a *BackendFactoryInUseError while the Manager
+// holds any open database: a database already opened through the old
+// factory would otherwise be closed and reopened through different stores.
+// A nil f keeps the current factory and returns nil. On success the
+// replaced factory is closed and its Close error returned. It must be
+// called before the Manager is shared with concurrent callers.
+func (m *Manager) SetBackendFactory(f BackendFactory) error {
+	if f == nil {
+		return nil
+	}
+	open := 0
+	m.databases.Range(func(_, _ any) bool {
+		open++
+		return true
+	})
+	if open > 0 {
+		return &BackendFactoryInUseError{Open: open}
+	}
+	old := m.factory
+	m.factory = f
+	if old == nil {
+		return nil
+	}
+	return old.Close()
 }
 
 // WithBarrierManager sets the DatabaseBarrierManager for barrier operations.
@@ -250,7 +368,7 @@ func (m *Manager) SetBarrierManager(bm *DatabaseBarrierManager) {
 		// calls (e.g. a cluster migration rebuilding the registry against a
 		// new root key) idempotent instead of nesting BarrierBackend
 		// wrappers.
-		db.setActiveBackend(NewBarrierBackend(db.rawDataBackend(), encryptor))
+		db.setActiveBackend(layerDatabaseBarrier(db.rawDataBackend(), encryptor))
 		db.setBarrierMetaBackend(barrierMetaBackend)
 		db.SetBarrierEnabled(true)
 		db.SetStatus(StatusSealed)
@@ -282,6 +400,10 @@ func (m *Manager) CreateWithCredentials(ctx context.Context, cfg DatabaseConfig,
 // dropped tombstone to absent, which is live for the empty incarnation; a
 // marker holding a live incarnation -- the name created through the API on
 // some node -- refuses the provisioning with *AlreadyExistsError.
+//
+// In raft mode (SetLocalNode) the database is held by the node whose
+// provisioning recorded it; on every other node Provision answers
+// *placement.NotAReplicaError naming that owner, and opens nothing.
 func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database, error) {
 	// A provisioned database is created on every node independently, so a
 	// raft one would need a shard ID every node agrees on without a claim,
@@ -313,10 +435,17 @@ func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database,
 // create is CreateWithCredentials and Provision. shared selects the empty,
 // node-shared incarnation (see Provision).
 func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Credentials, shared bool) (*Database, error) {
+	// Held to the end of the create, so FenceCreates waits for it.
+	m.createFence.RLock()
+	defer m.createFence.RUnlock()
+	if m.createsFenced {
+		return nil, &CreatesFencedError{Name: cfg.Name, TenantID: cfg.TenantID}
+	}
 	// The node's defaults are filled in once, here, and recorded with the
 	// rest of the config; opening the database never consults them again.
-	// Boot provisioning (shared) never synthesizes a raft block: see fillFor.
-	m.defaults.fillFor(&cfg, !shared)
+	// A raft database always records a raft block (see fill), boot
+	// provisioning included, so it runs its own group.
+	m.defaults.fill(&cfg)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -324,8 +453,34 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err != nil {
 		return nil, err
 	}
+	// Held before any root check and through the rollback: a create whose
+	// root overlaps an in-flight create of another name cannot pass its
+	// checks before that create commits, nor lose its directories to that
+	// create's rollback.
+	release, err := m.reserveCreateRoots(cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := m.validateDataDir(cfg.TenantID, cfg.Name, cfg.DataDir); err != nil {
 		return nil, err
+	}
+	// validateDataDir sees only the databases open here; the catalog holds
+	// every tenant's, the unopened ones included.
+	if err := m.recordRootConflict(ctx, keyFor(cfg.TenantID, cfg.Name), cfg.Name, cfg.DataDir); err != nil {
+		return nil, err
+	}
+	// The root the factory resolves for this database, a raft group's included.
+	if resolver, ok := m.factory.(RecordRootResolver); ok {
+		root, rerr := resolver.RecordRoot(cfg)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if root != cfg.DataDir {
+			if err := m.recordRootConflict(ctx, keyFor(cfg.TenantID, cfg.Name), cfg.Name, root); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// An objstore database needs the node's opener; without one it is
 	// refused here, before the catalog or a directory is written.
@@ -414,8 +569,20 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := undo.mkdirAll(dbDir); err != nil {
 		return nil, &OpenError{Name: cfg.Name, Err: err}
 	}
-	if err := undo.mkdirAll(dataDir); err != nil {
-		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
+	// An explicit data directory that already exists is adopted, not owned:
+	// the database never writes in it directly, because Drop could not tell
+	// its files from ones put there later by anyone else. It gets a store
+	// directory of its own inside the root, recorded durably before it is
+	// made (claimAdoptedRoot), and that directory is the database's
+	// data_dir from here on: the catalog record, the binding and every
+	// node open the store there, and Drop removes only it.
+	if cfg.DataDir != "" && !cfg.DataDirDefault {
+		storeDir, err := m.claimAdoptedRoot(dbDir, dataDir, cfg.Name)
+		if err != nil {
+			return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
+		}
+		cfg.DataDir = storeDir
+		dataDir = storeDir
 	}
 
 	// Default mode for backward compat.
@@ -438,7 +605,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// dropping. The record is created only where none exists, so of two
 	// nodes creating one name, one is refused here.
 	meta := metaFromConfig(cfg, false, incarnation)
-	meta.OwnerNode = m.ownerFor(cfg, shared)
+	meta.OwnerNode = m.ownerFor(cfg)
 	if err := cat.Create(ctx, meta); err != nil {
 		// A write that may have committed is settled first: rolling back
 		// around a record it left would orphan the name. A record that
@@ -448,10 +615,47 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 			if serr := undo.settleCatalog(ctx, cat, incarnation, err); serr != nil {
 				return nil, serr
 			}
+			// Settled: no record of this create survives, so the root
+			// claim the catalog kept for it is released.
+			if rel, ok := cat.(createClaimReleaser); ok {
+				relCtx, cancel := DropRollbackContext(ctx)
+				rerr := rel.ReleaseCreateClaim(relCtx, meta)
+				cancel()
+				if rerr != nil {
+					return nil, errors.Join(err, rerr)
+				}
+			}
 		}
 		return nil, undo.run(ctx, err)
 	}
 	undo.catalog, undo.incarnation = cat, incarnation
+	// The catalog numbered this create (DatabaseMeta.Generation); read the
+	// record back for it. A failed read leaves generation 0 in this node's
+	// memory only: the record holds the number and every open reads it.
+	if recorded, gerr := cat.Get(ctx, meta.TenantID, meta.Name); gerr == nil && recorded.Incarnation == meta.Incarnation {
+		meta.Generation = recorded.Generation
+	} else if gerr != nil {
+		m.logger.Debug("database generation not read back",
+			slog.String("tenant", meta.TenantID),
+			slog.String("name", meta.Name),
+			slog.String("error", gerr.Error()))
+	}
+
+	// The store root is made only now, once the catalog has durably
+	// numbered this create (invariant D3, docs/plans/923.md): a root never
+	// exists that no generation accounts for, so a name created again after
+	// a drop never opens a directory an earlier generation left.
+	if err := undo.mkdirAll(dataDir); err != nil {
+		return nil, undo.run(ctx, &OpenError{Name: cfg.Name, Err: err})
+	}
+
+	// A database materialized in a store of its own opens it at its binding
+	// root, and maybe an external write-ahead log, outside dbDir; both are
+	// made here so a failure at any later step removes them. A root that
+	// existed before the call is kept (mkdirAll records only what it made).
+	if err := m.recordBindingDirs(undo, cfg); err != nil {
+		return nil, undo.run(ctx, err)
+	}
 
 	// Open storage backend via factory.
 	backend, err := m.factory.Create(cfg, dataDir)
@@ -459,6 +663,12 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		return nil, undo.run(ctx, err)
 	}
 	undo.backends = append(undo.backends, backend)
+	if err := m.backendRootConflict(keyFor(cfg.TenantID, cfg.Name), cfg.Name, backend); err != nil {
+		return nil, undo.run(ctx, err)
+	}
+	if err := m.ownedRecordRootConflict(ctx, keyFor(cfg.TenantID, cfg.Name), cfg.Name, backend); err != nil {
+		return nil, undo.run(ctx, err)
+	}
 	if cfg.Backend == BackendObjstore && m.objstore != nil {
 		// The store's bucket objects outlive its directory: a later
 		// failure destroys them after the backend is closed.
@@ -488,7 +698,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		if encryptor == nil {
 			return nil, undo.run(ctx, &BarrierEncryptorUnavailableError{Name: cfg.Name})
 		}
-		dataBackend = NewBarrierBackend(backend, encryptor)
+		dataBackend = layerDatabaseBarrier(backend, encryptor)
 	}
 
 	db := NewDatabase(cfg, dataBackend, dataDir)
@@ -506,6 +716,8 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	}
 	db.incarnation = incarnation
 	db.ownerNode = meta.OwnerNode
+	db.binding = m.describeBinding(meta)
+	db.bindingNodes = m.bindingNodesFor(meta, db.binding)
 
 	// Mark the new incarnation live in the store holding the database's
 	// data. This is the LAST fallible step before the database becomes
@@ -611,27 +823,8 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		dataDir = meta.DataDir
 	}
 
-	// Default missing mode to embedded for backward compat.
-	mode := meta.Mode
-	if mode == "" {
-		mode = ModeEmbedded
-	}
-
-	cfg := DatabaseConfig{
-		TenantID:     meta.TenantID,
-		Name:         meta.Name,
-		Backend:      meta.Backend,
-		Protocol:     meta.Protocol,
-		DataDir:      meta.DataDir,
-		Mode:         mode,
-		StorageCodec: meta.StorageCodec,
-		Replicas:     meta.Replicas,
-		DedicatedWAL: meta.DedicatedWAL,
-		Raft:         meta.Raft,
-		Barrier:      meta.Barrier,
-		Connection:   meta.Connection,
-		SQL:          meta.SQL,
-	}
+	// A missing mode defaults to embedded (configFromMeta).
+	cfg := configFromMeta(meta)
 	if meta.Barrier != nil && meta.Barrier.Enabled && !cfg.HasDedicatedStore() {
 		return nil, &SharedStoreBarrierUnsupportedError{Name: name, Backend: cfg.Backend}
 	}
@@ -655,10 +848,24 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		return nil, err
 	}
 
-	// Open storage backend via factory.
+	// Open storage backend via factory. A record a drop fenced may hold a
+	// store the drop had started removing, which no longer opens: it opens
+	// as a remnant (dropRemnant) that serves nothing, so the drop can be
+	// retried to completion (invariant D2, docs/plans/923.md).
 	backend, err := m.factory.Create(cfg, dataDir)
+	remnant := false
 	if err != nil {
-		return nil, err
+		if !meta.Dropping {
+			return nil, err
+		}
+		backend, err = m.newDropRemnant(cfg, err)
+		if err != nil {
+			return nil, err
+		}
+		remnant = true
+	}
+	if err := m.backendRootConflict(key, name, backend); err != nil {
+		return nil, errors.Join(err, backend.Close())
 	}
 
 	// Register the per-database barrier when enabled and wrap the
@@ -669,7 +876,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	// bootstrap metadata lives in a separate dedicated backend.
 	dataBackend := backend
 	var barrierMetaBackend Backend
-	if meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
+	if !remnant && meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
 		barrierMetaBackend, err = m.openBarrierMetaBackend(dbDir, name)
 		if err != nil {
 			_ = backend.Close()
@@ -687,7 +894,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 			_ = barrierMetaBackend.Close()
 			return nil, &BarrierEncryptorUnavailableError{Name: name}
 		}
-		dataBackend = NewBarrierBackend(backend, encryptor)
+		dataBackend = layerDatabaseBarrier(backend, encryptor)
 	}
 
 	db := NewDatabase(cfg, dataBackend, dataDir)
@@ -696,9 +903,13 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	}
 
 	// Mark barrier-enabled databases as sealed until explicitly unsealed.
-	if meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
+	if !remnant && meta.Barrier != nil && meta.Barrier.Enabled && m.barrierMgr != nil {
 		db.SetBarrierEnabled(true)
 		db.SetStatus(StatusSealed)
+	}
+	// A remnant has no open store: the drop's retry has nothing to close.
+	if remnant {
+		db.SetStatus(StatusClosed)
 	}
 
 	// A node that opens a record with a Drop's fence still set
@@ -714,6 +925,8 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	}
 	db.incarnation = meta.Incarnation
 	db.ownerNode = meta.OwnerNode
+	db.binding = m.describeBinding(meta)
+	db.bindingNodes = m.bindingNodesFor(meta, db.binding)
 
 	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
 		// Another goroutine opened it concurrently.
@@ -908,6 +1121,18 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	}
 	defer m.dropping.Delete(key)
 
+	// A store root that equals or contains another registered database's
+	// root is never removed: the drop is refused before anything is fenced
+	// or deleted.
+	if err := m.backendRootConflict(key, name, db.rawBackend); err != nil {
+		return &DropError{Name: name, Err: err}
+	}
+	// The same against every catalog record, opened here or not: a tenant
+	// whose databases this node has not opened still has its data there.
+	if err := m.ownedRecordRootConflict(ctx, key, name, db.rawBackend); err != nil {
+		return &DropError{Name: name, Err: err}
+	}
+
 	// 0. Fence: refuse every new caller before the data they would touch
 	//    starts being reclaimed (go-qrdb#482). The IN-MEMORY flag is set
 	//    FIRST, so loadDatabase -- the seam every Update*/Get resolution
@@ -935,6 +1160,7 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		db.SetDropping(false)
 		return &LocalFenceError{Name: name, Err: err}
 	}
+	dropStep(dropStepFenced)
 
 	// 1. The data the database owns in a store it shares with others. The
 	//    store fence goes in first, in the same Raft group as that data, so
@@ -1036,9 +1262,68 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    what this drop removed above was still its own, because the
 	//    successor cannot open here while the drop holds the name's claim,
 	//    and its entry goes with it.
-	if err := os.RemoveAll(m.dbDir(key.tenant, name)); err != nil {
+	//    A backend that owns a store directory of its own (a materialized
+	//    binding's root) has it removed too, so a recreate starts empty.
+	//
+	//    Invariant D2 (docs/plans/923.md): a restart, from any point below,
+	//    completes the drop or leaves the database whole, and never removes
+	//    a file the database did not create. Two rules keep it:
+	//    - The record of the entries the database made in an adopted root
+	//      (adoptedRootsFile in dbDir) is the last thing removed, after the
+	//      catalog record: while the catalog still holds the database, a
+	//      retry reads it and removes only those entries, never the root.
+	//    - Every removal is made durable (its parent directory fsynced)
+	//      before the next step, so a power loss cannot bring back a step
+	//      that a later, durable step relied on.
+	dbDir := m.dbDir(key.tenant, name)
+	if owner, ok := db.rawBackend.(DataRootOwner); ok {
+		if root := owner.DataRoot(); root != "" {
+			// Re-checked here, at the removal: a record created since the
+			// check before the fence may have its root inside this one.
+			if err := m.recordRootConflict(ctx, key, name, root); err != nil {
+				return &DropError{Name: name, Err: err}
+			}
+			if err := m.removableRoot(key.tenant, name, root); err != nil {
+				return &DropError{Name: name, Err: err}
+			}
+			// Only the store's own entries: an explicit directory the
+			// create adopted keeps everything it did not record making
+			// there (removeStoreRoot).
+			if err := removeStoreRoot(dbDir, root); err != nil {
+				return &DropError{Name: name, Err: err}
+			}
+		}
+	}
+	dropStep(dropStepStoreRoot)
+	//    A store's own files outside its root (an external write-ahead
+	//    log) go after the root: a crash in between leaves a log with no
+	//    store, which the binding discards when it opens again.
+	if owner, ok := db.rawBackend.(ExternalDirOwner); ok {
+		for _, dir := range owner.ExternalDirs() {
+			if strings.TrimSpace(dir) == "" {
+				continue
+			}
+			resolvedDir, err := resolveDataDir(dir)
+			if err != nil {
+				return &DropError{Name: name, Err: &InvalidDataDirError{Name: name, DataDir: dir, Err: err}}
+			}
+			if err := m.tenantHomeConflict(key.tenant, name, dir, resolvedDir); err != nil {
+				return &DropError{Name: name, Err: err}
+			}
+			if err := removeDurably(dir); err != nil {
+				return &DropError{Name: name, Err: err}
+			}
+		}
+	}
+	dropStep(dropStepExternalDirs)
+	//    The catalog directory's own files (metadata, a barrier's keys),
+	//    all but the adopted-roots record, before the catalog record: a
+	//    retry finds them gone, and nothing of this incarnation is left for
+	//    a later create of the name to pick up.
+	if err := clearDBDir(dbDir); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
+	dropStep(dropStepDBDirCleared)
 	if err := cat.Delete(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
 		var notFound *NotFoundError
 		if !errors.As(err, &notFound) {
@@ -1046,6 +1331,14 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		}
 		m.databases.CompareAndDelete(key, db)
 		return &DropSupersededError{Name: name, TenantID: db.TenantID()}
+	}
+	dropStep(dropStepCatalogDeleted)
+	//    The record goes last. A crash before this removal leaves a catalog
+	//    directory holding only the record, of a database the catalog no
+	//    longer has; a create of the name adds to it (claimAdoptedRoot),
+	//    and the entries it names are only ever this name's own.
+	if err := removeDurably(dbDir); err != nil {
+		return &DropError{Name: name, Err: err}
 	}
 
 	// 5. The in-memory mirror of the record removed in step 4. Last, and
@@ -1437,28 +1730,6 @@ func (m *Manager) RecordShamirScheme(db *Database, threshold, total int) error {
 	return m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Barrier = &next })
 }
 
-// UpdateConnection updates the remote connection configuration for a database.
-// It updates both the in-memory config and the catalog record.
-func (m *Manager) UpdateConnection(name string, conn *DatabaseConnectionConfig) error {
-	db, err := m.loadDatabase(name)
-	if err != nil {
-		return err
-	}
-	return m.updateConnection(db, conn)
-}
-
-// updateConnection is UpdateConnection on a resolved database.
-func (m *Manager) updateConnection(db *Database, conn *DatabaseConnectionConfig) error {
-	if conn != nil {
-		if err := conn.Validate(); err != nil {
-			return err
-		}
-	}
-	db.updateConnection(conn)
-
-	return m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Connection = conn })
-}
-
 // UpdateSQL replaces the SQL settings of a database, in memory and in its
 // catalog record. A nil sqlCfg restores the defaults.
 func (m *Manager) UpdateSQL(name string, sqlCfg *SQLConfig) error {
@@ -1487,27 +1758,52 @@ func (m *Manager) updateSQL(db *Database, sqlCfg *SQLConfig) error {
 	return nil
 }
 
+// UpdateConnection updates the remote connection configuration for a database.
+// It updates both the in-memory config and the catalog record. Kept for its
+// caller in pkg/service; unit 2c/7 of #923 removes both
+// (docs/plans/923.md "### Sub-units").
+func (m *Manager) UpdateConnection(name string, conn *DatabaseConnectionConfig) error {
+	db, err := m.loadDatabase(name)
+	if err != nil {
+		return err
+	}
+	return m.updateConnection(db, conn)
+}
+
+// updateConnection is UpdateConnection on a resolved database.
+func (m *Manager) updateConnection(db *Database, conn *DatabaseConnectionConfig) error {
+	if conn != nil {
+		if err := conn.Validate(); err != nil {
+			return err
+		}
+	}
+	db.updateConnection(conn)
+
+	return m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Connection = conn })
+}
+
 // metaFromConfig builds the DatabaseMeta the catalog records for cfg.
 // dropping is threaded through explicitly, rather than always false, so a
 // caller that rewrites the record for an unrelated reason (a configuration
 // update) while Drop's fence happens to be set does not silently clear it.
 func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) DatabaseMeta {
 	return DatabaseMeta{
-		TenantID:     cfg.TenantID,
-		Name:         cfg.Name,
-		Backend:      cfg.Backend,
-		Protocol:     cfg.Protocol,
-		DataDir:      cfg.DataDir,
-		Mode:         cfg.Mode,
-		StorageCodec: cfg.StorageCodec,
-		Replicas:     cfg.Replicas,
-		DedicatedWAL: cfg.DedicatedWAL,
-		Raft:         cfg.Raft,
-		Barrier:      cfg.Barrier,
-		Connection:   cfg.Connection,
-		SQL:          cfg.SQL,
-		Dropping:     dropping,
-		Incarnation:  incarnation,
+		TenantID:       cfg.TenantID,
+		Name:           cfg.Name,
+		Backend:        cfg.Backend,
+		Protocol:       cfg.Protocol,
+		DataDir:        cfg.DataDir,
+		DataDirDefault: cfg.DataDirDefault,
+		Mode:           cfg.Mode,
+		StorageCodec:   cfg.StorageCodec,
+		Replicas:       cfg.Replicas,
+		DedicatedWAL:   cfg.DedicatedWAL,
+		Raft:           cfg.Raft,
+		Barrier:        cfg.Barrier,
+		Connection:     cfg.Connection,
+		SQL:            cfg.SQL,
+		Dropping:       dropping,
+		Incarnation:    incarnation,
 	}
 }
 
@@ -1626,6 +1922,54 @@ func (m *Manager) updateMeta(ctx context.Context, db *Database, mutate func(*Dat
 	return cat.Update(ctx, db.TenantID(), db.Name(), db.Incarnation(), mutate)
 }
 
+// ListRecords returns every database record the catalog holds, open on
+// this node or not: the system store's, and an isolated tenant's in its
+// home store. Records being dropped are left out (an encryption migration
+// enumerates them too, through listRecords: a half-dropped database still
+// owns its store). Background maintenance
+// enumerates these, not List, so a database nothing has opened since a
+// restart is still reached. A tenant whose home is sealed here is
+// skipped: the records of every other tenant are returned together with a
+// *TenantsSkippedError naming the sealed ones. That is a partial result,
+// never a complete listing: a caller that needs every record (a store
+// migration, a guard over every root) refuses on the error, and one that
+// can show a partial listing (an operator's view) keeps the records and
+// passes the error on.
+func (m *Manager) ListRecords(ctx context.Context) ([]DatabaseMeta, error) {
+	return m.listRecords(ctx, false)
+}
+
+// listRecords is ListRecords; keepDropping also returns the records whose
+// drop has not finished. A sealed tenant's skip is returned with the
+// partial list as the *TenantsSkippedError, never dropped.
+func (m *Manager) listRecords(ctx context.Context, keepDropping bool) ([]DatabaseMeta, error) {
+	cat, err := m.catalog("list database records")
+	if err != nil {
+		return nil, err
+	}
+	var metas []DatabaseMeta
+	if all, ok := cat.(AllTenantsCatalog); ok {
+		metas, err = all.ListAll(ctx)
+	} else {
+		metas, err = cat.List(ctx)
+	}
+	var skipped *TenantsSkippedError
+	if err != nil && !errors.As(err, &skipped) {
+		return nil, err
+	}
+	out := metas[:0]
+	for _, meta := range metas {
+		if meta.Dropping && !keepDropping {
+			continue
+		}
+		out = append(out, meta)
+	}
+	if skipped != nil {
+		return out, skipped
+	}
+	return out, nil
+}
+
 // List returns information about all open databases, sorted by name.
 func (m *Manager) List() []DatabaseInfo {
 	var infos []DatabaseInfo
@@ -1697,6 +2041,49 @@ func (m *Manager) Close() error {
 	if err := m.factory.Close(); err != nil && firstErr == nil {
 		firstErr = err
 	}
+	return firstErr
+}
+
+// CloseTenant closes every open database of tenantID and drops it from the
+// open-database map, releasing its store's locks; the next access opens it
+// again (Get, Open), through the factory's current encryptor. A tenant's
+// encryption migration calls it before re-encrypting the tenant's database
+// stores. The first close error is returned; every database is dropped but
+// one held in a memory store of its own (holdsInMemoryStore), which stays
+// open so its contents survive the barrier change.
+func (m *Manager) CloseTenant(tenantID string) error {
+	var firstErr error
+	m.databases.Range(func(key, value any) bool {
+		if key.(dbKey).tenant != tenantID { //nolint:errcheck // type assertion on a key this container only ever holds
+			return true
+		}
+		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		// A database the factory materializes in a memory store of its
+		// own holds its contents nowhere else: closing it would lose them.
+		// It stays open across the barrier change; its seal gate resolves
+		// the tenant's barrier on every operation, so it serves again under
+		// the barrier the migration installs.
+		// A binding that cannot be resolved may be such a store: it stays
+		// open too, and the failure is reported so the caller does not
+		// proceed as if the tenant were closed.
+		memory, err := m.holdsInMemoryStore(db.Config())
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return true
+		}
+		if memory {
+			return true
+		}
+		if status := db.Status(); status == StatusOpen || status == StatusSealed {
+			if err := db.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		m.databases.Delete(key)
+		return true
+	})
 	return firstErr
 }
 
@@ -1911,6 +2298,428 @@ func resolveDataDir(dataDir string) (string, error) {
 // pathContains reports whether candidate is equal to base or nested within
 // it. Both arguments must already be cleaned, comparable paths (as returned
 // by resolveDataDir).
+// ownedRootConflict reports a *DataDirConflictError when resolved (the
+// resolved data_dir or store root of the database self, called name) equals,
+// contains or lies inside the store root of any OTHER registered database:
+// its materialized binding root (DataRootOwner) or its data directory. A
+// binding root is where Drop removes a database's store, so two databases
+// whose roots nest would let one's drop delete the other's data.
+func (m *Manager) ownedRootConflict(self dbKey, name, dataDir, resolved string) error {
+	var conflict error
+	m.databases.Range(func(key, value any) bool {
+		other, _ := key.(dbKey)
+		if other == self {
+			return true
+		}
+		db, _ := value.(*Database)
+		if db == nil {
+			return true
+		}
+		roots := []string{db.DataDir()}
+		if owner, ok := db.rawBackend.(DataRootOwner); ok {
+			roots = append(roots, owner.DataRoot())
+		}
+		for _, r := range roots {
+			if strings.TrimSpace(r) == "" {
+				continue
+			}
+			otherRoot, err := resolveDataDir(r)
+			if err != nil {
+				continue
+			}
+			if pathContains(resolved, otherRoot) || pathContains(otherRoot, resolved) {
+				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: other.name}
+				return false
+			}
+		}
+		return true
+	})
+	return conflict
+}
+
+// backendRootConflict checks the store root a backend owns (DataRootOwner)
+// against every other registered database's roots, the way validateDataDir
+// checks an explicit data_dir: before a newly opened database is registered,
+// and before Drop removes the root. A backend that owns no root passes.
+func (m *Manager) backendRootConflict(self dbKey, name string, backend Backend) error {
+	owner, ok := backend.(DataRootOwner)
+	if !ok {
+		return nil
+	}
+	root := owner.DataRoot()
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	resolved, err := resolveDataDir(root)
+	if err != nil {
+		return &InvalidDataDirError{Name: name, DataDir: root, Err: err}
+	}
+	return m.ownedRootConflict(self, name, root, resolved)
+}
+
+// RecordRootResolver is implemented by a BackendFactory whose backends own a
+// store directory of their own (DataRootOwner). RecordRoot names the
+// directory Create would open for the database cfg describes, without
+// opening it, so a database that is recorded in the catalog but not open on
+// this node (OpenAll does not open every record) still has its root checked
+// before a create claims it or a drop removes it. An empty root owns nothing
+// on disk.
+type RecordRootResolver interface {
+	RecordRoot(cfg DatabaseConfig) (string, error)
+}
+
+// RecordBindingResolver is implemented by a BackendFactory that
+// materializes some databases in a store of their own. RecordBinding is
+// the binding Create would open for the database cfg describes, without
+// opening it, or nil for a database it serves from the fallback store.
+type RecordBindingResolver interface {
+	RecordBinding(cfg DatabaseConfig) (*Binding, error)
+}
+
+// recordBindingDirs makes, through undo, the binding root of the store of
+// its own cfg's database opens and the external write-ahead log directory
+// beside it (BindingWALDirResolver), so a create that fails after the
+// factory opened the store removes them. A factory that is no
+// RecordBindingResolver, or a database it serves from the fallback store,
+// makes nothing.
+func (m *Manager) recordBindingDirs(undo *createUndo, cfg DatabaseConfig) error {
+	resolver, ok := m.factory.(RecordBindingResolver)
+	if !ok {
+		return nil
+	}
+	b, err := resolver.RecordBinding(cfg)
+	if err != nil {
+		return err
+	}
+	if b == nil || b.DataRoot == "" {
+		return nil
+	}
+	if err := undo.mkdirAll(b.DataRoot); err != nil {
+		return &OpenError{Name: cfg.Name, Err: err}
+	}
+	if wr, ok := m.factory.(BindingWALDirResolver); ok {
+		if walDir := wr.BindingWALDir(b); walDir != "" {
+			if err := undo.mkdirAll(walDir); err != nil {
+				return &OpenError{Name: cfg.Name, Err: err}
+			}
+		}
+	}
+	return nil
+}
+
+// newDropRemnant stands in for the store of a database a drop fenced whose
+// store no longer opens -- the drop crashed part way through removing it. The
+// remnant names the store root and external directories the factory resolves
+// for the record, so the retried drop removes what is left of them (honouring
+// an adopted root's foreign entries); it serves no reads or writes. A factory
+// that resolves no root for the record leaves the remnant root in place: it is
+// reported, never guessed at.
+func (m *Manager) newDropRemnant(cfg DatabaseConfig, openErr error) (Backend, error) {
+	r := &dropRemnant{name: cfg.Name, tenantID: cfg.TenantID}
+	if rr, ok := m.factory.(RecordRootResolver); ok {
+		root, err := rr.RecordRoot(cfg)
+		if err != nil {
+			return nil, errors.Join(openErr, err)
+		}
+		r.root = root
+	}
+	if br, ok := m.factory.(RecordBindingResolver); ok {
+		b, err := br.RecordBinding(cfg)
+		if err != nil {
+			return nil, errors.Join(openErr, err)
+		}
+		if wr, ok := m.factory.(BindingWALDirResolver); ok && b != nil {
+			if walDir := wr.BindingWALDir(b); walDir != "" {
+				r.external = []string{walDir}
+			}
+		}
+	}
+	m.logger.Warn("database: a dropped database's store does not open; it opens fenced so the drop can be retried",
+		"database", cfg.Name, "tenant", cfg.TenantID, "root", r.root, "error", openErr)
+	return r, nil
+}
+
+// dropRemnant is the Backend of a fenced database whose store no longer
+// opens (newDropRemnant). Every operation fails with DroppingError.
+type dropRemnant struct {
+	name, tenantID string
+	root           string
+	external       []string
+}
+
+func (r *dropRemnant) fenced() error { return &DroppingError{Name: r.name, TenantID: r.tenantID} }
+
+func (r *dropRemnant) Get(context.Context, []byte) ([]byte, error)       { return nil, r.fenced() }
+func (r *dropRemnant) Put(context.Context, []byte, []byte) error         { return r.fenced() }
+func (r *dropRemnant) Delete(context.Context, []byte) error              { return r.fenced() }
+func (r *dropRemnant) DeleteRange(context.Context, []byte, []byte) error { return r.fenced() }
+func (r *dropRemnant) List(context.Context, string) ([]string, error)    { return nil, r.fenced() }
+func (r *dropRemnant) Range(context.Context, []byte, []byte, int) ([]KeyValue, error) {
+	return nil, r.fenced()
+}
+func (r *dropRemnant) Batch(context.Context, []BatchOp) error { return r.fenced() }
+func (r *dropRemnant) Close() error                           { return nil }
+
+// DataRoot reports the store root the drop removes (DataRootOwner).
+func (r *dropRemnant) DataRoot() string { return r.root }
+
+// ExternalDirs reports the store's directories outside its root
+// (ExternalDirOwner).
+func (r *dropRemnant) ExternalDirs() []string { return r.external }
+
+// BindingDescriber is implemented by a BackendFactory that can say what
+// ResolveBinding decides for any database cfg describes, whether the
+// factory materializes it in a store of its own or serves it from the
+// fallback store. DescribeBinding opens nothing.
+type BindingDescriber interface {
+	DescribeBinding(cfg DatabaseConfig) (*Binding, error)
+}
+
+// describeBinding is the read-only binding block database info reports for
+// meta: nil when the backend factory describes no bindings or the binding
+// cannot be resolved. Info never fails over the block.
+func (m *Manager) describeBinding(meta DatabaseMeta) *DatabaseBinding {
+	describer, ok := m.factory.(BindingDescriber)
+	if !ok {
+		return nil
+	}
+	b, err := describer.DescribeBinding(configFromMeta(meta))
+	if err != nil {
+		m.logger.Debug("database binding not described",
+			slog.String("tenant", meta.TenantID),
+			slog.String("name", meta.Name),
+			slog.String("error", err.Error()))
+		return nil
+	}
+	if b.Kind == BindingRaft && b.Raft != nil && len(b.Raft.Nodes) == 0 {
+		b.Raft.Nodes = m.raftReplicaNodes(meta.TenantID, meta.Name)
+	}
+	return b.Describe(meta.OwnerNode, meta.Generation)
+}
+
+// raftReplicaNodes names the replica nodes of tenantID/db's own Raft group
+// through the installed reader, or none without one.
+func (m *Manager) raftReplicaNodes(tenantID, db string) []string {
+	nodes := m.raftReplicas.Load()
+	if nodes == nil {
+		return nil
+	}
+	return (*nodes)(tenantID, db)
+}
+
+// bindingNodesFor is the reader Info names a raft binding's replicas with,
+// or nil for any other binding.
+func (m *Manager) bindingNodesFor(meta DatabaseMeta, b *DatabaseBinding) func() []string {
+	if b == nil || b.Kind != BindingRaft {
+		return nil
+	}
+	tenantID, name := meta.TenantID, meta.Name
+	return func() []string { return m.raftReplicaNodes(tenantID, name) }
+}
+
+// RaftReplicaNodes names the replica nodes of the Raft group a backend:
+// raft database runs on, or none when it is not placed.
+type RaftReplicaNodes func(tenantID, db string) []string
+
+// SetRaftReplicaNodes installs the reader the binding block of a backend:
+// raft database takes its replica nodes from (the replicated placement
+// table on a raft-mode node). A nil reader removes it.
+func (m *Manager) SetRaftReplicaNodes(nodes RaftReplicaNodes) {
+	if nodes == nil {
+		m.raftReplicas.Store(nil)
+		return
+	}
+	m.raftReplicas.Store(&nodes)
+}
+
+// RecordBindings returns the binding of every catalog record (ListRecords)
+// that the backend factory materializes in a store of its own, opened on
+// this node or not. A factory that materializes nothing returns none. A
+// record whose binding cannot be resolved fails the listing: a caller
+// that rewrites every database's store must not miss one; for the same
+// reason a sealed tenant's skip (*TenantsSkippedError) fails it, with no
+// partial list. Records being
+// dropped are left out; an encryption migration lists them too
+// (recordBindings with keepDropping).
+func (m *Manager) RecordBindings(ctx context.Context) ([]*Binding, error) {
+	return m.recordBindings(ctx, false, nil)
+}
+
+// recordBindings is RecordBindings; keepDropping also resolves the records
+// whose drop has not finished.
+func (m *Manager) recordBindings(ctx context.Context, keepDropping bool, scope func(DatabaseMeta) bool) ([]*Binding, error) {
+	resolver, ok := m.factory.(RecordBindingResolver)
+	if !ok {
+		return nil, nil
+	}
+	metas, err := m.listRecords(ctx, keepDropping)
+	if err != nil {
+		return nil, err
+	}
+	var out []*Binding
+	for _, meta := range metas {
+		// A record out of the caller's scope is not resolved at all: its
+		// paths are not this caller's to inspect, and a record that cannot
+		// resolve here must not refuse a listing it is not part of.
+		if scope != nil && !scope(meta) {
+			continue
+		}
+		b, err := resolver.RecordBinding(configFromMeta(meta))
+		if err != nil {
+			return nil, &RecordRootUnresolvedError{Name: meta.Name, TenantID: meta.TenantID, With: meta.Name, Err: err}
+		}
+		if b != nil {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+// RecordRootUnresolvedError is returned when the store root of a recorded
+// database -- TenantID's With -- cannot be resolved while Name's root is
+// checked against it. The check fails closed: the create is refused, and a
+// drop removes nothing.
+type RecordRootUnresolvedError struct {
+	Name     string
+	TenantID string
+	With     string
+	Err      error
+}
+
+func (e *RecordRootUnresolvedError) Error() string {
+	if e.With == "" {
+		return fmt.Sprintf("database %q: the catalog records' store roots cannot be checked: %v", e.Name, e.Err)
+	}
+	return fmt.Sprintf("database %q: the store root of database %q (tenant %q) cannot be resolved: %v", e.Name, e.With, e.TenantID, e.Err)
+}
+
+func (e *RecordRootUnresolvedError) Unwrap() error { return e.Err }
+
+// configFromMeta is the DatabaseConfig a catalog record opens with.
+func configFromMeta(meta DatabaseMeta) DatabaseConfig {
+	mode := meta.Mode
+	if mode == "" {
+		mode = ModeEmbedded
+	}
+	return DatabaseConfig{
+		TenantID:       meta.TenantID,
+		Name:           meta.Name,
+		Backend:        meta.Backend,
+		Protocol:       meta.Protocol,
+		DataDir:        meta.DataDir,
+		DataDirDefault: meta.DataDirDefault,
+		Mode:           mode,
+		StorageCodec:   meta.StorageCodec,
+		Replicas:       meta.Replicas,
+		DedicatedWAL:   meta.DedicatedWAL,
+		Raft:           meta.Raft,
+		Barrier:        meta.Barrier,
+		Connection:     meta.Connection,
+		SQL:            meta.SQL,
+	}
+}
+
+// recordRootConflict checks root -- a data_dir being created or a store root
+// being created or removed -- against the roots of every OTHER database in
+// the catalog, of every tenant, whether or not this node has it open: its
+// explicit data_dir and the store root the factory resolves for it
+// (RecordRootResolver), the way the open path would. A root that equals,
+// contains or lies inside one of them is a *DataDirConflictError. A root
+// that cannot be resolved, or a catalog that cannot be listed, fails closed
+// with *RecordRootUnresolvedError. An empty root owns nothing and passes.
+func (m *Manager) recordRootConflict(ctx context.Context, self dbKey, name, root string) error {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	resolved, err := resolveDataDir(root)
+	if err != nil {
+		return &InvalidDataDirError{Name: name, DataDir: root, Err: err}
+	}
+	cat, err := m.catalog("check store roots")
+	if err != nil {
+		return err
+	}
+	// Every tenant's records, an isolated tenant's in its home store
+	// included, opened on this node or not: List sees the system store only.
+	// A sealed tenant's roots come from its root claims in the system
+	// store, so a sealed tenant neither blocks this check nor escapes it.
+	var metas []DatabaseMeta
+	if roots, ok := cat.(RootListingCatalog); ok {
+		metas, err = roots.ListRoots(ctx)
+	} else if all, ok := cat.(AllTenantsCatalog); ok {
+		metas, err = all.ListAll(ctx)
+	} else {
+		metas, err = cat.List(ctx)
+	}
+	if err != nil {
+		return &RecordRootUnresolvedError{Name: name, Err: err}
+	}
+	resolver, _ := m.factory.(RecordRootResolver)
+	for _, meta := range metas {
+		if keyFor(meta.TenantID, meta.Name) == self {
+			continue
+		}
+		roots := []string{meta.DataDir}
+		if resolver != nil {
+			r, rerr := resolver.RecordRoot(configFromMeta(meta))
+			if rerr != nil {
+				return &RecordRootUnresolvedError{Name: name, TenantID: meta.TenantID, With: meta.Name, Err: rerr}
+			}
+			roots = append(roots, r)
+		}
+		for _, r := range roots {
+			if strings.TrimSpace(r) == "" {
+				continue
+			}
+			otherRoot, rerr := resolveDataDir(r)
+			if rerr != nil {
+				return &RecordRootUnresolvedError{Name: name, TenantID: meta.TenantID, With: meta.Name, Err: rerr}
+			}
+			if pathContains(resolved, otherRoot) || pathContains(otherRoot, resolved) {
+				return &DataDirConflictError{Name: name, DataDir: root, With: meta.Name}
+			}
+		}
+	}
+	// No database may claim a root under another tenant's tenants/<id>/
+	// subtree, whether or not a record of that tenant is listed: a drop of
+	// a database that owns its root removes it.
+	return m.foreignTenantRootConflict(self, name, root, resolved)
+}
+
+// foreignTenantRootConflict refuses resolved, the root name claims, when it
+// lies under another tenant's <dataDir>/tenants/<id>/ subtree: the default
+// home of that tenant's stores, which a record listing may not show (an
+// isolated tenant's records are in its home store, sealed or not opened
+// here).
+func (m *Manager) foreignTenantRootConflict(self dbKey, name, root, resolved string) error {
+	if strings.TrimSpace(m.dataDir) == "" {
+		return nil
+	}
+	tenantsDir, err := resolveDataDir(filepath.Join(m.dataDir, "tenants"))
+	if err != nil {
+		return &RecordRootUnresolvedError{Name: name, Err: err}
+	}
+	rel, err := filepath.Rel(tenantsDir, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	owner := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+	if tenantid.Normalize(owner) == tenantid.Normalize(self.tenant) {
+		return nil
+	}
+	return &DataDirConflictError{Name: name, DataDir: root, With: "tenant " + owner}
+}
+
+// ownedRecordRootConflict is recordRootConflict for the store root backend
+// owns (DataRootOwner); a backend that owns none passes.
+func (m *Manager) ownedRecordRootConflict(ctx context.Context, self dbKey, name string, backend Backend) error {
+	owner, ok := backend.(DataRootOwner)
+	if !ok {
+		return nil
+	}
+	return m.recordRootConflict(ctx, self, name, owner.DataRoot())
+}
+
 func pathContains(base, candidate string) bool {
 	if base == candidate {
 		return true
@@ -1920,6 +2729,130 @@ func pathContains(base, candidate string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// createRootsFor returns the canonical data roots a create of cfg claims:
+// its catalog directory, its data directory (the explicit data_dir or the
+// default under the catalog directory) and the root the factory resolves
+// for it. A root the factory cannot resolve is left to create's own check,
+// which returns that error.
+func (m *Manager) createRootsFor(cfg DatabaseConfig) ([]string, error) {
+	dbDir := m.dbDir(cfg.TenantID, cfg.Name)
+	candidates := []string{dbDir, filepath.Join(dbDir, dataSubDir)}
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		candidates = append(candidates, cfg.DataDir)
+	}
+	if resolver, ok := m.factory.(RecordRootResolver); ok {
+		if root, err := resolver.RecordRoot(cfg); err == nil && strings.TrimSpace(root) != "" {
+			candidates = append(candidates, root)
+		}
+	}
+	roots := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		resolved, err := resolveDataDir(c)
+		if err != nil {
+			return nil, &InvalidDataDirError{Name: cfg.Name, DataDir: c, Err: err}
+		}
+		roots = append(roots, resolved)
+	}
+	return roots, nil
+}
+
+// reserveCreateRoots reserves cfg's data roots for the whole create,
+// rollback included: a create of another name whose root equals, contains
+// or is contained by a held root is refused with *DataDirConflictError
+// until release runs. A create of the same name is admitted here; the name
+// claim (tryClaim) serializes it.
+func (m *Manager) reserveCreateRoots(cfg DatabaseConfig) (release func(), err error) {
+	roots, err := m.createRootsFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	key := keyFor(cfg.TenantID, cfg.Name)
+	m.createRootsMu.Lock()
+	defer m.createRootsMu.Unlock()
+	for held := range m.createRoots {
+		if held.key == key {
+			continue
+		}
+		for _, h := range held.roots {
+			for _, r := range roots {
+				if pathContains(h, r) || pathContains(r, h) {
+					dataDir := cfg.DataDir
+					if dataDir == "" {
+						dataDir = r
+					}
+					return nil, &DataDirConflictError{Name: cfg.Name, DataDir: dataDir, With: held.key.name}
+				}
+			}
+		}
+	}
+	res := &createRootReservation{key: key, roots: roots}
+	if m.createRoots == nil {
+		m.createRoots = make(map[*createRootReservation]struct{})
+	}
+	m.createRoots[res] = struct{}{}
+	return func() {
+		m.createRootsMu.Lock()
+		delete(m.createRoots, res)
+		m.createRootsMu.Unlock()
+	}, nil
+}
+
+// heldByOtherCreate reports whether dir is, or holds, a root reserved by an
+// in-flight create of a name other than self.
+func (m *Manager) heldByOtherCreate(self dbKey, dir string) bool {
+	resolved, err := resolveDataDir(dir)
+	if err != nil {
+		return true
+	}
+	m.createRootsMu.Lock()
+	defer m.createRootsMu.Unlock()
+	for held := range m.createRoots {
+		if held.key == self {
+			continue
+		}
+		for _, h := range held.roots {
+			if pathContains(resolved, h) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ownedByAnother reports whether removing dir would remove a store another
+// database owns: a root an in-flight create of another name holds, another
+// registered database's catalog or data directory, or a root another
+// catalog record names. A failed create's rollback keeps such a directory.
+func (m *Manager) ownedByAnother(ctx context.Context, self dbKey, dir string) bool {
+	if m.heldByOtherCreate(self, dir) {
+		return true
+	}
+	resolved, err := resolveDataDir(dir)
+	if err != nil {
+		return true
+	}
+	owned := false
+	m.databases.Range(func(key, value any) bool {
+		other, _ := key.(dbKey)
+		if other == self {
+			return true
+		}
+		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		for _, r := range []string{m.dbDir(other.tenant, other.name), db.DataDir()} {
+			if otherRoot, rerr := resolveDataDir(r); rerr == nil && pathContains(resolved, otherRoot) {
+				owned = true
+				return false
+			}
+		}
+		return true
+	})
+	if owned {
+		return true
+	}
+	var conflict *DataDirConflictError
+	return errors.As(m.recordRootConflict(ctx, self, self.name, dir), &conflict)
 }
 
 // validateDataDir enforces that a caller-supplied per-database DataDir
@@ -1949,27 +2882,19 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 		return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
 	}
 
-	// Never the manager's own data root, and never an ancestor of it: both
-	// would fold every other database's barrier metadata and default
-	// storage inside this one
-	// database's view.
-	if pathContains(resolved, root) {
-		return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: root}
+	// Never equal to, inside or above another registered database's store
+	// root, its materialized binding root included (the root Drop removes).
+	if err := m.ownedRootConflict(keyFor(tenantID, name), name, dataDir, resolved); err != nil {
+		return err
 	}
 
-	// Never the shared catalog directory itself.
-	catalog := filepath.Join(root, databasesDir)
-	if resolved == catalog {
-		return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: catalog}
+	if err := m.reservedPathConflict(name, dataDir, resolved, root); err != nil {
+		return err
 	}
-
-	// Never a node-internal reserved subtree (see reservedDataSubdirs), in
-	// either nesting direction.
-	for _, sub := range reservedDataSubdirs {
-		reserved := filepath.Join(root, sub)
-		if pathContains(reserved, resolved) || pathContains(resolved, reserved) {
-			return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: reserved}
-		}
+	// Never a tenant's home, an ancestor of one, or inside another
+	// tenant's home, whether or not that tenant has databases.
+	if err := m.tenantHomeConflict(tenantID, name, dataDir, resolved); err != nil {
+		return err
 	}
 
 	// Never inside -- or the parent of -- this database's own catalog
@@ -2013,6 +2938,118 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 	return conflict
 }
 
+// reservedPathConflict refuses a resolved path that overlaps a node store:
+// the manager's data root or an ancestor of it, the shared catalog
+// directory, a node-internal reserved subtree (reservedDataSubdirs, the
+// control-plane engine stores included) in either nesting direction, or a
+// store the backend factory reports outside the root (ReservedRootsReporter).
+// root is the resolved manager data root.
+func (m *Manager) reservedPathConflict(name, dataDir, resolved, root string) error {
+	// Never the manager's own data root, and never an ancestor of it: both
+	// would fold every other database's barrier metadata and default
+	// storage inside this one database's view.
+	if pathContains(resolved, root) {
+		return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: root}
+	}
+
+	// Never the shared catalog directory itself. The catalog and every
+	// built-in reserved subtree are resolved as the requested directory is,
+	// so a symlinked node store (root/pebble -> /mnt/control) is compared
+	// at its target, not at its link.
+	catalog, err := resolveDataDir(filepath.Join(root, databasesDir))
+	if err != nil {
+		return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+	}
+	if resolved == catalog {
+		return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: catalog}
+	}
+
+	reserved := make([]string, 0, len(reservedDataSubdirs))
+	for _, sub := range reservedDataSubdirs {
+		rp, err := resolveDataDir(filepath.Join(root, sub))
+		if err != nil {
+			return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+		}
+		reserved = append(reserved, rp)
+	}
+	if r, ok := m.factory.(ReservedRootsReporter); ok {
+		roots, err := r.ReservedRoots()
+		if err != nil {
+			// A node store whose location cannot be resolved cannot be
+			// protected: refuse the data directory rather than risk it.
+			return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+		}
+		for _, p := range roots {
+			if strings.TrimSpace(p) == "" {
+				continue
+			}
+			rp, err := resolveDataDir(p)
+			if err != nil {
+				return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+			}
+			reserved = append(reserved, rp)
+		}
+	}
+	for _, rp := range reserved {
+		if pathContains(rp, resolved) || pathContains(resolved, rp) {
+			return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: rp}
+		}
+	}
+	return nil
+}
+
+// removableRoot refuses to remove a database's owned store root that
+// overlaps a node store (reservedPathConflict): a record written before a
+// reservation existed must not take the control plane with it on drop.
+func (m *Manager) removableRoot(tenantID, name, dataRoot string) error {
+	resolved, err := resolveDataDir(dataRoot)
+	if err != nil {
+		return &InvalidDataDirError{Name: name, DataDir: dataRoot, Err: err}
+	}
+	root, err := resolveDataDir(m.dataDir)
+	if err != nil {
+		return &InvalidDataDirError{Name: name, DataDir: dataRoot, Err: err}
+	}
+	if err := m.reservedPathConflict(name, dataRoot, resolved, root); err != nil {
+		return err
+	}
+	return m.tenantHomeConflict(tenantID, name, dataRoot, resolved)
+}
+
+// tenantHomeConflict refuses a data directory that equals or contains any
+// tenant's home on this node, or lies inside the home of a tenant other than
+// tenantID. The homes come from the backend factory (TenantHomeRootsReporter)
+// on every call, so a tenant created since -- with no databases, sealed or
+// not -- is protected at create and again at the removal of a drop. A home
+// list that cannot be read refuses the directory.
+func (m *Manager) tenantHomeConflict(tenantID, name, dataDir, resolved string) error {
+	r, ok := m.factory.(TenantHomeRootsReporter)
+	if !ok {
+		return nil
+	}
+	homes, err := r.TenantHomeRoots()
+	if err != nil {
+		return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+	}
+	self := tenantid.Normalize(tenantID)
+	for _, h := range homes {
+		if strings.TrimSpace(h.Root) == "" {
+			continue
+		}
+		home, err := resolveDataDir(h.Root)
+		if err != nil {
+			return &InvalidDataDirError{Name: name, DataDir: dataDir, Err: err}
+		}
+		if pathContains(resolved, home) {
+			return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: home}
+		}
+		if tenantid.Normalize(h.TenantID) != self && pathContains(home, resolved) {
+			return &DataDirReservedPathError{Name: name, DataDir: dataDir, Reserved: home}
+		}
+	}
+	return nil
+}
+
 // writeFileAtomic writes data to dir/name through a temp-file, fsync, rename
 // sequence, so a crash mid-write never leaves the file truncated and two
 // writers settle on "the later rename wins" rather than an interleaved file.
@@ -2035,24 +3072,20 @@ func writeFileAtomic(dir, name string, data []byte) error {
 		_ = tmp.Close()
 		return &MetaWriteError{Path: path, Err: err}
 	}
-	if err := tmp.Sync(); err != nil {
+	// Synced through fsync.File, the seam a power-loss test records, so the
+	// data the rename commits is a sync boundary like the rename itself.
+	if err := fsync.File(tmp); err != nil {
 		_ = tmp.Close()
 		return &MetaWriteError{Path: path, Err: err}
 	}
 	if err := tmp.Close(); err != nil {
 		return &MetaWriteError{Path: path, Err: err}
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	// The rename is the commit point, and it is durable only once dir is
+	// fsynced: a write a caller acts on (an adopted root's record that a
+	// drop later relies on) must not come back missing after a power loss.
+	if err := fsync.Rename(tmpPath, path); err != nil {
 		return &MetaWriteError{Path: path, Err: err}
-	}
-
-	// Best-effort: the rename above already made the write durable and
-	// visible under its final name, so a platform where the directory
-	// entry itself cannot be fsynced (or dir cannot even be reopened) still
-	// has a fully-written, correctly-named file.
-	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
 	}
 	return nil
 }

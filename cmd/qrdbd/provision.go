@@ -19,8 +19,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -75,11 +79,24 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	// attempt's: a cut-off attempt would leave a proposal in flight whose
 	// retry races it.
 	for _, cfg := range configuredDatabases(f) {
-		if err := server.WhileSystemShardSettling(ctx, node, "provision database "+cfg.Name, func(context.Context) error {
-			_, err := dbs.Provision(ctx, cfg)
-			return err
+		held := false
+		if err := whileShardIDsActivate(ctx, leaderWaitBudget(f), shardIDsActivationPoll, func() error {
+			return server.WhileSystemShardSettling(ctx, node, "provision database "+cfg.Name, func(context.Context) error {
+				_, err := dbs.Provision(ctx, cfg)
+				if heldElsewhere(err) {
+					held = true
+					return nil
+				}
+				return err
+			})
 		}); err != nil {
 			return err
+		}
+		// In raft mode the node that first provisioned the database holds
+		// it; this node forwards to it and applies none of its settings.
+		if held {
+			slog.Info("configured database is held by another node; not opening it here", "database", cfg.Name)
+			continue
 		}
 		// The file declares the database's SQL settings: a database that
 		// already existed (Provision is idempotent) takes them too, the
@@ -97,6 +114,9 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 		return nil
 	}
 	_, err := dbs.GetOwned(f.sqlDatabase, tenantid.System)
+	if heldElsewhere(err) {
+		return nil
+	}
 	if err == nil {
 		return server.WhileSystemShardSettling(ctx, node, "update protocol of SQL database "+f.sqlDatabase, func(context.Context) error {
 			return dbs.UpdateProtocolForTenant(ctx, f.sqlDatabase, sqlDatabaseConfig(f).Protocol)
@@ -106,9 +126,17 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	var dde *database.DroppingError
 	switch {
 	case errors.As(err, &nfe):
-		return server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
-			_, err := dbs.Provision(ctx, sqlDatabaseConfig(f))
-			return err
+		// The SQL database is a Raft database on a Raft node: its create
+		// claims a cluster-wide shard ID, so it waits for cluster-shard-ids
+		// the same way a configured database does.
+		return whileShardIDsActivate(ctx, leaderWaitBudget(f), shardIDsActivationPoll, func() error {
+			return server.WhileSystemShardSettling(ctx, node, "provision SQL database "+f.sqlDatabase, func(context.Context) error {
+				_, err := dbs.Provision(ctx, sqlDatabaseConfig(f))
+				if heldElsewhere(err) {
+					return nil
+				}
+				return err
+			})
 		})
 	case errors.As(err, &dde):
 		// The SQL database is fenced by a drop still in flight, most likely
@@ -123,6 +151,45 @@ func provisionDatabases(ctx context.Context, f *startFlags, dbs databaseProvisio
 	default:
 		return err
 	}
+}
+
+// shardIDsActivationPoll is how often whileShardIDsActivate retries.
+const shardIDsActivationPoll = 250 * time.Millisecond
+
+// whileShardIDsActivate runs provision until it returns anything but the
+// cluster-shard-ids NotActiveError. A provisioned raft database claims its
+// group's shard ID, and the claim is refused until the feature gate (started
+// before provisioning) has activated cluster-shard-ids, which on a fresh
+// cluster waits for every member's advertisement. The wait is bounded by
+// budget: past it boot fails with a *DatabaseProvisionError naming the step,
+// never waits forever.
+func whileShardIDsActivate(ctx context.Context, budget, poll time.Duration, provision func() error) error {
+	deadline := time.Now().Add(budget)
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		err := provision()
+		var notActive *feature.NotActiveError
+		if !errors.As(err, &notActive) || notActive.Feature != featuregate.ClusterShardIDs {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return &DatabaseProvisionError{Step: "wait for cluster-shard-ids to activate", Err: err}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// heldElsewhere reports whether err is the refusal of a database another
+// node holds (*placement.NotAReplicaError): in raft mode a provisioned local
+// database is held by the one node that recorded it, and the others forward.
+func heldElsewhere(err error) bool {
+	var nar *placement.NotAReplicaError
+	return errors.As(err, &nar)
 }
 
 // configuredDatabases returns the database configurations the daemon's
