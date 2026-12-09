@@ -1219,6 +1219,9 @@ var tenantRules = []rule{
 	// has acknowledged its cleanup, so the create is retried after the
 	// delay the error names.
 	as(&tenant.TenantUndoPendingError{}, Unavailable),
+	// A delete whose tenant_deleted another pass is still delivering:
+	// retryable, the re-issued delete finishes the delivery.
+	as(&tenant.TenantDeletedAuditPendingError{}, Unavailable),
 	// Satisfiable by dropping the databases the error names.
 	as(&tenant.TenantHasDatabasesError{}, FailedPrecondition),
 	is(tenant.ErrTenantHasData, FailedPrecondition),
