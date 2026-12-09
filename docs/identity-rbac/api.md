@@ -206,6 +206,21 @@ roles only, each within its own permissions (the grant rule); its
 included, returns `*sdk.RoleTenantAgentBuiltInRoleError`
 (`*role.TenantAgentBuiltInRoleError`, `PermissionDenied` on every transport;
 `Op` is `"assigned"` or `"unassigned"`) and changes nothing.
+The `tenant-agent` role holds: `users:read`, `users:list`, `roles:read`,
+`roles:list`, `permissions:list`, `groups:read`, `groups:list`,
+`roles:assign`, `roles:unassign`, `audit:read`, `audit:query`; the KV and
+MVCC-read data permissions, `transaction:execute`, `batch:execute`,
+`databases:read`, `databases:list`; `watch:watch`, `watch:watch_prefix`;
+`lease:grant`, `lease:revoke`, `lease:keepalive`, `lease:ttl`, `lease:list`,
+`mvcc:put_with_lease`; `index:query`, `index:scan`; `timeseries:write`,
+`timeseries:write_batch`, `timeseries:query`, `timeseries:aggregate`; and the
+vector data permissions (`vector:upsert`, `vector:get`, `vector:delete`,
+`vector:batch_upsert`, `vector:batch_delete`, `vector:list`,
+`vector:update_metadata`, `vector:search_similar`,
+`vector:search_by_metadata`, `vector:hybrid_search`, `vector:search_by_id`).
+SQL data statements are authorized as `kv:range`. Any other call, including
+schema changes, compaction, `secrets:*` and `credentials:*`, returns
+`PermissionDenied`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
 
 ## Capability matrix — IAM groups
 
