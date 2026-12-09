@@ -46,13 +46,16 @@ func TestTenantUndo_ComposedFromSDKNames(t *testing.T) {
 		t.Fatalf("NewServiceTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", sdk.TenantIsolationPrefix); err != nil {
+	// The test is not about the first admin: a binder that binds no
+	// principal satisfies CreateTenant's first-admin requirement.
+	noFirstAdmin := sdk.WithFirstAdmin(sdk.FirstAdminBinderFunc(func(context.Context, *sdk.ServiceTenantInfo) error { return nil }))
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", sdk.TenantIsolationPrefix, noFirstAdmin); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svc.UndoCreateTenant(ctx, "acme"); err != nil {
 		t.Fatalf("UndoCreateTenant: %v", err)
 	}
-	info, err := svc.CreateTenant(ctx, "acme", "Acme Again", sdk.TenantIsolationPrefix)
+	info, err := svc.CreateTenant(ctx, "acme", "Acme Again", sdk.TenantIsolationPrefix, noFirstAdmin)
 	if err != nil {
 		t.Fatalf("CreateTenant after undo: %v", err)
 	}
