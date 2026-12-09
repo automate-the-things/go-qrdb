@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -992,7 +993,7 @@ func TestClusteredNode_UnsealRetriesAfterACancelledBoot_TenantBarriersSealed(t *
 	for i := 0; i < tenantCount; i++ {
 		id := fmt.Sprintf("tenant-%02d", i)
 		if _, err := n1.Services().Tenant.CreateTenant(ctx, id, id,
-			tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+			tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
@@ -1237,7 +1238,7 @@ func TestClusteredNode_UnsealRetriesAfterACancelledBoot_DataPlaneAccessorsCleare
 	if svc == nil || svc.Tenant == nil {
 		t.Fatal("Services().Tenant must still be reachable (the seal-only snapshot) after a failed boot")
 	}
-	if _, cerr := svc.Tenant.CreateTenant(ctx, "probe-tenant", "Probe", tenant.IsolationVolume); !errors.Is(cerr, seal.ErrSealed) {
+	if _, cerr := svc.Tenant.CreateTenant(ctx, "probe-tenant", "Probe", tenant.IsolationVolume, tenanttest.FirstAdmin()); !errors.Is(cerr, seal.ErrSealed) {
 		t.Fatalf("CreateTenant while sealed = %v, want seal.ErrSealed: nothing may place or allocate while sealed", cerr)
 	}
 

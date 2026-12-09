@@ -55,7 +55,7 @@ func isolationServices(t *testing.T) map[string]interface {
 		IsolationChangeWiring
 	}{"barrier": barrierSvc, "kv": kvSvc.(*kvTenantService)}
 	for name, svc := range out {
-		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("%s CreateTenant: %v", name, err)
 		}
 	}
