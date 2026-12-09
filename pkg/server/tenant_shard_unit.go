@@ -316,6 +316,11 @@ func (u *TenantShardUnit) SelectionKey(stored []byte) ([]byte, bool) {
 	return mvcc.StoredSelectionKey(stored)
 }
 
+// RenamesLeaseOwners implements service.StandaloneShardLeaseOwners: the
+// import WriteKeys runs (store.MVCCStateMachine.ImportStoredRecords) gives
+// each lease ownership record its lease's new id.
+func (u *TenantShardUnit) RenamesLeaseOwners() bool { return true }
+
 // machine returns the tenant shard's running state machine.
 func (u *TenantShardUnit) machine(ctx context.Context, op string) (*store.MVCCStateMachine, error) {
 	th, err := u.reg.host(ctx, u.tenantID)

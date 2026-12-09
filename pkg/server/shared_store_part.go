@@ -6,14 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/store"
 )
 
 // TenantStorePrefixes returns every logical key prefix a tenant's databases'
@@ -304,35 +303,16 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 	staged := &stagedRecords{Batch: batch, seen: make(map[string]bool)}
 	// A lease's ownership record names the lease's id, which the restore
 	// changes: its binding is staged under the new name below.
-	var owners, stage []lease.Record
-	for _, rec := range selected {
-		if bound, ok := lease.BoundKey(rec.Key); ok {
-			if _, _, owner := leaseOwnerID(bound); owner {
-				owners = append(owners, rec)
-				continue
-			}
-		}
-		stage = append(stage, rec)
-	}
+	stage, owners := service.SplitLeaseOwnerBindings(selected)
 	remap, err := lease.StageSelectedIDs(p.store, staged, stage)
 	if err != nil {
 		_ = batch.Rollback()
 		return err
 	}
 	rebind := lease.Rebind(remap)
-	for _, rec := range owners {
-		bound, _ := lease.BoundKey(rec.Key)
-		ns, old, _ := leaseOwnerID(bound)
-		nid := rebind(old)
-		if nid == 0 {
-			_ = batch.Rollback()
-			return fmt.Errorf("shared store part of tenant %s: lease ownership record %q names a lease the restore does not hold", p.tenantID, bound)
-		}
-		b := lease.BindingRecord([]byte(leaseOwnerKeyPrefix+ns+strconv.FormatInt(nid, 10)), nid)
-		if err := staged.Set(b.Key, b.Value); err != nil {
-			_ = batch.Rollback()
-			return err
-		}
+	if err := service.StageLeaseOwnerBindings(staged, owners, rebind); err != nil {
+		_ = batch.Rollback()
+		return fmt.Errorf("shared store part of tenant %s: %w", p.tenantID, err)
 	}
 	var highest int64
 	var written [][]byte
@@ -362,7 +342,7 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 			}
 		}
 		stored := kv.Key
-		renamed, owner, live, err := renameLeaseOwner(kv.Key, rebind)
+		renamed, owner, live, err := store.RenameStoredLeaseOwner(kv.Key, rebind)
 		if err != nil {
 			_ = batch.Rollback()
 			return err
@@ -474,65 +454,6 @@ func parseUndoEntry(entry []byte) (key, prior []byte, held bool, err error) {
 		return nil, nil, false, err
 	}
 	return key, rest, entry[0] == 1, nil
-}
-
-// leaseOwnerID parses a lease ownership record's logical key
-// (namespacedLeaseService.ownerKey): the namespace that owns the lease and
-// the lease's id.
-func leaseOwnerID(key []byte) (ns string, id int64, ok bool) {
-	if !bytes.HasPrefix(key, []byte(leaseOwnerKeyPrefix)) {
-		return "", 0, false
-	}
-	rest := string(key[len(leaseOwnerKeyPrefix):])
-	i := strings.LastIndexByte(rest, '/')
-	if i < 0 {
-		return "", 0, false
-	}
-	id, err := strconv.ParseInt(rest[i+1:], 10, 64)
-	if err != nil || id <= 0 {
-		return "", 0, false
-	}
-	return rest[:i+1], id, true
-}
-
-// renameLeaseOwner returns a stored record of a lease ownership record
-// under the name its lease's new id gives it: the record's key names the
-// lease id, which a restore changes. owner reports whether the record is an
-// ownership record at all; live is false for one whose lease the restore
-// does not bring (an earlier revision of a revoked lease's record), which
-// the restore leaves out, since under its old name it could overwrite a
-// record of the target's own lease of that id.
-func renameLeaseOwner(stored []byte, rebind func(old int64) int64) (renamed []byte, owner, live bool, err error) {
-	key, sel := mvcc.StoredSelectionKey(stored)
-	if !sel {
-		return nil, false, false, nil
-	}
-	ns, old, ok := leaseOwnerID(key)
-	if !ok {
-		return nil, false, false, nil
-	}
-	nid := rebind(old)
-	if nid == 0 {
-		return nil, true, false, nil
-	}
-	name := []byte(leaseOwnerKeyPrefix + ns + strconv.FormatInt(nid, 10))
-	switch stored[0] {
-	case mvcc.EncodeMetaKey(nil)[0]:
-		return mvcc.EncodeMetaKey(name), true, true, nil
-	case mvcc.EncodeDataKey(nil, 0)[0]:
-		_, rev, err := mvcc.DecodeDataKey(stored)
-		if err != nil {
-			return nil, true, false, err
-		}
-		return mvcc.EncodeDataKey(name, rev), true, true, nil
-	case mvcc.EncodeRevIndexKey(0, nil)[0]:
-		rev, _, err := mvcc.DecodeRevIndexKey(stored)
-		if err != nil {
-			return nil, true, false, err
-		}
-		return mvcc.EncodeRevIndexKey(rev, name), true, true, nil
-	}
-	return nil, true, false, fmt.Errorf("shared store part: lease ownership record %q has an unknown stored kind", key)
 }
 
 // FloorPrefix implements service.StandaloneShardFloors.
