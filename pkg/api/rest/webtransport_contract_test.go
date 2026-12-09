@@ -17,6 +17,7 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/quic-go/quic-go/testutils/simnet"
 
+	"github.com/jeremyhahn/go-qrdb/internal/webtransport"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 )
 
@@ -275,7 +276,7 @@ func TestWebTransportLibrary_StreamLimitExceededClosesSession(t *testing.T) {
 	case <-time.After(wtContractTimeout):
 		t.Fatal("the handler's session never closed")
 	}
-	// The copy's own race (docs/plans/1688.md, "Found in slice 2") can
+	// The copy's own race (docs/plans/1688.md, "Found in slice 1") can
 	// reset the CONNECT stream with WT_SESSION_GONE before the session's
 	// code: the session's close error above is the contract, the wire code
 	// is logged.
@@ -418,5 +419,184 @@ func TestWebTransportLibrary_StreamCreditReturned(t *testing.T) {
 		if want := append([]byte{0}, payload...); !bytes.Equal(got, want) {
 			t.Fatalf("stream %d: echo %q, want %q", i+1, got, want)
 		}
+	}
+}
+
+// wtStreamLimitReached reports whether err is the library's "peer's stream
+// limit reached" error, returned as a value or as a pointer.
+func wtStreamLimitReached(err error) bool {
+	if _, ok := errors.AsType[webtransport.StreamLimitReachedError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[*webtransport.StreamLimitReachedError](err)
+	return ok
+}
+
+// wtStillBlocked fails t if done fires within a short settle: the call it
+// tracks must be blocked before the test acts on it.
+func wtStillBlocked[T any](t *testing.T, done <-chan T, what string) {
+	t.Helper()
+	select {
+	case v := <-done:
+		t.Fatalf("%s returned %v before the test released it", what, v)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// wantLocalStreamError fails t unless err is the local stream error code
+// gives.
+func wantLocalStreamError(t *testing.T, err error, code WebTransportStreamErrorCode, what string) {
+	t.Helper()
+	strErr, ok := errors.AsType[*WebTransportStreamError](err)
+	if !ok || strErr.Remote || strErr.ErrorCode != code {
+		t.Fatalf("%s returned %v; want the local WebTransportStreamError code %d", what, err, code)
+	}
+}
+
+// Patch 4: at the peer's stream limit OpenStream queues WT_STREAMS_BLOCKED
+// without holding the lock a session close needs. The peer raises its
+// limit one stream at a time and reads nothing on the CONNECT stream, so
+// every OpenStream at the new limit queues one more capsule until the
+// queue is full; that OpenStream closes the session with H3_EXCESSIVE_LOAD
+// instead of deadlocking on its own lock, and CloseWithError returns.
+func TestWebTransportLibrary_OpenStreamAtPeerLimitDoesNotDeadlock(t *testing.T) {
+	const maxCapsules = 4096 // the copy's maxQueuedOutgoingCapsules
+	ended := make(chan error, 1)
+	closed := make(chan struct{})
+	handler := func(sess *WebTransportSession, _ *auth.Identity, _ string) {
+		var err error
+		for {
+			var str *webtransportStream
+			if str, err = sess.OpenStream(); err == nil {
+				str.CancelWrite(0)
+				str.CancelRead(0)
+				continue
+			}
+			if !wtStreamLimitReached(err) {
+				break
+			}
+			if sess.Context().Err() != nil {
+				break
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+		ended <- err
+		_ = sess.CloseWithError(0, "")
+		close(closed)
+	}
+	srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, handler))
+	// No WebTransport stream credit to start with, a one-byte stream window
+	// so the server's capsule writer stalls on the unread CONNECT stream,
+	// and room for every stream the handler opens.
+	p := dialWTRawPeer(t, srv, pool, wtRawPeerOptions{
+		flowControl: true, initialMaxStreamsBidi: 0, streamWindow: 1, maxIncomingStreams: 2 * maxCapsules,
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*wtContractTimeout)
+	defer cancel()
+	// Raise the limit one stream at a time; each new stream shows the
+	// handler reached the limit before, so a WT_STREAMS_BLOCKED was queued.
+	for limit := uint64(1); limit <= 2*maxCapsules; limit++ {
+		p.writeCapsule(0x190b4d3f, quicvarint.Append(nil, limit)) // WT_MAX_STREAMS (bidi)
+		select {
+		case str := <-p.bidi:
+			str.CancelRead(0)
+			str.CancelWrite(0)
+			continue
+		case err := <-ended:
+			ended <- err
+		case <-ctx.Done():
+			t.Fatalf("at limit %d no stream came and OpenStream never returned: the session is deadlocked", limit)
+		}
+		break
+	}
+	select {
+	case err := <-ended:
+		if wtStreamLimitReached(err) || err == nil {
+			t.Fatalf("OpenStream ended with %v; want the session closed by the full capsule queue", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("OpenStream at the peer's stream limit never returned the session's close: the session is deadlocked")
+	}
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("CloseWithError did not return after the capsule queue closed the session")
+	}
+	if fin, code := p.readConnectEnd(wtContractTimeout); fin || code != uint64(http3.ErrCodeExcessiveLoad) {
+		t.Fatalf("CONNECT stream ended with FIN %v, reset %#x; want a reset with H3_EXCESSIVE_LOAD", fin, code)
+	}
+}
+
+// Patch 5: a stream the peer reset or stopped with WT_SESSION_GONE waits for
+// the session to end; a local CancelRead or CancelWrite ends that wait with
+// the local error.
+func TestWebTransportLibrary_LocalCancelEndsSessionGoneWait(t *testing.T) {
+	type step struct {
+		name string
+		// block starts the call that waits; cancel ends it locally.
+		block  func(*webtransportStream) error
+		cancel func(*webtransportStream, WebTransportStreamErrorCode)
+		// peer ends its side of the stream with WT_SESSION_GONE.
+		peer func(*quic.Stream)
+	}
+	for _, tc := range []step{
+		{
+			name:   "Read after the peer's reset",
+			block:  func(s *webtransportStream) error { _, err := s.Read(make([]byte, 1)); return err },
+			cancel: func(s *webtransportStream, c WebTransportStreamErrorCode) { s.CancelRead(c) },
+			peer:   func(s *quic.Stream) { s.CancelWrite(wtSessionGone) },
+		},
+		{
+			name:   "Write after the peer's STOP_SENDING",
+			block:  func(s *webtransportStream) error { _, err := s.Write([]byte("x")); return err },
+			cancel: func(s *webtransportStream, c WebTransportStreamErrorCode) { s.CancelWrite(c) },
+			peer:   func(s *quic.Stream) { s.CancelRead(wtSessionGone) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const code WebTransportStreamErrorCode = 5
+			accepted := make(chan *webtransportStream, 1)
+			release := make(chan struct{})
+			handler := func(sess *WebTransportSession, _ *auth.Identity, _ string) {
+				ctx, cancel := context.WithTimeout(sess.Context(), wtContractTimeout)
+				defer cancel()
+				str, err := sess.AcceptStream(ctx)
+				if err != nil {
+					return
+				}
+				// The peer's one payload byte: the stream is established.
+				if _, err := str.Read(make([]byte, 1)); err != nil {
+					return
+				}
+				accepted <- str
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, handler))
+			p := dialWTRawPeer(t, srv, pool, wtRawPeerOptions{})
+			defer close(release)
+			peerStr := p.openStream(t.Context(), false, p.sessionID()).(*quic.Stream)
+			var str *webtransportStream
+			select {
+			case str = <-accepted:
+			case <-time.After(wtContractTimeout):
+				t.Fatal("the handler never accepted the stream")
+			}
+			tc.peer(peerStr)
+			// Let the peer's frame arrive before the call starts.
+			time.Sleep(200 * time.Millisecond)
+			done := make(chan error, 1)
+			go func() { done <- tc.block(str) }()
+			wtStillBlocked(t, done, "the call on a stream the peer ended with WT_SESSION_GONE")
+			tc.cancel(str, code)
+			select {
+			case err := <-done:
+				wantLocalStreamError(t, err, code, "the call")
+			case <-time.After(wtContractTimeout):
+				t.Fatal("a local cancel did not end the WT_SESSION_GONE wait")
+			}
+		})
 	}
 }
