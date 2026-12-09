@@ -15,6 +15,7 @@
 package permission
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -376,12 +377,22 @@ func TestResetRoleGrantRegistryForTesting_ClearsAll(t *testing.T) {
 // pkg/auth/middleware. A change to the set changes this list.
 var tenantAgentGolden = []Permission{
 	UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
+	GroupsRead, GroupsList,
 	RolesAssign, RolesUnassign,
 	AuditRead, AuditQuery,
 	KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
 	MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
 	TransactionExecute, BatchExecute,
 	DatabasesRead, DatabasesList,
+	WatchWatch, WatchWatchPrefix,
+	LeaseGrant, LeaseRevoke, LeaseKeepAlive, LeaseTTL, LeaseList,
+	MVCCPutWithLease,
+	IndexQuery, IndexScan,
+	TSWrite, TSWriteBatch, TSQuery, TSAggregate,
+	VectorUpsert, VectorGet, VectorDelete,
+	VectorBatchUpsert, VectorBatchDelete, VectorList,
+	VectorUpdateMetadata, VectorSearchSimilar,
+	VectorSearchByMetadata, VectorHybridSearch, VectorSearchByID,
 }
 
 func TestTenantAgentGrants_MatchGoldenSet(t *testing.T) {
@@ -454,6 +465,44 @@ func TestTenantAgentGrants_RoleWritesOnlyAssignAndUnassign(t *testing.T) {
 	for _, p := range []Permission{RolesAssign, RolesUnassign} {
 		if !HasRoleGrant(RoleTenantAgent, p) {
 			t.Errorf("tenant-agent lacks %q (slice 3, ruling 1876 item 436)", p)
+		}
+	}
+}
+
+// TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions pins the DO NOT
+// GRANT list of ruling 1873 item 464: schema, compaction, restore,
+// time-series retention and series deletion, secrets, credentials, audit
+// deletion and the broker data-plane families. The ScopeCross, tenant-only,
+// seal, barrier, admin, tenants, ceremony and keys families are pinned by
+// TestTenantAgentGrants_HoldNoCrossSealClusterOrKeyPermission.
+func TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions(t *testing.T) {
+	refused := []Permission{
+		IndexCreate, IndexDrop,
+		VectorNamespaceCreate, VectorNamespaceUpdate, VectorNamespaceDelete,
+		DatabasesCreate, DatabasesUpdate, DatabasesDelete,
+		MVCCCompact, VectorCompact, VectorRebuildIndex,
+		MVCCRestore,
+		TSSetRetention, TSDeleteSeries,
+		SecretsRead, SecretsWrite, SecretsDelete, SecretsList,
+		CredentialsSubmit, CredentialsStore, CredentialsStrategy, CredentialsRetrieve,
+		CredentialsDelete, CredentialsList, CredentialsRotate,
+		CredentialsRetrieveVersion, CredentialsListVersions, CredentialsGCExpired,
+		AuditDelete, AuditVerifyReplicated,
+	}
+	for _, p := range refused {
+		if HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent holds refused %q (ruling 1873 item 464)", p)
+		}
+	}
+	brokerFamilies := []string{
+		"objstore:", "orchestrator:", "scheduler:", "messaging:", "parameters:",
+		"dynamic_secrets:", "project:", "ollama:", "secrets:", "credentials:",
+	}
+	for _, p := range RolePermissions(RoleTenantAgent) {
+		for _, f := range brokerFamilies {
+			if strings.HasPrefix(string(p), f) {
+				t.Errorf("tenant-agent holds %q of the refused family %q", p, f)
+			}
 		}
 	}
 }
