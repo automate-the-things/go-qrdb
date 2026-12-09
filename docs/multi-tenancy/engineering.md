@@ -1450,7 +1450,9 @@ There are no tenant-specific metrics.
 > [implementation plan](#implementation-plan) it is built in. The code has the
 > isolation policies (`pkg/tenant/isolation_policy.go`), `ScopeSelf` without a
 > system lift, and the home store that holds an isolated tenant's identity
-> records, DEK keyring, CA and certificate records. It also has the serving
+> records, DEK keyring, CA and certificate records, and a strict tenant's
+> pending admin and security officer (a strict tenant whose home is sealed at
+> create is refused its admin as a failed precondition). It also has the serving
 > set (`placement.WithServingSet`, phase 6), operator access to tenant
 > identity and a dedicated WAL per strict tenant database (phase 5), and the
 > `strict-isolation` feature gate (`featuregate.StrictIsolation`) is in
@@ -1649,13 +1651,22 @@ Store key:
     the admin after it answers, under its own deadline. A self-managed tenant
     completes its admin through the barrier-ready hook when its own admin
     initializes or unseals the barrier.
+  - A strict tenant's pending admin and pending security officer are kept
+    only in its home store (`pendingAccountStore`,
+    `pkg/server/lifecycle/lifecycle.go`), and its onboarding audit record
+    only in its own trail (owner queue 443 Q2 (b)). A strict tenant whose
+    home is sealed at create, a self-managed barrier, is refused the admin
+    with `lifecycle.StrictTenantPendingAccountError`, a failed precondition on
+    every transport, and the create is undone.
 - **No permission reaches tenant data across tenants.** Every data-plane
   permission is `ScopeSelf` or `ScopeTenantOnly`, never `ScopeCross`. That
   covers KV, MVCC, SQL, collections, vectors, time series, locks, leases,
-  watch, etcd, sequences, transactions, indexes and tenant-group backups.
-  No test over the whole permission registry asserts it yet. The `ScopeSelf`
-  tests in `pkg/auth/rbac` and the `CrossTenantDeniedError` tests in
-  `pkg/user`, `pkg/role` and `pkg/service` cover it piecemeal.
+  watch, etcd, sequences, transactions and indexes.
+  `TestAll_NoDataPlanePermissionIsCrossScope` (`pkg/permission/scope_test.go`)
+  walks the whole registry: every permission in a "Data Services" category
+  and every permission of a data resource family is not `ScopeCross`. The
+  `backup:*` permissions are `ScopeCross`: they are cluster backups, in the
+  Admin Services "Backup & Restore" category, not a data-plane permission.
 - **Operator access is recorded twice.** An operator-access decision on a
   tenant's identity records is written to the platform trail and to the
   tenant's own trail before the operation runs. If either write fails, the

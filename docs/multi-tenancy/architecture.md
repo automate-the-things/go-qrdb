@@ -143,6 +143,19 @@ barrier is sealed, and does two things:
    completion's error. It is idempotent, so a failed attempt is finished by
    the next trigger.
 
+A **strict** tenant (isolation policy `strict`, its own or the cluster floor's)
+is different. Its pending admin and pending security officer live only in the
+tenant's home store, never on the system store, and the onboarding audit
+record goes to the tenant's own trail. The home store has to be readable at
+create. A system-managed barrier is unsealed by the create, so its home store
+is. A self-managed barrier is still sealed at create, so a strict tenant
+created with an admin certificate or CSR is refused the admin at create with
+`lifecycle.StrictTenantPendingAccountError`, and the create is undone. The
+error says the home store is sealed, and every transport returns it as a
+failed precondition: REST 409, gRPC and Unix `FAILED_PRECONDITION`, and the
+QUIC and MCP failed-precondition codes. Isolated tenants that are not strict
+keep the flow above.
+
 A **system-managed** barrier is initialized and unsealed by the create itself,
 and nothing raises the hook for it. Its admin is completed by the create's
 caller instead, **after** the response: `bootstrap.ProvisionTenant` reports
