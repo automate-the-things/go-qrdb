@@ -128,9 +128,9 @@ async function bootAsSystemTenant(): Promise<void> {
   const r = await api(daemon, "POST", "/v1/tenants", {
     id: TENANT,
     name: TENANT,
-    // Barrier isolation needs a volume pool this daemon does not configure;
-    // a prefix tenant still has holders of its own (registerTenantOfficer).
-    isolation_type: "prefix",
+    // Every tenant is isolated under its own barrier, with holders of its
+    // own (registerTenantOfficer).
+    isolation_type: "barrier",
     // A tenant is created with its first admin's credential or not at all.
     admin_username: "acme-admin",
     admin_csr_pem: makeCSR("acme-admin"),

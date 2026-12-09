@@ -28,8 +28,8 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -37,12 +37,12 @@ import (
 func memoryFactory(string, filesys.FS) (storage.Storage, error) { return memory.NewStorage(), nil }
 
 // TestCreateNodeStorage_FactoryDelegatingToNewLocalStorage_Opens: a composer's
-// factory that opens its store through lifecycle.NewLocalStorage boots; the
+// factory that opens its store through localengine.NewStorage boots; the
 // factory path holds no data-directory lock the delegate would wait on.
 func TestCreateNodeStorage_FactoryDelegatingToNewLocalStorage_Opens(t *testing.T) {
 	dataDir := t.TempDir()
 	factory := func(dir string, _ filesys.FS) (storage.Storage, error) {
-		return lifecycle.NewLocalStorage(database.BackendPebble, dir, nil, qrdbconfig.StorageConfig{})
+		return localengine.NewStorage(database.BackendPebble, dir, nil, qrdbconfig.StorageConfig{})
 	}
 	type result struct {
 		stg storage.Storage
@@ -59,7 +59,7 @@ func TestCreateNodeStorage_FactoryDelegatingToNewLocalStorage_Opens(t *testing.T
 		require.NoError(t, r.stg.Set([]byte("k"), []byte("v")))
 		require.NoError(t, r.stg.Close())
 	case <-time.After(30 * time.Second):
-		t.Fatal("createNodeStorage did not return: a factory that opens through lifecycle.NewLocalStorage waits on the data-directory lock")
+		t.Fatal("createNodeStorage did not return: a factory that opens through localengine.NewStorage waits on the data-directory lock")
 	}
 }
 
@@ -124,8 +124,8 @@ func TestCreateNodeStorage_FactoryWritingOtherRoot_Refused(t *testing.T) {
 	}
 	stg, _, err := createNodeStorage(factory, database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	require.Nil(t, stg)
-	var mm *lifecycle.StoreBackendMismatchError
-	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	var mm *localengine.StoreBackendMismatchError
+	require.True(t, errors.As(err, &mm), "err = %v (%T), want *localengine.StoreBackendMismatchError", err, err)
 	require.Equal(t, database.BackendFile, mm.Found)
 	require.Equal(t, database.BackendPebble, mm.Configured)
 	// The refusal removes nothing: the factory ran without the lock, so
@@ -140,7 +140,7 @@ func TestCreateNodeStorage_FactoryWritingOtherRoot_Refused(t *testing.T) {
 // It has no build constraint, so every tag set compiles the tests using it.
 func writePebbleNodeStore(t *testing.T, dataDir string) {
 	t.Helper()
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	require.NoError(t, err)
 	require.NoError(t, stg.Set([]byte("s1-key"), []byte("s1-value")))
 	require.NoError(t, stg.Close())
@@ -174,7 +174,7 @@ func TestCreateNodeStorage_FailedFactory_KeepsAnotherOpenersStore(t *testing.T) 
 
 	_, err := os.Stat(filepath.Join(dataDir, nodestore.LockName))
 	require.NoError(t, err, "the failed factory removed the lock file another opener holds")
-	reopened, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	reopened, err := localengine.NewStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	require.NoError(t, err)
 	defer func() { _ = reopened.Close() }()
 	got, err := reopened.Get([]byte("s1-key"))
@@ -203,8 +203,8 @@ func TestUnseal_RefusedBoot_ResealsBarrier(t *testing.T) {
 	require.True(t, n2.IsSealed())
 
 	err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
-	var mm *lifecycle.StoreBackendMismatchError
-	require.True(t, errors.As(err, &mm), "Unseal err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	var mm *localengine.StoreBackendMismatchError
+	require.True(t, errors.As(err, &mm), "Unseal err = %v (%T), want *localengine.StoreBackendMismatchError", err, err)
 	require.True(t, n2.IsSealed(), "a refused boot left the barrier unsealed")
 	require.Nil(t, n2.Client())
 

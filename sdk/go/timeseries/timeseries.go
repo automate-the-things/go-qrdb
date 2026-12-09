@@ -59,7 +59,7 @@ func (d *TimeSeriesDirStorage) Close() error {
 // storage without the rest of the qrdb node/engine stack. The qrdb server
 // itself never calls this: its time-series storage rides the same
 // storage.Storage the database's own engine is built over (see
-// pkg/server/lifecycle.NewLocalEngine), so a time-series write lands in the
+// pkg/localengine.NewEngine), so a time-series write lands in the
 // same apply batch as everything else the entry does. This is equivalent to
 // NewTimeSeriesStorageWithEncryptor(dataDir, nil).
 func NewTimeSeriesStorageWithDir(dataDir string) (*TimeSeriesDirStorage, error) {

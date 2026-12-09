@@ -349,24 +349,6 @@ func (e *RAGChunkDefaultsError) Unwrap() error {
 	return e.Err
 }
 
-// LocalStorageError is returned when NewLocalStorage fails to open the
-// node-local storage backend for a raft-free composition.
-type LocalStorageError struct {
-	// Backend is the storage backend that failed to open.
-	Backend database.BackendType
-	Err     error
-}
-
-// Error returns a human-readable description.
-func (e *LocalStorageError) Error() string {
-	return "lifecycle: local " + string(e.Backend) + " storage: " + e.Err.Error()
-}
-
-// Unwrap returns the underlying error.
-func (e *LocalStorageError) Unwrap() error {
-	return e.Err
-}
-
 // BackupDestinationError reports a backup.destination that could not be
 // opened. The message names the provider and the cause, never a settings
 // value.
@@ -384,57 +366,6 @@ func (e *BackupDestinationError) Error() string {
 }
 
 func (e *BackupDestinationError) Unwrap() error {
-	return e.Err
-}
-
-// UnsupportedLocalBackendError is returned when NewLocalStorage is asked
-// for a backend type it does not recognize.
-type UnsupportedLocalBackendError struct {
-	// Backend is the unrecognized backend type.
-	Backend database.BackendType
-}
-
-// Error returns a human-readable description.
-func (e *UnsupportedLocalBackendError) Error() string {
-	return "lifecycle: unsupported local storage backend " + strconv.Quote(string(e.Backend))
-}
-
-// StoreBackendMismatchError is returned by CheckNodeStoreBackend (and so by
-// NewLocalStorage and a standalone node's boot) when the data directory
-// already holds a node store of another backend than the configured one.
-// Opening the configured backend would serve a fresh, empty store beside the
-// existing data, so the node refuses before it creates or opens anything:
-// no marker is written, nothing is migrated and nothing is deleted. The way
-// out is to set storage.backend to the backend the directory holds (Found).
-type StoreBackendMismatchError struct {
-	// DataDir is the node's data directory.
-	DataDir string
-	// Found is the backend whose node store the directory holds.
-	Found database.BackendType
-	// Configured is the backend storage.backend selects.
-	Configured database.BackendType
-}
-
-// Error returns a human-readable description naming storage.backend.
-func (e *StoreBackendMismatchError) Error() string {
-	return "lifecycle: data directory " + strconv.Quote(e.DataDir) + " holds a " + string(e.Found) +
-		" node store, but storage.backend is " + strconv.Quote(string(e.Configured)) +
-		"; set storage.backend to " + strconv.Quote(string(e.Found)) + " to serve it"
-}
-
-// LocalEngineError is returned when NewLocalEngine fails to construct the
-// store engine for a raft-free composition.
-type LocalEngineError struct {
-	Err error
-}
-
-// Error returns a human-readable description.
-func (e *LocalEngineError) Error() string {
-	return "lifecycle: local engine: " + e.Err.Error()
-}
-
-// Unwrap returns the underlying error.
-func (e *LocalEngineError) Unwrap() error {
 	return e.Err
 }
 
@@ -511,17 +442,6 @@ type CertProviderConflictError struct{}
 
 func (e *CertProviderConflictError) Error() string {
 	return "lifecycle: CertProvider and CertKeyProviderFactory are mutually exclusive: the key factory configures only the built-in certificate provider"
-}
-
-// ObjstoreBarrierSealedError reports an objstore LSM store (object-storage-lsm)
-// opened while the at-rest barrier is sealed. Its SSTables are sealed by the
-// barrier, so the open fails closed before any store is opened or file
-// created, rather than reading ciphertext it cannot decrypt.
-type ObjstoreBarrierSealedError struct{}
-
-// Error returns a human-readable description of the refusal.
-func (e *ObjstoreBarrierSealedError) Error() string {
-	return "lifecycle: the storage barrier is sealed; an objstore LSM store cannot open until it is unsealed (object-storage-lsm, fails closed)"
 }
 
 // RunModeMismatchError is returned when a data directory belongs to the
