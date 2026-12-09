@@ -555,8 +555,9 @@ the same status.
 > architecture.md, "Phase 2"): a database with its own `objstore` block opens
 > the flat engine through the factory's `objstoredb.Open` opener, and a
 > database without one opens this Pebble layout over the node's provider
-> through `lifecycle.DatabaseObjstoreOpener`; a sealed node refuses both
-> (`database.SealedNodeBackendError`), and `objstore` stays refused as a Raft
+> through `lifecycle.DatabaseObjstoreOpener`; a sealed node refuses the
+> first (`database.SealedNodeBackendError`) and seals the second under the
+> node barrier, and `objstore` stays refused as a Raft
 > state machine. Not built:
 > deleting the flat engine package (its code still exists), moving a
 > database's own `objstore` block onto this layout, and OS-1/OS-3; no

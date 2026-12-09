@@ -486,8 +486,8 @@ the model itself:
   so every hashed record is read for its key.
 - **It is outside the barrier.** The barrier's encrypting file system does
   not reach a provider's objects, so the flat engine's objects are plaintext;
-  a sealed node refuses a database's `backend: objstore`
-  (`database.SealedNodeBackendError`).
+  a sealed node refuses a database's `backend: objstore` with its own
+  `objstore` block (`database.SealedNodeBackendError`).
 - **It is refused as a Raft hot apply path.** A database's
   `backend: objstore` opens the flat engine from its own provider, settings
   and credential files (`openStorage` through the `objstoredb.Open` opener),

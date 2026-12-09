@@ -40,14 +40,19 @@ func TestStandaloneNode_SealedPebbleNodeRefusesAnObjstoreDatabase(t *testing.T) 
 	}
 	require.Empty(t, cfg.EffectiveCapabilities().UnencryptedAtRest, "a sealed pebble node reports no unencrypted store")
 
-	n := &Node{logger: slog.New(slog.DiscardHandler)}
+	// The node validates an Objstore block's settings, so the refusal below
+	// is the seal's, not a missing validator's.
+	n := &Node{logger: slog.New(slog.DiscardHandler), objectStorageValidate: acceptSettings}
 	dataDir := t.TempDir()
 	mgr := n.newStandaloneDatabaseManager(dataDir, cfg)
 	mgr.SetCatalog(databasetest.Catalog(dataDir))
 	t.Cleanup(func() { _ = mgr.Close() })
 
+	// A database with its own Objstore block lies outside the seal barrier;
+	// one with no block is served from the node's provider under the node
+	// barrier (TestStandaloneNode_ObjstoreDatabaseServedAfterSealedBootUnseal).
 	for _, dbCfg := range []database.DatabaseConfig{
-		{Name: "blobs", Backend: database.BackendObjstore},
+		blockObjstoreDatabase("blobs"),
 		{Name: "sealed-blobs", Backend: database.BackendObjstore, Barrier: &database.DatabaseBarrierConfig{Enabled: true}},
 	} {
 		_, err := mgr.Create(dbCfg)
@@ -135,8 +140,9 @@ func TestStandaloneNode_WithoutObjectStorageRefusesAnObjstoreDatabase(t *testing
 
 func TestStandaloneNode_SealedNodeWithObjectStorageStillRefuses(t *testing.T) {
 	fake := &fakeObjectStorage{}
-	mgr := standaloneObjstoreManager(t, true, WithObjectStorage(fake.open))
-	_, err := mgr.Create(database.DatabaseConfig{Name: "blobs", Backend: database.BackendObjstore})
+	mgr := standaloneObjstoreManager(t, true, WithObjectStorage(fake.open),
+		WithObjectStorageValidator(acceptSettings), WithObjectStorageNamespace(namespaceByName))
+	_, err := mgr.Create(blockObjstoreDatabase("blobs"))
 	var sealed *database.SealedNodeBackendError
 	require.ErrorAsf(t, err, &sealed, "Create(blobs) = %v, want *database.SealedNodeBackendError", err)
 	require.Empty(t, fake.opened, "a sealed node never reaches the opener")

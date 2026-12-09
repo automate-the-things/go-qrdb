@@ -353,7 +353,7 @@ func randomObjstoreCredential(t *testing.T) string {
 // startObjstoreCredentialNode boots qrdbd from bin with cfg and dataDir; the
 // boot opens the objstore backend. The configuration disables the seal (and
 // so auth, which requires it): a seal-enabled node refuses an objstore
-// database outright (database.SealedNodeBackendError).
+// database with its own Objstore block (database.SealedNodeBackendError).
 func startObjstoreCredentialNode(t *testing.T, bin, cfg, dataDir string) (*exec.Cmd, *watchOutputBuf) {
 	t.Helper()
 	ca := generateTestCA(t)

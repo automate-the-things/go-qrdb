@@ -1942,8 +1942,10 @@ per-database barrier, and then the barrier encrypts its values (not its keys)
 separately. A configured database after the first, or one created at runtime,
 therefore adds no gap of its own; on a standalone node the first configured
 database's backend *is* the node's store. A seal-enabled node's database
-manager refuses an `objstore` database (`database.WithSealedNode`,
-`database.SealedNodeBackendError`), so no runtime-created database stores
+manager refuses an `objstore` database with its own `objstore` block
+(`database.WithSealedNode`, `database.SealedNodeBackendError`); one with no
+block is served from the node's provider sealed under the node barrier
+(`lifecycle.DatabaseObjstoreOpener`), so no runtime-created database stores
 data outside the barrier.
 
 ### `seal.enabled: false` barrier service

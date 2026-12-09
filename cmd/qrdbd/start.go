@@ -1651,8 +1651,15 @@ func runStart(f *startFlags) (err error) {
 	if f.mode == capabilities.ModeStandalone {
 		dbDefaults.RunMode = database.RunModeStandalone
 	}
+	// The node's "objstore" databases are served from its storage.objstore
+	// backend, sealed under the node encryptor built below once the seal
+	// subsystem exists. The opener resolves it at each open; every open runs
+	// after it is set (lifecycle.BuildServices opens the catalog, and the
+	// configured databases are provisioned after that).
+	var dbObjstoreEnc atomic.Pointer[atrest.Encryptor]
 	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
-		database.WithSealedNode(f.sealConfig.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()))
+		database.WithSealedNode(f.sealConfig.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()),
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load)))
 	defer func() { _ = dbManager.Close() }()
 
 	// Use default database configs when no YAML config was provided.
@@ -1835,6 +1842,7 @@ func runStart(f *startFlags) (err error) {
 				sealBarrierForEnc = sealSub.SealBarrier
 			}
 			enc := atrest.New(sealBarrierForEnc)
+			dbObjstoreEnc.Store(enc)
 
 			// Wire the same system barrier into the shared Raft LogDB/WAL so the
 			// replication log is encrypted at rest, not just the state-machine

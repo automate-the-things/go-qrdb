@@ -52,7 +52,9 @@ the seam — refuses such a database, and any `objstore` block, with
 when built with `node.WithObjectStorage(objstoredb.Open)` and
 `node.WithObjectStorageValidator(objstoredb.ValidateSettings)`. A node running under the seal
 refuses such a database at create (`database.SealedNodeBackendError`),
-opener or not: the barrier never reaches a provider's objects. `objstore`
+opener or not: the barrier never reaches that provider's objects (a
+database with no `objstore` block is served from the node's provider, sealed
+under the node barrier). `objstore`
 also serves as the standalone node's `storage.backend`.
 
 ### Optional `GuardedStorage`
@@ -185,8 +187,9 @@ Two things reach a caller:
   in the protobuf) names each store that keeps data outside the barrier while
   the seal is on. This feature currently produces no entry: `pebble`, `file`
   and a standalone `storage.backend: objstore` are all encrypted at rest, and
-  a node under the seal refuses a database's `backend: objstore`
-  (`database.SealedNodeBackendError`), so none is served outside the barrier.
+  a node under the seal refuses a database's `backend: objstore` with its own
+  `objstore` block (`database.SealedNodeBackendError`) and seals a block-less
+  one under the node barrier, so none is served outside the barrier.
 
 ## Error semantics
 
@@ -216,7 +219,8 @@ standalone `objstore` store under the seal, because every remote object is
 encrypted through the barrier (OS-4). A database's `backend: objstore` already
 opens, on the one-object-per-key objstore engine from its own provider,
 settings and credential files (a sealed node refuses it,
-`database.SealedNodeBackendError`). One refusal a caller observes today
+`database.SealedNodeBackendError`; a block-less one is sealed under the node
+barrier). One refusal a caller observes today
 stays:
 
 - **`raft.sm_storage`/`state_storage: objstore`** stays refused (see

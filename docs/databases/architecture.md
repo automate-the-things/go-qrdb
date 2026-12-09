@@ -84,7 +84,9 @@ Supporting facts:
   `database.WithObjectStorage` opener (`objstoredb.Open`); its data root is
   not used. A failed open is `database.StorageCreateError`; a factory with
   no opener refuses it (`database.ObjectStorageNotWiredError`); a sealed
-  node's manager refuses it at create (`database.SealedNodeBackendError`).
+  node's manager refuses it at create (`database.SealedNodeBackendError`),
+  while a block-less `objstore` database is served from the node's provider
+  under the node barrier.
   The database owns its provider namespace (`objstore.WithOwner`) until its
   drop completes: no other database opens the same bucket or path, the drop
   releases it after the catalog record is gone (retried from the
