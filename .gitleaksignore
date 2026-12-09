@@ -1,0 +1,13 @@
+# gitleaks findings reviewed as false positives, one fingerprint per line
+# (commit:file:rule:line). Each entry names why it is not a secret.
+#
+# CI scans every commit a pull request adds, not only its final tree, so a
+# fingerprint stays here while the commit it names is in a branch's history
+# that main does not yet carry, even after the line itself has changed.
+
+# generic-api-key on a test constant, not a credential: the run-modes daemon
+# test (test/performance/runmodes/daemon_test.go, line 136 in this commit)
+# names the key-value store key it writes before a clean stop and reads back
+# after the warm restart. The value is a slash-separated key path under the
+# bench test prefix; the rule matched only the constant's name.
+e1d0dffaddb85fee228ea345bd3b06884b7c91a1:test/performance/runmodes/daemon_test.go:generic-api-key:136
