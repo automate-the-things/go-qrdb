@@ -313,23 +313,6 @@ producer_lock() {
 	esac
 }
 
-# prune is the self-hosted retention of the CI images. A pool daemon outlives
-# every job, and each commit's integration image has its own tag, so without
-# it the images accumulate. It removes each image whose every tag is a CI
-# image tag and which was neither built nor tagged (a build, a load or a save
-# tags it) in the last <hours> (default 24), skipping every image a running
-# container uses. It removes the image by the immutable ID it checked, never
-# by a tag: another job can move a shared content-hash tag to a fresh image
-# between the check and the removal, and that image must survive. The
-# daemon refuses an image a container holds, and prune leaves it. A
-# digest-only reference (a pull by digest, listed as <repository>:<none>)
-# of a CI repository is no tag to untag and never counts as one added since
-# the check; it only makes the removal by ID need --force. Run-unique tags (per-run, pushed) and all but one content-hash
-# tag are untagged by name first, each checked to still name the image, so
-# a tag the daemon counts never keeps an expired image. An image that also
-# carries a tag of any other image family is not touched. All of it runs under
-# the image lock held exclusive (see lock_file): while a job holds it shared,
-# prune removes nothing.
 # dk runs one docker call of prune under timeout (handbook reaper v6): a
 # call that does not answer within CI_DOCKER_TIMEOUT seconds (default 30)
 # is sent SIGTERM, then SIGKILL 5 s later, so a daemon under IO pressure
@@ -348,6 +331,23 @@ dk_failed() {
 	fi
 }
 
+# prune is the self-hosted retention of the CI images. A pool daemon outlives
+# every job, and each commit's integration image has its own tag, so without
+# it the images accumulate. It removes each image whose every tag is a CI
+# image tag and which was neither built nor tagged (a build, a load or a save
+# tags it) in the last <hours> (default 24), skipping every image a running
+# container uses. It removes the image by the immutable ID it checked, never
+# by a tag: another job can move a shared content-hash tag to a fresh image
+# between the check and the removal, and that image must survive. The
+# daemon refuses an image a container holds, and prune leaves it. A
+# digest-only reference (a pull by digest, listed as <repository>:<none>)
+# of a CI repository is no tag to untag and never counts as one added since
+# the check; it only makes the removal by ID need --force. Run-unique tags (per-run, pushed) and all but one content-hash
+# tag are untagged by name first, each checked to still name the image, so
+# a tag the daemon counts never keeps an expired image. An image that also
+# carries a tag of any other image family is not touched. All of it runs under
+# the image lock held exclusive (see lock_file): while a job holds it shared,
+# prune removes nothing.
 prune() {
 	[ $# -le 1 ] || die "usage: prune [hours]"
 	local hours=${1:-24} now cutoff running="" c id ref r t created tagged newest added out rc img
