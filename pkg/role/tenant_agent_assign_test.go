@@ -40,7 +40,6 @@ func TestValidateAssignable_TenantAgentAssignsNoBuiltIn(t *testing.T) {
 	svc := newTestStore(t)
 	seedBuiltIns(t, svc, "acme")
 	agentID := SystemRoleID("acme", RoleNameTenantAgent)
-	userID := SystemRoleID("acme", RoleNameUser)
 
 	contexts := map[string]context.Context{
 		"roles": agentCtx([]string{agentID}),
@@ -48,25 +47,29 @@ func TestValidateAssignable_TenantAgentAssignsNoBuiltIn(t *testing.T) {
 			auth.RoleBinding{RoleID: agentID, TenantID: "acme"},
 			auth.RoleBinding{RoleID: SystemRoleID("globex", RoleNameAdmin), TenantID: "globex"}),
 	}
-	for name, ctx := range contexts {
-		for _, self := range []bool{false, true} {
-			var err error
-			if self {
-				err = ValidateSelfAssignable(ctx, svc, nil, userID, "acme")
-			} else {
-				err = ValidateAssignable(ctx, svc, nil, userID, "acme")
-			}
-			var builtIn *TenantAgentBuiltInRoleError
-			if !errors.As(err, &builtIn) {
-				t.Fatalf("%s self=%v: assign built-in user = %v, want *TenantAgentBuiltInRoleError", name, self, err)
-			}
-			if builtIn.RoleID != userID || builtIn.TenantID != "acme" || builtIn.Op != "assigned" {
-				t.Errorf("%s self=%v: error = %+v", name, self, builtIn)
-			}
-			msg := err.Error()
-			for _, want := range []string{userID, "permission denied", "cannot be assigned", "tenant acme"} {
-				if !strings.Contains(msg, want) {
-					t.Errorf("%s self=%v: message %q lacks %q", name, self, msg, want)
+	// Every built-in the SPEC row names (owner ruling 1888, QR-10a).
+	for _, roleName := range []string{RoleNameAdmin, RoleNameOperator, RoleNameUser, RoleNameSO, RoleNameTenantAgent} {
+		builtInID := SystemRoleID("acme", roleName)
+		for name, ctx := range contexts {
+			for _, self := range []bool{false, true} {
+				var err error
+				if self {
+					err = ValidateSelfAssignable(ctx, svc, nil, builtInID, "acme")
+				} else {
+					err = ValidateAssignable(ctx, svc, nil, builtInID, "acme")
+				}
+				var builtIn *TenantAgentBuiltInRoleError
+				if !errors.As(err, &builtIn) {
+					t.Fatalf("%s self=%v: assign built-in %s = %v, want *TenantAgentBuiltInRoleError", name, self, roleName, err)
+				}
+				if builtIn.RoleID != builtInID || builtIn.TenantID != "acme" || builtIn.Op != "assigned" {
+					t.Errorf("%s self=%v %s: error = %+v", name, self, roleName, builtIn)
+				}
+				msg := err.Error()
+				for _, want := range []string{builtInID, "permission denied", "cannot be assigned", "tenant acme"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("%s self=%v %s: message %q lacks %q", name, self, roleName, msg, want)
+					}
 				}
 			}
 		}
