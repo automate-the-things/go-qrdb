@@ -80,10 +80,6 @@ const (
 	// TenantIsolationBarrier applies namespace prefixing plus an optional
 	// per-tenant cryptographic barrier. Default for all new tenants.
 	TenantIsolationBarrier TenantIsolationType = "barrier"
-
-	// TenantIsolationPrefix applies only namespace prefixing. No crypto
-	// barrier is added.
-	TenantIsolationPrefix TenantIsolationType = "prefix"
 )
 
 // TenantStatus is a tenant's operational status. The server validates it and
