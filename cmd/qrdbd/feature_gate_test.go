@@ -176,8 +176,9 @@ func TestStartFeatureGate_DegradesWhenLeaseIsUnavailable(t *testing.T) {
 	g := soloGate(t)
 	t.Cleanup(func() { _ = g.Close() })
 
-	closer, _, err := startFeatureGate(context.Background(), g, svc, nil, nil)
+	closer, advertising, err := startFeatureGate(context.Background(), g, svc, nil, nil)
 	require.NoError(t, err)
+	assert.False(t, advertising, "a node without self-advertisement reports it does not advertise")
 	require.NoError(t, closer.Close())
 	assert.False(t, g.Activated(featuregate.GuardedWrites),
 		"a degraded gate never started, so it tracks no activation locally")
