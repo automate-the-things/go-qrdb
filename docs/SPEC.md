@@ -166,7 +166,7 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 | webui-delegation-policies | in progress | Tenant detail manages delegation policies, in the browser and on the desktop, for the shipped row tenant-delegation. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1896 |
 | webui-auth-factors | in progress | The auth factors page enrols and manages factors, in the browser and on the desktop, for the shipped row auth-factors. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1897 |
 | webui-recovery-keys | in progress | The seal manager generates and deletes recovery keys, in the browser and on the desktop, for the shipped row shamir-custody. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1898 |
-| webui-tenant-dek | in progress | The tenant keys page shows and rotates the DEK, in the browser and on the desktop, for the shipped row tenant-dek. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1899 |
+| webui-tenant-dek | shipped | The tenant keys page shows and rotates the DEK, in the browser and on the desktop, for the shipped row tenant-dek. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1899 |
 
 ### Remaining work
 
