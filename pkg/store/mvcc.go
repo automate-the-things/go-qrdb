@@ -250,8 +250,9 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	// watches fail closed) rather than replaying over a closed store. A
 	// failed Open closes the database through the storage, under its gate,
 	// so a replay already reading gets storage.ClosedError, not a panic
-	// (#2022); the storage's Close unregisters the seal watch's lease again,
-	// which is a no-op after closeSeals.
+	// (#2022), and an iterator a replay holds open across that Close reports
+	// storage.ClosedError (#2036); the storage's Close also closes the seal
+	// watch it was built with, unregistering its quiesce lease.
 	opened := false
 	defer func() {
 		if !opened && s.hub != nil {
@@ -290,7 +291,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	if s.enableTimeSeries {
 		ts, tsErr := timeseries.New(s.storage)
 		if tsErr != nil {
-			closeSeals(seals)
 			_ = s.storage.Close()
 			s.db = nil
 			s.storage = nil
@@ -301,7 +301,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 
 	e, err := engine.NewMVCCEngine(s.storage, engineOpts...)
 	if err != nil {
-		closeSeals(seals)
 		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
@@ -312,7 +311,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	lastApplied, err := s.readLastApplied()
 	if err != nil {
 		_ = e.Close(context.Background())
-		closeSeals(seals)
 		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
@@ -325,7 +323,6 @@ func (s *MVCCStateMachine) Open(_ context.Context, initialDir string, _ <-chan s
 	}
 	if err := s.publishView(nil); err != nil {
 		_ = e.Close(context.Background())
-		closeSeals(seals)
 		_ = s.storage.Close()
 		s.db = nil
 		s.storage = nil
@@ -444,11 +441,6 @@ func (s *MVCCStateMachine) commitAdmitted(entries []sm.Entry, results []sm.Resul
 	}
 	return s.commit(entries, results, adm)
 }
-
-// closeSeals closes the seal watch of an Open that fails, unregistering its
-// quiesce lease. It is a variable so a test can see each failed Open close
-// the watch it attached.
-var closeSeals = func(w *pebbleStorage.SealWatch) { w.Close() }
 
 // openPublishHook, when set by a test, runs in Open just before the first
 // read view is published.
