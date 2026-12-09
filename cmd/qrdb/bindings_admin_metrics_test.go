@@ -26,10 +26,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 
@@ -153,18 +156,109 @@ func TestEmbeddedServerBinding_MetricsTextMatchesRESTMetrics(t *testing.T) {
 			if len(bindingNames) == 0 {
 				t.Fatal("metricsText carries no metric families")
 			}
-			for name := range bindingNames {
-				if !restNames[name] {
-					t.Errorf("metricsText family %s is not served on REST /metrics", name)
-				}
-			}
-			for name := range restNames {
-				if !bindingNames[name] {
-					t.Errorf("REST /metrics family %s is not in metricsText", name)
-				}
+			for _, diff := range metricFamilyDiffs(bindingNames, restNames) {
+				t.Error(diff)
 			}
 		})
 	}
+}
+
+// TestEmbeddedServerBinding_MetricsTextParityFailsOnOneSidedSeries proves
+// the parity comparison above is not vacuous. A counter registered in a
+// second, separate registry is gathered by neither side; appending that
+// registry's text to one side only must make metricFamilyDiffs, the helper
+// the parity test reports through, name the counter, in either direction.
+func TestEmbeddedServerBinding_MetricsTextParityFailsOnOneSidedSeries(t *testing.T) {
+	esb, _ := startEmbeddedWithMode(t, "memory", false)
+	t.Cleanup(func() { _ = esb.StopEmbedded() })
+	scrape := productionRESTMetrics(t)
+
+	const probe = "qrdb_parity_probe_total"
+	second := prometheus.NewRegistry()
+	counter := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: probe,
+		Help: "Series registered only in a second registry.",
+	})
+	second.MustRegister(counter)
+	counter.Inc()
+	secondText := registryText(t, second)
+
+	bindingText, err := esb.metricsText()
+	if err != nil {
+		t.Fatalf("metricsText: %v", err)
+	}
+	restText := scrape()
+	bindingNames := parseMetricFamilies(t, bindingText)
+	restNames := parseMetricFamilies(t, restText)
+	if bindingNames[probe] || restNames[probe] {
+		t.Fatalf("the second registry's %s reached a side unaided", probe)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		binding map[string]bool
+		rest    map[string]bool
+		want    string
+	}{
+		{
+			name:    "binding side only",
+			binding: parseMetricFamilies(t, bindingText+secondText),
+			rest:    restNames,
+			want:    "metricsText family " + probe + " is not served on REST /metrics",
+		},
+		{
+			name:    "REST side only",
+			binding: bindingNames,
+			rest:    parseMetricFamilies(t, restText+secondText),
+			want:    "REST /metrics family " + probe + " is not in metricsText",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if metricNamesEqual(tc.binding, tc.rest) {
+				t.Fatalf("metricNamesEqual reports parity with %s on one side", probe)
+			}
+			diffs := metricFamilyDiffs(tc.binding, tc.rest)
+			if !slices.Contains(diffs, tc.want) {
+				t.Fatalf("metricFamilyDiffs = %q, want it to contain %q", diffs, tc.want)
+			}
+		})
+	}
+}
+
+// metricFamilyDiffs returns one message per metric family present on only
+// one side of the parity comparison, sorted; it is empty when both sides
+// serve the same families.
+func metricFamilyDiffs(bindingNames, restNames map[string]bool) []string {
+	var diffs []string
+	for name := range bindingNames {
+		if !restNames[name] {
+			diffs = append(diffs, "metricsText family "+name+" is not served on REST /metrics")
+		}
+	}
+	for name := range restNames {
+		if !bindingNames[name] {
+			diffs = append(diffs, "REST /metrics family "+name+" is not in metricsText")
+		}
+	}
+	sort.Strings(diffs)
+	return diffs
+}
+
+// registryText renders every family gathered from reg in the text
+// exposition format, the way EmbeddedServerBinding.metricsText does.
+func registryText(t *testing.T, reg *prometheus.Registry) string {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather second registry: %v", err)
+	}
+	var out strings.Builder
+	for _, mf := range families {
+		if _, err := expfmt.MetricFamilyToText(&out, mf); err != nil {
+			t.Fatalf("encode second registry: %v", err)
+		}
+	}
+	return out.String()
 }
 
 // productionRESTMetrics starts a REST-only node server the way qrdbd and the
