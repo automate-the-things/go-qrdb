@@ -903,6 +903,62 @@ type StorageConfig struct {
 	// Objstore configures the object-storage key-value backend, used when
 	// Backend (or a database's backend) is "objstore".
 	Objstore ObjstoreConfig `yaml:"objstore,omitempty"`
+
+	// TenantHomes bounds the per-tenant home engines a raft-free node keeps
+	// open (docs/plans/1729.md, "Resource bounds").
+	TenantHomes TenantHomesConfig `yaml:"tenant_homes,omitempty"`
+}
+
+// DefaultTenantHomesMaxOpen is storage.tenant_homes.max_open when unset.
+const DefaultTenantHomesMaxOpen = 256
+
+// DefaultTenantHomesIdleCloseString is storage.tenant_homes.idle_close when
+// unset.
+const DefaultTenantHomesIdleCloseString = "5m"
+
+// TenantHomesConfig bounds a node's open tenant home engines. A home is one
+// tenant's own engine, opened on its first request; at most MaxOpen are open
+// at once, the least recently used idle one closing to make room, and a home
+// with no request for IdleClose closes on its own.
+type TenantHomesConfig struct {
+	// MaxOpen is the most tenant homes open at once. 0 means
+	// DefaultTenantHomesMaxOpen; a negative value is refused.
+	MaxOpen int `yaml:"max_open,omitempty"`
+
+	// IdleClose is how long a home stays open with no request, as a Go
+	// duration. Empty means DefaultTenantHomesIdleCloseString; zero or a
+	// negative value is refused.
+	IdleClose string `yaml:"idle_close,omitempty"`
+}
+
+// MaxOpenHomes is MaxOpen with its default applied. A negative value is
+// refused with a *ValidationError.
+func (c TenantHomesConfig) MaxOpenHomes() (int, error) {
+	switch {
+	case c.MaxOpen < 0:
+		return 0, &ValidationError{Field: "storage.tenant_homes.max_open", Reason: "must not be negative"}
+	case c.MaxOpen == 0:
+		return DefaultTenantHomesMaxOpen, nil
+	}
+	return c.MaxOpen, nil
+}
+
+// IdleCloseDuration is IdleClose parsed, with its default applied. A value
+// that does not parse, or is not positive, is refused with a
+// *ValidationError.
+func (c TenantHomesConfig) IdleCloseDuration() (time.Duration, error) {
+	s := strings.TrimSpace(c.IdleClose)
+	if s == "" {
+		s = DefaultTenantHomesIdleCloseString
+	}
+	d, err := parseDuration(s)
+	if err != nil {
+		return 0, &ValidationError{Field: "storage.tenant_homes.idle_close", Reason: "not a duration", Err: err}
+	}
+	if d <= 0 {
+		return 0, &ValidationError{Field: "storage.tenant_homes.idle_close", Reason: "must be positive"}
+	}
+	return d, nil
 }
 
 // ObjstoreConfig configures the object-storage key-value backend. The backend
@@ -2591,6 +2647,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.MaxOpenFiles < 0 {
 		return &ValidationError{Field: "storage.max_open_files", Reason: "must not be negative"}
+	}
+	if _, err := c.Storage.TenantHomes.MaxOpenHomes(); err != nil {
+		return err
+	}
+	if _, err := c.Storage.TenantHomes.IdleCloseDuration(); err != nil {
+		return err
 	}
 	if err := validateVolumePools(c.Storage.VolumePools, c.Raft.DataDir); err != nil {
 		return err

@@ -88,6 +88,13 @@ type Config struct {
 	// Default: 128 MB.
 	CacheSize int64
 
+	// Cache, when set, is a block cache shared with other stores (a
+	// node-wide cache every tenant home reads through); CacheSize is then
+	// ignored. The store takes its own reference at open and drops it at
+	// close, so the owner keeps its reference and releases it (Unref) once
+	// every store over it is closed. It holds no durable data.
+	Cache *pebble.Cache `json:"-" yaml:"-"`
+
 	// MaxOpenFiles is the maximum number of open file descriptors.
 	// Default: 1000.
 	MaxOpenFiles int
@@ -325,8 +332,12 @@ func compressionProfile(ct CompressionType) *sstable.CompressionProfile {
 func (c *Config) ToPebbleOptions() *pebble.Options {
 	profile := compressionProfile(c.Compression)
 
+	cache := c.Cache
+	if cache == nil {
+		cache = pebble.NewCache(c.CacheSize)
+	}
 	opts := &pebble.Options{
-		Cache:                       pebble.NewCache(c.CacheSize),
+		Cache:                       cache,
 		MaxOpenFiles:                c.MaxOpenFiles,
 		DisableWAL:                  c.DisableWAL,
 		BytesPerSync:                c.BytesPerSync,
