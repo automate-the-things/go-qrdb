@@ -1752,13 +1752,14 @@ var isolationBarrierDataPath = map[tenant.IsolationType]string{
 
 // refuseObjstoreIsolation refuses an "objstore" database -- named in the
 // request or defaulted by the node's database_defaults, so cfg is the
-// resolved configuration -- for every tenant that is not prefix-isolated,
+// resolved configuration -- for every tenant but the system tenant, whose
+// record carries no isolation type (isolation ""),
 // before any quota reservation or store I/O (plan #1862 Q4 a). Volume and
 // raft isolation serve a tenant's databases from its own store (OD-7), and a
 // barrier-isolated tenant's objects must be sealed under the tenant's key,
 // while a database's objstore store is sealed under the node's.
 func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.IsolationType) error {
-	if cfg.Backend != database.BackendObjstore || isolation == tenant.IsolationPrefix {
+	if cfg.Backend != database.BackendObjstore || isolation == "" {
 		return nil
 	}
 	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation)}
