@@ -14,11 +14,8 @@ The cluster engine and database system for every project in the stack: embedded,
 ## Complete
 
 - **key-value** — KV, MVCC revisions, consistency levels, compaction — [docs/key-value/](docs/key-value/) — done
-<<<<<<< f5b6ce1090b8aa0e7a0ec21c6760c81131b84792
 - **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
-=======
 - **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
->>>>>>> refs/coord-tmp/2137
 - **transactions** — CAS transactions, atomic batches, file import — [docs/transactions/](docs/transactions/) — done
 - **guarded-swap** — `sdk.GuardedSwap` — [docs/guarded-swap/](docs/guarded-swap/) — done
 - **storage-compare-and-swap** — `CompareAndSwap` on the `Storage` interface; atomic file-engine guarded writes — [#649](../../issues/649), [#632](../../issues/632), [docs/guarded-swap/](docs/guarded-swap/) — done
@@ -141,14 +138,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
-<<<<<<< f5b6ce1090b8aa0e7a0ec21c6760c81131b84792
-- **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-=======
-- **desktop-gui** — the Wails desktop application — [docs/desktop-gui/](docs/desktop-gui/) — in progress
-- **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
->>>>>>> refs/coord-tmp/2137
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress

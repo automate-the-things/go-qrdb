@@ -146,17 +146,10 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 |---|---|---|---|
 | desktop-gui | shipped | The Wails desktop application, under build tag `desktop`. | [desktop-gui/](desktop-gui/), [gui/README.md](gui/README.md), #1839 |
 | typescript-sdk | shipped | The `@qrdb/sdk` TypeScript client: REST and Wails transports, typed errors, contract tests. | [typescript-sdk/](typescript-sdk/) |
-<<<<<<< f5b6ce1090b8aa0e7a0ec21c6760c81131b84792
-| webui-data-workspace | in progress | The data workspace and databases pages (keys, collections, leases, locks, watch, transactions, indexes, SQL browser, database settings) run on the shared design system, in the browser and on the desktop. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1792 |
-| webui-kv-options | shipped | The data tab sets consistency level and write mode, put-if-absent and CAS, in the browser and on the desktop, for the shipped row key-value. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1880 |
-| webui-batch-revision | in progress | The batch tab shows the committed revision, in the browser and on the desktop, for the shipped row batch-revision. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1881 |
-| webui-index-case-insensitive | shipped | The index manager creates case-insensitive indexes, in the browser and on the desktop, for the shipped row secondary-indexes. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1882 |
-=======
 | webui-data-workspace | shipped | The data workspace and databases pages (keys, collections, leases, locks, watch, transactions, indexes, SQL browser, database settings) run on the shared design system, in the browser and on the desktop. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1792 |
-| webui-kv-options | in progress | The data tab sets consistency level and write mode, put-if-absent and CAS, in the browser and on the desktop, for the shipped row key-value. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1880 |
+| webui-kv-options | shipped | The data tab sets consistency level and write mode, put-if-absent and CAS, in the browser and on the desktop, for the shipped row key-value. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1880 |
 | webui-batch-revision | shipped | The batch tab shows the committed revision, in the browser and on the desktop, for the shipped row batch-revision. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1881 |
-| webui-index-case-insensitive | in progress | The index manager creates case-insensitive indexes, in the browser and on the desktop, for the shipped row secondary-indexes. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1882 |
->>>>>>> refs/coord-tmp/2137
+| webui-index-case-insensitive | shipped | The index manager creates case-insensitive indexes, in the browser and on the desktop, for the shipped row secondary-indexes. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1882 |
 | webui-sql-schema-privileges | in progress | The SQL tab browses the schema and manages privileges, in the browser and on the desktop, for the shipped row sql. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1883 |
 | webui-embeddings | shipped | The embeddings page embeds text and lists models, in the browser and on the desktop, for the shipped row embeddings. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1884 |
 | webui-rag | in progress | The RAG page ingests documents and runs semantic queries, in the browser and on the desktop, for the shipped row rag. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1885 |
