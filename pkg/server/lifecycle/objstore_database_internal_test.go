@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
@@ -176,7 +177,7 @@ func roundTripDBObjstore(t *testing.T, enc *atrest.Encryptor) (*dbObjstoreFixtur
 	if tables == 0 {
 		t.Fatal("no .sst object under the database's prefix; the flush did not reach the bucket")
 	}
-	if _, err := os.Stat(filepath.Join(s.DataDir, objstoreLSMDir, "QRDB-CREATORID")); err != nil {
+	if _, err := os.Stat(filepath.Join(s.DataDir, localengine.ObjstoreLSMDir, "QRDB-CREATORID")); err != nil {
 		t.Fatalf("QRDB-CREATORID in the database's local Pebble dir: %v", err)
 	}
 	return f, s
@@ -184,7 +185,7 @@ func roundTripDBObjstore(t *testing.T, enc *atrest.Encryptor) (*dbObjstoreFixtur
 
 func TestDatabaseObjstore_RoundTripPlaintext(t *testing.T) {
 	f, _ := roundTripDBObjstore(t, nil)
-	if got := filesUnder(t, filepath.Join(f.nodeDir, objstoreLSMDir)); len(got) != 0 {
+	if got := filesUnder(t, filepath.Join(f.nodeDir, localengine.ObjstoreLSMDir)); len(got) != 0 {
 		t.Fatalf("the node store's local dir holds %v; a database store must not touch it", got)
 	}
 }
@@ -321,9 +322,13 @@ func runDBObjstoreContract(t *testing.T, be database.AtomicBackend) {
 func TestDatabaseObjstore_TwoDatabasesOneBucket(t *testing.T) {
 	f := newDBObjstoreFixture(t, nil)
 	// The node store on the same bucket, under its fixed prefix.
-	node, err := newObjstoreLSMStorage(f.nodeDir, nil, qrdbconfig.StorageConfig{})
+	nodeStg, err := localengine.NewStorage(database.BackendObjstore, f.nodeDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("node store: %v", err)
+	}
+	node, ok := nodeStg.(*localengine.ObjstoreLSMStorage)
+	if !ok {
+		t.Fatalf("node store = %T, want *localengine.ObjstoreLSMStorage", nodeStg)
 	}
 	if err := node.Set([]byte("node-key"), []byte("node-value")); err != nil {
 		t.Fatalf("node Set: %v", err)
@@ -331,7 +336,7 @@ func TestDatabaseObjstore_TwoDatabasesOneBucket(t *testing.T) {
 	if err := node.Flush(); err != nil {
 		t.Fatalf("node Flush: %v", err)
 	}
-	nodeObjects := f.objectsUnder(t, objstoreLSMPrefix)
+	nodeObjects := f.objectsUnder(t, localengine.ObjstoreLSMPrefix)
 	if len(nodeObjects) == 0 {
 		t.Fatal("the node store flushed no object")
 	}
@@ -364,7 +369,7 @@ func TestDatabaseObjstore_TwoDatabasesOneBucket(t *testing.T) {
 	if got, err := sa.Get([]byte("node-key")); err == nil && got != nil {
 		t.Fatal("database a reads the node store's key")
 	}
-	if got := f.objectsUnder(t, objstoreLSMPrefix); !equalStrings(got, nodeObjects) {
+	if got := f.objectsUnder(t, localengine.ObjstoreLSMPrefix); !equalStrings(got, nodeObjects) {
 		t.Fatalf("the node store's prefix changed: %v, was %v", got, nodeObjects)
 	}
 	if err := node.Close(); err != nil {
@@ -395,9 +400,9 @@ func TestDatabaseObjstore_SealedBarrierRefused(t *testing.T) {
 	f := newDBObjstoreFixture(t, atrest.New(barrier))
 	s := dbObjstoreStore(t, dbObjstoreName)
 	_, err := f.opener.Open(s)
-	var sealedErr *ObjstoreBarrierSealedError
+	var sealedErr *localengine.ObjstoreBarrierSealedError
 	if !errors.As(err, &sealedErr) {
-		t.Fatalf("err = %v; want *ObjstoreBarrierSealedError", err)
+		t.Fatalf("err = %v; want *localengine.ObjstoreBarrierSealedError", err)
 	}
 	if _, err := os.Stat(s.DataDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("data dir after a sealed refusal: stat err = %v; want it absent", err)
@@ -490,7 +495,7 @@ func TestDatabaseObjstore_CreatorIDMismatchRefused(t *testing.T) {
 	f := newDBObjstoreFixture(t, nil)
 	s := dbObjstoreStore(t, dbObjstoreName)
 	writeDBObjstore(t, openDBObjstore(t, f.opener, s), 3)
-	writeFile(t, filepath.Join(s.DataDir, objstoreLSMDir, "QRDB-CREATORID"), "12345")
+	writeFile(t, filepath.Join(s.DataDir, localengine.ObjstoreLSMDir, "QRDB-CREATORID"), "12345")
 	_, err := f.opener.Open(s)
 	var creator *remotelsm.CreatorIDError
 	if !errors.As(err, &creator) {
@@ -547,7 +552,7 @@ func TestDatabaseObjstore_Destroy(t *testing.T) {
 	if got := f.objectsUnder(t, prefix); len(got) != 0 {
 		t.Fatalf("objects under the destroyed prefix: %v", got)
 	}
-	for _, name := range []string{objstoreLSMDir, objstoreLSMCacheDir, objstoreInstanceFile} {
+	for _, name := range []string{localengine.ObjstoreLSMDir, localengine.ObjstoreLSMCacheDir, objstoreInstanceFile} {
 		if _, err := os.Stat(filepath.Join(s.DataDir, name)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s after Destroy: stat err = %v; want it absent", name, err)
 		}
@@ -605,7 +610,7 @@ func TestDatabaseObjstore_DestroyProviderErrorReturned(t *testing.T) {
 	if err := NewDatabaseObjstoreOpener(f.nodeDir, broken, nil).Destroy(context.Background(), s); err == nil {
 		t.Fatal("Destroy over a provider that cannot open succeeded")
 	}
-	for _, name := range []string{objstoreLSMDir, objstoreInstanceFile} {
+	for _, name := range []string{localengine.ObjstoreLSMDir, objstoreInstanceFile} {
 		if _, err := os.Stat(filepath.Join(s.DataDir, name)); err != nil {
 			t.Fatalf("%s after a failed Destroy: %v; want it kept for the retry", name, err)
 		}
@@ -633,12 +638,12 @@ func TestDatabaseObjstore_OpenFailureReleasesTheCache(t *testing.T) {
 	if _, err := ensureObjstoreInstance(s.DataDir); err != nil {
 		t.Fatalf("ensureObjstoreInstance: %v", err)
 	}
-	writeFile(t, filepath.Join(s.DataDir, objstoreLSMDir), "not a dir")
+	writeFile(t, filepath.Join(s.DataDir, localengine.ObjstoreLSMDir), "not a dir")
 	if stg, err := f.opener.Open(s); err == nil {
 		_ = stg.Close()
 		t.Fatal("open over a file at the Pebble dir succeeded; want an error")
 	}
-	cache, err := objstore.NewCachedRemote(struct{ remote.Storage }{}, filepath.Join(s.DataDir, objstoreLSMCacheDir))
+	cache, err := objstore.NewCachedRemote(struct{ remote.Storage }{}, filepath.Join(s.DataDir, localengine.ObjstoreLSMCacheDir))
 	if err != nil {
 		t.Fatalf("cache dir still locked after a failed open: %v", err)
 	}
