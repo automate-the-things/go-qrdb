@@ -430,6 +430,8 @@ func testTenantAgentPerProtocol(t *testing.T, n *multiProtoNode) {
 						agentConn:  tenantCLIArgsForProto(n, proto, agentKP.CertPath, agentKP.KeyPath),
 						otherConn:  tenantCLIArgsForProto(n, proto, otherCred.certPath, otherCred.keyPath),
 						schemaConn: tenantCLIArgsForProto(n, proto, schemaKP.CertPath, schemaKP.KeyPath),
+						agentCert:  agentKP.CertPath,
+						agentKey:   agentKP.KeyPath,
 					}
 					c.adminAssigns()
 					c.agentReadsAndWrites()
@@ -458,6 +460,9 @@ type tenantAgentCase struct {
 	// schemaConn is an account of the tenant holding Admin and Operator:
 	// index and vector namespace creation are Operator grants.
 	schemaConn []string
+	// agentCert and agentKey are the agent's keypair, for its connection
+	// to another node of the cluster (watchOnDatabaseReplica).
+	agentCert, agentKey string
 }
 
 func (c tenantAgentCase) label() string { return "[" + c.proto.name + "] " + c.kind + " tenant: " }
@@ -547,9 +552,10 @@ func (c tenantAgentCase) agentDataFamilies() {
 	}
 
 	// Lease: grant one, attach it to a put (mvcc:put_with_lease) in the
-	// agent's database and revoke it. On raft a watch reaching a node that
-	// is not the database's replica is cancelled by the placement lookup
-	// instead of forwarded, so the watch replay runs in the shared tenant.
+	// agent's database, replay a put with a watch and revoke the lease. A
+	// watch stream is refused with the replica set, never forwarded, so in
+	// the isolated tenant the watch runs on the node holding the database's
+	// dedicated shard (watchOnDatabaseReplica).
 	var lease leaseInfoDisplay
 	if out := agent("--output", "json", "lease", "grant", "--ttl", "60"); json.Unmarshal([]byte(out), &lease) != nil || lease.ID == 0 {
 		c.t.Fatalf("%sagent lease grant: %q", c.label(), out)
@@ -560,19 +566,16 @@ func (c tenantAgentCase) agentDataFamilies() {
 	if out := agent("kv", "get", leasedKey); !strings.Contains(out, "leased") {
 		c.t.Fatalf("%sagent kv get %s = %q, want the leased value", c.label(), leasedKey, out)
 	}
-	if c.kind == "shared" {
-		var rev struct {
-			Revision int64 `json:"revision"`
-		}
-		if out := agent("--output", "json", "kv", "revision"); json.Unmarshal([]byte(out), &rev) != nil {
-			c.t.Fatalf("%sagent kv revision: undecodable %q", c.label(), out)
-		}
-		watchKey, watchValue := "ta-watch-"+p, "ta-watched-"+c.kind+"-"+p
-		agent("kv", "put", watchKey, watchValue)
-		if out := agent("watch", watchKey, "--start-revision", fmt.Sprintf("%d", rev.Revision+1), "--timeout", watchReplayTimeout); !strings.Contains(out, watchValue) {
-			c.t.Fatalf("%sagent watch %s = %q, want %q", c.label(), watchKey, out, watchValue)
-		}
+	var rev struct {
+		Revision int64 `json:"revision"`
 	}
+	if out := agent("--output", "json", "kv", "revision"); json.Unmarshal([]byte(out), &rev) != nil {
+		c.t.Fatalf("%sagent kv revision: undecodable %q", c.label(), out)
+	}
+	watchKey, watchValue := "ta-watch-"+p, "ta-watched-"+c.kind+"-"+p
+	agent("kv", "put", watchKey, watchValue)
+	c.watchOnDatabaseReplica(append(append([]string{}, db...), "watch", watchKey,
+		"--start-revision", fmt.Sprintf("%d", rev.Revision+1), "--timeout", watchReplayTimeout), watchValue)
 	agent("lease", "revoke", leaseID)
 
 	// Index query: an Operator creates the index, the agent's document is
@@ -626,6 +629,30 @@ func (c tenantAgentCase) agentDataFamilies() {
 	if out := c.run(c.agentConn, "--output", "json", "groups", "list", "--page-size", "1000"); !strings.Contains(out, group) {
 		c.t.Fatalf("%sagent groups list = %q, want %s", c.label(), out, group)
 	}
+}
+
+// watchOnDatabaseReplica runs the agent's watch and requires its output to
+// carry want. The shared tenant's data is on every node, so its watch runs
+// on c.n. An isolated tenant's database is a dedicated raft shard held by a
+// replica set, and a watch stream reaching another node is refused, never
+// forwarded, so the watch runs on each node of the cluster in turn until the
+// one holding the shard replays the put.
+func (c tenantAgentCase) watchOnDatabaseReplica(args []string, want string) {
+	c.t.Helper()
+	nodes := []*multiProtoNode{c.n}
+	if c.kind != "shared" {
+		nodes = append(nodes, c.n.clusterPeers...)
+	}
+	var tried []string
+	for _, node := range nodes {
+		conn := tenantCLIArgsForProto(node, c.proto, c.agentCert, c.agentKey)
+		out, err := runQRDB(c.t, node.cli, conn, args...)
+		if err == nil && strings.Contains(out, want) {
+			return
+		}
+		tried = append(tried, fmt.Sprintf("%v: %q", err, out))
+	}
+	c.t.Fatalf("%sagent %v: no node replayed %q: %v", c.label(), args, want, tried)
 }
 
 // agentRefusedSchemaAndMaintenance: the slice 4 grants stop at data. The
