@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
@@ -142,9 +144,22 @@ type softwareVolumeKeyProvider struct {
 	system *StorageBarrier
 }
 
+// plaintextModeVolumeMaster is the HKDF input the software provider
+// derives volume keys from when the system barrier runs the no-encryption
+// strategy. That mode holds no root key at all (go-quicraft's
+// Barrier.RootKey returns ErrNoRootKeyAvailable), and every byte the node
+// stores is already plaintext by the operator's choice, so a Lockable volume
+// there gets a deterministic, public key: it still unlocks at unseal and
+// locks at seal, with the same key on every boot, and claims no secrecy the
+// rest of the node does not have.
+var plaintextModeVolumeMaster = []byte("qrdb/volume/no-encryption-mode")
+
 // VolumeKey implements volume.KeyProvider.
 func (p *softwareVolumeKeyProvider) VolumeKey(ctx context.Context, nodeID, pool, _ string) (volume.VolumeKey, error) {
 	masterKey, err := p.system.GetMasterKey(ctx)
+	if errors.Is(err, quicraftseal.ErrNoRootKeyAvailable) {
+		return volume.DeriveVolumeKey(plaintextModeVolumeMaster, nodeID, pool)
+	}
 	if err != nil {
 		return volume.VolumeKey{}, err
 	}
