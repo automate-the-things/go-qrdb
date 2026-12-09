@@ -32,6 +32,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/wiring"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -295,8 +296,14 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// and drop fence from it, so a write resolved before DROP DATABASE is
 	// refused rather than landing after reclamation or in a same-named
 	// replacement.
+	// The embedded server has no storage.objstore section: an "objstore"
+	// database is served from the "local" provider under dataDir, sealed
+	// under the embedded barrier as its data-plane store is.
+	dbObjstoreEnc := atrest.New(embeddedBarrier)
 	dbManager := database.NewManager(slog.Default(), dataDir,
-		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone}))
+		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone}),
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, qrdbconfig.StorageConfig{},
+			func() *atrest.Encryptor { return dbObjstoreEnc })))
 	b.dbManager = dbManager
 
 	// Build all services via the shared lifecycle package.
