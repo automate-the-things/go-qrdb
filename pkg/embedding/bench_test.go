@@ -104,7 +104,7 @@ func BenchmarkCache_Get(b *testing.B) {
 	model := "bench-model"
 	for i := 0; i < capacity; i++ {
 		text := string(rune('a'+i%26)) + string(rune(i))
-		cache.Put(model, text, vec)
+		cache.Put("tenant-a", model, text, vec)
 	}
 
 	// Use the first key for every iteration to guarantee a cache hit.
@@ -114,7 +114,7 @@ func BenchmarkCache_Get(b *testing.B) {
 	b.ReportAllocs()
 
 	for i := 0; i < b.N; i++ {
-		_, _ = cache.Get(model, hitText)
+		_, _ = cache.Get("tenant-a", model, hitText)
 	}
 }
 
@@ -137,7 +137,7 @@ func BenchmarkCache_Put(b *testing.B) {
 	}
 	model := "bench-model"
 	for i := 0; i < capacity; i++ {
-		cache.Put(model, string(rune(i)), vec)
+		cache.Put("tenant-a", model, string(rune(i)), vec)
 	}
 
 	b.ResetTimer()
@@ -145,7 +145,7 @@ func BenchmarkCache_Put(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		// Use a unique key per iteration to always trigger the eviction path.
-		cache.Put(model, string(rune(capacity+i)), vec)
+		cache.Put("tenant-a", model, string(rune(capacity+i)), vec)
 	}
 }
 
@@ -160,7 +160,7 @@ func BenchmarkCacheKey(b *testing.B) {
 	b.ReportAllocs()
 
 	for i := 0; i < b.N; i++ {
-		_ = cacheKey(model, text)
+		_ = cacheKey("tenant-a", model, text)
 	}
 }
 

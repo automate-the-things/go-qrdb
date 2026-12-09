@@ -75,13 +75,14 @@ type EmbeddingProvider interface {
 // (model, text) pairs. This interface abstracts the concrete embedding.Cache
 // type so the service layer does not import the build-tag-guarded package.
 type EmbeddingCacher interface {
-	// Get returns the cached embedding for (model, text) and true if present,
-	// or nil and false if not found.
-	Get(model, text string) ([]float32, bool)
+	// Get returns the cached embedding for (tenantID, model, text) and true
+	// if present, or nil and false if not found. An entry another tenant
+	// stored never answers the lookup.
+	Get(tenantID, model, text string) ([]float32, bool)
 
-	// Put stores an embedding for (model, text), evicting the
+	// Put stores an embedding for (tenantID, model, text), evicting the
 	// least-recently-used entry if the cache is at capacity.
-	Put(model, text string, embedding []float32)
+	Put(tenantID, model, text string, embedding []float32)
 }
 
 // EmbedRequest is the input to EmbeddingServicer.Embed.
