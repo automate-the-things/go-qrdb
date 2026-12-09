@@ -296,6 +296,18 @@ type startFlags struct {
 	// --passphrase` sends. See offline_unseal.go.
 	unsealCredentialsFile string
 
+	// restoreAdminCertFile, restoreSOPINFile and restoreUserPINFile feed
+	// the bootstrap ceremony a --restore-backup-id boot runs offline when
+	// the system barrier is not initialized yet (an emptied data
+	// directory): the operator's own admin certificate (PEM, the
+	// bring-your-own-certificate path) and the SO and user PINs. The
+	// barrier is initialized from unsealCredentialsFile in the same step,
+	// before the restore and before any listener opens (docs/plans/1777.md
+	// Owner question 3). See bootstrapOffline.
+	restoreAdminCertFile string
+	restoreSOPINFile     string
+	restoreUserPINFile   string
+
 	// backupDestination, from the config file's backup.destination block,
 	// names the go-objstore provider the backup repository lives on. It and
 	// backupDir are exclusive (BackupDestinationConflictError). See
@@ -778,7 +790,13 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().StringVar(&f.restoreBackupID, "restore-backup-id", "",
 		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (requires --backup-dir or backup.destination)")
 	cmd.Flags().StringVar(&f.unsealCredentialsFile, "unseal-credentials-file", "",
-		"File holding the system barrier's unseal passphrase, or - for stdin; required by --restore-backup-id on a sealed node, which unseals offline before any listener opens")
+		"File holding the system barrier's unseal passphrase, or - for stdin; required by --restore-backup-id on a sealed node, which unseals offline before any listener opens (or, on an empty data directory, initializes the barrier with it)")
+	cmd.Flags().StringVar(&f.restoreAdminCertFile, "restore-admin-cert-file", "",
+		"PEM admin certificate (your own, chaining to the node's client CA) for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+	cmd.Flags().StringVar(&f.restoreSOPINFile, "restore-so-pin-file", "",
+		"File holding the SO PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+	cmd.Flags().StringVar(&f.restoreUserPINFile, "restore-user-pin-file", "",
+		"File holding the user PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,
