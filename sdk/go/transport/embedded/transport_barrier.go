@@ -58,7 +58,7 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *transport.Barrie
 	if t.barrierSvc == nil {
 		return &NilServiceError{Service: "BarrierServicer"}
 	}
-	if err := service.ProvisionInitializePINs(ctx, t.barrierSvc, t.pinBackend, string(req.SOPin), string(req.UserPin)); err != nil {
+	if err := t.provisionInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
 		return delayed("BarrierInitialize", err)
 	}
 	return t.barrierSvc.BarrierInitialize(ctx, req.Secret)
@@ -203,7 +203,7 @@ func (t *Transport) BarrierInitializeShamir(ctx context.Context, req *transport.
 	if t.barrierSvc == nil {
 		return nil, &NilServiceError{Service: "BarrierServicer"}
 	}
-	if err := service.ProvisionInitializePINs(ctx, t.barrierSvc, t.pinBackend, string(req.SOPin), string(req.UserPin)); err != nil {
+	if err := t.provisionInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
 		return nil, delayed("BarrierInitializeShamir", err)
 	}
 	info, err := t.barrierSvc.BarrierInitializeShamir(ctx, req.Threshold, req.TotalShares, seal.FactorPolicy(req.Policy))
@@ -766,7 +766,12 @@ func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyS
 	if err != nil {
 		return nil, delayed("BarrierRekeyStart", err)
 	}
-	round, err := svc.BarrierRekeyStart(ctx, seal.QuorumDomain(req.Domain), req.Threshold, seal.FactorPolicy(req.Policy), string(req.SOPin))
+	soPIN, err := pin.Seal(ctx, req.SOPin)
+	if err != nil {
+		return nil, delayed("BarrierRekeyStart", err)
+	}
+	defer soPIN.Destroy()
+	round, err := svc.BarrierRekeyStart(ctx, seal.QuorumDomain(req.Domain), req.Threshold, seal.FactorPolicy(req.Policy), soPIN)
 	if err != nil {
 		return nil, delayed("BarrierRekeyStart", err)
 	}
@@ -791,7 +796,12 @@ func (t *Transport) BarrierOfficerRevoke(ctx context.Context, req *transport.Off
 	if err != nil {
 		return nil, delayed("BarrierOfficerRevoke", err)
 	}
-	round, err := svc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(req.Domain), req.Username, req.Threshold, string(req.SOPin))
+	soPIN, err := pin.Seal(ctx, req.SOPin)
+	if err != nil {
+		return nil, delayed("BarrierOfficerRevoke", err)
+	}
+	defer soPIN.Destroy()
+	round, err := svc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(req.Domain), req.Username, req.Threshold, soPIN)
 	if err != nil {
 		return nil, delayed("BarrierOfficerRevoke", err)
 	}

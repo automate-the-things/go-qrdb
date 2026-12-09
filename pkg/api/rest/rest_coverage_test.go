@@ -69,7 +69,7 @@ func (m *coverageCeremonyService) CeremonyInitialize(_ context.Context, _ ceremo
 func (m *coverageCeremonyService) CeremonyStatus(_ context.Context) (*service.CeremonyStatusInfo, error) {
 	return m.statusResult, m.statusErr
 }
-func (m *coverageCeremonyService) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (m *coverageCeremonyService) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	return m.signCSRResult, m.signCSRErr
 }
 

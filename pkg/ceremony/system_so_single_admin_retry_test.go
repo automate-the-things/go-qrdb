@@ -59,8 +59,8 @@ func (e *singleAdminSOFaultEnv) opts() *InitializeOptions {
 	adminCSR, _ := generateCSRPEM(e.t, "ignored-cn")
 	soCSR, _ := generateCSRPEM(e.t, "ignored-too")
 	return &InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: adminCSR,
 		SOUsername:  "secofficer",
 		SOCSRPEM:    soCSR,

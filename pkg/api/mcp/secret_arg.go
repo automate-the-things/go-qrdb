@@ -15,10 +15,12 @@
 package mcp
 
 import (
+	"context"
 	"encoding/base64"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -116,25 +118,30 @@ func stringArg(req mcp.CallToolRequest, name string) (value string, present bool
 }
 
 // pinArg reads a PIN argument through secretArg, so a PIN travels in the
-// same two forms a barrier secret does. The PIN backends take a string, so
-// the decoded bytes are wiped once they have been copied into one.
-func pinArg(req mcp.CallToolRequest, name string) (string, error) {
+// same two forms a barrier secret does, and seals it into the
+// *secure.Secret the services take (QR-3a (c), ruling 1888). pin.Seal wipes
+// the decoded bytes on every path and wipePIN runs on them again on return,
+// so no Go string copy of the PIN is made here; an absent or empty PIN is
+// nil. The caller destroys the Secret.
+func pinArg(ctx context.Context, req mcp.CallToolRequest, name string) (*secure.Secret, error) {
 	b, err := secretArg(req, name)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer secure.Wipe(b)
-	return string(b), nil
+	defer wipePIN(b)
+	return pin.Seal(ctx, b)
 }
 
 // initializePINArgs reads the optional so_pin and user_pin arguments the
-// initializing tools provision into the PIN backend.
-func initializePINArgs(req mcp.CallToolRequest) (soPIN, userPIN string, err error) {
-	if soPIN, err = pinArg(req, "so_pin"); err != nil {
-		return "", "", err
+// initializing tools provision into the PIN backend. The caller destroys
+// both Secrets; on an error neither is returned.
+func initializePINArgs(ctx context.Context, req mcp.CallToolRequest) (soPIN, userPIN *secure.Secret, err error) {
+	if soPIN, err = pinArg(ctx, req, "so_pin"); err != nil {
+		return nil, nil, err
 	}
-	if userPIN, err = pinArg(req, "user_pin"); err != nil {
-		return "", "", err
+	if userPIN, err = pinArg(ctx, req, "user_pin"); err != nil {
+		soPIN.Destroy()
+		return nil, nil, err
 	}
 	return soPIN, userPIN, nil
 }

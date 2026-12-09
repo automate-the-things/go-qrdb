@@ -86,7 +86,7 @@ func TestInitialize_RefusesWhenRestoreFailed(t *testing.T) {
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, barrier)
 	require.Equal(t, StateRestoreFailed, svc.State())
 
-	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{SOPin: "123456", UserPin: "654321", AdminGenerate: true})
+	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{SOPin: pintest.Seal(t, "123456"), UserPin: pintest.Seal(t, "654321"), AdminGenerate: true})
 	require.ErrorIs(t, err, ErrRestoreFailed)
 }
 
@@ -100,6 +100,6 @@ func TestReissueAdminCredential_RefusesWhenRestoreFailed(t *testing.T) {
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, barrier)
 	require.Equal(t, StateRestoreFailed, svc.State())
 
-	_, err := svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: "123456"})
+	_, err := svc.ReissueAdminCredential(context.Background(), &InitializeOptions{SOPin: pintest.Seal(t, "123456")})
 	require.ErrorIs(t, err, ErrRestoreFailed)
 }

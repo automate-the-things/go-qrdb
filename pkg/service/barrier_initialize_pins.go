@@ -18,6 +18,7 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // ProvisionInitializePINs is the PIN step of both barrier initialize paths
@@ -40,19 +41,9 @@ import (
 //
 // A failure to read the barrier's initialization state is returned: the
 // refusal fails closed rather than falling through to the PIN step.
-func ProvisionInitializePINs(ctx context.Context, barrier BarrierServicer, pins pin.PINBackend, soPIN, userPIN string) error {
+func ProvisionInitializePINs(ctx context.Context, barrier BarrierServicer, pins pin.PINBackend, soPIN, userPIN *secure.Secret) error {
 	if err := barrier.BarrierInitializePrecondition(ctx); err != nil {
 		return err
 	}
-	so, err := pin.Seal(ctx, []byte(soPIN))
-	if err != nil {
-		return err
-	}
-	defer so.Destroy()
-	user, err := pin.Seal(ctx, []byte(userPIN))
-	if err != nil {
-		return err
-	}
-	defer user.Destroy()
-	return pin.Provision(ctx, pins, so, user)
+	return pin.Provision(ctx, pins, soPIN, userPIN)
 }

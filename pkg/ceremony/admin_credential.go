@@ -513,16 +513,11 @@ func (s *CeremonyService) LastIssuedAdminCertPEM() ([]byte, AdminCredentialSourc
 // SO PIN (go-qrdb#560 review B1, re-review: "check the SO PIN before
 // returning AdminAlreadyBound or a lookup error, so unauthenticated callers
 // learn nothing").
-func (s *CeremonyService) VerifyReissueSOPIN(ctx context.Context, soPIN string) error {
+func (s *CeremonyService) VerifyReissueSOPIN(ctx context.Context, soPIN *secure.Secret) error {
 	s.mu.Lock()
 	pins := s.pins
 	s.mu.Unlock()
-	sealed, err := pin.Seal(ctx, []byte(soPIN))
-	if err != nil {
-		return err
-	}
-	defer sealed.Destroy()
-	return pin.RequireProvisionedSOPIN(ctx, pins, sealed)
+	return pin.RequireProvisionedSOPIN(ctx, pins, soPIN)
 }
 
 // ReissueAdminCredential re-runs the admin-credential step (go-qrdb#548) on
@@ -569,16 +564,11 @@ func (s *CeremonyService) ReissueAdminCredential(ctx context.Context, opts *Init
 	// THIS call; it would only ever mean the invariant above was violated,
 	// and this must refuse rather than silently agree with a caller who
 	// presented no PIN at all.
-	var soPIN string
+	var soPIN *secure.Secret
 	if opts != nil {
 		soPIN = opts.SOPin
 	}
-	sealedSO, err := pin.Seal(ctx, []byte(soPIN))
-	if err != nil {
-		return nil, err
-	}
-	defer sealedSO.Destroy()
-	if err := pin.RequireProvisionedSOPIN(ctx, s.pins, sealedSO); err != nil {
+	if err := pin.RequireProvisionedSOPIN(ctx, s.pins, soPIN); err != nil {
 		return nil, err
 	}
 

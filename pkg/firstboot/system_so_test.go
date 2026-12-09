@@ -800,7 +800,7 @@ func adoptedSystemSOHandoff(t *testing.T) (so *SOConfig, soCert, caBundle []byte
 	ca, caBundle := ceremonytest.NewCA(t, "test-ca")
 	core.SetPINBackend(pintest.NewBackend(t))
 	_, err := core.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin",
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: testCSR(t), AdminCertPoolPEM: soRoot,
 		SOUsername: "secofficer", SOCertPEM: soCert,
 	})

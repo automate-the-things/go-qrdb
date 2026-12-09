@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
@@ -168,7 +169,7 @@ func (m *mockCeremonyService) CeremonyInitialize(_ context.Context, ca ceremony.
 	}
 	return m.initResult, nil
 }
-func (m *mockCeremonyService) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (m *mockCeremonyService) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	if m.signCSRErr != nil {
 		return nil, m.signCSRErr
 	}

@@ -35,7 +35,7 @@ import (
 
 // initOpts builds initialization options over holders.
 func initOpts(threshold int, holders ...*testHolder) *InitializeOptions {
-	opts := &InitializeOptions{SOPin: "so-pin-1234", UserPin: "user-pin-1234", Threshold: threshold, Enroller: "admin", Hostname: "db.example.com", AdminGenerate: true}
+	opts := &InitializeOptions{SOPin: pintest.Seal(t, "so-pin-1234"), UserPin: pintest.Seal(t, "user-pin-1234"), Threshold: threshold, Enroller: "admin", Hostname: "db.example.com", AdminGenerate: true}
 	for _, h := range holders {
 		opts.Officers = append(opts.Officers, OfficerConfig{Username: h.username, Role: h.role, CSRPEM: h.csrPEM})
 	}
@@ -198,12 +198,12 @@ func TestInitialize_ValidationRefusals(t *testing.T) {
 		want error
 	}{
 		"nil options":    {nil, ErrInvalidSOPIN},
-		"no SO PIN":      {&InitializeOptions{UserPin: "u"}, ErrInvalidSOPIN},
-		"no user PIN":    {&InitializeOptions{SOPin: "s"}, ErrInvalidUserPIN},
+		"no SO PIN":      {&InitializeOptions{UserPin: pintest.Seal(t, "u")}, ErrInvalidSOPIN},
+		"no user PIN":    {&InitializeOptions{SOPin: pintest.Seal(t, "s")}, ErrInvalidUserPIN},
 		"no holders":     {initOpts(2), ErrNoOfficers},
 		"threshold > N":  {initOpts(3, a), ErrInvalidThreshold},
-		"empty username": {&InitializeOptions{SOPin: "s", UserPin: "u", Threshold: 2, Officers: []OfficerConfig{{}, {}}}, ErrMissingUsername},
-		"duplicate":      {&InitializeOptions{SOPin: "s", UserPin: "u", Threshold: 2, Officers: []OfficerConfig{{Username: "a"}, {Username: "a"}}}, ErrDuplicateUsername},
+		"empty username": {&InitializeOptions{SOPin: pintest.Seal(t, "s"), UserPin: pintest.Seal(t, "u"), Threshold: 2, Officers: []OfficerConfig{{}, {}}}, ErrMissingUsername},
+		"duplicate":      {&InitializeOptions{SOPin: pintest.Seal(t, "s"), UserPin: pintest.Seal(t, "u"), Threshold: 2, Officers: []OfficerConfig{{Username: "a"}, {Username: "a"}}}, ErrDuplicateUsername},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -225,7 +225,7 @@ func TestInitialize_ValidationRefusals(t *testing.T) {
 	caBundle, berr := ca.CABundle()
 	require.NoError(t, berr)
 	_, err := svc.Initialize(ctx, nil, &InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin",
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM:     adminLeaf,
 		AdminCertPoolPEM: caBundle,
 	})

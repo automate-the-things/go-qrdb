@@ -133,11 +133,16 @@ func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.Ceremony
 		if err := wire.DecodeArgs(argsWithoutSecrets, &in, wire.CeremonyJSONFields...); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
-		soPIN, userPIN, err := initializePINArgs(req)
-		if err != nil {
+		// The PINs stay decoded bytes here: CeremonyInitFrom seals each into
+		// a *secure.Secret, wiping the bytes, and the deferred wipePIN covers
+		// every refusal before it.
+		var err error
+		if in.SOPin, err = secretArg(req, "so_pin"); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
-		in.SOPin, in.UserPin = transport.Secret(soPIN), transport.Secret(userPIN)
+		if in.UserPin, err = secretArg(req, "user_pin"); err != nil {
+			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
+		}
 		if in.Secret, err = secretArg(req, "secret"); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
@@ -145,11 +150,11 @@ func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.Ceremony
 		// in.Secret is consumed into a *secure.Buffer by CeremonyInitFrom,
 		// which this handler owns and destroys once the ceremony call below
 		// has finished with it.
-		opts, err := holderwire.CeremonyInitFrom(&in)
+		opts, err := holderwire.CeremonyInitFrom(ctx, &in)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
-		defer opts.Secret.Destroy()
+		defer opts.Destroy()
 
 		result, err := svc.CeremonyInitialize(ctx, ca, opts)
 		if err != nil {
@@ -224,11 +229,12 @@ func handleCeremonySignCSR(svc service.CeremonyServicer) mcpserver.ToolHandlerFu
 			return mcp.NewToolResultError("username is required"), nil
 		}
 
-		soPin, err := pinArg(req, "so_pin")
+		soPin, err := pinArg(ctx, req, "so_pin")
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_sign_csr", Err: err}
 		}
-		if soPin == "" {
+		defer soPin.Destroy()
+		if soPin == nil {
 			return mcp.NewToolResultError("so_pin is required"), nil
 		}
 

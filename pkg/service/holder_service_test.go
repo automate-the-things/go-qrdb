@@ -330,7 +330,7 @@ func TestCeremonyService_InitializeWithHolders(t *testing.T) {
 	assert.Equal(t, string(ceremony.StateAwaitingInit), st.State)
 
 	res, err := e.cer.CeremonyInitialize(adminCtx(), e.ca, &CeremonyInitializeOptions{
-		SOPin: "so-pin-1234", UserPin: "user-pin-1234", Threshold: 2, Policy: seal.FactorPolicyAnyEnrolled,
+		SOPin: pintest.Seal(t, "so-pin-1234"), UserPin: pintest.Seal(t, "user-pin-1234"), Threshold: 2, Policy: seal.FactorPolicyAnyEnrolled,
 		Officers:      []CeremonyOfficerConfig{{Username: "alice", CSRPEM: string(a.csr)}, {Username: "bob", Role: seal.RoleCustodian, CSRPEM: string(b.csr)}},
 		Hostname:      "db.example.com",
 		AdminGenerate: true,

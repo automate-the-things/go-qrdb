@@ -18,8 +18,8 @@ func TestInitialize_SingleAdminFaultAfterUnsealResealsAndRetryEnrolsSO(t *testin
 	soCSR, _ := generateCSRPEM(t, "ignored-cn")
 	opts := func() *InitializeOptions {
 		return &InitializeOptions{
-			SOPin:         "test-so-pin",
-			UserPin:       "test-user-pin",
+			SOPin:         pintest.Seal(t, "test-so-pin"),
+			UserPin:       pintest.Seal(t, "test-user-pin"),
 			AdminGenerate: true,
 			SOUsername:    "secofficer",
 			SOCSRPEM:      soCSR,
