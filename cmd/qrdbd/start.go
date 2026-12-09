@@ -3269,7 +3269,7 @@ func runStart(f *startFlags) (err error) {
 			serverOpts = append(serverOpts, server.WithDatabaseServiceRegistry(dbRegistry))
 
 			if tenantSvcInst != nil {
-				applyIsolationFloor(bootCtx, tenantSvcInst, f.tenantConfig.IsolationPolicy)
+				_ = lifecycle.EnsureIsolationFloor(bootCtx, tenantSvcInst, f.tenantConfig.IsolationPolicy, false, lifecycle.IsolationFloorWait)
 			}
 
 			// The sockets the sealed-window listener served on, if it ran;

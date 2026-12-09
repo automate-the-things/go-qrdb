@@ -1,0 +1,290 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// fakeFloorService is a tenant service holding only the floor, whose writes
+// fail with setErrs in turn before they succeed.
+type fakeFloorService struct {
+	tenant.TenantServicer
+
+	mu      sync.Mutex
+	floor   tenant.ClusterIsolationPolicy
+	setErrs []error
+	sets    int
+	// raceTo, when set, is the value a refused write leaves behind, standing
+	// in for another node's concurrent write.
+	raceTo tenant.ClusterIsolationPolicy
+}
+
+func (f *fakeFloorService) ClusterIsolationPolicy(context.Context) (tenant.ClusterIsolationPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.floor, nil
+}
+
+func (f *fakeFloorService) SetClusterIsolationPolicy(_ context.Context, next tenant.ClusterIsolationPolicy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sets++
+	if len(f.setErrs) > 0 {
+		err := f.setErrs[0]
+		f.setErrs = f.setErrs[1:]
+		if f.raceTo != "" {
+			f.floor = f.raceTo
+		}
+		return err
+	}
+	f.floor = next
+	return nil
+}
+
+func (f *fakeFloorService) state() (tenant.ClusterIsolationPolicy, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.floor, f.sets
+}
+
+// fastFloorRetries shortens the retry interval for one test.
+func fastFloorRetries(t *testing.T) {
+	t.Helper()
+	oldRetry := isolationFloorRetry
+	isolationFloorRetry = time.Millisecond
+	t.Cleanup(func() { isolationFloorRetry = oldRetry })
+}
+
+// realFloorService is the KV tenant service over an in-memory store, with
+// the store returned so a test can plant a floor value directly.
+func realFloorService(t *testing.T) (tenant.TenantServicer, *kvstore.MemoryKVStore) {
+	t.Helper()
+	store := kvstore.NewMemoryKVStore()
+	svc, err := tenant.NewKVTenantService(store, slog.Default())
+	require.NoError(t, err)
+	return svc, store
+}
+
+func TestEnsureIsolationFloor_SetsConfiguredFloor(t *testing.T) {
+	fastFloorRetries(t)
+	svc := &fakeFloorService{setErrs: []error{errors.New("not leader")}}
+
+	require.NoError(t, EnsureIsolationFloor(context.Background(), svc, "strict", false, time.Second))
+
+	floor, sets := svc.state()
+	if floor != tenant.ClusterIsolationPolicyStrict {
+		t.Fatalf("floor = %q, want strict", floor)
+	}
+	if sets != 2 {
+		t.Fatalf("set attempts = %d, want 2 (a transient failure is retried)", sets)
+	}
+}
+
+func TestEnsureIsolationFloor_EmptyIsNoOp(t *testing.T) {
+	svc := &fakeFloorService{floor: tenant.ClusterIsolationPolicyOperatorAccess}
+	require.NoError(t, EnsureIsolationFloor(context.Background(), svc, "", false, time.Second))
+	if floor, sets := svc.state(); sets != 0 || floor != tenant.ClusterIsolationPolicyOperatorAccess {
+		t.Fatalf("an unset configuration touched the floor: floor=%q sets=%d", floor, sets)
+	}
+}
+
+func TestEnsureIsolationFloor_ServiceWithoutFloorIsIgnored(t *testing.T) {
+	// A tenant service that cannot set the floor is logged and skipped.
+	require.NoError(t, EnsureIsolationFloor(context.Background(), struct{ tenant.TenantServicer }{}, "strict", false, time.Second))
+}
+
+func TestEnsureIsolationFloor_RaceWonByAnotherNodeSucceeds(t *testing.T) {
+	fastFloorRetries(t)
+	svc := &fakeFloorService{
+		setErrs: []error{&tenant.IsolationPolicyChangeError{From: "strict", To: "strict"}},
+		raceTo:  tenant.ClusterIsolationPolicyStrict,
+	}
+	require.NoError(t, EnsureIsolationFloor(context.Background(), svc, "strict", false, time.Second))
+	if _, sets := svc.state(); sets != 1 {
+		t.Fatalf("set attempts = %d, want 1 (the floor already holds the value)", sets)
+	}
+}
+
+func TestEnsureIsolationFloor_RefusalIsFinal(t *testing.T) {
+	fastFloorRetries(t)
+	svc := &fakeFloorService{
+		floor:   tenant.ClusterIsolationPolicyOperatorAccess,
+		setErrs: []error{&tenant.InvalidIsolationPolicyError{Value: "strict"}},
+	}
+	require.NoError(t, EnsureIsolationFloor(context.Background(), svc, "strict", false, time.Second))
+	floor, sets := svc.state()
+	if sets != 1 {
+		t.Fatalf("set attempts = %d, want 1 (a refusal is not retried)", sets)
+	}
+	if floor != tenant.ClusterIsolationPolicyOperatorAccess {
+		t.Fatalf("floor = %q, want the stored operator-access to stand", floor)
+	}
+}
+
+func TestEnsureIsolationFloor_ContinuesInBackground(t *testing.T) {
+	fastFloorRetries(t)
+	errs := make([]error, 200)
+	for i := range errs {
+		errs[i] = errors.New("no quorum")
+	}
+	svc := &fakeFloorService{setErrs: errs}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	require.NoError(t, EnsureIsolationFloor(ctx, svc, "strict", false, 20*time.Millisecond))
+
+	require.Eventuallyf(t, func() bool {
+		floor, _ := svc.state()
+		return floor == tenant.ClusterIsolationPolicyStrict
+	}, 5*time.Second, 5*time.Millisecond,
+		"the floor was not applied in the background after the wait ran out")
+}
+
+func TestIsolationFloorRefused(t *testing.T) {
+	change := &tenant.IsolationPolicyChangeError{From: "strict", To: "operator-access"}
+	tests := []struct {
+		name    string
+		err     error
+		current tenant.ClusterIsolationPolicy
+		want    bool
+	}{
+		{"loosen past strict", change, tenant.ClusterIsolationPolicyStrict, true},
+		{"lost race before strict", change, tenant.ClusterIsolationPolicyOperatorAccess, false},
+		{"invalid value", &tenant.InvalidIsolationPolicyError{Value: "x"}, "", true},
+		{"transient", errors.New("not leader"), "", false},
+		{"feature not active", &feature.NotActiveError{Feature: featuregate.GuardedWrites}, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isolationFloorRefused(tc.err, tc.current); got != tc.want {
+				t.Fatalf("isolationFloorRefused = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnsureIsolationFloor_NotActiveIsRetriedThenSucceeds(t *testing.T) {
+	fastFloorRetries(t)
+	notActive := &feature.NotActiveError{Feature: featuregate.GuardedWrites}
+	svc := &fakeFloorService{setErrs: []error{notActive, notActive, notActive}}
+
+	require.NoError(t, EnsureIsolationFloor(context.Background(), svc, "strict", true, 5*time.Second))
+
+	floor, sets := svc.state()
+	require.Equal(t, tenant.ClusterIsolationPolicyStrict, floor)
+	require.Equal(t, 4, sets, "every NotActiveError is retried")
+}
+
+func TestEnsureIsolationFloor_RequiredUnconfirmedReturnsTypedError(t *testing.T) {
+	fastFloorRetries(t)
+	svc, store := realFloorService(t)
+	// A stored floor no transition leads away from: every write is refused
+	// as a lost race, never as final, so only the bound ends the loop.
+	_, err := store.PutIfAbsent(context.Background(), "__sys:cluster/isolation_policy", []byte("bogus"))
+	require.NoError(t, err)
+
+	start := time.Now()
+	err = EnsureIsolationFloor(context.Background(), svc, "strict", true, 100*time.Millisecond)
+	require.Less(t, time.Since(start), 5*time.Second, "the required wait was not bounded")
+
+	var unconfirmed *IsolationFloorUnconfirmedError
+	require.ErrorAs(t, err, &unconfirmed)
+	require.Equal(t, "strict", unconfirmed.Want)
+	require.Equal(t, "bogus", unconfirmed.Current)
+	var change *tenant.IsolationPolicyChangeError
+	require.ErrorAs(t, err, &change, "the last setter error is the cause")
+	require.Contains(t, err.Error(), "strict")
+}
+
+func TestEnsureIsolationFloor_RequiredNeverContinuesInBackground(t *testing.T) {
+	fastFloorRetries(t)
+	errs := make([]error, 10000)
+	for i := range errs {
+		errs[i] = errors.New("no quorum")
+	}
+	svc := &fakeFloorService{setErrs: errs}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := EnsureIsolationFloor(ctx, svc, "strict", true, 20*time.Millisecond)
+	var unconfirmed *IsolationFloorUnconfirmedError
+	require.ErrorAs(t, err, &unconfirmed)
+
+	_, after := svc.state()
+	time.Sleep(100 * time.Millisecond)
+	floor, later := svc.state()
+	require.Equal(t, after, later, "a write ran after the required call returned")
+	require.Equal(t, tenant.ClusterIsolationPolicyUnset, floor)
+}
+
+func TestEnsureIsolationFloor_RequiredServiceWithoutFloorIsAnError(t *testing.T) {
+	err := EnsureIsolationFloor(context.Background(), struct{ tenant.TenantServicer }{}, "strict", true, time.Second)
+	var unconfirmed *IsolationFloorUnconfirmedError
+	require.ErrorAs(t, err, &unconfirmed)
+	require.Equal(t, "strict", unconfirmed.Want)
+	require.Error(t, unconfirmed.Cause)
+}
+
+func TestEnsureIsolationFloor_RequiredSetsTheFloorOnARealService(t *testing.T) {
+	svc, _ := realFloorService(t)
+	require.NoError(t, EnsureIsolationFloor(context.Background(), svc, "strict", true, time.Second))
+	got, err := svc.(tenant.ClusterIsolationPolicyReader).ClusterIsolationPolicy(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, tenant.ClusterIsolationPolicyStrict, got)
+}
+
+func TestResolveIsolationFloor(t *testing.T) {
+	tests := []struct {
+		configured string
+		fips       bool
+		want       string
+		forced     bool
+	}{
+		{"", true, "strict", true},
+		{"operator-access", true, "strict", true},
+		{"strict", true, "strict", true},
+		{"", false, "", false},
+		{"operator-access", false, "operator-access", false},
+		{"strict", false, "strict", false},
+	}
+	for _, tc := range tests {
+		want, forced := ResolveIsolationFloor(tc.configured, tc.fips)
+		require.Equal(t, tc.want, want, "configured=%q fips=%v", tc.configured, tc.fips)
+		require.Equal(t, tc.forced, forced, "configured=%q fips=%v", tc.configured, tc.fips)
+	}
+}
+
+func TestIsolationFloorFeatures_AreSupported(t *testing.T) {
+	features := IsolationFloorFeatures()
+	require.NotEmpty(t, features)
+	supported := featuregate.Supported()
+	for _, f := range features {
+		require.True(t, slices.Contains(supported, f), "%s is not a feature this binary advertises", f)
+	}
+}
