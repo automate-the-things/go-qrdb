@@ -151,6 +151,12 @@ func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 			if found := systemShardHolds(t, n, shared); len(found) == 0 {
 				t.Fatalf("the probe found none of the shared tenant's records %v in the system shard; it cannot fail", shared.keys)
 			}
+			// The strict floor admits only tenants with an isolated store
+			// (row 1729), so the control is deleted before a case tightens
+			// the floor to strict.
+			if err := svc.Tenant.DeleteTenant(ctx, "shared"); err != nil {
+				t.Fatalf("DeleteTenant(shared): %v", err)
+			}
 
 			// The node starts with no floor; each case sets the one it runs
 			// under, the weaker first, then tightens to strict.

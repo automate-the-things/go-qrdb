@@ -727,7 +727,13 @@ func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, stric
 	t.Helper()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	target := "xr-" + suffix
-	createTenant(t, node, multiProtocols[0], target, "Cross Read Target", "prefix", false)
+	// The strict floor admits only tenants with an isolated store (row
+	// 1729), so under it the target is a barrier tenant.
+	if strict {
+		createTenant(t, node, multiProtocols[0], target, "Cross Read Target", "barrier", true)
+	} else {
+		createTenant(t, node, multiProtocols[0], target, "Cross Read Target", "prefix", false)
+	}
 	victimRole := "xr-victim-" + suffix
 	provisionTenantIdentity(t, node, target, victimRole, iamPermissions)
 	victimEmail := "admin@" + target + ".example.com"
