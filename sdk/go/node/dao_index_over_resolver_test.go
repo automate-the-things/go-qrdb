@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -129,7 +130,7 @@ func resolverStoreCases() []resolverStoreCase {
 				t.Helper()
 				createDefaultPool(t, n)
 				_, err := n.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-					tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+					tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 				require.NoError(t, err, "CreateTenant(IsolationVolume) must succeed")
 			},
 		},
