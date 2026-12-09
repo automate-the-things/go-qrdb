@@ -1184,6 +1184,9 @@ var tenantRules = []rule{
 	// the compare-and-set to one that moved the policy first, leaves the
 	// store unchanged, and the caller re-reads before deciding anything.
 	as(&tenant.IsolationPolicyChangeError{}, FailedPrecondition),
+	// Row 1729: the strict floor (FIPS forces it) or a tenant's strict
+	// policy admits only isolation types with an isolated store.
+	as(&tenant.NoIsolatedStoreError{}, FailedPrecondition),
 	// UpdateTenant lost its compare-and-swap on every attempt: other writers
 	// kept committing the record, and the caller may retry the update.
 	as(&tenant.ConcurrentUpdateError{}, Aborted),
