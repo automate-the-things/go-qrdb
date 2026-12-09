@@ -15,6 +15,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -36,6 +38,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // standaloneStartFlags is fullStartFlags in standalone mode: the raft-free
@@ -502,5 +505,112 @@ func TestRunStart_FailsBeforeServing(t *testing.T) {
 			tt.setup(t, f)
 			tt.check(t, runStartUntilExit(t, f))
 		})
+	}
+}
+
+// fipsStart runs the start as a FIPS 140-3 node, with the floor wait
+// shortened to wait.
+func fipsStart(t *testing.T, wait time.Duration) {
+	t.Helper()
+	oldFIPS, oldWait := fipsEnabled, preBootWait
+	fipsEnabled = func() bool { return true }
+	preBootWait = wait
+	t.Cleanup(func() { fipsEnabled, preBootWait = oldFIPS, oldWait })
+}
+
+// preBootNode captures the node's services when the start order passes,
+// with the cluster floor read at that moment.
+type preBootNode struct {
+	node  atomic.Pointer[lifecycle.Node]
+	floor atomic.Value // tenant.ClusterIsolationPolicy, or error
+}
+
+func capturePreBootNode(t *testing.T) *preBootNode {
+	t.Helper()
+	captured := &preBootNode{}
+	old := preBootOrderDone
+	preBootOrderDone = func(n *lifecycle.Node) {
+		captured.node.Store(n)
+		reader, ok := n.Tenant.(tenant.ClusterIsolationPolicyReader)
+		if !ok {
+			captured.floor.Store(fmt.Errorf("tenant service %T reads no floor", n.Tenant))
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		floor, err := reader.ClusterIsolationPolicy(ctx)
+		if err != nil {
+			captured.floor.Store(err)
+			return
+		}
+		captured.floor.Store(floor)
+	}
+	t.Cleanup(func() { preBootOrderDone = old })
+	return captured
+}
+
+func TestRunStart_Standalone_FIPSFloorStrictBeforeServing(t *testing.T) {
+	fipsStart(t, 10*time.Second)
+	captured := capturePreBootNode(t)
+	serving := servingHook(t)
+	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+		return runStartLaunch(t, standaloneStartFlags(t.TempDir(), p, string(database.BackendFile)), hookFired(serving))
+	})
+	defer func() {
+		if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+			t.Errorf("runStart returned an error after a clean shutdown: %v", err)
+		}
+		resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+	}()
+
+	// The floor read when the start order passed -- before any listener
+	// was bound -- is strict.
+	if got := captured.floor.Load(); got != tenant.ClusterIsolationPolicyStrict {
+		t.Fatalf("cluster floor before serving = %v, want strict", got)
+	}
+}
+
+func TestRunStart_Standalone_FIPSFloorUnconfirmedRefusesToStart(t *testing.T) {
+	dataDir := t.TempDir()
+
+	// A first, non-FIPS start leaves a stored floor no transition leads
+	// away from, as a damaged or foreign store would: every write of the
+	// floor is then refused, below BuildServices, in the real store.
+	captured := capturePreBootNode(t)
+	serving := servingHook(t)
+	done := startDaemon(t, func(p daemonPorts) daemonLaunch {
+		return runStartLaunch(t, standaloneStartFlags(dataDir, p, string(database.BackendFile)), hookFired(serving))
+	})
+	node := captured.node.Load()
+	if node == nil {
+		t.Fatal("the start order did not pass on the first start")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := node.KV.Put(ctx, "__sys:cluster/isolation_policy", []byte("bogus")); err != nil {
+		t.Fatalf("plant the stored floor: %v", err)
+	}
+	if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+		t.Fatalf("runStart returned an error after a clean shutdown: %v", err)
+	}
+	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
+
+	// The FIPS start cannot confirm the strict floor and refuses to serve.
+	fipsStart(t, time.Second)
+	p, err := drawDaemonPorts()
+	if err != nil {
+		t.Fatalf("draw ports: %v", err)
+	}
+	start := time.Now()
+	err = runStartUntilExit(t, standaloneStartFlags(dataDir, p, string(database.BackendFile)))
+	var unconfirmed *lifecycle.IsolationFloorUnconfirmedError
+	if !errors.As(err, &unconfirmed) {
+		t.Fatalf("runStart = %v (%T), want *lifecycle.IsolationFloorUnconfirmedError", err, err)
+	}
+	if unconfirmed.Want != "strict" || unconfirmed.Current != "bogus" {
+		t.Fatalf("unconfirmed floor = want %q stored %q, want strict over bogus", unconfirmed.Want, unconfirmed.Current)
+	}
+	if took := time.Since(start); took > 2*time.Minute {
+		t.Fatalf("the refused start took %v; the floor wait was not bounded", took)
 	}
 }
