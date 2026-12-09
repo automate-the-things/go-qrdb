@@ -681,6 +681,19 @@ Invariants:
     `database.WithObjectStorageNamespace` namespacer (`objstoredb.Namespace`,
     which returns `objstore.NamespaceKey`), since `ReleaseOwner` would reclaim
     records the live database shares.
+  - **A release deletes no object.** A node that finds the catalog record of
+    an object-storage database it holds gone, or carrying another
+    incarnation, releases its entry (`Manager.release`: close the backend,
+    remove the barrier and the database directory) and leaves every object
+    of the provider namespace in place: it neither reclaims nor releases the
+    namespace and writes no ledger entry. It logs a WARN ("released
+    database's provider objects kept: release deletes no object") naming the
+    provider, tenant, database and incarnation, never a setting or
+    credential. A record can be missing because a drop finished, which
+    released the namespace itself, and also because the catalog was restored
+    to an earlier state; a wrongly deleted database cannot be recovered and
+    an orphan can be cleaned up later, so the release fails closed (owner
+    ruling 1888, QR-9c (a)).
   - **A create on data no database owns is refused.** The open refuses a
     namespace with no owner marker that holds anything besides the format
     marker (`objstore.UnownedNamespaceError`, wrapped in
