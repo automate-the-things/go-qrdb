@@ -16,10 +16,16 @@ What is observable over the wire is a database's configured backend, through
 `objstore` settings (`provider`, `settings`, `key_file`, `secret_file`):
 `openStorage` calls the backend factory's object-storage opener,
 `objstoredb.Open` (`pkg/database/objstoredb`), which calls `objstore.New`
-with `objstore.WithCredentialFiles`, so the engine opens the credential
-handle and never holds a plaintext copy; an open that fails returns
-`database.StorageCreateError` wrapping the objstore error
-(`objstore.CredentialFileError`, `objstore.UnsupportedProviderError`).
+with `objstore.WithCredentialFiles`, so each open (the create, the reopen at
+start, the drop's reclaim reopen) reads the block's `key_file` and
+`secret_file` into go-enclave handles, hands them to the provider and destroys
+them before it returns; go-qrdb never holds a plaintext copy. An open that
+fails returns `database.StorageCreateError` wrapping the objstore error
+(`objstore.CredentialFileError` naming the file,
+`objstore.ErrCredentialKeyWithoutSecret`, `objstore.CredentialIgnoredError`
+for a reference the provider does not read, `objstore.UnsupportedProviderError`),
+the provider's creator is not run, and no catalog record or data directory is
+left; no error carries a credential value.
 `pkg/database` does not link the engine: the opener and the settings
 validator are wired with
 `database.NewEmbeddedBackendFactory(database.WithObjectStorage(objstoredb.Open), database.WithObjectStorageValidator(objstoredb.ValidateSettings), database.WithObjectStorageNamespace(objstoredb.Namespace))`
@@ -178,7 +184,9 @@ Two things reach a caller:
 - **The capability report's `unencryptedAtRest` list** (`unencrypted_at_rest`
   in the protobuf) names each store that keeps data outside the barrier while
   the seal is on. This feature currently produces no entry: `pebble`, `file`
-  and a standalone `storage.backend: objstore` are all encrypted at rest.
+  and a standalone `storage.backend: objstore` are all encrypted at rest, and
+  a node under the seal refuses a database's `backend: objstore`
+  (`database.SealedNodeBackendError`), so none is served outside the barrier.
 
 ## Error semantics
 
