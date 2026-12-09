@@ -1576,7 +1576,7 @@ func New(cfg *config.Config, kvSvc service.KVServicer, adminSvc service.AdminSer
 		logger:   slog.Default(),
 	}
 
-	s.opts.gatherer = metricsGatherer()
+	s.opts.gatherer = MetricsGatherer()
 	for _, opt := range opts {
 		opt(&s.opts)
 	}
@@ -2287,6 +2287,7 @@ func (s *Server) startREST() error {
 	if s.opts.restPacketConn != nil {
 		restOpts = append(restOpts, rest.WithPacketConn(newLifetimePacketConn(s.opts.restPacketConn)))
 	}
+	restOpts = append(restOpts, rest.WithHTTP3(s.config.Protocols.HTTP3Enabled()))
 	if s.opts.caCertPool != nil {
 		restOpts = append(restOpts, rest.WithCACertPool(s.opts.caCertPool))
 	}
