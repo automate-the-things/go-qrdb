@@ -50,7 +50,12 @@ func dirsIn(t *testing.T, base string) (root, image string) {
 // fsync.File when sync is set. It does not sync dir.
 func writeFile(t *testing.T, dir, name, data string, sync bool) {
 	t.Helper()
-	f, err := os.Create(filepath.Join(dir, name)) // #nosec G304 -- test path
+	rt, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+	f, err := rt.Create(name)
 	if err != nil {
 		t.Fatal(err)
 	}
