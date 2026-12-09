@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
@@ -644,13 +645,63 @@ func TestNode_TenantHomesNilUntilAttached(t *testing.T) {
 	}
 }
 
-func TestNode_CredentialCoreNilWithoutCore(t *testing.T) {
-	var nilNode *Node
-	if got := nilNode.CredentialCore(); got != nil {
-		t.Fatalf("nil node CredentialCore() = %v, want nil", got)
+// TestNode_TenantScopedCredentialRetrieve_MissingPartIsTyped proves the
+// builder refuses with the typed error when any part is missing, on a nil
+// node too, and returns no retrieve.
+func TestNode_TenantScopedCredentialRetrieve_MissingPartIsTyped(t *testing.T) {
+	registry := newCredentialOptionsRegistry(t)
+	core := newCredentialOptionsCore(t)
+	withHomes := func() *Node {
+		n := &Node{StoreResolver: &homeRouterResolver{}}
+		if !attachHomeSource(n, &homeSourceStub{id: 1}, nil) {
+			t.Fatal("attachHomeSource = false, want true")
+		}
+		return n
 	}
-	if got := (&Node{}).CredentialCore(); got != nil {
-		t.Fatalf("CredentialCore() without a core = %v, want nil", got)
+	var nilNode *Node
+	noCore := withHomes()
+	for name, tc := range map[string]struct {
+		node     *Node
+		registry *seal.BarrierRegistry
+	}{
+		"nil node":    {node: nilNode, registry: registry},
+		"no homes":    {node: &Node{credentialCore: core}, registry: registry},
+		"no registry": {node: withHomes(), registry: nil},
+		"no core":     {node: noCore, registry: registry},
+		"empty node":  {node: &Node{}, registry: registry},
+	} {
+		t.Run(name, func(t *testing.T) {
+			retrieve, err := tc.node.TenantScopedCredentialRetrieve(tc.registry, nil)
+			if !errors.Is(err, secret.ErrTenantScopedRetrieveUnavailable) {
+				t.Fatalf("err = %v, want ErrTenantScopedRetrieveUnavailable", err)
+			}
+			if retrieve != nil {
+				t.Fatal("retrieve != nil on a missing part")
+			}
+		})
+	}
+}
+
+// TestNode_TenantScopedCredentialRetrieve_ResolvesPartsPerCall proves the
+// retrieve reads the node's parts on every call: once a part is gone, a call
+// fails with the typed error instead of serving from a captured service.
+func TestNode_TenantScopedCredentialRetrieve_ResolvesPartsPerCall(t *testing.T) {
+	n := &Node{StoreResolver: &homeRouterResolver{}, credentialCore: newCredentialOptionsCore(t)}
+	if !attachHomeSource(n, &homeSourceStub{id: 1}, nil) {
+		t.Fatal("attachHomeSource = false, want true")
+	}
+	retrieve, err := n.TenantScopedCredentialRetrieve(newCredentialOptionsRegistry(t), nil)
+	if err != nil {
+		t.Fatalf("TenantScopedCredentialRetrieve: %v", err)
+	}
+	n.credentialCore = nil
+	buf, err := retrieve(context.Background(), "db-password")
+	if buf != nil {
+		buf.Destroy()
+		t.Fatal("retrieve served a credential without a core credential service")
+	}
+	if !errors.Is(err, secret.ErrTenantScopedRetrieveUnavailable) {
+		t.Fatalf("err = %v, want ErrTenantScopedRetrieveUnavailable", err)
 	}
 }
 
