@@ -20,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -149,7 +150,7 @@ func testEmbeddedDeleteRefusesCredentials(t *testing.T, n *node.Node) {
 	client := n.Client()
 
 	const tenantID = "tdc-embedded"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, "Credential Teardown Embedded", tenant.IsolationPrefix); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, "Credential Teardown Embedded", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	tenantCtx := tenant.WithTenantID(context.Background(), tenantID)
