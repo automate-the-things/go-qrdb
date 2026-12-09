@@ -40,7 +40,7 @@ type CeremonyServicer interface {
 	// CeremonySignCSR issues a system-tenant certificate for a role under SO
 	// PIN authorization: a holder certificate for roles "so" and "custodian",
 	// a login certificate for the others. The CA assigns the identity.
-	CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*CeremonySignCSRResult, error)
+	CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*CeremonySignCSRResult, error)
 
 	// CeremonyStatus returns the current ceremony state and SPKI pin.
 	CeremonyStatus(ctx context.Context) (*CeremonyStatusInfo, error)
@@ -50,8 +50,10 @@ type CeremonyServicer interface {
 // initialization ceremony.
 type CeremonyInitializeOptions struct {
 	// SOPin and UserPin are required.
-	SOPin   string
-	UserPin string
+	// Both are BORROWED: the caller sealed them at its decode point and
+	// destroys them when the call returns.
+	SOPin   *secure.Secret
+	UserPin *secure.Secret
 
 	// CredentialSealStrategy identifies how credentials are sealed at rest.
 	CredentialSealStrategy string
@@ -127,6 +129,19 @@ type CeremonyInitializeOptions struct {
 	// passed through unchanged), CeremonyInitialize makes no second,
 	// unwiped copy of its own to hand off to the core ceremony package.
 	Secret *secure.Buffer
+}
+
+// Destroy releases the protected material the options carry: the sealed
+// SOPin and UserPin and the Secret buffer. The transport that built the
+// options (holderwire.CeremonyInitFrom, holderpb.CeremonyInitFromPB) defers
+// it once CeremonyInitialize returns. Nil-safe; a second call is a no-op.
+func (o *CeremonyInitializeOptions) Destroy() {
+	if o == nil {
+		return
+	}
+	o.SOPin.Destroy()
+	o.UserPin.Destroy()
+	o.Secret.Destroy()
 }
 
 // CeremonyOfficerConfig names one initial share holder. CSRPEM is a PEM
@@ -332,7 +347,7 @@ func ceremonyInitResultFromCore(result *ceremony.InitResult) *CeremonyInitResult
 
 // CeremonySignCSR issues a system-tenant certificate for a role under SO PIN
 // authorization (ceremony.CeremonyService.SignCSRInit).
-func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*CeremonySignCSRResult, error) {
+func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*CeremonySignCSRResult, error) {
 	result, err := s.ceremony.SignCSRInit(ctx, username, soPin, []byte(csrPEM), role)
 	if err != nil {
 		var locked *pin.SOPINLockedError

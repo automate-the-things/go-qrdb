@@ -633,7 +633,7 @@ func (e *holderE2E) enrolAndInitialize() {
 	if err != nil {
 		e.t.Fatalf("system SO CSR: %v", err)
 	}
-	opts, err := holderwire.CeremonyInitFrom(&transport.CeremonyInitializeRequest{
+	opts, err := holderwire.CeremonyInitFrom(context.Background(), &transport.CeremonyInitializeRequest{
 		SOUsername: "ciso",
 		SOCSRPEM:   string(soCSR),
 		SOPin:      transport.Secret(e2eSOPIN),

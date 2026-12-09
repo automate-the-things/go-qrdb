@@ -134,7 +134,7 @@ func TestOutcomeAndRound(t *testing.T) {
 // TestCeremonyInit pins the ceremony initialization conversions, including
 // each holder's role and the factor policy.
 func TestCeremonyInit(t *testing.T) {
-	opts, err := CeremonyInitFrom(&transport.CeremonyInitializeRequest{
+	opts, err := CeremonyInitFrom(context.Background(), &transport.CeremonyInitializeRequest{
 		SOPin: transport.Secret("so"), UserPin: transport.Secret("user"), CredentialSealStrategy: "shamir", Threshold: 2, Policy: "any-enrolled",
 		Officers: []transport.CeremonyOfficerRequest{{Username: "alice", Role: "so", CSRPEM: "a"}, {Username: "carol", Role: "custodian", CSRPEM: "c"}},
 		Hostname: "db.example.com", SANs: []string{"db.example.com"},
@@ -149,7 +149,7 @@ func TestCeremonyInit(t *testing.T) {
 	if len(opts.Officers) != 2 || opts.Officers[0].Role != seal.RoleSecurityOfficer || opts.Officers[1].Role != seal.RoleCustodian || opts.Officers[1].CSRPEM != "c" {
 		t.Errorf("holders = %+v", opts.Officers)
 	}
-	empty, err := CeremonyInitFrom(&transport.CeremonyInitializeRequest{})
+	empty, err := CeremonyInitFrom(context.Background(), &transport.CeremonyInitializeRequest{})
 	if err != nil {
 		t.Fatalf("CeremonyInitFrom(empty): %v", err)
 	}
@@ -171,7 +171,7 @@ func TestCeremonyInit(t *testing.T) {
 
 // The system SO's fields cross both ways (go-qrdb#1128).
 func TestCeremonyInit_SystemSO(t *testing.T) {
-	opts, err := CeremonyInitFrom(&transport.CeremonyInitializeRequest{
+	opts, err := CeremonyInitFrom(context.Background(), &transport.CeremonyInitializeRequest{
 		SOUsername: "secofficer", SOCSRPEM: "csr", SOCertPEM: "cert", SOChainPEM: "chain",
 	})
 	if err != nil {

@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -79,7 +80,7 @@ func (m *mockCeremonyService) CeremonyStatus(ctx context.Context) (*service.Cere
 	return &service.CeremonyStatusInfo{State: "initialized", SPKIPin: "abc123"}, nil
 }
 
-func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
+func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if m.signCSRFn != nil {
 		return m.signCSRFn(ctx, username, soPin, csrPEM, role)
 	}

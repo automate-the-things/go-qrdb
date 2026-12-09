@@ -14,7 +14,15 @@
 
 package rest
 
-import "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+import (
+	"context"
+	"net/http"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+)
 
 // wipePIN zeroes a PIN buffer a handler decoded from a request body
 // (go-qrdb#1809). Every handler that decodes a transport.Secret defers it on
@@ -25,3 +33,37 @@ import "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 // wipe still runs and the test can read a buffer it could not otherwise
 // reach. Production code never reassigns it.
 var wipePIN = func(p transport.Secret) { p.Wipe() }
+
+// sealPIN seals a PIN the handler decoded from a request body into the
+// *secure.Secret the services take (QR-3a (c), ruling 1888). pin.Seal wipes
+// the decoded bytes on every path, so no string copy of the PIN is ever
+// made; an empty PIN is nil. The handler destroys the Secret when it
+// returns.
+func sealPIN(ctx context.Context, p transport.Secret) (*secure.Secret, error) {
+	return pin.Seal(ctx, p)
+}
+
+// provisionInitializePINs seals the SO and User PINs of a barrier
+// initialize request and provisions them through
+// service.ProvisionInitializePINs. It writes the error response and returns
+// false on any refusal.
+func (s *Server) provisionInitializePINs(w http.ResponseWriter, r *http.Request, so, user transport.Secret) bool {
+	soPIN, err := sealPIN(r.Context(), so)
+	if err != nil {
+		wipePIN(user)
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return false
+	}
+	defer soPIN.Destroy()
+	userPIN, err := sealPIN(r.Context(), user)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return false
+	}
+	defer userPIN.Destroy()
+	if err := service.ProvisionInitializePINs(r.Context(), s.barrierSvc, s.pinBackend, soPIN, userPIN); err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return false
+	}
+	return true
+}

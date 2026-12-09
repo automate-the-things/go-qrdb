@@ -57,7 +57,7 @@ func (m *covMockCeremonySvc) CeremonyStatus(ctx context.Context) (*service.Cerem
 	}
 	return &service.CeremonyStatusInfo{SPKIPin: "pin123"}, nil
 }
-func (m *covMockCeremonySvc) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
+func (m *covMockCeremonySvc) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if m.signCSRFn != nil {
 		return m.signCSRFn(ctx, username, soPin, csrPEM, role)
 	}

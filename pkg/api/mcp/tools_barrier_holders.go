@@ -66,24 +66,24 @@ func decodeHolderArgs(tool string, req mcp.CallToolRequest, v any) error {
 }
 
 // decodeHolderSOPINArgs decodes a holder tool's arguments like
-// decodeHolderArgs, then sets *soPIN from so_pin through pinArg, so the SO PIN
-// is read in either of its two forms and never from the struct decode, which
-// knows only the text form.
-func decodeHolderSOPINArgs(tool string, req mcp.CallToolRequest, v any, soPIN *transport.Secret) error {
+// decodeHolderArgs, then reads so_pin through pinArg and returns it sealed,
+// so the SO PIN is read in either of its two forms and never from the
+// struct decode, which knows only the text form. The caller destroys the
+// returned Secret.
+func decodeHolderSOPINArgs(ctx context.Context, tool string, req mcp.CallToolRequest, v any, soPIN *transport.Secret) (*secure.Secret, error) {
 	if err := decodeHolderArgs(tool, req, v); err != nil {
-		return err
+		return nil, err
 	}
 	// The struct decode above may have filled *soPIN from "so_pin"
 	// (Secret.UnmarshalJSON allocates a buffer); pinArg is the one reader
-	// of both PIN forms, so that buffer is wiped before it is replaced.
+	// of both PIN forms, so that buffer is wiped and dropped.
 	wipePIN(*soPIN)
 	*soPIN = nil
-	pin, err := pinArg(req, "so_pin")
+	sealed, err := pinArg(ctx, req, "so_pin")
 	if err != nil {
-		return &ToolError{Tool: tool, Err: err}
+		return nil, &ToolError{Tool: tool, Err: err}
 	}
-	*soPIN = transport.Secret(pin)
-	return nil
+	return sealed, nil
 }
 
 // holderResult renders a share-holder tool's result as JSON text.
@@ -293,10 +293,12 @@ func handleRekeyStart(svc service.BarrierServicer) mcpserver.ToolHandlerFunc {
 		const tool = "qrdb_barrier_rekey_start"
 		var in transport.RekeyStartRequest
 		defer func() { wipePIN(in.SOPin) }()
-		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
+		soPIN, err := decodeHolderSOPINArgs(ctx, tool, req, &in, &in.SOPin)
+		if err != nil {
 			return nil, err
 		}
-		round, err := svc.BarrierRekeyStart(ctx, seal.QuorumDomain(in.Domain), in.Threshold, seal.FactorPolicy(in.Policy), string(in.SOPin))
+		defer soPIN.Destroy()
+		round, err := svc.BarrierRekeyStart(ctx, seal.QuorumDomain(in.Domain), in.Threshold, seal.FactorPolicy(in.Policy), soPIN)
 		if err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}
 		}
@@ -311,10 +313,12 @@ func handleOfficerRevoke(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 		const tool = "qrdb_barrier_officer_revoke"
 		var in transport.OfficerRevokeRequest
 		defer func() { wipePIN(in.SOPin) }()
-		if err := decodeHolderSOPINArgs(tool, req, &in, &in.SOPin); err != nil {
+		soPIN, err := decodeHolderSOPINArgs(ctx, tool, req, &in, &in.SOPin)
+		if err != nil {
 			return nil, err
 		}
-		round, err := svc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(in.Domain), in.Username, in.Threshold, string(in.SOPin))
+		defer soPIN.Destroy()
+		round, err := svc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(in.Domain), in.Username, in.Threshold, soPIN)
 		if err != nil {
 			return nil, &ToolError{Tool: tool, Err: err}
 		}

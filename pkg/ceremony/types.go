@@ -126,11 +126,14 @@ type CeremonyConfig struct {
 type InitializeOptions struct {
 	// SOPin is the Security Officer PIN. Required. It is established (or, when
 	// barrier initialization already established it, verified) through the
-	// PINBackend and never retained by the ceremony.
-	SOPin string
+	// PINBackend and never retained by the ceremony. BORROWED like Secret:
+	// the ceremony reads it through WithBytes and never destroys it; the
+	// caller that sealed it (pin.Seal at the transport's decode point)
+	// destroys it when the call returns. nil is "no PIN".
+	SOPin *secure.Secret
 
 	// UserPin is the user-level PIN. Required; handled like SOPin.
-	UserPin string
+	UserPin *secure.Secret
 
 	// CredentialSealStrategy identifies how credentials are sealed at rest.
 	CredentialSealStrategy string

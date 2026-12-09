@@ -63,8 +63,8 @@ func TestInitialize_BYOTLS_SPKIPinFromServerCert(t *testing.T) {
 	svc := newTestCeremonyService(t, cfg, testBarrier(t))
 
 	result, err := svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM: adminLeaf,
 	})
 	require.NoError(t, err)
@@ -102,8 +102,8 @@ func TestInitialize_BYOTLS_NoServerCertRefusesBeforeAnySideEffect(t *testing.T) 
 	secretBuf, err := secure.NewBufferFromBytes([]byte("test-master-password"))
 	require.NoError(t, err)
 	_, err = svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		Secret:       secretBuf,
 		AdminCertPEM: adminLeaf,
 	})
@@ -138,8 +138,8 @@ func TestInitialize_BYOTLS_UnparseableServerCertRefuses(t *testing.T) {
 	svc := newTestCeremonyService(t, cfg, testBarrier(t))
 
 	_, err := svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM: adminLeaf,
 	})
 	var noCert *NoServerCertificateError
@@ -165,8 +165,8 @@ func TestInitialize_BYOTLS_CSRSignRefused(t *testing.T) {
 
 	csrPEM, _ := generateCSRPEM(t, "ignored-cn")
 	_, err = svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: csrPEM,
 	})
 	var needsCA *AdminCredentialRequiresCAError
@@ -190,8 +190,8 @@ func TestInitialize_BYOTLS_GenerateRefused(t *testing.T) {
 	svc := newTestCeremonyService(t, cfg, testBarrier(t))
 
 	_, err = svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		AdminGenerate: true,
 	})
 	var needsCA *AdminCredentialRequiresCAError
@@ -241,8 +241,8 @@ func TestInitialize_BYOTLS_BYOCDefaultsToClientCACertPEM(t *testing.T) {
 	svc := newTestCeremonyService(t, cfg, testBarrier(t))
 
 	result, err := svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM: adminLeaf,
 	})
 	require.NoError(t, err)
@@ -273,8 +273,8 @@ func TestInitialize_BYOTLS_BYOCUntrustedRefused(t *testing.T) {
 	svc := newTestCeremonyService(t, cfg, testBarrier(t))
 
 	_, err = svc.Initialize(context.Background(), nil, &InitializeOptions{
-		SOPin:        "test-so-pin",
-		UserPin:      "test-user-pin",
+		SOPin:        pintest.Seal(t, "test-so-pin"),
+		UserPin:      pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM: rogueAdminLeaf.CertPEM,
 	})
 	var rejected *AdminCredentialRejectedError

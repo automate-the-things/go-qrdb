@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -76,11 +77,11 @@ func (t *Transport) CeremonyInitialize(ctx context.Context, req *transport.Cerem
 	// req.Secret is consumed into a *secure.Buffer by CeremonyInitFrom, which
 	// this transport owns and destroys once the ceremony call below has
 	// finished with it.
-	opts, err := holderwire.CeremonyInitFrom(req)
+	opts, err := holderwire.CeremonyInitFrom(ctx, req)
 	if err != nil {
 		return nil, delayed("CeremonyInitialize", err)
 	}
-	defer opts.Secret.Destroy()
+	defer opts.Destroy()
 
 	result, err := t.ceremonySvc.CeremonyInitialize(ctx, t.ceremonyCA, opts)
 	if err != nil {
@@ -204,7 +205,12 @@ func (t *Transport) CeremonySignCSR(ctx context.Context, req *transport.SignCSRI
 	// PIN check (req.SOPin), so it needs the same fixed per-transport
 	// source (go-qrdb#560 review C).
 	ctx = auth.WithRemoteAddr(ctx, "embedded")
-	result, err := t.ceremonySvc.CeremonySignCSR(ctx, req.Username, string(req.SOPin), req.CSRPEM, req.Role)
+	soPIN, err := pin.Seal(ctx, req.SOPin)
+	if err != nil {
+		return nil, delayed("CeremonySignCSR", err)
+	}
+	defer soPIN.Destroy()
+	result, err := t.ceremonySvc.CeremonySignCSR(ctx, req.Username, soPIN, req.CSRPEM, req.Role)
 	if err != nil {
 		return nil, delayed("CeremonySignCSR", err)
 	}

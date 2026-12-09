@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -252,25 +253,26 @@ type Ceremony struct {
 }
 
 // CeremonyInitialize records the request's SO PIN.
-func (c *Ceremony) CeremonyInitialize(_ context.Context, _ ceremony.CeremonyCA, opts *service.CeremonyInitializeOptions) (*service.CeremonyInitResult, error) {
-	var soPIN string
+func (c *Ceremony) CeremonyInitialize(ctx context.Context, _ ceremony.CeremonyCA, opts *service.CeremonyInitializeOptions) (*service.CeremonyInitResult, error) {
+	var soPIN *secure.Secret
 	if opts != nil {
 		soPIN = opts.SOPin
 	}
-	c.record(soPIN)
+	c.record(ctx, soPIN)
 	return &service.CeremonyInitResult{State: "initialized"}, nil
 }
 
 // CeremonySignCSR records the request's SO PIN.
-func (c *Ceremony) CeremonySignCSR(_ context.Context, _, soPIN, _, _ string) (*service.CeremonySignCSRResult, error) {
-	c.record(soPIN)
+func (c *Ceremony) CeremonySignCSR(ctx context.Context, _ string, soPIN *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
+	c.record(ctx, soPIN)
 	return &service.CeremonySignCSRResult{CertPEM: []byte("certificate")}, nil
 }
 
-func (c *Ceremony) record(soPIN string) {
+func (c *Ceremony) record(ctx context.Context, soPIN *secure.Secret) {
+	got := pintest.String(ctx, soPIN)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.soPINs = append(c.soPINs, soPIN)
+	c.soPINs = append(c.soPINs, got)
 }
 
 // SOPINs returns the SO PINs that reached the service, in order.
@@ -319,13 +321,8 @@ func (m *memPINStore) Delete(_ context.Context, key string) error {
 
 // BarrierRekeyStart checks the SO PIN against PINs and records the rekey
 // round.
-func (b *Barrier) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN string) (*service.QuorumRoundInfo, error) {
-	sealed, err := pin.Seal(ctx, []byte(soPIN))
-	if err != nil {
-		return nil, err
-	}
-	defer sealed.Destroy()
-	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, sealed); err != nil {
+func (b *Barrier) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, soPIN); err != nil {
 		return nil, err
 	}
 	b.rekeys.Add(1)
@@ -337,13 +334,8 @@ func (b *Barrier) Rekeys() int64 { return b.rekeys.Load() }
 
 // BarrierOfficerRevoke checks the SO PIN against PINs and records the
 // revocation round.
-func (b *Barrier) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN string) (*service.QuorumRoundInfo, error) {
-	sealed, err := pin.Seal(ctx, []byte(soPIN))
-	if err != nil {
-		return nil, err
-	}
-	defer sealed.Destroy()
-	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, sealed); err != nil {
+func (b *Barrier) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
+	if err := pin.RequireProvisionedSOPIN(ctx, b.PINs, soPIN); err != nil {
 		return nil, err
 	}
 	b.revocations.Add(1)

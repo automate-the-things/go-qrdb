@@ -272,10 +272,12 @@ func handleBarrierInitialize(svc service.BarrierServicer, pinBackend pin.PINBack
 		}
 		defer secure.Wipe(secret)
 
-		soPIN, userPIN, err := initializePINArgs(req)
+		soPIN, userPIN, err := initializePINArgs(ctx, req)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_initialize", Err: err}
 		}
+		defer soPIN.Destroy()
+		defer userPIN.Destroy()
 		if err := service.ProvisionInitializePINs(ctx, svc, pinBackend, soPIN, userPIN); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_initialize", Err: err}
 		}
@@ -347,11 +349,7 @@ func handleBarrierChangePassphrase(svc service.BarrierServicer, pinBackend pin.P
 		if len(current) == 0 || len(next) == 0 {
 			return mcp.NewToolResultError("current and next are required"), nil
 		}
-		soPIN, err := pinArg(req, "so_pin")
-		if err != nil {
-			return nil, &ToolError{Tool: "qrdb_barrier_change_passphrase", Err: err}
-		}
-		sealedSO, err := pin.Seal(ctx, []byte(soPIN))
+		sealedSO, err := pinArg(ctx, req, "so_pin")
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_change_passphrase", Err: err}
 		}
@@ -383,11 +381,7 @@ func toolBarrierSeal() mcp.Tool {
 // non-nil and has a SO PIN set.
 func handleBarrierSeal(svc service.BarrierServicer, pinBackend pin.PINBackend) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		soPIN, err := pinArg(req, "so_pin")
-		if err != nil {
-			return nil, &ToolError{Tool: "qrdb_barrier_seal", Err: err}
-		}
-		sealedSO, err := pin.Seal(ctx, []byte(soPIN))
+		sealedSO, err := pinArg(ctx, req, "so_pin")
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_seal", Err: err}
 		}
@@ -519,10 +513,12 @@ func handleBarrierShamirInitialize(svc service.BarrierServicer, pinBackend pin.P
 			return mcp.NewToolResultError("total_shares is required and must be positive"), nil
 		}
 
-		soPIN, userPIN, err := initializePINArgs(req)
+		soPIN, userPIN, err := initializePINArgs(ctx, req)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_shamir_initialize", Err: err}
 		}
+		defer soPIN.Destroy()
+		defer userPIN.Destroy()
 		if err := service.ProvisionInitializePINs(ctx, svc, pinBackend, soPIN, userPIN); err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_shamir_initialize", Err: err}
 		}
@@ -568,11 +564,7 @@ func handleBarrierRecoveryGenerate(svc service.BarrierServicer, pinBackend pin.P
 			return mcp.NewToolResultError("threshold is required and must be positive"), nil
 		}
 
-		soPIN, err := pinArg(req, "so_pin")
-		if err != nil {
-			return nil, &ToolError{Tool: "qrdb_barrier_recovery_generate", Err: err}
-		}
-		sealedSO, err := pin.Seal(ctx, []byte(soPIN))
+		sealedSO, err := pinArg(ctx, req, "so_pin")
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_barrier_recovery_generate", Err: err}
 		}

@@ -1191,7 +1191,7 @@ type stubCeremonySvc struct{}
 func (s *stubCeremonySvc) CeremonyInitialize(_ context.Context, _ ceremony.CeremonyCA, _ *service.CeremonyInitializeOptions) (*service.CeremonyInitResult, error) {
 	return nil, nil
 }
-func (s *stubCeremonySvc) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (s *stubCeremonySvc) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	return nil, nil
 }
 func (s *stubCeremonySvc) CeremonyStatus(_ context.Context) (*service.CeremonyStatusInfo, error) {

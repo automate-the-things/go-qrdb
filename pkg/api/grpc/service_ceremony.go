@@ -50,11 +50,11 @@ func (s *qrdbServiceServer) CeremonyInitialize(ctx context.Context, req *pb.Cere
 	// req.Secret (the proto request's own bytes) is consumed into a
 	// *secure.Buffer by CeremonyInitFromPB, which this handler owns and
 	// destroys once the service call below has finished with it.
-	opts, err := holderpb.CeremonyInitFromPB(req)
+	opts, err := holderpb.CeremonyInitFromPB(ctx, req)
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
-	defer opts.Secret.Destroy()
+	defer opts.Destroy()
 
 	result, err := s.ceremonySvc.CeremonyInitialize(ctx, s.ceremonyCA, opts)
 	if err != nil {
@@ -113,7 +113,13 @@ func (s *qrdbServiceServer) CeremonySignCSR(ctx context.Context, req *pb.Ceremon
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "ceremony"})
 	}
 
-	result, err := s.ceremonySvc.CeremonySignCSR(ctx, req.GetUsername(), req.GetSoPin(), req.GetCsrPem(), req.GetRole())
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	defer soPIN.Destroy()
+
+	result, err := s.ceremonySvc.CeremonySignCSR(ctx, req.GetUsername(), soPIN, req.GetCsrPem(), req.GetRole())
 	if err != nil {
 		return nil, mapServiceError(err)
 	}

@@ -76,7 +76,7 @@ func TestCeremonyServiceWithAdminRebind_DelegatesBeforeInitialize(t *testing.T) 
 
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, &fakeAdminLookup{err: &user.UserNotFoundError{}}, nil, nil)
 	result, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 	assert.NotEmpty(t, result.AdminCertPEM)
@@ -89,7 +89,7 @@ func TestCeremonyInitialize_SystemSO(t *testing.T) {
 	_, soCSR, err := certtest.NewCSR("ignored")
 	require.NoError(t, err)
 	result, err := inner.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: string(soCSR),
 	})
 	require.NoError(t, err)
@@ -119,12 +119,12 @@ func TestCeremonyServiceWithAdminRebind_RefusesWhenAlreadyBound(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, bound, nil, nil)
 
 	_, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
 	_, err = wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true,
 	})
 	var already *AdminAlreadyBoundError
 	require.ErrorAs(t, err, &already)
@@ -149,11 +149,11 @@ func TestCeremonyServiceWithAdminRebind_ReissuesWhenUnbound(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, unbound, unbound, nil)
 
 	first, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
-	second, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: "test-so-pin", AdminGenerate: true})
+	second, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true})
 	require.NoError(t, err)
 	assert.NotEmpty(t, second.AdminCertPEM)
 	assert.NotEqual(t, first.AdminCertPEM, second.AdminCertPEM,
@@ -183,12 +183,12 @@ func TestCeremonyServiceWithAdminRebind_PropagatesUnverifiableLookup(t *testing.
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, unverifiable, nil, nil)
 
 	_, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
 	_, err = wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true,
 	})
 	require.Error(t, err)
 	var already *AdminAlreadyBoundError
@@ -217,11 +217,11 @@ func TestCeremonyServiceWithAdminRebind_NoBinderRefuses(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, unbound, nil, nil)
 
 	_, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
-	result, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: "test-so-pin", AdminGenerate: true})
+	result, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true})
 	require.Nil(t, result, "a reissue this wrapper cannot bind must never return a credential")
 	var noBinder *AdminRebindNoBinderError
 	require.ErrorAs(t, err, &noBinder)
@@ -242,12 +242,12 @@ func TestCeremonyServiceWithAdminRebind_BindFailureRefuses(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, unbound, unbound, nil)
 
 	_, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
 	unbound.bindErr = errors.New("store unavailable")
-	result, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: "test-so-pin", AdminGenerate: true})
+	result, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true})
 	require.Nil(t, result, "a failed bind must never return a credential")
 	var bindErr *AdminRebindBindError
 	require.ErrorAs(t, err, &bindErr)
@@ -282,14 +282,14 @@ func TestCeremonyServiceWithAdminRebind_NotifiesOnSuccessfulBind(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, unbound, unbound, notifier)
 
 	_, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 	if notifier.calls != 0 {
 		t.Fatalf("AdminBound calls after the FIRST CeremonyInitialize = %d, want 0: that call never reaches ReissueAdminCredential", notifier.calls)
 	}
 
-	_, err = wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: "test-so-pin", AdminGenerate: true})
+	_, err = wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true})
 	require.NoError(t, err)
 	if notifier.calls != 1 {
 		t.Fatalf("AdminBound calls after the reissuing retry = %d, want exactly 1", notifier.calls)
@@ -314,11 +314,11 @@ func TestCeremonyServiceWithAdminRebind_NoNotifierOnRefusal(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, unbound, nil, notifier)
 
 	_, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
-	_, err = wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: "test-so-pin", AdminGenerate: true})
+	_, err = wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true})
 	var noBinder *AdminRebindNoBinderError
 	require.ErrorAs(t, err, &noBinder)
 	if notifier.calls != 0 {
@@ -343,11 +343,11 @@ func TestCeremonyServiceWithAdminRebind_AdminNotFoundRefuses(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(inner, core, missing, missing, nil)
 
 	_, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 
-	result, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: "test-so-pin", AdminGenerate: true})
+	result, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{SOPin: pintest.Seal(t, "test-so-pin"), AdminGenerate: true})
 	require.Nil(t, result, "a reissue with no admin to bind to must never return a credential")
 	var notFound *AdminRebindAdminNotFoundError
 	require.ErrorAs(t, err, &notFound)
@@ -376,7 +376,7 @@ func TestCeremonyServiceWithAdminRebind_RestartThenAwaitingRetry(t *testing.T) {
 	core1.SetTrustDomain(ceremonyTrustDomain)
 	core1.SetPINBackend(pins)
 	_, err = NewCeremonyService(core1).CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 	require.Equal(t, ceremony.StateOperational, core1.State())
@@ -396,14 +396,14 @@ func TestCeremonyServiceWithAdminRebind_RestartThenAwaitingRetry(t *testing.T) {
 	wrapped := NewCeremonyServiceWithAdminRebind(NewCeremonyService(core2), core2, unbound, unbound, notifier)
 
 	_, werr := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "wrong", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "wrong"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.Error(t, werr, "a wrong SO PIN after a restart must be refused, not treated as a fresh Initialize")
 	assert.False(t, errors.Is(werr, ceremony.ErrAlreadyInitialized), "the state must be read as already-initialized, not re-run through Initialize at all")
 	assert.Equal(t, 0, unbound.binds, "a refused reissue must never bind anything")
 
 	res, err := wrapped.CeremonyInitialize(context.Background(), ca, &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err, "the correct SO PIN must bind on the FIRST attempt after a restart")
 	require.NotNil(t, res)
@@ -454,7 +454,7 @@ func TestCeremonyServiceWithAdminRebind_RefusesWhenRestoreFailed(t *testing.T) {
 
 	wrapped := NewCeremonyServiceWithAdminRebind(NewCeremonyService(core), core, &fakeAdminLookup{err: &user.UserNotFoundError{}}, nil, nil)
 	_, werr := wrapped.CeremonyInitialize(context.Background(), newTestCeremonyCA(t), &CeremonyInitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.ErrorIs(t, werr, ceremony.ErrRestoreFailed)
 }

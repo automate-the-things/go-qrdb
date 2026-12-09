@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
@@ -182,14 +183,14 @@ func (m *mockBarrierService) BarrierQuorumSubmit(ctx context.Context, req *servi
 	return nil, errBarrierMockUnset
 }
 
-func (m *mockBarrierService) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, _ string) (*service.QuorumRoundInfo, error) {
+func (m *mockBarrierService) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, _ *secure.Secret) (*service.QuorumRoundInfo, error) {
 	if m.rekeyStartFn != nil {
 		return m.rekeyStartFn(ctx, domain, threshold, policy)
 	}
 	return nil, errBarrierMockUnset
 }
 
-func (m *mockBarrierService) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, _ string) (*service.QuorumRoundInfo, error) {
+func (m *mockBarrierService) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, _ *secure.Secret) (*service.QuorumRoundInfo, error) {
 	if m.officerRevokeFn != nil {
 		return m.officerRevokeFn(ctx, domain, username, threshold)
 	}

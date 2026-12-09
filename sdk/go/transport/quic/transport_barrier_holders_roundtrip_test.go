@@ -13,6 +13,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -125,7 +126,7 @@ func (m *holderBarrierSvc) BarrierQuorumSubmit(_ context.Context, req *service.Q
 	return &service.QuorumOutcomeInfo{Domain: req.Domain, Op: req.Op, Required: 2, Submitted: 1}, nil
 }
 
-func (m *holderBarrierSvc) BarrierOfficerRevoke(_ context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN string) (*service.QuorumRoundInfo, error) {
+func (m *holderBarrierSvc) BarrierOfficerRevoke(_ context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rec.domain, m.rec.username, m.rec.threshold, m.rec.soPIN = domain, username, threshold, soPIN

@@ -41,9 +41,9 @@ import (
 // process. A Go string cannot be zeroized, which is the whole reason the
 // barrier credential is not one anywhere in this stack.
 type barrierInitializeRequest struct {
-	Secret  []byte `json:"secret"`
-	SOPin   string `json:"so_pin,omitempty"`
-	UserPin string `json:"user_pin,omitempty"`
+	Secret  []byte           `json:"secret"`
+	SOPin   transport.Secret `json:"so_pin,omitempty"`
+	UserPin transport.Secret `json:"user_pin,omitempty"`
 }
 
 // barrierUnsealRequest is the JSON payload for POST /v1/barrier/unseal.
@@ -56,7 +56,7 @@ type barrierUnsealRequest struct {
 // empty string. pin.RequireSOPIN refuses the call when no pin.PINBackend is
 // configured and verifies SOPin once an SO PIN has been provisioned.
 type barrierSealRequest struct {
-	SOPin string `json:"so_pin,omitempty"`
+	SOPin transport.Secret `json:"so_pin,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -73,6 +73,8 @@ func (s *Server) handleBarrierInitialize(w http.ResponseWriter, r *http.Request)
 	}
 
 	var req barrierInitializeRequest
+	// Zero the decoded PIN buffers on every return (go-qrdb#1809).
+	defer func() { wipePIN(req.SOPin); wipePIN(req.UserPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
@@ -85,8 +87,7 @@ func (s *Server) handleBarrierInitialize(w http.ResponseWriter, r *http.Request)
 	// Refuse an initialize the service would refuse before any PIN is
 	// written or compared, then provision the SO / User PINs. PINs supplied with no backend configured
 	// are refused, never ignored.
-	if err := service.ProvisionInitializePINs(r.Context(), s.barrierSvc, s.pinBackend, req.SOPin, req.UserPin); err != nil {
-		writeErrorJSON(w, mapHTTPError(err), err)
+	if !s.provisionInitializePINs(w, r, req.SOPin, req.UserPin) {
 		return
 	}
 
@@ -126,9 +127,9 @@ func (s *Server) handleBarrierUnseal(w http.ResponseWriter, r *http.Request) {
 // POST /v1/barrier/change-passphrase. SOPin is verified by pin.RequireSOPIN
 // exactly as for POST /v1/barrier/seal.
 type barrierChangePassphraseRequest struct {
-	Current []byte `json:"current"`
-	Next    []byte `json:"next"`
-	SOPin   string `json:"so_pin,omitempty"`
+	Current []byte           `json:"current"`
+	Next    []byte           `json:"next"`
+	SOPin   transport.Secret `json:"so_pin,omitempty"`
 }
 
 // handleBarrierChangePassphrase handles POST /v1/barrier/change-passphrase --
@@ -145,13 +146,14 @@ func (s *Server) handleBarrierChangePassphrase(w http.ResponseWriter, r *http.Re
 	defer func() {
 		secure.Wipe(req.Current)
 		secure.Wipe(req.Next)
+		wipePIN(req.SOPin)
 	}()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
 
-	soPIN, err := pin.Seal(r.Context(), []byte(req.SOPin))
+	soPIN, err := sealPIN(r.Context(), req.SOPin)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
@@ -184,6 +186,8 @@ func (s *Server) handleBarrierSeal(w http.ResponseWriter, r *http.Request) {
 	// Decode the optional SO PIN body. An empty body is permitted —
 	// json.Decoder.Decode returns io.EOF which we treat as a no-op.
 	var req barrierSealRequest
+	// Zero the decoded SO PIN buffer on every return (go-qrdb#1809).
+	defer func() { wipePIN(req.SOPin) }()
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
@@ -191,7 +195,7 @@ func (s *Server) handleBarrierSeal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	soPIN, err := pin.Seal(r.Context(), []byte(req.SOPin))
+	soPIN, err := sealPIN(r.Context(), req.SOPin)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
@@ -251,8 +255,7 @@ func (s *Server) handleBarrierShamirInitialize(w http.ResponseWriter, r *http.Re
 	// Refuse an initialize the service would refuse before any PIN is
 	// written or compared, then provision the SO / User PINs. PINs supplied with no backend configured
 	// are refused, never ignored.
-	if err := service.ProvisionInitializePINs(r.Context(), s.barrierSvc, s.pinBackend, string(req.SOPin), string(req.UserPin)); err != nil {
-		writeErrorJSON(w, mapHTTPError(err), err)
+	if !s.provisionInitializePINs(w, r, req.SOPin, req.UserPin) {
 		return
 	}
 
@@ -470,7 +473,7 @@ func (s *Server) handleBarrierRecoveryGenerate(w http.ResponseWriter, r *http.Re
 
 	// Verify the SO PIN before generating recovery keys; fails closed
 	// when no PIN backend is configured.
-	soPIN, err := pin.Seal(r.Context(), []byte(req.SOPin))
+	soPIN, err := sealPIN(r.Context(), req.SOPin)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return

@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -61,7 +62,7 @@ type capturingMCPHolderSvc struct {
 	calls int
 }
 
-func (c *capturingMCPHolderSvc) BarrierRekeyStart(_ context.Context, _ seal.QuorumDomain, _ int, _ seal.FactorPolicy, soPIN string) (*service.QuorumRoundInfo, error) {
+func (c *capturingMCPHolderSvc) BarrierRekeyStart(_ context.Context, _ seal.QuorumDomain, _ int, _ seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
 	c.calls++
 	c.soPIN = soPIN
 	if c.err != nil {
@@ -70,7 +71,7 @@ func (c *capturingMCPHolderSvc) BarrierRekeyStart(_ context.Context, _ seal.Quor
 	return &service.QuorumRoundInfo{}, nil
 }
 
-func (c *capturingMCPHolderSvc) BarrierOfficerRevoke(_ context.Context, _ seal.QuorumDomain, _ string, _ int, soPIN string) (*service.QuorumRoundInfo, error) {
+func (c *capturingMCPHolderSvc) BarrierOfficerRevoke(_ context.Context, _ seal.QuorumDomain, _ string, _ int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
 	c.calls++
 	c.soPIN = soPIN
 	if c.err != nil {

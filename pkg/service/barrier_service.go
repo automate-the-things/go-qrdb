@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clustermig"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // BarrierServicer provides barrier lifecycle operations including
@@ -124,12 +125,12 @@ type BarrierServicer interface {
 	// current holders then submits through BarrierQuorumSubmit. soPIN is the
 	// barrier SO PIN, verified by the service behind the SO PIN lockout and
 	// refused while no SO PIN is provisioned.
-	BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN string) (*QuorumRoundInfo, error)
+	BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN *secure.Secret) (*QuorumRoundInfo, error)
 
 	// BarrierOfficerRevoke revokes a holder of domain by opening a rekey
 	// round that excludes them; the remaining holders complete it. soPIN is
 	// verified as for BarrierRekeyStart.
-	BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN string) (*QuorumRoundInfo, error)
+	BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN *secure.Secret) (*QuorumRoundInfo, error)
 }
 
 // BarrierStatusInfo describes the current state of the storage barrier.
@@ -704,7 +705,7 @@ func QuorumOutcomeFrom(out *seal.QuorumOutcome) *QuorumOutcomeInfo {
 // soPIN is verified here, behind the node's one SO PIN lockout in the PIN
 // backend, so every transport gets the same check
 // (ceremony.CeremonyService.AuthorizeSOPIN).
-func (s *BarrierService) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN string) (*QuorumRoundInfo, error) {
+func (s *BarrierService) BarrierRekeyStart(ctx context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, soPIN *secure.Secret) (*QuorumRoundInfo, error) {
 	if s.ceremony == nil {
 		return nil, ErrCeremonyNotConfigured
 	}
@@ -716,7 +717,7 @@ func (s *BarrierService) BarrierRekeyStart(ctx context.Context, domain seal.Quor
 
 // BarrierOfficerRevoke revokes a holder of domain through a quorum-gated
 // rekey. soPIN is verified as for BarrierRekeyStart.
-func (s *BarrierService) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN string) (*QuorumRoundInfo, error) {
+func (s *BarrierService) BarrierOfficerRevoke(ctx context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN *secure.Secret) (*QuorumRoundInfo, error) {
 	if s.ceremony == nil {
 		return nil, ErrCeremonyNotConfigured
 	}

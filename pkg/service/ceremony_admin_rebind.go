@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -191,7 +192,7 @@ func (s *CeremonyServiceWithAdminRebind) CeremonyInitialize(ctx context.Context,
 	// presenting no SO PIN at all -- or the wrong one -- could learn the
 	// admin's binding state merely by attempting a reissue, before ever
 	// authenticating to this operation.
-	var soPIN string
+	var soPIN *secure.Secret
 	if opts != nil {
 		soPIN = opts.SOPin
 	}
