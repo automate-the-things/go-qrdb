@@ -531,30 +531,31 @@ func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 func TestPlacementInfoSource_DedicatedWAL(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
+	// An entry written before row 1729, with the flag unset.
 	if err := store.Put(ctx, &placement.Placement{
 		TenantID: "rt", Database: "orders", ShardID: 7777, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 		},
-		DedicatedWAL: true,
 	}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+	host, mux := newSharedTestHostWithMux(t)
+	reg := newVolumePooledRegistry(t)
 	fallback := newFakeRaftInfoSource()
 	src := &placementRaftInfoSource{store: store, localNodeID: "local:1", fallback: fallback,
 		timeout: placementResolveTimeout, localRootResolver: poolRootResolver}
-	if !src.dedicatedWAL("rt", "orders") {
-		t.Errorf("dedicatedWAL from placement = false, want true")
-	}
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+		volTestLogger(), WithMultiplexLogDB(mux))
+	t.Cleanup(func() { _ = f.CloseAll() })
 
-	// No placement entry → fall back to meta source.
-	fallback.add("rt", "meta-only", 9, "/meta/root")
-	fallback.setDedicated("rt", "meta-only")
-	if !src.dedicatedWAL("rt", "meta-only") {
-		t.Errorf("dedicatedWAL fallback to meta = false, want true")
+	root, _ := registerVolumeTenant(t, reg, "rt")
+	fallback.add("rt", "orders", 7777, root)
+	if _, err := f.Services(ctx, "rt", "orders"); err != nil {
+		t.Fatalf("Services: %v", err)
 	}
-	if src.dedicatedWAL("rt", "absent") {
-		t.Errorf("dedicatedWAL for unknown db = true, want false")
+	if !mux.IsDedicated(7777) {
+		t.Fatalf("a placement entry without DedicatedWAL started its shard off the tenant-key WAL")
 	}
 }
 
