@@ -225,3 +225,15 @@ type KVIndexRegistrationError = kvstore.IndexRegistrationError
 // issuing the underlying ExecuteTransaction RPC, so every transport reports
 // the identical typed refusal with no round trip.
 type KVEmptyKeyError = kvstore.EmptyKeyError
+
+// GuardedBatchUnsupportedError is how a guarded batch (PutAllIfUnchanged,
+// PutAllIfAllUnchanged) reports that the store under it cannot apply the
+// batch as one atomic step: its type offers guarded batches, but the engine
+// or state machine it runs on was built without the capability (a
+// standalone backend over a store shared with other writers, for one). The
+// refusal is definitive, not transient, and nothing was written: the error
+// matches both kvstore.ErrAtomicWriteUnsupported and kvstore.ErrNotApplied
+// under errors.Is, and Unwrap returns the backend's own reason. A caller
+// that needs atomic multi-key writes should stop and use another store
+// rather than retry. (Aliases pkg/kvstore.GuardedBatchUnsupportedError.)
+type GuardedBatchUnsupportedError = kvstore.GuardedBatchUnsupportedError
