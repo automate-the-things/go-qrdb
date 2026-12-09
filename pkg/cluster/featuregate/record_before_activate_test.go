@@ -17,7 +17,6 @@ package featuregate
 import (
 	"context"
 	"errors"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -146,16 +145,7 @@ func TestActivate_WaitsForAnEnrolledCandidateToBeTold(t *testing.T) {
 // A member whose ledger cannot be written announces nothing, so the cluster
 // never activates the feature: no node can hold entries that need it.
 func TestActivate_UnwritableLedgerBlocksTheClusterActivation(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if probe, err := os.CreateTemp(dir, "probe-*"); err == nil {
-		_ = probe.Close()
-		_ = os.Remove(probe.Name())
-		t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
-	}
+	dir := readOnlyDir(t)
 	f := GuardedWrites
 	g, kv := recordGate(t, dir)
 	markRecorded(t, kv, f, 2)

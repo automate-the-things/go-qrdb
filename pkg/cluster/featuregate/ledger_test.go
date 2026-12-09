@@ -248,16 +248,7 @@ func TestLedger_WriteFailuresAreLedgerErrors(t *testing.T) {
 	})
 
 	t.Run("read-only data directory", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-		if probe, err := os.CreateTemp(dir, "probe-*"); err == nil {
-			_ = probe.Close()
-			_ = os.Remove(probe.Name())
-			t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
-		}
+		dir := readOnlyDir(t)
 		ledgerErr := requireLedgerError(t, RecordCommitted(dir, "a"), "create", dir)
 		if !errors.Is(ledgerErr, fs.ErrPermission) {
 			t.Fatalf("cause %v, want a permission error", ledgerErr.Err)
@@ -388,16 +379,7 @@ func TestLedger_RetryAfterFailedDirSyncResyncs(t *testing.T) {
 // stays disabled here: enabling it would let an N binary replay its entries
 // after a rollback.
 func TestLedger_UnrecordableActivationStaysDisabled(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if probe, err := os.CreateTemp(dir, "probe-*"); err == nil {
-		_ = probe.Close()
-		_ = os.Remove(probe.Name())
-		t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
-	}
+	dir := readOnlyDir(t)
 	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	store.advertise(t, 3, "n3:7000", SupportedNames()...)
@@ -424,4 +406,23 @@ func TestLedger_UnrecordableActivationStaysDisabled(t *testing.T) {
 	if recorded, err := ReadLedger(dir); err != nil || len(recorded) != 0 {
 		t.Fatalf("ledger = %v, %v; want empty", recorded, err)
 	}
+}
+
+// readOnlyDir returns a data directory created read-only (0o500), so the
+// ledger cannot create a file in it. It is born with that mode, so no chmod
+// has to undo it: the empty directory is removed with its parent temp dir.
+// A process that writes through the mode anyway (CAP_DAC_OVERRIDE) skips
+// the test.
+func readOnlyDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if probe, err := os.CreateTemp(dir, "probe-*"); err == nil {
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+		t.Skip("the directory is writable despite its mode (running with CAP_DAC_OVERRIDE)")
+	}
+	return dir
 }
