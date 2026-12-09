@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -39,7 +40,7 @@ func startReconcileAllServer(t *testing.T, reconcileErr error) (string, func()) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationPrefix); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	svc := &fakeRoleServicerWithPerms{permissions: []permission.Permission{"kv:read"}, reconcileErr: reconcileErr}

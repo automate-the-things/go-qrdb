@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 func exists(t *testing.T, path string) bool {
@@ -71,10 +72,10 @@ func TestBuildTenantInfra_BootReclaimsATenantDeletedWhileTheNodeWasDown(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(ctx, "vgone", "Gone", tenant.IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vgone", "Gone", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(ctx, "vlive", "Live", tenant.IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vlive", "Live", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	goneDataRoot, err := reg.LocalTenantDataRoot(ctx, "vgone")
@@ -333,7 +334,7 @@ func TestTenantRuntimeCloser_ClosesTheTenantsHost(t *testing.T) {
 	svc, reg := newReattachFixture(t)
 	ctx := context.Background()
 	for _, id := range []string{"vclose", "vkeep"} {
-		if _, err := svc.CreateTenant(ctx, id, id, tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true)); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
