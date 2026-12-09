@@ -95,7 +95,12 @@ func (s *Server) handleBarrierChangePassphrase(ctx context.Context, payload []by
 	defer secure.Wipe(req.GetCurrent())
 	defer secure.Wipe(req.GetNext())
 
-	if err := pin.RequireSOPIN(ctx, s.pinBackend, req.GetSoPin()); err != nil {
+	soPIN, err := pin.Seal(ctx, []byte(req.GetSoPin()))
+	if err != nil {
+		return nil, err
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(ctx, s.pinBackend, soPIN); err != nil {
 		return nil, err
 	}
 
@@ -119,7 +124,12 @@ func (s *Server) handleBarrierSeal(ctx context.Context, payload []byte) ([]byte,
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	if err := pin.RequireSOPIN(ctx, s.pinBackend, req.GetSoPin()); err != nil {
+	soPIN, err := pin.Seal(ctx, []byte(req.GetSoPin()))
+	if err != nil {
+		return nil, err
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(ctx, s.pinBackend, soPIN); err != nil {
 		return nil, err
 	}
 
@@ -339,7 +349,12 @@ func (s *Server) handleBarrierRecoveryGenerate(ctx context.Context, payload []by
 		return nil, &UnmarshalError{Err: err}
 	}
 
-	if err := pin.RequireSOPIN(ctx, s.pinBackend, req.GetSoPin()); err != nil {
+	soPIN, err := pin.Seal(ctx, []byte(req.GetSoPin()))
+	if err != nil {
+		return nil, err
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(ctx, s.pinBackend, soPIN); err != nil {
 		return nil, err
 	}
 

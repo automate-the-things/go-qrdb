@@ -151,7 +151,13 @@ func (s *Server) handleBarrierChangePassphrase(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if err := pin.RequireSOPIN(r.Context(), s.pinBackend, req.SOPin); err != nil {
+	soPIN, err := pin.Seal(r.Context(), []byte(req.SOPin))
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(r.Context(), s.pinBackend, soPIN); err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
@@ -185,7 +191,13 @@ func (s *Server) handleBarrierSeal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := pin.RequireSOPIN(r.Context(), s.pinBackend, req.SOPin); err != nil {
+	soPIN, err := pin.Seal(r.Context(), []byte(req.SOPin))
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(r.Context(), s.pinBackend, soPIN); err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
@@ -458,7 +470,13 @@ func (s *Server) handleBarrierRecoveryGenerate(w http.ResponseWriter, r *http.Re
 
 	// Verify the SO PIN before generating recovery keys; fails closed
 	// when no PIN backend is configured.
-	if err := pin.RequireSOPIN(r.Context(), s.pinBackend, string(req.SOPin)); err != nil {
+	soPIN, err := pin.Seal(r.Context(), []byte(req.SOPin))
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(r.Context(), s.pinBackend, soPIN); err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}

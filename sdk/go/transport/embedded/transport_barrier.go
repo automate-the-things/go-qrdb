@@ -103,7 +103,12 @@ func (t *Transport) BarrierChangePassphrase(ctx context.Context, req *transport.
 		return err
 	}
 	defer soPIN.Wipe()
-	if err := pin.RequireSOPIN(ctx, t.pinBackend, string(soPIN)); err != nil {
+	sealed, err := pin.Seal(ctx, soPIN)
+	if err != nil {
+		return delayed("BarrierChangePassphrase", err)
+	}
+	defer sealed.Destroy()
+	if err := pin.RequireSOPIN(ctx, t.pinBackend, sealed); err != nil {
 		return delayed("BarrierChangePassphrase", err)
 	}
 	return t.barrierSvc.BarrierChangePassphrase(ctx, req.Current, req.Next)
@@ -370,7 +375,12 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *transp
 	if t.barrierSvc == nil {
 		return nil, &NilServiceError{Service: "BarrierServicer"}
 	}
-	if err := pin.RequireSOPIN(ctx, t.pinBackend, string(req.SOPin)); err != nil {
+	sealed, err := pin.Seal(ctx, req.SOPin)
+	if err != nil {
+		return nil, delayed("BarrierGenerateRecoveryKeys", err)
+	}
+	defer sealed.Destroy()
+	if err := pin.RequireSOPIN(ctx, t.pinBackend, sealed); err != nil {
 		return nil, delayed("BarrierGenerateRecoveryKeys", err)
 	}
 	info, err := t.barrierSvc.BarrierGenerateRecoveryKeys(ctx, req.Threshold, seal.FactorPolicy(req.Policy))

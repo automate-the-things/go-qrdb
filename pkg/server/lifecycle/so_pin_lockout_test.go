@@ -138,7 +138,7 @@ func TestSOPINLockout_DaemonComposition_SealGuessesLockRekey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))
@@ -154,7 +154,7 @@ func TestSOPINLockout_DaemonComposition_SealGuessesLockRekey(t *testing.T) {
 // server.WithPINBackend and lifecycle receives the resolved one.
 func TestSOPINLockout_InjectedComposition_SealGuessesLockRekey(t *testing.T) {
 	injected := pintest.NewBackend(t)
-	if err := injected.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := injected.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	// The first decoration of a raw backend is the one every consumer shares;
@@ -182,7 +182,7 @@ func TestSOPINLockout_InitializeOnInitializedRefusedBeforePIN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))
@@ -215,7 +215,7 @@ func TestSOPINLockout_AnonymousGuessesNeverLockAnAuthenticatedSO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))
@@ -240,7 +240,7 @@ func TestSOPINLockout_RightPINBeforeLockoutIsAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))

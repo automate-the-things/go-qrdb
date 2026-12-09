@@ -16,12 +16,15 @@ package pin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // stubBackend is a controllable PINBackend used to drive Service edges.
@@ -50,32 +53,32 @@ type stubBackend struct {
 
 func (s *stubBackend) Strategy() StrategyID { return s.strategy }
 
-func (s *stubBackend) SetSOPIN(_, _ string) error {
+func (s *stubBackend) SetSOPIN(_ context.Context, _, _ *secure.Secret) error {
 	atomic.AddInt32(&s.setSOPINCalls, 1)
 	return s.setSOPINErr
 }
 
-func (s *stubBackend) SetUserPIN(_, _ string) error {
+func (s *stubBackend) SetUserPIN(_ context.Context, _, _ *secure.Secret) error {
 	atomic.AddInt32(&s.setUserPINCalls, 1)
 	return s.setUserPINErr
 }
 
-func (s *stubBackend) ChangeSOPIN(_, _ string) error {
+func (s *stubBackend) ChangeSOPIN(_ context.Context, _, _ *secure.Secret) error {
 	atomic.AddInt32(&s.changeSOCalls, 1)
 	return s.changeSOPINErr
 }
 
-func (s *stubBackend) ChangeUserPIN(_, _ string) error {
+func (s *stubBackend) ChangeUserPIN(_ context.Context, _, _ *secure.Secret) error {
 	atomic.AddInt32(&s.changeUserCalls, 1)
 	return s.changeUserErr
 }
 
-func (s *stubBackend) VerifySOPIN(_ string) error {
+func (s *stubBackend) VerifySOPIN(_ context.Context, _ *secure.Secret) error {
 	atomic.AddInt32(&s.verifySOCalls, 1)
 	return s.verifySOErr
 }
 
-func (s *stubBackend) VerifyUserPIN(_ string) error {
+func (s *stubBackend) VerifyUserPIN(_ context.Context, _ *secure.Secret) error {
 	atomic.AddInt32(&s.verifyUserCalls, 1)
 	return s.verifyUserErr
 }
@@ -84,7 +87,7 @@ func (s *stubBackend) IsInitialized() bool              { return s.initialized }
 func (s *stubBackend) SOPINSet() bool                   { return s.soSet }
 func (s *stubBackend) UserPINSet() bool                 { return s.userSet }
 func (s *stubBackend) GetLockoutStatus() *LockoutStatus { return s.lockoutStatus }
-func (s *stubBackend) ResetLockout(_ string) error {
+func (s *stubBackend) ResetLockout(_ context.Context, _ *secure.Secret) error {
 	atomic.AddInt32(&s.resetCalls, 1)
 	return s.resetLockoutErr
 }
@@ -150,7 +153,7 @@ func TestService_BackendAndStrategy(t *testing.T) {
 func TestService_SetSOPIN_TooShort(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.SetSOPIN("", "abc"); !errors.Is(err, ErrPINTooShort) {
+	if err := svc.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "abc")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 	if got := atomic.LoadInt32(&b.setSOPINCalls); got != 0 {
@@ -161,7 +164,7 @@ func TestService_SetSOPIN_TooShort(t *testing.T) {
 func TestService_SetSOPIN_DelegatesToBackend(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.SetSOPIN("", "long-enough"); err != nil {
+	if err := svc.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "long-enough")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	if got := atomic.LoadInt32(&b.setSOPINCalls); got != 1 {
@@ -173,7 +176,7 @@ func TestService_SetSOPIN_BackendErrorPropagates(t *testing.T) {
 	want := errors.New("backend failed")
 	b := &stubBackend{strategy: StrategySoftware, setSOPINErr: want}
 	svc := NewService(b, silentLogger())
-	if err := svc.SetSOPIN("", "long-enough"); !errors.Is(err, want) {
+	if err := svc.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, "long-enough")); !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
 }
@@ -181,7 +184,7 @@ func TestService_SetSOPIN_BackendErrorPropagates(t *testing.T) {
 func TestService_SetUserPIN_TooShort(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.SetUserPIN("so", "abc"); !errors.Is(err, ErrPINTooShort) {
+	if err := svc.SetUserPIN(context.Background(), sealPIN(t, "so"), sealPIN(t, "abc")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 }
@@ -198,13 +201,13 @@ func TestService_SetUserPIN_HappyPath_PushesFIDO2Hash(t *testing.T) {
 		captured = append([]byte(nil), hash...)
 	})
 
-	if err := svc.SetUserPIN("so", "user-pin"); err != nil {
+	if err := svc.SetUserPIN(context.Background(), sealPIN(t, "so"), sealPIN(t, "user-pin")); err != nil {
 		t.Fatalf("SetUserPIN: %v", err)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	want := ComputeFIDO2PINHash("user-pin")
+	want := fido2PINHash(t, "user-pin")
 	if !bytes.Equal(captured, want) {
 		t.Fatalf("captured = %x, want %x", captured, want)
 	}
@@ -217,7 +220,7 @@ func TestService_SetUserPIN_BackendErrorSkipsPush(t *testing.T) {
 	pushed := false
 	svc.SetFIDO2HashSetter(func(_ []byte) { pushed = true })
 
-	if err := svc.SetUserPIN("so", "user-pin"); err == nil {
+	if err := svc.SetUserPIN(context.Background(), sealPIN(t, "so"), sealPIN(t, "user-pin")); err == nil {
 		t.Fatal("SetUserPIN: want err, got nil")
 	}
 	if pushed {
@@ -228,7 +231,7 @@ func TestService_SetUserPIN_BackendErrorSkipsPush(t *testing.T) {
 func TestService_ChangeSOPIN_TooShort(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.ChangeSOPIN("so", "ab"); !errors.Is(err, ErrPINTooShort) {
+	if err := svc.ChangeSOPIN(context.Background(), sealPIN(t, "so"), sealPIN(t, "ab")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 }
@@ -236,7 +239,7 @@ func TestService_ChangeSOPIN_TooShort(t *testing.T) {
 func TestService_ChangeSOPIN_Delegates(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.ChangeSOPIN("old-so", "new-so-long"); err != nil {
+	if err := svc.ChangeSOPIN(context.Background(), sealPIN(t, "old-so"), sealPIN(t, "new-so-long")); err != nil {
 		t.Fatalf("ChangeSOPIN: %v", err)
 	}
 	if got := atomic.LoadInt32(&b.changeSOCalls); got != 1 {
@@ -247,7 +250,7 @@ func TestService_ChangeSOPIN_Delegates(t *testing.T) {
 func TestService_ChangeUserPIN_TooShort(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.ChangeUserPIN("cur", "ab"); !errors.Is(err, ErrPINTooShort) {
+	if err := svc.ChangeUserPIN(context.Background(), sealPIN(t, "cur"), sealPIN(t, "ab")); !errors.Is(err, ErrPINTooShort) {
 		t.Fatalf("err = %v, want ErrPINTooShort", err)
 	}
 }
@@ -261,10 +264,10 @@ func TestService_ChangeUserPIN_HappyPath_PushesFIDO2Hash(t *testing.T) {
 		captured = append([]byte(nil), hash...)
 	})
 
-	if err := svc.ChangeUserPIN("cur-pin", "new-pin"); err != nil {
+	if err := svc.ChangeUserPIN(context.Background(), sealPIN(t, "cur-pin"), sealPIN(t, "new-pin")); err != nil {
 		t.Fatalf("ChangeUserPIN: %v", err)
 	}
-	want := ComputeFIDO2PINHash("new-pin")
+	want := fido2PINHash(t, "new-pin")
 	if !bytes.Equal(captured, want) {
 		t.Fatalf("captured = %x, want %x", captured, want)
 	}
@@ -277,7 +280,7 @@ func TestService_ChangeUserPIN_BackendErrorSkipsPush(t *testing.T) {
 	pushed := false
 	svc.SetFIDO2HashSetter(func(_ []byte) { pushed = true })
 
-	if err := svc.ChangeUserPIN("cur", "new-pin"); err == nil {
+	if err := svc.ChangeUserPIN(context.Background(), sealPIN(t, "cur"), sealPIN(t, "new-pin")); err == nil {
 		t.Fatal("ChangeUserPIN: want err")
 	}
 	if pushed {
@@ -292,7 +295,7 @@ func TestService_ChangeUserPIN_BackendErrorSkipsPush(t *testing.T) {
 func TestService_VerifySOPIN_Delegates(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.VerifySOPIN("so"); err != nil {
+	if err := svc.VerifySOPIN(context.Background(), sealPIN(t, "so")); err != nil {
 		t.Fatalf("VerifySOPIN: %v", err)
 	}
 	if got := atomic.LoadInt32(&b.verifySOCalls); got != 1 {
@@ -309,10 +312,10 @@ func TestService_VerifyUserPIN_HappyPath_PushesFIDO2Hash(t *testing.T) {
 		captured = append([]byte(nil), hash...)
 	})
 
-	if err := svc.VerifyUserPIN("user-pin"); err != nil {
+	if err := svc.VerifyUserPIN(context.Background(), sealPIN(t, "user-pin")); err != nil {
 		t.Fatalf("VerifyUserPIN: %v", err)
 	}
-	want := ComputeFIDO2PINHash("user-pin")
+	want := fido2PINHash(t, "user-pin")
 	if !bytes.Equal(captured, want) {
 		t.Fatalf("captured = %x, want %x", captured, want)
 	}
@@ -325,7 +328,7 @@ func TestService_VerifyUserPIN_BackendErrorSkipsPush(t *testing.T) {
 	pushed := false
 	svc.SetFIDO2HashSetter(func(_ []byte) { pushed = true })
 
-	if err := svc.VerifyUserPIN("user-pin"); err == nil {
+	if err := svc.VerifyUserPIN(context.Background(), sealPIN(t, "user-pin")); err == nil {
 		t.Fatal("VerifyUserPIN: want err")
 	}
 	if pushed {
@@ -368,7 +371,7 @@ func TestService_StateAccessors(t *testing.T) {
 func TestService_ResetLockout_Delegates(t *testing.T) {
 	b := &stubBackend{strategy: StrategySoftware}
 	svc := NewService(b, silentLogger())
-	if err := svc.ResetLockout("so"); err != nil {
+	if err := svc.ResetLockout(context.Background(), sealPIN(t, "so")); err != nil {
 		t.Fatalf("ResetLockout: %v", err)
 	}
 	if got := atomic.LoadInt32(&b.resetCalls); got != 1 {
@@ -380,7 +383,7 @@ func TestService_ResetLockout_PropagatesError(t *testing.T) {
 	want := errors.New("reset fail")
 	b := &stubBackend{strategy: StrategySoftware, resetLockoutErr: want}
 	svc := NewService(b, silentLogger())
-	if err := svc.ResetLockout("so"); !errors.Is(err, want) {
+	if err := svc.ResetLockout(context.Background(), sealPIN(t, "so")); !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
 }
@@ -429,8 +432,8 @@ func TestService_VerifyFIDO2Hash_DelegatesToBackend(t *testing.T) {
 // =============================================================================
 
 func TestComputeFIDO2PINHash_Deterministic(t *testing.T) {
-	a := ComputeFIDO2PINHash("user-pin")
-	b := ComputeFIDO2PINHash("user-pin")
+	a := fido2PINHash(t, "user-pin")
+	b := fido2PINHash(t, "user-pin")
 	if !bytes.Equal(a, b) {
 		t.Fatal("ComputeFIDO2PINHash must be deterministic")
 	}
@@ -440,8 +443,8 @@ func TestComputeFIDO2PINHash_Deterministic(t *testing.T) {
 }
 
 func TestComputeFIDO2PINHash_DifferentInputs(t *testing.T) {
-	a := ComputeFIDO2PINHash("pin-one")
-	b := ComputeFIDO2PINHash("pin-two")
+	a := fido2PINHash(t, "pin-one")
+	b := fido2PINHash(t, "pin-two")
 	if bytes.Equal(a, b) {
 		t.Fatal("distinct PINs must produce distinct hashes")
 	}
@@ -457,16 +460,16 @@ func TestVerifyFIDO2PINHash_LengthMismatch(t *testing.T) {
 }
 
 func TestVerifyFIDO2PINHash_Match(t *testing.T) {
-	a := ComputeFIDO2PINHash("pin")
-	b := ComputeFIDO2PINHash("pin")
+	a := fido2PINHash(t, "pin")
+	b := fido2PINHash(t, "pin")
 	if !VerifyFIDO2PINHash(a, b) {
 		t.Fatal("equal hashes must verify")
 	}
 }
 
 func TestVerifyFIDO2PINHash_Mismatch(t *testing.T) {
-	a := ComputeFIDO2PINHash("pin-one")
-	b := ComputeFIDO2PINHash("pin-two")
+	a := fido2PINHash(t, "pin-one")
+	b := fido2PINHash(t, "pin-two")
 	if VerifyFIDO2PINHash(a, b) {
 		t.Fatal("distinct hashes must not verify")
 	}
@@ -479,5 +482,5 @@ func TestVerifyFIDO2PINHash_Mismatch(t *testing.T) {
 func TestService_PushFIDO2Hash_NilSetterIsNoop(t *testing.T) {
 	svc := NewService(&stubBackend{strategy: StrategySoftware}, silentLogger())
 	// No setter registered — must not panic.
-	svc.pushFIDO2Hash("user-pin")
+	svc.pushFIDO2Hash(context.Background(), sealPIN(t, "user-pin"))
 }

@@ -338,7 +338,7 @@ func newHolderE2E(t *testing.T, tk transportKind) *holderE2E {
 	t.Helper()
 	e := &holderE2E{t: t, tk: tk, holders: map[string]*e2eHolder{}}
 	pins := pintest.NewBackend(t)
-	if err := pins.SetSOPIN("", e2eSOPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, e2eSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	e.pins = pins

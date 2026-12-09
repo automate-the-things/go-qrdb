@@ -44,5 +44,15 @@ func ProvisionInitializePINs(ctx context.Context, barrier BarrierServicer, pins 
 	if err := barrier.BarrierInitializePrecondition(ctx); err != nil {
 		return err
 	}
-	return pin.Provision(ctx, pins, soPIN, userPIN)
+	so, err := pin.Seal(ctx, []byte(soPIN))
+	if err != nil {
+		return err
+	}
+	defer so.Destroy()
+	user, err := pin.Seal(ctx, []byte(userPIN))
+	if err != nil {
+		return err
+	}
+	defer user.Destroy()
+	return pin.Provision(ctx, pins, so, user)
 }

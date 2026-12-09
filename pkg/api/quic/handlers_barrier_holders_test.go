@@ -184,7 +184,7 @@ func TestQUICHolders_SystemFrames(t *testing.T) {
 	ctx, thumb := quicPeerContext(t)
 	svc := &quicHolderSvc{}
 	backend := pintest.NewBackend(t)
-	if err := backend.SetSOPIN("", "so-pin-1"); err != nil {
+	if err := backend.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1")); err != nil {
 		t.Fatal(err)
 	}
 	s := NewServer(nil, nil, "localhost:0", WithBarrierService(svc), WithPINBackend(backend))

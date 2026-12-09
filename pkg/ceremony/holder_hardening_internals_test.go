@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
@@ -37,7 +38,7 @@ func TestAuthorizeSOPIN_ProvisionedAndLockedOut(t *testing.T) {
 	e := newHolderEnv(t, 2, 2)
 	e.svc.SetPINBackend(pin.NewLockoutBackend(e.pins))
 	require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "so-pin-1234"), pin.ErrPINNotSet)
-	require.NoError(t, e.pins.SetSOPIN("", "so-pin-1234"))
+	require.NoError(t, e.pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1234")))
 	require.NoError(t, e.svc.AuthorizeSOPIN(context.Background(), "so-pin-1234"))
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
 		require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "wrong-pin-00"), pin.ErrPINInvalid)
@@ -57,7 +58,7 @@ func TestAuthorizeSOPIN_ProvisionedAndLockedOut(t *testing.T) {
 func TestSetPINBackend_InstallsTheLockout(t *testing.T) {
 	e := newHolderEnv(t, 2, 2)
 	e.svc.SetPINBackend(e.pins)
-	require.NoError(t, e.pins.SetSOPIN("", "so-pin-1234"))
+	require.NoError(t, e.pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1234")))
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
 		require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "wrong-pin-00"), pin.ErrPINInvalid)
 	}

@@ -15,6 +15,7 @@
 package node
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
 // TestWithClock_ReachesThePINLockoutAndTheClaimChallenge pins that the
@@ -34,16 +36,16 @@ func TestWithClock_ReachesThePINLockoutAndTheClaimChallenge(t *testing.T) {
 
 	b := n.sealPINBackend
 	require.NotNil(t, b, "the node opens a PIN backend over its seal store")
-	require.NoError(t, b.SetSOPIN("", "so-pin-1234"))
+	require.NoError(t, b.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1234")))
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
-		require.ErrorIs(t, b.VerifySOPIN("wrong-pin-0000"), pin.ErrPINInvalid)
+		require.ErrorIs(t, b.VerifySOPIN(context.Background(), pintest.Seal(t, "wrong-pin-0000")), pin.ErrPINInvalid)
 	}
 	status := b.GetLockoutStatus()
 	require.True(t, status.IsLocked)
 	require.True(t, status.LockoutUntil.Equal(fake.Now().Add(auth.SOPINBaseBackoff)),
 		"the lockout runs on the composer's clock: locked until %v, want %v", status.LockoutUntil, fake.Now().Add(auth.SOPINBaseBackoff))
 	fake.Advance(auth.SOPINBaseBackoff)
-	require.NoError(t, b.VerifySOPIN("so-pin-1234"), "the lockout lifts once the composer's clock passes the backoff")
+	require.NoError(t, b.VerifySOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")), "the lockout lifts once the composer's clock passes the backoff")
 
 	core := n.sealedWindowCeremonyCore()
 	require.NotNil(t, core, "the node builds a ceremony service")
@@ -56,9 +58,9 @@ func TestWithClock_NilLeavesTheHolderGatesOnTheRealClock(t *testing.T) {
 	n := newSeamNode(t, nil)
 	b := n.sealPINBackend
 	require.NotNil(t, b)
-	require.NoError(t, b.SetSOPIN("", "so-pin-1234"))
+	require.NoError(t, b.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1234")))
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
-		require.ErrorIs(t, b.VerifySOPIN("wrong-pin-0000"), pin.ErrPINInvalid)
+		require.ErrorIs(t, b.VerifySOPIN(context.Background(), pintest.Seal(t, "wrong-pin-0000")), pin.ErrPINInvalid)
 	}
 	require.WithinDuration(t, time.Now().Add(auth.SOPINBaseBackoff), b.GetLockoutStatus().LockoutUntil, time.Minute)
 

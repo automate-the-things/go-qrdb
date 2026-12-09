@@ -136,10 +136,7 @@ type pbkdf2Params struct {
 
 // hashPINWithConfig hashes pin under cfg and returns a PINRecord ready to
 // persist.
-func hashPINWithConfig(pin string, cfg HashConfig) (*PINRecord, error) {
-	pb := pinCopy(pin)
-	defer zeroBytes(pb)
-
+func hashPINWithConfig(pin []byte, cfg HashConfig) (*PINRecord, error) {
 	salt := make([]byte, cfg.SaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
@@ -150,7 +147,7 @@ func hashPINWithConfig(pin string, cfg HashConfig) (*PINRecord, error) {
 
 	switch cfg.Algorithm {
 	case HashArgon2id:
-		derived = argon2.IDKey(pb, salt, cfg.Time, cfg.Memory, cfg.Threads, cfg.KeyLen)
+		derived = argon2.IDKey(pin, salt, cfg.Time, cfg.Memory, cfg.Threads, cfg.KeyLen)
 		p, err := json.Marshal(argon2idParams{
 			Time: cfg.Time, Memory: cfg.Memory, Threads: cfg.Threads, KeyLen: cfg.KeyLen,
 		})
@@ -164,7 +161,7 @@ func hashPINWithConfig(pin string, cfg HashConfig) (*PINRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		derived = pbkdf2.Key(pb, salt, cfg.Iterations, int(cfg.KeyLen), hf)
+		derived = pbkdf2.Key(pin, salt, cfg.Iterations, int(cfg.KeyLen), hf)
 		p, err := json.Marshal(pbkdf2Params{
 			Hash: cfg.PBKDF2Hash, Iterations: cfg.Iterations, KeyLen: cfg.KeyLen,
 		})
@@ -187,7 +184,7 @@ func hashPINWithConfig(pin string, cfg HashConfig) (*PINRecord, error) {
 
 // verifyPINRecord re-derives the hash for pin using the record's stored
 // algorithm and parameters and returns whether it matches in constant time.
-func verifyPINRecord(pin string, record *PINRecord) (bool, error) {
+func verifyPINRecord(pin []byte, record *PINRecord) (bool, error) {
 	switch HashAlgorithm(record.Algorithm) {
 	case HashArgon2id:
 		return verifyArgon2id(pin, record)
@@ -198,19 +195,17 @@ func verifyPINRecord(pin string, record *PINRecord) (bool, error) {
 	}
 }
 
-func verifyArgon2id(pin string, record *PINRecord) (bool, error) {
+func verifyArgon2id(pin []byte, record *PINRecord) (bool, error) {
 	var p argon2idParams
 	if err := json.Unmarshal(record.Params, &p); err != nil {
 		return false, err
 	}
-	pb := pinCopy(pin)
-	defer zeroBytes(pb)
-	computed := argon2.IDKey(pb, record.Salt, p.Time, p.Memory, p.Threads, p.KeyLen)
+	computed := argon2.IDKey(pin, record.Salt, p.Time, p.Memory, p.Threads, p.KeyLen)
 	defer zeroBytes(computed)
 	return subtle.ConstantTimeCompare(computed, record.Hash) == 1, nil
 }
 
-func verifyPBKDF2(pin string, record *PINRecord) (bool, error) {
+func verifyPBKDF2(pin []byte, record *PINRecord) (bool, error) {
 	var p pbkdf2Params
 	if err := json.Unmarshal(record.Params, &p); err != nil {
 		return false, err
@@ -219,9 +214,7 @@ func verifyPBKDF2(pin string, record *PINRecord) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	pb := pinCopy(pin)
-	defer zeroBytes(pb)
-	computed := pbkdf2.Key(pb, record.Salt, p.Iterations, int(p.KeyLen), hf)
+	computed := pbkdf2.Key(pin, record.Salt, p.Iterations, int(p.KeyLen), hf)
 	defer zeroBytes(computed)
 	return subtle.ConstantTimeCompare(computed, record.Hash) == 1, nil
 }

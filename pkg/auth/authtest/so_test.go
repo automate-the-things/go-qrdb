@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -135,13 +136,13 @@ func TestBarrierPINBackend_VerifiesTheCommittedPIN(t *testing.T) {
 	if !b.SOPINSet() {
 		t.Fatal("no SO PIN set")
 	}
-	if err := b.VerifySOPIN("barrier-1234"); err != nil {
+	if err := b.VerifySOPIN(context.Background(), pintest.Seal(t, "barrier-1234")); err != nil {
 		t.Fatalf("committed PIN refused: %v", err)
 	}
-	if err := b.VerifySOPIN("wrong"); err == nil {
+	if err := b.VerifySOPIN(context.Background(), pintest.Seal(t, "wrong")); err == nil {
 		t.Fatal("wrong PIN accepted")
 	}
-	if err := b.VerifySOPIN(""); err == nil {
+	if err := b.VerifySOPIN(context.Background(), nil); err == nil {
 		t.Fatal("empty PIN accepted")
 	}
 }
@@ -175,10 +176,10 @@ func TestEmptyBarrierPINBackend_HasNoPINUntilOneIsSet(t *testing.T) {
 	if b.SOPINSet() {
 		t.Fatal("an empty backend reports an SO PIN")
 	}
-	if err := b.SetSOPIN("", "barrier-1234"); err != nil {
+	if err := b.SetSOPIN(context.Background(), nil, pintest.Seal(t, "barrier-1234")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	if err := b.VerifySOPIN("barrier-1234"); err != nil {
+	if err := b.VerifySOPIN(context.Background(), pintest.Seal(t, "barrier-1234")); err != nil {
 		t.Fatalf("set PIN refused: %v", err)
 	}
 }

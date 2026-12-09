@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // Storage is an in-memory pin.Storage.
@@ -91,7 +92,7 @@ const ThrottledSOPIN = "so-pin-1234"
 func NewSOPINBackend(tb testing.TB) *pin.SoftwareBackend {
 	tb.Helper()
 	b := NewBackend(tb)
-	if err := b.SetSOPIN("", ThrottledSOPIN); err != nil {
+	if err := b.SetSOPIN(context.Background(), nil, Seal(tb, ThrottledSOPIN)); err != nil {
 		tb.Fatalf("pintest: set SO PIN: %v", err)
 	}
 	return b
@@ -105,11 +106,42 @@ func RequireThrottled(tb testing.TB, backend pin.PINBackend) {
 	tb.Helper()
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
-		if err := pin.RequireSOPIN(ctx, backend, "wrong-pin-0000"); !errors.Is(err, pin.ErrPINInvalid) {
+		if err := pin.RequireSOPIN(ctx, backend, Seal(tb, "wrong-pin-0000")); !errors.Is(err, pin.ErrPINInvalid) {
 			tb.Fatalf("pintest: wrong PIN %d = %v, want pin.ErrPINInvalid", i+1, err)
 		}
 	}
-	if err := pin.RequireSOPIN(ctx, backend, ThrottledSOPIN); !errors.Is(err, pin.ErrPINLocked) {
+	if err := pin.RequireSOPIN(ctx, backend, Seal(tb, ThrottledSOPIN)); !errors.Is(err, pin.ErrPINLocked) {
 		tb.Fatalf("pintest: the right PIN after the free failures = %v, want pin.ErrPINLocked: the backend is not throttled", err)
 	}
+}
+
+// Seal seals a literal test PIN through pin.Seal, the path a transport takes
+// with a decoded PIN, and destroys it when the test ends. The empty string is
+// "no PIN" and returns nil.
+func Seal(tb testing.TB, p string) *secure.Secret {
+	tb.Helper()
+	s, err := pin.Seal(context.Background(), []byte(p))
+	if err != nil {
+		tb.Fatalf("pintest: seal PIN: %v", err)
+	}
+	tb.Cleanup(s.Destroy)
+	return s
+}
+
+// String opens a sealed PIN into a plain string for a stub PINBackend that
+// records or compares the PIN it was handed. nil (no PIN) and a Secret that
+// no longer opens both read as "". Test stubs only: production code never
+// copies a PIN out of its Secret.
+func String(ctx context.Context, s *secure.Secret) string {
+	if s == nil {
+		return ""
+	}
+	var out string
+	if err := s.WithBytes(ctx, func(b []byte) error {
+		out = string(b)
+		return nil
+	}); err != nil {
+		return ""
+	}
+	return out
 }

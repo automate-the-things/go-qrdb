@@ -541,6 +541,17 @@ func (s *CeremonyService) Initialize(ctx context.Context, ca CeremonyCA, opts *I
 		}
 	}
 
+	soPIN, err := pin.Seal(ctx, []byte(opts.SOPin))
+	if err != nil {
+		return nil, err
+	}
+	defer soPIN.Destroy()
+	userPIN, err := pin.Seal(ctx, []byte(opts.UserPin))
+	if err != nil {
+		return nil, err
+	}
+	defer userPIN.Destroy()
+
 	s.mu.Lock()
 	if s.state == StateRestoreFailed {
 		s.mu.Unlock()
@@ -553,7 +564,7 @@ func (s *CeremonyService) Initialize(ctx context.Context, ca CeremonyCA, opts *I
 	// PINs already provisioned (a retry after a failed single-admin init)
 	// are authenticated before any CA signing, so a wrong or locked-out PIN
 	// costs no issuance. Issuance itself stays before barrier initialization.
-	if err := pin.VerifyProvisioned(ctx, s.pins, opts.SOPin, opts.UserPin); err != nil {
+	if err := pin.VerifyProvisioned(ctx, s.pins, soPIN, userPIN); err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -581,7 +592,7 @@ func (s *CeremonyService) Initialize(ctx context.Context, ca CeremonyCA, opts *I
 	// that PIN back on a LATER failure in this same call would destroy a
 	// record this call never provisioned and does not own.
 	pinsProvisionedByThisCall := s.pins != nil && !s.pins.SOPINSet()
-	if err := pin.Provision(ctx, s.pins, opts.SOPin, opts.UserPin); err != nil {
+	if err := pin.Provision(ctx, s.pins, soPIN, userPIN); err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -1101,7 +1112,12 @@ func (s *CeremonyService) SignCSRInit(ctx context.Context, username, soPin strin
 	if soPin == "" {
 		return nil, ErrInvalidSOPIN
 	}
-	if err := pin.RequireSOPIN(ctx, pins, soPin); err != nil {
+	sealedSO, err := pin.Seal(ctx, []byte(soPin))
+	if err != nil {
+		return nil, err
+	}
+	defer sealedSO.Destroy()
+	if err := pin.RequireSOPIN(ctx, pins, sealedSO); err != nil {
 		return nil, err
 	}
 	if len(csrPEM) == 0 {
@@ -1146,7 +1162,12 @@ func (s *CeremonyService) AuthorizeSOPIN(ctx context.Context, soPIN string) erro
 	s.mu.Lock()
 	pins := s.pins
 	s.mu.Unlock()
-	return pin.RequireProvisionedSOPIN(ctx, pins, soPIN)
+	sealed, err := pin.Seal(ctx, []byte(soPIN))
+	if err != nil {
+		return err
+	}
+	defer sealed.Destroy()
+	return pin.RequireProvisionedSOPIN(ctx, pins, sealed)
 }
 
 // RegisterOfficer enrols a share holder — Security Officer or key custodian —
