@@ -2514,20 +2514,21 @@ func (s *Server) registerRoutes() {
 	// Volume pool management routes (docs/volume-pools/api.md). Tier 1:
 	// every capability here is also served on gRPC, Unix, QUIC, MCP and the
 	// embedded transport. Every permission is ScopeCross (system tenant
-	// only). Attached unconditionally so the router always returns a
-	// meaningful status (200/501) rather than 404; handlers return 501 when
-	// volumeSvc is nil.
-	s.route(http.MethodGet, "/v1/volume-pools/list", permission.VolumePoolList, s.handleListVolumePools)
-	s.route(http.MethodPost, "/v1/volume-pools", permission.VolumePoolCreate, s.handleCreateVolumePool)
-	s.route(http.MethodGet, "/v1/volume-pools/{pool}", permission.VolumePoolRead, s.handleVolumePoolByName)
-	s.route(http.MethodPut, "/v1/volume-pools/{pool}", permission.VolumePoolUpdate, s.handleVolumePoolByName)
-	s.route(http.MethodDelete, "/v1/volume-pools/{pool}", permission.VolumePoolDelete, s.handleVolumePoolByName)
-	s.route(http.MethodGet, "/v1/volume-pools/{pool}/tenants", permission.VolumePoolRead, s.handleVolumePoolByName)
+	// only). Registered only when a volume service is wired (a node
+	// without a volume-pool allocator has none), so an unconfigured volume
+	// service answers 404 like every other absent service.
+	volOn := s.volumeSvc != nil
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/list", permission.VolumePoolList, s.handleListVolumePools)
+	s.routeIf(volOn, http.MethodPost, "/v1/volume-pools", permission.VolumePoolCreate, s.handleCreateVolumePool)
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}", permission.VolumePoolRead, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodPut, "/v1/volume-pools/{pool}", permission.VolumePoolUpdate, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodDelete, "/v1/volume-pools/{pool}", permission.VolumePoolDelete, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}/tenants", permission.VolumePoolRead, s.handleVolumePoolByName)
 	// Tenant moves between pools (docs/decisions/volume-pool-tenant-moves.md):
 	// {pool} is the destination pool.
-	s.route(http.MethodPost, "/v1/volume-pools/{pool}/tenants/{tenant}/move", permission.VolumePoolMove, s.handleVolumePoolMoveTenant)
-	s.route(http.MethodGet, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolRead, s.handleVolumeMove)
-	s.route(http.MethodDelete, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolMove, s.handleVolumeMove)
+	s.routeIf(volOn, http.MethodPost, "/v1/volume-pools/{pool}/tenants/{tenant}/move", permission.VolumePoolMove, s.handleVolumePoolMoveTenant)
+	s.routeIf(volOn, http.MethodGet, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolRead, s.handleVolumeMove)
+	s.routeIf(volOn, http.MethodDelete, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolMove, s.handleVolumeMove)
 
 	// Tenant path-param routes, including the per-tenant barrier plane. The
 	// barrier sub-routes carry tenant-scoped (ScopeTenantOnly) permissions;
