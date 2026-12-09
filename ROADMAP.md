@@ -80,7 +80,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **user-password-self-scope** — the User role holds self-scoped `passwords:write` and `passwords:delete` — [docs/auth/](docs/auth/) — done
 - **role-delete-cascade** — deleting a role removes it from every holder — [#697](../../issues/697), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **sdk-abac-condition-parser** — sdk/go type and constructor aliases for the ABAC condition parser, so consumers validate conditions with the server's own parser — [docs/auth/](docs/auth/) — done
-- **auth-factors** — the `Factor` framework, PIN custody — [docs/auth-factors/](docs/auth-factors/) — done
 - **webui-auth-factors** — the auth factors page enrols and manages factors — [#1897](../../issues/1897), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **audit** — compliance audit logging and query — [docs/audit/](docs/audit/) — done
 - **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
@@ -150,6 +149,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance` (owner ruling 1234); it never gates a release — [#1708](../../issues/1708) — in progress
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — in progress
 - **tenant-agent-role** — a built-in, tenant-scoped `tenant-agent` role for a Tenant Agent principal with least-privilege grants within its one tenant (go-quicbaas #2462) — [#1877](../../issues/1877), [docs/identity-rbac/](docs/identity-rbac/) — in progress
+- **auth-factors** — the `Factor` framework, PIN custody — [#1809](../../issues/1809), [docs/auth-factors/](docs/auth-factors/) — in progress
 
 ## Next
 
