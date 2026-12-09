@@ -114,13 +114,23 @@ func (m *AuthMiddleware) authenticateOnBehalf(ctx context.Context, w http.Respon
 		return ctx, nil, gerr
 	}
 
+	// Rolling-upgrades clause (2): the wire version rides in the signed
+	// assertion and an unspoken one is refused before the body is read. The
+	// assertion's signature is verified first, so the refusal names only
+	// versions this cluster peer signed; any other failure falls through to
+	// the full verification below and its opaque refusal.
+	assertionB64, sigB64 := r.Header.Get(forward.HeaderAssertion), r.Header.Get(forward.HeaderSignature)
+	if wireV, relV, ok := forward.SignedVersions(assertionB64, sigB64, chains[0][0]); ok && !forward.SpeaksWireVersion(wireV) {
+		return ctx, nil, forwardWireRefusal(wireV, relV, "")
+	}
+
 	body, err := drainAndRestoreBody(w, r, forward.MaxBodyBytes)
 	if err != nil {
 		return ctx, nil, &auth.AuthError{Code: "unauthorized", Message: "cannot read request body for on-behalf binding"}
 	}
 
 	return m.authenticateOnBehalfBinding(ctx, chains[0][0],
-		r.Header.Get(forward.HeaderAssertion), r.Header.Get(forward.HeaderSignature),
+		assertionB64, sigB64,
 		forward.HTTPBinding(r.Method, r.URL.RequestURI(), body))
 }
 
@@ -208,19 +218,7 @@ func (m *AuthMiddleware) authenticateOnBehalfBinding(ctx context.Context, peerCe
 	// version. Like the release check, it runs only after the signature,
 	// binding, peer and node-id checks passed.
 	if !forward.SpeaksWireVersion(assertion.WireVersion) {
-		werr := &clusterkeys.WireVersionError{
-			Channel: releaseChannelReplicaForwarding,
-			Local:   release.Version(),
-			Peer:    assertion.ReleaseVersion,
-			Offered: append([]string(nil), forward.WireVersions...),
-		}
-		if assertion.WireVersion != "" {
-			werr.PeerProtocols = []string{assertion.WireVersion}
-		}
-		slog.Warn("auth/middleware: refused a forward with no common wire version",
-			"error", werr.Error(),
-			"forwarder_node_id", assertion.ForwarderNodeID)
-		return ctx, nil, werr
+		return ctx, nil, forwardWireRefusal(assertion.WireVersion, assertion.ReleaseVersion, assertion.ForwarderNodeID)
 	}
 
 	// The forwarder announced its release inside the signed assertion, and a
@@ -276,6 +274,26 @@ func (m *AuthMiddleware) authenticateOnBehalfBinding(ctx context.Context, peerCe
 	// would be inventing one; passing none says so, and the account's
 	// permitted-method policy is enforced where the ceremony actually ran.
 	return m.finalizeIdentity(ctx, identity, unknownMethod())
+}
+
+// forwardWireRefusal is the typed refusal of a forward whose signed
+// assertion names a wire version this node does not speak (or none): the
+// same *clusterkeys.WireVersionError key delivery returns, naming both
+// releases and the versions each side offered, logged once.
+func forwardWireRefusal(peerWire, peerRelease, forwarderNodeID string) *clusterkeys.WireVersionError {
+	werr := &clusterkeys.WireVersionError{
+		Channel: releaseChannelReplicaForwarding,
+		Local:   release.Version(),
+		Peer:    peerRelease,
+		Offered: append([]string(nil), forward.WireVersions...),
+	}
+	if peerWire != "" {
+		werr.PeerProtocols = []string{peerWire}
+	}
+	slog.Warn("auth/middleware: refused a forward with no common wire version",
+		"error", werr.Error(),
+		"forwarder_node_id", forwarderNodeID)
+	return werr
 }
 
 // verifiedPeerCertificate returns the connection's peer certificate leaf,
