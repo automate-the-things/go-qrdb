@@ -70,23 +70,22 @@ func ToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 
 	if pbQ := resp.GetQuotas(); pbQ != nil {
 		info.Quotas = &transport.TenantQuotas{
-			MaxDatabases:          pbQ.GetMaxDatabases(),
-			MaxRaftGroups:         pbQ.GetMaxRaftGroups(),
-			MaxReplicasPerGroup:   pbQ.GetMaxReplicasPerGroup(),
-			MaxTotalReplicas:      pbQ.GetMaxTotalReplicas(),
-			MaxCollections:        pbQ.GetMaxCollections(),
-			MaxKeys:               pbQ.GetMaxKeys(),
-			MaxStorageBytes:       pbQ.GetMaxStorageBytes(),
-			MaxDatabaseSizeBytes:  pbQ.GetMaxDatabaseSizeBytes(),
-			MaxUsers:              pbQ.GetMaxUsers(),
-			MaxRoles:              pbQ.GetMaxRoles(),
-			MaxCertificates:       pbQ.GetMaxCertificates(),
-			MaxBackups:            pbQ.GetMaxBackups(),
-			MaxVectorDims:         pbQ.GetMaxVectorDims(),
-			MaxTSMetrics:          pbQ.GetMaxTsMetrics(),
-			SystemBarrierQuota:    pbQ.GetSystemBarrierQuota(),
-			MaxDedicatedWALGroups: pbQ.GetMaxDedicatedWalGroups(),
-			MaxSQLiteDatabases:    pbQ.GetMaxSqliteDatabases(),
+			MaxDatabases:         pbQ.GetMaxDatabases(),
+			MaxRaftGroups:        pbQ.GetMaxRaftGroups(),
+			MaxReplicasPerGroup:  pbQ.GetMaxReplicasPerGroup(),
+			MaxTotalReplicas:     pbQ.GetMaxTotalReplicas(),
+			MaxCollections:       pbQ.GetMaxCollections(),
+			MaxKeys:              pbQ.GetMaxKeys(),
+			MaxStorageBytes:      pbQ.GetMaxStorageBytes(),
+			MaxDatabaseSizeBytes: pbQ.GetMaxDatabaseSizeBytes(),
+			MaxUsers:             pbQ.GetMaxUsers(),
+			MaxRoles:             pbQ.GetMaxRoles(),
+			MaxCertificates:      pbQ.GetMaxCertificates(),
+			MaxBackups:           pbQ.GetMaxBackups(),
+			MaxVectorDims:        pbQ.GetMaxVectorDims(),
+			MaxTSMetrics:         pbQ.GetMaxTsMetrics(),
+			SystemBarrierQuota:   pbQ.GetSystemBarrierQuota(),
+			MaxSQLiteDatabases:   pbQ.GetMaxSqliteDatabases(),
 		}
 	}
 
@@ -97,7 +96,6 @@ func ToTenantInfo(resp *pb.TenantResponse) transport.TenantInfo {
 			AllowVolumeStorage:        pbE.GetAllowVolumeStorage(),
 			AllowSystemManagedBarrier: pbE.GetAllowSystemManagedBarrier(),
 			AllowedBarrierModes:       pbE.GetAllowedBarrierModes(),
-			AllowDedicatedWAL:         pbE.GetAllowDedicatedWal(),
 			AllowSQLiteVFS:            pbE.GetAllowSqliteVfs(),
 			AllowedVolumePools:        pbE.GetAllowedVolumePools(),
 		}
