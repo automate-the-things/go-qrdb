@@ -114,7 +114,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **kv-versions** — a caller reads a key's version, the number a transaction's `version` compare reads; transaction branches answer gets and ranges inside the transaction — [#1212](../../issues/1212), [docs/key-value/](docs/key-value/) — done
 - **iam-exposure** — the IAM surface go-xkms needs: device-share permissions, roles only from the bound user record, sdk re-exports of devices:onboard, HoldsSystemRole and the keys/certs/passwords/ssh/pin/piv permissions, the object-owner rule, Unix-socket peer-credential identity, a shared-password override permission, a tenant status filter; consumer go-xkms — [#1651](../../issues/1651), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **verifiable-log** — an append-only Merkle-tree database type per tenant with proofs and owner-signed tree heads — [#1613](../../issues/1613), PR [#1655](../../pulls/1655), [docs/databases/](docs/databases/), [docs/plans/1613-verifiable-log.md](docs/plans/1613-verifiable-log.md) — done
-- **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own (owner ruling 228(2), 228(3)) — [docs/storage-engines/](docs/storage-engines/) — done
 
 ## Now
 
@@ -161,6 +160,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pulls/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in review
 - **wire-version** — every transport and the Go SDK report the wire protocol revision (`wireVersion`); a breaking `.proto` change must raise it, checked by `make check-proto-breaking` in lint-gates — [#1778](../../issues/1778), [docs/capabilities/](docs/capabilities/) — in progress
 - **object-storage-provider** — object storage is configurable as a backend storage provider of go-qrdb's storage API, the `pkg/storage.Storage` seam; go-objstore supplies the backends (owner ruling 228(3)) — [docs/storage-engines/](docs/storage-engines/) — open
+- **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own (owner ruling 228(2), 228(3)) — [docs/storage-engines/](docs/storage-engines/) — open
 
 ## Future
 
