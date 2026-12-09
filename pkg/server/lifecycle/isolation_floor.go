@@ -138,11 +138,13 @@ func EnsureIsolationFloor(ctx context.Context, svc tenant.TenantServicer, want s
 
 // setIsolationFloor writes want until it holds or is refused for good, or
 // ctx ends. done is true when the floor holds want (err nil) or the write
-// was refused (err the refusal); false when ctx ended first, with err the
-// last write error. current is the floor last read after a failed write.
-func setIsolationFloor(ctx context.Context, setter isolationFloorSetter, want tenant.ClusterIsolationPolicy) (done bool, current tenant.ClusterIsolationPolicy, err error) {
+// was refused (lastErr the refusal); false when ctx ended first, with
+// lastErr the last write error made before ctx ended (the one ctx cut
+// short only when there was none before it). current is the floor last
+// read after a failed write.
+func setIsolationFloor(ctx context.Context, setter isolationFloorSetter, want tenant.ClusterIsolationPolicy) (done bool, current tenant.ClusterIsolationPolicy, lastErr error) {
 	for {
-		err = setter.SetClusterIsolationPolicy(ctx, want)
+		err := setter.SetClusterIsolationPolicy(ctx, want)
 		if err != nil {
 			// A concurrent setter -- another node applying the same
 			// configuration -- wins the race as a refused transition; what
@@ -164,10 +166,15 @@ func setIsolationFloor(ctx context.Context, setter isolationFloorSetter, want te
 				slog.String("isolation_policy", string(want)), slog.Any("error", err))
 			return true, current, err
 		}
+		// A write cut short by the end of ctx says only that the time ran
+		// out; the failure before it says why the floor was not set.
+		if ctx.Err() == nil || lastErr == nil {
+			lastErr = err
+		}
 		slog.Debug("cluster isolation-policy floor not applied; retrying", slog.Any("error", err))
 		select {
 		case <-ctx.Done():
-			return false, current, err
+			return false, current, lastErr
 		case <-time.After(isolationFloorRetry):
 		}
 	}

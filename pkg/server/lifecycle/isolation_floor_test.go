@@ -271,6 +271,37 @@ func TestEnsureIsolationFloor_RequiredUnconfirmedReturnsTypedError(t *testing.T)
 	require.Contains(t, err.Error(), "strict")
 }
 
+// stallingFloorService fails its first write with first, then holds every
+// later write until the caller's context ends.
+type stallingFloorService struct {
+	*fakeFloorService
+	first error
+	calls int
+}
+
+func (s *stallingFloorService) SetClusterIsolationPolicy(ctx context.Context, _ tenant.ClusterIsolationPolicy) error {
+	s.calls++
+	if s.calls == 1 {
+		return s.first
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestEnsureIsolationFloor_RequiredCauseIsNotTheDeadline(t *testing.T) {
+	fastFloorRetries(t)
+	first := errors.New("no quorum")
+	svc := &stallingFloorService{fakeFloorService: &fakeFloorService{}, first: first}
+
+	err := EnsureIsolationFloor(context.Background(), svc, "strict", true, 50*time.Millisecond)
+
+	var unconfirmed *IsolationFloorUnconfirmedError
+	require.ErrorAs(t, err, &unconfirmed)
+	require.ErrorIs(t, err, first, "a write cut short by the deadline hid the failure before it")
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
+	require.GreaterOrEqual(t, svc.calls, 2, "the second write ran into the deadline")
+}
+
 func TestEnsureIsolationFloor_RequiredNeverContinuesInBackground(t *testing.T) {
 	fastFloorRetries(t)
 	errs := make([]error, 10000)
