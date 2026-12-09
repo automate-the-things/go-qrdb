@@ -754,14 +754,14 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 // (go-qrdb#560 review, B2-3).
 func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
 	cfg := clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
-		c.NextProtos = slices.Clone(wire.Protocols)
+		c.NextProtos = wire.Protocols()
 	})
 	// Observe every ClientHello so a peer refused for offering no
 	// protocol this release speaks (crypto/tls then ends the handshake
 	// with no_application_protocol, alert 120) is logged with both lists.
 	next := cfg.GetConfigForClient
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		if !slices.ContainsFunc(hello.SupportedProtos, func(p string) bool { return slices.Contains(wire.Protocols, p) }) {
+		if !slices.ContainsFunc(hello.SupportedProtos, func(p string) bool { return wire.Accepts(p) }) {
 			slog.Warn("quic: refusing a peer that offers no supported ALPN protocol",
 				slog.Any("offered", hello.SupportedProtos),
 				slog.Any("supported", wire.Protocols),

@@ -343,7 +343,7 @@ func (t *Transport) dial(ctx context.Context) error {
 	// select one of them. Every call on this connection relies on the qrdb
 	// frame protocol's stream discipline, so anything else is refused rather
 	// than spoken to.
-	if got := conn.ConnectionState().TLS.NegotiatedProtocol; !slices.Contains(wire.Protocols, got) {
+	if got := conn.ConnectionState().TLS.NegotiatedProtocol; !wire.Accepts(got) {
 		_ = conn.CloseWithError(0, "unsupported protocol")
 		return &transport.ConnectionError{
 			Address: t.config.Address,
@@ -1277,7 +1277,7 @@ func (t *Transport) buildTLSConfig() (*tls.Config, error) {
 		CAFile:     t.config.TLSCAFile,
 		CertFile:   t.config.TLSCertFile,
 		KeyFile:    t.config.TLSKeyFile,
-		NextProtos: slices.Clone(wire.Protocols),
+		NextProtos: wire.Protocols(),
 	})
 }
 

@@ -169,8 +169,8 @@ func TestConnect_GapProtocolIsTypedRefusal(t *testing.T) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("Connect error = %v, want *protocolRefusedError", err)
 	}
-	if !slices.Equal(refused.Offered, wire.Protocols) {
-		t.Fatalf("Offered = %q, want %q", refused.Offered, wire.Protocols)
+	if !slices.Equal(refused.Offered, wire.Protocols()) {
+		t.Fatalf("Offered = %q, want %q", refused.Offered, wire.Protocols())
 	}
 	if !strings.Contains(refused.Error(), wire.ProtocolV3) {
 		t.Fatalf("%q does not name the offered protocol", refused.Error())
