@@ -303,8 +303,6 @@ func TestWebTransportLibrary_ConnectFINIsCleanClose(t *testing.T) {
 // Patch 9: a FIN inside a capsule, and a known capsule whose body ends
 // before its field, each end the session with H3_DATAGRAM_ERROR.
 func TestWebTransportLibrary_FINInsideCapsuleIsAnError(t *testing.T) {
-	h, errs := wtAcceptErrHandler()
-	srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, h))
 	for _, tc := range []struct {
 		name  string
 		bytes []byte
@@ -316,6 +314,9 @@ func TestWebTransportLibrary_FINInsideCapsuleIsAnError(t *testing.T) {
 		{"capsule shorter than its field", append(quicvarint.Append(quicvarint.Append(nil, wtCloseSessionCapsule), 2), 0, 0), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Each subtest has its own server, so a handler error is its own.
+			h, errs := wtAcceptErrHandler()
+			srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, h))
 			p := dialWTRawPeer(t, srv, pool, wtRawPeerOptions{})
 			p.writeConnect(tc.bytes)
 			if tc.fin {
@@ -333,8 +334,6 @@ func TestWebTransportLibrary_FINInsideCapsuleIsAnError(t *testing.T) {
 // session with H3_MESSAGE_ERROR; a 1024-byte one closes it with that
 // message.
 func TestWebTransportLibrary_CloseSessionMessageValidated(t *testing.T) {
-	h, errs := wtAcceptErrHandler()
-	srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, h))
 	for _, tc := range []struct {
 		name string
 		msg  []byte
@@ -343,9 +342,13 @@ func TestWebTransportLibrary_CloseSessionMessageValidated(t *testing.T) {
 		{"not UTF-8", []byte{0xff, 0xfe}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Each subtest has its own server, so a handler error is its own.
+			h, errs := wtAcceptErrHandler()
+			srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, h))
 			p := dialWTRawPeer(t, srv, pool, wtRawPeerOptions{})
+			// No FIN: the server refuses on the capsule alone, and may stop
+			// the CONNECT stream before a FIN could be sent.
 			p.writeCapsule(wtCloseSessionCapsule, closeSessionCapsuleBody(7, tc.msg))
-			p.finConnect()
 			if fin, code := p.readConnectEnd(wtContractTimeout); fin || code != uint64(http3.ErrCodeMessageError) {
 				t.Fatalf("CONNECT stream ended with FIN %v, reset %#x; want a reset with H3_MESSAGE_ERROR", fin, code)
 			}
@@ -353,6 +356,8 @@ func TestWebTransportLibrary_CloseSessionMessageValidated(t *testing.T) {
 		})
 	}
 	t.Run("1024 bytes", func(t *testing.T) {
+		h, errs := wtAcceptErrHandler()
+		srv, pool := startWTServer(t, WithWebTransportHandler(wtTestPath, h))
 		msg := string(bytes.Repeat([]byte("a"), 1024))
 		p := dialWTRawPeer(t, srv, pool, wtRawPeerOptions{})
 		p.writeCapsule(wtCloseSessionCapsule, closeSessionCapsuleBody(7, []byte(msg)))
