@@ -30,7 +30,7 @@ type perNodeBarrierKeysGate struct {
 // shared store under the platform's barrier and has no key of its own, so it
 // is never refused.
 func (g perNodeBarrierKeysGate) admitIsolated(isolationType IsolationType) error {
-	if isolationType == "" || isolationType == IsolationPrefix || g.perNodeBarrierKeysRequired == nil {
+	if isolationType == "" || g.perNodeBarrierKeysRequired == nil {
 		return nil
 	}
 	return g.perNodeBarrierKeysRequired()

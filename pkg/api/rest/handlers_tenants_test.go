@@ -1160,7 +1160,7 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		{"empty id", tenant.ErrEmptyTenantID, http.StatusBadRequest},
 		{"empty name", tenant.ErrEmptyTenantName, http.StatusBadRequest},
 		{"empty share", tenant.ErrEmptyShare, http.StatusBadRequest},
-		{"system tenant prefix", tenant.ErrSystemTenantMustBePrefix, http.StatusBadRequest},
+		{"system tenant isolation type", tenant.ErrSystemTenantIsolationType, http.StatusBadRequest},
 		{"invalid strategy", &tenant.InvalidStrategyError{Strategy: "bogus"}, http.StatusBadRequest},
 		{"tenant scope denied", &tenant.TenantScopeError{CallerTenantID: "a", TargetTenantID: "b", Op: "seal"}, http.StatusForbidden},
 		{"nil quotas", tenant.ErrNilQuotas, http.StatusBadRequest},
