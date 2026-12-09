@@ -91,7 +91,7 @@ type ledger struct {
 // without a ledger records nothing.
 func readLedger(dir string) (ledger, error) {
 	path := filepath.Join(dir, LedgerFile)
-	data, err := os.ReadFile(path) // #nosec G304 -- the node's own data directory
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ledger{}, nil
 	}
@@ -260,7 +260,7 @@ func writeLedger(dir string, data []byte) error {
 // a test can fail the directory sync on the real write and retry paths.
 var syncLedgerDir = func(dir string) error {
 	path := filepath.Join(dir, LedgerFile)
-	d, err := os.Open(dir) // #nosec G304 -- the node's own data directory
+	d, err := os.Open(dir)
 	if err != nil {
 		return &LedgerError{Op: "open directory of", Path: path, Err: err}
 	}
