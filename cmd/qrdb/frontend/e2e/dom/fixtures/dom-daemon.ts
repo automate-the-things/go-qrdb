@@ -150,8 +150,8 @@ export interface TenantAdminOptions {
   tenant: string;
   /** The tenant's first admin. Default "<tenant>-admin". */
   username?: string;
-  /** Tenant isolation type. Default "prefix". */
-  isolationType?: "prefix" | "barrier" | "volume";
+  /** Tenant isolation type. Default "barrier". */
+  isolationType?: "barrier" | "volume";
 }
 
 /** A client certificate and its private key, both PEM. */
@@ -291,7 +291,7 @@ async function provisionTenantAdmin(
     {
       id: opts.tenant,
       name: opts.tenant,
-      isolation_type: opts.isolationType ?? "prefix",
+      isolation_type: opts.isolationType ?? "barrier",
       admin_username: username,
       admin_csr_pem: csrPem,
     },
@@ -400,7 +400,7 @@ function writeConfig(path: string, opts: StartDaemonOptions): void {
     lines.push(
       "tenant:",
       "  default_entitlements:",
-      '    allowed_isolation_modes: ["prefix", "barrier", "volume"]',
+      '    allowed_isolation_modes: ["barrier", "volume"]',
       "    allow_volume_storage: true",
       `    allowed_volume_pools: [${opts.volumePools.map((n) => `"${n}"`).join(", ")}]`,
     );
