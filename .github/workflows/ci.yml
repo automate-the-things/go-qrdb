@@ -499,11 +499,13 @@ env:
   CI_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration jobs only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
-  # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # regex. CUSTOMIZE (go-qrdb, #2130): the Go code the suites and the qrdb and
+  # qrdbd binaries build from, the integration image inputs (devcontainer
+  # Dockerfile and compose, scripts, every go.mod/go.sum its modules stage
+  # copies, .dockerignore), the Makefile and this file. cmd/qrdb/frontend is
+  # out: the image never builds the web UI (webui_embed.go is behind
+  # qrdbd_webui). The merge_group run and main never read it: always full tier.
+  INTEGRATION_PATTERN: '^(cmd/(qrdbd/|qrdb/([^/]+$|[^f/][^/]*/))|pkg/|internal/|sdk/go/|test/integration/|test/.*/go\.(mod|sum)$|build/docker/devcontainer/|scripts/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # CUSTOMIZE (go-qrdb): the one event that publishes, a push to main. It
   # alone pushes the CI images to GHCR; every other event, a fork's pull
   # request included, pushes none (test/buildgates/ci_image_digest_test.go).
