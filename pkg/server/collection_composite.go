@@ -137,10 +137,10 @@ func newCompositeCollectionCache() *compositeCollectionCache {
 // applyComposite must not depend on NewRESTServiceRegistry having run. The
 // uncached path is correct, only slower, and it keeps the composite collection
 // service namespaced in every construction shape.
-func (c *compositeCollectionCache) getOrBuild(src, namespaced *DatabaseServices, tenantID, db string, guard service.WriteGuard) service.CollectionServicer {
+func (c *compositeCollectionCache) getOrBuild(src, namespaced *DatabaseServices, tenantID, db string, guard service.WriteGuard, journal service.CollectionWorkJournal) service.CollectionServicer {
 	prefix := tenant.ComposeNamespace(tenantID, db)
 	if c == nil {
-		return buildCompositeCollectionService(namespaced, collectionJournalFor(src, tenantID))
+		return buildCompositeCollectionService(namespaced, journal)
 	}
 	c.mu.RLock()
 	if e, ok := c.entries[prefix]; ok && e.src == src && e.guard.Equal(guard) {
@@ -154,7 +154,7 @@ func (c *compositeCollectionCache) getOrBuild(src, namespaced *DatabaseServices,
 	if e, ok := c.entries[prefix]; ok && e.src == src && e.guard.Equal(guard) {
 		return e.svc
 	}
-	svc := buildCompositeCollectionService(namespaced, collectionJournalFor(src, tenantID))
+	svc := buildCompositeCollectionService(namespaced, journal)
 	c.entries[prefix] = &compositeCollectionEntry{src: src, svc: svc, guard: guard}
 	return svc
 }
