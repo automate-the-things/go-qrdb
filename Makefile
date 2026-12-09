@@ -193,6 +193,10 @@ ifeq ($(WITH_QRDB_FTS),1)
   BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAGS)) qrdb_fts)
 endif
 DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)
+# The desktop e2e tier's `wails dev` tags: the desktop build without
+# `production` (wails dev adds its own `dev` tag) and always with the embedded
+# server the tier connects to.
+DESKTOP_DEV_TAGS := desktop webkit2_41 $(filter-out qrdb_embedded,$(BUILD_TAGS)) qrdb_embedded
 
 # Build tag flags for go commands
 TAG_FLAG         := $(if $(strip $(BUILD_TAGS)),-tags "$(strip $(BUILD_TAGS))",)
@@ -935,11 +939,11 @@ test-e2e:
 	@echo "==> Building E2E container..."
 	@$(stage-gomodauth) \
 	docker compose -f $(COMPOSE_FILE) build --quiet e2e
-	@echo "==> Running E2E tests (mocked + real-backend + DOM)..."
+	@echo "==> Running E2E tests (mocked + real-backend + DOM + desktop)..."
 	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e
 
 # Internal target: executed inside the devcontainer. Not intended for host use.
-# Builds qrdbd (for the real-backend + DOM tiers) and runs all three tiers.
+# Builds qrdbd (for the real-backend + DOM tiers) and runs all four tiers.
 .PHONY: _test-e2e
 _test-e2e: build-server build-cli-headless build-sdk install-frontend
 	cd cmd/qrdb/frontend && npx playwright install chromium
@@ -949,6 +953,30 @@ _test-e2e: build-server build-cli-headless build-sdk install-frontend
 	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) QRDB_BIN=$(QRDB_E2E_CLI) npx playwright test --config=playwright.real.config.ts
 	@echo "==> [e2e] DOM tier"
 	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) npx playwright test --config=playwright.dom.config.ts
+	@echo "==> [e2e] desktop tier"
+	$(MAKE) --no-print-directory _test-e2e-desktop
+
+# Selective public target: desktop tier only (the real Wails bindings:
+# `wails dev` on :34115 under Xvfb, see playwright.desktop.config.ts).
+.PHONY: test-e2e-desktop
+test-e2e-desktop:
+	@echo "==> Building E2E container..."
+	@$(stage-gomodauth) \
+	docker compose -f $(COMPOSE_FILE) build --quiet e2e
+	@echo "==> Running E2E tests (desktop tier)..."
+	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e-desktop
+
+# Internal target: executed inside the devcontainer. Not intended for host use.
+# build-frontend fills frontend/dist, which the desktop binary embeds. The
+# first `go build` warms the build cache with the tags `wails dev` uses, so
+# the dev server comes up inside the web server timeout.
+.PHONY: _test-e2e-desktop
+_test-e2e-desktop: build-frontend
+	cd cmd/qrdb/frontend && npx playwright install chromium
+	$(GO) build -tags "$(strip $(DESKTOP_DEV_TAGS)) dev" -o /dev/null ./cmd/qrdb
+	cd cmd/qrdb/frontend && QRDB_DESKTOP_TAGS="$(strip $(DESKTOP_DEV_TAGS))" \
+		WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+		xvfb-run -a npx playwright test --config=playwright.desktop.config.ts
 
 # Selective public target: real-backend tier only.
 .PHONY: test-e2e-real
