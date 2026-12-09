@@ -157,6 +157,18 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    feature), so it applies none of the feature's log entries. Tested by T3
    and T4.
 
+   A standalone node (a single-node configuration, whose Raft host has no
+   transport and so no feature gate) has no cluster to decide an
+   activation and uses every feature of its build from its first start.
+   Its `qrdbd` start therefore commits every feature it supports to the
+   ledger right after `featuregate.CheckLedger` passes and before any shard
+   starts (`checkFeatureLedger`, `cmd/qrdbd/feature_gate.go`; owner
+   decision QR-4c Q6, ruling 1888). An older binary that lacks one of those
+   features refuses the data directory with `UnsupportedFeatureError`: a
+   standalone downgrade across a release that adds a gated feature is
+   refused. Tested by `TestCheckFeatureLedger_*` (`cmd/qrdbd`). The Go
+   SDK's embedded standalone node does not yet check or write the ledger.
+
    Activation is decided once per feature, by a cluster decision record at
    `__sys:cluster/features/decision/<feature>` with the state `activated`
    or `withdrawn`. The record is written by compare-and-swap from absent
@@ -203,7 +215,10 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    returned statuses (`transport.EnforceStatusFilter`).
    **Open, not settled by this slice.** docs/SPEC.md line 204, clause (5),
    requires the SDK to refuse before it sends a field the server would
-   drop; the post-response check above runs after the account exists, and
+   drop. The owner decided how (ruling 1888, QR-4a (b)): one capability
+   entry per gated feature, shown only once that feature is activated; the
+   release version is not offered to clients for this. That entry is not
+   built yet; the post-response check above runs after the account exists, and
    its compensating delete can fail for a provisioner holding only
    `users:create`. Ruling 1354 (owner decision 224: alpha releases carry
    no backward compatibility) removed the row's pending-user-ttl
@@ -284,3 +299,8 @@ What remains open:
   window waits on the go-quicraft seam.
 - **Released-pair runs**: they start once a release carrying this row is
   tagged.
+- **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
+  per-feature capability entry, shown once the feature is activated, on
+  every transport and in the Go SDK.
+- **Embedded standalone node (Q6)**: the Go SDK's standalone node neither
+  checks nor writes the activation ledger; `qrdbd` does both.

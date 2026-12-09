@@ -3736,8 +3736,10 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 	// A binary that lacks a feature this node has seen activated refuses
 	// here, before any shard starts: its state machine would refuse that
 	// feature's log entries as an absent capability and advance past them,
-	// and the replica would diverge (featuregate.LedgerFile).
-	if err := featuregate.CheckLedger(f.dataDir); err != nil {
+	// and the replica would diverge (featuregate.LedgerFile). A standalone
+	// node then records every feature it supports as activated, so an older
+	// binary refuses its data directory the same way (checkFeatureLedger).
+	if err := checkFeatureLedger(f.dataDir, isSingleNode(f)); err != nil {
 		return nil, err
 	}
 

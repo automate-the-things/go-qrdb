@@ -368,3 +368,53 @@ func TestClientStartFeatureGate_FailsWhenItsContextEndsMidStart(t *testing.T) {
 	assert.Nil(t, adv)
 	assert.False(t, g.Activated(featuregate.GuardedWrites), "the gate started although its start failed")
 }
+
+// TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature proves owner
+// decision QR-4c Q6: a standalone node's start commits every feature this
+// build supports to its data directory's ledger, and is idempotent across
+// restarts.
+func TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, checkFeatureLedger(dir, true))
+	got, err := featuregate.ReadLedger(dir)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, featuregate.Supported(), got)
+
+	require.NoError(t, checkFeatureLedger(dir, true), "a restart on the same build starts")
+	again, err := featuregate.ReadLedger(dir)
+	require.NoError(t, err)
+	assert.Equal(t, got, again)
+}
+
+// TestCheckFeatureLedger_ClusteredNodeRecordsNothing proves a clustered node
+// leaves the ledger to its gate: nothing is committed before the cluster
+// decides an activation.
+func TestCheckFeatureLedger_ClusteredNodeRecordsNothing(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, checkFeatureLedger(dir, false))
+	got, err := featuregate.ReadLedger(dir)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+// TestCheckFeatureLedger_OlderBinaryRefusesAStandaloneDataDir proves the
+// standalone downgrade refusal: a data directory whose ledger commits a
+// feature this binary lacks (as a newer standalone build leaves it) is
+// refused with the typed error naming the feature, standalone or clustered,
+// and the ledger is left as it was.
+func TestCheckFeatureLedger_OlderBinaryRefusesAStandaloneDataDir(t *testing.T) {
+	const newer feature.Feature = "feature-of-a-newer-release"
+	for _, standalone := range []bool{true, false} {
+		dir := t.TempDir()
+		require.NoError(t, featuregate.RecordCommitted(dir, newer))
+
+		err := checkFeatureLedger(dir, standalone)
+		var unsupported *featuregate.UnsupportedFeatureError
+		require.ErrorAs(t, err, &unsupported, "standalone=%v", standalone)
+		assert.Equal(t, newer, unsupported.Feature)
+
+		got, rerr := featuregate.ReadLedger(dir)
+		require.NoError(t, rerr)
+		assert.Equal(t, []feature.Feature{newer}, got, "a refused start records nothing")
+	}
+}
