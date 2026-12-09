@@ -393,6 +393,8 @@ var tenantAgentGolden = []Permission{
 	VectorBatchUpsert, VectorBatchDelete, VectorList,
 	VectorUpdateMetadata, VectorSearchSimilar,
 	VectorSearchByMetadata, VectorHybridSearch, VectorSearchByID,
+	VectorNamespaceList, VectorNamespaceInfo, VectorGetIndexStats,
+	VectorGetRebuildProg, VectorGetCompactProg,
 }
 
 func TestTenantAgentGrants_MatchGoldenSet(t *testing.T) {

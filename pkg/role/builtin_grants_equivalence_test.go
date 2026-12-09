@@ -437,6 +437,9 @@ var goldenTenantAgentPermissions = []permission.Permission{
 	permission.VectorUpdateMetadata, permission.VectorSearchSimilar,
 	permission.VectorSearchByMetadata, permission.VectorHybridSearch,
 	permission.VectorSearchByID,
+	permission.VectorNamespaceList, permission.VectorNamespaceInfo,
+	permission.VectorGetIndexStats, permission.VectorGetRebuildProg,
+	permission.VectorGetCompactProg,
 }
 
 func TestBuiltinRoleGrants_TenantAgentMatchesGoldenSet(t *testing.T) {
