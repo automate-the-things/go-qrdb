@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -126,5 +127,49 @@ func TestMCPOnBehalf_UnknownOrMissingWireVersionIs426(t *testing.T) {
 				t.Errorf("WWW-Authenticate = %q on a wire-version refusal", h)
 			}
 		})
+	}
+}
+
+// countingBody records every read of a request body.
+type countingBody struct{ reads int }
+
+func (b *countingBody) Read([]byte) (int, error) { b.reads++; return 0, io.EOF }
+func (b *countingBody) Close() error             { return nil }
+
+// TestMCPOnBehalf_UnspokenWireVersionRefusedBeforeBody proves SPEC row
+// rolling-upgrades clause (2) on the real MCP handler: a signed assertion
+// naming a wire version this node does not speak gets the 426 refusal
+// without one read of the JSON-RPC body.
+func TestMCPOnBehalf_UnspokenWireVersionRefusedBeforeBody(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.59.0"))
+	cert, key := wireTestNodeCert(t)
+	s := &Server{
+		authMW: authmw.New(&auth.NoopAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+			authmw.WithUserService(authtest.NewBindingUsers())),
+		toolPerms:       authmw.NewMCPToolRegistry(),
+		bearerChallenge: refusalTestChallenge,
+	}
+	a := forward.NewCallerAssertion(auth.UserSubject(1), "acme", http.MethodPost, "/mcp",
+		forward.BodyDigest([]byte("{}")), wireTestNodeID, time.Now(), forward.DefaultTTL)
+	a.WireVersion = "qrdb-forward/0-test"
+	ab, sb, err := forward.Sign(a, key)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	body := &countingBody{}
+	r := httptest.NewRequest(http.MethodPost, "/mcp", body)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set(forward.HeaderAssertion, ab)
+	r.Header.Set(forward.HeaderSignature, sb)
+	r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}}
+
+	ran := false
+	rec := httptest.NewRecorder()
+	s.authenticateHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { ran = true })).ServeHTTP(rec, r)
+	if ran || rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("ran=%v status=%d (%s); want 426 before the handler", ran, rec.Code, rec.Body.String())
+	}
+	if body.reads != 0 {
+		t.Fatalf("the MCP handler read the body %d times before refusing the wire version", body.reads)
 	}
 }
