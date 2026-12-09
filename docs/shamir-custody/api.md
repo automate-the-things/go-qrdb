@@ -124,13 +124,17 @@ because that group may need the other nodes unsealed before it has a leader,
 and only these holders can unseal them. Any other failure to complete the
 admin fails the init; the barrier stays initialized.
 
-A strict tenant's pending admin and pending security officer live only in its
-home store. A self-managed barrier's home store is sealed at create, so a
-strict tenant created with a self-managed barrier and an admin is refused that
-admin at create with `lifecycle.StrictTenantPendingAccountError`, and the
-create is undone. Every transport returns it as a failed precondition: REST
-409, gRPC and Unix `FAILED_PRECONDITION`, and the QUIC and MCP
-failed-precondition codes, and no tenant is left to init. Isolated tenants that are not strict keep the flow above
+A strict tenant's pending admin and pending security officer live in its home
+store. A self-managed barrier's home store is sealed at create, so until the
+admin initializes the barrier they wait on the platform store as username and
+public-key fingerprint only, nothing secret (ruling 1888, QR-1a (c)). The init
+must present that fingerprint, and the completion moves the records into the
+home store and deletes them from the platform store. A strict tenant whose home
+store cannot be reached for another reason is refused the admin at create with
+`lifecycle.StrictTenantPendingAccountError`, a failed precondition on every
+transport (REST 409, gRPC and Unix `FAILED_PRECONDITION`, the QUIC and MCP
+failed-precondition codes), and the create is undone. Isolated tenants that are
+not strict keep the flow above
 ([../multi-tenancy/architecture.md](../multi-tenancy/architecture.md)).
 
 When `admin_pending` is set, the holders claim their shares and quorum-unseal
