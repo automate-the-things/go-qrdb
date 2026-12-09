@@ -199,17 +199,31 @@ in the object-storage bucket under the prefix `lsm`:
   bucket and data directory and write the data back with `qrdb kv put` (SQL
   data with SQL). See [../key-value/user.md](../key-value/user.md).
 
-Not built yet: a database created with `backend: objstore` is still refused
-when it opens (see [../databases/user.md](../databases/user.md)); lifting that
-is an open question. If it ships:
+Shipped: a database created with `backend: objstore` (`qrdb database create
+<name> --backend objstore`) keeps its durable data in the node's object-storage
+bucket, the one the node's `storage.objstore` section names (a local
+directory, `<dataDir>/objstore`, when no provider is set):
 
-- You would pick `objstore` for a database when you want its durable data in
-  S3, GCS, Azure or a local object-store directory, with capacity that is not
-  bounded by the node's attached disk.
-- `glacier` and `azurearchive` would remain backup and archive destinations
-  reached through `qrdb backup create`, never a live `objstore` provider —
-  their retrieval delays are measured in hours, which is incompatible with
-  serving reads.
-- Whether this also becomes available as a Raft hot apply path, not only a
-  standalone or per-database backend, is an open question the design defers
-  to a later, separately gated phase.
+- Pick it when you want a database's data in S3, GCS, Azure or a local
+  object-store directory, with capacity not bounded by the node's disk.
+- Each database's objects sit under a prefix of their own, `db-<instance>`.
+  The instance is recorded in `QRDB-OBJSTORE-INSTANCE` in the database's data
+  directory, beside its WAL and manifest (`objstore-lsm`) and read cache
+  (`objstore-lsm-cache`). No tenant, database name or key appears in an object
+  name.
+- With the seal enabled, its objects and local files are encrypted under the
+  seal barrier; a database barrier encrypts values above that, as for
+  `pebble`.
+- Dropping the database deletes its objects, then its local files. If the
+  provider is unreachable the drop fails and can be retried; nothing is
+  orphaned.
+- Only a tenant with `prefix` isolation may create one; others are refused
+  with `BackendIsolationConflictError`.
+- If the database's data directory is lost, the database opens empty under a
+  new prefix; the old objects stay in the bucket, unreadable without the lost
+  manifest, until you delete them.
+- `glacier` and `azurearchive` remain backup and archive destinations reached
+  through `qrdb backup create`, never a live `objstore` provider: their
+  retrieval delays are measured in hours.
+- A Raft mode still refuses `objstore` as the state machine's hot apply path
+  (`raft.sm_storage`); that is a later, separately gated phase.
