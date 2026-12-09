@@ -94,6 +94,7 @@ func newKeyDeliveryFixture(t *testing.T) *keyDeliveryFixture {
 func (f *keyDeliveryFixture) deliver(peer *x509.Certificate) int {
 	req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", strings.NewReader("{}"))
 	req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1}
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 	if peer != nil {
 		req.TLS.PeerCertificates = []*x509.Certificate{peer}
 	}
