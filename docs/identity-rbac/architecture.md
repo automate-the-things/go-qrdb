@@ -647,8 +647,12 @@ caller that also holds `admin` is unaffected. Slice 4 (ruling 1873, item
 464) adds the further data families and group reads: watch, leases (with
 `mvcc:put_with_lease`), `index:query` and `index:scan`, time series write,
 batch write, query and aggregate, vector data (upsert, get, delete, batch,
-list, metadata update and the four searches) and `groups:read` and
-`groups:list`. SQL data statements need none of their own: the ad-hoc SQL
+list, metadata update and the four searches), the vector namespace list
+and info, index stats and rebuild and compaction progress reads, and
+`groups:read` and `groups:list`. `audit:stream`, `permissions:resolve` and
+`timeseries:write_point`, `rich_query`, `get_retention` and `list_metrics`
+stay out: neither Admin nor Operator holds them, and
+`TestTenantAgentGrants_SubsetOfAdminOrOperator` refuses them. SQL data statements need none of their own: the ad-hoc SQL
 surface is authorized as `kv:range`. It holds no schema permission (index,
 vector namespace or database create, update or drop), no compaction, rebuild
 or `mvcc:restore`, no `timeseries:set_retention` or

@@ -1225,8 +1225,9 @@ and groups reads (`users:read`, `users:list`, `roles:read`, `roles:list`,
 and the MVCC reads, `transaction:execute`, `batch:execute`,
 `databases:read` and `databases:list`, watch, leases with
 `mvcc:put_with_lease`, `index:query` and `index:scan`, time series
-`write`, `write_batch`, `query` and `aggregate`, and the vector data
-permissions (row #1877 slice 4, ruling 1873, item 464). SQL data statements
+`write`, `write_batch`, `query` and `aggregate`, the vector data
+permissions and the vector namespace list and info, index stats and
+progress reads (row #1877 slice 4, ruling 1873, item 464). SQL data statements
 are authorized as `kv:range`, so they need no grant of their own.
 `TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions` pins what it never
 holds: schema (index, vector namespace and database create, update, drop),
