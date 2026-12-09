@@ -45,7 +45,7 @@ func newClusterTenant(t *testing.T, sealer *clustersealtest.Sealer, tenantID str
 		t.Fatal(err)
 	}
 	sealer.OnSeal(func(b clusterseal.Barrier) error { return reg.SealTenant(b.Tenant()) })
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Cluster", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Cluster", "", testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.TenantBarrierInit(ownerCtx(tenantID), tenantID, []byte("tenant-passphrase"), 0, 0); err != nil {
@@ -185,7 +185,7 @@ func TestTenantBarrierStatus_CarriesTheClusterSeal(t *testing.T) {
 	}
 	// A tenant with no registered barrier still reports the record.
 	svc2, _ := newTestService(t)
-	if _, err := svc2.CreateTenant(context.Background(), "bare", "Bare", ""); err != nil {
+	if _, err := svc2.CreateTenant(context.Background(), "bare", "Bare", "", testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	st, err = svc2.TenantBarrierStatus(ownerCtx("bare"), "bare")
@@ -208,7 +208,7 @@ func TestTenantBarrierSeal_NodeLocalEndsTheTenantsStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.TenantBarrierInit(ownerCtx("acme"), "acme", []byte("tenant-passphrase"), 0, 0); err != nil {
