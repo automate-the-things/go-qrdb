@@ -28,6 +28,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // retiredGRPCTenants returns the REAL seal-disabled tenant service with the
@@ -40,7 +41,7 @@ func retiredGRPCTenants(t *testing.T, ids ...string) tenant.TenantServicer {
 	}
 	ctx := context.Background()
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatal(err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {

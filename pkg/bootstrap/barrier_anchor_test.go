@@ -67,7 +67,7 @@ func TestProvisionPendingAdmin_PinsTheFirstAdminAsTheBarrierAnchor(t *testing.T)
 	fail := func(cause error) (*TenantProvisionResult, error) { return nil, cause }
 	plan := &adminPlan{csrPEM: validAdminCSR(t), signer: &fakeSigner{cert: realCertPEM(t)}}
 
-	result, err := provisionPendingAdmin(ctx, TenantProvisionConfig{TenantID: "acme"}, Dependencies{
+	result, err := provisionPendingAdmin(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{
 		TrustDomain:    onboardingTrustDomain,
 		PendingAdmins:  tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()),
 		BarrierAnchors: pins,
@@ -89,7 +89,7 @@ func TestProvisionPendingAdmin_ARerunPinsTheRecordedAdmin(t *testing.T) {
 	var undo undoStack
 	fail := func(cause error) (*TenantProvisionResult, error) { return nil, cause }
 	plan := &adminPlan{csrPEM: validAdminCSR(t), signer: &fakeSigner{cert: realCertPEM(t)}}
-	first, err := provisionPendingAdmin(ctx, TenantProvisionConfig{TenantID: "acme"}, Dependencies{
+	first, err := provisionPendingAdmin(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{
 		TrustDomain:   onboardingTrustDomain,
 		PendingAdmins: pending,
 		Logger:        discardLogger(),
@@ -99,7 +99,7 @@ func TestProvisionPendingAdmin_ARerunPinsTheRecordedAdmin(t *testing.T) {
 	}
 
 	pins := &pinDouble{}
-	again, err := provisionPendingAdmin(ctx, TenantProvisionConfig{TenantID: "acme"}, Dependencies{
+	again, err := provisionPendingAdmin(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{
 		TrustDomain:    onboardingTrustDomain,
 		PendingAdmins:  pending,
 		BarrierAnchors: pins,
@@ -135,7 +135,7 @@ func TestProvisionPendingAdmin_APinFailureUndoesThePendingAdmin(t *testing.T) {
 				return nil, cause
 			}
 			plan := &adminPlan{csrPEM: validAdminCSR(t), signer: &fakeSigner{cert: realCertPEM(t)}}
-			_, err := provisionPendingAdmin(ctx, TenantProvisionConfig{TenantID: "acme", Exclusive: true}, Dependencies{
+			_, err := provisionPendingAdmin(ctx, TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", Exclusive: true}, Dependencies{
 				TrustDomain:    onboardingTrustDomain,
 				PendingAdmins:  pending,
 				BarrierAnchors: &pinDouble{err: pinErr},

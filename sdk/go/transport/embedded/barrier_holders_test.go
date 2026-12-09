@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/service/servicetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -299,7 +300,7 @@ func newTenantHolderTransport(t *testing.T) (*Transport, *tenant.TenantService) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), tenantHolderTenant, "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantHolderTenant, "Acme", "", tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	return newExtTransport(t, WithTenantService(svc)), svc
@@ -418,7 +419,7 @@ func TestTransport_TenantHolders_ServiceRefusals(t *testing.T) {
 	tr, svc := newTenantHolderTransport(t)
 	ctx := tenantHolderCtx()
 	const other = "globex"
-	if _, err := svc.CreateTenant(context.Background(), other, "Globex", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), other, "Globex", "", tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	calls := map[string]func() error{
