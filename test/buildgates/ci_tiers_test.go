@@ -256,9 +256,13 @@ var outsideGate = map[string]string{
 // forbid host cron and timers, which stay banned, not this trigger.
 // nightly.yml runs on its own 04:45 UTC schedule by owner order
 // (go-qrdb#1683), which supersedes the 2026-10-11 rule for Nightly only.
+// codeql.yml runs its weekly scan on schedule by the handbook's
+// codeql-template (v1.1 under ci-template v1.81; v1.2 under ruling 1878),
+// whose failure-issue job runs on that schedule alone.
 var scheduleAllowed = map[string]bool{
 	ciWorkflowName: true,
 	"nightly.yml":  true,
+	"codeql.yml":   true,
 }
 
 // prTierJobs, codeTierJobs, fullTierJobs, nightlyTierJobs and fullTierJob pin
@@ -1547,7 +1551,7 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	var problems []string
 	triggers := onTriggers(wf.On)
 	if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
-		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly and nightly.yml (#1683) are schedulers (rulings "+
+		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
 			"135, 216(1) and 633; host cron and timers stay banned); keep workflow_dispatch and dispatch it by hand")
 	}
 	if !slices.Contains(triggers, "pull_request") {
@@ -1738,6 +1742,10 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	// Owner order #1683: nightly.yml runs on its own schedule.
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
+	}
+	// codeql-template v1.1+: codeql.yml runs its weekly scan on schedule.
+	if p := workflowTriggerProblems("codeql.yml", parse("on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '41 5 * * 1'\n  workflow_dispatch:\n")); len(p) != 0 {
+		t.Fatalf("codeql.yml may run on schedule (codeql-template v1.1), got %v", p)
 	}
 	// automerge v13.7 removed v13.6's 30-minute sweep: it runs on events
 	// only, so automerge.yml, like every workflow but ci.yml and
