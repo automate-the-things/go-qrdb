@@ -1655,9 +1655,14 @@ Store key:
     only in its home store (`pendingAccountStore`,
     `pkg/server/lifecycle/lifecycle.go`), and its onboarding audit record
     only in its own trail (owner queue 443 Q2 (b)). A strict tenant whose
-    home is sealed at create, a self-managed barrier, is refused the admin
-    with `lifecycle.StrictTenantPendingAccountError`, a failed precondition on
-    every transport, and the create is undone.
+    home is sealed at create, a self-managed barrier, keeps its pending admin
+    (and the SO a FIPS-140 create names) on the platform store as username
+    and public-key fingerprint only, nothing secret, until the admin sets up
+    its encryption; the barrier-ready completion then moves the record into
+    the home store and deletes it from the platform store (ruling 1888, QR-1a
+    (c)). A strict tenant whose home cannot be reached for another reason is
+    refused the admin with `lifecycle.StrictTenantPendingAccountError`, a
+    failed precondition on every transport, and the create is undone.
 - **No permission reaches tenant data across tenants.** Every data-plane
   permission is `ScopeSelf` or `ScopeTenantOnly`, never `ScopeCross`. That
   covers KV, MVCC, SQL, collections, vectors, time series, locks, leases,
