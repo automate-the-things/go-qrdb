@@ -43,6 +43,14 @@ var ErrTenantMigrationInProgress = errors.New("server: tenant encryption migrati
 // tenant on whichever pool now serves it.
 var ErrTenantMoveInProgress = errors.New("server: tenant volume move in progress")
 
+// ErrTenantFenced is returned by Services for a tenant whose Host a pool
+// seal, a teardown or a move-source close closed (CloseFenced) while its
+// barrier stayed unsealed. The close keeps the key in memory, so the fence,
+// not the barrier, stops a request from rebuilding the Host on a pool being
+// locked or for a tenant being torn down. Attach, the explicit re-attach,
+// lifts it (#1912).
+var ErrTenantFenced = errors.New("server: tenant host fenced after close")
+
 // ErrHomeOpGateInvalid is returned when the registry's record of a tenant's
 // in-flight home-store operations is not a gate it created. No operation is
 // admitted and no drain is reported complete against a count that cannot be

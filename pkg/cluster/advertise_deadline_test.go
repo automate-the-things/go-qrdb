@@ -118,3 +118,37 @@ func TestAdvertiserRegister_CallerDeadlineStands(t *testing.T) {
 		t.Fatalf("PutMember calls = %d, want the one attempt the caller's deadline ended", got)
 	}
 }
+
+// errLateRefusal is a store error that is not a deadline.
+var errLateRefusal = errors.New("membership: write refused")
+
+// lateErrStore answers every PutMember only after the attempt's deadline has
+// passed, with an error that is not context.DeadlineExceeded.
+type lateErrStore struct {
+	slowStore
+}
+
+func (s *lateErrStore) PutMember(ctx context.Context, _ uint64, _ []byte, _ time.Duration) error {
+	s.calls.Add(1)
+	<-ctx.Done()
+	return errLateRefusal
+}
+
+// An error that comes back after the attempt deadline but is not the deadline
+// stands as it would before it: unmarked, not retried (#1913).
+func TestAdvertiserRegister_LateNonDeadlineErrorStands(t *testing.T) {
+	store := &lateErrStore{}
+	adv := deadlineAdvertiser(t, store, service.SettlePolicy{
+		Budget: 10 * time.Second, Attempt: 20 * time.Millisecond, Poll: time.Millisecond,
+	})
+	err := adv.Register(context.Background())
+	if !errors.Is(err, errLateRefusal) {
+		t.Fatalf("Register on a late refusal = %v, want %v", err, errLateRefusal)
+	}
+	if errors.Is(err, cluster.ErrAttemptDeadline) {
+		t.Fatalf("Register on a late refusal = %v, want it unmarked", err)
+	}
+	if got := store.calls.Load(); got != 1 {
+		t.Fatalf("PutMember calls = %d, want the one refused attempt", got)
+	}
+}

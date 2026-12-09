@@ -22,9 +22,10 @@ product; where the gate sits and why is in [Arming the gate](#arming-the-gate).
 ci.yml's `fips` job (`FIPS 140-3`) runs in the full tier — every push to
 `main`, every `workflow_dispatch` on `main`, and every non-draft pull request
 that is not docs-only — in
-the one toolchain image `docker-build` produces, and executes the full unit
-suite of **both modules**, `make test` and `make test-sdk`, as parallel matrix
-legs, one per name in the Makefile's `FIPS_LEGS` (#1230). Each leg runs:
+the one toolchain image `docker-build` produces, and executes the unit tests
+of **every package of both modules** (`make test` and `make test-sdk`),
+without `-race`, as parallel matrix shards, one per name in the Makefile's
+`FIPS_LEGS` (#1230). Each shard runs:
 
 ```
 GOFIPS140=latest GODEBUG=fips140=only go build ./...
@@ -33,8 +34,8 @@ GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<leg>
 
 The `go build ./...` line runs in the **root module only**: the job has no
 build step for `sdk/go`. The SDK is compiled under the FIPS module only as far
-as its legs compile it — `go test ./...` in `sdk/go`, which builds every
-package it visits, with the test build tags. Whatever is claimed about the SDK
+as its shards compile it — `go test` over every `sdk/go` package (the
+`sdk/go` lines of `make -s print-fips-packages`), with the test build tags. Whatever is claimed about the SDK
 below is a claim about that step, not about a `go build`.
 
 `GOFIPS140` selects the module at build time. `GODEBUG` selects the enforcement
@@ -50,80 +51,31 @@ prohibited cryptography and the job still reports green. `only` is the setting a
 FedRAMP / PCI DSS v4 / HIPAA gate has to run (handbook
 `software/conventions/configuration.md` §5).
 
-The job scope is deliberately identical to the ordinary gate — the packages of
-`make test` **and `make test-sdk`** with the same build tags. A FIPS job over a
-subset of the suite does not tell you the product is FIPS-clean.
+**Scope: the whole suite, sharded (Tenant 12:55Z review of #1902).** The job
+runs every package the unit legs run, each whole and once, never a subset: a
+FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
+runs without the race detector (ci-template v1.80): the coverage legs already
+run every package of both modules under `-race`. Speed comes from sharding,
+not from narrowing. `make -s print-fips-packages` lists the packages as
+`<module dir> <import path>` lines in a fixed order: `pkg/tenant`, `pkg/seal`
+and `pkg/server` (the slowest, the Makefile's `FIPS_SHARD_FIRST`) first, then
+the rest of the root module sorted by import path, then `sdk/go` sorted. The
+`FIPS_LEGS` shards (`shard-1` to `shard-6`) take them round-robin: `shard-k`
+runs positions k-1, k-1+N, k-1+2N, ... of N shards
+(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every package lands
+in exactly one shard, the slowest three open separate shards, and the shards'
+package counts differ by at most one. The last shard also runs
+`make test-clusterproof`. Each shard's limit is 120 minutes, go test's
+per-package budget 5 minutes inside.
 
-**`make test-sdk`'s packages are required.** `sdk/go` is a separate Go module,
-so `make test` (`./pkg/... ./cmd/... ./test/buildgates/...`) does not reach a
-single line of it: every transport, `sdk/go/node`, the driver, the DAO layer
-and the conformance matrix run only in the SDK's legs.
-
-### The legs
-
-One run of both suites took 69.9 minutes, the longest job of the full tier, and
-set the time to a green main and to every tag. The legs are the Makefile's
-`UNIT_LEGS`, the same twelve the `coverage` job's legs run, and run side by
-side on GitHub-hosted `ubuntu-latest` runners, each under its own 120-minute limit, with go
-test's per-package budget 5 minutes inside the limit. On the self-hosted
-fleet the legs took 7 to 14.3 minutes (run 76127); DS-7377 plans every job on
-a 4-vCPU hosted runner at four times its fleet time, about 57 minutes for the
-slowest leg, and the limit leaves twice that.
-`make -s print-fips-legs` prints them, and
-`make -s print-unit-leg-packages UNIT_LEG=<leg>` prints a leg's packages.
-
-The split is from measured wall times, run 68401 (the first seven-leg run), not
-from package counts. A leg takes about its slowest package plus 3 to 4 minutes
-of build and setup, so a package that runs long sits in a leg alone. A pattern
-without `/...` names one package, which is how `seal` holds `pkg/seal` while
-its subpackages run in `api-keys`:
-
-| Leg | Module | Packages | Slowest package (run 68401) | Expected (fleet) | Limit |
-|---|---|---|---|---|---|
-| `tenant-lifecycle` | root | `pkg/tenant`'s `TenantService`, `CreateTenant`, `StoreResolver`, `DeleteTenant` and `UndoCreate` tests | 200 tests, 13.8 min locally | ~23.5 min | 120 min |
-| `tenant` | root | the rest of `pkg/tenant` | 528 tests, 13.6 min locally | ~23 min | 120 min |
-| `seal-barrier` | root | `pkg/seal`'s `Barrier`, `StorageBarrier`, `ChangePassword`, `SealStore` and `TenantBarrier` tests | 260 tests, 9.4 min locally | ~18 min | 120 min |
-| `seal` | root | the rest of `pkg/seal` | 436 tests, 9.1 min locally | ~18 min | 120 min |
-| `server-raft` | root | `pkg/server`'s `Raft` and `ReattachRaft` tests | 11.3 min locally | ~16.5 min | 120 min |
-| `server` | root | the rest of `pkg/server` | 11.6 min locally | ~17 min | 120 min |
-| `auth` | root | `pkg/server/lifecycle`, `pkg/auth`, `cmd` | `pkg/server/lifecycle` 10.9 min | ~15 min | 120 min |
-| `service` | root | `pkg/service`, `pkg/database`, `pkg/statemachine`, `pkg/engine`, `pkg/dao`, `pkg/store` | `pkg/service` 11.6 min | ~16 min | 120 min |
-| `api-keys` | root | `pkg/api`; `pkg/seal`'s subpackages, `pkg/ceremony`, `pkg/credentials`, `pkg/firstboot`, `pkg/pin`, `pkg/clusterseal`, `pkg/barrierinit`, `pkg/authfactors`, `pkg/keywrap`, `pkg/dek`, `pkg/sql` | `pkg/credentials` 3.4 min | ~10 min | 120 min |
-| `rest` | root | `test-clusterproof`, then every package of `make test` no root leg above names | `test/buildgates` 6.1 min | 18.2 min (measured) | 120 min |
-| `sdk-transport` | `sdk/go` | `transport` | `transport/embedded/internal/scopegen` 13.3 min | 18.3 min (measured) | 120 min |
-| `sdk` | `sdk/go` | every package of `make test-sdk` `sdk-transport` does not name | `sdk/go/node` 12.4 min | 17.4 min (measured) | 120 min |
-
-**A package too slow for a leg alone is split by test name.** `pkg/tenant`
-(38.6 minutes in run 68401) and `pkg/seal` (32.9 minutes) are each one package
-over 30 minutes, so no assignment of packages to legs brings them under, and
-`pkg/server` (25.7 minutes) left its leg no headroom. Their cost is the mode's
-KDF spread over hundreds of tests, not one test: the same packages run in 6.0
-(`pkg/seal`) and 7.0 (`pkg/tenant`) minutes without FIPS mode, where the
-software strategy's KDF is Argon2id rather than PBKDF2 at 600,000 iterations.
-The one outlier, a race test that changed a password on the production KDF
-(195 seconds), now uses the cheap test parameters. Each package's tests run
-one after another, so splitting them by name over two legs halves the time.
-
-A split package's first leg selects tests with `go test -run`
-(`UNIT_RUN_<leg>` in the Makefile) and its second runs everything else with
-`-skip` built from the first's pattern, so a new test runs in the second leg
-until a pattern names it. `make -s print-fips-leg-filter FIPS_LEG=<leg>` prints
-a leg's patterns. A split leg's expected time is its tests' local time, scaled
-by the package's measured ratio of CI to local time, plus setup; the other legs
-carry their run 68401 times.
-
-The two remainder legs mean a new package always runs, in `rest` or `sdk`,
-until a leg names it. Each leg's "Package results and slowest tests" step
-prints every package's time, so a leg nearing its limit shows which package to
-move; the fix is to move a pattern between `UNIT_LEG_<leg>` lists in the
-Makefile, and its limit in ci.yml's matrix, never to drop one.
-`test/buildgates/fips_legs_test.go` fails when a package of either suite is in
-no leg or in two, when a leg is empty, when ci.yml's matrix is not
-`FIPS_LEGS`, and when a leg has no limit of its own, one over 350 minutes, or a
-per-package budget other than its limit less 5 minutes. A package may be in
-two legs only when both select by name, and
-`test/buildgates/fips_split_test.go` then fails when a top-level test of the
-package runs in no leg or in two.
+`make -s print-fips-legs` prints the shards.
+`test/buildgates/fips_legs_test.go` fails when a package of `make test`,
+`make test-sdk` or any unit leg is in no shard, a package is in two shards or
+outside both suites, a shard is empty, the shards' counts differ by more than
+one, ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+no limit of its own, one over 350 minutes, or a per-package budget other than
+its limit less 5 minutes. A new package joins a shard on its own; nothing is
+left out.
 
 Every leg runs to the end when another fails (`fail-fast: false`), so a red
 root leg still yields an SDK measurement. Any leg failing fails the job.
@@ -132,12 +84,10 @@ The job is in `ci-gate`'s `needs`, and its result is every leg's, so a red leg
 turns CI Gate red; see [Arming the gate](#arming-the-gate).
 
 To reproduce a CI failure locally, prefix the same commands — the failing leg
-alone, or both whole suites:
+alone:
 
 ```
 GOFIPS140=latest GODEBUG=fips140=only make test-fips-leg FIPS_LEG=<leg>
-GOFIPS140=latest GODEBUG=fips140=only make test
-GOFIPS140=latest GODEBUG=fips140=only make test-sdk
 ```
 
 ## Handling a failure

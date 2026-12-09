@@ -250,8 +250,8 @@ var scheduleAllowed = map[string]bool{
 // (v1.24) is PR tier: it decides whether a pull request is docs-only, and lint
 // and image need it. lint, lint-gates (v1.27.0) and preflight stay PR tier
 // because make lint-gates and make check-public-releasable read docs too; image (#1046),
-// the unit-suite jobs (coverage, test-clusterproof, coverage-fts, test-tags
-// and test-sdk, ruling 211) build and test nothing a docs-only or web-only
+// the unit-suite jobs (coverage, test-clusterproof, coverage-fts and
+// test-tags, ruling 211) build and test nothing a docs-only or web-only
 // pull request changes (DS-3160; owner order via the Tenant Agent 20:53Z
 // 11-30). test-typescript is the web tier: it tests what a web-only pull
 // request changes and skips only on a docs-only one. clusterproof-soak
@@ -260,7 +260,7 @@ var scheduleAllowed = map[string]bool{
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
 	webTierJobs          = []string{"test-typescript"}
-	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-sdk", featureClusterJob, templateHarnessJob}
+	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
 	clusterproofTierJobs = []string{"clusterproof-soak"}

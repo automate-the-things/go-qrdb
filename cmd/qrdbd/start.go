@@ -623,6 +623,11 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 			"  2. CLI flags (backward compatible)\n" +
 			"CLI flags override YAML values when both are provided.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			// The flags parsed: an error from here on is a runtime error
+			// (a node failing its boot), not a usage error, so print the
+			// error without the usage text after it (#1904, #1914).
+			cmd.SilenceUsage = true
+
 			// Process hardening is the FIRST thing start does: before the
 			// configuration (which may name secret references) is read, before
 			// the budget, before anything protected exists, so nothing this

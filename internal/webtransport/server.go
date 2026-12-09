@@ -478,20 +478,23 @@ func (s *Server) Upgrade(w http.ResponseWriter, r *http.Request) (*Session, erro
 		reserved = sessMgr.tryReserve()
 	}
 	if !fc.Enabled && !reserved {
-		// Without WriteHeader, HTTPStream sends no response header.
+		// HTTPStream sends no response header, and the ResponseWriter is
+		// never flushed here, so the stream is reset with no header sent.
+		// Nothing was written to w, so HTTPStream cannot panic.
 		if streamer, ok := w.(http3.HTTPStreamer); ok {
-			if str, err := streamer.HTTPStream(); err == nil {
-				str.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
-				str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
-				return nil, &streamTakenOverError{err: errMultipleSessionsWithoutFlowControl}
-			}
+			str := streamer.HTTPStream()
+			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+			str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+			return nil, &streamTakenOverError{err: errMultipleSessionsWithoutFlowControl}
 		}
 		// The stream was not taken over: the caller may still write a response.
 		return nil, errMultipleSessionsWithoutFlowControl
 	}
 
-	// Since quic-go v0.65.0, HTTPStream sends the response header only when
-	// WriteHeader came first, and WriteHeader after HTTPStream panics.
+	// Since quic-go v0.66.0, HTTPStream never sends the response header: it
+	// is sent by flushing the ResponseWriter, and writes to the stream fail
+	// until then. The 200 is flushed before the stream is taken over, so a
+	// failure to send it refuses the session as before.
 	streamer, ok := w.(http3.HTTPStreamer)
 	if !ok {
 		if reserved {
@@ -500,15 +503,16 @@ func (s *Server) Upgrade(w http.ResponseWriter, r *http.Request) (*Session, erro
 		return nil, errors.New("webtransport: response writer does not expose the HTTP/3 stream")
 	}
 	w.WriteHeader(http.StatusOK)
-	str, err := streamer.HTTPStream()
-	if err != nil {
+	if err := http.NewResponseController(w).Flush(); err != nil {
 		if reserved {
 			sessMgr.releaseReservation()
 		}
 		// The 200 response was not sent, so no session exists: refuse it.
 		// WriteHeader already ran, so the caller must not write again.
-		return nil, &streamTakenOverError{err: fmt.Errorf("webtransport: taking over the request stream: %w", err)}
+		return nil, &streamTakenOverError{err: fmt.Errorf("webtransport: sending the response header: %w", err)}
 	}
+	// Nothing but the header was written to w, so HTTPStream cannot panic.
+	str := streamer.HTTPStream()
 	sessID := sessionID(str.StreamID())
 
 	sess := newSession(
