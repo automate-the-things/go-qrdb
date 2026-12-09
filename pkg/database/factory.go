@@ -38,26 +38,16 @@ type BackendFactory interface {
 
 // EmbeddedBackendFactory creates standalone backends backed by local storage
 // engines (memory, file, pebble).
-type EmbeddedBackendFactory struct {
-	// objstore opens the store of a database with backend "objstore"; nil
-	// refuses such a database with *ObjstoreOpenerRequiredError.
-	objstore ObjstoreOpener
-}
+type EmbeddedBackendFactory struct{}
 
 // NewEmbeddedBackendFactory creates a new EmbeddedBackendFactory.
 func NewEmbeddedBackendFactory() *EmbeddedBackendFactory {
 	return &EmbeddedBackendFactory{}
 }
 
-// newEmbeddedBackendFactoryWith creates an EmbeddedBackendFactory whose
-// "objstore" databases are opened by o (nil: refused).
-func newEmbeddedBackendFactoryWith(o ObjstoreOpener) *EmbeddedBackendFactory {
-	return &EmbeddedBackendFactory{objstore: o}
-}
-
 // Create creates a StandaloneBackend for the given configuration.
 func (f *EmbeddedBackendFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, error) {
-	store, err := openStorage(cfg, dataDir, f.objstore)
+	store, err := openStorage(cfg.Name, cfg.Backend, dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +124,7 @@ func (b *RemoteBackend) Close() error {
 }
 
 // openStorage creates a storage.Storage for the given backend type.
-func openStorage(cfg DatabaseConfig, dataDir string, objstore ObjstoreOpener) (storage.Storage, error) {
-	name, backend := cfg.Name, cfg.Backend
+func openStorage(name string, backend BackendType, dataDir string) (storage.Storage, error) {
 	switch backend {
 	case BackendMemory:
 		return memory.NewStorage(), nil
@@ -148,17 +137,6 @@ func openStorage(cfg DatabaseConfig, dataDir string, objstore ObjstoreOpener) (s
 	case BackendPebble:
 		cfg := pebble.DefaultConfig(dataDir)
 		store, err := pebble.New(cfg, pebble.WithSyncObserver(storageSyncs(syncwatch.BackendPebble, name, dataDir)))
-		if err != nil {
-			return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: err}
-		}
-		return store, nil
-	case BackendObjstore:
-		// The engine lives with the node (ObjstoreOpener), so this package
-		// imports no go-objstore and no Pebble remote storage.
-		if objstore == nil {
-			return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: &ObjstoreOpenerRequiredError{Name: name}}
-		}
-		store, err := objstore.Open(objstoreStoreFor(cfg, dataDir))
 		if err != nil {
 			return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: err}
 		}
