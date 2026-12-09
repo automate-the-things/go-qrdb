@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -595,6 +597,55 @@ func TestSoftwareVolumeKeyProvider_SealedBarrierYieldsNoKey(t *testing.T) {
 	defer want.Wipe()
 	if got != want {
 		t.Fatal("software provider's key differs from DeriveVolumeKey for the same node and pool")
+	}
+}
+
+// TestSoftwareVolumeKeyProvider_NoEncryptionModeDerivesStablePlaintextKey
+// pins the no-encryption path: the system barrier holds no root key there
+// (GetMasterKey reports quicraftseal.ErrNoRootKeyAvailable), and the
+// provider must still hand back a key, derived from the public
+// plaintext-mode input, that is the same on every call for one node and
+// pool and differs between pools.
+func TestSoftwareVolumeKeyProvider_NoEncryptionModeDerivesStablePlaintextKey(t *testing.T) {
+	b, _ := newNoneBarrier(t)
+	t.Cleanup(func() { _ = b.Close() })
+	ctx := context.Background()
+
+	if _, err := b.GetMasterKey(ctx); !errors.Is(err, quicraftseal.ErrNoRootKeyAvailable) {
+		t.Fatalf("GetMasterKey on a none barrier: err = %v, want ErrNoRootKeyAvailable", err)
+	}
+
+	p := &softwareVolumeKeyProvider{system: b}
+	first, err := p.VolumeKey(ctx, "node-1", "fast", "fast")
+	if err != nil {
+		t.Fatalf("VolumeKey in no-encryption mode: %v", err)
+	}
+	defer first.Wipe()
+	again, err := p.VolumeKey(ctx, "node-1", "fast", "fast")
+	if err != nil {
+		t.Fatalf("second VolumeKey in no-encryption mode: %v", err)
+	}
+	defer again.Wipe()
+	if first != again {
+		t.Fatal("no-encryption volume key differs between calls for the same node and pool")
+	}
+
+	want, err := volume.DeriveVolumeKey(plaintextModeVolumeMaster, "node-1", "fast")
+	if err != nil {
+		t.Fatalf("DeriveVolumeKey: %v", err)
+	}
+	defer want.Wipe()
+	if first != want {
+		t.Fatal("no-encryption volume key is not derived from the plaintext-mode input")
+	}
+
+	other, err := p.VolumeKey(ctx, "node-1", "slow", "slow")
+	if err != nil {
+		t.Fatalf("VolumeKey for a second pool: %v", err)
+	}
+	defer other.Wipe()
+	if other == first {
+		t.Fatal("two pools got the same no-encryption volume key")
 	}
 }
 
