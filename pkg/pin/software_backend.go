@@ -111,7 +111,7 @@ func (b *SoftwareBackend) SetUserPIN(soPIN, newUserPIN string) error {
 	if err := b.hashAndStoreUserPIN(newUserPIN); err != nil {
 		return err
 	}
-	b.cacheFIDO2Hash([]byte(newUserPIN))
+	b.cacheFIDO2PIN(newUserPIN)
 	return nil
 }
 
@@ -145,7 +145,7 @@ func (b *SoftwareBackend) ChangeUserPIN(currentUserPIN, newUserPIN string) error
 	if err := b.hashAndStoreUserPIN(newUserPIN); err != nil {
 		return err
 	}
-	b.cacheFIDO2Hash([]byte(newUserPIN))
+	b.cacheFIDO2PIN(newUserPIN)
 	return nil
 }
 
@@ -171,7 +171,7 @@ func (b *SoftwareBackend) VerifyUserPIN(pin string) error {
 		return err
 	}
 	if b.fido2Hash.Load() == nil {
-		b.cacheFIDO2Hash([]byte(pin))
+		b.cacheFIDO2PIN(pin)
 	}
 	return nil
 }
@@ -354,4 +354,18 @@ func zeroBytes(b []byte) {
 	for i := range b {
 		b[i] = 0
 	}
+}
+
+// pinCopy returns the byte copy of pin a hash function reads. Every caller
+// zeroes the copy with zeroBytes before it returns, so no hash-time copy of a
+// PIN outlives the call that made it. It is a package variable so a test can
+// record each copy and check that it was zeroed.
+var pinCopy = func(pin string) []byte { return []byte(pin) }
+
+// cacheFIDO2PIN caches the FIDO2 hash of pin through a byte copy that is
+// zeroed before it returns; the cache keeps only its own digest.
+func (b *SoftwareBackend) cacheFIDO2PIN(pin string) {
+	pb := pinCopy(pin)
+	defer zeroBytes(pb)
+	b.cacheFIDO2Hash(pb)
 }

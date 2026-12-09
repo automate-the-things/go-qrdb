@@ -137,6 +137,9 @@ type pbkdf2Params struct {
 // hashPINWithConfig hashes pin under cfg and returns a PINRecord ready to
 // persist.
 func hashPINWithConfig(pin string, cfg HashConfig) (*PINRecord, error) {
+	pb := pinCopy(pin)
+	defer zeroBytes(pb)
+
 	salt := make([]byte, cfg.SaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
@@ -147,7 +150,7 @@ func hashPINWithConfig(pin string, cfg HashConfig) (*PINRecord, error) {
 
 	switch cfg.Algorithm {
 	case HashArgon2id:
-		derived = argon2.IDKey([]byte(pin), salt, cfg.Time, cfg.Memory, cfg.Threads, cfg.KeyLen)
+		derived = argon2.IDKey(pb, salt, cfg.Time, cfg.Memory, cfg.Threads, cfg.KeyLen)
 		p, err := json.Marshal(argon2idParams{
 			Time: cfg.Time, Memory: cfg.Memory, Threads: cfg.Threads, KeyLen: cfg.KeyLen,
 		})
@@ -161,7 +164,7 @@ func hashPINWithConfig(pin string, cfg HashConfig) (*PINRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		derived = pbkdf2.Key([]byte(pin), salt, cfg.Iterations, int(cfg.KeyLen), hf)
+		derived = pbkdf2.Key(pb, salt, cfg.Iterations, int(cfg.KeyLen), hf)
 		p, err := json.Marshal(pbkdf2Params{
 			Hash: cfg.PBKDF2Hash, Iterations: cfg.Iterations, KeyLen: cfg.KeyLen,
 		})
@@ -200,7 +203,10 @@ func verifyArgon2id(pin string, record *PINRecord) (bool, error) {
 	if err := json.Unmarshal(record.Params, &p); err != nil {
 		return false, err
 	}
-	computed := argon2.IDKey([]byte(pin), record.Salt, p.Time, p.Memory, p.Threads, p.KeyLen)
+	pb := pinCopy(pin)
+	defer zeroBytes(pb)
+	computed := argon2.IDKey(pb, record.Salt, p.Time, p.Memory, p.Threads, p.KeyLen)
+	defer zeroBytes(computed)
 	return subtle.ConstantTimeCompare(computed, record.Hash) == 1, nil
 }
 
@@ -213,7 +219,10 @@ func verifyPBKDF2(pin string, record *PINRecord) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	computed := pbkdf2.Key([]byte(pin), record.Salt, p.Iterations, int(p.KeyLen), hf)
+	pb := pinCopy(pin)
+	defer zeroBytes(pb)
+	computed := pbkdf2.Key(pb, record.Salt, p.Iterations, int(p.KeyLen), hf)
+	defer zeroBytes(computed)
 	return subtle.ConstantTimeCompare(computed, record.Hash) == 1, nil
 }
 
