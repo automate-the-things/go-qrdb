@@ -40,6 +40,36 @@ QRDB is the cluster engine and database system of a layered stack
 - **go-xkms** and **go-quicbaas** -- the layers above, which program against
   go-qrdb's `sdk/go` and service interfaces
 
+## The stack
+
+go-qrdb is Layer 2, the one database and cluster engine of every deployment. The whole stack is drawn in go-trusted-platform's [Stack Architecture](https://github.com/automate-the-things/go-trusted-platform/blob/main/docs/unified-architecture.md).
+
+```mermaid
+flowchart TB
+    qb["go-quicbaas (Layer 4)<br/>one embedded node per process"]
+    xk["go-xkms (Layer 3)<br/>embedded node, or remote cluster"]
+    clients["Other clients<br/>sdk/go, TypeScript SDK, etcd v3, MySQL / PostgreSQL wire"]
+    qr["go-qrdb (Layer 2)<br/>qrdbd · sdk/go/node · ServiceModule"]
+    raft["go-quicraft (Layer 1)<br/>Raft over QUIC"]
+    enc["go-enclave (Layer 0)<br/>locked memory"]
+
+    qb -->|"embedded: NewStandaloneNode / NewClusteredNode"| qr
+    xk -->|"embedded node, xkms ServiceModule"| qr
+    xk -.->|"or remote: REST / gRPC"| qr
+    clients -->|"unix, gRPC, QUIC, REST, MCP"| qr
+    qr --> raft
+    qr --> enc
+    raft --> enc
+```
+
+| Mode | How | Who uses it |
+|---|---|---|
+| Embedded | `sdk/go/node` (`NewStandaloneNode`, `NewClusteredNode`) starts the full server in the caller's process; `Node.Client()` talks to it over `sdk/go/transport/embedded`. A higher layer mounts its own services with `WithModule` and an `apimodule.ServiceModule` | go-quicbaas (always), go-xkms (`datastore.mode: standalone`) |
+| Remote | `qrdbd`, standalone or a Raft cluster; `sdk.NewClient` over `sdk/go/transport/{unix,grpc,quic,rest,mcp}` | go-xkms (`datastore.mode: remote`), tools, other services |
+| Cluster | Data sharded across Raft groups from go-quicraft, peers over QUIC with mutual TLS | Any of the above |
+
+go-quicbaas embeds go-qrdb only: the go-xkms implementations it composes into go-qrdb's seams cross in-process. Layers above go-quicbaas reach go-qrdb only through the go-quicbaas SDK.
+
 ## 2. Three-Tier Architecture
 
 ```
