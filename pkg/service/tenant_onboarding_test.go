@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -131,7 +132,10 @@ func (c *committedOnlyTenants) CreateTenant(ctx context.Context, id, name string
 		return c.TenantServicer.CreateTenant(ctx, id, name, isolationType, opts...)
 	}
 	now := time.Now().UTC()
-	return &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType, BarrierAutoUnseal: true, CreatedAt: now, UpdatedAt: now}, nil
+	info := &tenant.TenantInfo{ID: id, Name: name, IsolationType: isolationType, BarrierAutoUnseal: true, CreatedAt: now, UpdatedAt: now}
+	// The double runs the first-admin binder as CreateTenant does; it has no
+	// record to undo.
+	return tenanttest.Bind(ctx, info, nil, opts...)
 }
 
 func (c *committedOnlyTenants) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
