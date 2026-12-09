@@ -16,14 +16,15 @@ package lifecycle_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
-	"strings"
 	"testing"
+	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
@@ -111,38 +112,97 @@ func TestPendingAdmins_InheritTenantStaysOnPlatform(t *testing.T) {
 // barrier is not initialized) is refused, named, and nothing is written to
 // platform storage. Whether onboarding should refuse there is an owner
 // question; the store only never falls back to platform storage.
-func TestPendingAdmins_StrictTenantWithoutReadableHomeFailsClosed(t *testing.T) {
-	node, _ := buildOnboardingAuditNode(t)
+func TestPendingAdmins_StrictTenantSealedHomeWaitsOnPlatform(t *testing.T) {
+	// Ruling 1888, QR-1a (c): a strict tenant whose home is sealed at create
+	// keeps its first admin (and SO) on the platform store as username and
+	// public-key fingerprint only; the admin's encryption setup moves it home
+	// and deletes the platform record.
+	node, _, registry := buildOnboardingAuditNodeWithRegistry(t)
 	ctx := context.Background()
 	const sealed = "sealedco"
 	if _, err := node.Tenant.CreateTenant(ctx, sealed, sealed, tenant.IsolationRaft,
 		tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict)); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	for name, s := range map[string]tenantadmin.Store{"admin": node.PendingAdmins, "security officer": node.PendingSOs} {
-		err := s.Create(ctx, sealed, &tenantadmin.Pending{Username: onbAdminUsername, Thumbprint: "tp"})
-		var refused *lifecycle.StrictTenantPendingAccountError
-		if !errors.As(err, &refused) || refused.TenantID != sealed || refused.Account != name {
-			t.Fatalf("%s Create = %v; want *lifecycle.StrictTenantPendingAccountError for %s", name, err, sealed)
+	tp := spkiThumbprint(t)
+	platform := lifecycle.NewKVStoreAdapter(node.KV)
+	stores := map[string]struct {
+		routed, platform, home func(kvstore.KVStore) tenantadmin.Store
+	}{
+		"admin": {
+			routed:   func(kvstore.KVStore) tenantadmin.Store { return node.PendingAdmins },
+			platform: func(kvstore.KVStore) tenantadmin.Store { return tenantadmin.NewKVStore(platform) },
+			home:     func(h kvstore.KVStore) tenantadmin.Store { return tenantadmin.NewKVStore(h) },
+		},
+		"security officer": {
+			routed:   func(kvstore.KVStore) tenantadmin.Store { return node.PendingSOs },
+			platform: func(kvstore.KVStore) tenantadmin.Store { return tenantadmin.NewSOKVStore(platform) },
+			home:     func(h kvstore.KVStore) tenantadmin.Store { return tenantadmin.NewSOKVStore(h) },
+		},
+	}
+	for name, s := range stores {
+		full := &tenantadmin.Pending{Username: onbAdminUsername, Thumbprint: tp, NotAfter: time.Now().Add(time.Hour).UTC(), Serial: "0a1b"}
+		if err := s.routed(nil).Create(ctx, sealed, full); err != nil {
+			t.Fatalf("%s Create with the home sealed = %v; want the account waiting on platform storage", name, err)
 		}
-		// The refusal reaches a transport inside the provisioning's own
-		// wrapper; it is a failed precondition there, not the retryable
-		// unavailable its sealed-store cause alone would classify as.
-		if !errors.Is(err, tenant.ErrTenantSealed) {
-			t.Fatalf("%s Create = %v; want the sealed home as its cause", name, err)
+		got, err := s.platform(nil).Get(ctx, sealed)
+		if err != nil || got == nil {
+			t.Fatalf("platform %s record = %+v, %v; want the waiting record", name, got, err)
 		}
-		if got := errclass.Classify(&bootstrap.PendingTenantAdminError{Op: "read", Cause: err}); got != errclass.FailedPrecondition {
-			t.Fatalf("%s refusal classifies as %s; want %s", name, got, errclass.FailedPrecondition)
+		encoded, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
 		}
-		if want := "home store is sealed"; !strings.Contains(err.Error(), want) {
-			t.Fatalf("%s refusal = %q; want it to say %q", name, err, want)
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(fields) != 2 || fields["username"] != onbAdminUsername || fields["thumbprint"] != tp {
+			t.Fatalf("platform %s record = %s; want the username and fingerprint only", name, encoded)
+		}
+		// The first-init window reads it through the routed store.
+		if read, err := s.routed(nil).Get(ctx, sealed); err != nil || read == nil || read.Thumbprint != tp {
+			t.Fatalf("%s Get with the home sealed = %+v, %v; want the waiting record", name, read, err)
 		}
 	}
-	platform := lifecycle.NewKVStoreAdapter(node.KV)
-	for name, s := range map[string]tenantadmin.Store{"admin": tenantadmin.NewKVStore(platform), "so": tenantadmin.NewSOKVStore(platform)} {
-		if got, err := s.Get(ctx, sealed); err != nil || got != nil {
-			t.Fatalf("platform storage holds the refused pending %s (%+v, err=%v)", name, got, err)
+	// The home stays locked: nothing reads or writes it before the setup.
+	if _, err := node.StoreResolver.Resolve(ctx, sealed); !errors.Is(err, tenant.ErrTenantSealed) {
+		t.Fatalf("Resolve sealed home = %v; want tenant.ErrTenantSealed", err)
+	}
+
+	// The admin sets up the tenant's encryption; the barrier-ready
+	// completion moves the record home and creates the account.
+	if err := registry.InitializeTenant(ctx, sealed, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	home, err := node.StoreResolver.Resolve(ctx, sealed)
+	if err != nil {
+		t.Fatalf("Resolve home after setup: %v", err)
+	}
+	moved, err := node.PendingSOs.Get(ctx, sealed)
+	if err != nil || moved == nil || moved.Thumbprint != tp {
+		t.Fatalf("SO Get after setup = %+v, %v; want the moved record", moved, err)
+	}
+	if got, err := stores["security officer"].home(home).Get(ctx, sealed); err != nil || got == nil {
+		t.Fatalf("home SO record after the move = %+v, %v; want it", got, err)
+	}
+	done, err := bootstrap.CompletePendingTenantAdminOnce(ctx, sealed, bootstrap.Dependencies{
+		Users: node.User, Roles: node.Role, PendingAdmins: node.PendingAdmins,
+		Logger: slog.New(slog.DiscardHandler),
+	}, bootstrap.AdminCompletionBounds{})
+	if err != nil || !done {
+		t.Fatalf("CompletePendingTenantAdminOnce = %v, %v; want true, nil", done, err)
+	}
+	if _, err := node.User.GetUserByUsername(tenant.WithTenantID(ctx, sealed), sealed, onbAdminUsername); err != nil {
+		t.Fatalf("the strict tenant's admin is not active: %v", err)
+	}
+	for name, s := range stores {
+		if got, err := s.platform(nil).Get(ctx, sealed); err != nil || got != nil {
+			t.Fatalf("platform storage still holds the %s record after setup (%+v, err=%v)", name, got, err)
 		}
+	}
+	if got, err := stores["admin"].home(home).Get(ctx, sealed); err != nil || got != nil {
+		t.Fatalf("home store still holds the activated admin's pending record (%+v, err=%v)", got, err)
 	}
 }
 

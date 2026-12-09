@@ -63,8 +63,10 @@ type Pending struct {
 	// certificate the admin was onboarded with.
 	Thumbprint string `json:"thumbprint"`
 
-	// NotAfter is that certificate's expiry; the binding carries it.
-	NotAfter time.Time `json:"not_after"`
+	// NotAfter is that certificate's expiry; the binding carries it. A
+	// strict tenant's record waiting on platform storage for its sealed
+	// home leaves it out (zero), as it does Serial.
+	NotAfter time.Time `json:"not_after,omitzero"`
 
 	// Serial is the certificate's serial when this cluster signed it (a CSR
 	// onboarding), empty for a bring-your-own certificate.
