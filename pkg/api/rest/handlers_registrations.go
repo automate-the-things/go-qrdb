@@ -37,7 +37,7 @@ type registerRequest struct {
 // registerResponse is the new account. Certificate is absent when a
 // RegistrationGate made the account pending.
 type registerResponse struct {
-	UserID      uint64                `json:"userID"`
+	UserID      uint64                `json:"userID,string"`
 	Username    string                `json:"username"`
 	TenantID    string                `json:"tenantID"`
 	Pending     bool                  `json:"pending"`

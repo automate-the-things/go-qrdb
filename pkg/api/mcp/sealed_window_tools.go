@@ -108,6 +108,7 @@ func builtinToolCatalogue() []serverTool {
 		certTools(nil, nil),
 		enrollmentTools(nil, nil),
 		invitationTools(nil, nil, nil),
+		registrationTools(nil),
 		collectionTools(nil),
 		databaseTools(nil),
 		barrierTools(nil, nil, nil, nil),

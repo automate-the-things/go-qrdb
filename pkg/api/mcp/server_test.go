@@ -668,6 +668,7 @@ func TestServer_ToolRegistration(t *testing.T) {
 		"qrdb_compare_and_delete",
 		"qrdb_compare_and_swap",
 		"qrdb_health",
+		"qrdb_register",
 		"qrdb_status",
 		"qrdb_peers",
 		"qrdb_add_member",
