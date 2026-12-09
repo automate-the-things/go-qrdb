@@ -13,8 +13,9 @@
 #
 # With --own the current run's project ("$IT_PROJECT"_*) is removed as
 # well, whatever its age. A volume still in use is kept and named. The
-# sweep prints one line per removed or kept volume and always exits 0: a
-# sweep never fails a job.
+# sweep prints one line per removed or kept volume and exits 0: a sweep
+# never fails a job. Only a CI_DOCKER_TIMEOUT that is not a positive whole
+# number of seconds exits 2, before any docker call.
 #
 #   usage: scripts/ci-sweep-volumes.sh [--own]
 set -u
@@ -70,17 +71,40 @@ is_own() {
   [[ $rest =~ ^[0-9]+_ ]]
 }
 
+# Every docker call runs under timeout (handbook reaper v6): one that does
+# not answer within CI_DOCKER_TIMEOUT seconds (default 30) is sent SIGTERM,
+# then SIGKILL 5 s later, so a daemon under IO pressure cannot hold the
+# job's teardown until the job timeout.
+docker_timeout=${CI_DOCKER_TIMEOUT:-30}
+if ! [[ $docker_timeout =~ ^[1-9][0-9]*$ ]]; then
+  echo "ci-sweep-volumes: CI_DOCKER_TIMEOUT='$docker_timeout' is not a positive whole number of seconds" >&2
+  exit 2
+fi
+dk() { timeout -k 5 "$docker_timeout" docker "$@"; }
+
+# timed_out <rc>: the docker call was cut off by timeout (124, or 137 when
+# it ignored SIGTERM and was killed).
+timed_out() { [ "$1" = 124 ] || [ "$1" = 137 ]; }
+
 # remove <name> <why>: one rm, one line either way.
 remove() {
-  local err
-  if err=$(docker volume rm "$1" 2>&1 >/dev/null); then
+  local err rc=0
+  err=$(dk volume rm "$1" 2>&1 >/dev/null) || rc=$?
+  if [ "$rc" = 0 ]; then
     echo "ci-sweep-volumes: removed $1 ($2)"
+  elif timed_out "$rc"; then
+    echo "ci-sweep-volumes: kept $1: docker did not answer volume rm within ${docker_timeout}s"
   else
     echo "ci-sweep-volumes: kept $1: ${err//$'\n'/ }"
   fi
 }
 
-if ! list=$(docker volume ls -q -f dangling=true 2>&1); then
+rc=0
+list=$(dk volume ls -q -f dangling=true 2>&1) || rc=$?
+if [ "$rc" != 0 ]; then
+  if timed_out "$rc"; then
+    list="docker did not answer volume ls within ${docker_timeout}s"
+  fi
   echo "ci-sweep-volumes: cannot list volumes: ${list//$'\n'/ }"
   exit 0
 fi
@@ -92,7 +116,14 @@ while read -r name; do
     continue
   fi
   [[ $name =~ $stale_re ]] || continue
-  created=$(docker volume inspect -f '{{.CreatedAt}}' "$name" 2>/dev/null) || continue
+  rc=0
+  created=$(dk volume inspect -f '{{.CreatedAt}}' "$name" 2>/dev/null) || rc=$?
+  if [ "$rc" != 0 ]; then
+    if timed_out "$rc"; then
+      echo "ci-sweep-volumes: kept $name: docker did not answer volume inspect within ${docker_timeout}s"
+    fi
+    continue
+  fi
   created_s=$(date -d "$created" +%s 2>/dev/null) || continue
   if [ $((now - created_s)) -ge "$min_age" ]; then
     remove "$name" "stale"

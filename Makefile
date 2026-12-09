@@ -1039,7 +1039,7 @@ integration-test-docker: integration-test-standalone integration-test-cluster
 .PHONY: integration-test-standalone
 integration-test-standalone: integration-image
 	@echo "==> Running STANDALONE integration tests (multi-protocol CLI vs single-node servers)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cd test/integration/api && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
 		INTEGRATION_TAGS='$(INT_FEATURE_TAGS)' \
@@ -1060,8 +1060,10 @@ _integration-server-logs:
 # integration-down removes the run's stack and its per-run images.
 .PHONY: integration-down
 integration-down:
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v --remove-orphans || true
-	@docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) >/dev/null 2>&1 || true
+	@cd test/integration/api && { timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose -p $(INT_PROJECT) down -v --remove-orphans; \
+		rc=$$?; case $$rc in 124|137) echo "integration-down: compose down of $(INT_PROJECT) did not answer within $(CI_DOCKER_TIMEOUT)s, killed";; esac; } || true
+	@timeout -k 5 $(CI_DOCKER_TIMEOUT) docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) >/dev/null 2>&1; \
+		case $$? in 124|137) echo "integration-down: docker image rm for $(INT_PROJECT) did not answer within $(CI_DOCKER_TIMEOUT)s, kept the images";; esac; true
 
 # integration-down-<feature> is integration-down for the names integration-test-<feature> derives.
 .PHONY: integration-down-%
@@ -1079,7 +1081,7 @@ INTEGRATION_GO_TIMEOUT ?= 100m
 .PHONY: integration-test-cluster
 integration-test-cluster: integration-image
 	@echo "==> Running CLUSTER integration tests (self-spawned single-node + 3-node clusters)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cpus=$$(./scripts/cluster-cpus.sh '$(CLUSTER_CPUS)') || exit 1; \
 		cd test/integration/api && \
 		INTEGRATION_TEST_PKGS='./test/integration/' \
@@ -1113,7 +1115,7 @@ HAS_GPU := $(shell command -v nvidia-smi >/dev/null 2>&1 && echo 1 || echo 0)
 # Builds the gpu stage, so it needs the same credential prelude as every image build.
 integration-test-gpu:
 	@echo "==> Running GPU integration tests (qrdbd + all protocols + NVIDIA GPU, build/docker/devcontainer/Dockerfile stage gpu)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2335,11 +2337,20 @@ docker-build-it:
 # docker-down-it removes a run's compose project but keeps its image, then
 # sweeps the project's leftover volumes and the stale CI volumes of runs
 # whose runner died before their own teardown (scripts/ci-sweep-volumes.sh).
+#
+# CI_DOCKER_TIMEOUT bounds, in seconds, each docker call of a CI teardown
+# (docker-down-it, integration-down and the pre-clean compose downs): one
+# that does not answer within it is killed, SIGTERM then SIGKILL 5 s later,
+# as handbook reaper v6 does, so a daemon under IO pressure cannot hold a
+# job until its timeout. 120 lets a compose down stop a whole stack.
+CI_DOCKER_TIMEOUT ?= 120
+
 .PHONY: docker-down-it
 docker-down-it:
-	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
+	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
-		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
+		|| { rc=$$?; case $$rc in 124|137) echo "docker-down-it: compose down of $(IT_PROJECT) did not answer within $(CI_DOCKER_TIMEOUT)s, killed";; esac; \
+			echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
 	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
 
 toolchain-image:
@@ -2491,7 +2502,7 @@ EMBEDDING_COMPOSE := -f docker-compose.yml -f docker-compose.embedding.yml
 .PHONY: integration-test-embedding
 integration-test-embedding: ## Run embedding e2e tests (opt-in Ollama overlay)
 	@echo "==> Running embedding integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2506,7 +2517,7 @@ integration-test-embedding: ## Run embedding e2e tests (opt-in Ollama overlay)
 .PHONY: integration-test-rag-ollama
 integration-test-rag-ollama: ## Run RAG e2e tests (opt-in Ollama overlay)
 	@echo "==> Running RAG integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && timeout -k 5 $(CI_DOCKER_TIMEOUT) docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
