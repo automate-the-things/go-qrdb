@@ -142,7 +142,7 @@ func (m *mockHost) SyncRead(ctx context.Context, shardID uint64, query interface
 	return nil, nil
 }
 
-func (m *mockHost) RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error) {
+func (m *mockHost) RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	m.addedIdentities = append(m.addedIdentities, identity)
 	m.addedReplicaIDs = append(m.addedReplicaIDs, replicaID)
 	if m.requestAddNodeFn != nil {
@@ -151,7 +151,7 @@ func (m *mockHost) RequestAddNodeWithIdentity(ctx context.Context, shardID, repl
 	return nil, nil
 }
 
-func (m *mockHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error) {
+func (m *mockHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	m.addedObserverIdentities = append(m.addedObserverIdentities, identity)
 	m.addedObserverReplicaIDs = append(m.addedObserverReplicaIDs, replicaID)
 	if m.requestAddObserverFn != nil {

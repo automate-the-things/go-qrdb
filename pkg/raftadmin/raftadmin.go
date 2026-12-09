@@ -54,13 +54,13 @@ type Host interface {
 	// RequestAddNodeWithIdentity requests adding a replica to a shard
 	// together with the node identity go-quicraft commits for it. A host
 	// with a transport refuses an empty identity for a new member.
-	RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error)
+	RequestAddNodeWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error)
 
 	// RequestAddObserverWithIdentity requests adding a replica to a shard
 	// as a non-voting observer, together with the node identity go-quicraft
 	// commits for it. See service.AdminService.PromoteMember for turning
 	// the observer into a voter later.
-	RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error)
+	RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error)
 
 	// SyncGetShardMembership returns a shard's committed membership,
 	// including the member identities go-quicraft committed.
