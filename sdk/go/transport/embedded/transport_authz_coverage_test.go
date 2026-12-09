@@ -178,6 +178,7 @@ var publicOperations = map[string]struct{}{
 	"CeremonyInitialize":      {},
 	"CeremonySignCSR":         {},
 	"RedeemInvitation":        {},
+	"Register":                {},
 }
 
 // lifecycleOperations are request-shaped methods that are not requests:

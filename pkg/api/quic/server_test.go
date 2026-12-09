@@ -252,6 +252,7 @@ func TestBuildHandlers_RegistersAllMethods_NoExtras(t *testing.T) {
 		"user.RemoveCertBinding": true, "user.Update": true,
 		"user.Delete": true, "user.List": true, "user.Enable": true, "user.ActivatePending": true,
 		"user.Disable": true, "user.Suspend": true, "user.Unsuspend": true,
+		"user.Register": true,
 		// IAM group management
 		"group.Create": true, "group.Get": true, "group.GetByName": true,
 		"group.Update": true, "group.Delete": true, "group.List": true,
