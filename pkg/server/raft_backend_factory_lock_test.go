@@ -17,9 +17,13 @@ import (
 )
 
 // lockTestDeadline bounds a call that must not wait on another caller's
-// held read. It is far longer than any local start on an in-memory host, so
-// only a call queued behind the held read reaches it.
-const lockTestDeadline = 10 * time.Second
+// held read, and the wait for a start to reach its leader wait. Those calls
+// include an ordinary raft shard start, which on a loaded runner can take
+// many seconds, so the bound is long. A long bound still catches the defect:
+// a call queued behind the held read cannot return until unhold, and every
+// test calls unhold only after the call is judged, so a queued call never
+// returns within any deadline and fails here, however long the deadline is.
+const lockTestDeadline = 2 * time.Minute
 
 // heldRead is an identitiesOverride that holds the FIRST read of one shard's
 // member identities until unhold, as a system shard that has stopped
