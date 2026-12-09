@@ -10,7 +10,7 @@
  * ceremony; auth off → system-tenant admin context), and checks every
  * outcome on the server over REST:
  *
- *   1. update: rename a prefix tenant in the info card, Save, and GET
+ *   1. update: rename a barrier tenant in the info card, Save, and GET
  *      /v1/tenants/{id} returns the new name;
  *   2. refused update: the tenant is deleted on the server while its form
  *      is open; Save shows the server's not-found refusal in a toast and
@@ -171,7 +171,7 @@ async function openTenantsView(page: Page): Promise<void> {
   );
 }
 
-/** Creates the prefix-isolation tenant with its first admin's CSR. */
+/** Creates the barrier-isolation tenant with its first admin's CSR. */
 async function createTenant(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Create Tenant" }).click();
   await expect(
@@ -180,7 +180,7 @@ async function createTenant(page: Page): Promise<void> {
   await page.locator("#tenant-id").fill(TENANT_ID);
   await page.locator("#tenant-name").fill(TENANT_NAME);
   await expect(page.getByTestId("create-tenant-isolation-select")).toHaveValue(
-    "prefix",
+    "barrier",
   );
   await page.getByTestId("create-tenant-admin-username").fill("acme-admin");
   await page.getByTestId("create-tenant-admin-kind-csr").click();
@@ -239,7 +239,7 @@ test("tenant rename round-trips through the server (UI ↔ live daemon)", async 
   expect(status).toBe(200);
   expect(body.id).toBe(TENANT_ID);
   expect(body.name).toBe(RENAMED);
-  expect(body.isolation_type).toBe("prefix");
+  expect(body.isolation_type).toBe("barrier");
 
   // Back on the list the tenant shows its new name.
   await page.getByRole("button", { name: "Back", exact: true }).click();
