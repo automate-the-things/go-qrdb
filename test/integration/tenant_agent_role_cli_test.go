@@ -546,25 +546,21 @@ func (c tenantAgentCase) agentDataFamilies() {
 		c.t.Fatalf("%sagent sql query of %s = %q, want %q", c.label(), key, out, value)
 	}
 
-	// Lease: grant one and revoke it. In the shared tenant it is also
-	// attached to a put (mvcc:put_with_lease) and a watch replays a put.
-	// An isolated tenant's database does not find a lease granted with
-	// --database ("lease not found"), and on raft a watch reaching a node
-	// that is not the database's replica is cancelled by the placement
-	// lookup instead of forwarded: both are routing defects of isolated
-	// tenants, not grants, so those two steps run in the shared tenant.
+	// Lease: grant one, attach it to a put (mvcc:put_with_lease) in the
+	// agent's database and revoke it. On raft a watch reaching a node that
+	// is not the database's replica is cancelled by the placement lookup
+	// instead of forwarded, so the watch replay runs in the shared tenant.
 	var lease leaseInfoDisplay
 	if out := agent("--output", "json", "lease", "grant", "--ttl", "60"); json.Unmarshal([]byte(out), &lease) != nil || lease.ID == 0 {
 		c.t.Fatalf("%sagent lease grant: %q", c.label(), out)
 	}
 	leaseID := fmt.Sprintf("%d", lease.ID)
+	leasedKey := "ta-leased-" + p
+	agent("kv", "put", leasedKey, "leased", "--lease-id", leaseID)
+	if out := agent("kv", "get", leasedKey); !strings.Contains(out, "leased") {
+		c.t.Fatalf("%sagent kv get %s = %q, want the leased value", c.label(), leasedKey, out)
+	}
 	if c.kind == "shared" {
-		leasedKey := "ta-leased-" + p
-		agent("kv", "put", leasedKey, "leased", "--lease-id", leaseID)
-		if out := agent("kv", "get", leasedKey); !strings.Contains(out, "leased") {
-			c.t.Fatalf("%sagent kv get %s = %q, want the leased value", c.label(), leasedKey, out)
-		}
-
 		var rev struct {
 			Revision int64 `json:"revision"`
 		}
