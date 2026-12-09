@@ -76,7 +76,7 @@ type TenantAgentBuiltInRoleError struct {
 }
 
 func (e *TenantAgentBuiltInRoleError) Error() string {
-	return "role: " + e.RoleID + ": a built-in role cannot be " + e.Op + " by a tenant-agent without the Admin role (tenant " + e.TenantID + ")"
+	return "role: " + e.RoleID + ": permission denied: a built-in role cannot be " + e.Op + " by a tenant-agent without the Admin role (tenant " + e.TenantID + ")"
 }
 
 // GrantExceedsHolderError is returned when a principal creates or updates a
