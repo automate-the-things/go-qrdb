@@ -1242,7 +1242,9 @@ func TestGate_WaitActivated_ReturnsAtOnceWhenActivated(t *testing.T) {
 }
 
 func TestGate_WaitActivated_ReturnsWhenTheLastMemberAdvertises(t *testing.T) {
-	store, kv := newLeaseStore(), newMemKV()
+	// The peers have recorded every feature in their ledgers, so the
+	// activation waits only on the last member's advertisement.
+	store, kv := newLeaseStore(), peersRecordedKV(t)
 	store.advertise(t, 2, "n2:7000", SupportedNames()...)
 	g := newGate(t, threeNodes())
 	require.NoError(t, g.Start(context.Background(), kv, store))
