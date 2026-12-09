@@ -76,7 +76,6 @@ type fakeRaftInfoSource struct {
 		shardID uint64
 		dataDir string
 	}
-	dedicated map[raftShardKey]bool
 	// placements, when set for a key, is the placement entry placementInfo
 	// reports — a multi-replica placement for the founding tests.
 	placements map[raftShardKey]*placement.Placement
@@ -96,13 +95,7 @@ func newFakeRaftInfoSource() *fakeRaftInfoSource {
 			shardID uint64
 			dataDir string
 		}),
-		dedicated: make(map[raftShardKey]bool),
 	}
-}
-
-// setDedicated marks (tenant, db) as opted into a per-tenant-KEY WAL.
-func (s *fakeRaftInfoSource) setDedicated(tenantID, db string) {
-	s.dedicated[raftShardKey{tenantID: tenantID, database: db}] = true
 }
 
 func (s *fakeRaftInfoSource) add(tenantID, db string, shardID uint64, dataRoot string) {
@@ -125,10 +118,6 @@ func (s *fakeRaftInfoSource) databaseInfo(tenantID, db string, _ bool) (uint64, 
 func (s *fakeRaftInfoSource) placementInfo(tenantID, db string) (*placement.Placement, bool, error) {
 	p, ok := s.placements[raftShardKey{tenantID: tenantID, database: db}]
 	return p, ok, nil
-}
-
-func (s *fakeRaftInfoSource) dedicatedWAL(tenantID, db string) bool {
-	return s.dedicated[raftShardKey{tenantID: tenantID, database: db}]
 }
 
 func (s *fakeRaftInfoSource) recordedIncarnation(_ context.Context, tenantID, db string) (string, bool, error) {
@@ -1038,13 +1027,12 @@ func newSharedTestHostAt(t *testing.T, hostDir string, sysBarrier *seal.StorageB
 	return host, mux
 }
 
-// TestRaftBackendFactory_DedicatedWAL_OptIn proves that a dedicated-raft database
-// that opted into a per-tenant-KEY WAL (4d Option C) gets a dedicated WAL store
-// opened under its tenant DataRoot, registered in the multiplex for its shard,
-// its snapshots routed to the tenant barrier, and the WAL unregistered+closed on
-// shard teardown. The on-disk WAL bytes must not contain plaintext (tenant-key
-// encrypted).
-func TestRaftBackendFactory_DedicatedWAL_OptIn(t *testing.T) {
+// TestRaftBackendFactory_DedicatedWAL_Lifecycle proves that a tenant database
+// gets a tenant-key WAL store opened under its tenant DataRoot, registered in
+// the multiplex for its shard, its snapshots routed to the tenant barrier, and
+// the WAL unregistered+closed on shard teardown. The on-disk WAL bytes must not
+// contain plaintext (tenant-key encrypted).
+func TestRaftBackendFactory_DedicatedWAL_Lifecycle(t *testing.T) {
 	host, mux := newSharedTestHostWithMux(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
@@ -1056,7 +1044,6 @@ func TestRaftBackendFactory_DedicatedWAL_OptIn(t *testing.T) {
 	dataRoot, tb := registerVolumeTenant(t, reg, "dw")
 	const shardID = uint64(2000)
 	src.add("dw", "app", shardID, dataRoot)
-	src.setDedicated("dw", "app")
 
 	svcs, err := f.Services(ctx, "dw", "app")
 	if err != nil {
@@ -1116,7 +1103,6 @@ func TestRaftBackendFactory_DedicatedWAL_PlaintextModeHost(t *testing.T) {
 	dataRoot, tb := registerVolumeTenant(t, reg, "pt")
 	const shardID = uint64(2100)
 	src.add("pt", "app", shardID, dataRoot)
-	src.setDedicated("pt", "app")
 
 	svcs, err := f.Services(ctx, "pt", "app")
 	if err != nil {
@@ -1157,7 +1143,6 @@ func TestRaftBackendFactory_SealTenant_StopsItsShardsOnly(t *testing.T) {
 		root       string
 	}{{"sa", "one", shardA1, rootA}, {"sa", "two", shardA2, rootA}, {"sb", "app", shardB, rootB}} {
 		src.add(d.tenant, d.db, d.shard, d.root)
-		src.setDedicated(d.tenant, d.db)
 		if _, err := f.Services(ctx, d.tenant, d.db); err != nil {
 			t.Fatalf("Services(%s/%s): %v", d.tenant, d.db, err)
 		}
@@ -1232,7 +1217,6 @@ func TestRaftBackendFactory_SealTenant_ShardRestartsAfterUnseal(t *testing.T) {
 	root, tb := registerVolumeTenant(t, reg, "ru")
 	const shardID = uint64(2300)
 	src.add("ru", "app", shardID, root)
-	src.setDedicated("ru", "app")
 	svcs, err := f.Services(ctx, "ru", "app")
 	if err != nil {
 		t.Fatalf("Services: %v", err)
@@ -1267,10 +1251,10 @@ func TestRaftBackendFactory_SealTenant_ShardRestartsAfterUnseal(t *testing.T) {
 	}
 }
 
-// A tenant's home group is placed DedicatedWAL, so its Raft log is written to a
-// WAL under the tenant's key and the host's shared WAL never holds an entry of
-// it. A database that did not opt in, on the same host, does land in the shared
-// WAL: that is what makes the empty answer for the home group meaningful.
+// A tenant's home group and any other database of the tenant have their Raft
+// log written to a WAL under the tenant's key, so the host's shared WAL never
+// holds an entry of either (row 1729). The tenant-key WAL of the plain database
+// does hold its entry: that is what makes the empty answer meaningful.
 func TestRaftBackendFactory_HomeGroup_SharedWALHoldsNoEntry(t *testing.T) {
 	hostDir := t.TempDir()
 	sysBarrier := newTestSystemBarrier(t)
@@ -1281,10 +1265,9 @@ func TestRaftBackendFactory_HomeGroup_SharedWALHoldsNoEntry(t *testing.T) {
 		volTestLogger(), WithMultiplexLogDB(mux))
 
 	ctx := context.Background()
-	root, _ := registerVolumeTenant(t, reg, "hg")
+	root, tb := registerVolumeTenant(t, reg, "hg")
 	const homeShard, sharedShard = uint64(2400), uint64(2401)
 	src.add("hg", database.TenantHomeName, homeShard, root)
-	src.setDedicated("hg", database.TenantHomeName)
 	src.add("hg", "plain", sharedShard, root)
 	for _, name := range []string{database.TenantHomeName, "plain"} {
 		svcs, err := f.Services(ctx, "hg", name)
@@ -1332,14 +1315,32 @@ func TestRaftBackendFactory_HomeGroup_SharedWALHoldsNoEntry(t *testing.T) {
 	if held[homeShard] {
 		t.Fatalf("the shared host WAL holds an entry of the tenant's home group (shard %d)", homeShard)
 	}
-	if !held[sharedShard] {
-		t.Fatalf("the shared WAL holds no entry of the non-dedicated database (shard %d): the check proves nothing", sharedShard)
+	if held[sharedShard] {
+		t.Fatalf("the shared host WAL holds an entry of the tenant's database %q (shard %d)", "plain", sharedShard)
+	}
+	// Control: the entries the shared WAL lacks are on the tenant-key WAL,
+	// so an empty answer above is not a WAL that records nothing.
+	tenantWAL, err := waldb.Open(filepath.Join(root, "databases", "plain", dedicatedWALSubdir), waldb.WithBarrier(tb.Barrier().EpochBarrier()))
+	if err != nil {
+		t.Fatalf("reopen the tenant-key WAL of %q: %v", "plain", err)
+	}
+	t.Cleanup(func() { _ = tenantWAL.Close() })
+	tenantInfos, err := tenantWAL.ListNodeInfo()
+	if err != nil {
+		t.Fatalf("ListNodeInfo on the tenant-key WAL: %v", err)
+	}
+	onTenantWAL := false
+	for _, ni := range tenantInfos {
+		onTenantWAL = onTenantWAL || ni.ShardID == sharedShard
+	}
+	if !onTenantWAL {
+		t.Fatalf("the tenant-key WAL holds no entry of %q (shard %d): the check proves nothing", "plain", sharedShard)
 	}
 }
 
 // TestRaftBackendFactory_DedicatedWAL_NoMuxRefusesToStart proves that when no
-// multiplex LogDB is wired a dedicated-WAL requirement is refused, not
-// ignored: the shard does not start, is not cached, and no WAL directory is
+// multiplex LogDB is wired a tenant shard is refused, not started on the node
+// WAL: the shard does not start, is not cached, and no WAL directory is
 // created. Its log is never written under the node key instead.
 func TestRaftBackendFactory_DedicatedWAL_NoMuxRefusesToStart(t *testing.T) {
 	f, reg, src := newRaftFactory(t) // no WithMultiplexLogDB
@@ -1347,7 +1348,6 @@ func TestRaftBackendFactory_DedicatedWAL_NoMuxRefusesToStart(t *testing.T) {
 	dataRoot, _ := registerVolumeTenant(t, reg, "nm")
 	const shardID = uint64(2100)
 	src.add("nm", "app", shardID, dataRoot)
-	src.setDedicated("nm", "app")
 
 	_, err := f.Services(ctx, "nm", "app")
 	var unavailable *database.TenantWALUnavailableError
@@ -1366,11 +1366,12 @@ func TestRaftBackendFactory_DedicatedWAL_NoMuxRefusesToStart(t *testing.T) {
 	}
 }
 
-// TestRaftBackendFactory_DedicatedWAL_NotOptedIn proves that with a multiplex
-// wired, a database that did NOT opt in keeps using the shared WAL: the shard is
-// not registered as dedicated and no per-shard WAL directory is created. This is
-// the Route-A default that must stay byte-identical.
-func TestRaftBackendFactory_DedicatedWAL_NotOptedIn(t *testing.T) {
+// TestRaftTenantDatabase_LogOnTenantWAL proves that a tenant database group
+// with no opt-in of any kind writes its Raft log to a WAL under the tenant's
+// key (row 1729): the shard is registered in the multiplex with the tenant's
+// barrier, the WAL lives under the database's directory, and the bytes on
+// disk hold no plaintext.
+func TestRaftTenantDatabase_LogOnTenantWAL(t *testing.T) {
 	host, mux := newSharedTestHostWithMux(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
@@ -1379,27 +1380,37 @@ func TestRaftBackendFactory_DedicatedWAL_NotOptedIn(t *testing.T) {
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
-	dataRoot, _ := registerVolumeTenant(t, reg, "no")
+	dataRoot, tb := registerVolumeTenant(t, reg, "no")
 	const shardID = uint64(2200)
-	src.add("no", "app", shardID, dataRoot) // not setDedicated
+	src.add("no", "app", shardID, dataRoot) // an ordinary database: no opt-in exists
 
-	if _, err := f.Services(ctx, "no", "app"); err != nil {
+	svcs, err := f.Services(ctx, "no", "app")
+	if err != nil {
 		t.Fatalf("Services: %v", err)
 	}
-	if mux.IsDedicated(shardID) {
-		t.Fatalf("non-opted-in shard must NOT be registered as dedicated")
+	if !mux.IsDedicated(shardID) {
+		t.Fatalf("shard %d of an ordinary tenant database is not on a tenant-key WAL", shardID)
 	}
-	if b := mux.BarrierForShard(shardID); b != nil {
-		t.Fatalf("non-opted-in shard must resolve a nil per-shard barrier (got %v)", b)
+	if got := mux.BarrierForShard(shardID); got != tb.Barrier().EpochBarrier() {
+		t.Fatalf("shard %d resolves a barrier other than the tenant's", shardID)
 	}
-	walDir := filepath.Join(dataRoot, "databases", "app", "wal")
-	if _, err := os.Stat(walDir); !os.IsNotExist(err) {
-		t.Fatalf("non-opted-in shard must NOT create a dedicated WAL dir (err=%v)", err)
+	walDir := filepath.Join(dataRoot, "databases", "app", dedicatedWALSubdir)
+	if fi, err := os.Stat(walDir); err != nil || !fi.IsDir() {
+		t.Fatalf("expected the tenant-key WAL dir %q: %v", walDir, err)
 	}
+	const secret = "TENANT-WAL-EVERYWHERE-1729"
+	if err := svcs.KV.Put(ctx, "k", []byte(secret)); err != nil {
+		t.Fatalf("KV.Put: %v", err)
+	}
+	if err := f.Close("no", "app"); err != nil {
+		t.Fatalf("Close shard: %v", err)
+	}
+	assertPlaintextAbsent(t, walDir, []byte(secret))
 }
 
 // TestOpenAndRegisterDedicatedWAL_Refusals exercises every branch of
-// openAndRegisterDedicatedWAL: opt-out returns no WAL and no error; no
+// openAndRegisterDedicatedWAL: a good barrier and directory open and register
+// the WAL; no
 // multiplex, an absent or sealed barrier, a WAL-open failure and a duplicate
 // registration each return a TenantWALUnavailableError, with the cause named,
 // and leave no dedicated WAL registered.
@@ -1414,7 +1425,7 @@ func TestOpenAndRegisterDedicatedWAL_Refusals(t *testing.T) {
 
 	refused := func(t *testing.T, f *RaftBackendFactory, shardID uint64, dir string, tb *seal.TenantBarrier) error {
 		t.Helper()
-		got, err := f.openAndRegisterDedicatedWAL("fb", "a", shardID, dir, tb, true)
+		got, err := f.openAndRegisterDedicatedWAL("fb", "a", shardID, dir, tb)
 		var unavailable *database.TenantWALUnavailableError
 		if got != nil || !errors.As(err, &unavailable) || unavailable.TenantID != "fb" || unavailable.ShardID != shardID {
 			t.Fatalf("openAndRegisterDedicatedWAL = %v, %v; want no WAL and a TenantWALUnavailableError for fb/%d", got, err, shardID)
@@ -1422,9 +1433,16 @@ func TestOpenAndRegisterDedicatedWAL_Refusals(t *testing.T) {
 		return err
 	}
 
-	// Not opted in: nothing to open, nothing refused.
-	if got, err := f.openAndRegisterDedicatedWAL("fb", "a", 3000, dir, tb, false); got != nil || err != nil {
-		t.Fatalf("opt-out = %v, %v; want nil, nil", got, err)
+	// Every shard opens: the happy path returns the registered WAL.
+	opened, err := f.openAndRegisterDedicatedWAL("fb", "a", 3000, t.TempDir(), tb)
+	if opened == nil || err != nil {
+		t.Fatalf("open = %v, %v; want a registered WAL", opened, err)
+	}
+	if !mux.IsDedicated(3000) {
+		t.Fatalf("opened shard 3000 is not registered in the multiplex")
+	}
+	if wal, ok := mux.Unregister(3000); ok {
+		_ = wal.Close()
 	}
 
 	// No multiplex wired.

@@ -28,7 +28,7 @@
     EnableEncryptionRequest,
     SealMode,
   } from "@qrdb/sdk";
-  import { TransportError } from "@qrdb/sdk";
+  import { DEFAULT_TENANT_ISOLATION_TYPE, TransportError } from "@qrdb/sdk";
   import type { Column, RowClickEvent } from "../../components/core/DataTable/types.ts";
   import { onMount } from "svelte";
   import {
@@ -79,10 +79,9 @@
   // Create form fields
   let newTenantId: string = $state("");
   let newTenantName: string = $state("");
-  // Default to prefix isolation: it works without a configured volume pool.
-  // Barrier-isolation tenants require storage.volume_pools to be configured on
-  // the daemon and are an advanced, deployment-specific choice.
-  let newTenantIsolationType = $state<TenantIsolationType>("prefix");
+  // Default to barrier isolation, as the server does when no type is given:
+  // every tenant has its own isolated store.
+  let newTenantIsolationType = $state<TenantIsolationType>(DEFAULT_TENANT_ISOLATION_TYPE);
   // Opt a dedicated-isolation tenant into the system-managed auto-unseal
   // key-management mode (entitlement-gated). Defaults to false (the secure
   // self-managed mode). Only meaningful for barrier/volume/raft isolation.
@@ -136,8 +135,7 @@
     label: string;
     description: string;
   }[] = [
-    { id: "prefix", label: "prefix — namespace prefix only", description: "Shared-store namespace key prefix only. No extra crypto layer." },
-    { id: "barrier", label: "barrier — namespace prefix + encryption barrier", description: "Namespace prefix plus a per-tenant encryption barrier. Requires a daemon volume pool." },
+    { id: "barrier", label: "barrier — own store + encryption barrier", description: "The tenant's own isolated store under its own encryption barrier. The default." },
     { id: "volume", label: "volume — dedicated data volume (+ barrier)", description: "Dedicated filesystem data root per tenant. Dedicated-storage tier; requires a daemon volume pool." },
     { id: "raft", label: "raft — dedicated Raft group per database", description: "Dedicated Raft group per database on a dedicated data root. Dedicated-storage tier; multi-node replication ships: replicas are placed across cluster nodes (RF configurable)." },
   ] as const;
@@ -151,16 +149,15 @@
 
   /**
    * True only for the dedicated-storage isolation tiers (volume/raft) that
-   * place data on a named volume pool. Barrier isolation shares the
-   * daemon's default store; prefix isolation is shared-store only. The
-   * server ignores volume_pool for either.
+   * place data on a named volume pool. A barrier tenant's store is placed
+   * by the daemon; the server refuses volume_pool for it.
    */
   let isVolumePoolEligible = $derived(
     newTenantIsolationType === "volume" || newTenantIsolationType === "raft",
   );
 
   // Clear the pool field whenever the isolation type moves away from
-  // volume/raft so a stale value can never be submitted for prefix/barrier
+  // volume/raft so a stale value can never be submitted for barrier
   // (mirrors the CLI's validation instead of relying solely on the server's
   // typed rejection).
   $effect(() => {
@@ -338,18 +335,16 @@
     {
       id: "isolationType",
       header: "Isolation",
-      accessor: (row: TenantInfo) => row.isolationType ?? "prefix",
+      accessor: (row: TenantInfo) => row.isolationType ?? DEFAULT_TENANT_ISOLATION_TYPE,
       sortable: true,
       render: (value: unknown) => {
         switch (value) {
-          case "barrier":
-            return `<span class="badge badge-secondary badge-sm">barrier</span>`;
           case "volume":
             return `<span class="badge badge-accent badge-sm">volume</span>`;
           case "raft":
             return `<span class="badge badge-primary badge-sm">raft</span>`;
           default:
-            return `<span class="badge badge-info badge-sm">prefix</span>`;
+            return `<span class="badge badge-secondary badge-sm">barrier</span>`;
         }
       },
     },
@@ -414,9 +409,8 @@
   function handleCreate(): void {
     newTenantId = "";
     newTenantName = "";
-    // Default to prefix isolation: it works without a configured volume pool.
-    // Barrier isolation requires storage.volume_pools on the daemon.
-    newTenantIsolationType = "prefix";
+    // Barrier isolation is the default, as on the server.
+    newTenantIsolationType = DEFAULT_TENANT_ISOLATION_TYPE;
     newTenantBarrierAutoUnseal = false;
     newTenantVolumePool = "";
     // Re-read the pool catalog the next time the pool field is shown.

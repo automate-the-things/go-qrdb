@@ -750,16 +750,13 @@ func TestGRPC_TenantUpdateEntitlements_SQLiteVFS(t *testing.T) {
 
 	resp, err := client.TenantUpdateEntitlements(context.Background(), &pb.TenantUpdateEntitlementsRequest{
 		Id:           "acme",
-		Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true, AllowDedicatedWal: true},
+		Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !resp.GetEntitlements().GetAllowSqliteVfs() {
 		t.Errorf("expected AllowSqliteVfs true, got %+v", resp.GetEntitlements())
-	}
-	if !resp.GetEntitlements().GetAllowDedicatedWal() {
-		t.Errorf("expected AllowDedicatedWal true, got %+v", resp.GetEntitlements())
 	}
 }
 
