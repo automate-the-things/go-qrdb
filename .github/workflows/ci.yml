@@ -3759,6 +3759,58 @@ jobs:
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: scripts/ci-image.sh prune 24
 
+
+  # #2155 (Tenant 14:20Z): the integration suite once on arm64, on GitHub's
+  # hosted ubuntu-24.04-arm runner (free on a public repository), for the
+  # arm64-release row. It runs every feature `make -s
+  # print-integration-features` lists, in one job, through the same
+  # `make integration-test-features IT_FEATURES_IN=image` the amd64 jobs run.
+  # docker-build's image is amd64, so the job builds its own integration
+  # image natively (no IT_PREBUILT: integration-test runs docker-build-it).
+  # Triggered as integration-features is (push to main, a ci:full PR with
+  # integration inputs, merge_group, schedule), for a same-repository head
+  # only. Informational: it is in no `needs:` of CI Gate or failure-issue,
+  # no required check list and no ruleset, so a red arm64 run blocks nothing.
+  integration-arm64:
+    name: Integration (arm64, hosted)
+    runs-on: ubuntu-24.04-arm   # #2155: the standard GitHub-hosted arm64 image, free on a public repository; no self-hosted runner
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'ci:full') && github.event.pull_request.head.repo.full_name == github.repository)) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false') && !github.event.pull_request.draft }}   # as integration-features (ruling 214, v1.76), same-repository heads only; no docker-build image
+    needs: [preflight]
+    timeout-minutes: 360
+    env:
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-arm64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: masked before any step that builds can print one. This
+      # job reads no registry from vars or secrets.
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - name: Free the runner's disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Integration tests (arm64, every feature)
+        run: |
+          uname -m
+          features=$(make -s print-integration-features | tr '\n' ' ')
+          make integration-test-features IT_FEATURES="$features" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT"
+
+      # integration-test downs its own stack; this covers a cancelled job.
+      - name: Tear down (arm64)
+        if: always()
+        run: make docker-down-it IT_PROJECT="$IT_PROJECT"
   # #1749 (Tenant order (d)): the multi-node suites, three self-spawned
   # nodes that form a Raft cluster (clustering) and prove it holds
   # (cluster-verification), run on every pull request, in the code tier, so
