@@ -761,7 +761,7 @@ func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
 	// with no_application_protocol, alert 120) is logged with both lists.
 	next := cfg.GetConfigForClient
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		if !slices.ContainsFunc(hello.SupportedProtos, func(p string) bool { return wire.Accepts(p) }) {
+		if !slices.ContainsFunc(hello.SupportedProtos, wire.Accepts) {
 			slog.Warn("quic: refusing a peer that offers no supported ALPN protocol",
 				slog.Any("offered", hello.SupportedProtos),
 				slog.Any("supported", wire.Protocols),
