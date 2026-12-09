@@ -112,6 +112,11 @@ export const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 /** Mock state that controls binding responses. */
 export interface MockState {
   isFirstRun: boolean;
+  /**
+   * The caller's own effective permissions RoleBinding.ListOwnPermissions
+   * returns (the my-permissions page); absent, a default admin's set.
+   */
+  ownPermissions?: Array<{ name: string; resource: string; action: string; scope: string }>;
   wizardState: Record<string, unknown> | null;
   configInitialized: boolean;
   /**
@@ -2578,6 +2583,16 @@ let authFactorSetVersion = 0;
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
           },
+          ListOwnPermissions: async () => {
+            maybeReject("RoleBinding.ListOwnPermissions");
+            return (
+              getState().ownPermissions ?? [
+                { name: "kv:get", resource: "kv", action: "get", scope: "self" },
+                { name: "kv:put", resource: "kv", action: "put", scope: "self" },
+                { name: "tenants:list", resource: "tenants", action: "list", scope: "cross" },
+              ]
+            );
+          },
         },
         // Mirrors the server's /v1/abac/policies semantics: a duplicate name
         // conflicts, a missing one is not found, an update keeps created.
@@ -3638,8 +3653,15 @@ let authFactorSetVersion = 0;
             if (!t) throw new Error(`tenant "${tenantId}" not found`);
             if (req?.name) t.name = req.name;
             if (req?.isolation_type) t.isolation_type = req.isolation_type;
-            if (req?.description !== undefined && req.description !== null) t.description = req.description;
-            if (req?.metadata !== undefined) t.metadata = req.metadata;
+            // As the server: "" and {} clear, and a cleared field is absent.
+            if (req?.description !== undefined && req.description !== null) {
+              if (req.description === "") delete t.description;
+              else t.description = req.description;
+            }
+            if (req?.metadata !== undefined && req.metadata !== null) {
+              if (Object.keys(req.metadata).length === 0) delete t.metadata;
+              else t.metadata = { ...req.metadata };
+            }
             if (req?.status !== undefined) {
               // pkg/tenant/status.go: active->suspended|disabled,
               // suspended->active|disabled, disabled->active.

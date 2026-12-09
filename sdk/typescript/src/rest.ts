@@ -205,6 +205,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -2391,6 +2392,13 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
+            },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ permissions?: PermissionInfo[] | null }>(
+                    '/permissions/own',
+                );
+                return resp.permissions ?? [];
             },
         };
     }
