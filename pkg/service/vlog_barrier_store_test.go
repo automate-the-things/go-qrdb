@@ -674,7 +674,7 @@ func TestLogService_ReadsABarrierTenantsAuditInstanceWhereItsLoggerWrites(t *tes
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
 		"vault": {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
-	auditResolver := NewSystemShardAuditResolver(system, 1, lookup)
+	auditResolver := NewSystemShardAuditResolver(system, 1, lookup, nil)
 	logResolver := NewSystemShardLogResolver(system, 1, lookup,
 		&fakeLogGroups{host: home, homes: map[string]uint64{"vault": 9}})
 	logger := NewReplicatedLogger(auditResolver)
@@ -739,7 +739,7 @@ func TestLogService_SealedBarrierTenantKeepsItsAuditTrailOnTheSystemShard(t *tes
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
 		"vault": {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
-	auditResolver := NewSystemShardAuditResolver(system, 1, lookup)
+	auditResolver := NewSystemShardAuditResolver(system, 1, lookup, nil)
 	logResolver := NewSystemShardLogResolver(system, 1, lookup,
 		&fakeLogGroups{sealed: map[string]bool{"vault": true}})
 	logger := NewReplicatedLogger(auditResolver)
@@ -1005,7 +1005,7 @@ func TestDatabaseService_DropOfADedicatedTenantNeedsNoLogWork(t *testing.T) {
 			svc := dbs.(*DatabaseService)
 			shard, calls := untouchedSystemShard()
 			lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{info.ID: info}}
-			resolver := NewSystemShardAuditResolver(shard, 1, lookup)
+			resolver := NewSystemShardAuditResolver(shard, 1, lookup, nil)
 			logs, err := NewLogService(LogServiceConfig{Resolver: resolver, AuditResolver: resolver, Databases: noDatabases(t)})
 			if err != nil {
 				t.Fatalf("NewLogService: %v", err)
