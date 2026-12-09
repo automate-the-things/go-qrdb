@@ -42,7 +42,7 @@ func TestNewRealRegistration_OpenRegistersAndTheRestAreClosed(t *testing.T) {
 		t.Fatalf("account = %+v, %v; want the registered, active account", u, err)
 	}
 
-	for _, tid := range []string{servicetest.RegistrationInviteOnlyTenant, servicetest.RegistrationUnknownTenant} {
+	for _, tid := range []string{servicetest.RegistrationInviteOnlyTenant, servicetest.RegistrationUnknownTenant, servicetest.RegistrationSystemTenant} {
 		_, err := reg.Service.Register(ctx, &service.RegistrationRequest{
 			TenantID: tid, Username: "bob", CSRPEM: []byte(servicetest.RegistrationCSR(t)),
 		})

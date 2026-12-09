@@ -73,3 +73,30 @@ func TestUnixRT_Register_AnInviteOnlyTenantIsRefusedAsAnUnknownOne(t *testing.T)
 		t.Fatalf("invite_only tenant has account %+v after a refused Register", u)
 	}
 }
+
+// TestUnixRT_Register_TheSystemTenantIsRefusedAsAnUnknownOne: over the unix
+// socket the system tenant is always invite-only (ruling 1873 item 461), even
+// with a record that says open and a node default of open.
+func TestUnixRT_Register_TheSystemTenantIsRefusedAsAnUnknownOne(t *testing.T) {
+	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeOpen)
+	tr, cleanup := startAuthServer(t, unixserver.WithRegistration(reg.Service))
+	defer cleanup()
+	register := func(tenantID string) error {
+		_, err := tr.Register(context.Background(), &transport.RegisterRequest{
+			TenantID: tenantID, Username: "alice", CSRPEM: servicetest.RegistrationCSR(t),
+		})
+		return err
+	}
+	system := register(servicetest.RegistrationSystemTenant)
+	unknown := register(servicetest.RegistrationUnknownTenant)
+	if system == nil || !strings.Contains(system.Error(), "registration is closed") {
+		t.Fatalf("system: err = %v, want the registration-closed refusal", system)
+	}
+	if unknown == nil || system.Error() != unknown.Error() {
+		t.Fatalf("system = %v, unknown = %v; want the same answer", system, unknown)
+	}
+	ctx := tenant.WithTenantID(context.Background(), servicetest.RegistrationSystemTenant)
+	if u, err := reg.Users.GetUserByUsername(ctx, servicetest.RegistrationSystemTenant, "alice"); err == nil {
+		t.Fatalf("system tenant has account %+v after a refused Register", u)
+	}
+}

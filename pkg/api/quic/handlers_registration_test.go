@@ -97,6 +97,27 @@ func TestHandleRegister_AnInviteOnlyTenantIsRefusedAsAnUnknownOne(t *testing.T) 
 	}
 }
 
+// TestHandleRegister_TheSystemTenantIsRefusedAsAnUnknownOne: the system
+// tenant is always invite-only (ruling 1873 item 461), even with a record
+// that says open and a node default of open.
+func TestHandleRegister_TheSystemTenantIsRefusedAsAnUnknownOne(t *testing.T) {
+	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeOpen)
+	srv := newRegistrationQUICServer(reg.Service)
+	system := registerOverQUIC(t, srv, servicetest.RegistrationSystemTenant, "alice")
+	unknown := registerOverQUIC(t, srv, servicetest.RegistrationUnknownTenant, "alice")
+	if !errors.Is(system.err, service.ErrRegistrationClosed) {
+		t.Fatalf("system: err = %v, want ErrRegistrationClosed", system.err)
+	}
+	if system.status != unknown.status || system.body != unknown.body {
+		t.Fatalf("system = %d %q, unknown = %d %q; want the same answer",
+			system.status, system.body, unknown.status, unknown.body)
+	}
+	ctx := tenant.WithTenantID(context.Background(), servicetest.RegistrationSystemTenant)
+	if u, err := reg.Users.GetUserByUsername(ctx, servicetest.RegistrationSystemTenant, "alice"); err == nil {
+		t.Fatalf("system tenant has account %+v after a refused Register", u)
+	}
+}
+
 func TestHandleRegister_AnOpenTenantCreatesTheAccount(t *testing.T) {
 	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeInviteOnly)
 	ans := registerOverQUIC(t, newRegistrationQUICServer(reg.Service), servicetest.RegistrationOpenTenant, "alice")

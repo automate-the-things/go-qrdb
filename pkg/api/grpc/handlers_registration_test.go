@@ -93,6 +93,28 @@ func TestGRPC_Register_AnInviteOnlyTenantIsRefusedAsAnUnknownOne(t *testing.T) {
 	}
 }
 
+// TestGRPC_Register_TheSystemTenantIsRefusedAsAnUnknownOne: the system tenant
+// is always invite-only (ruling 1873 item 461), even with a record that says
+// open and a node default of open.
+func TestGRPC_Register_TheSystemTenantIsRefusedAsAnUnknownOne(t *testing.T) {
+	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeOpen)
+	client := startRegistrationServer(t, reg.Service)
+	_, err := registerOverGRPC(t, client, servicetest.RegistrationSystemTenant, "alice")
+	system := refusal(t, err)
+	_, err = registerOverGRPC(t, client, servicetest.RegistrationUnknownTenant, "alice")
+	unknown := refusal(t, err)
+	if system.Code() != codes.PermissionDenied {
+		t.Fatalf("system: code = %s, want PermissionDenied", system.Code())
+	}
+	if system.Code() != unknown.Code() || system.Message() != unknown.Message() {
+		t.Fatalf("system = %v, unknown = %v; want the same answer", system, unknown)
+	}
+	ctx := tenant.WithTenantID(context.Background(), servicetest.RegistrationSystemTenant)
+	if u, err := reg.Users.GetUserByUsername(ctx, servicetest.RegistrationSystemTenant, "alice"); err == nil {
+		t.Fatalf("system tenant has account %+v after a refused Register", u)
+	}
+}
+
 func TestGRPC_Register_AnOpenTenantCreatesTheAccount(t *testing.T) {
 	reg := servicetest.NewRealRegistration(t, tenant.RegistrationModeInviteOnly)
 	resp, err := registerOverGRPC(t, startRegistrationServer(t, reg.Service), servicetest.RegistrationOpenTenant, "alice")
