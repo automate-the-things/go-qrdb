@@ -14,6 +14,7 @@ The cluster engine and database system for every project in the stack: embedded,
 ## Complete
 
 - **key-value** — KV, MVCC revisions, consistency levels, compaction — [docs/key-value/](docs/key-value/) — done
+- **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **transactions** — CAS transactions, atomic batches, file import — [docs/transactions/](docs/transactions/) — done
 - **guarded-swap** — `sdk.GuardedSwap` — [docs/guarded-swap/](docs/guarded-swap/) — done
 - **storage-compare-and-swap** — `CompareAndSwap` on the `Storage` interface; atomic file-engine guarded writes — [#649](../../issues/649), [#632](../../issues/632), [docs/guarded-swap/](docs/guarded-swap/) — done
@@ -22,6 +23,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **distributed-locks** — locks with fencing tokens — [docs/distributed-locks/](docs/distributed-locks/) — done
 - **coordination** — the SDK coordination surface — [docs/coordination/](docs/coordination/) — done
 - **secondary-indexes** — indexes, query planner, DAO aggregations — [docs/secondary-indexes/](docs/secondary-indexes/) — done
+- **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **numeric-index-ranges** — numeric RANGE plans order numerically — [#35](../../issues/35), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **full-text-search** — inverted index under `qrdb_fts` — [docs/full-text-search/](docs/full-text-search/) — done
 - **collections** — document collections and ID strategies — [docs/collections/](docs/collections/) — done
@@ -30,9 +32,11 @@ The cluster engine and database system for every project in the stack: embedded,
 - **vectors** — vector namespaces, k-NN and hybrid search — [docs/vectors/](docs/vectors/) — done
 - **time-series** — metrics, aggregation, retention — [docs/time-series/](docs/time-series/) — done
 - **embeddings** — text-to-vector provider proxy — [docs/embeddings/](docs/embeddings/) — done
+- **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **rag** — chunking, ingestion, semantic retrieval — [docs/rag/](docs/rag/) — done
 - **etcd-compatibility** — per-database etcd v3 endpoints — [docs/etcd-compatibility/](docs/etcd-compatibility/) — done
 - **databases** — multi-database lifecycle — [docs/databases/](docs/databases/) — done
+- **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **storage-engines** — file, memory, pebble, namespace and go-objstore backends, selected by configuration — [docs/storage-engines/](docs/storage-engines/) — done
 - **volume-pools** — named volume pools — [docs/volume-pools/](docs/volume-pools/) — done
 - **backup-restore** — snapshots, verification, selective restore — [docs/backup-restore/](docs/backup-restore/) — done
@@ -47,12 +51,15 @@ The cluster engine and database system for every project in the stack: embedded,
 - **ci-actionlint** — `make lint` runs actionlint — [#636](../../issues/636), [docs/release/](docs/release/) — done
 - **port-reservation-package** — the shared port-reservation package — [#306](../../issues/306), [docs/api-server/](docs/api-server/) — done
 - **api-server** — the unified multi-protocol server — [docs/api-server/](docs/api-server/) — done
+- **webtransport-session** — WebTransport sessions (draft-ietf-webtrans-http3-16) on the REST HTTP/3 listener behind an authenticated, tenant-bound CONNECT route — [#1244](../../issues/1244), [docs/api-server/](docs/api-server/) — done
 - **request-context-dpop** — DPoP proof, method and URI in the request context — [#646](../../issues/646), [docs/api-server/](docs/api-server/) — done
 - **replica-forwarding** — forward to the replica leader on every transport — [docs/replica-forwarding/](docs/replica-forwarding/) — done
 - **barrier-seal** — the at-rest barrier, strategies, per-node keys — [docs/barrier-seal/](docs/barrier-seal/) — done
+- **seal-store-transports** — seal store data and management verbs are embedded-only and every remote transport refuses them; seal and unseal stay on every transport; permissions on all six transports (owner ruling 1234) — [#1647](../../issues/1647), PR [#1687](../../pulls/1687), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **sealed-mode-serving** — adopt the go-quicraft release candidate, with sealed-mode serving — [#659](../../issues/659), PR [#695](../../pulls/695), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **seal-pause-resume** — seal pauses every shard the node hosts; unseal resumes them — PR [#695](../../pulls/695), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **shamir-custody** — Security Officers, M-of-N shares, rekey — [docs/shamir-custody/](docs/shamir-custody/) — done
+- **webui-recovery-keys** — the seal manager generates and deletes recovery keys — [#1898](../../issues/1898), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **ceremony** — the initialization ceremony and share lifecycle — [docs/ceremony/](docs/ceremony/) — done
 - **firstboot** — system tenant, built-in roles, platform admin — [docs/firstboot/](docs/firstboot/) — done
 - **trust-bootstrap** — the client-side CA trust command shape — [docs/trust-bootstrap/](docs/trust-bootstrap/) — done
@@ -62,17 +69,25 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-dek** — the per-tenant DEK keyring — [docs/tenant-dek/](docs/tenant-dek/) — done
 - **hardware-crypto-seams** — every key, signing and encryption need is a composer-supplied seam with a software default — [#912](../../issues/912), [docs/barrier-seal/](docs/barrier-seal/), [docs/key-wrapping/](docs/key-wrapping/), [docs/tenant-dek/](docs/tenant-dek/), [docs/certificate-authority/](docs/certificate-authority/), [docs/clustering/](docs/clustering/), [docs/volume-pools/](docs/volume-pools/), [docs/auth-factors/](docs/auth-factors/), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
 - **identity-rbac** — users, roles, the RBAC PDP — [docs/identity-rbac/](docs/identity-rbac/) — done
+- **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **identity-hydrator** — `WithIdentityHydrator`; the login Subject is the immutable user id — [#670](../../issues/670), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **embedded-explicit-identity** — `Node.ServiceContext` and `Node.DelegatedContext`: an embedded call carries an explicitly presented identity, a tenant delegation verified on every call — [#873](../../issues/873), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **user-password-self-scope** — the User role holds self-scoped `passwords:write` and `passwords:delete` — [docs/auth/](docs/auth/) — done
 - **role-delete-cascade** — deleting a role removes it from every holder — [#697](../../issues/697), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **sdk-abac-condition-parser** — sdk/go type and constructor aliases for the ABAC condition parser, so consumers validate conditions with the server's own parser — [docs/auth/](docs/auth/) — done
 - **auth-factors** — the `Factor` framework, PIN custody — [docs/auth-factors/](docs/auth-factors/) — done
+- **webui-auth-factors** — the auth factors page enrols and manages factors — [#1897](../../issues/1897), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **audit** — compliance audit logging and query — [docs/audit/](docs/audit/) — done
+- **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **rate-limit** — per-permission throttling on every transport — [docs/rate-limit/](docs/rate-limit/) — done
 - **attested-caller** — the attested-caller gate — [docs/attested-caller/](docs/attested-caller/) — done
 - **multi-tenancy** — isolation ladder, quotas, per-tenant barriers — [docs/multi-tenancy/](docs/multi-tenancy/) — done
+- **webui-tenant-metadata** — tenant detail shows and edits description and metadata — [#1890](../../issues/1890), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-tenant-barrier-status** — the tenants page seals tenant barriers, shows status and lists deleted tenants — [#1891](../../issues/1891), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **typescript-sdk** — the `@qrdb/sdk` TypeScript client — [docs/typescript-sdk/](docs/typescript-sdk/) — done
+- **desktop-gui** — the Wails desktop application — [docs/desktop-gui/](docs/desktop-gui/) — done
 - **protected-memory** — `RetrieveCredential` and secret DTOs; key material across the `EncryptionBarrier`; unseal shares; zeroizable entity field — [#22](../../issues/22), [#145](../../issues/145), [#79](../../issues/79), [#633](../../issues/633), PR [#681](../../pulls/681), [docs/barrier-seal/](docs/barrier-seal/), [docs/credentials/](docs/credentials/) — done
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — done
 - **tenant-undo-id-reuse** — an undone tenant create leaves an undone tombstone; the ID is reusable once every serving node has acknowledged its cleanup — [#774](../../issues/774), [docs/multi-tenancy/](docs/multi-tenancy/) — done
@@ -121,31 +136,16 @@ The cluster engine and database system for every project in the stack: embedded,
 - **strict-tenant-isolation** — a home store per strict tenant; per-node tenant barrier init — [#683](../../issues/683), [docs/multi-tenancy/](docs/multi-tenancy/) — open
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
-- **desktop-gui** — the Wails desktop application — [docs/desktop-gui/](docs/desktop-gui/) — in progress
 - **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-tenant-metadata** — tenant detail shows and edits description and metadata — [#1890](../../issues/1890), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-tenant-barrier-status** — the tenants page seals tenant barriers, shows status and lists deleted tenants — [#1891](../../issues/1891), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-delegation-policies** — tenant detail manages delegation policies — [#1896](../../issues/1896), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-auth-factors** — the auth factors page enrols and manages factors — [#1897](../../issues/1897), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-recovery-keys** — the seal manager generates and deletes recovery keys — [#1898](../../issues/1898), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webtransport-session** — WebTransport sessions (draft-ietf-webtrans-http3-16) on the REST HTTP/3 listener behind an authenticated, tenant-bound CONNECT route — [#1244](../../issues/1244), [docs/api-server/](docs/api-server/) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance` (owner ruling 1234); it never gates a release — [#1708](../../issues/1708) — in progress
-- **seal-store-transports** — seal store data and management verbs are embedded-only and every remote transport refuses them; seal and unseal stay on every transport; permissions on all six transports (owner ruling 1234) — [#1647](../../issues/1647), PR [#1687](../../pulls/1687), [docs/barrier-seal/](docs/barrier-seal/) — in progress
 - **tenant-first-admin** — a tenant exists only with its first Admin bound: every path that creates a tenant binds its first Admin in the same atomic step or creates nothing, so no tenant is left with nobody who can grant a role in it (go-quicbaas #2963) — [#1876](../../issues/1876), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **tenant-agent-role** — a built-in, tenant-scoped `tenant-agent` role for a Tenant Agent principal with least-privilege grants within its one tenant (go-quicbaas #2462) — [#1877](../../issues/1877), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 
