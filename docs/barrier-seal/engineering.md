@@ -1941,9 +1941,10 @@ opens for a `file` database holds no data unless the database carries a
 per-database barrier, and then the barrier encrypts its values (not its keys)
 separately. A configured database after the first, or one created at runtime,
 therefore adds no gap of its own; on a standalone node the first configured
-database's backend *is* the node's store. `objstore` is a node-store backend
-only: the database manager refuses to open a database with it
-(`database.InvalidBackendError`).
+database's backend *is* the node's store. A database with `backend: objstore`
+opens a store of its own in the node's bucket; with the seal on, its bucket
+objects and local files are encrypted under the node encryptor, as the node
+store's are, so it adds no `unencryptedAtRest` entry either.
 
 ### `seal.enabled: false` barrier service
 

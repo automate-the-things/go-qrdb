@@ -494,9 +494,11 @@ the same status.
 > `<dataDir>/objstore-lsm` and the read cache under
 > `<dataDir>/objstore-lsm-cache`, all encrypted under the seal barrier when seal
 > is on; a sealed barrier is refused with `ObjstoreBarrierSealedError`. Not
-> built: deleting the flat engine package (its code still exists), lifting the
-> per-database `backend: objstore` refusal (still refused, OS-7 open), and
-> OS-1/OS-3; no configuration key named below exists yet.
+> built: deleting the flat engine package (its code still exists) and the Raft
+> hot apply path (OS-7 phase 3); no configuration key named below exists yet.
+> Built since: a database's `backend: objstore` opens the same layout through
+> `lifecycle.DatabaseObjstoreOpener`, under the bucket prefix `db-<instance>`
+> (OS-7 A, phase 2; OS-1 A and OS-3 A).
 
 ### Exported surface (target)
 
