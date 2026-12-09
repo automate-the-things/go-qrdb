@@ -31,6 +31,26 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 SRC = (HERE.parent / "code-review.yml").read_text()
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(SRC)
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 TOKEN = "<fake-token-0123456789>"
 FAILS = 0
 
@@ -105,7 +125,10 @@ def main():
         got = evaluate(g, dict(mg, **{"github.event_name": "pull_request_target", "github.event.action": "synchronize"}))
         check(got == "pr",
               "T6 a pull request's head event keeps the PR group")
-    check(list(J)[-1] == "queue", "T7 the queue job is the last job")
+    # v5.19.0: the norunner job follows it (code-review-v5190-tests.py).
+    v519 = re.search(r"^# code-review-template: v5\.(19|[2-9]\d)\.\d+\b", SRC, re.M) is not None
+    check(list(J)[-1] == "queue" or (v519 and list(J)[-2:] == ["queue", "norunner"]),
+          "T7 the queue job is the last job (v5.19.0: before norunner)")
     q = J.get("queue", "")
     check(block(q, "if") == "github.event_name == 'merge_group'", "T8 the queue job runs on merge_group alone")
     check(re.search(r"\n    runs-on: ubuntu-latest\n", q) is not None, "T9 the queue job runs on a hosted runner")
@@ -166,7 +189,7 @@ def main():
     def pr(**kw):
         # v5.16.0: the queue job reads the PR's author (approval_of), so the PR names one.
         d = {"state": "open", "draft": False, "base": {"ref": "main"}, "head": {"sha": H}, "labels": [{"name": "task:ready"}],
-             "user": {"login": "lane-author"}}
+             "user": {"login": "lane-author"}, "changed_files": 1}
         d.update(kw)
         return d
 
@@ -190,7 +213,7 @@ def main():
                    "GH_API_TOKEN": TOKEN, "REVIEWER": reviewer, "REPO_API": "https://api.github.com/repos/o/r",
                    "QUEUE_REF": ref, "QUEUE_BASE": base_ref, "QUEUE_SHA": sha, "FAKE_TOKEN": TOKEN,
                    # v5.14.2: this run (99, workflow 5) and the attempt reader.
-                   "GITHUB_RUN_ID": "99", "CODEX_ATTEMPT_JQ": ATTEMPT_JQ}
+                   "GITHUB_RUN_ID": "99", "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, **HEAD_ENV}
             p = subprocess.run(["bash", "--noprofile", "--norc", "-e", str(d / "step.sh")], cwd=d, env=env,
                                capture_output=True, text=True, timeout=60)
             return p.returncode, p.stdout + p.stderr
@@ -204,6 +227,8 @@ def main():
         pages = [reviews[i:i + 100] for i in range(0, len(reviews), 100)] + [[]]
         for i, page in enumerate(pages, 1):
             t[f"/pulls/7/reviews?per_page=100&page={i}"] = [200, page]
+        # v5.19.0 (B1): the changed files, no sensitive path.
+        t["/pulls/7/files?per_page=100&page=1"] = [200, [{"filename": "cmd/app/main.go"}]]
         return t
 
     def case(label, tbl, want_pass, want=(), **kw):
