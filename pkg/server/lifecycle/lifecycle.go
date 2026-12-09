@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -68,6 +69,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -820,8 +823,8 @@ type Node struct {
 
 	// credentialCore is the core credential service Credential wraps
 	// (Infra.CredentialCoreSvc); nil on a node built without one. Set
-	// before the node is published and never written after. See
-	// CredentialCore.
+	// before the node is published and never written after. Never
+	// exported: see TenantScopedCredentialRetrieve.
 	credentialCore *credentials.CredentialService
 
 	// work is what the node runs on its own behalf; Stop cancels it and
@@ -829,14 +832,56 @@ type Node struct {
 	work nodeWork
 }
 
-// CredentialCore returns the core credential service the node's
-// Credential service wraps (Infra.CredentialCoreSvc), or nil when the
-// node was built without one (seal disabled).
-func (n *Node) CredentialCore() *credentials.CredentialService {
-	if n == nil {
-		return nil
+// TenantScopedCredentialRetrieve builds the tenant-scoped credential retrieve
+// for this node (secret.NewTenantScopedCredentialRetrieve) from the given
+// barrier registry, the node's attached tenant home source (TenantHomes) and
+// the core credential service its Credential service wraps. A request whose
+// context names a tenant reads that tenant's own credential store, under the
+// tenant's barrier; it never falls back to the system store.
+//
+// The builder returns secret.ErrTenantScopedRetrieveUnavailable, wrapped
+// with the missing part, when the registry, the tenant home source or the
+// core credential service is missing. The returned function resolves the
+// home source and core service on every call, so it keeps serving after the
+// home source is re-attached, and fails with the same typed error if a part
+// is gone.
+//
+// The core credential service itself is never exported: only this
+// retrieve, which routes every tenant request through the tenant's store.
+func (n *Node) TenantScopedCredentialRetrieve(
+	registry *seal.BarrierRegistry,
+	tenantIDFromCtx func(context.Context) (string, bool),
+) (secret.CredentialRetrieveFunc, error) {
+	if _, _, err := n.tenantScopedRetrieveParts(registry); err != nil {
+		return nil, err
 	}
-	return n.credentialCore
+	return func(ctx context.Context, name string) (*secure.Buffer, error) {
+		homes, core, err := n.tenantScopedRetrieveParts(registry)
+		if err != nil {
+			return nil, err
+		}
+		return secret.NewTenantScopedCredentialRetrieve(registry, homes, core, tenantIDFromCtx)(ctx, name)
+	}, nil
+}
+
+// tenantScopedRetrieveParts resolves the node's parts the tenant-scoped
+// retrieve needs, or a wrapped secret.ErrTenantScopedRetrieveUnavailable
+// naming the first missing one.
+func (n *Node) tenantScopedRetrieveParts(registry *seal.BarrierRegistry) (tenant.HomeStoreSource, *credentials.CredentialService, error) {
+	if n == nil {
+		return nil, nil, fmt.Errorf("%w: node services not built", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	if registry == nil {
+		return nil, nil, fmt.Errorf("%w: no barrier registry (seal disabled or sealed)", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	homes := n.TenantHomes()
+	if homes == nil {
+		return nil, nil, fmt.Errorf("%w: no tenant home source attached", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	if n.credentialCore == nil {
+		return nil, nil, fmt.Errorf("%w: no core credential service", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	return homes, n.credentialCore, nil
 }
 
 // addCloser registers a closer to be called during Stop.

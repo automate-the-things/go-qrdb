@@ -2019,6 +2019,33 @@ export interface ListPermissionsResponse {
     readonly categories: readonly PermissionCategory[];
 }
 
+/**
+ * The tenancy reach of a permission the caller holds (Go
+ * transport.PermissionScope): `self` in the caller's own tenant, `cross`
+ * across tenants, `tenant-only` in the caller's tenant under strict
+ * separation (the system tenant is denied), `self-strict` confined to the
+ * caller's own tenant for every caller, the system tenant included. No
+ * scope checks record ownership: a `self-strict` grant such as
+ * `certs:list` covers every record of the caller's tenant, other users'
+ * included.
+ */
+export type PermissionScope = 'self' | 'cross' | 'tenant-only' | 'self-strict';
+
+/**
+ * One effective permission of the authenticated caller, wildcards expanded
+ * (Go transport.PermissionInfo, GET /permissions/own).
+ */
+export interface PermissionInfo {
+    /** The permission in "resource:action" form (e.g. "kv:put"). */
+    readonly name: string;
+    /** The portion before the colon. */
+    readonly resource: string;
+    /** The portion after the colon. */
+    readonly action: string;
+    /** The tenancy reach of the permission. */
+    readonly scope: PermissionScope;
+}
+
 // ---------------------------------------------------------------------------
 // Certificate management types
 // ---------------------------------------------------------------------------
@@ -3998,6 +4025,98 @@ export interface VolumePoolNodeCounts {
  * reports: measured usage, assigned-tenant count, and a per-node health
  * tally.
  */
+// ---------------------------------------------------------------------------
+// ABAC policies (/v1/abac/policies, pkg/auth/abac.Policy)
+// ---------------------------------------------------------------------------
+
+/** A rule's authorization decision. */
+export type ABACEffect = 'allow' | 'deny';
+
+/** One condition expression of a rule's `when` or `unless` list. */
+export interface ABACCondition {
+    expression?: string;
+}
+
+/** One authorization rule of a policy. */
+export interface ABACRule {
+    /** Unique rule identifier within the policy. */
+    name: string;
+    effect: ABACEffect;
+    /** Evaluation order within the policy (higher first). */
+    priority?: number;
+    /** Operations; `*` matches every action, a trailing `*` by prefix. */
+    actions: string[];
+    /** Resource glob patterns (`*`, `**`, `${var}` captures). */
+    resources: string[];
+    /** Conditions that must all be true. */
+    when?: ABACCondition[];
+    /** Conditions that must all be false. */
+    unless?: ABACCondition[];
+}
+
+/** Who a policy applies to. */
+export interface ABACSubjectSelector {
+    users?: string[];
+    groups?: string[];
+    roles?: string[];
+    services?: string[];
+    /** Attribute-based matching criteria, sent verbatim. */
+    match?: Record<string, unknown>;
+    /** Matches every authenticated subject. */
+    authenticated?: boolean;
+    /** Matches every subject, anonymous included. */
+    any?: boolean;
+}
+
+/** A policy's identification and scoping. */
+export interface ABACPolicyMetadata {
+    /** Unique within the tenant. */
+    name: string;
+    /** Owning tenant; empty on create means the caller's tenant. */
+    tenant?: string;
+    description?: string;
+    labels?: Record<string, string>;
+    /** Evaluation order (higher first). */
+    priority?: number;
+    /** RFC 3339 creation time, set by the server. */
+    created?: string;
+    /** RFC 3339 last-modification time, set by the server. */
+    updated?: string;
+}
+
+/** A policy's specification. */
+export interface ABACPolicySpec {
+    /**
+     * Presence-tracked switch: absent means enabled; `false` keeps the
+     * policy stored and validated but the evaluator skips it. The server
+     * stores the field exactly as sent, so absent and `true` stay distinct.
+     */
+    enabled?: boolean;
+    subjects: ABACSubjectSelector;
+    /** Reusable expressions substituted into resources via `${name}`. */
+    variables?: Record<string, string>;
+    rules: ABACRule[];
+}
+
+/**
+ * An ABAC policy document, exactly as the server stores it. The SDK sends
+ * and returns it verbatim (no key-case conversion), since its label,
+ * variable and match maps carry user keys.
+ */
+export interface ABACPolicy {
+    /** Schema version, e.g. `abac.qrdb.io/v1`. */
+    apiVersion: string;
+    /** Always `Policy`. */
+    kind: string;
+    metadata: ABACPolicyMetadata;
+    spec: ABACPolicySpec;
+}
+
+/** Whether a policy is in force: an absent `enabled` means enabled. */
+export function isABACPolicyEnabled(policy: ABACPolicy): boolean {
+    return policy.spec?.enabled !== false;
+}
+
 export interface VolumePool {
     /** The pool name. */
     readonly name: string;
