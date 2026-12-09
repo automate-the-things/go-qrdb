@@ -11,6 +11,7 @@ package credentials
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -189,6 +190,66 @@ func TestRotateCredential_ZeroGraceWipesPrevious(t *testing.T) {
 	}
 	if _, err := svc.retrieveVersionBytes(ctx, "k", 1); !errors.Is(err, ErrVersionNotFound) && !errors.Is(err, ErrVersionExpired) {
 		t.Fatalf("RetrieveCredentialVersion(v1) after zero-grace rotation must refuse; got %v", err)
+	}
+}
+
+// TestRotateCredential_FailedSealKeepsPrevious covers #2071: a manual
+// rotation whose new value cannot be sealed (here through a cancelled
+// context, which secure.NewSecret refuses) must leave the credential at its
+// previous value with its version, history and grace versions unchanged, on
+// both the no-grace and the grace-period path.
+func TestRotateCredential_FailedSealKeepsPrevious(t *testing.T) {
+	for _, grace := range []time.Duration{0, time.Hour} {
+		t.Run(fmt.Sprintf("grace=%s", grace), func(t *testing.T) {
+			svc := newManualService(t)
+			ctx := context.Background()
+			if err := svc.StoreCredential(ctx, "k", []byte("v1")); err != nil {
+				t.Fatalf("StoreCredential: %v", err)
+			}
+			// One successful rotation so the credential has tracked
+			// metadata, a history entry and a graced version.
+			if _, err := svc.RotateCredential(ctx, "k", RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour}); err != nil {
+				t.Fatalf("Rotate to v2: %v", err)
+			}
+			before, err := svc.ListCredentialVersions(ctx, "k")
+			if err != nil {
+				t.Fatalf("ListCredentialVersions: %v", err)
+			}
+
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			if _, err := svc.rotateManual(cancelled, "k", RotateOptions{NewValue: []byte("v3"), GracePeriod: grace}); err == nil {
+				t.Fatal("rotateManual with a cancelled context: want a seal error, got nil")
+			}
+
+			current, err := svc.retrieveBytes(ctx, "k")
+			if err != nil {
+				t.Fatalf("retrieve after failed rotation: %v", err)
+			}
+			if string(current) != "v2" {
+				t.Fatalf("current = %q, want %q", current, "v2")
+			}
+			if got := svc.manualMeta["k"].CurrentVersion; got != 2 {
+				t.Fatalf("CurrentVersion = %d, want 2", got)
+			}
+			if got := len(svc.manualMeta["k"].History); got != 1 {
+				t.Fatalf("len(History) = %d, want 1", got)
+			}
+			if _, ok := svc.manualVersions["k"][2]; ok {
+				t.Fatal("failed rotation moved v2 into a grace slot")
+			}
+			after, err := svc.ListCredentialVersions(ctx, "k")
+			if err != nil {
+				t.Fatalf("ListCredentialVersions: %v", err)
+			}
+			if len(after) != len(before) {
+				t.Fatalf("versions = %+v, want %+v", after, before)
+			}
+			old, err := svc.retrieveVersionBytes(ctx, "k", 1)
+			if err != nil || string(old) != "v1" {
+				t.Fatalf("graced v1 = %q, %v; want %q", old, err, "v1")
+			}
+		})
 	}
 }
 
