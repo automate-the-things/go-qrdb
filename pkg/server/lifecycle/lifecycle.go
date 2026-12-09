@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -68,6 +69,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secret"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
@@ -814,8 +817,8 @@ type Node struct {
 
 	// credentialCore is the core credential service Credential wraps
 	// (Infra.CredentialCoreSvc); nil on a node built without one. Set
-	// before the node is published and never written after. See
-	// CredentialCore.
+	// before the node is published and never written after. Never
+	// exported: see TenantScopedCredentialRetrieve.
 	credentialCore *credentials.CredentialService
 
 	// work is what the node runs on its own behalf; Stop cancels it and
@@ -823,14 +826,56 @@ type Node struct {
 	work nodeWork
 }
 
-// CredentialCore returns the core credential service the node's
-// Credential service wraps (Infra.CredentialCoreSvc), or nil when the
-// node was built without one (seal disabled).
-func (n *Node) CredentialCore() *credentials.CredentialService {
-	if n == nil {
-		return nil
+// TenantScopedCredentialRetrieve builds the tenant-scoped credential retrieve
+// for this node (secret.NewTenantScopedCredentialRetrieve) from the given
+// barrier registry, the node's attached tenant home source (TenantHomes) and
+// the core credential service its Credential service wraps. A request whose
+// context names a tenant reads that tenant's own credential store, under the
+// tenant's barrier; it never falls back to the system store.
+//
+// The builder returns secret.ErrTenantScopedRetrieveUnavailable, wrapped
+// with the missing part, when the registry, the tenant home source or the
+// core credential service is missing. The returned function resolves the
+// home source and core service on every call, so it keeps serving after the
+// home source is re-attached, and fails with the same typed error if a part
+// is gone.
+//
+// The core credential service itself is never exported: only this
+// retrieve, which routes every tenant request through the tenant's store.
+func (n *Node) TenantScopedCredentialRetrieve(
+	registry *seal.BarrierRegistry,
+	tenantIDFromCtx func(context.Context) (string, bool),
+) (secret.CredentialRetrieveFunc, error) {
+	if _, _, err := n.tenantScopedRetrieveParts(registry); err != nil {
+		return nil, err
 	}
-	return n.credentialCore
+	return func(ctx context.Context, name string) (*secure.Buffer, error) {
+		homes, core, err := n.tenantScopedRetrieveParts(registry)
+		if err != nil {
+			return nil, err
+		}
+		return secret.NewTenantScopedCredentialRetrieve(registry, homes, core, tenantIDFromCtx)(ctx, name)
+	}, nil
+}
+
+// tenantScopedRetrieveParts resolves the node's parts the tenant-scoped
+// retrieve needs, or a wrapped secret.ErrTenantScopedRetrieveUnavailable
+// naming the first missing one.
+func (n *Node) tenantScopedRetrieveParts(registry *seal.BarrierRegistry) (tenant.HomeStoreSource, *credentials.CredentialService, error) {
+	if n == nil {
+		return nil, nil, fmt.Errorf("%w: node services not built", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	if registry == nil {
+		return nil, nil, fmt.Errorf("%w: no barrier registry (seal disabled or sealed)", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	homes := n.TenantHomes()
+	if homes == nil {
+		return nil, nil, fmt.Errorf("%w: no tenant home source attached", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	if n.credentialCore == nil {
+		return nil, nil, fmt.Errorf("%w: no core credential service", secret.ErrTenantScopedRetrieveUnavailable)
+	}
+	return homes, n.credentialCore, nil
 }
 
 // addCloser registers a closer to be called during Stop.
@@ -1072,7 +1117,16 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if dbDefaults.RunMode == "" {
 			dbDefaults.RunMode = database.RunModeForBackend(infra.Backend)
 		}
-		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults))
+		// Infra carries no storage.objstore section: an "objstore" database
+		// is served from the "local" provider under DataDir, sealed under the
+		// node encryptor (or one over SealBarrier when only that is given).
+		dbObjstoreEnc := infra.Encryptor
+		if dbObjstoreEnc == nil && infra.SealBarrier != nil {
+			dbObjstoreEnc = atrest.New(infra.SealBarrier)
+		}
+		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
+			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
+				func() *atrest.Encryptor { return dbObjstoreEnc })))
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 
@@ -1864,8 +1918,11 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // can hold the credential records: it must keep them encrypted at rest and
 // across a restart. Only a caller that names a persistent engine (pebble,
 // file or raft) and passes an enabled at-rest Encryptor (one bound to a
-// barrier) for those engines to write through proves both. An objstore backend writes the bytes it is given to its bucket
-// unencrypted, a memory backend keeps nothing across a restart, and a caller
+// barrier) for those engines to write through proves both. An objstore backend
+// is not admitted: its store seals what it writes under the node encryptor
+// (newObjstoreLSMStorage), but the credential records are not placed in a
+// bucket, so they stay under the system seal barrier. A memory backend keeps
+// nothing across a restart, and a caller
 // that names no backend or passes no Encryptor (the desktop embedded binding
 // opens plaintext Pebble or file storage and an unencrypted Raft node) proves
 // neither, so binding any of them would lose a credential's confidentiality
@@ -1997,7 +2054,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		//
 		// The records are written to the data plane as they are, so the
 		// data plane must encrypt at rest and survive a restart. A
-		// standalone objstore backend does not encrypt, a memory backend
+		// standalone objstore backend is not admitted (its records would
+		// sit in a bucket), a memory backend
 		// does not persist, and a caller that names no backend or passes no
 		// Encryptor proves neither (credentialStoreOnDataPlane), so on any
 		// of them the system seal barrier, which
