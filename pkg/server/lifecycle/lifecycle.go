@@ -1126,7 +1126,16 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if dbDefaults.RunMode == "" {
 			dbDefaults.RunMode = database.RunModeForBackend(infra.Backend)
 		}
-		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults))
+		// Infra carries no storage.objstore section: an "objstore" database
+		// is served from the "local" provider under DataDir, sealed under the
+		// node encryptor (or one over SealBarrier when only that is given).
+		dbObjstoreEnc := infra.Encryptor
+		if dbObjstoreEnc == nil && infra.SealBarrier != nil {
+			dbObjstoreEnc = atrest.New(infra.SealBarrier)
+		}
+		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
+			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
+				func() *atrest.Encryptor { return dbObjstoreEnc })))
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 
@@ -1918,8 +1927,11 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // can hold the credential records: it must keep them encrypted at rest and
 // across a restart. Only a caller that names a persistent engine (pebble,
 // file or raft) and passes an enabled at-rest Encryptor (one bound to a
-// barrier) for those engines to write through proves both. An objstore backend writes the bytes it is given to its bucket
-// unencrypted, a memory backend keeps nothing across a restart, and a caller
+// barrier) for those engines to write through proves both. An objstore backend
+// is not admitted: its store seals what it writes under the node encryptor
+// (newObjstoreLSMStorage), but the credential records are not placed in a
+// bucket, so they stay under the system seal barrier. A memory backend keeps
+// nothing across a restart, and a caller
 // that names no backend or passes no Encryptor (the desktop embedded binding
 // opens plaintext Pebble or file storage and an unencrypted Raft node) proves
 // neither, so binding any of them would lose a credential's confidentiality
@@ -2051,7 +2063,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		//
 		// The records are written to the data plane as they are, so the
 		// data plane must encrypt at rest and survive a restart. A
-		// standalone objstore backend does not encrypt, a memory backend
+		// standalone objstore backend is not admitted (its records would
+		// sit in a bucket), a memory backend
 		// does not persist, and a caller that names no backend or passes no
 		// Encryptor proves neither (credentialStoreOnDataPlane), so on any
 		// of them the system seal barrier, which
