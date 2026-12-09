@@ -18,8 +18,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
@@ -122,6 +124,18 @@ func TestPendingAdmins_StrictTenantWithoutReadableHomeFailsClosed(t *testing.T) 
 		var refused *lifecycle.StrictTenantPendingAccountError
 		if !errors.As(err, &refused) || refused.TenantID != sealed || refused.Account != name {
 			t.Fatalf("%s Create = %v; want *lifecycle.StrictTenantPendingAccountError for %s", name, err, sealed)
+		}
+		// The refusal reaches a transport inside the provisioning's own
+		// wrapper; it is a failed precondition there, not the retryable
+		// unavailable its sealed-store cause alone would classify as.
+		if !errors.Is(err, tenant.ErrTenantSealed) {
+			t.Fatalf("%s Create = %v; want the sealed home as its cause", name, err)
+		}
+		if got := errclass.Classify(&bootstrap.PendingTenantAdminError{Op: "read", Cause: err}); got != errclass.FailedPrecondition {
+			t.Fatalf("%s refusal classifies as %s; want %s", name, got, errclass.FailedPrecondition)
+		}
+		if want := "home store is sealed"; !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s refusal = %q; want it to say %q", name, err, want)
 		}
 	}
 	platform := lifecycle.NewKVStoreAdapter(node.KV)

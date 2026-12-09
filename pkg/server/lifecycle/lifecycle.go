@@ -40,6 +40,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -2709,6 +2710,14 @@ func (e *StrictTenantOnboardingAuditError) Error() string {
 
 func (e *StrictTenantOnboardingAuditError) Unwrap() error { return e.Err }
 
+// ErrorClass reports the refusal as a failed precondition on every
+// transport: the tenant's home store is missing or sealed, which no retry of
+// the same call restores, and the refusal wins over the sealed-store cause it
+// wraps. (pkg/api/errclass cannot name this type: this package imports it.)
+func (e *StrictTenantOnboardingAuditError) ErrorClass() errclass.Class {
+	return errclass.FailedPrecondition
+}
+
 // errNoTenantHome is the cause when a strict tenant does not resolve to a
 // home store.
 var errNoTenantHome = errors.New("the tenant does not resolve to a home store")
@@ -2774,18 +2783,38 @@ type StrictTenantPendingAccountError struct {
 }
 
 func (e *StrictTenantPendingAccountError) Error() string {
-	return "lifecycle: strict tenant " + strconv.Quote(e.TenantID) + "'s pending " + e.Account +
-		" cannot be kept in the tenant's home store: " + e.Err.Error()
+	where := "is sealed"
+	if errors.Is(e.Err, errNoTenantHome) {
+		where = "does not exist"
+	}
+	return "lifecycle: strict tenant " + strconv.Quote(e.TenantID) + "'s home store " + where +
+		", and a strict tenant's pending " + e.Account + " is kept only in its home store," +
+		" so no " + e.Account + " can be onboarded for it now: " + e.Err.Error()
 }
 
 func (e *StrictTenantPendingAccountError) Unwrap() error { return e.Err }
+
+// ErrorClass reports the refusal as a failed precondition on every
+// transport: a tenant create that names an admin for a strict tenant whose
+// home is sealed (a self-managed barrier) cannot succeed by retrying, and the
+// refusal wins over the sealed-store cause it wraps, which alone would read as
+// a retryable unavailable store. (pkg/api/errclass cannot name this type:
+// this package imports it.)
+func (e *StrictTenantPendingAccountError) ErrorClass() errclass.Class {
+	return errclass.FailedPrecondition
+}
 
 // pendingAccountStore keeps a strict tenant's pending first admin (or
 // security officer) in the tenant's home store and every other tenant's on
 // platform storage. The completion that later reads it (the home leader's,
 // or the barrier init's) goes through the same store, so a strict tenant's
 // admin is activated from its home.
-// PENDING owner queue 443 part 2: documented flow (A) or this home-store routing (B, dc6ac593, provisional).
+//
+// This is the decided design (owner question 443 Q2, option b): a strict
+// tenant's pending accounts live only in its home store, never in the system
+// store. A strict tenant whose home is sealed at create (a self-managed
+// barrier) therefore cannot be given an admin at create: the store refuses
+// with StrictTenantPendingAccountError and the create is undone.
 type pendingAccountStore struct {
 	route    onboardingAuditRoute
 	platform tenantadmin.Store
