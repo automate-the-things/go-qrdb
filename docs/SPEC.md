@@ -146,9 +146,9 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 |---|---|---|---|
 | desktop-gui | shipped | The Wails desktop application, under build tag `desktop`. | [desktop-gui/](desktop-gui/), [gui/README.md](gui/README.md), #1839 |
 | typescript-sdk | shipped | The `@qrdb/sdk` TypeScript client: REST and Wails transports, typed errors, contract tests. | [typescript-sdk/](typescript-sdk/) |
-| webui-data-workspace | in progress | The data workspace and databases pages (keys, collections, leases, locks, watch, transactions, indexes, SQL browser, database settings) run on the shared design system, in the browser and on the desktop. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1792 |
+| webui-data-workspace | shipped | The data workspace and databases pages (keys, collections, leases, locks, watch, transactions, indexes, SQL browser, database settings) run on the shared design system, in the browser and on the desktop. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1792 |
 | webui-kv-options | shipped | The data tab sets consistency level and write mode, put-if-absent and CAS, in the browser and on the desktop, for the shipped row key-value. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1880 |
-| webui-batch-revision | in progress | The batch tab shows the committed revision, in the browser and on the desktop, for the shipped row batch-revision. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1881 |
+| webui-batch-revision | shipped | The batch tab shows the committed revision, in the browser and on the desktop, for the shipped row batch-revision. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1881 |
 | webui-index-case-insensitive | shipped | The index manager creates case-insensitive indexes, in the browser and on the desktop, for the shipped row secondary-indexes. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1882 |
 | webui-sql-schema-privileges | in progress | The SQL tab browses the schema and manages privileges, in the browser and on the desktop, for the shipped row sql. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1883 |
 | webui-embeddings | shipped | The embeddings page embeds text and lists models, in the browser and on the desktop, for the shipped row embeddings. | [gui/coverage-matrix.md](gui/coverage-matrix.md), #1884 |
@@ -206,7 +206,7 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 | maintenance | in progress | The standing maintenance row (owner ruling 1234): dependency updates, dependabot and manual, and CI configuration changes (ci.yml template adoptions, workflow fixes) are worked on `row/1708-maintenance` and land as pull requests from that branch; no `dependabot/*`, `deps/*` or `ci/*` branch lives outside it, and a branch whose commits main already carries is deleted. The row stays open and carries no Dev complete milestone, so it never gates a release. | #1708, #1851, #1852 |
 | multi-model-databases | future | A database is an independently configured multi-model container inside a tenant, with one storage choice that every engine it serves is built over. | [databases/](databases/), [vectors/](vectors/), [time-series/](time-series/), #923 |
 | object-storage-lsm | future | The object-storage LSM segment layout, proposed and pending decision. | [storage-engines/](storage-engines/), #1864 |
-| volume-pool-tenant-moves | future | Tenant moves between volume pools, in phase 2. | [volume-pools/](volume-pools/), #1865 |
+| volume-pool-tenant-moves | shipped | Tenant moves between volume pools, in phase 2. | [volume-pools/](volume-pools/), #1865 |
 | sqlite-vfs | future | go-qrdb as a SQLite storage backend through a VFS. | [sqlite-vfs/](sqlite-vfs/), #926 |
 
 ## Interfaces
