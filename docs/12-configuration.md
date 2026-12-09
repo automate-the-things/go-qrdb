@@ -46,6 +46,7 @@ protocols:
   rest: true
   grpc: true
   quic: false
+  http3: true
   unix: false
   mcp: false
   mysql: false
@@ -354,6 +355,7 @@ Controls which API protocols are enabled.
 | `rest` | bool | `true`  | `--enable-rest` | Enable the HTTP/REST admin and KV API |
 | `grpc` | bool | `true`  | `--enable-grpc` | Enable the gRPC KV service      |
 | `quic` | bool | `false` | `--enable-quic` | Enable the native QUIC transport |
+| `http3` | bool | `true` | `--enable-http3` | Serve REST over HTTP/3 on the REST port (UDP) and advertise it with `Alt-Svc`. `false` makes the REST port TCP only: no UDP listener and no `Alt-Svc` header. WebTransport is served over HTTP/3 and needs it. Env override: `QRDB_PROTOCOLS_HTTP3` |
 | `unix` | bool | `false` | `--enable-unix` | Enable the gRPC-over-Unix-socket service |
 | `mcp`  | bool | `false` | `--enable-mcp`  | Enable the Model Context Protocol service |
 | `mysql` | bool | `false` | `--enable-mysql` | Enable the MySQL wire protocol server; requires build tag `qrdb_mysql` |

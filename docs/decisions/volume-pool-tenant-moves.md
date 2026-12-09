@@ -3,9 +3,9 @@
 > **Status: DECIDED for every question: Q1-Q8 and Q10 by ruling 1115
 > (Tenant Agent, 2026-11-22, adopting the recommendations), Q9 by the owner
 > (ruling 1234, superseding owner queue 287's C): A, only with the explicit,
-> audited `allow_unencrypted_destination` flag; building** · Scope: go-qrdb
-> Last verified: 2026-11-12 at main e8b579229d
-> SPEC row `volume-pool-tenant-moves` (future, phase 2). Each open question
+> audited `allow_unencrypted_destination` flag; built (PR #1677)** · Scope: go-qrdb
+> Last verified: 2026-12-08 at main d6ffe6ca9
+> SPEC row `volume-pool-tenant-moves` (phase 2). Each open question
 > lists its options, a recommendation and the lower-project dependency each
 > option needs; the Ruling section records the pick for each.
 
