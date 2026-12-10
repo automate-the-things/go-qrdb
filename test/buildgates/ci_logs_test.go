@@ -275,6 +275,8 @@ func TestEnvPrintProblems_CanFail(t *testing.T) {
 	for _, run := range []string{
 		`"$RUNNER_TEMP/devcache-env" env >> "$GITHUB_ENV" || true`,
 		`make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"`,
+		`make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"`,
+		`make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IIDFILE="$iids/it"`,
 		`rm -f "$RUNNER_TEMP/gomodauth.env"`,
 		`echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"`,
 	} {
