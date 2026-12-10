@@ -82,6 +82,7 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnroll        service.CertEnrollmentServicer
 	invitationSvc     service.InvitationServicer
+	registrationSvc   service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
 	barrierSvc        service.BarrierServicer
 	encMigrator       service.EncryptionMigrator
@@ -325,6 +326,12 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // self-enrolment service behind InviteUser and the PUBLIC RedeemInvitation.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitationSvc = svc }
+}
+
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default TenantGetRegistration reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registrationSvc = svc }
 }
 
 // WithTenantOnboarding configures the Unix socket server with the tenant-create
@@ -756,6 +763,9 @@ func (s *Server) Start() error {
 	}
 	if s.invitationSvc != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterInvitationService(s.invitationSvc))
+	}
+	if s.registrationSvc != nil {
+		regOpts = append(regOpts, grpcpkg.WithRegisterRegistrationService(s.registrationSvc))
 	}
 	if s.onboarding != nil {
 		regOpts = append(regOpts, grpcpkg.WithRegisterTenantOnboarding(s.onboarding))
