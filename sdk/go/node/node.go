@@ -134,6 +134,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -342,6 +343,20 @@ func WithHeadSignerProvider(p vlog.HeadSignerProvider) NodeOption {
 	return func(o *nodeOptions) { o.headSignerProvider = p }
 }
 
+// WithServingSetPlacement places every Raft group of a tenant with a serving
+// policy only on the nodes that policy admits (go-qrdb#2210). policies serves
+// each tenant's verified policy; attributes (attested node attributes) and
+// admission (admission on appraisal) are the seams go-xkms fills. Create and
+// scale refuse other nodes with a *placement.NodeRefusedError. Equivalent to
+// server.WithServingSetPlacement; forwarded in both boot paths.
+func WithServingSetPlacement(policies placement.ServingPolicySource, attributes placement.NodeAttributeSource, admission placement.NodeAdmission) NodeOption {
+	return func(o *nodeOptions) {
+		o.servingPolicies = policies
+		o.nodeAttributes = attributes
+		o.nodeAdmission = admission
+	}
+}
+
 // WithInvitationRedeemLimiter replaces the built-in token bucket that
 // throttles invitation redemption. Equivalent to
 // server.WithInvitationRedeemLimiter; the caller closes it.
@@ -373,6 +388,7 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithStorageFactory(n.storageFactory),
 		server.WithDEKProvider(n.dekProvider),
 		server.WithHeadSignerProvider(n.headSignerProvider),
+		server.WithServingSetPlacement(n.servingPolicies, n.nodeAttributes, n.nodeAdmission),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
 		server.WithRegistrationGate(n.registrationGate),
 		server.WithHolderActLimiter(n.holderActLimiter),
@@ -513,6 +529,9 @@ type nodeOptions struct {
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
 	headSignerProvider      vlog.HeadSignerProvider
+	servingPolicies         placement.ServingPolicySource
+	nodeAttributes          placement.NodeAttributeSource
+	nodeAdmission           placement.NodeAdmission
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
@@ -1027,6 +1046,11 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.BarrierKeyProvider = crypto.BarrierKeyProvider
 	infra.DEKProvider = crypto.DEKProvider
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
+	// The scheduler is built inside BuildServices, so the serving-set
+	// placement seams are forwarded here.
+	infra.ServingPolicies = crypto.ServingPolicies
+	infra.NodeAttributes = crypto.NodeAttributes
+	infra.NodeAdmission = crypto.NodeAdmission
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
 	infra.RegistrationGate = crypto.RegistrationGate
 	infra.HolderActLimiter = crypto.HolderActLimiter

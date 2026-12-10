@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -54,6 +55,9 @@ type seamOptions struct {
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
+	servingPolicies         placement.ServingPolicySource
+	nodeAttributes          placement.NodeAttributeSource
+	nodeAdmission           placement.NodeAdmission
 	webTransportPath        string
 	webTransportHandler     rest.WebTransportHandler
 	// webTransportSet records that WithWebTransportHandler was supplied, so
@@ -105,6 +109,20 @@ func WithDEKProvider(p dek.Provider) ServerOption {
 // provider's owner closes it.
 func WithHeadSignerProvider(p vlog.HeadSignerProvider) ServerOption {
 	return func(o *serverOptions) { o.headSignerProvider = p }
+}
+
+// WithServingSetPlacement turns on serving-set placement (go-qrdb#2210): every
+// Raft group of a tenant with a policy in policies is placed only on nodes
+// that policy admits. attributes is the only writer of a node's attested
+// attributes and admission says whether a node may serve the tenant now;
+// go-xkms fills both. A nil policies leaves placement as it is. A nil
+// attributes or admission refuses every node a policy would need it for.
+func WithServingSetPlacement(policies placement.ServingPolicySource, attributes placement.NodeAttributeSource, admission placement.NodeAdmission) ServerOption {
+	return func(o *serverOptions) {
+		o.servingPolicies = policies
+		o.nodeAttributes = attributes
+		o.nodeAdmission = admission
+	}
 }
 
 // WithInvitationRedeemLimiter sets the limiter that throttles invitation
