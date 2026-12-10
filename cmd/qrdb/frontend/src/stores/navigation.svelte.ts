@@ -71,6 +71,7 @@ export type DbTool =
     | 'locks'
     | 'timeseries'
     | 'vector'
+    | 'rag'
     | 'vlog'
     | 'sql'
     | 'db-settings';
@@ -129,6 +130,7 @@ export const DB_TOOL_LABELS: Readonly<Record<DbTool, string>> = {
     'locks': 'Locks',
     'timeseries': 'Time series',
     'vector': 'Vectors',
+    'rag': 'RAG',
     'vlog': 'Verifiable logs',
     'sql': 'SQL browser',
     'db-settings': 'Settings',
