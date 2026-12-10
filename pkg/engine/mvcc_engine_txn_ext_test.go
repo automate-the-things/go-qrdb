@@ -18,9 +18,10 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
-	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // Compare targets and operators of the transaction compare encoding
