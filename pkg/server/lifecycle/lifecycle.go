@@ -212,6 +212,24 @@ type Infra struct {
 	// newVolumePoolHealthFilter's own doc comment.
 	RaftAddrToNodeID map[string]string
 
+	// ServingPolicies, when non-nil, is the source of every tenant's
+	// verified serving policy (serving-set placement, go-qrdb#2210). The
+	// scheduler then places a tenant's replicas only on nodes the policy
+	// admits through NodeAttributes and NodeAdmission, ANDed with the other
+	// replica filters; a refused node comes back as a *placement.
+	// NodeRefusedError inside the placement error. A candidate address with
+	// no entry in RaftAddrToNodeID is refused, never admitted unseen.
+	ServingPolicies placement.ServingPolicySource
+
+	// NodeAttributes is the only writer of a node's attested attributes
+	// (go-xkms fills it). Nil refuses every node of a selector policy.
+	NodeAttributes placement.NodeAttributeSource
+
+	// NodeAdmission says whether a node may be in a tenant's serving set
+	// now (go-xkms admission on appraisal). Nil refuses every node of a
+	// tenant that has a policy.
+	NodeAdmission placement.NodeAdmission
+
 	// StrategyRegistry is the canonical name→factory lookup for sealing
 	// strategies. When BarrierKeyProvider is nil, the TenantService resolves
 	// per-tenant barrier strategies through seal.NewBarrierKeyProvider over
@@ -1241,6 +1259,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 							})))
 				}
 			}
+		}
+		if filter, ok := servingSetReplicaFilter(infra); ok {
+			schedOpts = append(schedOpts, placement.WithReplicaFilter(filter))
 		}
 		if scheduler, serr := placement.NewScheduler(service.NewHostTopologyProvider(infra.Host, n.Rebalance), schedOpts...); serr == nil {
 			placementOpts = []service.DatabaseServiceOption{

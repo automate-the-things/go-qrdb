@@ -89,16 +89,28 @@ type InsufficientNodesError struct {
 
 	// Need is the requested replication factor.
 	Need int
+
+	// Refused holds the typed refusal of every healthy node the replica
+	// filter turned away (a *NodeRefusedError for a serving-policy
+	// refusal), so a caller sees why each other node was not a candidate.
+	Refused []error
 }
 
 // Error implements the error interface.
 func (e *InsufficientNodesError) Error() string {
-	return "placement: insufficient healthy nodes: have " + strconv.Itoa(e.Have) +
+	msg := "placement: insufficient healthy nodes: have " + strconv.Itoa(e.Have) +
 		", need " + strconv.Itoa(e.Need)
+	for _, r := range e.Refused {
+		msg += "; " + r.Error()
+	}
+	return msg
 }
 
-// Unwrap returns ErrInsufficientNodes so errors.Is matches the sentinel.
-func (e *InsufficientNodesError) Unwrap() error { return ErrInsufficientNodes }
+// Unwrap returns ErrInsufficientNodes and every refusal, so errors.Is matches
+// the sentinel and errors.As finds a *NodeRefusedError.
+func (e *InsufficientNodesError) Unwrap() []error {
+	return append([]error{ErrInsufficientNodes}, e.Refused...)
+}
 
 // StoreError wraps a failure reading or writing the placement table for a
 // (tenant, database) pair. It identifies the entry and the operation.

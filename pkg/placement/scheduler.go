@@ -181,9 +181,9 @@ func (s *Scheduler) Place(ctx context.Context, req PlaceRequest) (*Placement, er
 	if req.RF < 1 {
 		return nil, ErrInvalidRF
 	}
-	candidates := s.admitted(req.TenantID, req.ShardID, healthyDistinct(s.topo.Nodes()))
+	candidates, refused := s.admitted(req.TenantID, req.ShardID, healthyDistinct(s.topo.Nodes()))
 	if len(candidates) < req.RF {
-		return nil, &InsufficientNodesError{Have: len(candidates), Need: req.RF}
+		return nil, &InsufficientNodesError{Have: len(candidates), Need: req.RF, Refused: refused}
 	}
 
 	selected := s.selectReplicas(candidates, req.RF)
@@ -245,14 +245,15 @@ func (s *Scheduler) PlaceAdditional(ctx context.Context, existing *Placement, ad
 	}
 
 	candidates := make([]NodeLoad, 0, len(s.topo.Nodes()))
-	for _, n := range s.admitted(existing.TenantID, existing.ShardID, healthyDistinct(s.topo.Nodes())) {
+	admitted, refused := s.admitted(existing.TenantID, existing.ShardID, healthyDistinct(s.topo.Nodes()))
+	for _, n := range admitted {
 		if _, dup := occupied[n.NodeID]; dup {
 			continue
 		}
 		candidates = append(candidates, n)
 	}
 	if len(candidates) < addCount {
-		return nil, &InsufficientNodesError{Have: len(candidates), Need: addCount}
+		return nil, &InsufficientNodesError{Have: len(candidates), Need: addCount, Refused: refused}
 	}
 
 	selected := s.selectReplicas(candidates, addCount)
@@ -283,17 +284,20 @@ func (s *Scheduler) PlaceAdditional(ctx context.Context, existing *Placement, ad
 // admitted returns the candidates the scheduler's replica filter accepts for
 // tenantID's shardID, in their original order; all of them when there is no
 // filter.
-func (s *Scheduler) admitted(tenantID string, shardID uint64, candidates []NodeLoad) []NodeLoad {
+func (s *Scheduler) admitted(tenantID string, shardID uint64, candidates []NodeLoad) ([]NodeLoad, []error) {
 	if s.filter == nil {
-		return candidates
+		return candidates, nil
 	}
 	out := candidates[:0:0]
+	var refused []error
 	for _, n := range candidates {
-		if s.filter(tenantID, shardID, n.RaftAddr) == nil {
-			out = append(out, n)
+		if err := s.filter(tenantID, shardID, n.RaftAddr); err != nil {
+			refused = append(refused, err)
+			continue
 		}
+		out = append(out, n)
 	}
-	return out
+	return out, refused
 }
 
 // healthyDistinct returns the healthy nodes, deduplicated by NodeID (first
