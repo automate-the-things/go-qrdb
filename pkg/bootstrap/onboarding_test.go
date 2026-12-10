@@ -25,12 +25,15 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
@@ -1391,6 +1394,33 @@ func TestCompletePendingTenantAdminWithin_StopsOnAMissingSeam(t *testing.T) {
 	}
 	if reads.gets != 1 {
 		t.Errorf("attempts = %d, want 1: a permanent error stops at once rather than retrying to the budget", reads.gets)
+	}
+}
+
+// TestCompletePendingTenantAdminWithin_StopsOnAClosedHost: an attempt that
+// fails because the node's Raft host has closed is not retried. The node is
+// stopping and the host never reopens, so retrying would spin to the budget
+// and hold the shutdown up; the record stays pending for the next unseal.
+func TestCompletePendingTenantAdminWithin_StopsOnAClosedHost(t *testing.T) {
+	bounds, clk := testAdminCompletionBounds()
+	_, deps, _ := provisionAutoUnsealTenant(t, &fakeUsers{})
+	closed := &pendingAdminsFaulting{inner: deps.PendingAdmins, getErr: fmt.Errorf("read through raft: %w", quicraft.ErrClosed)}
+	// A second attempt would be the closed host retried: the budget runs out
+	// there, so a regression fails this test rather than retrying on a clock
+	// that never moves.
+	reads := &countingPendingAdmins{Store: closed, onGet: func(n int) {
+		if n == 2 {
+			clk.Advance(bounds.Budget)
+		}
+	}}
+	deps.PendingAdmins = reads
+
+	done, err := CompletePendingTenantAdminWithin(context.Background(), "acme", deps, bounds)
+	if done || !errors.Is(err, quicraft.ErrClosed) {
+		t.Fatalf("CompletePendingTenantAdminWithin = %v, %v; want false, quicraft.ErrClosed", done, err)
+	}
+	if reads.gets != 1 {
+		t.Errorf("attempts = %d, want 1: a closed host stops at once rather than retrying to the budget", reads.gets)
 	}
 }
 

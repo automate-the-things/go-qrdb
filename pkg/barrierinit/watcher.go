@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 )
@@ -93,6 +95,15 @@ func (w *Watcher) Run(ctx context.Context) error {
 	defer ticker.Stop()
 	for {
 		if err := w.Poll(ctx); err != nil {
+			// A closed Raft host stays closed: the node is stopping, and
+			// no later poll can read through it.
+			if errors.Is(err, quicraft.ErrClosed) {
+				w.cfg.Logger.Info("barrier init: raft host closed; watcher stopping")
+				return nil
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
 			w.cfg.Logger.Warn("barrier init: poll incomplete; retrying", slog.Any("error", err))
 		}
 		select {

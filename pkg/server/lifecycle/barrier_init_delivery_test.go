@@ -18,6 +18,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -123,5 +124,43 @@ func TestRunBarrierInitWatcher_WiresTheTenantServiceDelivery(t *testing.T) {
 				t.Fatalf("Stop: %v", err)
 			}
 		})
+	}
+}
+
+// TestRunBarrierInitWatcher_StopsWithTheNodeWork: the watcher is the node's
+// own work, so StopWork -- which shutdown calls before it closes the Raft
+// hosts -- ends it, and it does not go on polling through a closing host
+// until the node's closers run.
+func TestRunBarrierInitWatcher_StopsWithTheNodeWork(t *testing.T) {
+	bi, _ := newClaimedBarrierInit(t, "acme")
+	n := &Node{BarrierInit: bi}
+	polled := make(chan context.Context, 1)
+	serves := func(ctx context.Context, _ clusterseal.Barrier) (bool, error) {
+		select {
+		case polled <- ctx:
+		default:
+		}
+		return false, nil
+	}
+	handle := func(context.Context, barrierinit.InitStatement) error { return nil }
+	if err := runBarrierInitWatcher(n, serves, handle, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("runBarrierInitWatcher: %v", err)
+	}
+	var pollCtx context.Context
+	select {
+	case pollCtx = <-polled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher never polled")
+	}
+
+	n.StopWork()
+
+	select {
+	case <-pollCtx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("StopWork left the barrier-init watcher running")
+	}
+	if err := n.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 }

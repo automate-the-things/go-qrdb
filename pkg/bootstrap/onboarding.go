@@ -23,6 +23,8 @@ import (
 	"slices"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/certenroll"
@@ -597,11 +599,15 @@ func CompletePendingTenantAdminOnce(ctx context.Context, tenantID string, deps D
 
 // adminCompletionRetryable reports whether a failed
 // CompletePendingTenantAdmin attempt is worth repeating: everything but a
-// sealed tenant and an error no retry can change.
+// sealed tenant, an error no retry can change, and a closed Raft host: a
+// closed host means the node is stopping, and it never reopens, so a retry
+// would only spin until the budget ran out and hold the shutdown up. The
+// record left pending is completed when the tenant's barrier next unseals.
 func adminCompletionRetryable(err error) bool {
 	var conflict *PendingAdminAccountConflictError
 	var seam *MissingProvisioningSeamError
-	return !errors.Is(err, tenant.ErrTenantSealed) && !errors.As(err, &conflict) && !errors.As(err, &seam)
+	return !errors.Is(err, tenant.ErrTenantSealed) && !errors.Is(err, quicraft.ErrClosed) &&
+		!errors.As(err, &conflict) && !errors.As(err, &seam)
 }
 
 // userResolver returns the username lookup provisioning should use: the
