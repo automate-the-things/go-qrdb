@@ -242,41 +242,6 @@ test.describe("Admin - Tenant Quotas", () => {
     await expect(alert).toContainText('Quotas updated for tenant "default"');
   });
 
-  test("saving quotas persists max_dedicated_wal_groups to mock state", async ({
-    page,
-  }) => {
-    await openQuotaEditor(page);
-
-    const main = page.locator("main");
-
-    // Fill the Max Dedicated WAL Groups field with a recognisable value.
-    const walInput = main.getByTestId("quota-max-dedicated-wal-groups");
-    await expect(walInput).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await walInput.fill("7");
-
-    await main.getByRole("button", { name: "Save Quotas" }).click();
-
-    const alert = page.locator('[role="alert"]');
-    await expect(alert).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(alert).toContainText('Quotas updated for tenant "default"');
-
-    // Verify the mock state captured the snake_case key sent by the SDK
-    // (deepCamelToSnake transforms maxDedicatedWalGroups → max_dedicated_wal_groups).
-    const savedQuotas = await page.evaluate(() => {
-      const w = window as unknown as Record<string, unknown>;
-      const state = w.__QRDB_MOCK_STATE__ as {
-        tenants: Array<{
-          id: string;
-          quotas: Record<string, unknown> | null;
-        }>;
-      };
-      const tenant = state.tenants.find((t) => t.id === "default");
-      return tenant?.quotas ?? null;
-    });
-    expect(savedQuotas).not.toBeNull();
-    expect((savedQuotas as Record<string, unknown>).max_dedicated_wal_groups).toBe(7);
-  });
-
   test("tenant shows Custom badge after quotas are saved", async ({ page }) => {
     await openQuotaEditor(page);
 

@@ -1085,7 +1085,7 @@ so its answer is not a denial the window may override.
 `MaxDatabases`, `MaxRaftGroups`, `MaxReplicasPerGroup`, `MaxTotalReplicas`,
 `MaxStorageBytes`, `MaxDatabaseSizeBytes`, plus `MaxCollections`, `MaxKeys`,
 `MaxUsers`, `MaxRoles`, `MaxCertificates`, `MaxBackups`, `MaxVectorDims`,
-`MaxTSMetrics`, `MaxDedicatedWALGroups`. `SystemBarrierQuota` bounds, in
+`MaxTSMetrics`. `SystemBarrierQuota` bounds, in
 bytes, an isolated tenant's use of the shared system barrier: `0` denies it,
 `-1` is unlimited. The `Current*` fields beside them are the usage counters.
 
@@ -1097,7 +1097,6 @@ bytes, an isolated tenant's use of the shared system barrier: `0` denies it,
 | `AllowDedicatedRaft` | provisioning dedicated Raft-backed databases |
 | `AllowVolumeStorage` | provisioning databases on a dedicated volume |
 | `AllowSystemManagedBarrier` | opting an isolated tenant into system-managed auto-unseal |
-| `AllowDedicatedWAL` | a per-tenant-key WAL for a dedicated-raft database |
 | `AllowedBarrierModes` | which seal strategies an isolated tenant may pick; **empty = built-in software defaults, hardware fail-closed** |
 | `AllowedVolumePools` | which volume pools a `volume` or `raft` tenant may be placed on, the first the default; **empty = none** |
 | `AllowReplicatedAudit` | writing the tenant's audit events to the cluster-wide replicated trail |
@@ -1139,15 +1138,15 @@ an operator grants them. Full reference:
 | Shared Raft WAL / LogDB | Encrypted at rest under the **system barrier** |
 | `volume` / `raft` tenant SM data | Encrypted under the **tenant DEK** in the tenant's volume directory on its pool |
 | `volume` tenant raft WAL | Encrypted under the tenant DEK (the per-tenant host barrier-wraps its own WAL) |
-| `raft` tenant raft log (shared host) | Encrypted under the **system barrier**; under the **tenant's barrier** for a database created with a dedicated WAL (below) |
+| Tenant Raft group log (shared host) | Encrypted under the **tenant's barrier**, in a WAL of its own (below) |
 
-A `raft`-backed database created with `dedicatedWal` (REST; `DatabaseConfig.DedicatedWAL`)
-writes its Raft log to a dedicated WAL under the owning tenant's barrier rather
-than the shared system-barrier WAL. The request needs the `allow_dedicated_wal`
-entitlement and room in the `max_dedicated_wal_groups` quota; without either it
-is refused with the entitlement or quota error, never downgraded to the shared
-WAL. On any other backend the flag is ignored. A strict tenant's database
-requires one (§ "Strict isolation").
+Every tenant Raft group, a `raft`-backed database or a home group, writes its
+Raft log to a dedicated WAL at `<data_root>/databases/<name>/wal` under the
+owning tenant's barrier. `RaftBackendFactory` opens it for every tenant group;
+the node's shared WAL holds only the system groups
+(`TestRaftTenantDatabase_LogOnTenantWAL`,
+`TestRaftTenant_NodeWALHoldsNoTenantEntry_Raft`). There is no entitlement or
+quota for it, and the `dedicatedWal` create field cannot turn it off.
 
 A tenant creates SQLite databases in the sqlite-vfs page store only with the
 `allow_sqlite_vfs` entitlement (`TenantEntitlements` field 8, default `false`),
@@ -2098,8 +2097,7 @@ Measured against the contract above:
 - **Home-group WAL (G1).** `ProvisionTenantHome` places the home
   group `DedicatedWAL`, so its log is written from the first entry to a WAL
   under the tenant's key and its snapshots use the tenant barrier. It is a
-  placement, not a catalog database, so it takes no `MaxDedicatedWALGroups`
-  quota. The host's shared WAL holds no entry of it
+  placement, not a catalog database. The host's shared WAL holds no entry of it
   (`TestRaftBackendFactory_HomeGroup_SharedWALHoldsNoEntry`; the same test shows a
   non-dedicated database does land there). Where a dedicated WAL cannot be
   opened the home group does not start (G2), so an isolated tenant is never

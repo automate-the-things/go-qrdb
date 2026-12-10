@@ -112,7 +112,6 @@ tenant:
       - raft
     allow_dedicated_raft: true
     allow_system_managed_barrier: true
-    allow_dedicated_wal: true
     allowed_volume_pools:
       - default
   default_quotas:
@@ -120,7 +119,6 @@ tenant:
     max_raft_groups: -1
     max_replicas_per_group: -1
     max_total_replicas: -1
-    max_dedicated_wal_groups: -1
 %s`, credDir, volumePoolDir, peerAdminSection)
 
 	dir := t.TempDir()

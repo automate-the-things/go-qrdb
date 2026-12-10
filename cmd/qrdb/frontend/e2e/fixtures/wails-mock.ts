@@ -32,7 +32,6 @@ export interface MockTenantInfo {
     max_raft_groups: number;
     max_replicas_per_group: number;
     max_total_replicas: number;
-    max_dedicated_wal_groups: number;
     max_collections: number;
     max_keys: number;
     max_storage_bytes: number;
@@ -49,7 +48,6 @@ export interface MockTenantInfo {
     allow_dedicated_raft?: boolean;
     allow_volume_storage?: boolean;
     allow_system_managed_barrier?: boolean;
-    allow_dedicated_wal?: boolean;
   } | null;
   isolation_type?: string;
   /** Operational status; the server always sends it (absent = "active" here). */

@@ -319,7 +319,6 @@ test.describe("SDK IAM wire (real daemon)", () => {
       maxRaftGroups: 1012,
       maxReplicasPerGroup: 7,
       maxTotalReplicas: 1014,
-      maxDedicatedWalGroups: 1015,
       maxCollections: 1016,
       maxKeys: 1_000_017,
       maxStorageBytes: 1_000_000_018,
@@ -337,7 +336,6 @@ test.describe("SDK IAM wire (real daemon)", () => {
       allowDedicatedRaft: true,
       allowVolumeStorage: true,
       allowSystemManagedBarrier: true,
-      allowDedicatedWal: true,
       allowedBarrierModes: ["passphrase"],
       allowedVolumePools: ["wire-pool"],
     };

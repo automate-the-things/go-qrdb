@@ -149,7 +149,6 @@
   let maxBackups: number = $state(0);
   let maxVectorDims: number = $state(0);
   let maxTSMetrics: number = $state(0);
-  let maxDedicatedWalGroups: number = $state(0);
   // Bytes an isolated tenant may consume via the shared system barrier
   // (0 = the "use system barrier" option is unavailable, -1 = unlimited).
   let systemBarrierQuota: number = $state(0);
@@ -158,7 +157,6 @@
   let allowDedicatedRaft: boolean = $state(false);
   let allowVolumeStorage: boolean = $state(false);
   let allowSystemManagedBarrier: boolean = $state(false);
-  let allowDedicatedWal: boolean = $state(false);
   /** Selected allowed isolation modes (multiselect). */
   let allowedIsolationModes: TenantIsolationType[] = $state([]);
   /** Comma-separated dedicated-barrier sealing strategies the tenant may select
@@ -252,7 +250,6 @@
     maxBackups = quotas?.maxBackups ?? 0;
     maxVectorDims = quotas?.maxVectorDims ?? 0;
     maxTSMetrics = quotas?.maxTsMetrics ?? 0;
-    maxDedicatedWalGroups = quotas?.maxDedicatedWalGroups ?? 0;
     systemBarrierQuota = quotas?.systemBarrierQuota ?? 0;
   }
 
@@ -261,7 +258,6 @@
     allowDedicatedRaft = entitlements?.allowDedicatedRaft ?? false;
     allowVolumeStorage = entitlements?.allowVolumeStorage ?? false;
     allowSystemManagedBarrier = entitlements?.allowSystemManagedBarrier ?? false;
-    allowDedicatedWal = entitlements?.allowDedicatedWal ?? false;
     allowedIsolationModes = [
       ...((entitlements?.allowedIsolationModes ?? []) as TenantIsolationType[]),
     ];
@@ -332,7 +328,6 @@
           maxBackups,
           maxVectorDims,
           maxTsMetrics: maxTSMetrics,
-          maxDedicatedWalGroups,
           systemBarrierQuota,
         },
       };
@@ -359,7 +354,6 @@
           allowDedicatedRaft,
           allowVolumeStorage,
           allowSystemManagedBarrier,
-          allowDedicatedWal,
           allowedBarrierModes: allowedBarrierModes
             .split(",")
             .map((s) => s.trim())
@@ -733,18 +727,6 @@
 
           <label class="form-control w-full">
             <div class="label">
-              <span class="label-text">Max Dedicated WAL Groups</span>
-            </div>
-            <input
-              type="number"
-              class="input input-bordered input-sm w-full"
-              data-testid="quota-max-dedicated-wal-groups"
-              bind:value={maxDedicatedWalGroups}
-            />
-          </label>
-
-          <label class="form-control w-full">
-            <div class="label">
               <span class="label-text">System Barrier Quota (bytes)</span>
             </div>
             <input
@@ -900,16 +882,6 @@
               bind:checked={allowSystemManagedBarrier}
             />
             <span class="label-text">Allow system-managed barrier</span>
-          </label>
-
-          <label class="label cursor-pointer justify-start gap-3">
-            <input
-              type="checkbox"
-              class="toggle toggle-primary toggle-sm"
-              data-testid="entitlement-allow-dedicated-wal"
-              bind:checked={allowDedicatedWal}
-            />
-            <span class="label-text">Allow dedicated WAL</span>
           </label>
         </div>
 

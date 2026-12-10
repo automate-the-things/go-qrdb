@@ -331,8 +331,7 @@
             <label class="label" for="db-dedicated-wal">
               <span class="label-text-alt text-base-content/60">
                 Encrypts this database's Raft log under the tenant's own key.
-                Requires the <code>allow_dedicated_wal</code> entitlement and
-                counts against the <code>max_dedicated_wal_groups</code> quota.
+                The server does this for every raft database.
               </span>
             </label>
           </div>
