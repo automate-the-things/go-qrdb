@@ -42,7 +42,9 @@ package buildgates
 //   - a job tagged `code` whose `if:` is not exactly codeTierIf, that does not
 //     need preflight and docker-build, or a DOCS_ONLY that is not preflight' docs_only output;
 //   - a job tagged `web` whose `if:` is not exactly webTierIf, a web job
-//     tagged code or pr, or a WEB_ONLY that is not preflight's web_only output;
+//     that does not need preflight or that needs docker-build (#2178: it
+//     uses no devcontainer image), a web job tagged code or pr, or a
+//     WEB_ONLY that is not preflight's web_only output;
 //   - a PR-tier job that gains an `if:`, so it skips on some event and either
 //     fails the gate there or, if retagged, stops gating pull requests;
 //   - a job missing from the gate's needs or check lines (fail-open);
@@ -147,9 +149,12 @@ const (
 	codeTierIf        = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
 
 	// webTierIf is the `if:` of every web-tier job (test-typescript): every
-	// event but a docs-only pull request, a web-only one included. It tests
-	// codeTierImageJob's toolchain_image, set on every run (v1.29.2).
-	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs." + codeTierImageJob + ".outputs.toolchain_image != ''"
+	// event but a docs-only pull request, a web-only one included. It reads
+	// preflight alone (#2178): the web tier uses no devcontainer image, so it
+	// does not wait for codeTierImageJob. proofSkipCondition (verdict run) is
+	// what codeTierImageJob's own `if:` left of it once the pr-proven and
+	// draft skips are taken out, so it still skips on a held or proven run.
+	webTierIf = "needs.preflight.outputs.docs_only != 'true' && " + proofSkipCondition
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
@@ -728,9 +733,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 				problems = append(problems, "web-tier job "+name+" does not need "+changesJob+
 					": its `if:` would read no docs_only output")
 			}
-			if !slices.Contains(needsList(job.Needs), codeTierImageJob) {
-				problems = append(problems, "web-tier job "+name+" does not need "+codeTierImageJob+
-					": its `if:` would read no toolchain_image output")
+			if slices.Contains(needsList(job.Needs), codeTierImageJob) {
+				problems = append(problems, "web-tier job "+name+" needs "+codeTierImageJob+
+					": it uses no devcontainer image and would wait for the image build (#2178)")
 			}
 			if slices.Contains(prTierJobs, name) || fullTierJob(name) {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged web: it would "+
@@ -900,7 +905,7 @@ jobs:
       - run: make test-tags
   test-typescript:
     if: ` + webTierIf + `
-    needs: [preflight, docker-build]
+    needs: [preflight]
     steps:
       - run: make test-typescript
   integration-x:
@@ -1088,16 +1093,22 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"job test-typescript is a web-tier job tagged code"},
 		"web job tagged pr": {replace(`"$RESULT_TEST_TYPESCRIPT" web`, `"$RESULT_TEST_TYPESCRIPT" pr`),
 			"job test-typescript is a web-tier job tagged pr"},
-		"web job without docker-build in needs": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
-			"    if: "+webTierIf+"\n    needs: [preflight]\n"),
-			"web-tier job test-typescript does not need docker-build"},
+		"web job without preflight in needs": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+			"    if: "+webTierIf+"\n    needs: [lint]\n"),
+			"web-tier job test-typescript does not need preflight"},
+		"web job waiting for docker-build": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+			"    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n"),
+			"web-tier job test-typescript needs docker-build"},
+		"web job reading the toolchain image": {replace("    if: "+webTierIf+"\n",
+			"    if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''\n"),
+			"job test-typescript is tagged web in " + ciGateJob + " but its `if:`"},
 		"pr job needs a web job": {replace("  build:\n    steps:", "  build:\n    needs: [test-typescript]\n    steps:"),
 			"pr-tier job build needs web-tier job test-typescript"},
 		"integration job needs a web job": {replace("  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]\n",
 			"  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build, test-typescript]\n"),
 			"integration job integration-x needs web-tier job test-typescript"},
-		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
-			"    if: "+webTierIf+"\n    needs: [preflight, docker-build, test-tags]\n"),
+		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+			"    if: "+webTierIf+"\n    needs: [preflight, test-tags]\n"),
 			"web-tier job test-typescript needs code-tier job test-tags"},
 	}
 	// ci-template v1.80's pr-proven skip: fast tier only, and excused by
