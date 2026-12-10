@@ -27,8 +27,6 @@ package authtest
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"sync/atomic"
 	"testing"
 
@@ -39,7 +37,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // tenantIAMSealedMetadataKey is the identity metadata key
@@ -163,20 +160,13 @@ var _ tenant.TenantServicer = (*Tenants)(nil)
 // created the way first boot creates it, through tenant.WithInternalCall.
 func NewTenants(t testing.TB, ids ...string) *Tenants {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("authtest: tenant service: %v", err)
-	}
+	svc, _ := tenanttest.Service(t)
 	ctx := tenant.WithInternalCall(context.Background())
 	for _, id := range ids {
-		// The no-seal service refuses barrier (and so the default); volume is
-		// the one isolated type it records (plan 1729 owner question Q2).
-		// The system tenant takes no isolation type.
-		isolation := tenant.IsolationVolume
-		if id == tenantid.System {
-			isolation = ""
-		}
-		if _, err := svc.CreateTenant(ctx, id, id, isolation, tenanttest.FirstAdmin()); err != nil {
+		// Every tenant is isolated (ruling 1897): the empty type is a
+		// barrier tenant on the service's own pool; the system tenant's
+		// record carries no isolation type.
+		if _, err := svc.CreateTenant(ctx, id, id, "", tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("authtest: create tenant %q: %v", id, err)
 		}
 	}
