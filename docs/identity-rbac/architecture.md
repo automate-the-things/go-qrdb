@@ -632,7 +632,7 @@ when `!tenantid.IsSystem(tenantID)`, so it is seeded at tenant create and
 reconciled like the five. Its grant set (`registerTenantAgentGrants`) reads
 the tenant's users, roles, permissions, groups and audit, reads and writes
 its KV, watch, lease, index, time series and vector data, and assigns and unassigns roles (`roles:assign`, `roles:unassign`, row
-#1877 slice 3); every grant is one the tenant's Admin or Operator holds, and
+#1877 slice 3); every grant is one the tenant's Admin, Operator or Auditor holds, and
 it holds no `roles:create`, `roles:update` or `roles:delete`. The agent
 assigns and unassigns custom roles only (ruling 1876, item 436 (c)): a custom
 role passes [the grant rule](#the-grant-rule) like any other, so it may carry
@@ -649,10 +649,14 @@ caller that also holds `admin` is unaffected. Slice 4 (ruling 1873, item
 batch write, query and aggregate, vector data (upsert, get, delete, batch,
 list, metadata update and the four searches), the vector namespace list
 and info, index stats and rebuild and compaction progress reads, and
-`groups:read` and `groups:list`. `audit:stream`, `permissions:resolve` and
-`timeseries:write_point`, `rich_query`, `get_retention` and `list_metrics`
-stay out: neither Admin nor Operator holds them, and
-`TestTenantAgentGrants_SubsetOfAdminOrOperator` refuses them. SQL data statements need none of their own: the ad-hoc SQL
+`groups:read` and `groups:list`. Owner ruling 1888 (QR-10b) adds
+`audit:stream` and `timeseries:write_point`, `rich_query`, `get_retention`
+and `list_metrics`; the built-in Operator gains the four time series calls
+in every tenant on reconcile (`registerOperatorGrants`), and the Auditor
+holds `audit:stream`. `TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor`
+keeps every grant one the tenant's Admin, Operator or Auditor holds, so
+`permissions:resolve`, which none of the three holds, stays out (the agent
+holds `permissions:list`). SQL data statements need none of their own: the ad-hoc SQL
 surface is authorized as `kv:range`. It holds no schema permission (index,
 vector namespace or database create, update or drop), no compaction, rebuild
 or `mvcc:restore`, no `timeseries:set_retention` or

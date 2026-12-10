@@ -711,7 +711,14 @@ func init() {
 // agent assign and unassign custom roles under role-grant-rule; a holder
 // without Admin is refused every built-in role, to and from any account
 // (pkg/role validateAssignable, pkg/auth/middleware AuthorizeRoleUnassignment).
-// roles:create/update/delete are never granted. Further data families wait on the owner (slice 4).
+// roles:create/update/delete are never granted.
+//
+// Slice 4 (ruling 1873 item 464) adds groups reads and the data families
+// watch, lease, index query, time series and vector data; owner ruling 1888
+// (QR-10b) adds audit:stream and the time series write point, rich query,
+// retention read and metric listing. Schema, compaction, restore,
+// time-series retention and series deletion, permissions:resolve, locks and
+// mvcc:move_prefix stay out.
 func registerTenantAgentGrants() {
 	RegisterRoleGrant(RoleTenantAgent,
 		// Users, roles, permissions (read)
