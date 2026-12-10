@@ -22,11 +22,11 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
-	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/servertest"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
-	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -42,47 +42,42 @@ func (s *suspendableTenants) GetTenant(_ context.Context, tenantID string) (*ten
 	return &tenant.TenantInfo{ID: tenantID, Status: status}, nil
 }
 
-// scopedAdmissionWatch is a database's watch service whose watchers the
-// test pushes onto; each event carries the key the watch was opened on as
-// it reached the database, so the registry's namespacing passes it through.
-type scopedAdmissionWatch struct {
-	mockWatchService
-	src    *stubWatcher
-	opened atomic.Value // string
+// homeLedger writes into tenant acme's "ledger" database in its home store,
+// through the same registry the scoped transport resolves its watches
+// from, so each write reaches the scoped watch as a real event.
+type homeLedger struct {
+	kv  service.KVServicer
+	ctx context.Context
 }
 
-func newScopedAdmissionWatch() *scopedAdmissionWatch {
-	w := &scopedAdmissionWatch{src: newStubWatcher()}
-	open := func(_ context.Context, key string, _ ...watch.WatchOption) (watch.Watcher, error) {
-		w.opened.Store(key)
-		return w.src, nil
+func (l *homeLedger) put(t *testing.T, key string) {
+	t.Helper()
+	if err := l.kv.Put(l.ctx, key, []byte("v")); err != nil {
+		t.Fatalf("Put(%s) into acme's ledger: %v", key, err)
 	}
-	w.watchFn, w.watchPrefixFn = open, open
-	return w
-}
-
-func (w *scopedAdmissionWatch) push(rev int64) {
-	key, _ := w.opened.Load().(string)
-	w.src.ch <- watch.WatchResponse{WatchID: 1, Revision: rev, Events: []*watch.Event{
-		{Type: watch.EventPut, Kv: &kv.KeyValue{Key: []byte(key), Value: []byte("v"), ModRevision: rev}},
-	}}
 }
 
 // newAdmittedScopedTransport builds a transport the way a composer with
 // RBAC does -- WithAuthMiddleware over a tenant status reader, and the
-// public server.NewRESTServiceRegistry, which admits nothing of its own --
-// and scopes it to the "ledger" database.
-func newAdmittedScopedTransport(t *testing.T) (*Transport, *scopedAdmissionWatch, *suspendableTenants) {
+// node's real service registry, which admits nothing of its own -- and
+// scopes it to the "ledger" database. Tenant acme is barrier-isolated, as
+// every tenant is (ruling 1897), so its ledger is served from its own home
+// store (servertest.HomeRegistry).
+func newAdmittedScopedTransport(t *testing.T) (*Transport, *homeLedger, *suspendableTenants) {
 	t.Helper()
-	ledger := newScopedAdmissionWatch()
 	dbs := server.NewDatabaseServiceRegistry("default")
-	dbs.Register("ledger", &server.DatabaseServices{Name: "ledger", KV: newMockKVService(), Watch: ledger})
+	dbs.Register("ledger", &server.DatabaseServices{Name: "ledger"})
+	reg := servertest.HomeRegistry(t, dbs, "acme")
+	ledgerKV, err := reg.KVService("acme", "ledger")
+	if err != nil {
+		t.Fatalf("KVService(acme, ledger): %v", err)
+	}
 	tenants := &suspendableTenants{}
 	mw := authmw.New(&auth.NoopAuthorizer{}, authmw.WithTenantStatusReader(tenants))
 	tr, err := New(newMockKVService(), &mockAdminService{},
 		WithWatchService(&mockWatchService{}),
 		WithAuthMiddleware(mw),
-		WithServiceRegistry(server.NewRESTServiceRegistry(dbs, nil, tenantid.System)))
+		WithServiceRegistry(reg))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -90,6 +85,7 @@ func newAdmittedScopedTransport(t *testing.T) (*Transport, *scopedAdmissionWatch
 	if err != nil {
 		t.Fatalf("WithDatabase: %v", err)
 	}
+	ledger := &homeLedger{kv: ledgerKV, ctx: tenant.WithTenantID(context.Background(), "acme")}
 	return scoped.(*Transport), ledger, tenants
 }
 
@@ -101,18 +97,19 @@ func acmeIdentityCtx(t *testing.T) context.Context {
 	return tenant.WithTenantID(auth.WithIdentity(ctx, id), id.TenantID)
 }
 
-// requireSuspensionEndsScopedWatch delivers one event while the tenant is
-// active, suspends it, and requires the next event to end the stream with
-// the typed admission refusal rather than reach the caller.
-func requireSuspensionEndsScopedWatch(t *testing.T, ch <-chan transport.WatchResponse, ledger *scopedAdmissionWatch, tenants *suspendableTenants) {
+// requireSuspensionEndsScopedWatch writes key into acme's ledger while the
+// tenant is active and requires the event (the fresh home's first revision)
+// delivered, suspends it, writes key again, and requires that event to end
+// the stream with the typed admission refusal rather than reach the caller.
+func requireSuspensionEndsScopedWatch(t *testing.T, ch <-chan transport.WatchResponse, ledger *homeLedger, key string, tenants *suspendableTenants) {
 	t.Helper()
-	ledger.push(1)
+	ledger.put(t, key)
 	if got := <-ch; got.Canceled || got.Revision != 1 {
 		t.Fatalf("event while active = %+v; want revision 1 delivered", got)
 	}
 
 	tenants.suspended.Store(true)
-	ledger.push(2)
+	ledger.put(t, key)
 	got := <-ch
 	want := (&authmw.TenantNotActiveError{TenantID: "acme", Status: string(tenant.StatusSuspended)}).Error()
 	if !got.Canceled || got.CancelReason != want {
@@ -135,7 +132,7 @@ func TestWithDatabase_WatchEndsWhenTenantSuspended(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
-	requireSuspensionEndsScopedWatch(t, ch, ledger, tenants)
+	requireSuspensionEndsScopedWatch(t, ch, ledger, "k", tenants)
 }
 
 // The same for a prefix watch.
@@ -145,14 +142,14 @@ func TestWithDatabase_WatchPrefixEndsWhenTenantSuspended(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WatchPrefix: %v", err)
 	}
-	requireSuspensionEndsScopedWatch(t, ch, ledger, tenants)
+	requireSuspensionEndsScopedWatch(t, ch, ledger, "p/x", tenants)
 }
 
 // Without an AuthMiddleware the scoped watch is not wrapped: there is no
 // admitter to re-run, matching a network transport with auth disabled.
 func TestWithDatabase_WatchUnadmittedWithoutAuthMiddleware(t *testing.T) {
 	dbs := server.NewDatabaseServiceRegistry("default")
-	dbs.Register("ledger", &server.DatabaseServices{Name: "ledger", KV: newMockKVService(), Watch: newScopedAdmissionWatch()})
+	dbs.Register("ledger", &server.DatabaseServices{Name: "ledger", KV: newMockKVService(), Watch: &mockWatchService{}})
 	tr, err := New(newMockKVService(), &mockAdminService{},
 		WithWatchService(&mockWatchService{}),
 		WithServiceRegistry(server.NewRESTServiceRegistry(dbs, nil, tenantid.System)))
