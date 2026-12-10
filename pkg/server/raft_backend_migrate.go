@@ -46,8 +46,8 @@ const (
 type recodeFunc func(ctx context.Context, srcDir string, srcEnc *atrest.Encryptor, dstDir string, dstEnc *atrest.Encryptor) (int64, error)
 
 // shardMigrTarget is one local dedicated-raft shard to recycle during a tenant's
-// encryption migration: its on-disk state-machine Pebble dir and (when the
-// shard opted into a per-tenant-KEY WAL, 4d Option C) its dedicated WAL dir.
+// encryption migration: its on-disk state-machine Pebble dir and its
+// dedicated per-tenant-KEY WAL dir.
 type shardMigrTarget struct {
 	key    raftShardKey
 	smDir  string // {dataDir}/shard-{shardID} — encfs Pebble under the tenant barrier
@@ -85,7 +85,7 @@ func (f *RaftBackendFactory) tenantStartedShards(tenantID string) []shardMigrTar
 
 // tenantShardRecode is the share of a tenant barrier's encryption migration
 // that covers the tenant's locally started dedicated raft shards: each shard's
-// state-machine Pebble and, when it opted into one, its dedicated WAL, whose
+// state-machine Pebble and its dedicated WAL, whose
 // snapshots live in the shared host tree and are staged beside their
 // originals. All of a tenant's shards share its one barrier, so they recode
 // together -- an IsolationRaft tenant's databases, and the home group of an

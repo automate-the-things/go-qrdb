@@ -27,7 +27,7 @@ import (
 
 // ErrNilSharedWAL is returned when a MultiplexLogDB is constructed without a
 // shared (system-barrier) WAL. Every multiplex must own a shared WAL: it is the
-// Route-A fallback for all shards that have not opted into a dedicated WAL.
+// home of every shard that has no dedicated WAL registered: the system shards.
 var ErrNilSharedWAL = errors.New("database: multiplex log DB requires a non-nil shared WAL")
 
 // ErrNilDedicatedWAL is returned when registering a nil dedicated WAL for a shard.
@@ -92,8 +92,8 @@ type walRoute struct {
 //
 // The 4d "Option C" adaptation lives here, NOT in waldb: a waldb.DB owns exactly
 // one barrier, so per-tenant-KEY WAL isolation is achieved by routing each
-// opted-in shard to its own dedicated waldb.DB while every other shard stays on
-// the shared system-barrier WAL. Dispatch is by ShardID. The multiplex satisfies
+// tenant shard to its own dedicated waldb.DB while the system shards stay on the
+// shared system-barrier WAL. Dispatch is by ShardID. The multiplex satisfies
 // logdb.PerBarrierEpochAwareLogDB by delegating MinLiveEpochForBarrier to
 // whichever underlying single-barrier WAL owns the requested barrier.
 //
@@ -138,8 +138,7 @@ func NewMultiplexLogDB(shared logdb.LogDB, sharedBarrier *seal.EpochBarrier) (*M
 }
 
 // Register routes shardID to a dedicated single-barrier WAL encrypted under
-// barrier. It is called when an IsolationRaft group opts into a per-tenant WAL,
-// before the shard is started on the host so the shard's first SaveState already
+// barrier. It is called for every tenant Raft group (row 1729), before the shard is started on the host so the shard's first SaveState already
 // lands in the dedicated WAL. Registering an already-dedicated shard is an error.
 func (m *MultiplexLogDB) Register(shardID uint64, db logdb.LogDB, barrier *seal.EpochBarrier) error {
 	if m.closed.Load() {

@@ -63,7 +63,7 @@ type RaftHostScope string
 
 const (
 	// RaftHostSystem is the node's system host and its shared log (or, for a
-	// raft-isolated tenant that opted in, the tenant's dedicated WAL).
+	// tenant's Raft group, the tenant's dedicated WAL).
 	RaftHostSystem RaftHostScope = "system"
 
 	// RaftHostTenant is a volume-isolated tenant's own host, its log under
