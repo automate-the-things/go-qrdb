@@ -486,13 +486,12 @@ func (c TenantConfig) QuotaReconcileIntervalDuration() (time.Duration, error) {
 // applied to tenants that have not had explicit quotas set. A value of -1 means
 // unlimited; 0 means use the built-in system default.
 type TenantQuotaDefaults struct {
-	MaxDatabases          int64 `yaml:"max_databases"`
-	MaxRaftGroups         int64 `yaml:"max_raft_groups"`
-	MaxReplicasPerGroup   int64 `yaml:"max_replicas_per_group"`
-	MaxTotalReplicas      int64 `yaml:"max_total_replicas"`
-	MaxStorageBytes       int64 `yaml:"max_storage_bytes"`
-	MaxDatabaseSizeBytes  int64 `yaml:"max_database_size_bytes"`
-	MaxDedicatedWALGroups int64 `yaml:"max_dedicated_wal_groups"`
+	MaxDatabases         int64 `yaml:"max_databases"`
+	MaxRaftGroups        int64 `yaml:"max_raft_groups"`
+	MaxReplicasPerGroup  int64 `yaml:"max_replicas_per_group"`
+	MaxTotalReplicas     int64 `yaml:"max_total_replicas"`
+	MaxStorageBytes      int64 `yaml:"max_storage_bytes"`
+	MaxDatabaseSizeBytes int64 `yaml:"max_database_size_bytes"`
 	// MaxSQLiteDatabases caps a tenant's SQLite databases in the sqlite-vfs
 	// page store. 0 (the default) or -1 = unlimited, so no cap appears on
 	// upgrade; the sqlite-vfs entitlement is what gates creation.
@@ -506,15 +505,14 @@ type TenantQuotaDefaults struct {
 // ToQuotas converts the config defaults into a quota.Quotas value.
 func (d TenantQuotaDefaults) ToQuotas() *quota.Quotas {
 	return &quota.Quotas{
-		MaxDatabases:          d.MaxDatabases,
-		MaxRaftGroups:         d.MaxRaftGroups,
-		MaxReplicasPerGroup:   d.MaxReplicasPerGroup,
-		MaxTotalReplicas:      d.MaxTotalReplicas,
-		MaxStorageBytes:       d.MaxStorageBytes,
-		MaxDatabaseSizeBytes:  d.MaxDatabaseSizeBytes,
-		MaxDedicatedWALGroups: d.MaxDedicatedWALGroups,
-		MaxSQLiteDatabases:    d.MaxSQLiteDatabases,
-		SystemBarrierQuota:    d.SystemBarrierQuota,
+		MaxDatabases:         d.MaxDatabases,
+		MaxRaftGroups:        d.MaxRaftGroups,
+		MaxReplicasPerGroup:  d.MaxReplicasPerGroup,
+		MaxTotalReplicas:     d.MaxTotalReplicas,
+		MaxStorageBytes:      d.MaxStorageBytes,
+		MaxDatabaseSizeBytes: d.MaxDatabaseSizeBytes,
+		MaxSQLiteDatabases:   d.MaxSQLiteDatabases,
+		SystemBarrierQuota:   d.SystemBarrierQuota,
 	}
 }
 
@@ -525,7 +523,6 @@ type TenantEntitlementDefaults struct {
 	AllowDedicatedRaft        bool     `yaml:"allow_dedicated_raft"`
 	AllowVolumeStorage        bool     `yaml:"allow_volume_storage"`
 	AllowSystemManagedBarrier bool     `yaml:"allow_system_managed_barrier"`
-	AllowDedicatedWAL         bool     `yaml:"allow_dedicated_wal"`
 	// AllowSQLiteVFS grants the sqlite-vfs entitlement by default. False (the
 	// default) fails closed: no tenant may create a SQLite database.
 	AllowSQLiteVFS bool `yaml:"allow_sqlite_vfs"`
@@ -562,7 +559,6 @@ func (d TenantEntitlementDefaults) ToEntitlements() *quota.Entitlements {
 		AllowDedicatedRaft:        d.AllowDedicatedRaft,
 		AllowVolumeStorage:        d.AllowVolumeStorage,
 		AllowSystemManagedBarrier: d.AllowSystemManagedBarrier,
-		AllowDedicatedWAL:         d.AllowDedicatedWAL,
 		AllowSQLiteVFS:            d.AllowSQLiteVFS,
 		AllowedBarrierModes:       d.AllowedBarrierModes,
 		AllowedVolumePools:        d.AllowedVolumePools,

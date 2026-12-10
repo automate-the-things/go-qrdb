@@ -112,41 +112,49 @@ func TestStoreResolver_SystemTenantUsesSharedStore(t *testing.T) {
 	requireBackedByShared(t, shared, got, tenantid.System)
 }
 
-// (b) A prefix tenant's data goes to the shared system store.
-func TestStoreResolver_PrefixTenantUsesSharedStore(t *testing.T) {
-	shared, svc, _, resolver := newResolverFixture(t)
+// (b) A default tenant's data goes to its own barrier, never the shared store.
+func TestStoreResolver_DefaultTenantUsesOwnBarrier(t *testing.T) {
+	shared, svc, reg, resolver := newResolverFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(prefix): %v", err)
+	// A tenant created with no isolation type is a barrier tenant (ruling
+	// 1897): it never resolves to the shared store, sealed or not.
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(default): %v", err)
 	}
-
+	if store, err := resolver.Resolve(ctx, "acme"); !errors.Is(err, ErrTenantSealed) || store != nil {
+		t.Fatalf("Resolve(acme) before its barrier is initialized = (%v, %v), want ErrTenantSealed and no store", store, err)
+	}
+	if err := reg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant(acme): %v", err)
+	}
 	got, err := resolver.Resolve(ctx, "acme")
 	if err != nil {
 		t.Fatalf("Resolve(acme): %v", err)
 	}
-	requireBackedByShared(t, shared, got, "acme")
+	if got == kvstore.KVStore(shared) {
+		t.Fatal("a default tenant must NOT resolve to the shared store")
+	}
 }
 
-// (f) Migration: a tenant with empty/legacy IsolationType resolves to the
-// shared store.
-func TestStoreResolver_LegacyEmptyIsolationUsesSharedStore(t *testing.T) {
-	shared, svc, _, resolver := newResolverFixture(t)
+// (f) A tenant record with an empty IsolationType is a barrier tenant.
+func TestStoreResolver_EmptyIsolationRecordIsBarrier(t *testing.T) {
+	_, svc, _, resolver := newResolverFixture(t)
 	ctx := context.Background()
 
-	// Persist a tenant record with an empty isolation type, simulating a
-	// legacy tenant created before the field existed. We write the metadata
-	// directly so CreateTenant's default does not coerce the value.
+	// Persist a tenant record with an empty isolation type directly, so
+	// CreateTenant's default does not set it.
 	info := &TenantInfo{ID: "legacy", Name: "Legacy"}
 	if err := putTenantMeta(ctx, svc, info); err != nil {
 		t.Fatalf("persist legacy tenant: %v", err)
 	}
 
+	// The record is a barrier tenant (ruling 1897) with no barrier registered
+	// here: it fails closed, never falling back to the shared store.
 	got, err := resolver.Resolve(ctx, "legacy")
-	if err != nil {
-		t.Fatalf("Resolve(legacy): %v", err)
+	if !errors.Is(err, ErrTenantSealed) || got != nil {
+		t.Fatalf("Resolve(legacy) = (%v, %v), want ErrTenantSealed and no store", got, err)
 	}
-	requireBackedByShared(t, shared, got, "legacy")
 }
 
 // An unknown tenant (no metadata) resolves to the shared store, preserving
@@ -451,7 +459,7 @@ func TestStoreResolver_NilArguments(t *testing.T) {
 	}
 	// The registry is OPTIONAL. It used to be required, and the consequence
 	// was that a node with the seal subsystem disabled got no resolver at all
-	// — its IAM stayed on the raw shared store and every prefix tenant shared
+	// — its IAM stayed on the raw shared store and every tenant shared
 	// one keyspace, the exact exposure #41 closes. Keyspace isolation is not
 	// a property of encryption.
 	if _, err := NewStoreResolver(shared, nil, svc); err != nil {
@@ -505,12 +513,16 @@ func TestStoreResolver_RejectsANestingTenantID(t *testing.T) {
 // ComposeNamespace is what prevents it, so this asserts the property rather
 // than the formula.
 func TestStoreResolver_AdjacentTenantIDsDoNotCollide(t *testing.T) {
-	shared, svc, _, resolver := newResolverFixture(t)
+	shared, svc, reg, resolver := newResolverFixture(t)
 	ctx := context.Background()
 
 	for _, id := range []string{"acme", "acme2"} {
-		if _, err := svc.CreateTenant(ctx, id, id, IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
+		}
+		// Self-managed default: the tenant admin initializes the barrier.
+		if err := reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+			t.Fatalf("InitializeTenant(%s): %v", id, err)
 		}
 	}
 
@@ -577,11 +589,15 @@ func TestStoreResolver_RejectsAReservedPrefixTenantID(t *testing.T) {
 // nothing. Single-database unit tests could not see it; the integration
 // stack, which authenticates for real, failed every CLI suite.
 func TestStoreResolver_IdentityIsTenantWideNotPerDatabase(t *testing.T) {
-	_, svc, _, resolver := newResolverFixture(t)
+	_, svc, reg, resolver := newResolverFixture(t)
 	base := context.Background()
 
-	if _, err := svc.CreateTenant(base, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(base, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	// Self-managed default: the tenant admin initializes the barrier.
+	if err := reg.InitializeTenant(base, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant(acme): %v", err)
 	}
 
 	// Written with NO database bound, as firstboot does.
@@ -734,8 +750,9 @@ func TestIAMBehindTenantBarrier(t *testing.T) {
 		isolation IsolationType
 		want      bool
 	}{
-		{name: "legacy default", want: false},
-		{name: "prefix", isolation: IsolationPrefix, want: false},
+		// Every tenant is isolated (ruling 1897): no type is barrier.
+		{name: "empty is barrier", want: true},
+		{name: "removed prefix type", isolation: IsolationType("prefix"), want: false},
 		{name: "barrier", isolation: IsolationBarrier, want: true},
 		{name: "volume", isolation: IsolationVolume, want: true},
 		{name: "raft", isolation: IsolationRaft, want: true},
@@ -751,12 +768,13 @@ func TestIAMBehindTenantBarrier(t *testing.T) {
 	}
 }
 
-// A resolver built WITHOUT a barrier registry still confines prefix tenants,
+// A resolver built WITHOUT a barrier registry still confines tenants it has
+// no record for,
 // and still fails closed for tenants that asked for cryptographic isolation.
 //
 // This is the seal-disabled embedded node: pkg/server/lifecycle supports
 // SealBarrier == nil, and in that configuration IAM used to stay on the raw
-// shared store, so two prefix tenants shared one keyspace.
+// shared store, so two such tenants shared one keyspace.
 func TestStoreResolver_WithoutRegistry(t *testing.T) {
 	svc, _ := newTestService(t)
 	shared := newMemKVStore()
@@ -767,7 +785,7 @@ func TestStoreResolver_WithoutRegistry(t *testing.T) {
 		t.Fatalf("NewStoreResolver without a registry: %v", err)
 	}
 
-	// Two prefix tenants are confined to their own keyspaces.
+	// Two tenants with no record are confined to their own keyspaces.
 	acme, err := resolver.Resolve(ctx, "acme")
 	if err != nil {
 		t.Fatalf("Resolve(acme): %v", err)
@@ -785,7 +803,7 @@ func TestStoreResolver_WithoutRegistry(t *testing.T) {
 	}
 	if crossed != nil {
 		t.Fatalf("globex read acme's user (%q) — a seal-disabled node still "+
-			"shares one IAM keyspace across prefix tenants", crossed)
+			"shares one IAM keyspace across tenants", crossed)
 	}
 	own, err := acme.Get(ctx, "__sys:users/id/1")
 	if err != nil || own == nil {

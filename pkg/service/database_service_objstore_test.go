@@ -140,7 +140,7 @@ func TestDatabaseService_CreateForTenant_ObjstoreDefaultRefused(t *testing.T) {
 // prefix-isolated tenant (and one with no isolation recorded, which is
 // prefix) creates an objstore database through the node's opener.
 func TestDatabaseService_CreateForTenant_ObjstorePrefixTenantAccepted(t *testing.T) {
-	for _, isolation := range []tenant.IsolationType{tenant.IsolationPrefix, ""} {
+	for _, isolation := range []tenant.IsolationType{tenant.IsolationBarrier, ""} {
 		t.Run("isolation="+string(isolation), func(t *testing.T) {
 			svc, mgr, opener, _ := newObjstoreTenantService(t, isolation, database.Defaults{})
 			ctx := tenant.WithTenantID(context.Background(), "acme")

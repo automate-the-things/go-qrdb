@@ -423,8 +423,8 @@ func testTenantIsolationOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	dbSys := "appdata-sys-" + suffix
 	const key = "greeting"
 
-	createTenant(t, node, proto, tenantA, "Tenant A", "prefix", false)
-	createTenant(t, node, proto, tenantB, "Tenant B", "prefix", false)
+	createTenant(t, node, proto, tenantA, "Tenant A", "barrier", true)
+	createTenant(t, node, proto, tenantB, "Tenant B", "barrier", true)
 
 	certA, keyA := provisionTenantIdentity(t, node, tenantA, "db-admin", dataPlanePermissions)
 	certB, keyB := provisionTenantIdentity(t, node, tenantB, "db-admin", dataPlanePermissions)
@@ -562,9 +562,9 @@ var iamPermissions = []string{
 // IAM leak: the effective tenant is NEVER sourced from the request for ANY
 // caller.
 //
-// Both A and B are plain "prefix" tenants sharing the system store, so before
-// the ORIGINAL fix (confining non-system callers) tenant A's admin could read
-// tenant B's records straight out of the shared store by prefix -- the
+// Before the ORIGINAL fix (confining non-system callers), when tenants could
+// share the system store, tenant A's admin could read tenant B's records
+// straight out of it by prefix. A and B are now barrier tenants, and the
 // assertions below therefore also confirm no tenant-B record name leaks into
 // the refused output, for every caller including the system admin.
 func TestTenantIsolation_CrossTenantIAM_FailsClosed_PerProtocol(t *testing.T) {
@@ -586,8 +586,8 @@ func testCrossTenantIAMOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	tenantA := "iam-a-" + suffix
 	tenantB := "iam-b-" + suffix
 
-	createTenant(t, node, proto, tenantA, "IAM Tenant A", "prefix", false)
-	createTenant(t, node, proto, tenantB, "IAM Tenant B", "prefix", false)
+	createTenant(t, node, proto, tenantA, "IAM Tenant A", "barrier", true)
+	createTenant(t, node, proto, tenantB, "IAM Tenant B", "barrier", true)
 
 	// Provision an admin identity in EACH tenant. Tenant A's identity is the
 	// attacker; tenant B's provisioning seeds a role ("victim-role") and a
@@ -727,7 +727,7 @@ func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, stric
 	t.Helper()
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	target := "xr-" + suffix
-	createTenant(t, node, multiProtocols[0], target, "Cross Read Target", "prefix", false)
+	createTenant(t, node, multiProtocols[0], target, "Cross Read Target", "barrier", true)
 	victimRole := "xr-victim-" + suffix
 	provisionTenantIdentity(t, node, target, victimRole, iamPermissions)
 	victimEmail := "admin@" + target + ".example.com"
@@ -1028,7 +1028,7 @@ func assertSealedIAMRefused(t *testing.T, node *multiProtoNode, proto multiProto
 // property noted above: sealing the SYSTEM barrier locks tenant data out
 // too, on EVERY transport. There must be no
 // sealed-window bypass path that leaves a tenant's own (independently
-// created, unsealed-by-default "prefix") namespace reachable while the
+// created, auto-unsealed barrier) namespace reachable while the
 // platform-wide barrier is sealed -- every transport's sealed-window gate
 // (pkg/api/{grpc,quic,mcp,unix,rest}) is built from the same canonical
 // transport-neutral allowlist in pkg/api/sealedwindow, and KV is not on it.
@@ -1050,7 +1050,7 @@ func TestTenantIsolation_SystemSealed_BlocksTenantData_PerProtocol(t *testing.T)
 	// the barrier seal itself are proven per-protocol in the loop below).
 	setupProto := multiProtocols[0]
 
-	createTenant(t, node, setupProto, tenantID, "Seal Victim Tenant", "prefix", false)
+	createTenant(t, node, setupProto, tenantID, "Seal Victim Tenant", "barrier", true)
 	certPath, keyPath := provisionTenantIdentity(t, node, tenantID, "db-admin", dataPlanePermissions)
 	tenantConn := tenantCLIArgsForProto(node, setupProto, certPath, keyPath)
 
@@ -1109,8 +1109,8 @@ var dbBarrierControlPermissions = []string{
 // the SYSTEM admin, is NOT refused -- proving the refusal is the server-side
 // ownership check and not a blanket loss of the permission.
 //
-// Both tenants are plain "prefix" tenants sharing the system store, so the
-// target database carries no dedicated barrier; the ownership check is
+// Both tenants are auto-unsealed barrier tenants and the target database
+// carries no database barrier of its own; the ownership check is
 // evaluated BEFORE the barrier manager is consulted, so a non-owner never
 // learns whether the database or its barrier exists, while the owner/system
 // caller passes the ownership gate and reaches the barrier layer.
@@ -1134,8 +1134,8 @@ func testCrossTenantDatabaseBarrierOverProtocol(t *testing.T, node *multiProtoNo
 	tenantB := "dbc-b-" + suffix // victim/owner
 	dbB := "b-controlled-" + suffix
 
-	createTenant(t, node, proto, tenantA, "DB Control Tenant A", "prefix", false)
-	createTenant(t, node, proto, tenantB, "DB Control Tenant B", "prefix", false)
+	createTenant(t, node, proto, tenantA, "DB Control Tenant A", "barrier", true)
+	createTenant(t, node, proto, tenantB, "DB Control Tenant B", "barrier", true)
 
 	certA, keyA := provisionTenantIdentity(t, node, tenantA, "dbc-admin-a-"+suffix, dbBarrierControlPermissions)
 	certB, keyB := provisionTenantIdentity(t, node, tenantB, "dbc-admin-b-"+suffix, dbBarrierControlPermissions)
@@ -1254,8 +1254,8 @@ func testOwnDatabaseCompactionOverProtocol(t *testing.T, node *multiProtoNode, p
 	const key = "history"
 
 	tenantA, tenantB := "cmp-a-"+suffix, "cmp-b-"+suffix
-	createTenant(t, node, proto, tenantA, "Compact Tenant A", "prefix", false)
-	createTenant(t, node, proto, tenantB, "Compact Tenant B", "prefix", false)
+	createTenant(t, node, proto, tenantA, "Compact Tenant A", "barrier", true)
+	createTenant(t, node, proto, tenantB, "Compact Tenant B", "barrier", true)
 	certA, keyA := provisionTenantIdentity(t, node, tenantA, "cmp-admin", mvccCompactPermissions)
 	certB, keyB := provisionTenantIdentity(t, node, tenantB, "cmp-admin", mvccCompactPermissions)
 

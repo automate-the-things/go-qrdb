@@ -62,7 +62,7 @@ func TestReattachVolumeTenants_SkipsUnprovisioned(t *testing.T) {
 	svc := &listFnServicer{fn: func(context.Context) ([]tenant.TenantInfo, error) {
 		return []tenant.TenantInfo{
 			// A non-volume tenant must be skipped before the registry lookup.
-			{ID: "prefix-t", IsolationType: tenant.IsolationPrefix},
+			{ID: "prefix-t", IsolationType: tenant.IsolationBarrier},
 			// Not registered in reg: must be skipped (deferred to lazy attach).
 			{ID: "vol-t", IsolationType: tenant.IsolationVolume, VolumePool: "default"},
 		}, nil
@@ -97,7 +97,7 @@ func TestReattachRaftTenants_SkipsUnprovisioned(t *testing.T) {
 	_, reg := newReattachFixture(t)
 	svc := &listFnServicer{fn: func(context.Context) ([]tenant.TenantInfo, error) {
 		return []tenant.TenantInfo{
-			{ID: "prefix-t", IsolationType: tenant.IsolationPrefix},
+			{ID: "prefix-t", IsolationType: tenant.IsolationBarrier},
 			// Not registered in reg: must be skipped (deferred to reconciler).
 			{ID: "raft-t", IsolationType: tenant.IsolationRaft, VolumePool: "default"},
 		}, nil

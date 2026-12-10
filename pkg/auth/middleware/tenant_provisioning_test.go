@@ -39,7 +39,7 @@ func TestTenantStatus_ProvisioningRefusedByAuth(t *testing.T) {
 				_, _, inWindow = m.Authenticate(acmeCtx)
 				return nil
 			})
-			info, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenant.WithFirstAdmin(binder))
+			info, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationBarrier, tenant.WithFirstAdmin(binder))
 			if err != nil {
 				t.Fatalf("CreateTenant(acme): %v", err)
 			}

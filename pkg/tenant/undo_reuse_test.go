@@ -36,7 +36,7 @@ func rosterOf(nodes ...string) UndoCleanupRoster {
 func createUndone(t *testing.T, svc TenantServicer, id string) {
 	t.Helper()
 	ctx := context.Background()
-	_, err := svc.CreateTenant(ctx, id, id, IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, id, id, isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.(CreateUndoer).UndoCreateTenant(ctx, id))
 }
@@ -50,7 +50,7 @@ func TestCreateTenant_ReusesAnUndoneIDOnceEveryNodeAcked(t *testing.T) {
 	ctx := context.Background()
 	createUndone(t, svc, "acme")
 
-	info, err := svc.CreateTenant(ctx, "acme", "Acme Again", IsolationPrefix, testFirstAdmin())
+	info, err := svc.CreateTenant(ctx, "acme", "Acme Again", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	assert.Equal(t, "Acme Again", info.Name)
 
@@ -71,7 +71,7 @@ func TestCreateTenant_UndoneIDWaitsOnEveryNode(t *testing.T) {
 	ctx := context.Background()
 	createUndone(t, svc, "acme")
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	var pending *TenantUndoPendingError
 	require.True(t, errors.As(err, &pending), "got %v", err)
 	assert.Equal(t, "acme", pending.TenantID)
@@ -81,7 +81,7 @@ func TestCreateTenant_UndoneIDWaitsOnEveryNode(t *testing.T) {
 
 	require.NoError(t, ackUndone(ctx, store, "acme", "node-b"))
 	require.NoError(t, ackUndone(ctx, store, "acme", "node-c"))
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 }
 
@@ -95,7 +95,7 @@ func TestCreateTenant_AckOfAnotherUndoDoesNotCount(t *testing.T) {
 	createUndone(t, svc, "acme")
 	require.NoError(t, store.Put(ctx, undoneAckKey("acme", "earlier-undo", "node-b"), []byte("{}")))
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	var pending *TenantUndoPendingError
 	require.True(t, errors.As(err, &pending), "got %v", err)
 	assert.Equal(t, []string{"node-b"}, pending.Pending)
@@ -108,10 +108,10 @@ func TestCreateTenant_UndoReleaseRefusals(t *testing.T) {
 	t.Run("retired", func(t *testing.T) {
 		svc := undoneService(t, seal.NewMemoryBackend(), "node-a")
 		WithUndoCleanupRoster(rosterOf("node-a"))(svc)
-		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 		require.NoError(t, err)
 		require.NoError(t, svc.DeleteTenant(ctx, "acme"))
-		_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+		_, err = svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 		var deleted *TenantDeletedError
 		assert.True(t, errors.As(err, &deleted), "got %v", err)
 	})
@@ -120,7 +120,7 @@ func TestCreateTenant_UndoReleaseRefusals(t *testing.T) {
 			svc := undoneService(t, seal.NewMemoryBackend(), "node-a")
 			WithUndoCleanupRoster(roster)(svc)
 			createUndone(t, svc, "acme")
-			_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+			_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 			var pending *TenantUndoPendingError
 			require.True(t, errors.As(err, &pending), "got %v", err)
 			assert.Empty(t, pending.Pending)
@@ -134,7 +134,7 @@ func TestCreateTenant_UndoRosterErrorFails(t *testing.T) {
 	boom := errors.New("membership unavailable")
 	WithUndoCleanupRoster(func(context.Context) ([]string, error) { return nil, boom })(svc)
 	createUndone(t, svc, "acme")
-	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	var se *StoreError
 	require.True(t, errors.As(err, &se), "got %v", err)
 	assert.Equal(t, "undo-roster", se.Op)
@@ -146,7 +146,7 @@ func TestKVTenantService_ReusesAnUndoneID(t *testing.T) {
 	store := kvstore.NewMemoryKVStore()
 	svc := undoneKVService(t, store, "node-a", rosterOf("node-a"))
 	createUndone(t, svc, "acme")
-	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 }
 
@@ -203,14 +203,14 @@ func TestTenantService_UndoRacingADeletionKeepsTheRetirement(t *testing.T) {
 	store := &deleteFirstBackend{MemoryBackend: seal.NewMemoryBackend(), key: metadataPrefix + "acme"}
 	svc := undoneService(t, store, "node-a")
 	WithUndoCleanupRoster(rosterOf("node-a"))(svc)
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 
 	store.before = func() { require.NoError(t, svc.DeleteTenant(ctx, "acme")) }
 	err = svc.UndoCreateTenant(ctx, "acme")
 
 	requireRetirementHeld(t, err, store.Get, "acme")
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	assert.ErrorAs(t, err, new(*TenantDeletedError), "a retired id was reused")
 }
 
@@ -218,14 +218,14 @@ func TestKVTenantService_UndoRacingADeletionKeepsTheRetirement(t *testing.T) {
 	ctx := context.Background()
 	store := &deleteFirstKVStore{MemoryKVStore: kvstore.NewMemoryKVStore(), key: metadataPrefix + "acme"}
 	svc := undoneKVService(t, store, "node-a", rosterOf("node-a"))
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 
 	store.before = func() { require.NoError(t, svc.DeleteTenant(ctx, "acme")) }
 	err = svc.(CreateUndoer).UndoCreateTenant(ctx, "acme")
 
 	requireRetirementHeld(t, err, store.Get, "acme")
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	assert.ErrorAs(t, err, new(*TenantDeletedError), "a retired id was reused")
 }
 

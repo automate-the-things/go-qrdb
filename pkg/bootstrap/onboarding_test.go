@@ -311,7 +311,7 @@ func TestPlanAdmin_RefusesACSRThatDoesNotParse(t *testing.T) {
 func TestProvisionTenant_RefusesACSRThatDoesNotParse(t *testing.T) {
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: []byte("not a csr"),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -331,7 +331,7 @@ func TestProvisionTenant_UsesTheConfiguredClockForAnchorValidity(t *testing.T) {
 	future := root.cert.NotAfter.Add(time.Hour)
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
-		Isolation:       tenant.IsolationPrefix,
+		Isolation:       tenant.IsolationBarrier,
 		AdminCSRPEM:     validAdminCSR(t),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
 	}, Dependencies{
@@ -511,7 +511,7 @@ func TestProvisionTenant_BYOCPath_VerifiesAgainstRequestAnchorsAndRegistersThem(
 
 	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
-		Isolation:       tenant.IsolationPrefix,
+		Isolation:       tenant.IsolationBarrier,
 		AdminCertPEM:    onboardingPEM(leaf),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
 	}, Dependencies{
@@ -595,7 +595,7 @@ func TestProvisionTenant_BYOCPath_WrongIdentityRefusedBeforeCreatingTheTenant(t 
 func TestProvisionTenant_MissingSignerForCSRRejected(t *testing.T) {
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -657,7 +657,7 @@ func TestProvisionTenant_MissingTrustAnchorsRegistryRejected(t *testing.T) {
 func TestProvisionTenant_MissingBinderRejected(t *testing.T) {
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -691,7 +691,7 @@ func TestProvisionTenant_MissingPendingAdminsForBarrierIsolationRejected(t *test
 func TestProvisionTenant_ExclusiveWithoutUndoCreateTenantSeamRejected(t *testing.T) {
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
 	}, Dependencies{
@@ -709,7 +709,7 @@ func TestProvisionTenant_ExclusiveWithoutUndoCreateTenantSeamRejected(t *testing
 func TestProvisionTenant_ExclusiveWithoutDeleteUserSeamRejected(t *testing.T) {
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
 	}, Dependencies{
@@ -732,7 +732,7 @@ func TestProvisionTenant_ExclusiveRefusesAnExistingTenantWithNothingUndone(t *te
 	tenants := &fakeTenants{createAlreadyErr: true}
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
 	}, Dependencies{
@@ -762,7 +762,7 @@ func TestProvisionTenant_ExclusiveCompensatesOnBindingFailure(t *testing.T) {
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
 	}, Dependencies{
@@ -796,7 +796,7 @@ func TestProvisionTenant_ExclusiveCompensatesOnSignerFailureAfterUserCreation(t 
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
 	}, Dependencies{
@@ -827,7 +827,7 @@ func TestProvisionTenant_ExclusiveRevokesASignedCertificateOnBindingFailure(t *t
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
 	}, Dependencies{
@@ -857,7 +857,7 @@ func TestProvisionTenant_ExclusiveReportsAFailedUndoStep(t *testing.T) {
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
 	}, Dependencies{
@@ -906,7 +906,7 @@ func TestProvisionTenant_ExclusiveCompensatesOnAnchorRegistrationFailure(t *test
 
 	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
-		Isolation:       tenant.IsolationPrefix,
+		Isolation:       tenant.IsolationBarrier,
 		AdminCSRPEM:     validAdminCSR(t),
 		TrustAnchorsPEM: onboardingPEM(oneMore.cert),
 		Exclusive:       true,
@@ -935,7 +935,7 @@ func TestProvisionTenant_ExclusiveUndoesRegisteredAnchorsOnALaterFailure(t *test
 
 	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:        "acme",
-		Isolation:       tenant.IsolationPrefix,
+		Isolation:       tenant.IsolationBarrier,
 		AdminCSRPEM:     validAdminCSR(t),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
 		Exclusive:       true,
@@ -1042,7 +1042,7 @@ func TestProvisionTenant_PrefixIsolation_SignsWithSigner(t *testing.T) {
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -2036,7 +2036,7 @@ func TestProvisionTenant_RefusesAnUncertifiableAdminNameBeforeAnyWrite(t *testin
 	users := &fakeUsers{}
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
 		TenantID:      "acme",
-		Isolation:     tenant.IsolationPrefix,
+		Isolation:     tenant.IsolationBarrier,
 		AdminUsername: "bad/name",
 		AdminCSRPEM:   validAdminCSR(t),
 	}, Dependencies{

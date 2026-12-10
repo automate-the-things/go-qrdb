@@ -283,8 +283,8 @@ func testTenantCertOverProtocol(t *testing.T, node *multiProtoNode, proto multiP
 	dbB := "spdb-b-" + suffix
 	const key = "greeting"
 
-	createTenant(t, node, proto, tenantA, "SPIFFE Tenant A", "prefix", false)
-	createTenant(t, node, proto, tenantB, "SPIFFE Tenant B", "prefix", false)
+	createTenant(t, node, proto, tenantA, "SPIFFE Tenant A", "barrier", true)
+	createTenant(t, node, proto, tenantB, "SPIFFE Tenant B", "barrier", true)
 	certA, keyA := provisionTenantIdentity(t, node, tenantA, "db-admin", dataPlanePermissions)
 	certB, keyB := provisionTenantIdentity(t, node, tenantB, "db-admin", dataPlanePermissions)
 	requireSPIFFEID(t, certA, "spiffe://"+tenantA+"/user/"+adminUser)

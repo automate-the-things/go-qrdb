@@ -63,7 +63,7 @@ func TestNode_AuthMiddlewareAndAuthorizer_ModuleTargetAuth(t *testing.T) {
 
 	svcNode := n.Services()
 	ctx := context.Background()
-	_, err := svcNode.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+	_, err := svcNode.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 
 	// CreateTenant already seeds acme's canonical built-in Admin role under

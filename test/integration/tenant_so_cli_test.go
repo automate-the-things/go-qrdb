@@ -64,7 +64,7 @@ func testTenantSOCreateOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	outDir := t.TempDir()
 	// Under strict separation of duties the admin may not be the SO.
 	if out, err := runCLIProto(t, node, proto, "tenant", "create",
-		"--id", tenantID+"-same", "--name", tenantID+"-same", "--isolation-type", "prefix",
+		"--id", tenantID+"-same", "--name", tenantID+"-same", "--isolation-type", "barrier",
 		"--admin-username", tenantID+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
 		"--so-username", tenantID+"-admin", "--so-csr", filepath.Join(adminCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", t.TempDir(),
@@ -72,7 +72,7 @@ func testTenantSOCreateOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 		t.Fatalf("[%s] strict separation: tenant create accepted the admin as its SO: %s", proto.name, out)
 	}
 	if out, err := runCLIProto(t, node, proto, "tenant", "create",
-		"--id", tenantID, "--name", tenantID, "--isolation-type", "prefix",
+		"--id", tenantID, "--name", tenantID, "--isolation-type", "barrier",
 		"--admin-username", tenantID+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
 		"--so-username", tenantID+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", outDir,
@@ -120,7 +120,7 @@ func TestTenantSO_CLI_StandardPostureAdminIsTheSO(t *testing.T) {
 	adminCSR := tenantSOCSR(t, node, proto, tenantID+"-admin")
 	outDir := t.TempDir()
 	if out, err := runCLIProto(t, node, proto, "tenant", "create",
-		"--id", tenantID, "--name", tenantID, "--isolation-type", "prefix",
+		"--id", tenantID, "--name", tenantID, "--isolation-type", "barrier",
 		"--admin-username", tenantID+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
 		"--so-username", tenantID+"-admin", "--so-csr", filepath.Join(adminCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", outDir,
@@ -163,7 +163,7 @@ func TestTenantSO_CLI_PartialSORefused_PerProtocol(t *testing.T) {
 			adminCSR := tenantSOCSR(t, node, proto, tenantID+"-admin")
 			soCSR := tenantSOCSR(t, node, proto, tenantID+"-so")
 			if out, err := runCLIProto(t, node, proto, "tenant", "create",
-				"--id", tenantID, "--name", tenantID, "--isolation-type", "prefix",
+				"--id", tenantID, "--name", tenantID, "--isolation-type", "barrier",
 				"--admin-username", tenantID+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
 				"--so-username", tenantID+"-so", "--so-csr", filepath.Join(soCSR, "csr.pem"),
 			); err == nil {

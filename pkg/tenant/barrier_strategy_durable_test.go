@@ -36,13 +36,14 @@ func TestTenantBarrierInitWithStrategy_DurableUnregisteredPath(t *testing.T) {
 
 	const tenantID = "durable-strategy"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Durable Strategy", "", testFirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
-	}
-	// Prefix tenants do not pre-register a barrier; clear any registration
-	// so TenantBarrierInitWithStrategy is forced down the unregistered path.
-	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
-		t.Fatalf("UnregisterTenant: %v", err)
+	// Every tenant created through CreateTenant registers its barrier at
+	// create (ruling 1897). A tenant record this node has no barrier for --
+	// one it learned of from replicated metadata -- is what drives
+	// TenantBarrierInitWithStrategy down the unregistered path, so the
+	// record is written directly and no barrier is registered.
+	putTenant(t, svc, tenantID, IsolationBarrier, "")
+	if _, err := reg.GetTenant(tenantID); !errors.Is(err, seal.ErrTenantNotFound) {
+		t.Fatalf("test precondition: GetTenant = %v, want seal.ErrTenantNotFound", err)
 	}
 
 	// The per-tenant Pebble registry must hold no durable backend yet.

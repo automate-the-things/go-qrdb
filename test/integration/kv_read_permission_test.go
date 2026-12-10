@@ -84,7 +84,7 @@ func testKVReadPermissionOverProtocol(t *testing.T, node *multiProtoNode, proto 
 	db := "kvperm-db-" + suffix
 	secret := "kv-read-secret-" + suffix
 
-	createTenant(t, node, proto, tenantID, "KV Read Permission", "prefix", false)
+	createTenant(t, node, proto, tenantID, "KV Read Permission", "barrier", true)
 	cert, key := provisionTenantIdentity(t, node, tenantID, "kv-writer", kvWriteListPermissions)
 	conn := tenantCLIArgsForProto(node, proto, cert, key)
 

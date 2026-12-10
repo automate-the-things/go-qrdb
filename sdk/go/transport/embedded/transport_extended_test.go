@@ -1006,7 +1006,7 @@ func TestEmbeddedTenant_Update(t *testing.T) {
 	resp, err := tr.UpdateTenant(context.Background(), &transport.UpdateTenantRequest{
 		TenantID:      "t1",
 		Name:          "updated",
-		IsolationType: "prefix",
+		IsolationType: "barrier",
 	})
 	if err != nil {
 		t.Fatalf("UpdateTenant: %v", err)

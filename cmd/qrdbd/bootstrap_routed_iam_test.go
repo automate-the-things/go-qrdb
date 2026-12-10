@@ -62,7 +62,7 @@ func newBarrierIAMFixture(t *testing.T) (*tenant.TenantService, *seal.BarrierReg
 
 	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, reattachTestLogger(),
 		tenant.WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeBarrier},
+			AllowedIsolationModes: []string{quota.IsolationModeBarrier},
 		}))
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)

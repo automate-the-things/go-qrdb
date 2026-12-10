@@ -45,7 +45,7 @@ func (restoreNamedCatalog) DatabaseExists(tenantID, name string) bool {
 // the default database and restoreNamedDB.
 var restoreNamedScenes = map[string]func(*testing.T) service.Registry{
 	"prefix": func(t *testing.T) service.Registry {
-		return prefixLockSceneWith(t, &isolationTenantServicer{isolation: tenant.IsolationPrefix},
+		return prefixLockSceneWith(t, &isolationTenantServicer{isolation: tenant.IsolationBarrier},
 			WithDatabaseCatalog(restoreNamedCatalog{})).registry
 	},
 	"volume": func(t *testing.T) service.Registry {

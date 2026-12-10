@@ -344,7 +344,7 @@ func TestTenantService_SetQuotaUsage_EmptyID(t *testing.T) {
 func TestKVSetQuotaUsage_Success(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t).(*kvTenantService)
-	if _, err := svc.CreateTenant(ctx, "kv-set-ok", "KV Set OK", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-set-ok", "KV Set OK", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	info, err := svc.SetQuotaUsage(ctx, "kv-set-ok", quota.ResourceStorageBytes, 256)
@@ -775,7 +775,7 @@ func TestKVIncrementQuotaUsage_Success(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-inc-ok", "KV Inc OK", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-inc-ok", "KV Inc OK", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "kv-inc-ok", &quota.Quotas{MaxKeys: 100}); err != nil {
@@ -805,7 +805,7 @@ func TestKVIncrementQuotaUsage_ZeroDelta(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-inc-zero", "KV Inc Zero", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-inc-zero", "KV Inc Zero", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -820,7 +820,7 @@ func TestKVIncrementQuotaUsage_NegativeDelta(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-inc-neg", "KV Inc Neg", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-inc-neg", "KV Inc Neg", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -845,7 +845,7 @@ func TestKVIncrementQuotaUsage_QuotaExceeded(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-inc-exc", "KV Inc Exc", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-inc-exc", "KV Inc Exc", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "kv-inc-exc", &quota.Quotas{MaxKeys: 10}); err != nil {
@@ -863,7 +863,7 @@ func TestKVIncrementQuotaUsage_NilQuotas(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-inc-nilq", "KV Inc NilQ", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-inc-nilq", "KV Inc NilQ", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -884,7 +884,7 @@ func TestKVIncrementQuotaUsage_StorePutFault(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "kv-inc-putfault", "KV Inc PutFault", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-inc-putfault", "KV Inc PutFault", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Inject fault after create so Get succeeds but Put fails.
@@ -905,7 +905,7 @@ func TestKVDecrementQuotaUsage_Success(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-dec-ok", "KV Dec OK", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-dec-ok", "KV Dec OK", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "kv-dec-ok", &quota.Quotas{MaxKeys: 100}); err != nil {
@@ -928,7 +928,7 @@ func TestKVDecrementQuotaUsage_ClampToZero(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-dec-clamp", "KV Dec Clamp", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-dec-clamp", "KV Dec Clamp", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "kv-dec-clamp", &quota.Quotas{MaxKeys: 100}); err != nil {
@@ -961,7 +961,7 @@ func TestKVDecrementQuotaUsage_ZeroDelta(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-dec-zero", "KV Dec Zero", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-dec-zero", "KV Dec Zero", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -976,7 +976,7 @@ func TestKVDecrementQuotaUsage_NegativeDelta(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-dec-neg", "KV Dec Neg", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-dec-neg", "KV Dec Neg", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -1001,7 +1001,7 @@ func TestKVDecrementQuotaUsage_NilQuotas(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-dec-nilq", "KV Dec NilQ", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-dec-nilq", "KV Dec NilQ", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -1022,7 +1022,7 @@ func TestKVDecrementQuotaUsage_StorePutFault(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "kv-dec-putfault", "KV Dec PutFault", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-dec-putfault", "KV Dec PutFault", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	store.err = errKVFault
@@ -1042,7 +1042,7 @@ func TestKVGetQuotaUsage_Success(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-getq-ok", "KV GetQ OK", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-getq-ok", "KV GetQ OK", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "kv-getq-ok", &quota.Quotas{MaxUsers: 50}); err != nil {
@@ -1065,7 +1065,7 @@ func TestKVGetQuotaUsage_NilQuotas(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "kv-getq-nil", "KV GetQ Nil", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "kv-getq-nil", "KV GetQ Nil", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -1181,7 +1181,7 @@ func TestKVUpdateTenant_StorePutFault(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "upd-fault", "Upd Fault", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "upd-fault", "Upd Fault", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	store.err = errKVFault
@@ -1242,7 +1242,7 @@ func TestKVDeleteTenant_StoreDeleteFault(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "del-fault", "Del Fault", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "del-fault", "Del Fault", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	store.err = errKVFault
@@ -1262,7 +1262,7 @@ func TestKVUpdateQuotas_StorePutFault(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "upd-quota-fault", "Upd Quota Fault", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "upd-quota-fault", "Upd Quota Fault", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	store.err = errKVFault
@@ -1345,7 +1345,7 @@ func TestKVDeleteTenant_DeleteOpFault(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "del-op-fault", "Del Op Fault", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "del-op-fault", "Del Op Fault", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
