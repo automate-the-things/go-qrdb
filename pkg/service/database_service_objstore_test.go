@@ -136,26 +136,31 @@ func TestDatabaseService_CreateForTenant_ObjstoreDefaultRefused(t *testing.T) {
 	}
 }
 
-// TestDatabaseService_CreateForTenant_ObjstorePrefixTenantAccepted: a
-// prefix-isolated tenant (and one with no isolation recorded, which is
-// prefix) creates an objstore database through the node's opener.
-func TestDatabaseService_CreateForTenant_ObjstorePrefixTenantAccepted(t *testing.T) {
-	for _, isolation := range []tenant.IsolationType{tenant.IsolationBarrier, ""} {
-		t.Run("isolation="+string(isolation), func(t *testing.T) {
-			svc, mgr, opener, _ := newObjstoreTenantService(t, isolation, database.Defaults{})
-			ctx := tenant.WithTenantID(context.Background(), "acme")
-			cfg := testDBConfig("objs-ok")
-			cfg.Backend = database.BackendObjstore
+// TestDatabaseService_CreateForTenant_ObjstoreDefaultIsolationRefused: a
+// tenant with no isolation recorded is a barrier tenant (ruling 1897), so its
+// objstore database is refused like any isolated tenant's, before quota and
+// before the store opens.
+func TestDatabaseService_CreateForTenant_ObjstoreDefaultIsolationRefused(t *testing.T) {
+	svc, mgr, opener, quotaChecks := newObjstoreTenantService(t, "", database.Defaults{})
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	cfg := testDBConfig("objs-default")
+	cfg.Backend = database.BackendObjstore
 
-			if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
-				t.Fatalf("CreateForTenant(prefix tenant, objstore) error = %v", err)
-			}
-			if opener.count() != 1 {
-				t.Errorf("store opened %d times, want 1", opener.count())
-			}
-			if _, err := mgr.GetOwned("objs-ok", "acme"); err != nil {
-				t.Errorf("GetOwned after create: %v", err)
-			}
-		})
+	_, err := svc.CreateForTenant(ctx, cfg)
+	var conflict *database.BackendIsolationConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("CreateForTenant(default tenant, objstore) error = %v (%T), want *database.BackendIsolationConflictError", err, err)
+	}
+	if conflict.Backend != database.BackendObjstore || conflict.Isolation != string(tenant.IsolationBarrier) || conflict.Name != "objs-default" {
+		t.Errorf("conflict = %+v, want objstore / barrier / objs-default", conflict)
+	}
+	if *quotaChecks != 0 {
+		t.Errorf("quota checked %d times before the refusal, want 0", *quotaChecks)
+	}
+	if n := opener.count(); n != 0 {
+		t.Errorf("store opened %d times, want 0", n)
+	}
+	if _, getErr := mgr.Get("objs-default"); getErr == nil {
+		t.Error("the refused database was left in the catalog")
 	}
 }
