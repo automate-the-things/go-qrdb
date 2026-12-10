@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -173,6 +174,24 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 	})
 
+	// A GO_TEST_PKGS entry for a directory the change deleted selects nothing: the leg runs the
+	// packages that exist, and a leg left with none writes its mode-only profile and succeeds.
+	t.Run("deleted package directory", func(t *testing.T) {
+		const gone = "./pkg/go-test-pkgs-deleted-dir"
+		got := strings.Fields(mustMake(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages"), "COVER_LEG=service", "GO_TEST_PKGS="+gone+" ./pkg/engine"))
+		if !slices.Equal(got, []string{"github.com/jeremyhahn/go-qrdb/pkg/engine"}) {
+			t.Errorf("scoped to %s and ./pkg/engine, leg service runs %q, want pkg/engine alone", gone, got)
+		}
+		dir := freshCoverDir(t)
+		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+goTestPkgsCoverDir), "COVER_LEG=service", "GO_TEST_PKGS="+gone)
+		if !strings.Contains(out, "leg service runs none of GO_TEST_PKGS") {
+			t.Errorf("scoped to %s alone, coverage-leg service did not report running nothing:\n%s", gone, out)
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "leg-service.out")); err != nil || string(b) != "mode: atomic\n" {
+			t.Errorf("scoped to %s alone, leg-service.out = %q (err %v), want its mode line alone", gone, b, err)
+		}
+	})
+
 	t.Run("coverage-merge", func(t *testing.T) {
 		const ratchet = "go run ./test/tools/coverratchet"
 		dry := mustMake(t, exec.Command("make", "-n", "coverage-merge"))
@@ -182,20 +201,27 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 
 		errclass := "github.com/jeremyhahn/go-qrdb/pkg/api/errclass/errclass.go:1.1,9.2 10 "
 		legs := strings.Fields(mustMake(t, exec.Command("make", "-s", "print-coverage-legs")))
-		// writeLegs writes every leg's profile as a scoped coverage-leg would: api-keys measures
-		// errclass with the given count (unless count is empty), each other leg ran nothing.
-		writeLegs := func(count string) string {
+		// writeLegsBody writes every leg's profile as a scoped coverage-leg would: api-keys measures
+		// the given profile lines (none if body is empty), each other leg ran nothing.
+		writeLegsBody := func(body string) string {
 			dir := freshCoverDir(t)
 			for _, leg := range legs {
 				profile := "mode: atomic\n"
-				if leg == "api-keys" && count != "" {
-					profile += errclass + count + "\n"
+				if leg == "api-keys" {
+					profile += body
 				}
 				if err := os.WriteFile(filepath.Join(dir, "leg-"+leg+".out"), []byte(profile), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			return dir
+		}
+		// writeLegs is writeLegsBody with errclass measured at the given count (unless it is empty).
+		writeLegs := func(count string) string {
+			if count == "" {
+				return writeLegsBody("")
+			}
+			return writeLegsBody(errclass + count + "\n")
 		}
 		merge := func(count string, extra ...string) (string, error) {
 			writeLegs(count)
@@ -221,6 +247,29 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 
 		if out, err := merge("0", scoped); err == nil {
 			t.Errorf("scoped coverage-merge passed errclass at 0%% coverage, below its floor:\n%s", out)
+		}
+
+		// pkg/store is baselined at 90.69, below COVER_MIN: a scoped run that measures it at its
+		// number passes (the subset's total is not held to the repo-wide floor), and one that
+		// measures it below its number fails.
+		store := func(covered, uncovered int) string {
+			const f = "github.com/jeremyhahn/go-qrdb/pkg/store/store.go:"
+			return fmt.Sprintf("%s1.1,2.2 %d 1\n%s3.1,4.2 %d 0\n", f, covered, f, uncovered)
+		}
+		scopedMerge := func(body string) (string, error) {
+			writeLegsBody(body)
+			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped)
+		}
+		if out, err := scopedMerge(store(9069, 931)); err != nil {
+			t.Errorf("scoped coverage-merge failed pkg/store at its 90.69 baseline: %v\n%s", err, out)
+		}
+		if out, err := scopedMerge(store(8900, 1100)); err == nil {
+			t.Errorf("scoped coverage-merge passed pkg/store at 89%%, below its 90.69 baseline:\n%s", out)
+		}
+		// A package without a baseline entry is still held to COVER_MIN on a scoped run.
+		const unbaselined = "github.com/jeremyhahn/go-qrdb/pkg/nobaseline/f.go:"
+		if out, err := scopedMerge(store(9069, 931) + unbaselined + "1.1,2.2 90 1\n" + unbaselined + "3.1,4.2 10 0\n"); err == nil || !strings.Contains(out, "pkg/nobaseline") {
+			t.Errorf("scoped coverage-merge passed an unbaselined package at 90%%, below COVER_MIN (err %v):\n%s", err, out)
 		}
 
 		if out, err := merge("1"); err == nil {

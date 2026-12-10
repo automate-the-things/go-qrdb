@@ -1378,10 +1378,12 @@ define COVERAGE_CONCAT
 endef
 
 # COVER_SCOPED_BASELINE is the baseline cut to the packages total.out measured: with GO_TEST_PKGS
-# set, the per-package floors apply to the packages that ran, and the repo-wide floor to their total.
+# set, the per-package floors apply to the packages that ran. COVER_RATCHET_SCOPED passes -scoped:
+# the total of a subset is not the repo-wide total, so COVER_MIN holds each package absent from the
+# baseline, not that total (a baselined package below COVER_MIN that holds its number passes).
 COVER_SCOPED_BASELINE := $(COVER_DIR)/baseline-scoped.txt
 COVER_SCOPE_BASELINE   = awk 'NR == FNR { if (FNR > 1) { p = $$1; sub(/:[^:]*$$/, "", p); sub(/\/[^\/]*$$/, "", p); ran[p] = 1 }; next } /^\#/ || NF == 0 || ($$1 in ran)' $(COVER_DIR)/total.out $(COVER_BASELINE) > $(COVER_SCOPED_BASELINE)
-COVER_RATCHET_SCOPED   = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/total.out -baseline $(COVER_SCOPED_BASELINE) -exclude "$(COVER_EXCLUDE_PKGS)" -tags "$(strip $(BUILD_TAGS))" -discovery-floor 1
+COVER_RATCHET_SCOPED   = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/total.out -baseline $(COVER_SCOPED_BASELINE) -exclude "$(COVER_EXCLUDE_PKGS)" -tags "$(strip $(BUILD_TAGS))" -discovery-floor 1 -scoped
 
 # coverage-merge gates the merged leg profiles.
 .PHONY: coverage-merge
