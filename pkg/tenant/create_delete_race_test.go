@@ -267,7 +267,7 @@ func TestKVCreateTenant_RefusedWhenADeleteRetiresTheIdMidCreate(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationVolume, testFirstAdmin())
 	var deleted *TenantDeletedError
 	if !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant = %v; want *TenantDeletedError", err)

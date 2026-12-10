@@ -33,13 +33,13 @@ import (
 // ListDeletedTenants
 // ---------------------------------------------------------------------------
 
-// retireIDs deletes a prefix tenant for each id through the real DeleteTenant,
-// so every tombstone the listing reads was written by production code.
+// retireIDs deletes a tenant for each id through the real DeleteTenant, so
+// every tombstone the listing reads was written by production code.
 func retireIDs(t *testing.T, svc TenantServicer, ids ...string) {
 	t.Helper()
 	ctx := context.Background()
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, IsolationBarrier, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, isolationFor(svc), testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {

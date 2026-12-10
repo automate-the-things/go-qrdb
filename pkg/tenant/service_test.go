@@ -290,7 +290,11 @@ func TestTenantService_CreateGet(t *testing.T) {
 	}
 }
 
-func TestTenantService_CreateSeedsPrefixTenantRoles(t *testing.T) {
+// The system tenant is the one tenant whose IAM store (the system store) is
+// reachable at create, so CreateTenant seeds its built-in roles in the same
+// operation; every other tenant is isolated (ruling 1897) and gets its roles
+// from the operator's first `roles reconcile`.
+func TestTenantService_CreateSeedsSystemTenantRoles(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	reg := newTestBarrierRegistry(t)
 	seeder := &recordingRoleSeeder{}
@@ -302,8 +306,14 @@ func TestTenantService_CreateSeedsPrefixTenantRoles(t *testing.T) {
 	if _, err := svc.CreateTenant(context.Background(), "acme-roles", "Acme Roles", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if len(seeder.calls) != 1 || seeder.calls[0] != "acme-roles" {
-		t.Fatalf("seeded tenants = %v, want [acme-roles]", seeder.calls)
+	if len(seeder.calls) != 0 {
+		t.Fatalf("seeded tenants after an isolated create = %v, want none", seeder.calls)
+	}
+	if _, err := svc.CreateTenant(WithInternalCall(context.Background()), tenantid.System, "System", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(system): %v", err)
+	}
+	if len(seeder.calls) != 1 || seeder.calls[0] != tenantid.System {
+		t.Fatalf("seeded tenants = %v, want [%s]", seeder.calls, tenantid.System)
 	}
 }
 
@@ -316,18 +326,18 @@ func TestTenantService_CreateRoleSeedFailureDoesNotRollbackTenant(t *testing.T) 
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(context.Background(), "seed-lag", "Seed Lag", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(WithInternalCall(context.Background()), tenantid.System, "System", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if len(seeder.calls) != 1 || seeder.calls[0] != "seed-lag" {
-		t.Fatalf("seeded tenants = %v, want [seed-lag]", seeder.calls)
+	if len(seeder.calls) != 1 || seeder.calls[0] != tenantid.System {
+		t.Fatalf("seeded tenants = %v, want [%s]", seeder.calls, tenantid.System)
 	}
-	got, err := svc.GetTenant(context.Background(), "seed-lag")
+	got, err := svc.GetTenant(context.Background(), tenantid.System)
 	if err != nil {
 		t.Fatalf("GetTenant after seed failure: %v", err)
 	}
-	if got.ID != "seed-lag" {
-		t.Fatalf("tenant ID after seed failure = %q, want seed-lag", got.ID)
+	if got.ID != tenantid.System {
+		t.Fatalf("tenant ID after seed failure = %q, want %s", got.ID, tenantid.System)
 	}
 }
 

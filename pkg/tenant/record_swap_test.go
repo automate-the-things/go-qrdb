@@ -256,7 +256,7 @@ func TestRecordWrites_StoreWithoutSwapRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationVolume /* seal-less: Q2 */, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	services := map[string]TenantServicer{

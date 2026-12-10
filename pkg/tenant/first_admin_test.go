@@ -89,7 +89,7 @@ func TestKVCreateTenant_BindFailureUndoesTheCreate(t *testing.T) {
 	defer cancel()
 	var calls int
 
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithFirstAdmin(failingBinder(cancel, &calls)))
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume, WithFirstAdmin(failingBinder(cancel, &calls)))
 	requireBindError(t, err, "acme")
 	assert.Equal(t, 1, calls)
 	_, err = svc.GetTenant(context.Background(), "acme")
@@ -97,7 +97,7 @@ func TestKVCreateTenant_BindFailureUndoesTheCreate(t *testing.T) {
 
 	// The binder runs on a successful create too, in the new tenant.
 	var boundIn string
-	_, err = svc.CreateTenant(context.Background(), "beta", "Beta", IsolationBarrier,
+	_, err = svc.CreateTenant(context.Background(), "beta", "Beta", IsolationVolume,
 		WithFirstAdmin(FirstAdminBinderFunc(func(bctx context.Context, _ *TenantInfo) error {
 			boundIn = FromContext(bctx)
 			return nil
@@ -192,7 +192,7 @@ func TestCreateTenant_BindFailureIdRetired(t *testing.T) {
 		ctx := context.Background()
 		var calls int
 
-		_, err = svcI.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithFirstAdmin(failingBinder(nil, &calls)))
+		_, err = svcI.CreateTenant(ctx, "acme", "Acme", IsolationVolume, WithFirstAdmin(failingBinder(nil, &calls)))
 		requireBindError(t, err, "acme")
 		assert.True(t, mustReadTombstone(t, store.Get, "acme").Undone(), "the undone id carries no undone tombstone")
 	})
@@ -235,7 +235,7 @@ func TestCreateTenant_RefusesWithoutFirstAdmin(t *testing.T) {
 func TestKVCreateTenant_RefusesWithoutFirstAdmin(t *testing.T) {
 	svc, err := NewKVTenantService(kvstore.NewMemoryKVStore(), testLogger())
 	require.NoError(t, err)
-	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier)
+	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationVolume)
 	requireFirstAdminRequired(t, err, "acme")
 	_, err = svc.GetTenant(context.Background(), "acme")
 	assert.ErrorIs(t, err, ErrTenantNotFound, "GetTenant after a refused create")
@@ -244,7 +244,7 @@ func TestKVCreateTenant_RefusesWithoutFirstAdmin(t *testing.T) {
 	assert.Empty(t, tenants, "a refused create lists no tenant")
 
 	// The id is not retired: a create that names its first admin succeeds.
-	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationVolume, testFirstAdmin())
 	require.NoError(t, err)
 }
 
@@ -278,14 +278,14 @@ func TestCreateTenant_SystemTenantInternalCallExempt(t *testing.T) {
 	ctx := WithInternalCall(context.Background())
 	t.Run("seal", func(t *testing.T) {
 		svc, _ := newTestService(t)
-		info, err := svc.CreateTenant(ctx, "system", "System", IsolationBarrier)
+		info, err := svc.CreateTenant(ctx, "system", "System", "")
 		require.NoError(t, err)
 		assert.Equal(t, "system", info.ID)
 	})
 	t.Run("kv", func(t *testing.T) {
 		svc, err := NewKVTenantService(kvstore.NewMemoryKVStore(), testLogger())
 		require.NoError(t, err)
-		info, err := svc.CreateTenant(ctx, "system", "System", IsolationBarrier)
+		info, err := svc.CreateTenant(ctx, "system", "System", "")
 		require.NoError(t, err)
 		assert.Equal(t, "system", info.ID)
 	})
@@ -304,7 +304,7 @@ func TestCreateTenant_InternalCallNonReservedIdNeedsFirstAdmin(t *testing.T) {
 	t.Run("kv", func(t *testing.T) {
 		svc, err := NewKVTenantService(kvstore.NewMemoryKVStore(), testLogger())
 		require.NoError(t, err)
-		_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier)
+		_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume)
 		requireFirstAdminRequired(t, err, "acme")
 	})
 }

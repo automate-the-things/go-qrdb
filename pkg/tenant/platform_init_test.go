@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // platformSignerDouble answers every sign with raw and err, recording the
@@ -94,12 +95,16 @@ func TestCreateTenant_ClaimsThePlatformStatement(t *testing.T) {
 // an owner keeps custody of the rest, and a prefix tenant has no barrier.
 func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 	for name, tc := range map[string]struct {
+		id         string
 		isolation  IsolationType
 		autoUnseal bool
 		noSigner   bool
 	}{
 		"owner custody": {isolation: IsolationRaft},
-		"not isolated":  {isolation: IsolationBarrier, autoUnseal: true},
+		// Every other tenant is isolated (ruling 1897): only the system
+		// tenant takes no isolation type, and it has no barrier of its own
+		// for a statement to initialize.
+		"not isolated": {id: tenantid.System, autoUnseal: true},
 		// A standalone node composes no platform signer and serves each
 		// barrier on itself alone: a tenant it can host has no other node to
 		// initialize from a statement.
@@ -114,7 +119,13 @@ func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 				wired = nil
 			}
 			svc, _ := newPlatformService(t, book, wired)
-			if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tc.isolation, WithBarrierAutoUnseal(tc.autoUnseal), testFirstAdmin()); err != nil {
+			ctx, id := context.Background(), tc.id
+			if id == "" {
+				id = "acme"
+			} else {
+				ctx = WithInternalCall(ctx)
+			}
+			if _, err := svc.CreateTenant(ctx, id, "Acme", tc.isolation, WithBarrierAutoUnseal(tc.autoUnseal), testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			if got := book.claimed(); len(got) != 0 {

@@ -196,7 +196,7 @@ func TestTenantService_CreateTenant_SharedAllowedUnderStrictFloor(t *testing.T) 
 }
 
 // TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor: first boot
-// creates the system tenant as a prefix tenant, the only type CreateTenant
+// creates the system tenant with no isolation type, the only one CreateTenant
 // allows it, after a FIPS 140-3 node has set the strict floor. S2 must not
 // refuse it, on the first boot or on a restart.
 func TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T) {
@@ -206,10 +206,10 @@ func TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(system) under a strict floor = %v, want success", err)
 	}
-	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationBarrier, testFirstAdmin()); !errors.Is(err, ErrTenantAlreadyExists) {
+	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", "", testFirstAdmin()); !errors.Is(err, ErrTenantAlreadyExists) {
 		t.Fatalf("second CreateTenant(system) = %v, want ErrTenantAlreadyExists", err)
 	}
 }
@@ -378,24 +378,24 @@ func TestKVCreateTenant_SharedAllowedUnderStrictFloor(t *testing.T) {
 	if err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
-	// This service only ever creates shared tenants, and the floor governs
-	// isolated ones only, so a strict floor refuses nothing here.
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
+	// This seal-less service creates volume tenants only (main's behaviour
+	// while owner question Q2 is open) and never consults the floor, so a
+	// strict floor refuses nothing here.
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant under a strict floor = %v, want nil", err)
 	}
 }
 
-// TestKVCreateTenant_S2_SystemTenantUnderStrictFloor: the system tenant is
-// the one prefix tenant S2 does not refuse, since its prefix is the system
-// store it owns; a FIPS 140-3 node sets the strict floor before first boot
-// creates it.
+// TestKVCreateTenant_S2_SystemTenantUnderStrictFloor: the system tenant, the
+// one tenant with no isolation type, is not refused under the strict floor;
+// a FIPS 140-3 node sets the floor before first boot creates it.
 func TestKVCreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T) {
 	ctx := context.Background()
 	svc := &kvTenantService{store: newMemKVStore(), logger: slog.Default()}
 	if err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
-	if _, err := svc.CreateTenant(WithInternalCall(ctx), tenantid.System, "System", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(WithInternalCall(ctx), tenantid.System, "System", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(system) under a strict floor = %v, want success", err)
 	}
 }

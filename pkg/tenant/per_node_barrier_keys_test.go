@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // While the composer's per-node-barrier-keys check refuses, an isolated
@@ -41,7 +42,9 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 	}
 	svc, _ := newRaftService(t, WithPerNodeBarrierKeysGate(required))
 
-	for _, isolation := range []IsolationType{IsolationBarrier, IsolationVolume, IsolationRaft} {
+	// Every tenant is isolated (ruling 1897): the default ("" is barrier)
+	// is refused like each explicit type.
+	for _, isolation := range []IsolationType{"", IsolationBarrier, IsolationVolume, IsolationRaft} {
 		_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
 		var notActive *feature.NotActiveError
 		if !errors.As(err, &notActive) || notActive.Feature != featuregate.PerNodeBarrierKeys {
@@ -51,8 +54,10 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 			t.Fatalf("a refused %s create left a record behind", isolation)
 		}
 	}
-	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationBarrier, testFirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(prefix) before activation: %v", err)
+	// The system tenant takes no isolation type and has no key of its own:
+	// first boot creates it before the feature can be active.
+	if _, err := svc.CreateTenant(WithInternalCall(ctx), tenantid.System, "System", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(system) before activation: %v", err)
 	}
 
 	active.Store(true)
@@ -66,15 +71,16 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 func TestTenantService_UpdateTenant_ToIsolatedBeforePerNodeBarrierKeysActivation(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newRaftService(t, WithPerNodeBarrierKeysGate(notActivePerNodeBarrierKeys))
-	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationBarrier, testFirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(prefix): %v", err)
-	}
+	// No tenant can be created before activation (every tenant is isolated,
+	// ruling 1897), so the barrier tenant is one whose record a release
+	// before the feature wrote.
+	putTenant(t, svc, "shared", IsolationBarrier, "")
 	var notActive *feature.NotActiveError
 	if _, err := svc.UpdateTenant(ctx, "shared", TenantPatch{IsolationType: IsolationRaft}); !errors.As(err, &notActive) || notActive.Feature != featuregate.PerNodeBarrierKeys {
-		t.Fatalf("UpdateTenant(prefix -> raft) before activation = %v, want NotActiveError(%s)", err, featuregate.PerNodeBarrierKeys)
+		t.Fatalf("UpdateTenant(barrier -> raft) before activation = %v, want NotActiveError(%s)", err, featuregate.PerNodeBarrierKeys)
 	}
 	if _, err := svc.UpdateTenant(ctx, "shared", TenantPatch{Name: "Renamed", IsolationType: IsolationBarrier}); err != nil {
-		t.Fatalf("UpdateTenant keeping prefix isolation: %v", err)
+		t.Fatalf("UpdateTenant keeping barrier isolation: %v", err)
 	}
 }
 
