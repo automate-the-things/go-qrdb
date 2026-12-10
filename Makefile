@@ -1718,6 +1718,7 @@ LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-lean-standalone \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
+	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
@@ -2027,6 +2028,39 @@ check-version-reconciled:
 .PHONY: test-version-reconciled
 test-version-reconciled:
 	@./scripts/check-version-reconciled_test.sh
+
+# Changelog fragments (changelog.d/README.md): every fragment is well formed,
+# and BASE...HEAD adds no line to CHANGELOG.md's [Unreleased]. BASE defaults
+# to HEAD^1, the parent the lint-gates checkout (fetch-depth: 2) holds: on a
+# pull_request run that is the merge commit's first parent (the PR's base), on
+# a merge_group or push run the commit before the entry, so BASE...HEAD is the
+# change under test. `:=` keeps an environment BASE out; `BASE=<ref>` on the
+# command line checks another range and `BASE=` skips the [Unreleased] check.
+BASE := HEAD^1
+
+.PHONY: check-changelog-fragments
+check-changelog-fragments: override export CL_BASE := $(value BASE)
+check-changelog-fragments:
+	@./scripts/check-changelog-fragments.sh . "$$CL_BASE"
+
+.PHONY: test-changelog-fragments
+test-changelog-fragments:
+	@./scripts/check-changelog-fragments_test.sh
+
+# The release cut (docs/release/user.md, "Cutting a release" step 1): moves the
+# changelog.d fragments and the [Unreleased] entries into a new
+# `## [VERSION] - <UTC date>` section, writes VERSION, deletes the fragments
+# and runs check-version-reconciled. Commit the result as the bump that
+# release-alpha tags; this target never commits, tags or pushes.
+.PHONY: changelog-assemble
+changelog-assemble: override export CL_VERSION := $(value VERSION)
+changelog-assemble:
+	@test -n "$$CL_VERSION" || { echo 'ERROR: state the version explicitly: make changelog-assemble VERSION=X.Y.Z-alpha'; exit 1; }
+	@./scripts/changelog-assemble.sh . "$$CL_VERSION"
+
+.PHONY: test-changelog-assemble
+test-changelog-assemble:
+	@./scripts/changelog-assemble_test.sh
 
 # Tests for release-alpha; a published tag is immutable.
 .PHONY: test-release-alpha
@@ -2732,6 +2766,9 @@ help:
 	@echo "  fmt                    Check gofmt formatting"
 	@echo ""
 	@echo "Release (see the release-alpha comment block for the full contract):"
+	@echo "  changelog-assemble VERSION=X.Y.Z-alpha   Move changelog.d/ and [Unreleased]"
+	@echo "                         into a new release section and write VERSION; commit"
+	@echo "                         that bump on main before release-alpha"
 	@echo "  release-alpha VERSION=vX.Y.Z-alpha   Cut and publish a signed release"
 	@echo "                         Fetches tags from the release remote first (adds"
 	@echo "                         refs, prunes nothing), then cuts signed tags for"
