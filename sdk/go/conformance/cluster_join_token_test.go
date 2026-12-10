@@ -74,6 +74,7 @@ func seedJoinTokenFixtures(t *testing.T, n *node.Node, callerTenant, roleName st
 		if _, err := svc.Tenant.CreateTenant(ctx, callerTenant, "Tenant "+callerTenant, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", callerTenant, err)
 		}
+		unsealTenantBarrier(ctx, t, svc.Tenant, callerTenant)
 	}
 	ctx = tenant.WithTenantID(ctx, callerTenant)
 	if _, err := svc.Role.ReconcileBuiltInRoles(ctx, callerTenant); err != nil {
@@ -259,6 +260,7 @@ func bootJoinTokenCellWithExplicitGrant(t *testing.T, tk transportKind, callerTe
 		if _, err := svc.Tenant.CreateTenant(ctx, callerTenant, "Tenant "+callerTenant, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", callerTenant, err)
 		}
+		unsealTenantBarrier(ctx, t, svc.Tenant, callerTenant)
 		ctx = tenant.WithTenantID(ctx, callerTenant)
 		if _, err := svc.Role.ReconcileBuiltInRoles(ctx, callerTenant); err != nil {
 			t.Fatalf("ReconcileBuiltInRoles(%s): %v", callerTenant, err)

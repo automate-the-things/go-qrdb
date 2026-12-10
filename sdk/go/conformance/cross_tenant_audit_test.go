@@ -172,6 +172,7 @@ func seedConfinementFixtures(t *testing.T, n *node.Node, callerTenant string) st
 		if _, err := svc.Tenant.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
+		unsealTenantBarrier(ctx, t, svc.Tenant, id)
 	}
 	ctx = tenant.WithTenantID(ctx, callerTenant)
 	if _, err := svc.Role.ReconcileBuiltInRoles(ctx, callerTenant); err != nil {
