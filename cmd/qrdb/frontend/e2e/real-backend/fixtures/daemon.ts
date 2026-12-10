@@ -15,12 +15,13 @@
 
 import { test as base } from "@playwright/test";
 import { spawn, type ChildProcess } from "child_process";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import * as net from "net";
 import { supervise, type Supervised } from "./daemon-helpers.ts";
+import { startEmbeddingStub, type EmbeddingStub } from "./embedding-stub.ts";
 
 // ES module equivalent of __dirname
 const __filename = fileURLToPath(import.meta.url);
@@ -152,6 +153,13 @@ export type DaemonFixtures = {
    * `daemon` -- see ensureMvccDaemon.
    */
   mvccDaemon: DaemonInfo;
+  /**
+   * Live daemon info for a daemon with RAG wired: its one embedding provider
+   * is the loopback stub in embedding-stub.ts. Exposed only to specs that
+   * request it (sdk-wire-rag-real.spec.ts), spawned lazily and cached per
+   * worker like `mvccDaemon` -- see ensureRagDaemon.
+   */
+  ragDaemon: DaemonInfo;
 };
 
 /**
@@ -374,6 +382,82 @@ export async function shutdownMvccDaemon(): Promise<void> {
   await stopDaemon(d);
 }
 
+/** The worker's RAG daemon, the embedding stub it embeds with, and its config dir. */
+interface SharedRagDaemon {
+  daemon: RunningDaemon;
+  stub: EmbeddingStub;
+  configDir: string;
+}
+
+let sharedRagDaemon: SharedRagDaemon | null = null;
+
+/**
+ * ensureRagDaemon spawns (once per worker) a daemon whose config file gives it
+ * one embedding provider, the loopback stub. RAG is wired only when
+ * embedding.providers is non-empty and the daemon has a vector service
+ * (pkg/server/lifecycle/embedding_rag.go, buildEmbeddingAndRAG), so the
+ * daemon binary must be built with qrdb_vector, as `make test-e2e-real` does.
+ */
+async function ensureRagDaemon(): Promise<DaemonInfo> {
+  if (sharedRagDaemon !== null) {
+    return sharedRagDaemon.daemon.info;
+  }
+  const stub = await startEmbeddingStub();
+  const configDir = mkdtempSync(join(tmpdir(), "qrdb-e2e-rag-config-"));
+  const configPath = join(configDir, "rag.yaml");
+  writeFileSync(
+    configPath,
+    [
+      "embedding:",
+      "  default_provider: stub",
+      "  providers:",
+      "    - name: stub",
+      `      base_url: ${stub.baseUrl}`,
+      "      model: stub-embedding",
+      "      timeout: 10s",
+      "      max_retries: 1",
+      // A config file starts from DefaultConfig (auth and seal on), and the
+      // file is validated before the --auth-enabled=false flag applies. These
+      // two blocks give the same seal-less boot the flag-only daemons get.
+      "auth:",
+      "  enabled: false",
+      "seal:",
+      "  enabled: false",
+      "",
+    ].join("\n"),
+  );
+  let daemon: RunningDaemon;
+  try {
+    // With seal off the daemon runs the Noise bootstrap server, whose port
+    // defaults to the fixed 63006; a per-daemon free port keeps parallel
+    // workers from colliding on it.
+    const noisePort = await findFreePort();
+    daemon = await spawnDaemon(["--config", configPath, "--bootstrap-noise-port", String(noisePort)]);
+  } catch (err) {
+    await stub.close();
+    rmSync(configDir, { recursive: true, force: true });
+    throw err;
+  }
+  const shared: SharedRagDaemon = { daemon, stub, configDir };
+  watchShared(daemon, "rag daemon", (d) => {
+    if (sharedRagDaemon?.daemon === d) sharedRagDaemon = null;
+    void stub.close();
+    rmSync(configDir, { recursive: true, force: true });
+  });
+  sharedRagDaemon = shared;
+  return daemon.info;
+}
+
+/** Stops the worker's RAG daemon (waiting for exit) and its embedding stub. */
+export async function shutdownRagDaemon(): Promise<void> {
+  if (sharedRagDaemon === null) return;
+  const s = sharedRagDaemon;
+  sharedRagDaemon = null;
+  await stopDaemon(s.daemon);
+  await s.stub.close();
+  rmSync(s.configDir, { recursive: true, force: true });
+}
+
 // ---------------------------------------------------------------------------
 // Extended test with daemon fixture
 // ---------------------------------------------------------------------------
@@ -391,7 +475,7 @@ export const test = base.extend<DaemonFixtures, DaemonWorkerFixtures>({
   daemonReaper: [
     async ({}, use) => {
       await use();
-      await Promise.all([shutdownDaemon(), shutdownMvccDaemon()]);
+      await Promise.all([shutdownDaemon(), shutdownMvccDaemon(), shutdownRagDaemon()]);
     },
     { scope: "worker", auto: true },
   ],
@@ -401,6 +485,10 @@ export const test = base.extend<DaemonFixtures, DaemonWorkerFixtures>({
   },
   mvccDaemon: async ({}, use) => {
     const info = await ensureMvccDaemon();
+    await use(info);
+  },
+  ragDaemon: async ({}, use) => {
+    const info = await ensureRagDaemon();
     await use(info);
   },
 });

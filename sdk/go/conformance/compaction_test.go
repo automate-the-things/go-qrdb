@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -159,7 +160,7 @@ func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdb
 
 	ctx := boundedCtx(t)
 	for _, id := range compactionTenants {
-		if _, err := n.Services().Tenant.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix); err != nil {
+		if _, err := n.Services().Tenant.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
