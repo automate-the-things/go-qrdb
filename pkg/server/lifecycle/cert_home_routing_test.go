@@ -34,16 +34,17 @@ import (
 )
 
 // strictCATenant and inheritCATenant are raft tenants, one strict and one on
-// the cluster's operator-access floor; sharedCATenant is a prefix tenant.
+// the cluster's operator-access floor; barrierCATenant is a barrier tenant
+// (the default type, ruling 1897).
 const (
 	strictCATenant  = "strict-ca"
 	inheritCATenant = "inherit-ca"
-	sharedCATenant  = "shared-ca"
+	barrierCATenant = "barrier-ca"
 )
 
 // buildStrictCANode builds a node whose tenants may take raft isolation and
-// creates the strict, the inheriting and the shared tenant on it.
-func buildStrictCANode(t *testing.T) *lifecycle.Node {
+// creates the strict, the inheriting and the barrier tenant on it.
+func buildStrictCANode(t *testing.T) (*lifecycle.Node, *seal.BarrierRegistry) {
 	t.Helper()
 	host := newLocalHost()
 	t.Cleanup(func() { _ = host.Close() })
@@ -86,10 +87,13 @@ func buildStrictCANode(t *testing.T) *lifecycle.Node {
 			t.Fatalf("InitializeTenant(%s): %v", id, err)
 		}
 	}
-	if _, err := node.Tenant.CreateTenant(ctx, sharedCATenant, sharedCATenant, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(%s): %v", sharedCATenant, err)
+	if _, err := node.Tenant.CreateTenant(ctx, barrierCATenant, barrierCATenant, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(%s): %v", barrierCATenant, err)
 	}
-	return node
+	if err := registry.InitializeTenant(ctx, barrierCATenant, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant(%s): %v", barrierCATenant, err)
+	}
+	return node, registry
 }
 
 // issueOnNode asks the node's certificate provider to sign a client
@@ -125,17 +129,26 @@ var _ tenant.HomeStoreSource = downHomeSource{}
 // certificate provider routes by the same resolver the node's IAM does. An
 // isolated tenant's CA lives in its home store whatever its policy, so with no
 // home attached the provider refuses to sign for it rather than mint a CA in
-// the system store, while a shared tenant signs from the system store.
+// the system store; no tenant signs from the system store (ruling 1897), and a
+// barrier tenant signs once its home store is attached.
 func TestBuildServices_TenantCARoutesThroughTheStoreResolver(t *testing.T) {
-	node := buildStrictCANode(t)
+	node, registry := buildStrictCANode(t)
 
 	for _, id := range []string{strictCATenant, inheritCATenant} {
 		if err := issueOnNode(t, node.CertProv, id); !errors.Is(err, tenant.ErrTenantSealed) {
 			t.Fatalf("issue for isolated tenant %s with no home: err = %v; want ErrTenantSealed", id, err)
 		}
 	}
-	if err := issueOnNode(t, node.CertProv, sharedCATenant); err != nil {
-		t.Fatalf("issue for a shared tenant: %v", err)
+	if err := issueOnNode(t, node.CertProv, barrierCATenant); !errors.Is(err, tenant.ErrTenantHomeNotAttached) {
+		t.Fatalf("issue for a barrier tenant with no home attached: err = %v; want ErrTenantHomeNotAttached", err)
+	}
+	// A standalone node's barrier tenants' homes are their barriers: once
+	// attached, the barrier tenant signs from its own home store.
+	if !lifecycle.AttachLocalTenantHomes(node, registry, nil) {
+		t.Fatal("AttachLocalTenantHomes = false")
+	}
+	if err := issueOnNode(t, node.CertProv, barrierCATenant); err != nil {
+		t.Fatalf("issue for a barrier tenant with its home attached: %v", err)
 	}
 }
 
@@ -144,7 +157,7 @@ func TestBuildServices_TenantCARoutesThroughTheStoreResolver(t *testing.T) {
 // BuildServices returns -- as every composer attaches it -- is the one the
 // provider signs through.
 func TestBuildServices_TenantCAFollowsTheAttachedHome(t *testing.T) {
-	node := buildStrictCANode(t)
+	node, _ := buildStrictCANode(t)
 	router, ok := node.StoreResolver.(tenant.HomeRouter)
 	if !ok {
 		t.Fatalf("StoreResolver %T cannot route home stores", node.StoreResolver)

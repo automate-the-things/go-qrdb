@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
@@ -29,12 +30,15 @@ import (
 func TestBuildServices_UndoneTenantIDIsReusableOnAStandaloneNode(t *testing.T) {
 	host := newLocalHost()
 	t.Cleanup(func() { _ = host.Close() })
-	node, _ := buildRoutedIAMNodeOn(t, host)
+	node, registry := buildRoutedIAMNodeOn(t, host)
 
 	ctx := context.Background()
 	const id = "undone-tenant"
 	if _, err := node.Tenant.CreateTenant(ctx, id, "Undone Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
 	}
 	undoer, ok := node.Tenant.(tenant.CreateUndoer)
 	if !ok {
@@ -52,12 +56,15 @@ func TestBuildServices_UndoneTenantIDIsReusableOnAStandaloneNode(t *testing.T) {
 func TestBuildServices_DeletedTenantIDStaysRetiredOnAStandaloneNode(t *testing.T) {
 	host := newLocalHost()
 	t.Cleanup(func() { _ = host.Close() })
-	node, _ := buildRoutedIAMNodeOn(t, host)
+	node, registry := buildRoutedIAMNodeOn(t, host)
 
 	ctx := context.Background()
 	const id = "deleted-tenant"
 	if _, err := node.Tenant.CreateTenant(ctx, id, "Deleted Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
 	}
 	if err := node.Tenant.DeleteTenant(ctx, id); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
