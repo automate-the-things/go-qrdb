@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -57,8 +58,6 @@ func raftDB(etcdCfg *database.EtcdConfig) database.DatabaseConfig {
 	}
 }
 
-// startEtcdPathServer starts a Server over mgr, with the TLS and
-// authentication an etcd listener requires, and stops it at cleanup.
 // etcdPathServer is a started Server with the client TLS config that
 // verifies its certificate, which the etcd listener probes need.
 type etcdPathServer struct {
@@ -66,7 +65,16 @@ type etcdPathServer struct {
 	clientTLS *tls.Config
 }
 
+// startEtcdPathServer starts a Server over mgr, with the TLS and
+// authentication an etcd listener requires, and stops it at cleanup.
 func startEtcdPathServer(t *testing.T, mgr *database.Manager, extra ...ServerOption) *etcdPathServer {
+	t.Helper()
+	return startEtcdPathServerWith(t, testConfig(t, false, false), mgr, extra...)
+}
+
+// startEtcdPathServerWith is startEtcdPathServer with cfg, for a test that
+// needs a transport (REST) the default config leaves off.
+func startEtcdPathServerWith(t *testing.T, cfg *config.Config, mgr *database.Manager, extra ...ServerOption) *etcdPathServer {
 	t.Helper()
 	shared := newSharedMVCC()
 	reg := NewDatabaseServiceRegistry("default")
@@ -80,7 +88,7 @@ func startEtcdPathServer(t *testing.T, mgr *database.Manager, extra ...ServerOpt
 		WithAuthMiddleware(authmw.New(allowAll{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
 			authmw.WithAuthenticator(&etcdPeerIdentity{identity: &auth.Identity{Subject: "alice", TenantID: "acme"}}))),
 	}
-	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{}, append(opts, extra...)...)
+	srv := New(cfg, newMockKVService(), &mockAdminService{}, append(opts, extra...)...)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("Server.Start: %v", err)
 	}
