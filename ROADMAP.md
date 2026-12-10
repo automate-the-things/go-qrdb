@@ -166,6 +166,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own (owner ruling 228(2), 228(3)) — [docs/storage-engines/](docs/storage-engines/) — open
 - **etcd-txn** — an etcd `Txn` is one entry of the atomic transaction service at one revision, with an absent key comparing as zero; completes etcd-compatibility — [docs/etcd-compatibility/](docs/etcd-compatibility/) — open
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [docs/firstboot-seed/](docs/firstboot-seed/) — open
+- **public-surface-stability** — every public surface listed with its version; free to change until the version 1 release-candidate freeze, additive only after it; guards that fail the build on an incompatible change — open
 
 ## Future
 
