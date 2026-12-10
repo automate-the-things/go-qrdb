@@ -28,6 +28,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine/objstorelsm"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
@@ -40,7 +41,7 @@ import (
 const objstoreInstanceFile = "QRDB-OBJSTORE-INSTANCE"
 
 // objstoreDatabasePrefix starts the bucket prefix of every database store.
-// The node store's prefix, localengine.ObjstoreLSMPrefix, never starts with it.
+// The node store's prefix, objstorelsm.Prefix, never starts with it.
 const objstoreDatabasePrefix = "db-"
 
 // objstoreInstanceBytes is the length of an instance id before hex encoding.
@@ -116,7 +117,7 @@ func (o *DatabaseObjstoreOpener) Open(s database.ObjstoreStore) (storage.Storage
 	if err != nil {
 		return nil, err
 	}
-	return localengine.OpenObjstoreLSM(localengine.ObjstoreLSMLayout{
+	return objstorelsm.Open(objstorelsm.Layout{
 		Prefix:      objstoreDatabasePrefix + instance,
 		LocalDir:    s.DataDir,
 		ProviderDir: o.nodeDataDir,
@@ -142,7 +143,7 @@ func (o *DatabaseObjstoreOpener) Destroy(ctx context.Context, s database.Objstor
 	case err != nil:
 		return err
 	}
-	store, err := localengine.OpenObjstoreStore(o.storageCfg, o.nodeDataDir)
+	store, err := objstorelsm.OpenStore(o.storageCfg, o.nodeDataDir)
 	if err != nil {
 		return err
 	}
@@ -184,7 +185,7 @@ func ensureObjstoreInstance(dataDir string) (string, error) {
 	}
 	// Local Pebble state without a marker names objects under an unknown
 	// prefix: a fresh prefix would not find them, so refuse.
-	if _, statErr := os.Stat(filepath.Join(dataDir, localengine.ObjstoreLSMDir)); statErr == nil {
+	if _, statErr := os.Stat(filepath.Join(dataDir, objstorelsm.Dir)); statErr == nil {
 		return "", &ObjstoreInstanceError{Path: marker, Err: errObjstoreInstanceMissing}
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return "", &ObjstoreInstanceError{Path: marker, Err: statErr}
@@ -237,7 +238,7 @@ func validObjstoreInstance(s string) bool {
 // removeObjstoreLocalState removes the store's local Pebble directory and
 // its object cache under dataDir. Missing directories are success.
 func removeObjstoreLocalState(dataDir string) error {
-	for _, dir := range []string{localengine.ObjstoreLSMDir, localengine.ObjstoreLSMCacheDir} {
+	for _, dir := range []string{objstorelsm.Dir, objstorelsm.CacheDir} {
 		if err := os.RemoveAll(filepath.Join(dataDir, dir)); err != nil {
 			return err
 		}

@@ -829,7 +829,7 @@ func (b *EmbeddedServerBinding) startLocalNode(cfg *EmbeddedConfig, hub *watch.H
 		// binding sweeps (see StartEmbedded): an engine whose lessor nothing
 		// sweeps grants leases whose keys are never deleted.
 		lr := lease.NewLessor()
-		eng, engErr := localengine.NewEngine(localBackendType(cfg.StorageBackend), stg, hub, lr)
+		eng, engErr := localengine.NewEngine(localBackendType(cfg.StorageBackend), stg, hub, lr, server.TimeSeriesOption)
 		if engErr != nil {
 			return nil, &SMOpenError{Backend: engineType, Err: engErr}
 		}

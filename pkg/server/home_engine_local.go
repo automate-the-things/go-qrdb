@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine/homestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -45,7 +46,7 @@ type LocalHomeEnginesConfig struct {
 	// <data root>/databases. Required unless NodeBackend is memory.
 	DataRoot TenantDataRootFunc
 	// NodeBackend is the node's own store backend: a memory node gets memory
-	// homes, every persistent backend Pebble homes (localengine.HomeBackend).
+	// homes, every persistent backend Pebble homes (homestore.Backend).
 	NodeBackend database.BackendType
 	// Cache is the node-wide block cache every home reads through. Nil gives
 	// each home its own.
@@ -78,7 +79,7 @@ type LocalHomeEnginesConfig struct {
 // while a call holds it (Acquire), a watch is open on its hub, a lease (or an
 // import session, which holds one) is live, or a vector call is in flight;
 // when every open home is busy the open fails with the retryable
-// *HomeEnginesExhaustedError. A home on a memory node is never idle-closed or
+// *localengine.HomeEnginesExhaustedError. A home on a memory node is never idle-closed or
 // evicted, since closing it drops its data.
 //
 // Seal (CloseFenced, Close), tenant delete (Close) and shutdown (CloseAll)
@@ -119,7 +120,7 @@ type localHome struct {
 // NewLocalHomeEngines builds the registry and, with IdleClose set on a
 // persistent node, starts its idle sweep. CloseAll stops the sweep.
 func NewLocalHomeEngines(cfg LocalHomeEnginesConfig) (*LocalHomeEngines, error) {
-	backendType, err := localengine.HomeBackend(cfg.NodeBackend)
+	backendType, err := homestore.Backend(cfg.NodeBackend)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +212,14 @@ func (e *LocalHomeEngines) OpenCount() int {
 func (e *LocalHomeEngines) acquire(ctx context.Context, tenantID string, honourHolds bool) (*DatabaseServices, func(), error) {
 	tb, err := tenantHomeBarrier(e.cfg.Barriers, tenantID)
 	if err != nil {
+		if errors.Is(err, seal.ErrSealed) {
+			// A seal path that did not close the home (a tenant sealed
+			// by its own barrier call) leaves it open under a sealed
+			// key: close it now that a request found it so.
+			if cerr := e.Close(tenantID); cerr != nil {
+				e.log.Warn("tenant home close on seal", "tenant_id", tenantID, "error", cerr)
+			}
+		}
 		return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: err}
 	}
 	for {
@@ -264,7 +273,7 @@ func (e *LocalHomeEngines) acquire(ctx context.Context, tenantID string, honourH
 			victimID, victim = e.lruIdleLocked()
 			if victim == nil {
 				e.mu.Unlock()
-				return nil, nil, &HomeEnginesExhaustedError{MaxOpen: e.cfg.MaxOpen}
+				return nil, nil, &localengine.HomeEnginesExhaustedError{MaxOpen: e.cfg.MaxOpen}
 			}
 			delete(e.homes, victimID)
 		}
@@ -350,13 +359,13 @@ func (e *LocalHomeEngines) openHome(ctx context.Context, tenantID string, h *loc
 		}
 		homeDir = filepath.Join(root, "databases")
 	}
-	stg, err := localengine.NewHomeStorage(e.backendType, homeDir, atrest.New(h.barrier.Barrier()), e.cfg.Cache)
+	stg, err := homestore.Open(e.backendType, homeDir, atrest.New(h.barrier.Barrier()), e.cfg.Cache)
 	if err != nil {
 		return &TenantHostError{TenantID: tenantID, Op: "open", Err: err}
 	}
 	hub := watch.NewHub(e.cfg.WatchHubOptions...)
 	lessor := lease.NewLessor()
-	eng, err := localengine.NewEngine(e.backendType, stg, hub, lessor)
+	eng, err := localengine.NewEngine(e.backendType, stg, hub, lessor, TimeSeriesOption)
 	if err != nil {
 		hub.Close()
 		lessor.Close()

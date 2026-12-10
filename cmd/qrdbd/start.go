@@ -1490,6 +1490,17 @@ func runStart(f *startFlags) (err error) {
 	)
 	defer recordSecureMemoryWipe(&err)
 
+	// Every open tenant home and vector store holds files: a process limit
+	// below storage.tenant_homes.max_open's budget would fail opens under
+	// load, so the node refuses to start instead, naming both numbers.
+	maxOpenHomes, merr := f.storageConfig.TenantHomes.MaxOpenHomes()
+	if merr != nil {
+		return merr
+	}
+	if lerr := localengine.CheckFileLimit(maxOpenHomes); lerr != nil {
+		return lerr
+	}
+
 	// A standalone node refuses a raft entry, or a data directory holding
 	// another backend's node store, before it claims the run mode, resolves
 	// TLS, opens the audit trail or waits for unseal: the preflight reads the
@@ -1972,7 +1983,7 @@ func runStart(f *startFlags) (err error) {
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := localengine.NewEngine(localBackend, stg, watchHub, lr)
+				eng, lerr := localengine.NewEngine(localBackend, stg, watchHub, lr, server.TimeSeriesOption)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
@@ -2709,6 +2720,8 @@ func runStart(f *startFlags) (err error) {
 				CompactionOverhead:   f.compactionOverhead,
 				Lease:                f.leaseConfig,
 				VolumeNodeID:         nodeID,
+				TenantHomes:          f.storageConfig.TenantHomes,
+				NodeBackend:          localBackend,
 			})
 			if err != nil {
 				_ = shutdownNode(nodeCloser)
@@ -2759,6 +2772,7 @@ func runStart(f *startFlags) (err error) {
 					Barriers:    barrierRegistry,
 					Shards:      raftBackendReg,
 					Hosts:       tenantHostReg,
+					Homes:       ti,
 					Pauser:      shardPauser,
 					Databases:   svcNode.Database,
 					Membership:  host,
@@ -3474,6 +3488,11 @@ func runStart(f *startFlags) (err error) {
 					if err := tenantHostReg.CloseAll(); err != nil {
 						slog.Error("per-tenant volume host close-all failed", slog.Any("error", err))
 					}
+				}
+				// Tenant home engines and vector stores, before the tenant
+				// barriers' stores close beneath them.
+				if err := ti.CloseHomes(); err != nil {
+					slog.Error("tenant home close-all failed", slog.Any("error", err))
 				}
 
 				// Close all per-tenant Pebbles allocated through the volume pool.

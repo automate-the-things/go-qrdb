@@ -280,6 +280,9 @@ type ClusterSealParts struct {
 	Shards *RaftBackendFactory
 	// Hosts stops a volume tenant's host.
 	Hosts *TenantHostRegistry
+	// Homes closes a tenant's home engine and vector store
+	// (TenantInfra.CloseTenantHome); nil closes none.
+	Homes *TenantInfra
 	// Pauser pauses every Raft shard the node hosts before a node seal
 	// wipes a key; nil pauses nothing.
 	Pauser *ShardPauser
@@ -315,6 +318,9 @@ func NewClusterSealMonitor(p ClusterSealParts) (*clusterseal.Monitor, error) {
 	}
 	if p.Hosts != nil {
 		enforcer.Hosts = p.Hosts
+	}
+	if p.Homes != nil {
+		enforcer.Homes = p.Homes
 	}
 	if ds, ok := p.Databases.(databaseSealer); ok {
 		enforcer.Databases = ds
@@ -376,6 +382,8 @@ type SealEnforcer struct {
 	Shards tenantShards
 	// Hosts stops a volume tenant's host.
 	Hosts tenantHosts
+	// Homes closes a tenant's home engine and vector store.
+	Homes tenantHomeCloser
 	// Databases seals a database's barrier and marks the database sealed.
 	Databases databaseSealer
 	// Pauser pauses every Raft shard the node hosts before a node seal
@@ -420,6 +428,11 @@ func (e *SealEnforcer) SealTenant(_ context.Context, tenantID string) error {
 	}
 	if e.Hosts != nil {
 		if err := e.Hosts.Close(tenantID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if e.Homes != nil {
+		if err := e.Homes.CloseTenantHome(tenantID); err != nil {
 			errs = append(errs, err)
 		}
 	}
