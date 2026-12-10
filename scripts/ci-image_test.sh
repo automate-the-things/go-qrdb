@@ -264,6 +264,26 @@ run save "$tc" "$D/art"
 if [ "$rc" = 1 ] && grep -q 'pin .* right after its build' "$D/err" && [ ! -e "$D/art/image.id" ]; then
   ok "save refuses an image the build did not pin"
 else bad "save refuses an image the build did not pin (rc=$rc)"; cat "$D/err"; fi
+# 1e. #2182: another job on the daemon removes the shared content-hash tag
+# after the build's pin; run-tag still names the build's image by its per-run
+# pin, so the history check reads the image the build wrote.
+reset
+run pin "$tc" "$D/iid"
+rm -f "$D/state/tags/${tc//[^A-Za-z0-9._-]/_}"
+run run-tag "$tc"
+if [ "$rc" = 0 ] && [ "$(cat "$D/out")" = "$rtc" ] &&
+  [ "$(sed -n 1p "$D/state/tags/${rtc//[^A-Za-z0-9._-]/_}")" = "$id_a" ]; then
+  ok "run-tag names the build's pin after the shared tag is removed"
+else bad "run-tag names the build's pin after the shared tag is removed (rc=$rc, out=$(cat "$D/out"))"; cat "$D/err"; fi
+# 1f. run-tag refuses an image the build did not pin, and a name that is not
+# a content-hash tag, rather than fall back to the shared tag.
+reset
+run run-tag "$tc"
+rc_missing=$rc
+run run-tag qrdb-toolchain:latest
+if [ "$rc_missing" = 1 ] && [ "$rc" = 1 ] && grep -q 'is not a content-hash tag' "$D/err"; then
+  ok "run-tag refuses an unpinned image and a non-content-hash name"
+else bad "run-tag refuses an unpinned image and a non-content-hash name (rc=$rc_missing/$rc)"; cat "$D/err"; fi
 
 # 2. save refuses an image that is not a content-hash tag of the CI families.
 reset
