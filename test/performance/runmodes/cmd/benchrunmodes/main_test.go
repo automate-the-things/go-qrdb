@@ -154,7 +154,6 @@ func smallArgs(t *testing.T, extra ...string) []string {
 	bin := t.TempDir()
 	args := []string{
 		"-qrdbd", fakeBin(t, bin, "qrdbd", 0o700),
-		"-qrdb", fakeBin(t, bin, "qrdb", 0o700),
 		"-work", t.TempDir(),
 		"-workloads", "kv", "-clients", "1,2", "-ops", "8", "-keys", "10", "-runs", "1",
 		"-timeout", "1m",
@@ -170,7 +169,7 @@ func newBench(t *testing.T, s *stubStart) *bench {
 	}
 	cfg := runmodes.DefaultConfig()
 	cfg.Ops, cfg.Keys = 6, 10
-	return &bench{o: options{qrdbd: "qrdbd", qrdb: "qrdb"}, start: s.start, ws: ws, clients: []int{1}, cfg: cfg, stderr: io.Discard}
+	return &bench{o: options{qrdbd: "qrdbd"}, start: s.start, ws: ws, clients: []int{1}, cfg: cfg, stderr: io.Discard}
 }
 
 // TestOneRunRefusesOccupiedDir: a node directory an earlier invocation
@@ -220,7 +219,7 @@ func TestOneRunMeasuresTheNode(t *testing.T) {
 		t.Fatalf("node stopped %d times, want the warm-restart stop and the final stop", got.stopped)
 	}
 	cfg := s.cfgs[0]
-	if cfg.Qrdbd != "qrdbd" || cfg.Qrdb != "qrdb" || cfg.Mode != runmodes.ModeRaft || cfg.Dir != dir || !cfg.SQL || cfg.Log == nil {
+	if cfg.Qrdbd != "qrdbd" || cfg.Mode != runmodes.ModeRaft || cfg.Dir != dir || !cfg.SQL || cfg.Log == nil {
 		t.Fatalf("daemon config = %+v", cfg)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "qrdbd.log")); err != nil {
@@ -318,7 +317,7 @@ func TestRunDefaultWorkAndOut(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	bin := t.TempDir()
 	s := &stubStart{}
-	args := []string{"-smoke", "-modes", "standalone", "-qrdbd", fakeBin(t, bin, "qrdbd", 0o700), "-qrdb", filepath.Join(bin, "absent")}
+	args := []string{"-smoke", "-modes", "standalone", "-qrdbd", fakeBin(t, bin, "qrdbd", 0o700)}
 	if err := run(args, io.Discard, io.Discard, s.start); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -375,7 +374,6 @@ func TestRunRefusals(t *testing.T) {
 		{"missing qrdbd", []string{"-qrdbd", filepath.Join(bin, "absent")}, "-qrdbd"},
 		{"unexecutable qrdbd", []string{"-qrdbd", plain}, "not an executable"},
 		{"directory qrdbd", []string{"-qrdbd", bin}, "not an executable"},
-		{"missing qrdb for sql", []string{"-workloads", "kv,sql", "-qrdb", filepath.Join(bin, "absent")}, "-qrdb"},
 		{"work under a file", []string{"-work", filepath.Join(file, "work")}, ""},
 		{"unwritable out", []string{"-out", filepath.Join(bin, "absent", "res.json")}, "res.json"},
 		{"full out", []string{"-out", "/dev/full"}, ""},
@@ -451,8 +449,8 @@ func TestCreateLog(t *testing.T) {
 func TestMeta(t *testing.T) {
 	cfg := runmodes.DefaultConfig()
 	cfg.Ops, cfg.Keys, cfg.Duration = 7, 9, time.Second
-	m := meta("/w", []int{1, 8}, options{runs: 2, workloads: "kv,sql"}, cfg)
-	want := map[string]string{"work": "/w", "clients": "1,8", "runs": "2", "ops": "7", "keys": "9", "duration": "1s", "workloads": "kv,sql", "backend": "pebble"}
+	m := meta("/w", []int{1, 8}, options{runs: 2, workloads: "kv,sql", commit: "abc123"}, cfg)
+	want := map[string]string{"work": "/w", "clients": "1,8", "runs": "2", "ops": "7", "keys": "9", "duration": "1s", "workloads": "kv,sql", "backend": "pebble", "commit": "abc123"}
 	for k, v := range want {
 		if m[k] != v {
 			t.Errorf("meta[%s] = %q, want %q", k, m[k], v)
@@ -460,5 +458,8 @@ func TestMeta(t *testing.T) {
 	}
 	if m["go"] == "" || m["nproc"] == "" || m["durability"] == "" {
 		t.Errorf("meta missing go/nproc/durability: %v", m)
+	}
+	if c, ok := meta("/w", []int{1}, options{runs: 1, workloads: "kv"}, cfg)["commit"]; ok {
+		t.Errorf("meta without -commit recorded commit %q", c)
 	}
 }
