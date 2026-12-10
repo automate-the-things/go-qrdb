@@ -25,9 +25,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -69,7 +71,7 @@ type certSource interface {
 // operation or a future reclamation step would use, never through the
 // confined ordinary client.
 func TestClusteredNode_KeyBCacheEvictionPropagatesToEveryNode(t *testing.T) {
-	ca, replicas := newFormationReplicas(t, 3)
+	ca, replicas, clusterCA := newFormationReplicasWithClusterCA(t, 3)
 	// formationConfig itself leaves Seal disabled (it is tuned for pure
 	// leader-election/replication-identity tests); this test needs
 	// DefaultCertProvider actually constructed (lifecycle.BuildServices
@@ -83,17 +85,29 @@ func TestClusteredNode_KeyBCacheEvictionPropagatesToEveryNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SO PIN store: %v", err)
 	}
-	nodes, err := bootFormationClusterWith(t, ca, replicas, func(self uint64) string {
+	// Every tenant is barrier-isolated (ruling 1897): the nodes boot with
+	// tenant isolation over a "default" volume pool. The first admin of an
+	// isolated tenant awaits barrier init, so its CSR is signed with the
+	// cluster CA (Key A), which every node holds as qrdbd holds its own.
+	nodes, err := bootFormationClusterNodes(t, ca, replicas, func(self uint64) string {
 		return peerIdentitySpecs(t, self, replicas)
 	}, func(cfg *qrdbconfig.Config) {
 		cfg.Seal.Enabled = true
 		cfg.Seal.Strategy = "none"
+		cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+	}, nil, []NodeOption{
+		WithTenantIsolation(), WithDefaultTenantEntitlements(barrierEntitlements()),
+		WithClusterCAMaterial(clusterCA.CACertPEM, clusterCA.CAKeyPEM),
 	}, server.WithSOAuthenticator(soPINs))
 	if err != nil {
-		t.Fatalf("bootFormationClusterWith: %v", err)
+		t.Fatalf("bootFormationClusterNodes: %v", err)
 	}
 	leader := awaitAgreedLeader(t, nodes)
 	leaderNode := nodes[leader-1]
+	createDefaultPool(t, leaderNode)
+	// A barrier tenant's record waits for every node to support per-node
+	// barrier keys, as qrdbd's tenant create does.
+	awaitFeatureActive(t, nodes, featuregate.PerNodeBarrierKeys)
 
 	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
 	defer cancel()
@@ -111,13 +125,23 @@ func TestClusteredNode_KeyBCacheEvictionPropagatesToEveryNode(t *testing.T) {
 		ID:            tenantID,
 		Name:          "Acme Corp",
 		IsolationType: transport.TenantIsolationBarrier,
-		AdminUsername: "admin",
-		AdminCSRPEM:   string(adminCSRPEM),
-		SOUsername:    "acme-so",
-		SOCSRPEM:      string(soCSRPEM),
-		SOPin:         transport.Secret("acme-so-pin-1234"),
+		// Every node opens its own replica of the tenant's home barrier
+		// under its per-node key, so the home group can elect.
+		BarrierAutoUnseal: true,
+		AdminUsername:     "admin",
+		AdminCSRPEM:       string(adminCSRPEM),
+		SOUsername:        "acme-so",
+		SOCSRPEM:          string(soCSRPEM),
+		SOPin:             transport.Secret("acme-so-pin-1234"),
 	}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	router, ok := leaderNode.Services().StoreResolver.(tenant.HomeRouter)
+	if !ok {
+		t.Fatalf("StoreResolver is %T, want a tenant.HomeRouter", leaderNode.Services().StoreResolver)
+	}
+	if err := router.EnsureHome(ctx, tenantID); err != nil {
+		t.Fatalf("EnsureHome(%s): %v", tenantID, err)
 	}
 	if _, err := certtest.Generate(ctx, leaderNode.Services().CertProv, &certtest.Request{
 		Username: "alice", TenantID: tenantID,
@@ -149,15 +173,20 @@ func TestClusteredNode_KeyBCacheEvictionPropagatesToEveryNode(t *testing.T) {
 		})
 	}
 
-	// Delete acme's Key B material and certificate through the PRIVILEGED,
-	// unconfined KV service -- a confined ordinary caller cannot reach
-	// these keys at all (go-qrdb#591's review, B1) -- on the leader. This
+	// Delete acme's Key B material and certificate from the tenant's own
+	// home store, where an isolated tenant's Key B records live, through the
+	// node's privileged StoreResolver -- a confined ordinary caller cannot
+	// reach these keys at all (go-qrdb#591's review, B1) -- on the leader. This
 	// is a real, replicated write: every follower's own state machine
 	// applies it and feeds every follower's own watch.Hub independently.
-	if err := leaderNode.Services().KV.Delete(ctx, "__sys:cert_ca/"+tenantID+"/material"); err != nil {
+	home, err := leaderNode.Services().StoreResolver.Resolve(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("Resolve(%s home): %v", tenantID, err)
+	}
+	if err := home.Delete(ctx, "__sys:cert_ca/"+tenantID+"/material"); err != nil {
 		t.Fatalf("Delete(material): %v", err)
 	}
-	if err := leaderNode.Services().KV.Delete(ctx, "__sys:cert_ca/"+tenantID+"/certificate"); err != nil {
+	if err := home.Delete(ctx, "__sys:cert_ca/"+tenantID+"/certificate"); err != nil {
 		t.Fatalf("Delete(certificate): %v", err)
 	}
 
