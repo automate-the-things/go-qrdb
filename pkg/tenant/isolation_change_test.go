@@ -55,11 +55,23 @@ func isolationServices(t *testing.T) map[string]interface {
 		IsolationChangeWiring
 	}{"barrier": barrierSvc, "kv": kvSvc.(*kvTenantService)}
 	for name, svc := range out {
-		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", isolationFor(svc), testFirstAdmin()); err != nil {
 			t.Fatalf("%s CreateTenant: %v", name, err)
 		}
 	}
 	return out
+}
+
+// isolationChangeTarget is an isolation type svc accepts for acme other than
+// the one isolationServices created it with: barrier to volume on the
+// seal-backed service; volume to raft on the seal-less kvTenantService,
+// whose UpdateTenant refuses only barrier (main's behaviour while owner
+// question Q2 is open).
+func isolationChangeTarget(svc any) IsolationType {
+	if isolationFor(svc) == IsolationVolume {
+		return IsolationRaft
+	}
+	return IsolationVolume
 }
 
 // An isolation change on a tenant that holds data is refused in the SERVICE,
@@ -68,12 +80,12 @@ func TestUpdateTenant_IsolationChangeRefusedWhenTenantHasData(t *testing.T) {
 	for name, svc := range isolationServices(t) {
 		t.Run(name, func(t *testing.T) {
 			svc.SetTenantDataProbe(&fakeDataProbe{hasData: true})
-			_, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: IsolationVolume})
+			_, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: isolationChangeTarget(svc)})
 			if !errors.Is(err, ErrTenantHasData) {
 				t.Fatalf("err = %v, want ErrTenantHasData", err)
 			}
 			info, _ := svc.GetTenant(context.Background(), "acme")
-			if info.EffectiveIsolationType() != IsolationBarrier {
+			if info.EffectiveIsolationType() != isolationFor(svc) {
 				t.Fatalf("a refused change moved acme to %s", info.EffectiveIsolationType())
 			}
 		})
@@ -83,7 +95,7 @@ func TestUpdateTenant_IsolationChangeRefusedWhenTenantHasData(t *testing.T) {
 func TestUpdateTenant_IsolationChangeFailsClosedWithoutAProbe(t *testing.T) {
 	for name, svc := range isolationServices(t) {
 		t.Run(name, func(t *testing.T) {
-			_, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: IsolationVolume})
+			_, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: isolationChangeTarget(svc)})
 			if !errors.Is(err, ErrTenantDataUnverifiable) {
 				t.Fatalf("err = %v, want ErrTenantDataUnverifiable", err)
 			}
@@ -96,7 +108,7 @@ func TestUpdateTenant_IsolationChangeFailsClosedOnProbeError(t *testing.T) {
 	for name, svc := range isolationServices(t) {
 		t.Run(name, func(t *testing.T) {
 			svc.SetTenantDataProbe(&fakeDataProbe{err: cause})
-			_, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: IsolationVolume})
+			_, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: isolationChangeTarget(svc)})
 			var probeErr *TenantDataProbeError
 			if !errors.As(err, &probeErr) || probeErr.TenantID != "acme" || !errors.Is(err, cause) {
 				t.Fatalf("err = %v, want *TenantDataProbeError wrapping the cause", err)
@@ -110,12 +122,12 @@ func TestUpdateTenant_IsolationChangeAllowedOnAnEmptyTenant(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			probe := &fakeDataProbe{}
 			svc.SetTenantDataProbe(probe)
-			info, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: IsolationVolume})
+			info, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: isolationChangeTarget(svc)})
 			if err != nil {
 				t.Fatalf("UpdateTenant: %v", err)
 			}
-			if info.IsolationType != IsolationVolume || probe.calls != 1 {
-				t.Fatalf("isolation = %s after %d probes, want volume after 1", info.IsolationType, probe.calls)
+			if want := isolationChangeTarget(svc); info.IsolationType != want || probe.calls != 1 {
+				t.Fatalf("isolation = %s after %d probes, want %s after 1", info.IsolationType, probe.calls, want)
 			}
 		})
 	}
@@ -126,7 +138,7 @@ func TestUpdateTenant_IsolationChangeAllowedOnAnEmptyTenant(t *testing.T) {
 func TestUpdateTenant_NoOpIsolationNeedsNoProbe(t *testing.T) {
 	for name, svc := range isolationServices(t) {
 		t.Run(name, func(t *testing.T) {
-			if _, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: IsolationBarrier}); err != nil {
+			if _, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: isolationFor(svc)}); err != nil {
 				t.Fatalf("same isolation type without a probe = %v, want nil", err)
 			}
 			if _, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{Name: "Acme Corp"}); err != nil {

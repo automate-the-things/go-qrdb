@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // fakeHomeSource is a HomeStoreSource over one in-memory store per tenant.
@@ -230,8 +231,10 @@ func TestHomeLocator_InHomeFollowsTheRouting(t *testing.T) {
 	putTenant(t, f.svc, "vault", IsolationRaft, TenantIsolationPolicyStrict)
 	putTenant(t, f.svc, "loose", IsolationBarrier, TenantIsolationPolicyInherit)
 	putTenant(t, f.svc, "vol", IsolationVolume, TenantIsolationPolicyInherit)
-	putTenant(t, f.svc, "prefixed", IsolationBarrier, TenantIsolationPolicyStrict)
+	putTenant(t, f.svc, "strict", IsolationBarrier, TenantIsolationPolicyStrict)
 
+	// Every tenant but the system tenant is isolated (ruling 1897): only the
+	// system tenant and an id with no record stay in the shared store.
 	for _, tc := range []struct {
 		tenant string
 		want   bool
@@ -239,7 +242,7 @@ func TestHomeLocator_InHomeFollowsTheRouting(t *testing.T) {
 		{"", false},
 		{"system", false},
 		{"never-registered", false},
-		{"prefixed", false},
+		{"strict", true},
 		{"loose", true},
 		{"vol", true},
 		{"vault", true},
@@ -286,11 +289,13 @@ func TestHomeRouter_EnsureHome_ProvisionsEveryIsolatedTenant(t *testing.T) {
 
 func TestHomeRouter_EnsureHome_NoOpForSharedTenant(t *testing.T) {
 	f := newHomeFixture(t)
-	putTenant(t, f.svc, "prefixed", IsolationBarrier, TenantIsolationPolicyInherit)
+	// The system tenant is the only shared tenant (ruling 1897): its record
+	// carries no isolation type.
+	putTenant(t, f.svc, tenantid.System, "", TenantIsolationPolicyInherit)
 	src := newFakeHomeSource()
 	f.router.SetHomeStoreSource(src)
 
-	if err := f.router.EnsureHome(context.Background(), "prefixed"); err != nil {
+	if err := f.router.EnsureHome(context.Background(), tenantid.System); err != nil {
 		t.Fatalf("EnsureHome: %v", err)
 	}
 	if len(src.ensured) != 0 {

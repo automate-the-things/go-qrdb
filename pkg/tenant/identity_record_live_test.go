@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // gatedReleaser holds DeleteTenant between its fence (the tombstone) and its
@@ -32,12 +33,17 @@ type liveRecordFixture struct {
 	releaser *gatedReleaser
 }
 
-func newLiveRecordFixture(t *testing.T, ctx context.Context, svc identityTeardownService) *liveRecordFixture {
+func newLiveRecordFixture(t *testing.T, ctx context.Context, svc identityTeardownService, reg *seal.BarrierRegistry) *liveRecordFixture {
 	t.Helper()
-	resolver, err := NewStoreResolver(kvstore.NewMemoryKVStore(), nil, svc)
+	resolver, err := NewStoreResolver(kvstore.NewMemoryKVStore(), reg, svc)
 	if err != nil {
 		t.Fatalf("NewStoreResolver: %v", err)
 	}
+	homes, err := NewLocalHomes(reg)
+	if err != nil {
+		t.Fatalf("NewLocalHomes: %v", err)
+	}
+	resolver.(HomeRouter).SetHomeStoreSource(homes)
 	index, err := NewResolvedIdentityIndex(resolver)
 	if err != nil {
 		t.Fatalf("NewResolvedIdentityIndex: %v", err)
@@ -57,6 +63,21 @@ func newLiveRecordFixture(t *testing.T, ctx context.Context, svc identityTeardow
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	return f
+}
+
+// liveRecordModes builds the seal-backed tenant service of a standalone node
+// and of a raft node, each with the barrier registry its tenants resolve
+// through: every tenant is isolated (ruling 1897), so a claim is only ever
+// recorded for a tenant whose home a real registry backs.
+func liveRecordModes() map[string]func(t *testing.T) (identityTeardownService, *seal.BarrierRegistry) {
+	return map[string]func(t *testing.T) (identityTeardownService, *seal.BarrierRegistry){
+		"standalone": func(t *testing.T) (identityTeardownService, *seal.BarrierRegistry) {
+			return newTestService(t)
+		},
+		"raft": func(t *testing.T) (identityTeardownService, *seal.BarrierRegistry) {
+			return newRaftService(t)
+		},
+	}
 }
 
 func (f *liveRecordFixture) assertNoClaim(t *testing.T, ctx context.Context, kind IdentityKind, id string) {
@@ -83,40 +104,50 @@ func assertTenantDeleted(t *testing.T, err error) {
 // its claim (go-qrdb#1786). Standalone and raft (ruling 1350).
 func TestRecord_RacingDeleteTenantLeavesNoClaim(t *testing.T) {
 	kinds := map[string]IdentityKind{"user": IdentityUser, "role": IdentityRole}
-	for mode, build := range identityTeardownModes(t) {
+	for mode, build := range liveRecordModes() {
 		for kname, kind := range kinds {
 			t.Run(mode+"/"+kname, func(t *testing.T) {
-				t.Run("delete lands between the claim and the check", func(t *testing.T) {
+				// Every tenant is isolated (ruling 1897): a live tenant's
+				// records live in its home store, so Record writes no claim
+				// and never enters the claim-then-check window a delete
+				// could land in. The window is reached only once the
+				// tenant's record is gone, which the two subtests below
+				// drive.
+				t.Run("live tenant's record takes no claim to race", func(t *testing.T) {
 					ctx := adminCtx()
-					f := newLiveRecordFixture(t, ctx, build(t))
-					claimed, proceed := make(chan struct{}), make(chan struct{})
+					svc, reg := build(t)
+					f := newLiveRecordFixture(t, ctx, svc, reg)
 					f.index.afterClaim = func() {
-						close(claimed)
-						<-proceed
+						t.Errorf("Record of a live isolated tenant entered the claim window")
 					}
-					recorded := make(chan error, 1)
-					go func() {
-						_, err := f.index.Record(ctx, kind, "id-1", "acme")
-						recorded <- err
-					}()
-					<-claimed
+					token, err := f.index.Record(ctx, kind, "id-1", "acme")
+					if err != nil {
+						t.Fatalf("Record of a live tenant: %v", err)
+					}
+					if token != "" {
+						t.Fatalf("Record of a live isolated tenant returned claim token %q, want none", token)
+					}
+					f.assertNoClaim(t, ctx, kind, "id-1")
 					if err := f.svc.DeleteTenant(ctx, "acme"); err != nil {
 						t.Fatalf("DeleteTenant: %v", err)
 					}
-					close(proceed)
-					assertTenantDeleted(t, <-recorded)
 					f.assertNoClaim(t, ctx, kind, "id-1")
 				})
 
 				t.Run("create lands between the fence and the sweep", func(t *testing.T) {
 					ctx := adminCtx()
-					f := newLiveRecordFixture(t, ctx, build(t))
+					svc, reg := build(t)
+					f := newLiveRecordFixture(t, ctx, svc, reg)
 					f.releaser.fenced = make(chan struct{})
 					f.releaser.release = make(chan struct{})
 					fenced := f.releaser.fenced
 					deleted := make(chan error, 1)
 					go func() { deleted <- f.svc.DeleteTenant(ctx, "acme") }()
-					<-fenced
+					select {
+					case <-fenced:
+					case err := <-deleted:
+						t.Fatalf("DeleteTenant returned before it fenced: %v", err)
+					}
 					_, err := f.index.Record(ctx, kind, "id-2", "acme")
 					assertTenantDeleted(t, err)
 					f.assertNoClaim(t, ctx, kind, "id-2")
@@ -129,7 +160,8 @@ func TestRecord_RacingDeleteTenantLeavesNoClaim(t *testing.T) {
 
 				t.Run("create before the delete is swept by it", func(t *testing.T) {
 					ctx := adminCtx()
-					f := newLiveRecordFixture(t, ctx, build(t))
+					svc, reg := build(t)
+					f := newLiveRecordFixture(t, ctx, svc, reg)
 					if _, err := f.index.Record(ctx, kind, "id-3", "acme"); err != nil {
 						t.Fatalf("Record of a live tenant: %v", err)
 					}

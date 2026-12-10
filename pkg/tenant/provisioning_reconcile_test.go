@@ -45,7 +45,7 @@ func provisioningFixtures() []provisioningFixture {
 			WithUndoCleanupRoster(rosterOf("node-a", "node-b"))(svc)
 			return svc, svc.store.Get
 		}},
-		{name: "kv", isolation: IsolationBarrier, new: func(t *testing.T) (TenantServicer, tombstoneReader) {
+		{name: "kv", isolation: IsolationVolume /* seal-less: Q2 */, new: func(t *testing.T) (TenantServicer, tombstoneReader) {
 			store := kvstore.NewMemoryKVStore()
 			svc, err := NewKVTenantService(store, testLogger())
 			require.NoError(t, err)
