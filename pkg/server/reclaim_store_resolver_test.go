@@ -226,8 +226,9 @@ func TestReclaim_NamespacedTruncateIsDrainedThroughTheRegistry(t *testing.T) {
 	_, sys := newLockDataPlane(t, "system")
 	dbReg := NewDatabaseServiceRegistry("system")
 	dbReg.Register("system", sys)
-	reg := newRESTRegistry(dbReg, nil, tenantid.System,
-		WithSharedSQLDefaultDatabase("shop"), withReclaimOrigin("1"))
+	homeOpts, homes := testHomeOptions(t, "acme")
+	reg := newRESTRegistry(dbReg, nil, tenantid.System, append(homeOpts,
+		WithSharedSQLDefaultDatabase("shop"), withReclaimOrigin("1"))...)
 
 	tables, err := reg.TableService("acme", "shop")
 	if err != nil {
@@ -253,18 +254,24 @@ func TestReclaim_NamespacedTruncateIsDrainedThroughTheRegistry(t *testing.T) {
 		t.Fatalf("TruncateTable: %v", err)
 	}
 
-	ns := tenant.ComposeNamespace("acme", "shop")
 	// MVCC ListAll, not KV ListAll: the store machine's KV listing leaves
-	// out root-level "__" keys, and the index entries are exactly that.
-	rawKeys := func(prefix string) []string {
-		keys, lerr := sys.MVCC.ListAll(context.Background(), prefix)
+	// out root-level "__" keys, and the job and index entries are exactly that.
+	listMVCC := func(store service.MVCCKVServicer, prefix string) []string {
+		keys, lerr := store.ListAll(context.Background(), prefix)
 		if lerr != nil {
 			t.Fatalf("ListAll(%q): %v", prefix, lerr)
 		}
 		return keys
 	}
-	if len(rawKeys(ns+oldRows)) != 1 || len(rawKeys(ns+"__reclaim:job/")) != 1 {
-		t.Fatal("precondition: the row and the job are written namespaced")
+	home := mustServices(t, homes, "acme").MVCC
+	homeKeys := func(prefix string) []string { return listMVCC(home, prefix) }
+	rawKeys := func(prefix string) []string { return listMVCC(sys.MVCC, prefix) }
+	ns := tenant.ComposeNamespace("acme", "shop")
+	if len(homeKeys(ns+oldRows)) != 1 || len(homeKeys(ns+"__reclaim:job/")) != 1 {
+		t.Fatalf("precondition: the row and the job are written namespaced in acme's home: %q", homeKeys(""))
+	}
+	if keys := rawKeys(ns); len(keys) != 0 {
+		t.Fatalf("precondition: nothing of acme's is written to the system store: %q", keys)
 	}
 	if len(rawKeys("__reclaim:index/")) != 1 {
 		t.Fatal("precondition: the index entry is written un-namespaced in the system store")
@@ -277,10 +284,13 @@ func TestReclaim_NamespacedTruncateIsDrainedThroughTheRegistry(t *testing.T) {
 	now = now.Add(service.ReclaimQuiescence)
 	sweeper.SweepOnce(context.Background(), nil, nil)
 
-	for _, prefix := range []string{ns + oldRows, ns + "__reclaim:job/", "__reclaim:index/"} {
-		if keys := rawKeys(prefix); len(keys) != 0 {
-			t.Errorf("keys left under %q: %v", prefix, keys)
+	for _, prefix := range []string{ns + oldRows, ns + "__reclaim:job/"} {
+		if keys := homeKeys(prefix); len(keys) != 0 {
+			t.Errorf("keys left in acme's home under %q: %v", prefix, keys)
 		}
+	}
+	if keys := rawKeys("__reclaim:index/"); len(keys) != 0 {
+		t.Errorf("index entries left in the system store: %v", keys)
 	}
 }
 
@@ -291,7 +301,9 @@ func TestRegistry_TableServicePublishesPlacementAndOrigin(t *testing.T) {
 	_, sys := newLockDataPlane(t, "system")
 	dbReg := NewDatabaseServiceRegistry("system")
 	dbReg.Register("system", sys)
-	reg := newRESTRegistry(dbReg, nil, tenantid.System, WithSharedSQLDefaultDatabase("shop"), withReclaimOrigin("7"))
+	homeOpts, _ := testHomeOptions(t, "acme")
+	reg := newRESTRegistry(dbReg, nil, tenantid.System, append(homeOpts,
+		WithSharedSQLDefaultDatabase("shop"), withReclaimOrigin("7"))...)
 
 	tables, err := reg.TableService("acme", "shop")
 	if err != nil {
@@ -314,7 +326,7 @@ func TestRegistry_TableServicePublishesPlacementAndOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if !strings.Contains(string(raw), `"placement":"shared"`) || !strings.Contains(string(raw), `"origin":"7"`) {
+	if !strings.Contains(string(raw), `"placement":"node"`) || !strings.Contains(string(raw), `"origin":"7"`) {
 		t.Errorf("entry = %s", raw)
 	}
 }
