@@ -141,7 +141,9 @@ func TestBackupDestination_ConflictWithServerWithBackupSink(t *testing.T) {
 }
 
 // TestBackupDestination_UnknownProvider pins that a destination naming no
-// registered go-objstore provider fails the boot with the lifecycle error.
+// registered go-objstore provider fails the standalone boot with a
+// *config.ValidationError on backup.destination.provider that wraps
+// *objstore.UnsupportedProviderError.
 func TestBackupDestination_UnknownProvider(t *testing.T) {
 	cfg := newTenantIsolationConfig(t)
 	cfg.Backup.Destination = &qrdbconfig.ObjstoreConfig{
@@ -154,6 +156,29 @@ func TestBackupDestination_UnknownProvider(t *testing.T) {
 	}
 	// Refused while the configuration loads, on the provider key, with the
 	// typed refusal the open would give under it.
+	var verr *qrdbconfig.ValidationError
+	require.True(t, errors.As(err, &verr), "want *config.ValidationError, got %v", err)
+	require.Equal(t, "backup.destination.provider", verr.Field)
+	var unsupported *objstore.UnsupportedProviderError
+	require.True(t, errors.As(err, &unsupported), "want *objstore.UnsupportedProviderError under it, got %v", err)
+	require.Nil(t, n)
+}
+
+// TestBackupDestination_UnknownProviderClustered pins that NewClusteredNode
+// refuses a destination naming no registered go-objstore provider the same
+// way NewStandaloneNode does: a *config.ValidationError on
+// backup.destination.provider that wraps *objstore.UnsupportedProviderError,
+// and no node.
+func TestBackupDestination_UnknownProviderClustered(t *testing.T) {
+	cfg := &qrdbconfig.Config{}
+	cfg.Backup.Destination = &qrdbconfig.ObjstoreConfig{
+		Provider: "no-such-provider",
+		Settings: map[string]string{"path": t.TempDir()},
+	}
+	n, err := NewClusteredNode(context.Background(), cfg, map[uint64]string{1: "127.0.0.1:1"}, nil)
+	if n != nil {
+		_ = n.Close()
+	}
 	var verr *qrdbconfig.ValidationError
 	require.True(t, errors.As(err, &verr), "want *config.ValidationError, got %v", err)
 	require.Equal(t, "backup.destination.provider", verr.Field)
