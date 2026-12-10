@@ -53,14 +53,13 @@ func TestEmbedded_CreateDatabaseChecksProvisioning(t *testing.T) {
 	cfg := newTenantIsolationConfig(t)
 	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
 	n, err := NewStandaloneNode(ctx, cfg,
-		nil, WithTenantIsolation(), WithDefaultTenantEntitlements(volumeEntitlements()))
+		nil, WithTenantIsolation(), WithDefaultTenantEntitlements(volumeAndBarrierEntitlements()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	createDefaultPool(t, n)
 	_, err = n.Services().Tenant.CreateTenant(ctx, "vol", "vol", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
-	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
-	require.NoError(t, err)
+	createBarrierTenant(ctx, t, n, "acme")
 
 	// An identity in each target tenant holding ONLY the generic
 	// databases:create grant: enough to pass the embedded transport's own entry

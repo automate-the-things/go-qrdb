@@ -59,6 +59,9 @@ func TestStandaloneNode_BarrierKeyProviderReachesTenantService(t *testing.T) {
 		[]server.ServerOption{server.WithBarrierKeyProvider(provider)}, WithTenantIsolation())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
+	// The tenant is a barrier tenant (the default, ruling 1897), whose
+	// barrier is registered on the node's volume pool.
+	createDefaultPool(t, n)
 
 	svc := n.Services().Tenant
 	_, err = svc.CreateTenant(ctx, "acme", "acme", "", tenanttest.FirstAdmin())

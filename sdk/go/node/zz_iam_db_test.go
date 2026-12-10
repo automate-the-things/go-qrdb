@@ -15,7 +15,7 @@ import (
 // database bound; a request carries one.
 func TestIAMAcrossDatabases(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	resolver := n.Services().StoreResolver
 
 	// Bootstrap-style: no database in context.
