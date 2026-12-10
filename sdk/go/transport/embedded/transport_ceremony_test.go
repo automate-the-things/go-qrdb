@@ -108,11 +108,11 @@ func TestEmbeddedCeremony_Initialize_ForwardsPins(t *testing.T) {
 	if mock.lastInitOpts == nil {
 		t.Fatal("expected non-nil CeremonyInitializeOptions to reach the service; pins were dropped")
 	}
-	if mock.lastInitOpts.SOPin != "so-secret-pin" {
-		t.Fatalf("SOPin not forwarded: got %q", mock.lastInitOpts.SOPin)
+	if mock.lastSOPIN != "so-secret-pin" {
+		t.Fatalf("SOPin not forwarded: got %q", mock.lastSOPIN)
 	}
-	if mock.lastInitOpts.UserPin != "user-secret-pin" {
-		t.Fatalf("UserPin not forwarded: got %q", mock.lastInitOpts.UserPin)
+	if mock.lastUserPIN != "user-secret-pin" {
+		t.Fatalf("UserPin not forwarded: got %q", mock.lastUserPIN)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	quicserver "github.com/jeremyhahn/go-qrdb/pkg/api/quic"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -129,7 +130,7 @@ func (m *holderBarrierSvc) BarrierQuorumSubmit(_ context.Context, req *service.Q
 func (m *holderBarrierSvc) BarrierOfficerRevoke(_ context.Context, domain seal.QuorumDomain, username string, threshold int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rec.domain, m.rec.username, m.rec.threshold, m.rec.soPIN = domain, username, threshold, soPIN
+	m.rec.domain, m.rec.username, m.rec.threshold, m.rec.soPIN = domain, username, threshold, pintest.String(context.Background(), soPIN)
 	if m.err != nil {
 		return nil, m.err
 	}

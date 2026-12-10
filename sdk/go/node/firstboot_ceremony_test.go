@@ -118,7 +118,7 @@ func TestNode_FirstBootWithCeremony_BoundAdminLogsInUnderRequired(t *testing.T) 
 	// node below pins, as the lifecycle wires it from the same config.
 	svc.SetTrustDomain(qrdbconfig.DefaultConfig().Auth.EffectiveClusterTrustDomain())
 	initResult, err := svc.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin",
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 		Hostname: "localhost", SANs: []string{"localhost"}, AdminGenerate: true,
 	})
 	require.NoError(t, err)
@@ -312,7 +312,7 @@ func soHandoffNode(t *testing.T) (*Node, firstboot.PendingAdminCertStore, []byte
 	}, soKey)
 	require.NoError(t, err)
 	initResult, err := svc.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin",
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 		Hostname: "localhost", SANs: []string{"localhost"}, AdminGenerate: true,
 		SOUsername: "secofficer",
 		SOCSRPEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}),
