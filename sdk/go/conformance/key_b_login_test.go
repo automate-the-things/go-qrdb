@@ -170,6 +170,7 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 	if _, err := svc.Tenant.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(acme): %v", err)
 	}
+	unsealTenantBarrier(ctx, t, svc.Tenant, "acme")
 	ctx = tenant.WithTenantID(ctx, "acme")
 	r, err := svc.Role.CreateRole(ctx, &role.CreateRoleRequest{
 		Name:     "key-b-login",
