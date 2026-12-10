@@ -2496,7 +2496,7 @@ jobs:
           WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
           CODE_PATHS: ${{ needs.preflight.outputs.code_paths }}
         run: |
-          arg() { make -s --no-print-directory --eval 'ci-image-arg-%: ; @printf "%s\n" "$($*)"' "ci-image-arg-$1"; }
+          arg() { make -s --no-print-directory --eval "ci-image-arg-%: ; @printf '%s\\n' \"\$(\$*)\"" "ci-image-arg-$1"; }
           df=build/docker/devcontainer/Dockerfile
           apk=${APK_INDEX_SUM:-}
           if [ -z "$apk" ] && ! apk=$(make -s apk-index-sum); then
