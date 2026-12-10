@@ -652,7 +652,13 @@ type Node struct {
 	// host; Backup snapshots/restores shards via the host's snapshot/export
 	// APIs (see NewHostShardSnapshotProvider).
 	Rebalance service.RebalanceServicer
-	Backup    service.BackupServicer
+
+	// ServingSetFilter is the serving-set replica filter (go-qrdb#2210) the
+	// scheduler and the rebalancer refuse with; the tenant shard reconciler
+	// is given it too (TenantShardReconciler.SetServingSetFilter). Nil when
+	// no ServingPolicies source is injected.
+	ServingSetFilter placement.ReplicaFilter
+	Backup           service.BackupServicer
 
 	// AI/ML services. Both are nil when no embedding providers are configured
 	// (EmbeddingConfig.Providers is empty) or when the qrdb_vector build tag
@@ -1062,6 +1068,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	rebalanceOpts := []service.RebalanceServiceOption{service.WithRebalanceMoveFence(moveFence)}
 	if servingSetOK {
 		rebalanceOpts = append(rebalanceOpts, service.WithRebalanceReplicaFilter(servingSetFilter))
+		n.ServingSetFilter = servingSetFilter
 	}
 	n.Rebalance = service.NewRebalanceService(infra.Host, rebalanceOpts...)
 	var backupOpts []service.BackupServiceOption

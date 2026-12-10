@@ -256,6 +256,7 @@ type TenantShardReconciler struct {
 	barriers        BarrierReadiness
 	shells          atomic.Pointer[shellRegistrarBox]
 	moveHold        atomic.Pointer[moveHoldBox]
+	servingSet      atomic.Pointer[placement.ReplicaFilter]
 	sealRecords     clusterseal.Sealer
 	joinObserver    JoinObserver
 	promoter        Promoter
@@ -602,6 +603,13 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 // have caught up: a shard that never started is not joining either, and must
 // not be taken for an observer that finished (maybePromoteToObserverReady).
 func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.Placement) bool {
+	if err := r.servingSetRefuses(p); err != nil {
+		r.logger.Warn("placement reconciler: this node is outside the tenant's serving set, refusing the replica",
+			slog.String("tenant", p.TenantID),
+			slog.String("database", p.Database),
+			slog.Any("error", err))
+		return false
+	}
 	if r.sealRecords != nil && (r.sealRecords.Refuses(clusterseal.TenantBarrier(p.TenantID)) ||
 		r.sealRecords.Refuses(clusterseal.DatabaseBarrier(p.TenantID, p.Database))) {
 		r.logger.Debug("placement reconciler: tenant or database sealed cluster-wide, deferring shard start",
@@ -678,6 +686,28 @@ func (r *TenantShardReconciler) SetMoveHold(h MoveHold) {
 		return
 	}
 	r.moveHold.Store(&moveHoldBox{hold: h})
+}
+
+// SetServingSetFilter installs the serving-set replica filter (go-qrdb#2210).
+// A placement naming this node for a tenant whose serving set refuses it is
+// not served: no barrier shell is registered and no shard is attached, so the
+// node receives no init statement and holds no replica. Nil clears it.
+func (r *TenantShardReconciler) SetServingSetFilter(f placement.ReplicaFilter) {
+	if f == nil {
+		r.servingSet.Store(nil)
+		return
+	}
+	r.servingSet.Store(&f)
+}
+
+// servingSetRefuses returns the serving-set filter's typed refusal of this
+// node for p, or nil when no filter is installed or the node is admitted.
+func (r *TenantShardReconciler) servingSetRefuses(p *placement.Placement) error {
+	f := r.servingSet.Load()
+	if f == nil {
+		return nil
+	}
+	return (*f)(p.TenantID, p.ShardID, r.selfNodeID)
 }
 
 // movesHeld reports whether the move hold holds tenantID.

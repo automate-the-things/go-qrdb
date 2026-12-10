@@ -2802,6 +2802,11 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		if shells, ok := svcNode.Tenant.(server.ShellRegistrar); ok && reconciler != nil {
 			reconciler.SetShellRegistrar(shells)
 		}
+		// A placement naming this node for a tenant whose serving set
+		// refuses it is not served (go-qrdb#2210).
+		if reconciler != nil {
+			reconciler.SetServingSetFilter(svcNode.ServingSetFilter)
+		}
 		tenantInfraBuiltHook()
 	}
 
