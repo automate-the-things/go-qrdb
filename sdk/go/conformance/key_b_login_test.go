@@ -167,7 +167,7 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 
 	ctx := boundedCtx(t)
 	svc := n.Services()
-	if _, err := svc.Tenant.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.Tenant.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(acme): %v", err)
 	}
 	ctx = tenant.WithTenantID(ctx, "acme")

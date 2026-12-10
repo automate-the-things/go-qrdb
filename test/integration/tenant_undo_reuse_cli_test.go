@@ -63,7 +63,7 @@ type undoneTenant struct {
 func (u undoneTenant) createArgs(extra ...string) []string {
 	args := []string{
 		"tenant", "create",
-		"--id", u.id, "--name", u.id, "--isolation-type", "prefix",
+		"--id", u.id, "--name", u.id, "--isolation-type", "barrier",
 		"--admin-username", u.admin,
 		"--admin-csr", u.csrPath,
 		"--out", u.freshDir(),
@@ -214,7 +214,7 @@ func assertUndoPendingSDK(t *testing.T, node *multiProtoNode, u undoneTenant) {
 	_, err := client.Tenants().CreateTenant(ctx, &transport.CreateTenantRequest{
 		ID:            u.id,
 		Name:          u.id,
-		IsolationType: transport.TenantIsolationPrefix,
+		IsolationType: transport.TenantIsolationBarrier,
 		AdminUsername: u.admin,
 		AdminCSRPEM:   u.csrPEM,
 	})

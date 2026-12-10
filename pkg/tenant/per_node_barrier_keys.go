@@ -26,11 +26,12 @@ type perNodeBarrierKeysGate struct {
 }
 
 // admitIsolated refuses, with the check's error, to make a tenant of
-// isolationType before the feature is active. A prefix tenant lives in the
-// shared store under the platform's barrier and has no key of its own, so it
-// is never refused.
+// isolationType before the feature is active. Every tenant but the system
+// tenant is isolated (ruling 1897); the system tenant alone takes no
+// isolation type, lives under the platform's barrier and has no key of its
+// own, so it is never refused.
 func (g perNodeBarrierKeysGate) admitIsolated(isolationType IsolationType) error {
-	if isolationType == "" || isolationType == IsolationPrefix || g.perNodeBarrierKeysRequired == nil {
+	if isolationType == "" || g.perNodeBarrierKeysRequired == nil {
 		return nil
 	}
 	return g.perNodeBarrierKeysRequired()

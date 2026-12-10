@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -65,20 +65,18 @@ var _ authfactors.Factor = restTenantFactor{}
 // resolver and the real router, so a stub service would test the stub.
 func newRealRoutedAuthFactorService(t *testing.T, tenantIDs ...string) service.AuthFactorServicer {
 	t.Helper()
-	store := kvstore.NewMemoryKVStore()
-	tenants, err := tenant.NewKVTenantService(store, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewKVTenantService: %v", err)
-	}
+	// Every tenant is isolated (ruling 1897): the seal-backed tenant service
+	// creates barrier tenants, which the resolver opens on the registry.
+	tenants, reg := tenanttest.Service(t)
 	for _, id := range tenantIDs {
-		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := tenants.CreateTenant(context.Background(), id, id, "", tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
+		if err := reg.InitializeTenant(context.Background(), id, seal.Credentials{}); err != nil {
+			t.Fatalf("InitializeTenant(%s): %v", id, err)
+		}
 	}
-	resolver, err := tenant.NewStoreResolver(store, nil, tenants)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
+	resolver := tenanttest.Resolver(t, kvstore.NewMemoryKVStore(), reg, tenants)
 	svc, err := service.NewRoutingAuthFactorService(service.RoutingAuthFactorServiceConfig{
 		Factors:  []authfactors.Factor{restTenantFactor{}},
 		Resolver: resolver,

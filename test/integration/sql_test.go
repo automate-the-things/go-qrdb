@@ -846,7 +846,7 @@ func TestSQL_MultiTenant_Isolation(t *testing.T) {
 			map[string]interface{}{
 				"id":             tc.tenantID,
 				"name":           tc.tenantID,
-				"isolation_type": "prefix",
+				"isolation_type": "barrier",
 				"admin_username": tc.tenantID + "-admin",
 				"admin_csr_pem":  string(adminCSRPEM),
 			},

@@ -244,8 +244,8 @@ func TestDefaultConfig_TenantDefaults(t *testing.T) {
 	}
 
 	de := cfg.Tenant.DefaultEntitlements
-	if len(de.AllowedIsolationModes) != 1 || de.AllowedIsolationModes[0] != "prefix" {
-		t.Errorf("DefaultEntitlements.AllowedIsolationModes: got %v, want [prefix]", de.AllowedIsolationModes)
+	if len(de.AllowedIsolationModes) != 1 || de.AllowedIsolationModes[0] != "barrier" {
+		t.Errorf("DefaultEntitlements.AllowedIsolationModes: got %v, want [barrier]", de.AllowedIsolationModes)
 	}
 	if de.AllowDedicatedRaft {
 		t.Error("DefaultEntitlements.AllowDedicatedRaft: got true, want false")
@@ -263,7 +263,7 @@ func TestDefaultConfig_TenantDefaults(t *testing.T) {
 		t.Errorf("ToQuotas() = %+v", q)
 	}
 	ents := de.ToEntitlements()
-	if !ents.AllowsIsolation("prefix") || ents.AllowDedicatedRaft || ents.AllowVolumeStorage || ents.AllowReplicatedAudit {
+	if !ents.AllowsIsolation("barrier") || ents.AllowsIsolation("prefix") || ents.AllowDedicatedRaft || ents.AllowVolumeStorage || ents.AllowReplicatedAudit {
 		t.Errorf("ToEntitlements() = %+v", ents)
 	}
 }

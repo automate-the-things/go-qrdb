@@ -55,11 +55,6 @@ const (
 	// during bootstrap while tenant barriers are sealed).
 	IsolationBarrier IsolationType = "barrier"
 
-	// IsolationPrefix isolates tenant data using only logical key
-	// prefixing against the shared system store. No per-tenant barrier is
-	// applied. This is the default when no isolation type is specified.
-	IsolationPrefix IsolationType = "prefix"
-
 	// IsolationVolume gives a tenant a dedicated filesystem DataRoot
 	// (allocated from the configured volume pool) hosting a per-tenant local
 	// Raft cluster with FULL engines (KV/MVCC/lease/watch/timeseries). The
@@ -94,7 +89,7 @@ type TenantInfo struct {
 	// parent of the tenant's "barrier" (IAM Pebble) and "databases"
 	// (per-tenant Raft host state) subdirectories. For an IsolationBarrier
 	// tenant it is the pool the registry placed the barrier's own Pebble on.
-	// Empty for prefix tenants.
+	// Empty when the tenant has no placement (the system tenant).
 	VolumePool string `json:"volume_pool,omitempty"`
 	// BarrierAutoUnseal selects the dedicated-isolation tenant's barrier
 	// key-management mode. False (the secure default) means self-managed: the
@@ -208,17 +203,27 @@ func resolveCreateTenantOptions(opts []CreateTenantOption) createTenantConfig {
 	return cfg
 }
 
-// EffectiveIsolationType returns the tenant's isolation type, defaulting
-// to IsolationPrefix for tenants created before this field existed (and
-// for tenants created with an unspecified isolation type). Barrier
-// isolation is strictly opt-in: a legacy/empty isolation type routes IAM
-// data to the shared system store, matching the StoreResolver's
-// fail-open-to-shared migration behaviour for prefix tenants.
+// EffectiveIsolationType returns the tenant's isolation type. Every tenant is
+// isolated (ruling 1897): an empty isolation type is IsolationBarrier. The one
+// exception is the system tenant, whose record carries no isolation type: it
+// returns "" because it has no isolated store of its own yet and still lives
+// in the system store (plan 1729, slice 6 gives it its home).
 func (t *TenantInfo) EffectiveIsolationType() IsolationType {
-	if t.IsolationType == "" {
-		return IsolationPrefix
+	if t.IsolationType == "" && t.ID != tenantid.System {
+		return IsolationBarrier
 	}
 	return t.IsolationType
+}
+
+// ValidIsolationType reports whether it names an isolation type a tenant can
+// be created with or changed to: barrier, volume or raft. "" is not one;
+// callers resolve it to IsolationBarrier first.
+func ValidIsolationType(it IsolationType) bool {
+	switch it {
+	case IsolationBarrier, IsolationVolume, IsolationRaft:
+		return true
+	}
+	return false
 }
 
 // TenantPatch carries the mutable fields that may be changed via UpdateTenant.
@@ -259,8 +264,8 @@ type TenantPatch struct {
 // including metadata CRUD and per-tenant barrier operations.
 type TenantServicer interface {
 	// CreateTenant creates a new tenant with the given ID, name, and
-	// isolation type. When isolationType is empty, IsolationPrefix is
-	// used (barrier isolation is opt-in). Registers barrier-isolated
+	// isolation type. When isolationType is empty, IsolationBarrier is
+	// used; any type but barrier, volume or raft is refused. Registers barrier-isolated
 	// tenants in the barrier registry and persists metadata. Optional
 	// CreateTenantOptions select the barrier key-management mode (see
 	// WithBarrierAutoUnseal); the default is self-managed.
@@ -828,7 +833,7 @@ func WithTenantHolderDeps(deps ceremony.HolderDeps) TenantServiceOption {
 // adapter over the ALREADY-constructed, non-tenant-routed role.RoleServicer
 // (role.NewStore(authStore)) -- the one instance guaranteed to exist before
 // TenantService itself does, which is also exactly the correct one for a
-// prefix tenant, whose IAM lives in that same shared store either way.
+// tenant without a barrier, whose IAM lives in that same shared store.
 type RoleSeeder interface {
 	// ReconcileBuiltInRoles seeds tenantID's built-in roles, creating any
 	// that are missing. Idempotent: a tenant that already has them is a
@@ -927,8 +932,9 @@ func NewTenantService(
 }
 
 // CreateTenant creates a new tenant with the given ID, name, and isolation
-// type. When isolationType is empty, IsolationPrefix is used (barrier
-// isolation is strictly opt-in). It validates inputs, checks for duplicates,
+// type. When isolationType is empty, IsolationBarrier is used: every tenant
+// is isolated (ruling 1897), and any other type than barrier, volume or raft
+// is refused with an *InvalidIsolationTypeError. It validates inputs, checks for duplicates,
 // registers barrier-isolated tenants in the barrier registry with default
 // configuration, and persists metadata in the storage backend.
 func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
@@ -958,28 +964,33 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	if err := checkTombstone(ctx, s.store.Get, id, s.undoActive()); err != nil {
 		return nil, err
 	}
-	// Barrier isolation is strictly opt-in: an unspecified isolation type
-	// defaults to logical-prefix isolation against the shared system store.
-	if isolationType == "" {
-		isolationType = IsolationPrefix
+	// Every tenant is isolated (ruling 1897): an unspecified isolation type
+	// is barrier, and nothing but barrier, volume or raft is accepted. The
+	// system tenant is the exception: its record carries no isolation type,
+	// because until it has a home store of its own (plan 1729, slice 6) its
+	// data stays in the system store, reachable during bootstrap while every
+	// tenant barrier is still sealed. (External creation of the system
+	// tenant is already blocked by the reserved-id check above; this guards
+	// the internal-call bootstrap path too.)
+	if id == tenantid.System {
+		if isolationType != "" {
+			return nil, ErrSystemTenantIsolationType
+		}
+	} else {
+		if isolationType == "" {
+			isolationType = IsolationBarrier
+		}
+		if !ValidIsolationType(isolationType) {
+			return nil, &InvalidIsolationTypeError{Value: string(isolationType)}
+		}
 	}
-	// The isolation policy governs isolated tenants only: a shared (prefix)
-	// tenant is never refused by the cluster floor or by its own opt-in, and
-	// an isolated tenant of any type may be strict, since every one has a
-	// home store. Checked before any side effect.
+	// The isolation policy governs every tenant: each has a home store, so
+	// each may be strict. Checked before any side effect.
 	if cfg.isolationPolicy != "" && !cfg.isolationPolicy.Valid() {
 		return nil, &InvalidIsolationPolicyError{Value: string(cfg.isolationPolicy)}
 	}
 	if err := s.admitIsolated(isolationType); err != nil {
 		return nil, err
-	}
-	// The system tenant is structurally a prefix tenant: its IAM data must
-	// remain in the shared store so bootstrap works while every tenant
-	// barrier is still sealed. Reject barrier isolation for it. (External
-	// creation of the system tenant is already blocked by the reserved-id
-	// check above; this guards the internal-call bootstrap path too.)
-	if id == tenantid.System && (isolationType == IsolationBarrier || isolationType == IsolationVolume || isolationType == IsolationRaft) {
-		return nil, ErrSystemTenantMustBePrefix
 	}
 
 	// WithVolumePool names the pool a dedicated-isolation tenant should be
@@ -1025,10 +1036,8 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		}
 	}
 
-	// Register a per-tenant barrier only for barrier-isolated tenants.
-	// Prefix tenants share the system KVStore and need no barrier
-	// registration — their IAM records are separated logically by the
-	// tenant-scoped key segments the IAM stores already embed. A
+	// Register a per-tenant barrier for every tenant but the system tenant,
+	// whose IAM records stay in the system store (see above). A
 	// barrier-isolated tenant gets a durable, independent backend from the
 	// volume pool (RegisterBarrierTenant); a system-managed one is
 	// initialized immediately so its DEK exists and it is ready to serve.
@@ -1138,9 +1147,8 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 		slog.String("isolation_type", string(isolationType)))
 
 	// Seed the new tenant's built-in roles in this SAME operation, for the
-	// isolation types whose IAM store is reachable right now: prefix tenants
-	// (and the system tenant, structurally a prefix tenant too) share the
-	// system store unconditionally. A dedicated-isolation tenant's own IAM
+	// one tenant whose IAM store is reachable right now: the system tenant,
+	// whose IAM records are in the system store. A dedicated-isolation tenant's own IAM
 	// store may not exist yet (self-managed barrier, left sealed above) or
 	// may need the barrier-aware ROUTED role service this plain seeder is
 	// deliberately not (see RoleSeeder's doc comment) -- that case is left to
@@ -1152,7 +1160,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// a created tenant whose roles lag until a retried `roles reconcile`
 	// (idempotent, already the documented recovery path for every tenant
 	// created before this fix existed).
-	if s.roleSeeder != nil && isolationType == IsolationPrefix {
+	if s.roleSeeder != nil && id == tenantid.System {
 		if seedErr := s.roleSeeder.ReconcileBuiltInRoles(ctx, id); seedErr != nil {
 			s.logger.Error("tenant created but seeding its built-in roles failed; retry with `roles reconcile`",
 				slog.String("tenant_id", id), slog.Any("error", seedErr))
@@ -1263,7 +1271,8 @@ func (s *TenantService) releaseVolumeReservation(ctx context.Context, id, poolNa
 }
 
 // rollbackRegistration undoes the barrier this create provisioned when its
-// metadata commit did not land. A prefix tenant provisioned nothing.
+// metadata commit did not land. A create that registered no barrier
+// provisioned nothing.
 //
 // What "undo" means depends on why the commit failed, and getting it wrong in
 // either direction is a defect:
@@ -1469,6 +1478,9 @@ func (s *TenantService) readTenantRecord(ctx context.Context, tenantID string) (
 // checkTenantUpdate runs UpdateTenant's admission and isolation checks of
 // patch against info. See tenantRecordUpdater.
 func (s *TenantService) checkTenantUpdate(ctx context.Context, info *TenantInfo, patch TenantPatch) error {
+	if patch.IsolationType != "" && !ValidIsolationType(patch.IsolationType) {
+		return &InvalidIsolationTypeError{Value: string(patch.IsolationType)}
+	}
 	if patch.IsolationType != "" && patch.IsolationType != info.EffectiveIsolationType() {
 		if err := s.admitIsolated(patch.IsolationType); err != nil {
 			return err
@@ -1626,7 +1638,7 @@ func (s *TenantService) checkLocalResolution(ctx context.Context, info *TenantIn
 //     a record that still describes it -- never the reverse. Once both have
 //     committed the tenant no longer resolves: GetTenant reports not-found,
 //     ListTenants omits it, and StoreResolver refuses the id outright rather
-//     than serving it as an unregistered prefix tenant. That refusal is also
+//     than serving it as an unregistered tenant. That refusal is also
 //     what makes the tenant's DEK keyring unusable from this point on: the
 //     keyring is a record in the store the resolver no longer hands out.
 //     Neither step destroys anything, so a failure in either aborts with the
@@ -1938,8 +1950,9 @@ func (s *TenantService) UpdateQuotas(ctx context.Context, tenantID string, quota
 	// Adjusted BEFORE the metadata write below, so a capacity refusal
 	// (the new quota would not fit the pool) refuses the whole update
 	// rather than recording a quota the catalog cannot back; a tenant
-	// with no catalog Assignment at all (prefix/barrier isolation, or
-	// pool-unavailable on this node) is a no-op, not an error.
+	// with no reservation to keep in step (barrier isolation, whose
+	// storage quota is not a pool reservation, or pool-unavailable on this
+	// node) is a no-op, not an error.
 	if s.volumeAllocator != nil {
 		switch info.EffectiveIsolationType() {
 		case IsolationVolume, IsolationRaft:

@@ -50,7 +50,7 @@ type kvTenantService struct {
 
 	// teardownSeams carries DeleteTenant's optional dependencies. The no-seal
 	// service needs them for the same reason the barrier-backed one does:
-	// every tenant it serves is prefix-isolated, and a prefix tenant's data
+	// every tenant it serves has no barrier, and such a tenant's data
 	// is the case that stays READABLE after a delete (go-qrdb#413).
 	teardownSeams
 
@@ -94,9 +94,9 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 }
 
 // CreateTenant creates a new tenant and persists its metadata to the KV store.
-// When isolationType is empty, IsolationPrefix is used (barrier isolation is
-// opt-in). This service runs without a seal barrier, so every tenant is
-// effectively prefix-isolated; barrier operations return ErrBarrierNotEnabled.
+// When isolationType is empty, IsolationBarrier is used (every tenant is
+// isolated, ruling 1897). This service runs without a seal barrier, so
+// barrier operations return ErrBarrierNotEnabled.
 //
 // An explicit IsolationBarrier request is rejected with
 // ErrBarrierIsolationUnavailable: the no-seal service has no barrier registry
@@ -131,8 +131,23 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 	if err := checkTombstone(ctx, s.store.Get, id, s.undoActive()); err != nil {
 		return nil, err
 	}
-	if isolationType == "" {
-		isolationType = IsolationPrefix
+	// Every tenant is isolated (ruling 1897): "" is barrier, which this
+	// no-seal service refuses below. Only the system tenant's record carries
+	// no isolation type (see TenantService.CreateTenant). Whether a node
+	// without a seal refuses every tenant or still creates volume tenants is
+	// owner question Q2 of plan 1729; until it is answered the volume
+	// behaviour is left as it was.
+	if id == tenantid.System {
+		if isolationType != "" {
+			return nil, ErrSystemTenantIsolationType
+		}
+	} else {
+		if isolationType == "" {
+			isolationType = IsolationBarrier
+		}
+		if !ValidIsolationType(isolationType) {
+			return nil, &InvalidIsolationTypeError{Value: string(isolationType)}
+		}
 	}
 	if isolationType == IsolationBarrier || isolationType == IsolationRaft {
 		// Both require a seal barrier registry (raft additionally needs a
@@ -191,6 +206,9 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error) {
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
+	}
+	if patch.IsolationType != "" && !ValidIsolationType(patch.IsolationType) {
+		return nil, &InvalidIsolationTypeError{Value: string(patch.IsolationType)}
 	}
 	if patch.IsolationType == IsolationBarrier {
 		return nil, ErrBarrierIsolationUnavailable

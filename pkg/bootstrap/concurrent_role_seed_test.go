@@ -246,7 +246,7 @@ func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 			_, err := service.SettleLeadership(context.Background(), provisionSettle, func(ctx context.Context) (*bootstrap.TenantProvisionResult, error) {
 				return bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 					TenantID:    tenantID,
-					Isolation:   tenant.IsolationPrefix,
+					Isolation:   tenant.IsolationBarrier,
 					AdminCSRPEM: adminCSRPEM,
 				}, bootstrap.Dependencies{
 					Tenants: tenants, Users: users, Roles: roleSvcs[i],

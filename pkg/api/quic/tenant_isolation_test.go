@@ -109,7 +109,7 @@ func byIDFrames(id string) []struct {
 		{"get", "tenant.Get", &pb.TenantGetRequest{Id: id}},
 		{"update", "tenant.Update", &pb.TenantUpdateRequest{Id: id, Name: "pwned"}},
 		{"quotas", "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: id, Quotas: &pb.TenantQuotas{MaxDatabases: 1000}}},
-		{"entitlements", "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: id, Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}}},
+		{"entitlements", "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: id, Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true}}},
 		{"delete", "tenant.Delete", &pb.TenantDeleteRequest{Id: id}},
 	}
 }
@@ -121,7 +121,7 @@ func (f *isolationFixture) unchanged(t *testing.T, id string) {
 	if err != nil {
 		t.Fatalf("%s after a refused frame: %v", id, err)
 	}
-	if got.Name != id || got.Quotas != nil || got.Entitlements != nil || got.IsolationType != tenant.IsolationPrefix {
+	if got.Name != id || got.Quotas != nil || got.Entitlements != nil || got.IsolationType != tenant.IsolationBarrier {
 		t.Fatalf("a refused frame changed %s: %+v", id, got)
 	}
 }
@@ -143,7 +143,7 @@ func TestTenantIsolation_TenantAdminCannotChangeItsOwnPlan(t *testing.T) {
 		req          proto.Message
 	}{
 		{"quotas", "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: 1000}}},
-		{"entitlements", "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}}},
+		{"entitlements", "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true}}},
 		{"isolation", "tenant.Update", &pb.TenantUpdateRequest{Id: "acme", IsolationType: string(tenant.IsolationBarrier)}},
 	} {
 		t.Run(fr.name, func(t *testing.T) {
@@ -168,7 +168,7 @@ func TestTenantIsolation_PlatformOperatorSetsAPlanAndCreates(t *testing.T) {
 	f.operator()
 	status, _ := f.call(t, "tenant.UpdateQuotas", &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: 1000}})
 	wantStatus(t, "operator setting acme's quotas", status, wire.StatusOK)
-	status, _ = f.call(t, "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}})
+	status, _ = f.call(t, "tenant.UpdateEntitlements", &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true}})
 	wantStatus(t, "operator granting acme entitlements", status, wire.StatusOK)
 	status, _ = f.call(t, "tenant.Create", &pb.TenantCreateRequest{Id: "initech", Name: "initech"})
 	wantStatus(t, "operator creating a tenant", status, wire.StatusOK)
@@ -177,7 +177,7 @@ func TestTenantIsolation_PlatformOperatorSetsAPlanAndCreates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
+	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowSQLiteVFS {
 		t.Fatalf("the operator's plan did not reach acme: %+v", got)
 	}
 }

@@ -33,7 +33,7 @@ func withMCPTenants(t *testing.T) mcpapi.ServerOption {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	return mcpapi.WithTenantService(svc)

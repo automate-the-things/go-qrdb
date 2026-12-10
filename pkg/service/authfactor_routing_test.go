@@ -17,7 +17,6 @@ package service
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +25,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // ---------------------------------------------------------------------------
@@ -83,19 +81,7 @@ type authFactorTenantHarness struct {
 func newAuthFactorTenantHarness(t *testing.T, tenantIDs ...string) *authFactorTenantHarness {
 	t.Helper()
 	shared := kvstore.NewMemoryKVStore()
-	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewKVTenantService: %v", err)
-	}
-	for _, id := range tenantIDs {
-		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
-			t.Fatalf("CreateTenant(%s): %v", id, err)
-		}
-	}
-	res, err := tenant.NewStoreResolver(shared, nil, tenants)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
+	_, res := barrierTenants(t, shared, tenantIDs...)
 	svc, err := NewRoutingAuthFactorService(RoutingAuthFactorServiceConfig{
 		Factors:  []authfactors.Factor{&stubAuthFactor{name: "stub"}},
 		Resolver: res,
@@ -222,16 +208,22 @@ func TestRoutedAuthFactorKeysCarryTheTenantNamespace(t *testing.T) {
 		t.Fatalf("EnrollFactor: %v", err)
 	}
 
-	want := tenant.IdentityNamespace("acme") + sysEnrollmentPrefix + "enroll-custodian-ns"
-	if v, err := h.shared.Get(context.Background(), want); err != nil || len(v) == 0 {
-		t.Fatalf("no record at %q (err=%v)", want, err)
-	}
-	flat, err := h.shared.List(context.Background(), sysEnrollmentPrefix)
+	home, err := h.res.Resolve(ctxFor("acme"), "acme")
 	if err != nil {
-		t.Fatalf("List: %v", err)
+		t.Fatalf("Resolve(acme): %v", err)
 	}
-	if len(flat) != 0 {
-		t.Fatalf("routed EnrollFactor wrote %d record(s) at the untenanted root: %v", len(flat), flat)
+	want := sysEnrollmentPrefix + "enroll-custodian-ns"
+	if v, err := home.Get(context.Background(), want); err != nil || len(v) == 0 {
+		t.Fatalf("no record at %q in acme's own store (err=%v)", want, err)
+	}
+	for _, prefix := range []string{sysEnrollmentPrefix, tenant.IdentityNamespace("acme")} {
+		leaked, err := h.shared.List(context.Background(), prefix)
+		if err != nil {
+			t.Fatalf("List(%q): %v", prefix, err)
+		}
+		if len(leaked) != 0 {
+			t.Fatalf("routed EnrollFactor wrote %d record(s) under %q in the shared store: %v", len(leaked), prefix, leaked)
+		}
 	}
 }
 

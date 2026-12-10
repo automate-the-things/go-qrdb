@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 )
 
 // ---------------------------------------------------------------------------
@@ -116,22 +117,40 @@ func newOnboardedSOFixture(t *testing.T) *onboardedSOFixture {
 		soRealFixture: &soRealFixture{roles: roles, users: newRealUserStore(t), verifier: verifier},
 	}
 	ctx := tenant.WithTenantID(context.Background(), onboardedSOTenant)
+	// Every tenant is isolated (ruling 1897): the tenant is a barrier tenant,
+	// whose IAM lives behind its own barrier, so onboarding records the admin
+	// and the SO as pending and the barrier-ready hook creates their accounts
+	// (bootstrap.CompletePendingTenantAdmin), as it does here.
+	pendingStore := kvstore.NewMemoryKVStore()
+	admins, sos := tenantadmin.NewKVStore(pendingStore), tenantadmin.NewSOKVStore(pendingStore)
 	f.result, err = bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    onboardedSOTenant,
-		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: newCSRPEM(t, "admin"),
 		SO:          &firstboot.SOConfig{Username: "officer", CSRPEM: newCSRPEM(t, "officer"), PIN: sealedSOPIN(t)},
 	}, bootstrap.Dependencies{
-		Tenants:     onboardedTenants{},
-		Users:       f.users,
-		Roles:       roles,
-		Signer:      &mintingSigner{t: t},
-		SOPINs:      verifier,
-		TrustDomain: authtest.ClientTrustDomain,
-		Logger:      discardLogger(),
+		Tenants:            onboardedTenants{},
+		Users:              f.users,
+		Roles:              roles,
+		PendingAdminSigner: &mintingSigner{t: t},
+		PendingAdmins:      admins,
+		PendingSOs:         sos,
+		SOPINs:             verifier,
+		TrustDomain:        authtest.ClientTrustDomain,
+		Logger:             discardLogger(),
 	})
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
+	}
+	completion := bootstrap.Dependencies{PendingAdmins: admins, PendingSOs: sos, Users: f.users, Roles: roles, Logger: discardLogger()}
+	if ok, err := bootstrap.CompletePendingTenantAdmin(ctx, onboardedSOTenant, completion); err != nil || !ok {
+		t.Fatalf("CompletePendingTenantAdmin = %v, %v; want true, nil", ok, err)
+	}
+	for username, id := range map[string]*uint64{"admin": &f.result.AdminUserID, "officer": &f.result.SOUserID} {
+		u, err := f.users.GetUserByUsername(ctx, onboardedSOTenant, username)
+		if err != nil {
+			t.Fatalf("GetUserByUsername(%s): %v", username, err)
+		}
+		*id = u.ID
 	}
 	return f
 }

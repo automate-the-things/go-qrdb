@@ -40,9 +40,6 @@ type TenantQuotas struct {
 	// SystemBarrierQuota governs an isolated tenant's use of the shared system
 	// barrier (bytes): 0 makes the option unavailable, -1 unlimited, >0 a cap.
 	SystemBarrierQuota int64 `json:"system_barrier_quota"`
-	// MaxDedicatedWALGroups caps the number of dedicated-raft groups a tenant
-	// may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
-	MaxDedicatedWALGroups int64 `json:"max_dedicated_wal_groups"`
 	// MaxSQLiteDatabases caps the number of SQLite databases a tenant may hold
 	// in the sqlite-vfs page store (a soft bound). -1 or 0 = unlimited.
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
@@ -61,9 +58,6 @@ type TenantEntitlements struct {
 	// AllowedBarrierModes lists the dedicated-barrier sealing strategies the
 	// isolated tenant may select (none/passphrase/shamir or an xkms hardware id).
 	AllowedBarrierModes []string `json:"allowed_barrier_modes,omitempty"`
-	// AllowDedicatedWAL permits a tenant to opt a dedicated-raft database into
-	// a dedicated WAL group (requires AllowDedicatedRaft).
-	AllowDedicatedWAL bool `json:"allow_dedicated_wal,omitempty"`
 	// AllowSQLiteVFS permits a tenant to create SQLite databases in the
 	// sqlite-vfs page store (the sqlite-vfs entitlement; fail-closed).
 	AllowSQLiteVFS bool `json:"allow_sqlite_vfs,omitempty"`
@@ -80,10 +74,6 @@ const (
 	// TenantIsolationBarrier applies namespace prefixing plus an optional
 	// per-tenant cryptographic barrier. Default for all new tenants.
 	TenantIsolationBarrier TenantIsolationType = "barrier"
-
-	// TenantIsolationPrefix applies only namespace prefixing. No crypto
-	// barrier is added.
-	TenantIsolationPrefix TenantIsolationType = "prefix"
 )
 
 // TenantStatus is a tenant's operational status. The server validates it and
@@ -116,7 +106,7 @@ type TenantInfo struct {
 	IsolationType TenantIsolationType `json:"isolation_type,omitempty"`
 	// VolumePool is the named volume pool for an IsolationVolume /
 	// IsolationRaft tenant, or the pool the registry placed an IsolationBarrier
-	// tenant's barrier on. Empty for prefix tenants.
+	// tenant's barrier on. Empty for the system tenant.
 	VolumePool   string              `json:"volume_pool,omitempty"`
 	Quotas       *TenantQuotas       `json:"quotas,omitempty"`
 	Entitlements *TenantEntitlements `json:"entitlements,omitempty"`

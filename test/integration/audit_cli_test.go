@@ -365,7 +365,7 @@ func testAuditVerifyOverProtocol(t *testing.T, node *multiProtoNode, proto multi
 const auditInstanceYAML = `tenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
+      - barrier
     allow_replicated_audit: true
 `
 
@@ -399,7 +399,7 @@ func TestAudit_CLI_AuditInstance_Standalone_PerProtocol(t *testing.T) {
 // `qrdb audit query --replicated` and `audit verify --replicated` answer.
 func assertTenantAuditInstancePerProtocol(t *testing.T, node *multiProtoNode, tenantID string) {
 	t.Helper()
-	createTenant(t, node, multiProtocols[0], tenantID, "Audit Log Tenant", "prefix", false)
+	createTenant(t, node, multiProtocols[0], tenantID, "Audit Log Tenant", "barrier", true)
 	certPath, keyPath := provisionTenantSOIdentity(t, node, tenantID, "audit-log-reader",
 		[]string{"vlog:head", "vlog:get", "vlog:proof", "vlog:append", "audit:query", "audit:verify_replicated", "admin:health"})
 

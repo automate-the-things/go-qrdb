@@ -111,8 +111,8 @@ func newSharedTenantNode(ctx context.Context, t *testing.T) *Node {
 	require.False(t, n.IsSealed(), "none-strategy node must boot unsealed")
 
 	for _, id := range []string{"acme", "globex"} {
-		_, err := n.Services().Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin())
-		require.NoErrorf(t, err, "CreateTenant(%s, IsolationPrefix)", id)
+		_, err := n.Services().Tenant.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin())
+		require.NoErrorf(t, err, "CreateTenant(%s, IsolationBarrier)", id)
 	}
 	return n
 }

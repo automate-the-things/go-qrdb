@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package lifecycle_test
+package localengine_test
 
 import (
 	"context"
@@ -24,7 +24,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -35,13 +35,13 @@ func TestStartLocalLeaseExpiry_DeletesAnExpiredLeasesKeys(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 	lr := lease.NewLessor()
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, lr)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestStartLocalLeaseExpiry_DeletesAnExpiredLeasesKeys(t *testing.T) {
 	if _, err := mvccSvc.PutWithLease(ctx, "held", []byte("x"), l.ID); err != nil {
 		t.Fatalf("put with lease: %v", err)
 	}
-	stop := lifecycle.StartLocalLeaseExpiry(ctx, lr, leaseSvc, nil)
+	stop := localengine.StartLeaseExpiry(ctx, lr, leaseSvc, nil)
 	defer stop()
 
 	for {
@@ -75,8 +75,8 @@ func TestStartLocalLeaseExpiry_DeletesAnExpiredLeasesKeys(t *testing.T) {
 // TestStartLocalLeaseExpiry_NilIsANoOp: a composition without leases starts
 // nothing, and its stop function returns at once.
 func TestStartLocalLeaseExpiry_NilIsANoOp(t *testing.T) {
-	lifecycle.StartLocalLeaseExpiry(context.Background(), nil, nil, nil)()
-	lifecycle.StartLocalLeaseExpiry(context.Background(), lease.NewLessor(), nil, nil)()
+	localengine.StartLeaseExpiry(context.Background(), nil, nil, nil)()
+	localengine.StartLeaseExpiry(context.Background(), lease.NewLessor(), nil, nil)()
 }
 
 // TestStartLocalLeaseExpiry_StopWaitsAndStaysStopped: stop returns only once
@@ -84,7 +84,7 @@ func TestStartLocalLeaseExpiry_NilIsANoOp(t *testing.T) {
 // it -- which is what lets a composer close the backend right after it.
 func TestStartLocalLeaseExpiry_StopWaitsAndStaysStopped(t *testing.T) {
 	ctx := context.Background()
-	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendMemory, t.TempDir(), nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestStartLocalLeaseExpiry_StopWaitsAndStaysStopped(t *testing.T) {
 	// time past the lease's TTL without a wall-clock wait.
 	fake := clocktest.New()
 	lr := lease.NewLessor(lease.WithClock(fake))
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, lr)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestStartLocalLeaseExpiry_StopWaitsAndStaysStopped(t *testing.T) {
 		t.Fatalf("put with lease: %v", err)
 	}
 
-	stop := lifecycle.StartLocalLeaseExpiry(ctx, lr, leaseSvc, nil)
+	stop := localengine.StartLeaseExpiry(ctx, lr, leaseSvc, nil)
 	// Stop only once the sweeper has armed its ticker, so stop ends a running
 	// sweeper rather than one that has not started yet.
 	armCtx, armCancel := context.WithTimeout(ctx, 10*time.Second)

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package lifecycle
+package objstorelsm
 
 import (
 	"bytes"
@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
 )
@@ -78,6 +79,13 @@ func newObjstoreLSMBarrier(t *testing.T, sealed bool) *seal.StorageBarrier {
 	return barrier
 }
 
+// openNodeLayout opens the store with the node layout openNodeStore uses
+// (Prefix, local state and provider default both under dataDir), keeping
+// the concrete *Storage for its Flush.
+func openNodeLayout(dataDir string, enc *atrest.Encryptor, cfg qrdbconfig.StorageConfig) (*Storage, error) {
+	return Open(Layout{Prefix: Prefix, LocalDir: dataDir, ProviderDir: dataDir}, enc, cfg)
+}
+
 func objstoreLSMKey(i int) []byte { return []byte(fmt.Sprintf("objstore-lsm-key-%03d", i)) }
 
 // roundTripObjstoreLSM opens the LSM store, writes and flushes 50 keys, closes
@@ -86,9 +94,9 @@ func objstoreLSMKey(i int) []byte { return []byte(fmt.Sprintf("objstore-lsm-key-
 func roundTripObjstoreLSM(t *testing.T, dataDir string, enc *atrest.Encryptor) (sharedTables, cacheFiles []byte) {
 	t.Helper()
 	const n = 50
-	stg, err := newObjstoreLSMStorage(dataDir, enc, qrdbconfig.StorageConfig{})
+	stg, err := openNodeLayout(dataDir, enc, qrdbconfig.StorageConfig{})
 	if err != nil {
-		t.Fatalf("newObjstoreLSMStorage: %v", err)
+		t.Fatalf("openNodeLayout: %v", err)
 	}
 	for i := 0; i < n; i++ {
 		if err := stg.Set(objstoreLSMKey(i), []byte(objstoreLSMValue(i))); err != nil {
@@ -102,7 +110,7 @@ func roundTripObjstoreLSM(t *testing.T, dataDir string, enc *atrest.Encryptor) (
 		t.Fatalf("Close: %v", err)
 	}
 
-	reopened, err := newObjstoreLSMStorage(dataDir, enc, qrdbconfig.StorageConfig{})
+	reopened, err := openNodeLayout(dataDir, enc, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -117,11 +125,11 @@ func roundTripObjstoreLSM(t *testing.T, dataDir string, enc *atrest.Encryptor) (
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dataDir, objstoreLSMDir, "QRDB-CREATORID")); err != nil {
+	if _, err := os.Stat(filepath.Join(dataDir, Dir, "QRDB-CREATORID")); err != nil {
 		t.Fatalf("QRDB-CREATORID in the local Pebble dir: %v", err)
 	}
 	var tables bytes.Buffer
-	sharedDir := filepath.Join(dataDir, "objstore", objstoreLSMPrefix)
+	sharedDir := filepath.Join(dataDir, "objstore", Prefix)
 	root, err := os.OpenRoot(sharedDir)
 	if err != nil {
 		t.Fatalf("OpenRoot: %v", err)
@@ -149,7 +157,7 @@ func roundTripObjstoreLSM(t *testing.T, dataDir string, enc *atrest.Encryptor) (
 		t.Fatalf("no .sst object under %s; the flush did not reach the shared store", sharedDir)
 	}
 
-	cacheDir := filepath.Join(dataDir, objstoreLSMCacheDir)
+	cacheDir := filepath.Join(dataDir, CacheDir)
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		t.Fatalf("read the local object cache %s: %v", cacheDir, err)
@@ -193,12 +201,12 @@ func TestObjstoreLSM_EncryptedRoundTrip(t *testing.T) {
 func TestObjstoreLSM_SealedBarrierRefused(t *testing.T) {
 	dataDir := t.TempDir()
 	enc := atrest.New(newObjstoreLSMBarrier(t, true))
-	_, err := newObjstoreLSMStorage(dataDir, enc, qrdbconfig.StorageConfig{})
-	var sealedErr *ObjstoreBarrierSealedError
+	_, err := openNodeLayout(dataDir, enc, qrdbconfig.StorageConfig{})
+	var sealedErr *localengine.ObjstoreBarrierSealedError
 	if !errors.As(err, &sealedErr) {
-		t.Fatalf("err = %v; want *ObjstoreBarrierSealedError", err)
+		t.Fatalf("err = %v; want *localengine.ObjstoreBarrierSealedError", err)
 	}
-	for _, dir := range []string{objstoreLSMDir, objstoreLSMCacheDir, "objstore"} {
+	for _, dir := range []string{Dir, CacheDir, "objstore"} {
 		if _, err := os.Stat(filepath.Join(dataDir, dir)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s after a sealed refusal: stat err = %v; want it absent", dir, err)
 		}
@@ -210,7 +218,7 @@ func TestObjstoreLSM_FlatStoreRefused(t *testing.T) {
 	if _, err := objstore.New("local", map[string]string{"path": filepath.Join(dataDir, "objstore")}); err != nil {
 		t.Fatalf("flat New: %v", err)
 	}
-	_, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	_, err := openNodeLayout(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
 	var mismatch *objstore.FormatVersionMismatchError
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("err = %v; want *objstore.FormatVersionMismatchError", err)
@@ -223,7 +231,7 @@ func TestObjstoreLSM_FlatStoreRefused(t *testing.T) {
 func TestObjstoreLSM_ArchiveTierRefused(t *testing.T) {
 	cfg := qrdbconfig.StorageConfig{}
 	cfg.Objstore.Provider = "glacier"
-	_, err := newObjstoreLSMStorage(t.TempDir(), atrest.New(nil), cfg)
+	_, err := openNodeLayout(t.TempDir(), atrest.New(nil), cfg)
 	var archive *objstore.ArchiveTierUnsupportedError
 	if !errors.As(err, &archive) {
 		t.Fatalf("err = %v; want *objstore.ArchiveTierUnsupportedError", err)
@@ -235,7 +243,7 @@ func TestObjstoreLSM_ArchiveTierRefused(t *testing.T) {
 // data dir takes the cache directory's lock only if the first released it.
 func TestObjstoreLSM_CloseReleasesTheCache(t *testing.T) {
 	dataDir := t.TempDir()
-	stg, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	stg, err := openNodeLayout(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -245,7 +253,7 @@ func TestObjstoreLSM_CloseReleasesTheCache(t *testing.T) {
 	if err := stg.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	reopened, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
+	reopened, err := openNodeLayout(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("reopen after Close: %v", err)
 	}
@@ -260,14 +268,14 @@ func TestObjstoreLSM_CloseReleasesTheCache(t *testing.T) {
 func TestObjstoreLSM_PebbleOpenFailureReleasesTheCache(t *testing.T) {
 	dataDir := t.TempDir()
 	// A regular file where Pebble's directory belongs fails pebble.New.
-	if err := os.WriteFile(filepath.Join(dataDir, objstoreLSMDir), []byte("not a dir"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, Dir), []byte("not a dir"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	if _, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{}); err == nil {
+	if _, err := openNodeLayout(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{}); err == nil {
 		t.Fatal("open over a file at the Pebble dir succeeded; want an error")
 	}
 	// The inner storage is never called: only the directory lock is probed.
-	cache, err := objstore.NewCachedRemote(struct{ remote.Storage }{}, filepath.Join(dataDir, objstoreLSMCacheDir))
+	cache, err := objstore.NewCachedRemote(struct{ remote.Storage }{}, filepath.Join(dataDir, CacheDir))
 	if err != nil {
 		t.Fatalf("cache dir still locked after a failed open: %v", err)
 	}

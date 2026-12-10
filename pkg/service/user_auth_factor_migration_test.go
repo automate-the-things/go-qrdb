@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -47,15 +48,6 @@ func ownersFor(t *testing.T, h *factorTenantHarness) tenant.IdentityIndex {
 		t.Fatalf("NewResolvedIdentityIndex: %v", err)
 	}
 	return owners
-}
-
-// claimUser records a user id as belonging to a tenant, which is what
-// pkg/user's store does when it creates a user.
-func claimUser(t *testing.T, owners tenant.IdentityIndex, userID uint64, tenantID string) {
-	t.Helper()
-	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(userID), tenantID); err != nil {
-		t.Fatalf("Record(%d -> %s): %v", userID, tenantID, err)
-	}
 }
 
 // legacyClaimUser writes the index entry an isolated tenant's user carried
@@ -129,7 +121,7 @@ func flatKeyCount(t *testing.T, store kvstore.KVStore) int {
 func TestMigrateFactorsPlacesRecordsInTheOwningTenant(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 1001, "acme")
+	legacyClaimUser(t, h, owners, 1001, "acme")
 
 	cred := []byte("legacy-credential")
 	writeLegacyFactor(t, h.shared, mtlsFactor("legacy-1", 1001, cred))
@@ -164,7 +156,7 @@ func TestMigrateFactorsPlacesRecordsInTheOwningTenant(t *testing.T) {
 func TestMigrateFactorsMovesTheSPKIIndex(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 7, "acme")
+	legacyClaimUser(t, h, owners, 7, "acme")
 
 	f := mtlsFactor("legacy-spki", 7, []byte("cert-der"))
 	f.SPKICredential = []byte("spki-digest")
@@ -188,7 +180,7 @@ func TestMigrateFactorsMovesTheSPKIIndex(t *testing.T) {
 func TestMigrateFactorsPreservesUnknownFields(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 3, "acme")
+	legacyClaimUser(t, h, owners, 3, "acme")
 
 	raw := []byte(`{"id":"verbatim","user_id":3,"type":"mtls","credential":"Y3JlZA==","future_field":"kept"}`)
 	if err := h.shared.Put(context.Background(), primaryKey("verbatim"), raw); err != nil {
@@ -197,7 +189,11 @@ func TestMigrateFactorsPreservesUnknownFields(t *testing.T) {
 	if _, err := MigrateFactorsToTenants(context.Background(), h.shared, h.res, owners, discardLogger()); err != nil {
 		t.Fatalf("MigrateFactorsToTenants: %v", err)
 	}
-	stored, err := h.shared.Get(context.Background(), tenant.IdentityNamespace("acme")+primaryKey("verbatim"))
+	home, err := h.res.Resolve(ctxFor("acme"), "acme")
+	if err != nil {
+		t.Fatalf("Resolve(acme): %v", err)
+	}
+	stored, err := home.Get(context.Background(), primaryKey("verbatim"))
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -216,7 +212,7 @@ func TestMigrateFactorsPreservesUnknownFields(t *testing.T) {
 func TestMigrateFactorsIsResumable(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 8, "acme")
+	legacyClaimUser(t, h, owners, 8, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("twice", 8, []byte("cred-twice")))
 
 	if _, err := MigrateFactorsToTenants(context.Background(), h.shared, h.res, owners, discardLogger()); err != nil {
@@ -310,7 +306,7 @@ func TestMigrateFactorsRefusesAnUnindexedOwner(t *testing.T) {
 func TestMigrateFactorsPlacesWhatItCanAlongsideARefusal(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 1, "acme")
+	legacyClaimUser(t, h, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("placeable", 1, []byte("good-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("orphan", 4242, []byte("orphan-cred")))
 
@@ -407,7 +403,7 @@ func newMigratingHarness(t *testing.T, tenantIDs ...string) *factorTenantHarness
 func TestRoutedServiceMigratesBeforeItServes(t *testing.T) {
 	h := newMigratingHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 21, "acme")
+	legacyClaimUser(t, h, owners, 21, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("pre-routing", 21, []byte("old-cred")))
 
 	got, err := h.svc.LookupByCredentialKey(ctxFor("acme"), auth.AuthFactorMTLS, []byte("old-cred"))
@@ -428,7 +424,7 @@ func TestRoutedServiceMigratesBeforeItServes(t *testing.T) {
 func TestRoutedServiceMigratesExactlyOnce(t *testing.T) {
 	h := newMigratingHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 22, "acme")
+	legacyClaimUser(t, h, owners, 22, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("first", 22, []byte("first-cred")))
 
 	if _, err := h.svc.LookupByCredentialKey(ctxFor("acme"), auth.AuthFactorMTLS, []byte("first-cred")); err != nil {
@@ -450,7 +446,7 @@ func TestRoutedServiceMigratesExactlyOnce(t *testing.T) {
 func TestRoutedServiceServesDespiteARefusal(t *testing.T) {
 	h := newMigratingHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 1, "acme")
+	legacyClaimUser(t, h, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("placeable", 1, []byte("good-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("orphan", 4242, []byte("orphan-cred")))
 
@@ -492,7 +488,7 @@ func (s *failingLegacyStore) List(ctx context.Context, prefix string) ([]string,
 func TestRoutedServiceRetriesAFailedMigration(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 23, "acme")
+	legacyClaimUser(t, h, owners, 23, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("retried", 23, []byte("retried-cred")))
 
 	legacy := &failingLegacyStore{KVStore: h.shared}
@@ -524,7 +520,7 @@ func TestRoutedServiceRetriesAFailedMigration(t *testing.T) {
 func TestRoutedServiceWithoutALegacyStoreSkipsTheMigration(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 24, "acme")
+	legacyClaimUser(t, h, owners, 24, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("untouched", 24, []byte("untouched-cred")))
 
 	// h.svc was built with no LegacyStore.
@@ -552,7 +548,9 @@ func TestRoutedServiceWithoutALegacyStoreSkipsTheMigration(t *testing.T) {
 // resolver cannot reach, and returns its id.
 func sealedTenant(t *testing.T, h *factorTenantHarness, id string) string {
 	t.Helper()
-	if _, err := h.tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
+	// A barrier tenant whose barrier is never initialized: its home exists
+	// but stays sealed.
+	if _, err := h.tenants.CreateTenant(context.Background(), id, id, "", tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", id, err)
 	}
 	if _, err := h.res.Resolve(context.Background(), id); !errors.Is(err, tenant.ErrTenantSealed) {
@@ -575,7 +573,7 @@ func TestMigrateFactorsRefusesAnUnreachableTenantAndCompletesTheRun(t *testing.T
 	sealed := sealedTenant(t, h, "sealedco")
 	owners := ownersFor(t, h)
 	legacyClaimUser(t, h, owners, 900, sealed)
-	claimUser(t, owners, 1, "acme")
+	legacyClaimUser(t, h, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("healthy", 1, []byte("healthy-cred")))
 
@@ -617,7 +615,7 @@ func TestRoutedServiceServesEveryOtherTenantWhenOneIsUnreachable(t *testing.T) {
 	sealed := sealedTenant(t, h, "sealedco")
 	owners := ownersFor(t, h)
 	legacyClaimUser(t, h, owners, 900, sealed)
-	claimUser(t, owners, 1, "acme")
+	legacyClaimUser(t, h, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("sealed-owned", 900, []byte("sealed-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("healthy", 1, []byte("healthy-cred")))
 
@@ -681,28 +679,20 @@ func TestRoutedServiceRetriesAfterATransientRefusal(t *testing.T) {
 		t.Fatal("the record was moved while its tenant was unreachable")
 	}
 
-	// The tenant becomes reachable. The production resolver reads the tenant's
-	// isolation on every call rather than caching the decision, so changing it
-	// is enough — no double stands in for the transition. The tenant service
-	// refuses an isolation change it cannot verify is safe, so it is told the
-	// tenant holds no tenant-keyspace data -- true here: its only record is
-	// the legacy factor, which lives in the shared keyspace.
-	w, ok := h.tenants.(tenant.IsolationChangeWiring)
-	if !ok {
-		t.Fatal("the tenant service does not accept a data probe")
+	// The tenant becomes reachable: its barrier is initialized. The production
+	// resolver reads the barrier's state on every call rather than caching
+	// the decision, so no double stands in for the transition.
+	if iErr := h.reg.InitializeTenant(context.Background(), sealed, seal.Credentials{}); iErr != nil {
+		t.Fatalf("InitializeTenant: %v", iErr)
 	}
-	w.SetTenantDataProbe(noTenantData{})
-	if _, uErr := h.tenants.UpdateTenant(context.Background(), sealed,
-		tenant.TenantPatch{IsolationType: tenant.IsolationPrefix}); uErr != nil {
-		t.Fatalf("UpdateTenant: %v", uErr)
-	}
-	if _, rErr := h.res.Resolve(context.Background(), sealed); rErr != nil {
+	home, rErr := h.res.Resolve(ctxFor(sealed), sealed)
+	if rErr != nil {
 		t.Fatalf("the tenant is still unreachable after the transition: %v", rErr)
 	}
 	if _, err := svc.LookupByCredentialKey(ctxFor("acme"), auth.AuthFactorMTLS, []byte("absent")); err == nil {
 		t.Fatal("expected a not-found for a credential nobody enrolled")
 	}
-	moved, err := h.shared.Get(context.Background(), tenant.IdentityNamespace(sealed)+primaryKey("sealed-owned"))
+	moved, err := home.Get(context.Background(), primaryKey("sealed-owned"))
 	if err != nil || len(moved) == 0 {
 		t.Fatalf("the record was not placed after its tenant became reachable (err=%v)", err)
 	}
@@ -717,7 +707,7 @@ func TestRoutedServiceRetriesAfterATransientRefusal(t *testing.T) {
 func TestRoutedServiceLatchesOnATerminalRefusal(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme")
 	owners := ownersFor(t, h)
-	claimUser(t, owners, 1, "acme")
+	legacyClaimUser(t, h, owners, 1, "acme")
 	writeLegacyFactor(t, h.shared, mtlsFactor("placeable", 1, []byte("good-cred")))
 	writeLegacyFactor(t, h.shared, mtlsFactor("orphan", 4242, []byte("orphan-cred")))
 
@@ -733,7 +723,7 @@ func TestRoutedServiceLatchesOnATerminalRefusal(t *testing.T) {
 
 	// Claiming the orphan's owner now would let a re-run place it. The
 	// migration has latched, so it must not.
-	claimUser(t, owners, 4242, "acme")
+	legacyClaimUser(t, h, owners, 4242, "acme")
 	if _, err := svc.LookupByCredentialKey(ctxFor("acme"), auth.AuthFactorMTLS, []byte("orphan-cred")); err == nil {
 		t.Fatal("a terminal refusal did not consume the one-shot; the legacy keyspace is re-scanned for ever")
 	}
@@ -769,11 +759,6 @@ func TestRefusalClassificationCoversEveryReason(t *testing.T) {
 		t.Error("an error with no refusals reported transient")
 	}
 }
-
-// noTenantData is a tenant.TenantDataProbe reporting every tenant empty.
-type noTenantData struct{}
-
-func (noTenantData) TenantHasData(context.Context, string) (bool, error) { return false, nil }
 
 // Copyright 2026 Jeremy Hahn
 //
@@ -1133,18 +1118,7 @@ func TestDelete_propagatesStoreError(t *testing.T) {
 // service over a prefix tenant, whose namespaced store must keep the
 // multi-guarded batch the hard delete commits through.
 func TestRoutedDelete_reachesTheCallersTenant(t *testing.T) {
-	shared := kvstoretest.NewGuardedMemoryStore()
-	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewKVTenantService: %v", err)
-	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
-	}
-	res, err := tenant.NewStoreResolver(shared, nil, tenants)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
+	_, res := barrierTenants(t, kvstoretest.NewGuardedMemoryStore(), "acme")
 	trail := audit.NewRingBuffer(4)
 	svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{Resolver: res, AuditLogger: trail})
 	if err != nil {

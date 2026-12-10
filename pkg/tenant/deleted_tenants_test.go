@@ -33,13 +33,13 @@ import (
 // ListDeletedTenants
 // ---------------------------------------------------------------------------
 
-// retireIDs deletes a prefix tenant for each id through the real DeleteTenant,
-// so every tombstone the listing reads was written by production code.
+// retireIDs deletes a tenant for each id through the real DeleteTenant, so
+// every tombstone the listing reads was written by production code.
 func retireIDs(t *testing.T, svc TenantServicer, ids ...string) {
 	t.Helper()
 	ctx := context.Background()
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, isolationFor(svc), testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {
@@ -73,7 +73,7 @@ func collectAll(t *testing.T, svc TenantServicer, pageSize int) (ids []string, p
 
 func TestListDeletedTenants_EmptyWhenNothingIsRetired(t *testing.T) {
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(context.Background(), "live", "Live", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "live", "Live", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	page, err := svc.ListDeletedTenants(context.Background(), "", 0)
@@ -107,7 +107,7 @@ func TestListDeletedTenants_PagesInIdOrderWithDeletionRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := page.Tombstones[0]
-	if ts.ID != "alpha" || ts.Name != "Tenant alpha" || ts.IsolationType != IsolationPrefix {
+	if ts.ID != "alpha" || ts.Name != "Tenant alpha" || ts.IsolationType != IsolationBarrier {
 		t.Fatalf("first record = %+v; want alpha with its name and isolation", ts)
 	}
 	if ts.DeletedAt.Before(before) {

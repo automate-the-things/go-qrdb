@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // platformSignerDouble answers every sign with raw and err, recording the
@@ -91,15 +92,19 @@ func TestCreateTenant_ClaimsThePlatformStatement(t *testing.T) {
 }
 
 // Only an isolated tenant in platform custody claims a platform statement:
-// an owner keeps custody of the rest, and a prefix tenant has no barrier.
+// an owner keeps custody of the rest.
 func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 	for name, tc := range map[string]struct {
+		id         string
 		isolation  IsolationType
 		autoUnseal bool
 		noSigner   bool
 	}{
 		"owner custody": {isolation: IsolationRaft},
-		"not isolated":  {isolation: IsolationPrefix, autoUnseal: true},
+		// Every other tenant is isolated (ruling 1897): only the system
+		// tenant takes no isolation type, and it has no barrier of its own
+		// for a statement to initialize.
+		"not isolated": {id: tenantid.System, autoUnseal: true},
 		// A standalone node composes no platform signer and serves each
 		// barrier on itself alone: a tenant it can host has no other node to
 		// initialize from a statement.
@@ -114,7 +119,13 @@ func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 				wired = nil
 			}
 			svc, _ := newPlatformService(t, book, wired)
-			if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tc.isolation, WithBarrierAutoUnseal(tc.autoUnseal), testFirstAdmin()); err != nil {
+			ctx, id := context.Background(), tc.id
+			if id == "" {
+				id = "acme"
+			} else {
+				ctx = WithInternalCall(ctx)
+			}
+			if _, err := svc.CreateTenant(ctx, id, "Acme", tc.isolation, WithBarrierAutoUnseal(tc.autoUnseal), testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			if got := book.claimed(); len(got) != 0 {
@@ -124,6 +135,35 @@ func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 				t.Fatalf("signer asked for %v, want nothing", signer.asked)
 			}
 		})
+	}
+}
+
+// The system tenant takes barrier auto-unseal on the platform-init path
+// and is created: it has no barrier of its own (its data stays in the
+// system store until plan 1729 slice 6 gives it a home), so the option
+// registers, initializes and claims nothing, and its record keeps no
+// isolation type.
+func TestCreateTenant_SystemTenantAcceptsAutoUnseal(t *testing.T) {
+	book := &bookDouble{}
+	signer := &platformSignerDouble{raw: []byte("signed")}
+	svc, reg := newPlatformService(t, book, signer)
+	ctx := WithInternalCall(context.Background())
+
+	info, err := svc.CreateTenant(ctx, tenantid.System, "System", "", WithBarrierAutoUnseal(true), testFirstAdmin())
+	if err != nil {
+		t.Fatalf("CreateTenant(system, auto-unseal): %v", err)
+	}
+	if info.IsolationType != "" {
+		t.Fatalf("system tenant isolation = %q, want none", info.IsolationType)
+	}
+	if _, err := reg.GetTenant(tenantid.System); !errors.Is(err, seal.ErrTenantNotFound) {
+		t.Fatalf("registry barrier for the system tenant: err = %v, want seal.ErrTenantNotFound", err)
+	}
+	if got := book.claimed(); len(got) != 0 {
+		t.Fatalf("claims = %+v, want none", got)
+	}
+	if len(signer.asked) != 0 {
+		t.Fatalf("signer asked for %v, want nothing", signer.asked)
 	}
 }
 

@@ -58,13 +58,13 @@ func exists(t *testing.T, path string) bool {
 func TestBuildTenantInfra_BootReclaimsATenantDeletedWhileTheNodeWasDown(t *testing.T) {
 	ctx := context.Background()
 	fx, reg, perTenantReg := newFreshRegistryFixture(t, &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 		AllowVolumeStorage:    true,
 		AllowedVolumePools:    []string{"default"},
 	})
 	meta := seal.NewMemoryBackend() // the replicated tenant metadata store
 	ents := tenant.WithDefaultEntitlements(&quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 		AllowVolumeStorage:    true,
 		AllowedVolumePools:    []string{"default"},
 	})

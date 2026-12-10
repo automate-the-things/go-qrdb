@@ -246,13 +246,59 @@ func runCLIProto(t *testing.T, node *multiProtoNode, proto multiProtocol, args .
 // top-level sections (any but seal).
 func writeMultiProtocolSealConfig(t *testing.T, extraYAML string) string {
 	t.Helper()
-	yaml := "seal:\n  enabled: true\n  strategy: passphrase\n" + extraYAML
+	yaml := "seal:\n  enabled: true\n  strategy: passphrase\n" + withHarnessVolumePool(t, extraYAML)
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "qrdbd.yaml")
 	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {
 		t.Fatalf("writeMultiProtocolSealConfig: %v", err)
 	}
 	return cfgPath
+}
+
+// withHarnessVolumePool gives a harness node a volume pool in a fresh temp
+// directory when extraYAML configures none. A barrier tenant -- the type an
+// empty isolation type creates -- places its data root on a pool, and a node
+// without storage.volume_pools refuses it (seal.ErrPoolNotConfigured) until
+// the built-in node pool lands (plan 1729, slice 0a). The pool is added to
+// extraYAML's own storage section when it has one.
+//
+// The node also grants allow_system_managed_barrier (unless extraYAML sets
+// it), so a test's tenant can be a system-managed barrier tenant
+// (--barrier-auto-unseal): unsealed with the node, as the removed prefix
+// tenants were. A test that configures its own volume_pools -- an empty
+// list included -- gets neither and runs on exactly the node it describes.
+func withHarnessVolumePool(t *testing.T, extraYAML string) string {
+	t.Helper()
+	if strings.Contains(extraYAML, "volume_pools:") {
+		return extraYAML
+	}
+	yaml := withYAMLSectionLines(extraYAML, "storage", "  volume_pools:\n    - name: harness\n      path: "+t.TempDir()+"\n")
+	if strings.Contains(yaml, "allow_system_managed_barrier:") {
+		return yaml
+	}
+	const grant = "    allow_system_managed_barrier: true\n"
+	if i := strings.Index(yaml, "\n  default_entitlements:\n"); i >= 0 {
+		at := i + len("\n  default_entitlements:\n")
+		return yaml[:at] + grant + yaml[at:]
+	}
+	return withYAMLSectionLines(yaml, "tenant", "  default_entitlements:\n"+grant)
+}
+
+// withYAMLSectionLines adds lines at the head of yaml's top-level section,
+// appending the section when yaml has none.
+func withYAMLSectionLines(yaml, section, lines string) string {
+	head := section + ":\n"
+	if strings.HasPrefix(yaml, head) {
+		return head + lines + strings.TrimPrefix(yaml, head)
+	}
+	if i := strings.Index(yaml, "\n"+head); i >= 0 {
+		at := i + 1 + len(head)
+		return yaml[:at] + lines + yaml[at:]
+	}
+	if yaml != "" && !strings.HasSuffix(yaml, "\n") {
+		yaml += "\n"
+	}
+	return yaml + head + lines
 }
 
 // startMultiProtocolNode boots a single-node qrdbd with every transport
@@ -553,6 +599,26 @@ func selfManagedDedicated(isolationType string, autoUnseal bool) bool {
 		return !autoUnseal
 	}
 	return false
+}
+
+// assertPrefixTenantCreateRefused creates tenant id with --isolation-type
+// prefix over proto and fails t unless the create is refused naming the
+// invalid type and leaves no tenant behind: the shared-store prefix type no
+// longer exists (row #1729).
+func assertPrefixTenantCreateRefused(t *testing.T, node *multiProtoNode, proto multiProtocol, id string) {
+	t.Helper()
+	adminArgs := adminCSRArgsForTenant(t, node, proto, id+"-admin")
+	out, err := runCLIProto(t, node, proto, append([]string{"tenant", "create",
+		"--id", id, "--name", "Prefix Tenant", "--isolation-type", "prefix"}, adminArgs...)...)
+	if err == nil {
+		t.Fatalf("[%s] tenant create %s (isolation=prefix) must be refused, got: %s", proto.name, id, out)
+	}
+	if !strings.Contains(out, `invalid isolation type "prefix"`) {
+		t.Fatalf("[%s] tenant create %s (isolation=prefix) refusal must name the invalid type, got: %s", proto.name, id, out)
+	}
+	if out, err := runCLIProto(t, node, proto, "tenant", "get", id); err == nil {
+		t.Fatalf("[%s] a refused prefix create left tenant %s behind: %s", proto.name, id, out)
+	}
 }
 
 // waitForCLIProtoReady polls the given protocol with a lightweight

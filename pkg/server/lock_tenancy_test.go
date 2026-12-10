@@ -158,11 +158,11 @@ func rawKeysOf(t *testing.T, stores ...storage.Storage) []string {
 // state machine and are separated only by the composite namespace.
 func prefixLockScene(t *testing.T) *lockScene {
 	t.Helper()
-	return prefixLockSceneWith(t, &isolationTenantServicer{isolation: tenant.IsolationPrefix})
+	return prefixLockSceneWith(t, &isolationTenantServicer{isolation: tenant.IsolationBarrier})
 }
 
 // prefixLockSceneWith is prefixLockScene over the tenant servicer ts (which
-// must answer IsolationPrefix) and extra registry options.
+// must answer IsolationBarrier) and extra registry options.
 func prefixLockSceneWith(t *testing.T, ts tenant.TenantServicer, opts ...RESTRegistryOption) *lockScene {
 	t.Helper()
 	stg, svcs := newLockDataPlane(t, lockTestDB)
@@ -229,7 +229,6 @@ func (staticRaftInfo) databaseInfo(string, string, bool) (uint64, string, bool) 
 func (staticRaftInfo) placementInfo(string, string) (*placement.Placement, bool, error) {
 	return nil, false, nil
 }
-func (staticRaftInfo) dedicatedWAL(string, string) bool { return false }
 func (staticRaftInfo) recordedIncarnation(context.Context, string, string) (string, bool, error) {
 	return "", false, nil
 }
@@ -273,9 +272,9 @@ func raftLockSceneWith(t *testing.T, ts tenant.TenantServicer, opts ...RESTRegis
 
 // lockScenes is the isolation matrix every consequence below is asserted over.
 var lockScenes = map[string]func(*testing.T) *lockScene{
-	"prefix": prefixLockScene,
-	"volume": volumeLockScene,
-	"raft":   raftLockScene,
+	"barrier": prefixLockScene,
+	"volume":  volumeLockScene,
+	"raft":    raftLockScene,
 }
 
 // lockSceneWith builds a lock scene over a caller's tenant servicer (which
@@ -287,9 +286,9 @@ type lockSceneWith struct {
 
 // lockScenesWith has lockScenes' keys, each scene built by its *With variant.
 var lockScenesWith = map[string]lockSceneWith{
-	"prefix": {isolation: tenant.IsolationPrefix, build: prefixLockSceneWith},
-	"volume": {isolation: tenant.IsolationVolume, build: volumeLockSceneWith},
-	"raft":   {isolation: tenant.IsolationRaft, build: raftLockSceneWith},
+	"barrier": {isolation: tenant.IsolationBarrier, build: prefixLockSceneWith},
+	"volume":  {isolation: tenant.IsolationVolume, build: volumeLockSceneWith},
+	"raft":    {isolation: tenant.IsolationRaft, build: raftLockSceneWith},
 }
 
 // lockSvcFor resolves a tenant's LockServicer or fails the test.
@@ -688,7 +687,7 @@ func TestLockService_RefusesWhenTheScopeHasNoLockEngines(t *testing.T) {
 	dbReg := NewDatabaseServiceRegistry(lockTestDB)
 	dbReg.Register(lockTestDB, &DatabaseServices{Name: lockTestDB, KV: newMockKVService()})
 	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System,
-		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationPrefix}),
+		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}),
 	)
 
 	svc, err := reg.LockService(lockTenantA, lockTestDB)
@@ -714,7 +713,7 @@ func TestLockService_PropagatesTenantAndDatabaseResolutionErrors(t *testing.T) {
 
 	t.Run("unknown_database", func(t *testing.T) {
 		reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System,
-			WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationPrefix}),
+			WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}),
 		)
 		if _, err := reg.LockService(lockTenantA, "nope"); err == nil {
 			t.Fatal("LockService resolved an unknown database")

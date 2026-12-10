@@ -55,7 +55,7 @@ func TestCreateTenant_Barrier_SystemManaged_AutoUnsealed(t *testing.T) {
 	// System-managed strategy requires an unsealed system barrier.
 	svc, err := NewTenantService(store, reg, testLogger(),
 		WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes:     []string{quota.IsolationModePrefix},
+			AllowedIsolationModes:     []string{quota.IsolationModeBarrier},
 			AllowSystemManagedBarrier: true,
 		}))
 	if err != nil {

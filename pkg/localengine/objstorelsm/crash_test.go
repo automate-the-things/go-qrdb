@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package lifecycle_test
+package objstorelsm_test
 
 import (
 	"bufio"
@@ -37,8 +37,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
+	_ "github.com/jeremyhahn/go-qrdb/pkg/localengine/objstorelsm"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 )
 
 // The child half of TestObjstoreLSM_KillMidCompaction reads its directories
@@ -116,7 +117,7 @@ func restoreCrashBarrier(path string) (*seal.StorageBarrier, error) {
 }
 
 // TestObjstoreLSM_KillMidCompaction kills a process running the objstore
-// engine (lifecycle.NewLocalStorage with database.BackendObjstore) while a
+// engine (localengine.NewStorage with database.BackendObjstore) while a
 // manual compaction over its bucket SSTables is in progress, then reopens the
 // same data directory and bucket with a cold cache (the local object cache
 // directory removed, so reads fetch SSTables from the bucket): every
@@ -234,7 +235,7 @@ func killObjstoreLSMMidCompaction(t *testing.T, encrypted bool) {
 	}
 
 	cfg := crashStorageConfig(bucket)
-	reopened, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, enc, cfg)
+	reopened, err := localengine.NewStorage(database.BackendObjstore, dataDir, enc, cfg)
 	if err != nil {
 		t.Fatalf("reopen after the kill: %v", err)
 	}
@@ -254,7 +255,7 @@ func killObjstoreLSMMidCompaction(t *testing.T, encrypted bool) {
 		t.Fatalf("Close after the kill: %v", err)
 	}
 
-	again, err := lifecycle.NewLocalStorage(database.BackendObjstore, dataDir, enc, cfg)
+	again, err := localengine.NewStorage(database.BackendObjstore, dataDir, enc, cfg)
 	if err != nil {
 		t.Fatalf("second reopen: %v", err)
 	}
@@ -290,7 +291,7 @@ func runObjstoreLSMCrashChild() {
 		}
 		enc = atrest.New(barrier)
 	}
-	stg, err := lifecycle.NewLocalStorage(database.BackendObjstore, os.Getenv(crashDataDirEnv), enc,
+	stg, err := localengine.NewStorage(database.BackendObjstore, os.Getenv(crashDataDirEnv), enc,
 		crashStorageConfig(os.Getenv(crashBucketEnv)))
 	if err != nil {
 		fail("open: %v", err)

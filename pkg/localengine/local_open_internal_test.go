@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package lifecycle
+package localengine
 
 import (
 	"errors"
@@ -61,9 +61,9 @@ func TestNewLocalStorage_FirstOpenCreatesTheDataPathDurably(t *testing.T) {
 			dataDir := filepath.Join(root, "a", "b", "data")
 			synced := recordDirSyncs(t)
 
-			stg, err := NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+			stg, err := NewStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
 			if err != nil {
-				t.Fatalf("NewLocalStorage: %v", err)
+				t.Fatalf("NewStorage: %v", err)
 			}
 			t.Cleanup(func() { _ = stg.Close() })
 
@@ -92,7 +92,7 @@ func TestNewLocalStorage_ReopenSyncsNothingAboveTheDataDir(t *testing.T) {
 	for _, backend := range []database.BackendType{database.BackendFile, database.BackendPebble} {
 		t.Run(string(backend), func(t *testing.T) {
 			dataDir := filepath.Join(t.TempDir(), "data")
-			stg, err := NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+			stg, err := NewStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
 			if err != nil {
 				t.Fatalf("first open: %v", err)
 			}
@@ -101,7 +101,7 @@ func TestNewLocalStorage_ReopenSyncsNothingAboveTheDataDir(t *testing.T) {
 			}
 
 			synced := recordDirSyncs(t)
-			again, err := NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+			again, err := NewStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
 			if err != nil {
 				t.Fatalf("reopen: %v", err)
 			}
@@ -136,12 +136,12 @@ func TestNewLocalStorage_DirSyncFailureFailsTheOpen(t *testing.T) {
 	syncErr := errors.New("dir sync failed")
 	t.Cleanup(fsync.SetForTest(func(string) error { return syncErr }))
 	dataDir := filepath.Join(t.TempDir(), "data")
-	stg, err := NewLocalStorage(database.BackendFile, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := NewStorage(database.BackendFile, dataDir, nil, qrdbconfig.StorageConfig{})
 	if stg != nil {
 		_ = stg.Close()
 	}
 	if !errors.Is(err, syncErr) {
-		t.Fatalf("NewLocalStorage = %v, want the sync error", err)
+		t.Fatalf("NewStorage = %v, want the sync error", err)
 	}
 }
 
@@ -149,17 +149,17 @@ func wantObjstoreSealed(t *testing.T, err error) {
 	t.Helper()
 	var sealed *ObjstoreBarrierSealedError
 	if !errors.As(err, &sealed) {
-		t.Fatalf("NewLocalStorage = %v, want ObjstoreBarrierSealedError", err)
+		t.Fatalf("NewStorage = %v, want ObjstoreBarrierSealedError", err)
 	}
 }
 
 // A sealed objstore open through the public entry point refuses before it
 // creates the data directory or the node-store lock.
 func TestNewLocalStorage_SealedObjstore_FreshPathCreatesNothing(t *testing.T) {
-	enc := atrest.New(newObjstoreLSMBarrier(t, true))
+	enc := atrest.New(newTestBarrier(t, true))
 	dataDir := filepath.Join(t.TempDir(), "fresh", "data")
 
-	stg, err := NewLocalStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
+	stg, err := NewStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
 	if stg != nil {
 		_ = stg.Close()
 	}
@@ -193,11 +193,11 @@ func TestNewLocalStorage_SealedObjstore_ReadOnlyPathReportsSealed(t *testing.T) 
 	if os.Geteuid() == 0 {
 		t.Skip("root writes through the mode bits")
 	}
-	enc := atrest.New(newObjstoreLSMBarrier(t, true))
+	enc := atrest.New(newTestBarrier(t, true))
 	dataDir := t.TempDir()
 	chmodDirHeld(t, dataDir, 0o500)
 
-	stg, err := NewLocalStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
+	stg, err := NewStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
 	if stg != nil {
 		_ = stg.Close()
 	}

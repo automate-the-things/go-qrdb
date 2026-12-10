@@ -24,7 +24,6 @@ package service
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 
@@ -32,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 func reservedMetadataFactor(id string, userID uint64, key []byte, md map[string]string) *auth.AuthFactor {
@@ -864,33 +862,62 @@ func TestRotate_refusesAnIDInUse(t *testing.T) {
 	}
 }
 
-// countingBatchStore counts the multi-guarded batches proposed through it.
+// countingBatchStore counts the multi-guarded batches proposed through the
+// tenant home store it wraps, forwarding every capability the factor service
+// asserts for.
 type countingBatchStore struct {
-	*kvstoretest.GuardedMemoryStore
+	kvstore.KVStore
 	batches int
+}
+
+func (s *countingBatchStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.KVStore.(factorSetStore).PutIfAbsent(ctx, key, value)
+}
+
+func (s *countingBatchStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return s.KVStore.(factorSetStore).CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s *countingBatchStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.KVStore.(factorSetStore).CompareAndDelete(ctx, key, expected)
 }
 
 func (s *countingBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
 	s.batches++
-	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	return s.KVStore.(factorBatchStore).PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// countingBatchResolver resolves acme to its real home store behind one
+// countingBatchStore.
+type countingBatchResolver struct {
+	tenant.StoreResolver
+	acme *countingBatchStore
+}
+
+func (r *countingBatchResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	if tenantID == "acme" {
+		return r.acme, nil
+	}
+	return r.StoreResolver.Resolve(ctx, tenantID)
 }
 
 // TestRoutedRemoveAndRotate_commitThroughTheBatch drives Remove and Rotate
-// through the routing service over a prefix tenant: its namespaced store must
-// keep the multi-guarded batch, so each commits as one batch there too.
+// through the routing service over a barrier tenant: its home store must keep
+// the multi-guarded batch, so each commits as one batch there too.
 func TestRoutedRemoveAndRotate_commitThroughTheBatch(t *testing.T) {
-	shared := &countingBatchStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
-	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
+	_, inner := barrierTenants(t, kvstoretest.NewGuardedMemoryStore(), "acme")
+	home, err := inner.Resolve(ctxFor("acme"), "acme")
 	if err != nil {
-		t.Fatalf("NewKVTenantService: %v", err)
+		t.Fatalf("Resolve(acme): %v", err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
+	if _, ok := home.(factorSetStore); !ok {
+		t.Fatalf("acme's home store %T has no guarded writes", home)
 	}
-	res, err := tenant.NewStoreResolver(shared, nil, tenants)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
+	if _, ok := home.(factorBatchStore); !ok {
+		t.Fatalf("acme's home store %T has no multi-guarded batch", home)
 	}
+	shared := &countingBatchStore{KVStore: home}
+	res := &countingBatchResolver{StoreResolver: inner, acme: shared}
 	svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{Resolver: res})
 	if err != nil {
 		t.Fatalf("NewRoutingUserAuthFactorService: %v", err)

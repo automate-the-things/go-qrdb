@@ -58,7 +58,7 @@ storage:
 %stenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
+      - barrier
       - volume
     allow_volume_storage: true
     allow_system_managed_barrier: true

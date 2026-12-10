@@ -39,7 +39,7 @@ import (
 func TestSessionBuilder_OpenSessionRefusedAfterTenantSuspended(t *testing.T) {
 	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
 	require.NoError(t, err)
-	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationVolume, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 
 	authn := &mockAuthenticator{identity: &auth.Identity{Subject: "alice", TenantID: "acme", Roles: []string{"admin"}}}
