@@ -71,7 +71,7 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	t.Helper()
 	base := fmt.Sprintf("tdi-%s-%d", proto.name, time.Now().UnixNano())
 	name := "Identity Teardown " + base
-	certPath, keyPath := createTenantWithAdminCert(t, n, proto, base, name, "prefix", false, base+"-admin")
+	certPath, keyPath := createTenantWithAdminCert(t, n, proto, base, name, "barrier", true, base+"-admin")
 	own := tenantCLIArgsForProto(n, proto, certPath, keyPath)
 
 	// The tenant's own admin creates its roles and users.
@@ -113,7 +113,7 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	// A deleted id is never reused; a new tenant of the same name inherits
 	// none of the deleted tenant's users or roles.
 	again := base + "-again"
-	againCert, againKey := createTenantWithAdminCert(t, n, proto, again, name, "prefix", false, again+"-admin")
+	againCert, againKey := createTenantWithAdminCert(t, n, proto, again, name, "barrier", true, again+"-admin")
 	assertTenantSees(t, n, proto, tenantCLIArgsForProto(n, proto, againCert, againKey), again, seeded, false)
 	assertTenantIdentitiesGone(t, n, proto, again, seeded)
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", again); err != nil {
@@ -266,7 +266,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	client := n.Client()
 
 	const tenantID, tenantName = "tdi-embedded", "Identity Teardown Embedded"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	tenantCtx := tenant.WithTenantID(context.Background(), tenantID)
@@ -362,7 +362,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	ownView(tenantCtx, tenantID, true, false)
 
 	again := tenantID + "-again"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("re-CreateTenant: %v", err)
 	}
 	check(again, false)

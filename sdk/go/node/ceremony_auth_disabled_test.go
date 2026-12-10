@@ -51,7 +51,7 @@ func authDisabledCeremonyNode(t *testing.T, prefix string, raft bool) *Node {
 		WithTenantIsolation(), WithServicePrincipal(principal))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
-	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	return n
 }

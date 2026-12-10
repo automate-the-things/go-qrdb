@@ -123,7 +123,6 @@ func TestIdentityIndex_IsolatedTenantTakesNoClaim(t *testing.T) {
 	ctx := context.Background()
 	putTenant(t, svc, "vault", IsolationRaft, TenantIsolationPolicyStrict)
 	putTenant(t, svc, "loose", IsolationBarrier, TenantIsolationPolicyInherit)
-	putTenant(t, svc, "shared", IsolationPrefix, TenantIsolationPolicyInherit)
 
 	index, err := NewResolvedIdentityIndex(resolver)
 	if err != nil {
@@ -149,11 +148,13 @@ func TestIdentityIndex_IsolatedTenantTakesNoClaim(t *testing.T) {
 		}
 	}
 
-	if _, err := index.Record(ctx, IdentityUser, "shared-id", "shared"); err != nil {
-		t.Fatalf("Record(shared): %v", err)
+	// Every tenant but the system tenant is isolated (ruling 1897): the
+	// system tenant's records live in the shared store, so its claim does.
+	if _, err := index.Record(ctx, IdentityUser, "shared-id", tenantid.System); err != nil {
+		t.Fatalf("Record(system): %v", err)
 	}
 	if raw, err := shared.Get(ctx, "system/__sys:identity_idx/tenant/user/shared-id"); err != nil || raw == nil {
-		t.Fatalf("shared tenant's claim = (%q, %v), want an entry", raw, err)
+		t.Fatalf("system tenant's claim = (%q, %v), want an entry", raw, err)
 	}
 }
 

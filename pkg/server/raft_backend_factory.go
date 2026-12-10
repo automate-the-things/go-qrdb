@@ -147,9 +147,9 @@ type raftShard struct {
 	services  *DatabaseServices
 	cancel    context.CancelFunc
 
-	// dedicatedWAL is the per-tenant-KEY WAL store registered in the shared
-	// host's multiplex for this shard (4d Option C), or nil when the shard uses
-	// the shared system-barrier WAL. On teardown it is unregistered and closed.
+	// dedicatedWAL is the WAL under the tenant's key registered in the shared
+	// host's multiplex for this shard: every tenant group writes its Raft log
+	// there, never to the node's shared WAL (row 1729). On teardown it is unregistered and closed.
 	dedicatedWAL logdb.LogDB
 
 	// startedObserver records that the local replica was started with
@@ -204,12 +204,6 @@ type raftDatabaseInfoSource interface {
 	// clear".
 	placementInfo(tenantID, db string) (*placement.Placement, bool, error)
 
-	// dedicatedWAL reports whether the (tenant, db) database opted into a
-	// per-tenant-KEY WAL (4d Option C). Meta-derived sources read the persisted
-	// DatabaseInfo flag; the placement source reads the replicated entry so a
-	// follower honors the same WAL routing the leader chose at create time.
-	dedicatedWAL(tenantID, db string) bool
-
 	// recordedIncarnation returns the incarnation the replicated catalog
 	// records for the (tenant, db) database, or ok=false when it records
 	// none. FenceServices reads it to refuse a shard the name resolves to
@@ -241,9 +235,8 @@ type RaftBackendFactory struct {
 	logger         *slog.Logger
 
 	// walMux, when non-nil, is the shared host's multiplex LogDB into which a
-	// dedicated per-tenant-KEY WAL is registered for a shard that opted into
-	// 4d Option C. A shard that requires a dedicated WAL does not start on a
-	// host without one (database.TenantWALUnavailableError).
+	// WAL under the tenant's key is registered for every shard the factory
+	// starts. No shard starts on a host without one (database.TenantWALUnavailableError).
 	walMux *database.MultiplexLogDB
 
 	// mu guards shards, starting, pendingRestore and generation. It is never
@@ -416,9 +409,9 @@ func WithLeaseConfig(cfg qrdbconfig.LeaseConfig) RaftBackendOption {
 }
 
 // WithMultiplexLogDB wires the shared host's multiplex LogDB so the factory can
-// register a dedicated per-tenant-KEY WAL for shards that opted into 4d Option C.
-// When unset (single-node/standalone, or seal disabled) every shard uses the
-// shared system-barrier WAL (Route A) and the opt-in is ignored with a log line.
+// register a WAL under the tenant's key for every tenant group it starts.
+// Every tenant Raft group writes its log there (row 1729): when unset, the
+// factory starts no shard and refuses with database.TenantWALUnavailableError.
 func WithMultiplexLogDB(mux *database.MultiplexLogDB) RaftBackendOption {
 	return func(f *RaftBackendFactory) { f.walMux = mux }
 }
@@ -905,7 +898,6 @@ type shardStartPlan struct {
 	members      map[uint64]string
 	peers        map[uint64]string
 	identities   map[uint64]string
-	dedicatedWAL bool
 	hadPlacement bool
 }
 
@@ -1017,27 +1009,17 @@ func (f *RaftBackendFactory) planStart(ctx context.Context, tenantID, db string,
 	// persisted before this field existed (no "state" key) and every
 	// Scheduler.Place-computed founding placement decodes to join=false
 	// unchanged.
-	// 4d Option C: resolve whether this shard opted into a per-tenant-KEY WAL.
-	// The placement entry is authoritative cluster-wide (so followers agree with
-	// the leader); the meta-derived source covers Phase-4b single-node databases.
-	dedicatedWAL := false
-	if pInfo != nil {
-		dedicatedWAL = pInfo.DedicatedWAL
-	} else {
-		dedicatedWAL = f.dbInfo.dedicatedWAL(tenantID, db)
-	}
 
 	local := map[uint64]string{f.localReplicaID: f.localRaftAddr}
 	plan := &shardStartPlan{
-		tenantID:     tenantID,
-		db:           db,
-		shardID:      shardID,
-		dataDir:      dataDir,
-		tb:           tb,
-		replicaID:    f.localReplicaID,
-		members:      local,
-		peers:        local,
-		dedicatedWAL: dedicatedWAL,
+		tenantID:  tenantID,
+		db:        db,
+		shardID:   shardID,
+		dataDir:   dataDir,
+		tb:        tb,
+		replicaID: f.localReplicaID,
+		members:   local,
+		peers:     local,
 	}
 	if pInfo != nil {
 		if localReplica, rOK := pInfo.ReplicaForNode(f.localRaftAddr); rOK {
@@ -1360,15 +1342,14 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 	hub := watch.NewHub(f.watchHubOpts...)
 	createFn := newDataPlaneCreateFunc(tb, lessor, hub)
 
-	// 4d Option C: when the database opted into a per-tenant-KEY WAL and the
-	// shared host carries a multiplex LogDB, open a dedicated single-barrier WAL
+	// Every tenant group's Raft log is under the tenant's key: open a dedicated single-barrier WAL
 	// under the tenant's DataRoot encrypted by the tenant barrier and register it
 	// for this shard BEFORE starting the shard, so the shard's recovery reads and
 	// first appends route to it. Registration also makes the host's snapshot
 	// encryptor (via WithShardBarriers) seal this shard's snapshots under the same
-	// tenant barrier. If the opt-in cannot be honored (no multiplex, sealed/absent
+	// tenant barrier. If it cannot be opened (no multiplex, sealed/absent
 	// barrier, or the WAL fails to open) the shard does not start.
-	registeredWAL, err := f.openAndRegisterDedicatedWAL(tenantID, db, shardID, absDir, tb, plan.dedicatedWAL)
+	registeredWAL, err := f.openAndRegisterDedicatedWAL(tenantID, db, shardID, absDir, tb)
 	if err != nil {
 		return nil, err
 	}
@@ -1472,11 +1453,7 @@ func (f *RaftBackendFactory) openAndRegisterDedicatedWAL(
 	shardID uint64,
 	absDir string,
 	tb *seal.TenantBarrier,
-	dedicatedWAL bool,
 ) (logdb.LogDB, error) {
-	if !dedicatedWAL {
-		return nil, nil
-	}
 	unavailable := func(cause error) (logdb.LogDB, error) {
 		f.logger.Error("dedicated tenant WAL unavailable; the shard does not start",
 			slog.String("tenant", tenantID), slog.String("database", db),
@@ -1753,18 +1730,6 @@ func (s *managerRaftInfoSource) placementInfo(_ string, _ string) (*placement.Pl
 	return nil, false, nil
 }
 
-// dedicatedWAL reports the persisted per-tenant-KEY WAL opt-in for the database.
-func (s *managerRaftInfoSource) dedicatedWAL(tenantID, db string) bool {
-	if s.manager == nil {
-		return false
-	}
-	dbase, ok := s.manager.Local(db, tenantID)
-	if !ok || dbase.Dropping() {
-		return false
-	}
-	return dbase.Info().DedicatedWAL
-}
-
 func (s *managerRaftInfoSource) recordedIncarnation(ctx context.Context, tenantID, db string) (string, bool, error) {
 	if s.manager == nil {
 		return "", false, ErrRaftBackendUnavailable
@@ -1882,16 +1847,6 @@ func (s *placementRaftInfoSource) databaseAndPlacementInfo(tenantID, db string) 
 func (s *placementRaftInfoSource) placementInfo(tenantID, db string) (*placement.Placement, bool, error) {
 	_, _, p, ok, err := s.databaseAndPlacementInfo(tenantID, db)
 	return p, ok, err
-}
-
-// dedicatedWAL reads the per-tenant-KEY WAL opt-in from the replicated placement
-// entry (authoritative cluster-wide) and falls back to the meta-derived source
-// for databases without a placement entry.
-func (s *placementRaftInfoSource) dedicatedWAL(tenantID, db string) bool {
-	if _, _, p, ok, err := s.databaseAndPlacementInfo(tenantID, db); err == nil && ok && p != nil {
-		return p.DedicatedWAL
-	}
-	return s.fallback.dedicatedWAL(tenantID, db)
 }
 
 // recordedIncarnation reads the catalog through the fallback: a placement

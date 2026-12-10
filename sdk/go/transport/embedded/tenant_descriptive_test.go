@@ -37,7 +37,7 @@ func descriptiveEmbeddedTransport(t *testing.T) *Transport {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	return newExtTransport(t, WithTenantService(svc))

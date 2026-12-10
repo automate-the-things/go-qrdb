@@ -337,13 +337,14 @@ func assertIsolation(t *testing.T, svc tenant.TenantServicer, want tenant.Isolat
 	}
 }
 
-// isolationChange drives PUT /v1/tenants/acme to volume isolation against a
-// real tenant service probing reg, and returns the recorder and the service.
+// isolationChange drives PUT /v1/tenants/acme from volume to raft isolation
+// against a real tenant service probing reg, and returns the recorder and the
+// service.
 func isolationChange(t *testing.T, reg *mockServiceRegistry) (*httptest.ResponseRecorder, *authtest.Tenants) {
 	t.Helper()
 	svc := probedTenantSvc(t, reg)
 	srv := newTenantServerWithRegistry(svc, reg)
-	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"volume"}`))
+	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"raft"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 	return rec, svc
@@ -357,7 +358,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnResolveError(t *testing
 	reg := &mockServiceRegistry{kvErr: errors.New("leader unavailable")}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // TestHandleUpdateTenant_IsolationChange_FailsClosedOnListError proves the change
@@ -368,7 +369,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnListError(t *testing.T)
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasOnlyRelationalData
@@ -392,7 +393,7 @@ func TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasOnlyRelationalD
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // TestHandleUpdateTenant_IsolationChange_FailsClosedOnRangeError proves an
@@ -412,7 +413,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnRangeError(t *testing.T
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // TestHandleUpdateTenant_IsolationChange_NonMVCCShardUsesKVList proves that a
@@ -433,7 +434,7 @@ func TestHandleUpdateTenant_IsolationChange_NonMVCCShardUsesKVList(t *testing.T)
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasData proves the
@@ -444,7 +445,7 @@ func TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasData(t *testing
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // TestHandleUpdateTenant_IsolationChange_AllowedWhenNoData proves the change
@@ -455,7 +456,7 @@ func TestHandleUpdateTenant_IsolationChange_AllowedWhenNoData(t *testing.T) {
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusOK)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationRaft)
 }
 
 // A patch naming the tenant's CURRENT isolation type changes nothing, so it
@@ -464,7 +465,7 @@ func TestHandleUpdateTenant_SameIsolationIsANoOp(t *testing.T) {
 	reg := &mockServiceRegistry{kvErr: errors.New("leader unavailable")}
 	svc := probedTenantSvc(t, reg)
 	srv := newTenantServerWithRegistry(svc, reg)
-	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"prefix"}`))
+	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"volume"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 	assertStatus(t, rec, http.StatusOK)
@@ -474,12 +475,12 @@ func TestHandleUpdateTenant_IsolationChangedNoRegistry(t *testing.T) {
 	svc := authtest.NewTenants(t, "acme")
 	srv := newTenantServer(svc)
 
-	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"volume"}`))
+	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"raft"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,7 +1030,7 @@ func TestHandleSetTenantEntitlements_SQLiteVFS(t *testing.T) {
 	svc := &entitlementsRecorder{mockTenantService: &mockTenantService{}}
 	srv := newTenantServer(svc)
 
-	body := `{"allow_dedicated_wal":true,"allow_sqlite_vfs":true}`
+	body := `{"allow_sqlite_vfs":true}`
 	req := httptest.NewRequest(http.MethodPatch, "/v1/tenants/acme/entitlements", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
@@ -1043,9 +1044,6 @@ func TestHandleSetTenantEntitlements_SQLiteVFS(t *testing.T) {
 	}
 	if !svc.got.AllowSQLiteVFS {
 		t.Fatal("AllowSQLiteVFS = false, want true")
-	}
-	if !svc.got.AllowDedicatedWAL {
-		t.Fatal("AllowDedicatedWAL = false, want true")
 	}
 }
 
@@ -1302,7 +1300,7 @@ func TestHandleCreateTenant_WithIsolationType(t *testing.T) {
 	}
 	srv := newTenantServer(svc)
 
-	body := `{"id":"beta","name":"Beta","isolation_type":"prefix"}`
+	body := `{"id":"beta","name":"Beta","isolation_type":"volume"}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/tenants", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
@@ -1311,8 +1309,8 @@ func TestHandleCreateTenant_WithIsolationType(t *testing.T) {
 
 	var resp tenantResponse
 	decodeJSON(t, rec, &resp)
-	if resp.IsolationType != tenant.IsolationPrefix {
-		t.Fatalf("isolation_type = %q, want %q", resp.IsolationType, tenant.IsolationPrefix)
+	if resp.IsolationType != tenant.IsolationVolume {
+		t.Fatalf("isolation_type = %q, want %q", resp.IsolationType, tenant.IsolationVolume)
 	}
 }
 

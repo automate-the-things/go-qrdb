@@ -71,7 +71,7 @@ func newRealRoutedAuthFactorService(t *testing.T, tenantIDs ...string) service.A
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	for _, id := range tenantIDs {
-		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

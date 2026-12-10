@@ -40,7 +40,6 @@ func migrateTestTenantShard(t *testing.T, reg *seal.BarrierRegistry, hostReg *Te
 	hostReg.raftShards.Store(f)
 
 	src.add(tenantID, db, shardID, dataRoot)
-	src.setDedicated(tenantID, db)
 	if _, err := f.Services(context.Background(), tenantID, db); err != nil {
 		t.Fatalf("Services(%s/%s): %v", tenantID, db, err)
 	}

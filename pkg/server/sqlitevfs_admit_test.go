@@ -951,7 +951,7 @@ func TestSQLiteAdmitMovePrefix_InvalidMoveReservesNoSlot(t *testing.T) {
 func TestSQLiteAdmitMovePrefix_UsageErrorIsReturned(t *testing.T) {
 	fakes := &admitFakes{allowed: true, max: 1}
 	adm := &sqliteAdmission{ents: fakes, lim: fakes, usage: failingUsage{fakes}}
-	svcs := gatedServicesWith(t, lockScenes["prefix"](t).registry, lockTenantA, adm)
+	svcs := gatedServicesWith(t, lockScenes["barrier"](t).registry, lockTenantA, adm)
 	seed := []service.Op{{Type: service.OpPut, Key: []byte("seed/" + wiringDB + "/meta"), Value: []byte("staged")}}
 	if resp, err := svcs.Transaction.Execute(t.Context(), nil, seed, nil); err != nil || resp == nil || !resp.Succeeded {
 		t.Fatalf("seed: %+v, %v", resp, err)
@@ -1024,7 +1024,7 @@ func TestSQLiteAdmitMovePrefix_SwappedSourceIsRefused(t *testing.T) {
 // added after inspection.
 func TestSQLiteAdmitMovePrefix_ShortListingIsRefused(t *testing.T) {
 	fakes := &admitFakes{allowed: true, max: 1}
-	svcs := gatedServices(t, lockScenes["prefix"](t).registry, lockTenantA, fakes)
+	svcs := gatedServices(t, lockScenes["barrier"](t).registry, lockTenantA, fakes)
 	mover := svcs.MVCC.(service.PrefixMover)
 	_, err := mover.MovePrefix(t.Context(), &service.MovePrefixRequest{Src: "seed/", Dst: "sqlite/", ExpectedKeys: 1})
 	var conflict *service.CommandConflictError
@@ -1041,7 +1041,7 @@ func TestSQLiteAdmitMovePrefix_ShortListingIsRefused(t *testing.T) {
 func TestSQLiteAdmitMovePrefix_StagedPublishIsBounded(t *testing.T) {
 	const pages = 2048
 	fakes := &admitFakes{allowed: true, max: 1}
-	svcs := gatedServices(t, lockScenes["prefix"](t).registry, lockTenantA, fakes)
+	svcs := gatedServices(t, lockScenes["barrier"](t).registry, lockTenantA, fakes)
 	rm, ok := svcs.MVCC.(*sqliteRestoreMVCC)
 	if !ok {
 		t.Fatalf("gated MVCC %T is no *sqliteRestoreMVCC", svcs.MVCC)

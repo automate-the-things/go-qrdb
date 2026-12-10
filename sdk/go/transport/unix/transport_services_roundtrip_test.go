@@ -217,7 +217,7 @@ func TestUnixRT_UpdateTenant(t *testing.T) {
 	resp, err := tr.UpdateTenant(context.Background(), &transport.UpdateTenantRequest{
 		TenantID:      "t1",
 		Name:          "renamed",
-		IsolationType: transport.TenantIsolationType("prefix"),
+		IsolationType: transport.TenantIsolationType("barrier"),
 	})
 	if err != nil {
 		t.Fatalf("UpdateTenant: %v", err)

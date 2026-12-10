@@ -168,7 +168,7 @@ func TestTenantProvisioning_UpdateTenantEntitlementsIsPlatformOperatorOnly(t *te
 		return &tenant.TenantInfo{ID: id, Entitlements: e}, nil
 	}}
 	tr := newExtTransport(t, WithTenantService(svc), WithAuthMiddleware(newProvisioningMiddleware(t)))
-	req := &transport.UpdateTenantEntitlementsRequest{TenantID: "acme", Entitlements: transport.TenantEntitlements{AllowDedicatedWAL: true}}
+	req := &transport.UpdateTenantEntitlementsRequest{TenantID: "acme", Entitlements: transport.TenantEntitlements{AllowSQLiteVFS: true}}
 
 	_, err := tr.UpdateTenantEntitlements(acmeAdminCtx(), req)
 	assertCrossScopeDenied(t, "acme granting itself an entitlement", err)

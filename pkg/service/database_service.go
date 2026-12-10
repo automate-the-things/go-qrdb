@@ -1977,30 +1977,10 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		cfg.Replicas = 0
 	}
 
-	// 4d Option C: a per-tenant-KEY WAL opt-in is honored only for a
-	// dedicated-raft database (the tenant's own barrier encrypts the dedicated
-	// WAL). Gate the opt-in on both the dedicated_wal entitlement and the
-	// MaxDedicatedWALGroups quota; a non-raft request silently clears the flag so
-	// it is neither persisted nor metered. An ineligible raft request fails
-	// closed rather than silently downgrading, so the caller learns the opt-in
-	// was rejected (a downgrade-to-shared would weaken the requested isolation
-	// without notice).
-	if cfg.DedicatedWAL {
-		if cfg.Backend != database.BackendRaft {
-			cfg.DedicatedWAL = false
-		} else {
-			if s.entitlementChecker != nil {
-				if err := s.entitlementChecker.CheckFeature(ctx, tenantID, quota.FeatureDedicatedWAL); err != nil {
-					return nil, err
-				}
-			}
-			if s.quotaChecker != nil {
-				if err := s.quotaChecker.Check(ctx, tenantID, quota.ResourceDedicatedWALGroups); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
+	// Every raft database's Raft log is on a WAL under the tenant's own key
+	// (row 1729): the flag is not a request input but the record of where
+	// the log lives, so followers and the database info agree with it.
+	cfg.DedicatedWAL = cfg.Backend == database.BackendRaft
 
 	// Numeric quota plane: database count, plus raft-group count, per-group
 	// replication-factor cap, and aggregate replica budget for raft databases.
@@ -2032,7 +2012,6 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	// these counters). Roll back every reservation if a later step fails.
 	raftReserved := false
 	replicasReserved := int64(0)
-	dedicatedWALReserved := false
 
 	// releaseReservations rolls back the quota reservations made below. It
 	// is invoked when a reservation, database creation or placement
@@ -2048,9 +2027,6 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		if replicasReserved > 0 {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(rbCtx, tenantID, quota.ResourceTotalReplicas, replicasReserved)
 		}
-		if dedicatedWALReserved {
-			_, _ = s.quotaUsage.DecrementQuotaUsage(rbCtx, tenantID, quota.ResourceDedicatedWALGroups, 1)
-		}
 	}
 
 	if cfg.Backend == database.BackendRaft && s.quotaUsage != nil {
@@ -2064,13 +2040,6 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 			return nil, err
 		}
 		replicasReserved = replicas
-		if cfg.DedicatedWAL {
-			if _, err := s.quotaUsage.IncrementQuotaUsage(ctx, tenantID, quota.ResourceDedicatedWALGroups, 1); err != nil {
-				releaseReservations()
-				return nil, err
-			}
-			dedicatedWALReserved = true
-		}
 	}
 
 	db, err := s.manager.CreateForTenantWithCredentials(ctx, cfg, creds)
@@ -2385,14 +2354,13 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		return s.Drop(ctx, name)
 	}
 
-	// wasRaft/replicaCount/wasDedicatedWAL back the quota release below.
+	// wasRaft/replicaCount back the quota release below.
 	// GetForTenantIgnoringFence -- not GetForTenant -- so a resumed drop
 	// (this node's own record, still locally fenced from before a crash)
 	// still reports them instead of silently skipping every quota
 	// decrement (go-qrdb#482 round 3, finding 9).
 	wasRaft := false
 	replicaCount := 0
-	wasDedicatedWAL := false
 	// incarnation keys the drop hook's release held across retries
 	// (holdDropRelease).
 	incarnation := ""
@@ -2406,7 +2374,6 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		info := db.Info()
 		wasRaft = info.Backend == database.BackendRaft
 		replicaCount = info.Replicas
-		wasDedicatedWAL = info.DedicatedWAL
 		incarnation = db.Incarnation()
 	case s.placementStore != nil:
 		// No local record on this node for name at all. See this method's
@@ -2485,9 +2452,6 @@ func (s *DatabaseService) DropForTenant(ctx context.Context, name string) error 
 		_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceRaftGroups, 1)
 		if replicaCount > 0 {
 			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceTotalReplicas, int64(replicaCount))
-		}
-		if wasDedicatedWAL {
-			_, _ = s.quotaUsage.DecrementQuotaUsage(ctx, tenantID, quota.ResourceDedicatedWALGroups, 1)
 		}
 	}
 	// The release an earlier, failed attempt held counted before the data

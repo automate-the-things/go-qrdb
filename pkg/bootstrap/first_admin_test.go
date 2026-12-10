@@ -82,7 +82,7 @@ func TestProvisionTenant_RefusesEmptyAdminUsername(t *testing.T) {
 	tenants, users := &fakeTenants{}, &fakeUsers{}
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
@@ -116,7 +116,7 @@ func TestProvisionTenant_NonExclusiveFreshCreateUndoneOnAdminFailure(t *testing.
 
 	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
@@ -167,7 +167,7 @@ func TestProvisionTenant_CancelledRequestUndoesCredentialsAndRecord(t *testing.T
 
 	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
@@ -206,7 +206,7 @@ func TestProvisionTenant_PrefixAdminBoundBeforeReturn(t *testing.T) {
 
 	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
@@ -288,7 +288,7 @@ func TestProvisionTenant_ExistingTenantConverges(t *testing.T) {
 	signer := &fakeSigner{cert: realCertPEM(t)}
 	cfg := TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}
 	deps := Dependencies{
@@ -358,7 +358,7 @@ func TestProvisionTenant_TenantsIgnoringBinderRefusedAndUndone(t *testing.T) {
 
 	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
@@ -420,7 +420,7 @@ func TestProvisionTenant_CancelledRequestUndoesUnboundRecordOnLiveContext(t *tes
 
 	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
