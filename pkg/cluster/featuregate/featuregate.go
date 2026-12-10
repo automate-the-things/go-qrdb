@@ -152,6 +152,14 @@ const PrefixMove feature.Feature = "prefix-move"
 // can apply it.
 const TransactionReads feature.Feature = "transaction-reads"
 
+// TransactionRangedDelete is a delete with a range end in a transaction
+// branch, proposed with protocol.CmdFlagTxnRangedDelete: it deletes every
+// live key in the range and answers how many it deleted. A replica built
+// before it ignores the flag and deletes only the range's first key, so a
+// transaction holding one is proposed only once every replica of the group
+// can apply it.
+const TransactionRangedDelete feature.Feature = "transaction-ranged-delete"
+
 // AuditAppend is protocol.OpAuditAppend: a deterministic, apply-time-assigned
 // append (or retention prune) to a tenant's replicated audit hash chain. A
 // replica that does not implement it would apply nothing for an opcode it
@@ -331,7 +339,7 @@ const IndexRescope feature.Feature = "index-rescope"
 
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, TransactionRangedDelete}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
