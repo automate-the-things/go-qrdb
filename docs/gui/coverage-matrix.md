@@ -47,6 +47,12 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | KV | `put` (`writeMode` option) | views/user/KVExplorer.svelte (save form "Write mode": sync, wal_durable, batched) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
 | KV | `putIfAbsent` | views/user/KVExplorer.svelte (create form "Only if absent") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
 | KV | `compareAndSwap` | views/user/KVExplorer.svelte (entry sheet "Compare & swap", Compare and swap sheet) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
+| SQL | `listTables` | views/user/SQLSchemaPanel.svelte views/user/SQLPrivilegesPanel.svelte (SQL Browser, Schema tab; the grant form's table list) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; `SHOW FULL TABLES` over `/sql/query` (no schema route) |
+| SQL | `describeTable` | views/user/SQLSchemaPanel.svelte (pick a table: columns and indexes) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; `SHOW COLUMNS` + `SHOW INDEX` over `/sql/query` |
+| SQL | `showGrants` | views/user/SQLPrivilegesPanel.svelte (Privileges tab, "Show grants") | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; needs raft.sm_type mvcc |
+| SQL | `grant` | views/user/SQLPrivilegesPanel.svelte (grant form, behind a ConfirmDialog naming the default-deny switch) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; needs raft.sm_type mvcc |
+| SQL | `revoke` | none (the UI revokes a shown grant with `revokeGrant`) | sdk sql-schema-contract.test.ts | SDK only: the UI revokes by grant line |
+| SQL | `revokeGrant` | views/user/SQLPrivilegesPanel.svelte (Revoke per grant, behind a ConfirmDialog) | dom/sql-schema-privileges.spec.ts sdk sql-schema-contract.test.ts | *verified*; needs raft.sm_type mvcc |
 | Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
@@ -68,7 +74,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | Role | `listOwnPermissions` | views/user/MyPermissions.svelte (#/me/permissions, rail group "You", open to every authenticated user; REST `GET /permissions/own`, desktop `RoleBinding.ListOwnPermissions`) | my-permissions.spec.ts sdk own-permissions-contract.test.ts | *verified* |
 
-Rows: 59 operations, 48 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
+Rows: 65 operations, 53 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none), 1 SDK only (`revoke`: the UI revokes a shown grant with `revokeGrant`; proved by the SDK contract test).
 
 ## No API
 
@@ -76,7 +82,6 @@ Features docs/gui/design.md marks *(new)* that no server route offers yet. The U
 
 | area | feature | why | gap |
 |---|---|---|---|
-| SQL | privileges (GRANT and REVOKE per table) | no REST route and no SDK method for SQL privileges | no API |
 | Vector | GPU index status | no REST route and no SDK method report a vector index's GPU state | no API |
 
 ## Shell
@@ -91,4 +96,4 @@ The frame every view mounts in (docs/gui/design.md, Shell). These rows reach no 
 | ScopeSwitcher | server, tenant, database and page crumbs; the server and database crumbs are menus | components/shell/ScopeSwitcher.svelte, ContextBar.svelte | admin-dashboard.spec.ts web-mode-smoke.spec.ts shell.spec.ts | *verified* |
 | command palette | Ctrl-K or Cmd-K; goes to a page, a database or a command by name; arrows, Enter, Escape; focus returns | components/shell/CommandPalette.svelte | shell.spec.ts | *verified* |
 
-Operations not in UI: 2 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only; `authFactors.get`: the factor sheet opens from the listed record). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.
+Operations not in UI: 3 (`database.updateBarrier`: the server refuses barrier changes after creation, so the settings form shows the barrier read-only; `authFactors.get`: the factor sheet opens from the listed record; `sql.revoke`: the UI revokes a shown grant with `sql.revokeGrant`). In UI without e2e: 0. Displays not in UI: 0. Displays with a partial field gap: 0.

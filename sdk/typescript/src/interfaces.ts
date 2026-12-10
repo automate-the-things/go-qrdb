@@ -176,6 +176,9 @@ import type {
     DatabaseConnectionConfig,
     DaemonStatus,
     SQLQueryResult,
+    SQLTableInfo,
+    SQLTableSchema,
+    SQLGrantRequest,
 
     // Collection / Document
     CollectionInfo,
@@ -1898,6 +1901,56 @@ export interface SQLClient {
      * @returns Query result with columns, rows, and timing.
      */
     query(query: string, database: string): Promise<SQLQueryResult>;
+
+    /**
+     * Lists the database's tables and views (SHOW FULL TABLES), by name.
+     *
+     * @param database - Target database name.
+     */
+    listTables(database: string): Promise<SQLTableInfo[]>;
+
+    /**
+     * Reads a table's columns (SHOW COLUMNS) and indexes (SHOW INDEX).
+     *
+     * @param database - Target database name.
+     * @param table - Table name.
+     */
+    describeTable(database: string, table: string): Promise<SQLTableSchema>;
+
+    /**
+     * Reads an account's privileges on the database (SHOW GRANTS), one GRANT
+     * statement per line. With no grantee it reads the caller's own.
+     *
+     * @param database - Target database name.
+     * @param grantee - qrdb account name; omitted for the caller.
+     */
+    showGrants(database: string, grantee?: string): Promise<string[]>;
+
+    /**
+     * Grants privileges on the database, a table, or columns of a table.
+     * The first privilege statement arms the database's privilege catalog:
+     * from then on it is default-deny for every non-system session.
+     *
+     * @param database - Target database name.
+     * @param req - Grantee, privileges and target.
+     */
+    grant(database: string, req: SQLGrantRequest): Promise<void>;
+
+    /**
+     * Revokes privileges on the database, a table, or columns of a table.
+     *
+     * @param database - Target database name.
+     * @param req - Grantee, privileges and target.
+     */
+    revoke(database: string, req: SQLGrantRequest): Promise<void>;
+
+    /**
+     * Revokes exactly what one SHOW GRANTS line grants.
+     *
+     * @param database - Target database name.
+     * @param grantLine - A line {@link SQLClient.showGrants} returned.
+     */
+    revokeGrant(database: string, grantLine: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

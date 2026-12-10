@@ -29,6 +29,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **full-text-search** — inverted index under `qrdb_fts` — [docs/full-text-search/](docs/full-text-search/) — done
 - **collections** — document collections and ID strategies — [docs/collections/](docs/collections/) — done
 - **sql** — MySQL and PostgreSQL wire protocols — [docs/sql/](docs/sql/) — done
+- **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **row-locking** — SQL row locks, deadlock detection — [docs/row-locking/](docs/row-locking/) — done
 - **vectors** — vector namespaces, k-NN and hybrid search — [docs/vectors/](docs/vectors/) — done
 - **time-series** — metrics, aggregation, retention — [docs/time-series/](docs/time-series/) — done
@@ -141,7 +142,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
 - **webui-access** — the Access pages run on the shared design system — [#1793](../../issues/1793), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress

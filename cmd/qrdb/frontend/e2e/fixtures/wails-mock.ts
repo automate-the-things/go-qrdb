@@ -3310,8 +3310,94 @@ let authFactorSetVersion = 0;
             if (!q) {
               throw new Error("query is empty");
             }
+            // Every statement is logged with its database, so a spec can
+            // prove what was (and was not) sent (sqlStatements).
+            const sqlWin = window as unknown as {
+              __QRDB_MOCK_SQL_LOG__?: Array<{ query: string; database: string }>;
+              __QRDB_MOCK_SQL_GRANTS__?: Record<string, Record<string, string[]>>;
+            };
+            sqlWin.__QRDB_MOCK_SQL_LOG__ = [...(sqlWin.__QRDB_MOCK_SQL_LOG__ ?? []), { query: q, database: _database ?? "" }];
             // Parse a handful of patterns used in e2e tests.
             const upper = q.toUpperCase();
+            // Schema and privilege statements (SQLSchemaPanel,
+            // SQLPrivilegesPanel), answered as the server renders them.
+            // Grants live per database, then per account, keyed by the
+            // database the statement's target names, as the server resolves it.
+            const grantsOf = (db: string, account: string): string[] => {
+              const all = (sqlWin.__QRDB_MOCK_SQL_GRANTS__ ??= {});
+              const perDb = (all[db] ??= {});
+              return (perDb[account] ??= []);
+            };
+            const targetDb = (on: string): string => /^`((?:[^`]|``)*)`/.exec(on)?.[1]?.replace(/``/g, "`") ?? (_database ?? "");
+            // A spec may give each database its own tables
+            // (__QRDB_MOCK_SQL_TABLES__) and each table its own columns
+            // (__QRDB_MOCK_SQL_COLUMNS__); both default to the one kv table.
+            // Listings hold per database ("SQLBinding.Execute:SHOW FULL
+            // TABLES@<db>") and column reads per table ("SQLBinding.Execute:
+            // SHOW COLUMNS@<table>"), so a spec can complete them out of order.
+            const schemaWin = window as unknown as {
+              __QRDB_MOCK_SQL_TABLES__?: Record<string, string[]>;
+              __QRDB_MOCK_SQL_COLUMNS__?: Record<string, Array<{ Field: string; Type: string }>>;
+            };
+            if (/^SHOW\s+FULL\s+TABLES\b/i.test(q)) {
+              const db = /FROM\s+`((?:[^`]|``)*)`/i.exec(q)?.[1] ?? (_database ?? "");
+              await maybeHold(`SQLBinding.Execute:SHOW FULL TABLES@${db}`);
+              const col = `Tables_in_${db}`;
+              const names = schemaWin.__QRDB_MOCK_SQL_TABLES__?.[db] ?? ["kv"];
+              return {
+                columns: [col, "Table_type"],
+                rows: names.map((name) => ({ [col]: name, Table_type: "BASE TABLE" })),
+                rowCount: names.length,
+                duration: "0.4ms",
+              };
+            }
+            if (/^SHOW\s+COLUMNS\b/i.test(q)) {
+              const table = /^SHOW\s+COLUMNS\s+FROM\s+`((?:[^`]|``)*)`/i.exec(q)?.[1]?.replace(/``/g, "`") ?? "";
+              await maybeHold(`SQLBinding.Execute:SHOW COLUMNS@${table}`);
+              const custom = schemaWin.__QRDB_MOCK_SQL_COLUMNS__?.[table];
+              const rows = custom
+                ? custom.map((c, i) => ({ Field: c.Field, Type: c.Type, Null: "YES", Key: i === 0 ? "PRI" : "", Default: null, Extra: "" }))
+                : [
+                    { Field: "key", Type: "varchar(65535)", Null: "NO", Key: "PRI", Default: null, Extra: "" },
+                    { Field: "value", Type: "varchar(65535)", Null: "YES", Key: "", Default: null, Extra: "" },
+                  ];
+              return { columns: ["Field", "Type", "Null", "Key", "Default", "Extra"], rows, rowCount: rows.length, duration: "0.4ms" };
+            }
+            if (/^SHOW\s+INDEX\b/i.test(q)) {
+              return {
+                columns: ["Table", "Non_unique", "Key_name", "Seq_in_index", "Column_name", "Index_type"],
+                rows: [],
+                rowCount: 0,
+                duration: "0.4ms",
+              };
+            }
+            if (/^SHOW\s+GRANTS\b/i.test(q)) {
+              await maybeHold("SQLBinding.Execute:SHOW GRANTS");
+              const who = /FOR\s+'((?:[^']|'')*)'@'%'/i.exec(q)?.[1]?.replace(/''/g, "'") ?? "admin";
+              const col = `Grants for ${who}@%`;
+              const lines = grantsOf(_database ?? "", who);
+              return { columns: [col], rows: lines.map((l) => ({ [col]: l })), rowCount: lines.length, duration: "0.4ms" };
+            }
+            const grantM = /^GRANT\s+(.+?)\s+ON\s+(\S+)\s+TO\s+'((?:[^']|'')*)'@'%'(\s+WITH\s+GRANT\s+OPTION)?$/i.exec(q);
+            if (grantM) {
+              const [, privs, on, rawWho, option] = grantM;
+              const who = rawWho.replace(/''/g, "'");
+              const lines = grantsOf(targetDb(on), who);
+              const line = `GRANT ${privs} ON ${on} TO \`${who}\`@\`%\`${option ? " WITH GRANT OPTION" : ""}`;
+              if (!lines.includes(line)) lines.push(line);
+              return { columns: [], rows: [], rowCount: 0, duration: "0.4ms" };
+            }
+            const revokeM = /^REVOKE\s+(.+?)\s+ON\s+(\S+)\s+FROM\s+`((?:[^`]|``)*)`@`%`$/i.exec(q);
+            if (revokeM) {
+              const [, privs, on, rawWho] = revokeM;
+              const who = rawWho.replace(/``/g, "`");
+              const lines = grantsOf(targetDb(on), who);
+              const dataPrivs = privs.replace(/,?\s*GRANT OPTION$/i, "");
+              const prefix = `GRANT ${dataPrivs} ON ${on} TO `;
+              const keep = lines.filter((l) => !l.startsWith(prefix));
+              lines.splice(0, lines.length, ...keep);
+              return { columns: [], rows: [], rowCount: 0, duration: "0.4ms" };
+            }
             if (/^SELECT\s+1\s*$/.test(upper)) {
               return {
                 columns: ["?column?"],
@@ -4300,6 +4386,18 @@ export async function mvccCalls(page: Page): Promise<Array<{ method: string; dat
       __QRDB_MOCK_MVCC_CALLS__?: Array<{ method: string; database: string }>;
     };
     return [...(w.__QRDB_MOCK_MVCC_CALLS__ ?? [])];
+  });
+}
+
+/**
+ * Returns every SQLBinding.Execute statement so far with its database.
+ */
+export async function sqlStatements(page: Page): Promise<Array<{ query: string; database: string }>> {
+  return page.evaluate(() => {
+    const w = window as unknown as {
+      __QRDB_MOCK_SQL_LOG__?: Array<{ query: string; database: string }>;
+    };
+    return [...(w.__QRDB_MOCK_SQL_LOG__ ?? [])];
   });
 }
 
