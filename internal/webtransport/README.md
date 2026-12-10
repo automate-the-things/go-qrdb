@@ -67,8 +67,9 @@ from a reading of its sources; and the result of go-qrdb's contract tests
    that recently closed, is reset at once with WT_BUFFERED_STREAM_REJECTED
    (0x3994bd84). "Closed" is the session's own closed state, set before its
    FIN or WT_CLOSE_SESSION is queued, so a stream that arrives while the
-   session is still mapped but already closed gets the same code. The cleanup deadline starts with the first buffered stream
-   for a session and is never renewed.
+   session is still mapped but already closed gets the same code. The cleanup
+   deadline starts with the first buffered stream for a session and is never
+   renewed.
    Upstream: none found (tracker read to #393); PRs #382 and #385 (stream
    credit released only when a stream is done, and required on user-provided
    QUIC connections) merged, upstream's bound by stream credit, which resets
