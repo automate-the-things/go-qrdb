@@ -363,7 +363,7 @@ func (d *Daemon) provisionSQL(ctx context.Context) error {
 func (d *Daemon) cli(ctx context.Context, as *qrdbdharness.KeyPair, verb ...string) (string, error) {
 	args := []string{"--server", "https://127.0.0.1:" + strconv.Itoa(d.admin),
 		"--ca-file", d.ca.CertPath, "--cert-file", as.CertPath, "--key-file", as.KeyPath, "--timeout", "30s"}
-	out, err := exec.CommandContext(ctx, d.cfg.Qrdb, append(args, verb...)...).CombinedOutput() // #nosec G204 -- the binary is the operator's own -qrdb flag
+	out, err := exec.CommandContext(ctx, d.cfg.Qrdb, append(args, verb...)...).CombinedOutput()
 	if err != nil {
 		return string(out), &Error{Step: strings.Join(verb, " "), Err: fmt.Errorf("%w: %s", err, out)}
 	}
