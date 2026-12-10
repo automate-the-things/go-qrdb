@@ -716,7 +716,15 @@ func TestTenantIsolation_CrossTenantIAMRead_PolicyAndRoles_StandaloneAndRaft(t *
 			mode, policy := mode, policy
 			t.Run(mode.name+"/"+policy, func(t *testing.T) {
 				t.Parallel()
-				node := mode.start(t, crossReadPolicyYAML(policy))
+				yaml := crossReadPolicyYAML(policy)
+				if policy == "strict" {
+					// The strict target is a system-managed barrier tenant.
+					yaml = systemManagedBarrierYAML(t, policy)
+				}
+				node := mode.start(t, yaml)
+				if policy == "strict" {
+					createDefaultVolumePool(t, node, 1)
+				}
 				testCrossTenantIAMReadUnderPolicy(t, node, policy == "strict")
 			})
 		}
