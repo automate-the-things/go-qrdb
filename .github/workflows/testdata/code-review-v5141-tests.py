@@ -146,6 +146,9 @@ def body(log, name):
 check(re.match(r"# code-review-template: v5\.(14\.([1-9]|\d\d+)|(1[5-9]|[2-9]\d)\.\d+) ", SRC) is not None,
       "V1 line 1 is v5.14.1 or later")
 head = SRC.split("\njobs:\n", 1)[0]
+# v5.19.0 moved the v5.14.1 entry to README.md's code-review.yml changelog.
+_readme = HERE.parent / "README.md"
+head += _readme.read_text().partition("\n## code-review.yml changelog\n")[2] if _readme.is_file() else ""
 check('\n# v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main' in head,
       "V2 the header has the v5.14.1 entry")
 
