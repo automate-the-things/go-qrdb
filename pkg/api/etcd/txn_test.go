@@ -454,3 +454,100 @@ func TestTxn_NoTransactionServiceIsUnimplemented(t *testing.T) {
 		t.Fatalf("err = %v, want Unimplemented", err)
 	}
 }
+
+// TestTxn_MalformedRequestsAreRefusedBeforeExecuting: a compare or op the
+// etcd API cannot translate is refused with etcd's code, in either branch,
+// and nothing is written.
+func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
+	s := newTxnStack(t)
+	written := putOp("written", "v")
+	cases := []struct {
+		name string
+		req  *pb.TxnRequest
+		want codes.Code
+	}{
+		{"compare without key", &pb.TxnRequest{
+			Compare: []*pb.Compare{versionCmp("", pb.Compare_EQUAL, 0)},
+			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
+		{"compare on lease target", &pb.TxnRequest{
+			Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_EQUAL, Target: pb.Compare_LEASE,
+				TargetUnion: &pb.Compare_Lease{Lease: 1}}},
+			Success: []*pb.RequestOp{written}}, codes.Unimplemented},
+		{"compare with unknown result", &pb.TxnRequest{
+			Compare: []*pb.Compare{versionCmp("k", pb.Compare_CompareResult(99), 0)},
+			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
+		{"range without key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{})}}, codes.InvalidArgument},
+		{"range at a past revision", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("k"), Revision: 1})}}, codes.Unimplemented},
+		{"put without key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
+		{"delete without key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, deleteOp(&pb.DeleteRangeRequest{})}}, codes.InvalidArgument},
+		{"op without a request", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, {}}}, codes.Unimplemented},
+		{"malformed failure branch", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written},
+			Failure: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
+	}
+	for _, tc := range cases {
+		if _, err := s.kv.Txn(context.Background(), tc.req); status.Code(err) != tc.want {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if got := s.get(t, "written"); len(got.Kvs) != 0 {
+		t.Fatalf("a refused txn wrote %q", got.Kvs[0].Value)
+	}
+}
+
+// TestTxn_WriteRefusesAStoreWithoutRevisionHistory: a txn that writes needs
+// a revision to answer with, as Put does, so a history-less store refuses it.
+func TestTxn_WriteRefusesAStoreWithoutRevisionHistory(t *testing.T) {
+	s := newTxnStack(t)
+	s.kv.mvccSvc = newHistorylessMVCC()
+	_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{
+		Failure: []*pb.RequestOp{putOp("k", "v")},
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("Txn = %v, want FailedPrecondition", err)
+	}
+}
+
+// TestTxn_ExecuteErrorIsReturned: a txn the transaction service refuses
+// (a put under a lease that was never granted) answers an error and writes
+// nothing.
+func TestTxn_ExecuteErrorIsReturned(t *testing.T) {
+	s := newTxnStack(t)
+	op := putOp("leased", "v")
+	op.GetRequestPut().Lease = 0x7777
+	if _, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{op}}); err == nil {
+		t.Fatal("Txn under an ungranted lease succeeded")
+	}
+	if got := s.get(t, "leased"); len(got.Kvs) != 0 {
+		t.Fatalf("the refused txn wrote %q", got.Kvs[0].Value)
+	}
+}
+
+// TestTxn_RangesToTheEndOfTheKeyspace: etcd's range_end "\x00" means every
+// key from key on, and key "\x00" with range_end "\x00" means all keys.
+func TestTxn_RangesToTheEndOfTheKeyspace(t *testing.T) {
+	s := newTxnStack(t)
+	for _, k := range []string{"a", "m/1", "m/2", "z"} {
+		s.put(t, k, "v")
+	}
+	all := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}, CountOnly: true}),
+	}})
+	if got := all.Responses[0].GetResponseRange().Count; got != 4 {
+		t.Fatalf("range over all keys counted %d, want 4", got)
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("m/"), RangeEnd: []byte{0}}),
+	}})
+	if got := resp.Responses[0].GetResponseDeleteRange().Deleted; got != 3 {
+		t.Fatalf("delete from m/ to the end = %d, want 3", got)
+	}
+	if got := s.get(t, "a"); len(got.Kvs) != 1 {
+		t.Fatal("delete from m/ to the end removed a key before m/")
+	}
+}
