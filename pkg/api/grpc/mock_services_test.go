@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -118,6 +119,8 @@ type mockCeremonyService struct {
 	initResult       *service.CeremonyInitResult
 	initErr          error
 	capturedInitOpts *service.CeremonyInitializeOptions
+	capturedSOPIN    string // read at call time: the handler destroys opts after
+	capturedUserPIN  string
 	capturedSecret   []byte
 	capturedCA       ceremony.CeremonyCA
 	statusResult     *service.CeremonyStatusInfo
@@ -163,6 +166,8 @@ func (m *mockCeremonyService) CeremonyInitialize(_ context.Context, ca ceremony.
 		})
 	}
 	m.capturedInitOpts = &captured
+	m.capturedSOPIN = pintest.String(context.Background(), opts.SOPin)
+	m.capturedUserPIN = pintest.String(context.Background(), opts.UserPin)
 	m.capturedCA = ca
 	if m.initErr != nil {
 		return nil, m.initErr

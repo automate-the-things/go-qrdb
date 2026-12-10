@@ -135,8 +135,8 @@ func TestGRPC_CeremonyInitialize_ForwardsAllFields(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected CeremonyInitialize to be called with non-nil opts")
 	}
-	if got.SOPin != "pin" || got.UserPin != "upin" {
-		t.Errorf("SOPin/UserPin not forwarded: %+v", got)
+	if ceremonySvc.capturedSOPIN != "pin" || ceremonySvc.capturedUserPIN != "upin" {
+		t.Errorf("SOPin/UserPin not forwarded: %q, %q", ceremonySvc.capturedSOPIN, ceremonySvc.capturedUserPIN)
 	}
 	if got.CredentialSealStrategy != "shamir" {
 		t.Errorf("CredentialSealStrategy = %q, want %q", got.CredentialSealStrategy, "shamir")

@@ -122,7 +122,7 @@ func TestBuildSealServicesOnly_WiresHolderDeps(t *testing.T) {
 	if !ok {
 		t.Fatal("core ceremony service not exposed")
 	}
-	if err := core.AuthorizeSOPIN(context.Background(), "any-pin-0000"); !errors.Is(err, pin.ErrPINNotSet) {
+	if err := core.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "any-pin-0000")); !errors.Is(err, pin.ErrPINNotSet) {
 		t.Errorf("AuthorizeSOPIN through the built ceremony = %v, want pin.ErrPINNotSet from the wired backend", err)
 	}
 }
