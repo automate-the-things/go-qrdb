@@ -1690,9 +1690,14 @@ lint-workflows:
 	@./scripts/require-tool.sh actionlint "$(ACTIONLINT_VERSION)" github.com/rhysd/actionlint/cmd/actionlint
 	actionlint -oneline $(WORKFLOW_FILES)
 
+# GO_LINT_PKGS is the package list golangci-lint reads: every package by
+# default; a scoped pull request (ci-template v1.86.0, scripts/ci-affected.py)
+# passes the affected packages.
+GO_LINT_PKGS ?= ./...
+
 .PHONY: lint
 lint: lint-workflows
-	$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" ./...
+	$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(GO_LINT_PKGS)
 
 # ./... does not cross a module boundary, so sdk/go is linted separately.
 .PHONY: lint-sdk
