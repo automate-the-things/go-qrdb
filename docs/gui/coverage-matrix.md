@@ -41,7 +41,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | RAG | `ingestDocument` | views/user/RAGView.svelte (database workspace RAG tab, ?sheet=ingest) | rag.spec.ts web-mode-rag.spec.ts sdk rest-rag-contract.test.ts wails-rag-contract.test.ts real-backend/sdk-wire-rag-real.spec.ts | *verified* |
 | RAG | `query` | views/user/RAGView.svelte (RAG tab query form; results in server order) | rag.spec.ts web-mode-rag.spec.ts sdk rest-rag-contract.test.ts wails-rag-contract.test.ts real-backend/sdk-wire-rag-real.spec.ts | *verified* |
 | RAG | `listDocuments` | views/user/RAGView.svelte (RAG tab document table, server paging; a 404 shows not configured) | rag.spec.ts web-mode-rag.spec.ts sdk rest-rag-contract.test.ts wails-rag-contract.test.ts real-backend/sdk-wire-rag-real.spec.ts | *verified* |
-| RAG | `deleteDocument` | views/user/RAGView.svelte (selected document, behind a ConfirmModal) | rag.spec.ts sdk wails-rag-contract.test.ts | desktop only: the REST client reports not implemented until the delete request shape is decided |
+| RAG | `deleteDocument` | views/user/RAGView.svelte (selected document, behind a ConfirmModal; POST /v1/rag/documents/delete with the JSON body docs/rag/api.md specifies) | rag.spec.ts web-mode-rag.spec.ts sdk rest-rag-contract.test.ts route-parity.test.ts wails-rag-contract.test.ts real-backend/sdk-wire-rag-real.spec.ts | *verified* (ruling 1888, QR-12a (a)) |
 | Index | `create` | views/user/IndexManager.svelte (Create Index modal: unique, sparse, numeric, case-insensitive) | dom/indexes-roundtrip.spec.ts sdk rest-index-wire.test.ts wails-index-create-flags.test.ts | *verified* |
 | KV | `get` (`consistency` option) | views/user/KVExplorer.svelte (toolbar "Read consistency": strong, linearizable, eventual; detail "Re-read") | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts | follower reads not offered: the Go SDK REST transport sends `follower`, the server accepts `follower_read` |
 | KV | `put` (`writeMode` option) | views/user/KVExplorer.svelte (save form "Write mode": sync, wal_durable, batched) | kv-consistency-guarded.spec.ts sdk kv-options-guarded-contract.test.ts |  |
@@ -71,7 +71,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | Role | `listOwnPermissions` | views/user/MyPermissions.svelte (#/me/permissions, rail group "You", open to every authenticated user; REST `GET /permissions/own`, desktop `RoleBinding.ListOwnPermissions`) | my-permissions.spec.ts sdk own-permissions-contract.test.ts | *verified* |
 
-Rows: 62 operations, 50 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none), 1 desktop only (`deleteDocument`: the REST route reads query parameters while the SDKs send a JSON body, an open owner question).
+Rows: 62 operations, 51 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
 
 ## No API
 
