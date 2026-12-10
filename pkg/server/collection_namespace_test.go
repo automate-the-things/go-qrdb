@@ -85,7 +85,7 @@ func storeKeys(kv *mockKVService) []string {
 // bundle's Collection unchanged, so both tenants drove the same unnamespaced
 // KV servicer and B read A's document.
 func TestCollectionDocumentsAreNamespacedPerTenant(t *testing.T) {
-	kv, reg := twoTenantCollectionRegistry(t)
+	keys, reg := twoTenantHomeCollectionRegistry(t)
 	ctx := context.Background()
 
 	colA, err := reg.CollectionService("tenant-a", "appdb")
@@ -178,12 +178,12 @@ func TestCollectionDocumentsAreNamespacedPerTenant(t *testing.T) {
 	//    and no bare "__col:"/"__sys:collections/" key survives. The one key
 	//    outside the namespace is the collection work journal entry, which
 	//    names its tenant and database and holds no document data.
-	for _, k := range storeKeys(kv) {
+	for _, k := range keys(t) {
 		if strings.HasPrefix(k, "tenant-a/appdb/") || strings.HasPrefix(k, "tenant-b/appdb/") ||
 			strings.HasPrefix(k, collectionWorkPrefix+"tenant-a/appdb/") || strings.HasPrefix(k, collectionWorkPrefix+"tenant-b/appdb/") {
 			continue
 		}
-		t.Fatalf("unnamespaced collection key in the shared store: %q (all keys: %v)", k, storeKeys(kv))
+		t.Fatalf("unnamespaced collection key in a tenant home: %q (all keys: %v)", k, keys(t))
 	}
 }
 
@@ -193,7 +193,7 @@ func TestCollectionDocumentsAreNamespacedPerTenant(t *testing.T) {
 // insert silently overwrote tenant A's document at the shared key. A
 // disclosure is a read; this one is a write, and it destroys data.
 func TestCollectionDocumentsSurviveAnIdenticalIDInAnotherTenant(t *testing.T) {
-	_, reg := twoTenantCollectionRegistry(t)
+	_, reg := twoTenantHomeCollectionRegistry(t)
 	ctx := context.Background()
 
 	colA, err := reg.CollectionService("tenant-a", "appdb")
@@ -350,10 +350,9 @@ func TestCollectionIndexScopeMatchesTheNamespacedDocumentKeys(t *testing.T) {
 	dbReg.Register("appdb", svcs)
 	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System).(*restServiceRegistry)
 
-	col, err := reg.CollectionService("tenant-a", "appdb")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The composite wrapper resolveHome lays over a barrier tenant's home,
+	// here over a recording index service so the scope can be read back.
+	col := reg.applyComposite(svcs, "tenant-a", "appdb", databaseFence{}).Collection
 	ctx := context.Background()
 	if _, err := col.CreateCollection(ctx, &service.CreateCollectionRequest{
 		Database: "appdb",

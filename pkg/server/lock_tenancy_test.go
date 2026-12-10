@@ -154,26 +154,26 @@ func rawKeysOf(t *testing.T, stores ...storage.Storage) []string {
 	return out
 }
 
-// prefixLockScene is the exposed mode and the default: both tenants share one
-// state machine and are separated only by the composite namespace.
-func prefixLockScene(t *testing.T) *lockScene {
+// homeLockScene is the default: each barrier tenant's locks live in its own
+// home store, apart by store and by the composite namespace.
+func homeLockScene(t *testing.T) *lockScene {
 	t.Helper()
-	return prefixLockSceneWith(t, &isolationTenantServicer{isolation: tenant.IsolationBarrier})
+	return homeLockSceneWith(t, &isolationTenantServicer{isolation: tenant.IsolationBarrier})
 }
 
-// prefixLockSceneWith is prefixLockScene over the tenant servicer ts (which
+// homeLockSceneWith is homeLockScene over the tenant servicer ts (which
 // must answer IsolationBarrier) and extra registry options.
-func prefixLockSceneWith(t *testing.T, ts tenant.TenantServicer, opts ...RESTRegistryOption) *lockScene {
+func homeLockSceneWith(t *testing.T, ts tenant.TenantServicer, opts ...RESTRegistryOption) *lockScene {
 	t.Helper()
-	stg, svcs := newLockDataPlane(t, lockTestDB)
+	homeOpts, homes := testHomeOptions(t, lockTenantA, lockTenantB)
+	_, svcs := newLockDataPlane(t, lockTestDB)
 	dbReg := NewDatabaseServiceRegistry(lockTestDB)
 	dbReg.Register(lockTestDB, svcs)
-	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System,
-		append([]RESTRegistryOption{WithTenantServicer(ts)}, opts...)...,
-	)
+	all := append([]RESTRegistryOption{WithTenantServicer(ts)}, homeOpts...)
+	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, append(all, opts...)...)
 	return &lockScene{
 		registry: reg,
-		rawKeys:  func(t *testing.T) []string { return rawKeysOf(t, stg) },
+		rawKeys:  func(t *testing.T) []string { return homeRawKeys(t, homes, lockTenantA, lockTenantB) },
 	}
 }
 
@@ -272,7 +272,7 @@ func raftLockSceneWith(t *testing.T, ts tenant.TenantServicer, opts ...RESTRegis
 
 // lockScenes is the isolation matrix every consequence below is asserted over.
 var lockScenes = map[string]func(*testing.T) *lockScene{
-	"barrier": prefixLockScene,
+	"barrier": homeLockScene,
 	"volume":  volumeLockScene,
 	"raft":    raftLockScene,
 }
@@ -286,7 +286,7 @@ type lockSceneWith struct {
 
 // lockScenesWith has lockScenes' keys, each scene built by its *With variant.
 var lockScenesWith = map[string]lockSceneWith{
-	"barrier": {isolation: tenant.IsolationBarrier, build: prefixLockSceneWith},
+	"barrier": {isolation: tenant.IsolationBarrier, build: homeLockSceneWith},
 	"volume":  {isolation: tenant.IsolationVolume, build: volumeLockSceneWith},
 	"raft":    {isolation: tenant.IsolationRaft, build: raftLockSceneWith},
 }
@@ -612,7 +612,7 @@ func TestLockIsolation_AForeignFencingTokenCannotReachAnotherTenantsLock(t *test
 // fix there was exactly one "__sys:lock/deploy" in this store and both tenants
 // addressed it.
 func TestLockPrefixIsolation_LockKeysCarryTheTenantNamespace(t *testing.T) {
-	scene := prefixLockScene(t)
+	scene := homeLockScene(t)
 	ctx := context.Background()
 
 	a := lockSvcFor(t, scene.registry, lockTenantA)
@@ -690,7 +690,9 @@ func TestLockService_RefusesWhenTheScopeHasNoLockEngines(t *testing.T) {
 		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}),
 	)
 
-	svc, err := reg.LockService(lockTenantA, lockTestDB)
+	// The system tenant is still served from the shared scope registered
+	// above; every other barrier tenant has a home with lock engines.
+	svc, err := reg.LockService(tenantid.System, lockTestDB)
 	if svc != nil {
 		t.Fatal("a scope with no lease/watch/MVCC engines must not resolve a lock servicer")
 	}

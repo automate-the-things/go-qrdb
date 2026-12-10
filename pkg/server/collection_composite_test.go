@@ -23,7 +23,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // recordingIndexService is an IndexServicer that records the index names it is
@@ -187,10 +186,7 @@ func TestCompositeCollectionCacheCachesTheAbsentCase(t *testing.T) {
 // through the caller that matters: two resolutions of the same (tenant,
 // database) pair must hand back one collection service, not two.
 func TestApplyCompositeReusesOneCollectionServicePerScope(t *testing.T) {
-	_, svcs := sharedCollectionStore()
-	dbReg := NewDatabaseServiceRegistry("appdb")
-	dbReg.Register("appdb", svcs)
-	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System).(*restServiceRegistry)
+	_, reg := twoTenantHomeCollectionRegistry(t)
 
 	first, err := reg.CollectionService("tenant-a", "appdb")
 	if err != nil {

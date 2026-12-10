@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -72,20 +73,18 @@ func barrierTenantHome(t *testing.T, id string) (tenant.StoreResolver, kvstore.K
 // a barrier tenant's collection create is refused when no home resolver is
 // wired, rather than journaled in the shared store.
 func TestCollectionWorkJournal_BarrierTenantWithoutHomesFailsClosed(t *testing.T) {
-	ctx := context.Background()
 	kv, svcs := sharedCollectionStore()
 	dbReg := NewDatabaseServiceRegistry("system")
 	dbReg.Register("system", svcs)
 	reg := NewRESTServiceRegistry(dbReg, nil, "system",
 		WithDatabaseCatalog(staticCatalog{}),
 		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}))
+	// A barrier tenant's collections and their work journal live in its
+	// home; with no home wired, resolve refuses before anything is written.
 	coll, err := reg.CollectionService("tenant-a", "appdb")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = coll.CreateCollection(ctx, &service.CreateCollectionRequest{Database: "appdb", Name: "events"})
-	if !errors.Is(err, ErrCollectionWorkHomesNotWired) {
-		t.Fatalf("CreateCollection without homes = %v, want ErrCollectionWorkHomesNotWired", err)
+	var unavailable *rest.IsolationBackendUnavailableError
+	if coll != nil || !errors.As(err, &unavailable) {
+		t.Fatalf("CollectionService without homes = %v, %v; want IsolationBackendUnavailableError", coll, err)
 	}
 	for key := range kv.store {
 		if strings.Contains(key, service.CollectionWorkPrefix) {
