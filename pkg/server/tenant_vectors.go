@@ -85,6 +85,9 @@ type TenantVectors struct {
 	// Unfence, and a different barrier instance (the migrated one) drops
 	// the fence.
 	fenced map[string]*seal.TenantBarrier
+	// moveHold names the tenants a volume-pool move holds; nil when the
+	// node runs no moves.
+	moveHold MoveHold
 
 	stopSweep chan struct{}
 	sweepDone chan struct{}
@@ -159,6 +162,12 @@ func (v *TenantVectors) Busy(tenantID string) bool {
 // a release the caller runs when its call returns. While held the store is
 // neither idle-closed nor evicted.
 func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.VectorService, func(), error) {
+	if v.heldByMove(tenantID) {
+		// A move releases the tenant's barrier while it holds the tenant:
+		// the request is refused as retryable before the barrier lookup
+		// would report the tenant absent.
+		return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantMoveInProgress}
+	}
 	tb, err := v.barrier(tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -224,6 +233,23 @@ func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.V
 		close(s.ready)
 		return s.svc, func() { v.release(tenantID, s) }, nil
 	}
+}
+
+// SetMoveHold has the stores refuse a tenant while h holds it: a volume-pool
+// move closes the tenant's vector store and copies its files, and a request
+// meanwhile must not reopen it on the source root. nil clears the hold.
+func (v *TenantVectors) SetMoveHold(h MoveHold) {
+	v.mu.Lock()
+	v.moveHold = h
+	v.mu.Unlock()
+}
+
+// heldByMove reports whether a move holds tenantID.
+func (v *TenantVectors) heldByMove(tenantID string) bool {
+	v.mu.Lock()
+	h := v.moveHold
+	v.mu.Unlock()
+	return h != nil && h.HoldsTenant(tenantID)
 }
 
 func (v *TenantVectors) release(_ string, s *tenantVectorStore) {

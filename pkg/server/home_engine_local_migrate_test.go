@@ -183,3 +183,55 @@ func TestLocalHomeEngines_EncryptionMigrationReencryptsHome(t *testing.T) {
 	reopened, _ := newPoolHomes(t, reg)
 	requireHomeData(t, reopened, n, "on a fresh node after the migration")
 }
+
+// A volume-pool move closes a barrier tenant's home engine and vector store
+// with its barrier and holds them: a request while the move holds the tenant
+// is refused, neither store reopens on the source root, and the move's reopen
+// serves every record again.
+func TestLocalHomeEngines_MoveHoldRefusesThenReopens(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistryWith(t, seal.NewNoneStrategy())
+	// A system-managed tenant: the move's reopen unseals it again.
+	if _, err := reg.RegisterBarrierTenant(ctx, "acme", true); err != nil {
+		t.Fatalf("RegisterBarrierTenant: %v", err)
+	}
+	if err := reg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
+	}
+	homes, vectors := newPoolHomes(t, reg)
+	const n = 50
+	seedHome(t, homes, n)
+
+	infra := &TenantInfra{Homes: homes, Vectors: vectors}
+	closer, err := NewMoveStoreCloser(nil, reg, nil, 0, WithMoveTenantHomes(infra))
+	if err != nil {
+		t.Fatalf("NewMoveStoreCloser: %v", err)
+	}
+	homes.SetMoveHold(closer)
+	vectors.SetMoveHold(closer)
+
+	if err := closer.CloseTenantStores(ctx, "acme"); err != nil {
+		t.Fatalf("CloseTenantStores: %v", err)
+	}
+	if homes.Started("acme") {
+		t.Fatal("the move's close left the home open")
+	}
+	if _, err := homes.Services(tenantCtx("acme"), "acme"); !errors.Is(err, ErrTenantMoveInProgress) {
+		t.Fatalf("home Services while held = %v, want ErrTenantMoveInProgress", err)
+	}
+	if homes.Started("acme") {
+		t.Fatal("a request while held reopened the home")
+	}
+	_, err = vectors.Service("acme").GetVector(tenantCtx("acme"), &service.GetVectorRequest{Namespace: "emb", ID: 7})
+	if !errors.Is(err, ErrTenantMoveInProgress) {
+		t.Fatalf("vector GetVector while held = %v, want ErrTenantMoveInProgress", err)
+	}
+
+	if err := closer.OpenTenantStores(ctx, "acme"); err != nil {
+		t.Fatalf("OpenTenantStores: %v", err)
+	}
+	if closer.HoldsTenant("acme") {
+		t.Fatal("the hold outlived the reopen")
+	}
+	requireHomeData(t, homes, n, "after the move's reopen")
+}
