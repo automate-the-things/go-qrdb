@@ -23,6 +23,7 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	qrdbdriver "github.com/jeremyhahn/go-qrdb/sdk/go/driver"
@@ -111,6 +112,16 @@ func newPrivilegeFixture(t *testing.T, database string) *privilegeFixture {
 	if _, err := n.Services().Tenant.CreateTenant(context.Background(),
 		privilegeTenant, "Privilege Test", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	// Every tenant is barrier-isolated (ruling 1897): its barrier starts
+	// uninitialized, so the tenant's data plane stays sealed until the node's
+	// real barrier registry initializes it.
+	reg := n.BarrierRegistry()
+	if reg == nil {
+		t.Fatal("node has no barrier registry")
+	}
+	if err := reg.InitializeTenant(context.Background(), privilegeTenant, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant(%s): %v", privilegeTenant, err)
 	}
 
 	f := &privilegeFixture{
