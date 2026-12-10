@@ -43,8 +43,14 @@ var leaseIDLine = regexp.MustCompile(`(?m)^ID:\s+(\d+)`)
 // leases and sequences finds none of them.
 func TestTenantHome_LocksLeasesSequencesResidue_PerProtocol_StandaloneAndRaft(t *testing.T) {
 	modes := map[string]func(t *testing.T) *multiProtoNode{
-		"raft":       func(t *testing.T) *multiProtoNode { return startTenantEntitlementNode(t) },
-		"standalone": func(t *testing.T) *multiProtoNode { return startStandaloneModeNode(t, "pebble") },
+		"raft": func(t *testing.T) *multiProtoNode { return startTenantEntitlementNode(t) },
+		"standalone": func(t *testing.T) *multiProtoNode {
+			// A standalone node registers its configured pool through the
+			// CLI before it creates barrier tenants on it.
+			node := startStandaloneModeNode(t, "pebble")
+			createVolumePoolCLI(t, node.cli, node.cliArgsFor(multiProtocols[0]), "harness")
+			return node
+		},
 	}
 	for mode, start := range modes {
 		mode, start := mode, start
