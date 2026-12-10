@@ -130,6 +130,15 @@ async function installTenantRoutes(
       body: JSON.stringify({ anchors: [] }),
     });
   });
+  // The trust-anchor read above proves this is the caller's own tenant, so
+  // tenant detail then loads its delegation policies.
+  await page.route("**/certs/delegate/policies", (route) => {
+    void route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ policies: [] }),
+    });
+  });
 
   // GET /v1/tenants/{id} (bare tenant) — must be registered AFTER the more
   // specific /quotas and /entitlements routes so those win.
