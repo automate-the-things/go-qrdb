@@ -2750,6 +2750,9 @@ message CapabilitiesResponse {
     // (capabilities.WireVersion): a monotonic integer bumped only on a
     // breaking wire-schema change. It is not the release version.
     uint32 wire_version = 21;
+    // rag reports the RAG pipeline (docs/rag/api.md): a build with vector
+    // support whose configuration names at least one embedding provider.
+    bool rag = 22;
 }
 
 // StartShardRequest is the request payload for StartShard.

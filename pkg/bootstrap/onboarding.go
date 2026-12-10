@@ -292,7 +292,7 @@ func (u *undoStack) push(name string, fn func(ctx context.Context) error) {
 // request's own -- a cancelled request is the usual reason to undo -- and
 // returns the steps that failed.
 func (u *undoStack) run(ctx context.Context, logger *slog.Logger, tenantID string) []error {
-	undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	undoCtx, cancel := undoContext(ctx)
 	defer cancel()
 	var failed []error
 	for i := len(u.steps) - 1; i >= 0; i-- {

@@ -55,6 +55,8 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   embeddings: "/ops/embeddings",
   settings: "/ops/settings",
   daemon: "/ops/daemon",
+  // Identity-gated: every authenticated caller may read its own grants.
+  "my-permissions": "/me/permissions",
 };
 
 const VIEW_BY_PATH: ReadonlyMap<string, AdminView> = new Map(
@@ -72,6 +74,7 @@ const DB_TOOLS: ReadonlySet<string> = new Set<DbTool>([
   "locks",
   "timeseries",
   "vector",
+  "rag",
   "vlog",
   "sql",
   "db-settings",
