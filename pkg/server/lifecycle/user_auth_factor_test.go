@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -34,21 +35,7 @@ import (
 // factor service on the raw shared store. Keyspace isolation is not a property
 // of encryption: a node with the seal subsystem off still has tenants.
 func TestBuildServices_UserAuthFactorIsTenantRouted(t *testing.T) {
-	host := newLocalHost()
-	defer func() { _ = host.Close() }()
-
-	hub := watch.NewHub()
-	defer hub.Close()
-
-	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
-		Host:     host,
-		WatchHub: hub,
-		DataDir:  t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("BuildServices: %v", err)
-	}
-	defer func() { _ = node.Stop(context.Background()) }()
+	node, registry := buildRoutedIAMNode(t)
 
 	if node.StoreResolver == nil {
 		t.Fatal("StoreResolver is nil; IAM is not routed on this node")
@@ -59,11 +46,13 @@ func TestBuildServices_UserAuthFactorIsTenantRouted(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(acme): %v", err)
-	}
-	if _, err := node.Tenant.CreateTenant(ctx, "globex", "globex", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(globex): %v", err)
+	for _, id := range []string{"acme", "globex"} {
+		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+			t.Fatalf("CreateTenant(%s): %v", id, err)
+		}
+		if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+			t.Fatalf("InitializeTenant(%s): %v", id, err)
+		}
 	}
 
 	cred := []byte("lifecycle-credential")
