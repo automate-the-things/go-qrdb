@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -82,7 +83,7 @@ func (m *mockCeremonyService) CeremonyStatus(ctx context.Context) (*service.Cere
 
 func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if m.signCSRFn != nil {
-		return m.signCSRFn(ctx, username, soPin, csrPEM, role)
+		return m.signCSRFn(ctx, username, pintest.String(ctx, soPin), csrPEM, role)
 	}
 	return &service.CeremonySignCSRResult{CertPEM: []byte("---CERT---")}, nil
 }

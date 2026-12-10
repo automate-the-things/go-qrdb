@@ -59,7 +59,7 @@ func (m *covMockCeremonySvc) CeremonyStatus(ctx context.Context) (*service.Cerem
 }
 func (m *covMockCeremonySvc) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if m.signCSRFn != nil {
-		return m.signCSRFn(ctx, username, soPin, csrPEM, role)
+		return m.signCSRFn(ctx, username, pintest.String(ctx, soPin), csrPEM, role)
 	}
 	return &service.CeremonySignCSRResult{CertPEM: []byte("-----BEGIN CERTIFICATE-----")}, nil
 }
