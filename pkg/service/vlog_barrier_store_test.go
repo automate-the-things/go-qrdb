@@ -21,7 +21,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
@@ -668,15 +667,15 @@ func untouchedSystemShard() (*mockHost, *int) {
 // instance through the same audit resolver, so the head and proof it serves
 // are of the records the logger wrote; the tenant's home group is never
 // consulted for its audit trail.
-func TestLogService_ReadsABarrierTenantsAuditInstanceWhereItsLoggerWrites(t *testing.T) {
-	system := barrierHomeGroup(t)
-	home, homeCalls := untouchedSystemShard()
+func TestLogService_ReadsABarrierTenantsAuditInstanceFromItsHomeGroup(t *testing.T) {
+	home := barrierHomeGroup(t)
+	system, systemCalls := untouchedSystemShard()
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
 		"vault": {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
-	auditResolver := NewSystemShardAuditResolver(system, 1, lookup, nil)
-	logResolver := NewSystemShardLogResolver(system, 1, lookup,
-		&fakeLogGroups{host: home, homes: map[string]uint64{"vault": 9}})
+	groups := &fakeLogGroups{host: home, homes: map[string]uint64{"vault": 9}}
+	auditResolver := NewSystemShardAuditResolver(system, 1, lookup, groups)
+	logResolver := NewSystemShardLogResolver(system, 1, lookup, groups)
 	logger := NewReplicatedLogger(auditResolver)
 	ctx := tenant.WithTenantID(context.Background(), "vault")
 	for _, action := range []string{"a", "b"} {
@@ -712,20 +711,17 @@ func TestLogService_ReadsABarrierTenantsAuditInstanceWhereItsLoggerWrites(t *tes
 	if _, err := svc.Append(ctx, &AppendRequest{LogRef: ref, Entries: [][]byte{[]byte("forged")}}); !errors.As(err, new(*vlog.ReservedLogError)) {
 		t.Fatalf("Append(audit) = %v, want *vlog.ReservedLogError", err)
 	}
-	if *homeCalls != 0 {
-		t.Fatalf("the home group saw %d audit calls, want none: the logger writes the system shard", *homeCalls)
-	}
-	// Listing the system database also reads the home group, which holds
-	// the tenant's other system logs; the audit log comes from the shard.
-	home.syncReadFn = func(context.Context, uint64, interface{}) (interface{}, error) {
-		return []vlog.LogID{{TenantID: "vault", Database: vlog.AuditDatabase, Log: "releases"}}, nil
-	}
+	// Listing the system database reads the home group once: the audit log
+	// is listed exactly once, from the home that holds it.
 	listed, err := svc.ListLogs(ctx, &ListLogsRequest{Database: vlog.AuditDatabase})
 	if err != nil {
 		t.Fatalf("ListLogs: %v", err)
 	}
-	if !slices.Contains(listed.Logs, vlog.AuditLogID("vault")) || len(listed.Logs) != 2 {
-		t.Fatalf("ListLogs = %v, want %v and system/releases", listed.Logs, vlog.AuditLogID("vault"))
+	if len(listed.Logs) != 1 || listed.Logs[0] != vlog.AuditLogID("vault") {
+		t.Fatalf("ListLogs = %v, want exactly %v", listed.Logs, vlog.AuditLogID("vault"))
+	}
+	if *systemCalls != 0 {
+		t.Fatalf("the system shard saw %d calls for barrier tenant vault, want none: its audit chain lives in its home", *systemCalls)
 	}
 }
 
@@ -734,30 +730,33 @@ func TestLogService_ReadsABarrierTenantsAuditInstanceWhereItsLoggerWrites(t *tes
 // its barrier, so sealing the barrier neither loses an audit event nor
 // hides the trail; the tenant's own logs, in its home group, refuse with
 // tenant.ErrTenantSealed.
-func TestLogService_SealedBarrierTenantKeepsItsAuditTrailOnTheSystemShard(t *testing.T) {
-	system := barrierHomeGroup(t)
+func TestLogService_SealedBarrierTenantsAuditTrailIsRefusedNotSentToTheSystemShard(t *testing.T) {
+	system, systemCalls := untouchedSystemShard()
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
 		"vault": {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
-	auditResolver := NewSystemShardAuditResolver(system, 1, lookup, nil)
-	logResolver := NewSystemShardLogResolver(system, 1, lookup,
-		&fakeLogGroups{sealed: map[string]bool{"vault": true}})
+	groups := &fakeLogGroups{sealed: map[string]bool{"vault": true}}
+	auditResolver := NewSystemShardAuditResolver(system, 1, lookup, groups)
+	logResolver := NewSystemShardLogResolver(system, 1, lookup, groups)
 	logger := NewReplicatedLogger(auditResolver)
 	ctx := tenant.WithTenantID(context.Background(), "vault")
-	if err := logger.Emit(ctx, fixedAuditEvent("vault")); err != nil {
-		t.Fatalf("Emit = %v, want the event on the system shard", err)
+	if err := logger.Emit(ctx, fixedAuditEvent("vault")); !errors.Is(err, tenant.ErrTenantSealed) {
+		t.Fatalf("Emit = %v, want tenant.ErrTenantSealed: the audit chain lives in the sealed home", err)
 	}
 	svc, err := NewLogService(LogServiceConfig{Resolver: logResolver, AuditResolver: auditResolver, Databases: noDatabases(t)})
 	if err != nil {
 		t.Fatalf("NewLogService: %v", err)
 	}
 	ref := LogRef{Database: vlog.AuditDatabase, Log: vlog.AuditLog}
-	if head, err := svc.Head(ctx, &HeadRequest{LogRef: ref}); err != nil || head.Head.Size != 1 {
-		t.Fatalf("Head(audit) = %+v, %v; want the 1 audited event", head, err)
+	if _, err := svc.Head(ctx, &HeadRequest{LogRef: ref}); !errors.Is(err, tenant.ErrTenantSealed) {
+		t.Fatalf("Head(audit) = %v, want tenant.ErrTenantSealed", err)
 	}
 	own := LogRef{Database: "orders", Log: "ledger"}
 	if _, err := svc.Head(ctx, &HeadRequest{LogRef: own}); !errors.Is(err, tenant.ErrTenantSealed) {
 		t.Fatalf("Head(own log) = %v, want tenant.ErrTenantSealed", err)
+	}
+	if *systemCalls != 0 {
+		t.Fatalf("the system shard saw %d calls for sealed barrier tenant vault, want none", *systemCalls)
 	}
 }
 
@@ -1005,7 +1004,10 @@ func TestDatabaseService_DropOfADedicatedTenantNeedsNoLogWork(t *testing.T) {
 			svc := dbs.(*DatabaseService)
 			shard, calls := untouchedSystemShard()
 			lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{info.ID: info}}
-			resolver := NewSystemShardAuditResolver(shard, 1, lookup, nil)
+			// The tenant's logs, its audit chain included, live in its home
+			// group; the home holds none for "orders".
+			groups := &fakeLogGroups{host: barrierHomeGroup(t), homes: map[string]uint64{info.ID: 9}}
+			resolver := NewSystemShardAuditResolver(shard, 1, lookup, groups)
 			logs, err := NewLogService(LogServiceConfig{Resolver: resolver, AuditResolver: resolver, Databases: noDatabases(t)})
 			if err != nil {
 				t.Fatalf("NewLogService: %v", err)
