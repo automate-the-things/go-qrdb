@@ -6,8 +6,8 @@
  *
  * With the seal subsystem disabled (no barrier), the UI must skip the
  * initialization/unseal flow entirely and load straight into the app, and the
- * Seal Manager must report "encryption not configured" rather than erroring on
- * the 404 that GET /v1/barrier/status returns when seal is off.
+ * Seal Manager must report "encryption not configured" for the strategy "none"
+ * barrier that GET /v1/barrier/status reports when seal is off.
  *
  * Critically, when no encryption barrier exists there is nothing to seal, so
  * the Seal Manager must NOT present a Seal control (regression guard for the
@@ -46,7 +46,7 @@ test("no barrier: Seal Manager shows 'not configured' and no Seal control", asyn
 
   await expect(page.getByRole("heading", { name: "Seal Manager" })).toBeVisible();
 
-  // 404 from /v1/barrier/status is mapped to strategy "none" by the SDK, so the
+  // /v1/barrier/status reports strategy "none" on a seal-off daemon, so the
   // page shows the "encryption not configured" panel rather than a transport
   // error — and the seal-state stat reads "Not configured", not "Unsealed".
   await expect(page.getByTestId("encryption-not-configured-card")).toBeVisible();
@@ -57,9 +57,15 @@ test("no barrier: Seal Manager shows 'not configured' and no Seal control", asyn
   // ...and there is no Unseal / submit-share control either.
   await expect(page.getByRole("button", { name: "Unseal", exact: true })).toHaveCount(0);
 
-  // A seal-off daemon has no committed strategy, so encryption is configured in place.
-  await expect(page.getByTestId("configure-encryption-btn")).toBeVisible();
+  // A seal-off daemon serves its barrier as strategy "none", already
+  // initialized (#1292): encryption cannot be added in place, and the server
+  // refuses an initialize. The UI offers neither control.
+  await expect(page.getByTestId("configure-encryption-btn")).toHaveCount(0);
   await expect(page.getByTestId("enable-encryption-submit")).toHaveCount(0);
+  const init = await page.request.post(`${daemon!.adminUrl}/v1/barrier/initialize`, {
+    data: { strategy: "passphrase", passphrase: "correct horse battery staple 1" },
+  });
+  expect(init.status(), await init.text()).toBe(409);
 });
 
 test("no barrier: footer status badge reads 'Not encrypted'", async ({ page }) => {
