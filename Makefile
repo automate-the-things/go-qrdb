@@ -738,8 +738,7 @@ RUNMODES_ARGS ?=
 .PHONY: bench-run-modes
 bench-run-modes:
 	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdbd ./cmd/qrdbd
-	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdb ./cmd/qrdb
-	$(GO) run ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -qrdb $(RUNMODES_BIN)/qrdb $(RUNMODES_ARGS)
+	$(GO) run ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -commit "$$(git rev-parse HEAD 2>/dev/null)" $(RUNMODES_ARGS)
 
 # bench-leasekeepalive measures LeaseKeepAlive round-trip latency against a 3-node cluster.
 LEASEKEEPALIVE_ARGS ?=

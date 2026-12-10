@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -41,10 +40,10 @@ import (
 
 // options are the command's flags.
 type options struct {
-	qrdbd, qrdb, work, clients, workloads, modes, out string
-	runs, ops, keys                                   int
-	duration, timeout                                 time.Duration
-	smoke                                             bool
+	qrdbd, commit, work, clients, workloads, modes, out string
+	runs, ops, keys                                     int
+	duration, timeout                                   time.Duration
+	smoke                                               bool
 }
 
 // startFunc starts one node and returns it with the time its first boot
@@ -85,7 +84,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs := flag.NewFlagSet("benchrunmodes", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.qrdbd, "qrdbd", "bin/runmodes/qrdbd", "qrdbd binary (built with codec_json raft qrdb_sql qrdb_mysql qrdb_vector)")
-	fs.StringVar(&o.qrdb, "qrdb", "bin/runmodes/qrdb", "qrdb CLI binary (needed by the sql workloads)")
+	fs.StringVar(&o.commit, "commit", "", "commit the binaries were built from, recorded in the results (make bench-run-modes passes HEAD)")
 	fs.StringVar(&o.work, "work", "", "work directory on the disk under test; each invocation runs in a new invocation-* directory beneath it (default: a new temp dir)")
 	fs.StringVar(&o.clients, "clients", "1,8,64", "comma-separated client counts")
 	fs.IntVar(&o.runs, "runs", 3, "measurement runs per mode")
@@ -140,11 +139,6 @@ func run(args []string, stdout, stderr io.Writer, start startFunc) error {
 	}
 	if err := checkExecutable("-qrdbd", o.qrdbd); err != nil {
 		return err
-	}
-	if b.withSQL {
-		if err := checkExecutable("-qrdb", o.qrdb); err != nil {
-			return err
-		}
 	}
 	dir := o.work
 	if dir == "" {
@@ -216,7 +210,7 @@ func (b *bench) oneRun(ctx context.Context, mode, dir string) (runmodes.Run, err
 		return runmodes.Run{}, err
 	}
 	defer func() { _ = log.Close() }()
-	t, startup, err := b.start(ctx, runmodes.DaemonConfig{Qrdbd: b.o.qrdbd, Qrdb: b.o.qrdb, Mode: mode, Dir: dir, SQL: b.withSQL, Log: log})
+	t, startup, err := b.start(ctx, runmodes.DaemonConfig{Qrdbd: b.o.qrdbd, Mode: mode, Dir: dir, SQL: b.withSQL, Log: log})
 	if err != nil {
 		return runmodes.Run{}, fmt.Errorf("%s (log %s): %w", mode, log.Name(), err)
 	}
@@ -280,8 +274,8 @@ func meta(dir string, clients []int, o options, cfg runmodes.Config) map[string]
 		"backend":    "pebble",
 		"durability": "KV writes: client default WriteOption (Sync); same config file and flags in both modes",
 	}
-	if out, err := exec.Command("git", "rev-parse", "HEAD").Output(); err == nil {
-		m["commit"] = strings.TrimSpace(string(out))
+	if o.commit != "" {
+		m["commit"] = o.commit
 	}
 	return m
 }

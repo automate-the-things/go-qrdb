@@ -20,15 +20,14 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -42,8 +41,8 @@ import (
 
 // DaemonConfig starts one qrdbd binary in one run mode.
 type DaemonConfig struct {
-	// Qrdbd and Qrdb are the daemon and CLI binaries.
-	Qrdbd, Qrdb string
+	// Qrdbd is the daemon binary.
+	Qrdbd string
 	// Mode is ModeStandalone or ModeRaft.
 	Mode string
 	// Dir is the work directory of this node (certificates, config, data).
@@ -59,6 +58,13 @@ const sqlTenant = "runmodes"
 
 // sqlUser is the SQL tenant's first admin, who runs the SQL workloads.
 const sqlUser = "runmodes"
+
+// sqlDatabase is the SQL tenant's database the SQL workloads use.
+const sqlDatabase = "runmodes"
+
+// errNotStarted reports a step that needs the daemon's admin client before
+// the daemon has one.
+var errNotStarted = errors.New("daemon not started")
 
 // ConfigYAML is the configuration file both modes start with: the same
 // pebble default database. The KV writes use the client's default write
@@ -126,8 +132,8 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 		return nil, &Error{Step: "admin certificate", Err: err}
 	}
 	// The SQL tenant's first admin brings its own certificate, under a CA
-	// of its own registered as the tenant's trust anchor (tenant create
-	// --admin-cert --trust-anchors), as the integration harness does.
+	// of its own registered as the tenant's trust anchor (CreateTenant's
+	// AdminCertPEM and TrustAnchorsPEM), as the integration harness does.
 	tenantDir := filepath.Join(cfg.Dir, "tenant-ca")
 	if err := os.MkdirAll(tenantDir, 0o700); err != nil {
 		return nil, &Error{Step: "tenant CA dir", Err: err}
@@ -219,21 +225,10 @@ func (d *Daemon) launch(ctx context.Context) error {
 			return &Error{Step: "leader", Err: err}
 		}
 	}
-	tr, err := grpctransport.New(transport.WithAddress(d.grpc),
-		transport.WithMTLS(d.adminKP.CertPath, d.adminKP.KeyPath, d.ca.CertPath))
+	client, err := d.dial(ctx, d.adminKP)
 	if err != nil {
 		_ = proc.Stop()
-		return &Error{Step: "grpc transport", Err: err}
-	}
-	client, err := sdk.NewClient(tr)
-	if err != nil {
-		_ = proc.Stop()
-		return &Error{Step: "grpc client", Err: err}
-	}
-	if err := client.Connect(ctx); err != nil {
-		_ = client.Close()
-		_ = proc.Stop()
-		return &Error{Step: "grpc connect", Err: err}
+		return err
 	}
 	d.mu.Lock()
 	d.client = client
@@ -322,18 +317,64 @@ func healthOK(ctx context.Context, client *http.Client, base string) bool {
 }
 
 func (d *Daemon) provisionSQL(ctx context.Context) error {
-	if _, err := d.cli(ctx, d.adminKP, "tenant", "create", "--id", sqlTenant, "--name", sqlTenant,
-		"--admin-username", sqlUser, "--admin-cert", d.userKP.CertPath,
-		"--trust-anchors", d.tenantCA.CertPath); err != nil {
+	if err := d.createSQLTenant(ctx); err != nil {
 		return err
 	}
-	const name = "runmodes"
-	if _, err := d.cli(ctx, d.userKP, "database", "create", name, "--backend", "pebble"); err != nil {
+	user, err := d.dial(ctx, d.userKP)
+	if err != nil {
 		return err
 	}
-	if _, err := d.cli(ctx, d.userKP, "database", "update-protocol", name, "--mysql"); err != nil {
+	defer func() { _ = user.Close() }()
+	if err := createSQLDatabase(ctx, user.Database()); err != nil {
 		return err
 	}
+	if err := enableMySQL(ctx, user.Database()); err != nil {
+		return err
+	}
+	return d.openSQL(ctx)
+}
+
+// createSQLTenant creates the SQL tenant as the system admin, with userKP's
+// certificate as its first admin and tenantCA as its trust anchor.
+func (d *Daemon) createSQLTenant(ctx context.Context) error {
+	d.mu.RLock()
+	admin := d.client
+	d.mu.RUnlock()
+	if admin == nil {
+		return &Error{Step: "tenant create", Err: errNotStarted}
+	}
+	if _, err := admin.Tenants().CreateTenant(ctx, &transport.CreateTenantRequest{
+		ID:              sqlTenant,
+		Name:            sqlTenant,
+		AdminUsername:   sqlUser,
+		AdminCertPEM:    string(d.userKP.CertPEM),
+		TrustAnchorsPEM: string(d.tenantCA.CertPEM),
+	}); err != nil {
+		return &Error{Step: "tenant create", Err: err}
+	}
+	return nil
+}
+
+// createSQLDatabase creates the benchmark's pebble database in the caller's
+// tenant.
+func createSQLDatabase(ctx context.Context, db transport.DatabaseClient) error {
+	if _, err := db.CreateDatabase(ctx, transport.CreateDatabaseRequest{Name: sqlDatabase, Backend: "pebble"}); err != nil {
+		return &Error{Step: "database create", Err: err}
+	}
+	return nil
+}
+
+// enableMySQL serves the benchmark's database on the MySQL wire.
+func enableMySQL(ctx context.Context, db transport.DatabaseClient) error {
+	if _, err := db.UpdateDatabaseProtocol(ctx, transport.UpdateDatabaseProtocolRequest{Name: sqlDatabase, MySQL: true}); err != nil {
+		return &Error{Step: "database update-protocol", Err: err}
+	}
+	return nil
+}
+
+// openSQL opens the daemon's MySQL pool as the SQL tenant's admin and pings
+// it; the pool is kept only when the ping answers.
+func (d *Daemon) openSQL(ctx context.Context) error {
 	userTLS, err := d.userKP.TLSCertificate()
 	if err != nil {
 		return &Error{Step: "user TLS", Err: err}
@@ -344,7 +385,7 @@ func (d *Daemon) provisionSQL(ctx context.Context) error {
 	}); err != nil {
 		return &Error{Step: "mysql TLS", Err: err}
 	}
-	db, err := sql.Open("mysql", fmt.Sprintf("%s@tcp(127.0.0.1:%d)/%s?tls=%s", sqlUser, d.mysql, name, tlsName))
+	db, err := sql.Open("mysql", fmt.Sprintf("%s@tcp(127.0.0.1:%d)/%s?tls=%s", sqlUser, d.mysql, sqlDatabase, tlsName))
 	if err != nil {
 		return &Error{Step: "open sql", Err: err}
 	}
@@ -360,14 +401,22 @@ func (d *Daemon) provisionSQL(ctx context.Context) error {
 	return nil
 }
 
-func (d *Daemon) cli(ctx context.Context, as *qrdbdharness.KeyPair, verb ...string) (string, error) {
-	args := []string{"--server", "https://127.0.0.1:" + strconv.Itoa(d.admin),
-		"--ca-file", d.ca.CertPath, "--cert-file", as.CertPath, "--key-file", as.KeyPath, "--timeout", "30s"}
-	out, err := exec.CommandContext(ctx, d.cfg.Qrdb, append(args, verb...)...).CombinedOutput()
+// dial connects an SDK client to the daemon's gRPC port as kp.
+func (d *Daemon) dial(ctx context.Context, kp *qrdbdharness.KeyPair) (*sdk.Client, error) {
+	tr, err := grpctransport.New(transport.WithAddress(d.grpc),
+		transport.WithMTLS(kp.CertPath, kp.KeyPath, d.ca.CertPath))
 	if err != nil {
-		return string(out), &Error{Step: strings.Join(verb, " "), Err: fmt.Errorf("%w: %s", err, out)}
+		return nil, &Error{Step: "grpc transport", Err: err}
 	}
-	return string(out), nil
+	client, err := sdk.NewClient(tr)
+	if err != nil {
+		return nil, &Error{Step: "grpc client", Err: err}
+	}
+	if err := client.Connect(ctx); err != nil {
+		_ = client.Close()
+		return nil, &Error{Step: "grpc connect", Err: err}
+	}
+	return client, nil
 }
 
 // Mode implements Target.

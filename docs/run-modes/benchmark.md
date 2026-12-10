@@ -47,8 +47,11 @@ make bench-run-modes RUNMODES_ARGS="-work /data/bench -clients 1,8,64 -runs 3 -o
 ```
 
 The command is `test/performance/runmodes/cmd/benchrunmodes`; it builds
-without a build tag of its own and refuses a `-qrdbd` (or, for the SQL
-workloads, a `-qrdb`) that is not an executable file. Each invocation runs in a new `invocation-*` directory beneath
+without a build tag of its own and refuses a `-qrdbd` that is not an
+executable file. The SQL workloads' tenant, database and MySQL protocol are
+provisioned through the Go SDK admin client, so the harness starts no process
+besides `qrdbd`; `-commit` records the commit the binaries were built from
+(`make bench-run-modes` passes `HEAD`). Each invocation runs in a new `invocation-*` directory beneath
 `-work`, so repeating a command on the same `-work` never reuses a node
 directory an earlier one initialized (a node directory that is not empty is
 refused). It writes JSON to `<work>/invocation-*/runmodes.json` and the tables

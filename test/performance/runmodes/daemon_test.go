@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,19 +49,6 @@ func buildQrdbd(t *testing.T) string {
 	return bin
 }
 
-// buildQrdb builds the CLI the daemon's SQL provisioning drives, with the
-// tags `make bench-run-modes` builds it with.
-func buildQrdb(t *testing.T) string {
-	t.Helper()
-	bin, err := qrdbdharness.BuildBinary("./cmd/qrdb",
-		qrdbdharness.WithBuildTags(runmodesBuildTags),
-		qrdbdharness.WithBinaryName("qrdb-runmodes"))
-	if err != nil {
-		t.Fatalf("build qrdb: %v", err)
-	}
-	return bin
-}
-
 // killSpy records the Kill MeasureRecovery issues, and the PID it hit, so
 // the test proves recovery followed a SIGKILL, not a graceful stop.
 type killSpy struct {
@@ -85,7 +71,6 @@ func (k *killSpy) Kill() error {
 // acknowledged writes followed by recovery that reads them all back.
 func TestDaemonStartWarmAndRecovery(t *testing.T) {
 	bin := buildQrdbd(t)
-	cli := buildQrdb(t)
 	for _, mode := range []string{ModeStandalone, ModeRaft} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -99,7 +84,7 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			defer func() { _ = log.Close() }()
 			nodeDir := filepath.Join(dir, "node")
 
-			d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Qrdb: cli, Mode: mode, Dir: nodeDir, SQL: true, Log: log})
+			d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Mode: mode, Dir: nodeDir, SQL: true, Log: log})
 			if err != nil {
 				t.Fatalf("StartDaemon (log %s): %v", logPath, err)
 			}
@@ -310,9 +295,9 @@ func TestStartDaemonRefusesBadSetup(t *testing.T) {
 // at once, nothing answers the first-boot ceremony, and StartDaemon gives
 // up when the caller's deadline passes instead of hanging.
 func TestStartDaemonInitTimesOut(t *testing.T) {
-	notQrdbd, err := exec.LookPath("true")
-	if err != nil {
-		t.Fatalf("look up true: %v", err)
+	notQrdbd := filepath.Join(t.TempDir(), "not-qrdbd")
+	if err := os.WriteFile(notQrdbd, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatalf("write stand-in binary: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -330,26 +315,6 @@ func TestStartDaemonInitTimesOut(t *testing.T) {
 	}
 }
 
-// TestStartDaemonSQLProvisionFails boots a real qrdbd with SQL on and a
-// qrdb CLI path that does not exist: provisioning fails at its first CLI
-// call, and StartDaemon stops the daemon it booted.
-func TestStartDaemonSQLProvisionFails(t *testing.T) {
-	bin := buildQrdbd(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	dir := t.TempDir()
-	d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Qrdb: filepath.Join(dir, "no-such-qrdb"),
-		Mode: ModeStandalone, Dir: filepath.Join(dir, "node"), SQL: true})
-	if d != nil {
-		_ = d.Stop()
-		t.Fatal("StartDaemon returned a daemon whose SQL provisioning failed")
-	}
-	var e *Error
-	if !errors.As(err, &e) || !strings.HasPrefix(e.Step, "tenant create") {
-		t.Fatalf("got %v, want *Error at the tenant create step", err)
-	}
-}
-
 // TestProvisionSQLStepFailures runs SQL provisioning on a real daemon with
 // a qrdb CLI that answers some verbs and refuses one: each refusal is
 // reported at its own step, and a CLI that only pretends to create the
@@ -364,29 +329,63 @@ func TestProvisionSQLStepFailures(t *testing.T) {
 		t.Fatalf("StartDaemon: %v", err)
 	}
 	defer func() { _ = d.Stop() }()
-	for _, tc := range []struct {
-		name, refuse, step string
-	}{
-		{"database create", "database create", "database create runmodes --backend pebble"},
-		{"update protocol", "database update-protocol", "database update-protocol runmodes --mysql"},
-		{"tenant never created", "no verb", "ping sql"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cli := filepath.Join(t.TempDir(), "qrdb")
-			script := "#!/bin/sh\ncase \"$*\" in *\"" + tc.refuse + "\"*) echo refused; exit 3;; esac\nexit 0\n"
-			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
-				t.Fatalf("write CLI: %v", err)
-			}
-			d.cfg.Qrdb = cli
-			err := d.provisionSQL(ctx)
-			var e *Error
-			if !errors.As(err, &e) || e.Step != tc.step {
-				t.Fatalf("got %v, want *Error at step %q", err, tc.step)
-			}
-			if d.SQL() != nil {
-				t.Fatal("a failed provisioning left a SQL pool on the daemon")
-			}
-		})
+	wantStep := func(t *testing.T, err error, step string) {
+		t.Helper()
+		var e *Error
+		if !errors.As(err, &e) || e.Step != step {
+			t.Fatalf("got %v, want *Error at step %q", err, step)
+		}
+		if d.SQL() != nil {
+			t.Fatal("a failed provisioning step left a SQL pool on the daemon")
+		}
+	}
+
+	// The tenant does not exist yet: the MySQL wire refuses its user.
+	wantStep(t, d.openSQL(ctx), "ping sql")
+
+	missing := filepath.Join(dir, "absent")
+	_, err = d.dial(ctx, &qrdbdharness.KeyPair{CertPath: missing + ".crt", KeyPath: missing + ".key"})
+	var e *Error
+	if !errors.As(err, &e) || !strings.HasPrefix(e.Step, "grpc ") {
+		t.Fatalf("dial with absent key pair: got %v, want *Error at a grpc step", err)
+	}
+
+	if err := d.createSQLTenant(ctx); err != nil {
+		t.Fatalf("create tenant: %v", err)
+	}
+	wantStep(t, d.createSQLTenant(ctx), "tenant create")
+
+	user, err := d.dial(ctx, d.userKP)
+	if err != nil {
+		t.Fatalf("dial tenant user: %v", err)
+	}
+	defer func() { _ = user.Close() }()
+	wantStep(t, enableMySQL(ctx, user.Database()), "database update-protocol")
+	if err := createSQLDatabase(ctx, user.Database()); err != nil {
+		t.Fatalf("create database: %v", err)
+	}
+	wantStep(t, createSQLDatabase(ctx, user.Database()), "database create")
+	if err := enableMySQL(ctx, user.Database()); err != nil {
+		t.Fatalf("enable MySQL: %v", err)
+	}
+	if err := d.openSQL(ctx); err != nil {
+		t.Fatalf("open SQL after provisioning step by step: %v", err)
+	}
+	if err := d.SQL().PingContext(ctx); err != nil {
+		t.Fatalf("ping provisioned SQL: %v", err)
+	}
+
+	// The whole provisioning on a node that already holds the tenant stops at
+	// its first step.
+	err = d.provisionSQL(ctx)
+	if !errors.As(err, &e) || e.Step != "tenant create" {
+		t.Fatalf("re-provision: got %v, want *Error at step %q", err, "tenant create")
+	}
+
+	d.closeClients()
+	err = d.createSQLTenant(ctx)
+	if !errors.As(err, &e) || e.Step != "tenant create" || !errors.Is(err, errNotStarted) {
+		t.Fatalf("create tenant without an admin client: got %v, want errNotStarted at tenant create", err)
 	}
 }
 
