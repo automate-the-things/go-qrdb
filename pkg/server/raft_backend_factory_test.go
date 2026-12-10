@@ -1311,7 +1311,15 @@ func TestRaftBackendFactory_HomeGroup_SharedWALHoldsNoEntry(t *testing.T) {
 		t.Fatalf("the shared host WAL holds an entry of the tenant's database %q (shard %d)", "plain", sharedShard)
 	}
 	// Control: the entries the shared WAL lacks are on the tenant-key WAL,
-	// so an empty answer above is not a WAL that records nothing.
+	// so an empty answer above is not a WAL that records nothing. Closing
+	// that WAL sealed the tenant's EpochBarrier the same way, so the tenant
+	// is sealed and unsealed again before it is reopened.
+	if err := reg.SealTenant("hg"); err != nil {
+		t.Fatalf("SealTenant(hg): %v", err)
+	}
+	if err := reg.UnsealTenant(ctx, "hg", seal.Credentials{}); err != nil {
+		t.Fatalf("UnsealTenant(hg): %v", err)
+	}
 	tenantWAL, err := waldb.Open(filepath.Join(root, "databases", "plain", dedicatedWALSubdir), waldb.WithBarrier(tb.Barrier().EpochBarrier()))
 	if err != nil {
 		t.Fatalf("reopen the tenant-key WAL of %q: %v", "plain", err)
@@ -1335,7 +1343,11 @@ func TestRaftBackendFactory_HomeGroup_SharedWALHoldsNoEntry(t *testing.T) {
 // WAL: the shard does not start, is not cached, and no WAL directory is
 // created. Its log is never written under the node key instead.
 func TestRaftBackendFactory_DedicatedWAL_NoMuxRefusesToStart(t *testing.T) {
-	f, reg, src := newRaftFactory(t) // no WithMultiplexLogDB
+	host, _, _ := newSharedTestHost(t)
+	reg := newVolumePooledRegistry(t)
+	src := newFakeRaftInfoSource()
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger()) // no WithMultiplexLogDB
+	t.Cleanup(func() { _ = f.CloseAll() })
 	ctx := context.Background()
 	dataRoot, _ := registerVolumeTenant(t, reg, "nm")
 	const shardID = uint64(2100)

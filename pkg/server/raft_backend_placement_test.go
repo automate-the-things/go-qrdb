@@ -543,13 +543,15 @@ func TestPlacementInfoSource_DedicatedWAL(t *testing.T) {
 	host, mux := newSharedTestHostWithMux(t)
 	reg := newVolumePooledRegistry(t)
 	fallback := newFakeRaftInfoSource()
+	// The shard really opens its tenant-key WAL, so the tenant resolves to
+	// its registered data root rather than the /pool stand-in.
+	root, _ := registerVolumeTenant(t, reg, "rt")
 	src := &placementRaftInfoSource{store: store, localNodeID: "local:1", fallback: fallback,
-		timeout: placementResolveTimeout, localRootResolver: poolRootResolver}
+		timeout: placementResolveTimeout, localRootResolver: func(context.Context, string) (string, error) { return root, nil }}
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
 		volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
-	root, _ := registerVolumeTenant(t, reg, "rt")
 	fallback.add("rt", "orders", 7777, root)
 	if _, err := f.Services(ctx, "rt", "orders"); err != nil {
 		t.Fatalf("Services: %v", err)

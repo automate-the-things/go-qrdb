@@ -76,21 +76,31 @@ func newRaftReattachFixture(t *testing.T) (*tenant.TenantService, *seal.BarrierR
 
 // newRaftReattachHost builds a single-node, transport-less shared Host for
 // the reattach test.
-func newRaftReattachHost(t *testing.T) *quicraft.Host {
+func newRaftReattachHost(t *testing.T) (*quicraft.Host, *database.MultiplexLogDB) {
 	t.Helper()
 	dir := t.TempDir()
+	// Every tenant Raft group logs to a WAL under its tenant's key (row
+	// 1729), so the host is built on the multiplex qrdbd builds.
+	wal, err := database.NewRaftWAL(database.RaftWALConfig{
+		Dir:           filepath.Join(dir, "wal"),
+		SystemBarrier: newTestSystemBarrier(t).EpochBarrier(),
+	})
+	if err != nil {
+		t.Fatalf("NewRaftWAL: %v", err)
+	}
+	opts := append([]quicraft.HostOption{quicraft.WithoutTransport()}, wal.Options...)
 	host, err := quicraft.NewHost(quicraftconfig.HostConfig{
 		WALDir:        filepath.Join(dir, "wal"),
 		NodeHostDir:   filepath.Join(dir, "nodehost"),
 		RaftAddress:   raftReattachRaftAddr,
 		ListenAddress: raftReattachRaftAddr,
 		DeploymentID:  1,
-	}, quicraft.WithoutTransport(), quicraft.WithoutEncryption())
+	}, opts...)
 	if err != nil {
 		t.Fatalf("NewHost: %v", err)
 	}
 	t.Cleanup(func() { _ = host.Close() })
-	return host
+	return host, wal.Multiplex
 }
 
 // TestReattachRaftTenants_AutoStartsShard_SelfStaysSealed verifies the boot
@@ -137,9 +147,9 @@ func TestReattachRaftTenants_AutoStartsShard_SelfStaysSealed(t *testing.T) {
 		t.Fatalf("SealTenant(rauto): %v", err)
 	}
 
-	host := newRaftReattachHost(t)
+	host, mux := newRaftReattachHost(t)
 	raftReg := NewRaftBackendFactoryFromManager(
-		host, raftReattachReplicaID, raftReattachRaftAddr, reg, mgr, reattachTestLogger())
+		host, raftReattachReplicaID, raftReattachRaftAddr, reg, mgr, reattachTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = raftReg.CloseAll() })
 
 	if err := reattachRaftTenants(ctx, svc, reg, raftReg, mgr, reattachTestLogger()); err != nil {
