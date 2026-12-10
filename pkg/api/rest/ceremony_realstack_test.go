@@ -133,7 +133,7 @@ func newRealReissueStack(t *testing.T, soPIN string) (service.CeremonyServicer, 
 	ca := newRealCeremonyCA(t)
 
 	if _, err := core.Initialize(context.Background(), ca, &ceremony.InitializeOptions{
-		SOPin: soPIN, UserPin: "test-user-pin", Hostname: "db.example.com", AdminGenerate: true,
+		SOPin: pintest.Seal(t, soPIN), UserPin: pintest.Seal(t, "test-user-pin"), Hostname: "db.example.com", AdminGenerate: true,
 	}); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}

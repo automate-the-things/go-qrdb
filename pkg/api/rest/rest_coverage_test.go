@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -35,6 +36,10 @@ type coverageCeremonyService struct {
 	initResult       *service.CeremonyInitResult
 	initErr          error
 	capturedInitOpts *service.CeremonyInitializeOptions
+	// capturedSOPIN and capturedUserPIN read the sealed PINs at call
+	// time: the handler destroys opts once CeremonyInitialize returns.
+	capturedSOPIN    string
+	capturedUserPIN  string
 	statusResult     *service.CeremonyStatusInfo
 	statusErr        error
 	beginErr         error
@@ -64,6 +69,10 @@ func newCoverageCeremonyService() *coverageCeremonyService {
 
 func (m *coverageCeremonyService) CeremonyInitialize(_ context.Context, _ ceremony.CeremonyCA, opts *service.CeremonyInitializeOptions) (*service.CeremonyInitResult, error) {
 	m.capturedInitOpts = opts
+	if opts != nil {
+		m.capturedSOPIN = pintest.String(context.Background(), opts.SOPin)
+		m.capturedUserPIN = pintest.String(context.Background(), opts.UserPin)
+	}
 	return m.initResult, m.initErr
 }
 func (m *coverageCeremonyService) CeremonyStatus(_ context.Context) (*service.CeremonyStatusInfo, error) {

@@ -62,9 +62,9 @@ func TestBarrierService_RekeyStartsAreAudited(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, e.pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
 
-	_, err = e.svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, seal.FactorPolicyAnyEnrolled, svcSOPIN)
+	_, err = e.svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, seal.FactorPolicyAnyEnrolled, pintest.Seal(t, svcSOPIN))
 	require.NoError(t, err)
-	_, err = e.svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "carol", 0, svcSOPIN)
+	_, err = e.svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "carol", 0, pintest.Seal(t, svcSOPIN))
 	require.ErrorIs(t, err, seal.ErrQuorumRoundInProgress)
 
 	starts := rekeyStarts(ring)

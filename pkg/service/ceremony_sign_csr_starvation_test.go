@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
 // TestCeremonySignCSR_CorrectPINIsNotStarved: only failed SO PIN checks
@@ -35,7 +37,7 @@ func TestCeremonySignCSR_CorrectPINIsNotStarved(t *testing.T) {
 	ctx := context.Background()
 	h1, h2 := newSvcHolder(t, "officer-1"), newSvcHolder(t, "officer-2")
 	_, err := svc.CeremonyInitialize(adminCtx(), e.ca, &CeremonyInitializeOptions{
-		SOPin: svcSOPIN, UserPin: pintest.Seal(t, "user-pin-1234"), Threshold: 2, Hostname: "db.example.com", AdminGenerate: true,
+		SOPin: pintest.Seal(t, svcSOPIN), UserPin: pintest.Seal(t, "user-pin-1234"), Threshold: 2, Hostname: "db.example.com", AdminGenerate: true,
 		Officers: []CeremonyOfficerConfig{
 			{Username: h1.name, CSRPEM: string(h1.csr)},
 			{Username: h2.name, CSRPEM: string(h2.csr)},
@@ -44,12 +46,12 @@ func TestCeremonySignCSR_CorrectPINIsNotStarved(t *testing.T) {
 	require.NoError(t, err)
 	for i := 0; i < 30; i++ {
 		// Malformed requests that fail before the PIN is looked at.
-		_, err := svc.CeremonySignCSR(ctx, "", "anything", "csr", "so")
+		_, err := svc.CeremonySignCSR(ctx, "", pintest.Seal(t, "anything"), "csr", "so")
 		require.Error(t, err)
 	}
 	for i := 0; i < 30; i++ {
 		csrPEM := string(newTestOfficerCSR(t, "officer"))
-		if _, err := svc.CeremonySignCSR(ctx, "officer", svcSOPIN, csrPEM, "so"); err != nil {
+		if _, err := svc.CeremonySignCSR(ctx, "officer", pintest.Seal(t, svcSOPIN), csrPEM, "so"); err != nil {
 			t.Fatalf("correct-PIN signing %d: %v", i, err)
 		}
 	}

@@ -57,7 +57,7 @@ func TestProvisionInitializePINs_InitializedRefusedBeforePIN(t *testing.T) {
 	pins := &countingPINs{PINBackend: pintest.NewBackend(t)}
 	require.NoError(t, pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
 	for _, presented := range []string{"wrong-pin-0000", svcSOPIN} {
-		require.ErrorIs(t, ProvisionInitializePINs(ctx, plain, pins, presented, ""), seal.ErrAlreadyInitialized)
+		require.ErrorIs(t, ProvisionInitializePINs(ctx, plain, pins, pintest.Seal(t, presented), nil), seal.ErrAlreadyInitialized)
 	}
 	require.Zero(t, pins.verifies, "the SO PIN must not be compared on an initialized barrier")
 }
@@ -69,10 +69,10 @@ func TestProvisionInitializePINs_UninitializedProvisions(t *testing.T) {
 	e := newHolderSvcEnv(t, 2, 2)
 	plain := NewBarrierService(e.barrier)
 	pins := pintest.NewBackend(t)
-	require.NoError(t, ProvisionInitializePINs(context.Background(), plain, pins, svcSOPIN, "user-pin-1234"))
+	require.NoError(t, ProvisionInitializePINs(context.Background(), plain, pins, pintest.Seal(t, svcSOPIN), pintest.Seal(t, "user-pin-1234")))
 	require.True(t, pins.SOPINSet())
 	require.True(t, pins.UserPINSet())
-	require.ErrorIs(t, ProvisionInitializePINs(context.Background(), plain, pins, "wrong-pin-0000", ""), pin.ErrPINInvalid)
+	require.ErrorIs(t, ProvisionInitializePINs(context.Background(), plain, pins, pintest.Seal(t, "wrong-pin-0000"), pintest.Seal(t, "")), pin.ErrPINInvalid)
 }
 
 // TestProvisionInitializePINs_CeremonyRefusedBeforePIN: a barrier service
@@ -86,13 +86,13 @@ func TestProvisionInitializePINs_CeremonyRefusedBeforePIN(t *testing.T) {
 
 	fresh := pintest.NewBackend(t)
 	var refused *SystemBarrierInitRefusedError
-	require.ErrorAs(t, ProvisionInitializePINs(ctx, e.svc, fresh, svcSOPIN, "user-pin-1234"), &refused)
+	require.ErrorAs(t, ProvisionInitializePINs(ctx, e.svc, fresh, pintest.Seal(t, svcSOPIN), pintest.Seal(t, "user-pin-1234")), &refused)
 	require.False(t, fresh.SOPINSet(), "a refused initialize must not provision the SO PIN")
 	require.False(t, fresh.UserPINSet(), "a refused initialize must not provision the User PIN")
 
 	set := &countingPINs{PINBackend: pintest.NewBackend(t)}
 	require.NoError(t, set.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
-	require.ErrorAs(t, ProvisionInitializePINs(ctx, e.svc, set, "wrong-pin-0000", ""), &refused)
+	require.ErrorAs(t, ProvisionInitializePINs(ctx, e.svc, set, pintest.Seal(t, "wrong-pin-0000"), pintest.Seal(t, "")), &refused)
 	require.Zero(t, set.verifies, "the SO PIN must not be compared on a barrier that refuses initialize")
 }
 
@@ -108,7 +108,7 @@ func (unreadableBarrier) BarrierInitializePrecondition(context.Context) error {
 func TestProvisionInitializePINs_UnreadableFailsClosed(t *testing.T) {
 	pins := &countingPINs{PINBackend: pintest.NewBackend(t)}
 	require.NoError(t, pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, svcSOPIN)))
-	require.ErrorIs(t, ProvisionInitializePINs(context.Background(), unreadableBarrier{}, pins, svcSOPIN, ""), errInitializedRead)
+	require.ErrorIs(t, ProvisionInitializePINs(context.Background(), unreadableBarrier{}, pins, pintest.Seal(t, svcSOPIN), pintest.Seal(t, "")), errInitializedRead)
 	require.Zero(t, pins.verifies)
 }
 

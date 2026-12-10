@@ -247,8 +247,8 @@ func TestHandlers_WipeDecodedPINs(t *testing.T) {
 				assertStatus(t, rec, tc.wantStatus)
 				got := svc.capturedInitOpts
 				if tc.wantReach {
-					if got == nil || got.SOPin != soPIN || got.UserPin != userPIN {
-						t.Fatalf("the ceremony service was handed %+v, want SO %q user %q", got, soPIN, userPIN)
+					if got == nil || svc.capturedSOPIN != soPIN || svc.capturedUserPIN != userPIN {
+						t.Fatalf("the ceremony service was handed SO %q user %q, want SO %q user %q", svc.capturedSOPIN, svc.capturedUserPIN, soPIN, userPIN)
 					}
 				} else if got != nil {
 					t.Fatalf("a refused body reached the ceremony service")
@@ -283,8 +283,8 @@ func TestHandlers_WipeDecodedPINs(t *testing.T) {
 			if leaderSawBody != okBody {
 				t.Fatalf("leader saw body %q, want %q", leaderSawBody, okBody)
 			}
-			if got := svc.capturedInitOpts; got == nil || got.SOPin != soPIN || got.UserPin != userPIN {
-				t.Fatalf("the follower's ceremony service was handed %+v", got)
+			if got := svc.capturedInitOpts; got == nil || svc.capturedSOPIN != soPIN || svc.capturedUserPIN != userPIN {
+				t.Fatalf("the follower's ceremony service was handed SO %q user %q", svc.capturedSOPIN, svc.capturedUserPIN)
 			}
 			assertPINsWiped(t, "ceremony initialize follower", wiped, 2)
 		})

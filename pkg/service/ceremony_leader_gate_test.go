@@ -21,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
 // fakeLeaderChecker is a minimal LeaderChecker test double.

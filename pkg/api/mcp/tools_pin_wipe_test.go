@@ -23,6 +23,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -64,7 +65,7 @@ type capturingMCPHolderSvc struct {
 
 func (c *capturingMCPHolderSvc) BarrierRekeyStart(_ context.Context, _ seal.QuorumDomain, _ int, _ seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
 	c.calls++
-	c.soPIN = soPIN
+	c.soPIN = pintest.String(context.Background(), soPIN)
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -73,7 +74,7 @@ func (c *capturingMCPHolderSvc) BarrierRekeyStart(_ context.Context, _ seal.Quor
 
 func (c *capturingMCPHolderSvc) BarrierOfficerRevoke(_ context.Context, _ seal.QuorumDomain, _ string, _ int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
 	c.calls++
-	c.soPIN = soPIN
+	c.soPIN = pintest.String(context.Background(), soPIN)
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -91,7 +92,7 @@ type capturingMCPCeremonySvc struct {
 
 func (c *capturingMCPCeremonySvc) CeremonyInitialize(_ context.Context, _ ceremony.CeremonyCA, opts *service.CeremonyInitializeOptions) (*service.CeremonyInitResult, error) {
 	c.calls++
-	c.soPIN, c.userPIN = opts.SOPin, opts.UserPin
+	c.soPIN, c.userPIN = pintest.String(context.Background(), opts.SOPin), pintest.String(context.Background(), opts.UserPin)
 	if c.err != nil {
 		return nil, c.err
 	}
