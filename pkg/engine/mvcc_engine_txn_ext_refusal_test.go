@@ -17,12 +17,14 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
 // runExtTxnRaw applies one extended transaction and returns its result and
@@ -246,5 +248,173 @@ func TestMVCC_TxnExtendedUniqueIndex(t *testing.T) {
 		if _, lerr := eng.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte(k)}); lerr == nil {
 			t.Fatalf("%s written by a refused transaction", k)
 		}
+	}
+}
+
+// TestMVCC_TxnExtendedRangeSkipsVectorRecords compares and reads a range
+// spanning the reserved vector namespace: its records are neither compared
+// nor answered.
+func TestMVCC_TxnExtendedRangeSkipsVectorRecords(t *testing.T) {
+	eng, stg := newMVCCEngine(t)
+	defer func() { _ = stg.Close() }()
+	defer func() { _ = eng.Close(context.Background()) }()
+
+	results := make([]sm.Result, 1)
+	create := mustEncodeVector(protocol.EncodeVectorNamespaceCreate(protocol.VectorNamespaceCreateParams{Name: "ns", Dimension: 1}))
+	if err := eng.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: create}}, results); err != nil {
+		t.Fatalf("vector namespace create: %v", err)
+	}
+	if msg, ok := protocol.DecodeAppError(results[0].Data); ok {
+		t.Fatalf("vector namespace create refused: %s", msg)
+	}
+	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(2, []byte("_a"), []byte("v"), 0)})
+
+	_, r := applyExtTxn(t, eng, 3,
+		[][]byte{extCompare(t, "_", "a", extTargetValue, extResultEqual, "v", 0, 0)},
+		[][]byte{extOp(t, protocol.OpMVCCRange, "_", "", "a", 0)},
+		nil,
+	)
+	if !r.Succeeded || len(r.Ops) != 1 || r.Ops[0].Count != 1 || string(r.Ops[0].Kvs[0].Key) != "_a" {
+		t.Fatalf("result = %+v, want the success branch reading _a alone", r)
+	}
+}
+
+// newTxnFaultEngine opens an MVCC engine over stg holding a and b.
+func newTxnFaultEngine(t *testing.T, stg storage.Storage) *MVCCEngine {
+	t.Helper()
+	eng, err := NewMVCCEngine(stg)
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(1, []byte("a"), []byte("va"), 0),
+		mvccPutEntry(2, []byte("b"), []byte("vb"), 0),
+	})
+	return eng
+}
+
+// TestMVCC_TxnExtendedWriteFaultIsFatal fails Update when the storage
+// refuses a write the chosen branch stages, at any depth.
+func TestMVCC_TxnExtendedWriteFaultIsFatal(t *testing.T) {
+	for name, success := range map[string][][]byte{
+		"put":            {extOp(t, protocol.OpMVCCPut, "x", "vx", "", 0)},
+		"delete":         {extOp(t, protocol.OpMVCCDelete, "a", "", "", 0)},
+		"delete-range":   {extOp(t, protocol.OpMVCCDelete, "a", "", "c", protocol.OpFlagPrevKV)},
+		"nested put":     {mustEncode(protocol.EncodeNestedTxn(nil, [][]byte{extOp(t, protocol.OpMVCCPut, "x", "vx", "", 0)}, nil))},
+		"put after read": {extOp(t, protocol.OpMVCCRange, "a", "", "c", 0), extOp(t, protocol.OpMVCCPut, "x", "vx", "", 0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stg := &failingStorage{Storage: newMemoryBacked(t)}
+			eng := newTxnFaultEngine(t, stg)
+			before := mvccRevision(t, eng)
+
+			stg.failBatchSet, stg.failBatchDelete = true, true
+			_, err := runExtTxnRaw(t, eng, 10, nil, success, nil)
+			stg.failBatchSet, stg.failBatchDelete = false, false
+
+			var injected *injectedError
+			if !errors.As(err, &injected) {
+				t.Fatalf("Update = %v, want the injected write fault", err)
+			}
+			if got := mvccRevision(t, eng); got != before {
+				t.Fatalf("revision = %d after a write fault, want %d", got, before)
+			}
+		})
+	}
+}
+
+// TestMVCC_TxnExtendedReadFaultIsFatal fails Update when a read the
+// transaction's plan depends on fails, before anything is staged.
+func TestMVCC_TxnExtendedReadFaultIsFatal(t *testing.T) {
+	cases := map[string]struct {
+		compares, success [][]byte
+	}{
+		"compare": {
+			compares: [][]byte{extCompare(t, "a", "", extTargetValue, extResultEqual, "va", 0, 0)},
+		},
+		"range compare": {
+			compares: [][]byte{extCompare(t, "a", "c", extTargetVersion, extResultGreater, "", 0, 0)},
+		},
+		"nested compare": {
+			success: [][]byte{mustEncode(protocol.EncodeNestedTxn(
+				[][]byte{extCompare(t, "a", "", extTargetValue, extResultEqual, "va", 0, 0)}, nil, nil))},
+		},
+		"delete": {
+			success: [][]byte{extOp(t, protocol.OpMVCCDelete, "a", "", "", 0)},
+		},
+		"delete-range": {
+			success: [][]byte{extOp(t, protocol.OpMVCCDelete, "a", "", "c", 0)},
+		},
+		"range": {
+			success: [][]byte{extOp(t, protocol.OpMVCCRange, "a", "", "c", 0)},
+		},
+		"prev_kv put": {
+			success: [][]byte{extOp(t, protocol.OpMVCCPut, "a", "va2", "", protocol.OpFlagPrevKV)},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			stg := &mvccReadFaultStorage{Storage: newMemoryBacked(t)}
+			eng := newTxnFaultEngine(t, stg)
+
+			stg.armed = true
+			_, err := runExtTxnRaw(t, eng, 10, c.compares, c.success, nil)
+			stg.armed = false
+
+			if !errors.Is(err, errMVCCReadFault) {
+				t.Fatalf("Update = %v, want the read fault propagated", err)
+			}
+		})
+	}
+}
+
+// TestMVCC_LegacyTxnRefusals refuses a legacy transaction naming a reserved
+// compare key, an op this engine cannot run or a lease that does not exist,
+// writing nothing.
+func TestMVCC_LegacyTxnRefusals(t *testing.T) {
+	eng, stg := newMVCCEngine(t)
+	defer func() { _ = stg.Close() }()
+	defer func() { _ = eng.Close(context.Background()) }()
+	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(1, []byte("a"), []byte("va"), 0)})
+
+	put := mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte("written"), []byte("v"), nil, 0))
+	cases := map[string]struct {
+		compares, success [][]byte
+	}{
+		"reserved compare key": {
+			compares: [][]byte{mustEncode(protocol.EncodeCompare([]byte("\x00sys"), byte(service.CompareVersion), byte(service.CompareEqual), nil, 0, 0, 0))},
+			success:  [][]byte{put},
+		},
+		"reserved op key": {
+			success: [][]byte{put, mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte("\x00sys"), []byte("v"), nil, 0))},
+		},
+		"unknown op type": {
+			success: [][]byte{put, mustEncode(protocol.EncodeOp(0xEE, []byte("k"), []byte("v"), nil, 0))},
+		},
+		"put under a lease that does not exist": {
+			success: [][]byte{put, mustEncode(protocol.EncodeOp(protocol.OpMVCCPut, []byte("l"), []byte("v"), nil, 999))},
+		},
+	}
+	index := uint64(1)
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			index++
+			before := mvccRevision(t, eng)
+			results := make([]sm.Result, 1)
+			cmd := mustEncode(protocol.EncodeTransaction(c.compares, c.success, nil))
+			err := eng.Update(context.Background(), []sm.Entry{{Index: index, Cmd: cmd}}, results)
+			if err == nil {
+				if _, ok := protocol.DecodeAppError(results[0].Data); !ok {
+					t.Fatalf("result %x is neither an error nor an application error", results[0].Data)
+				}
+			}
+			if got := mvccRevision(t, eng); got != before {
+				t.Fatalf("revision = %d, want %d", got, before)
+			}
+			if _, lerr := eng.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte("written")}); lerr == nil {
+				t.Fatal("a refused transaction wrote its put")
+			}
+		})
 	}
 }
