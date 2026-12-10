@@ -28,7 +28,7 @@ the provider's creator is not run, and no catalog record or data directory is
 left; no error carries a credential value.
 `pkg/database` does not link the engine: the opener and the settings
 validator are wired with
-`database.NewEmbeddedBackendFactory(database.WithObjectStorage(objstoredb.Open), database.WithObjectStorageValidator(objstoredb.ValidateSettings), database.WithObjectStorageNamespace(objstoredb.Namespace))`
+`database.NewEmbeddedBackendFactory(database.WithObjectStorage(objstoredb.Open), database.WithObjectStorageValidator(objstoredb.ValidateSettings), database.WithObjectStorageNamespace(objstoredb.Namespace), database.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld))`
 (`objstoredb.NewBackendFactory`), which `qrdbd` and the server lifecycle do.
 `objstoredb.Open` opens each database as the owner of its provider namespace
 (`objstore.WithOwner`), so a second database on the same bucket or path fails
@@ -43,6 +43,13 @@ dropped and re-created holds the dropped incarnation's namespace, and without
 it (a lean embedder, or a Go SDK node without
 `node.WithObjectStorageNamespace(objstoredb.Namespace)`) such a release stays
 pending rather than guessed.
+The owner-marker check, `objstoredb.OwnerMarkerHeld`, tells the release of a
+dropped database whether its namespace still holds that database's owner
+marker; without it (a lean embedder, or a Go SDK node without
+`node.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld)`) the release
+fails with `database.ErrObjectStorageMarkerCheckUnknown` on every drop and
+retry, so the owner marker, the release entry and the namespace claim stay and
+the name cannot be created again on that namespace.
 `Manager.Create` runs the validator on a database's `objstore` block, whatever
 its backend, before the catalog write, so an inline credential
 (`database.ObjstoreCredentialSettingError`) never reaches the replicated
@@ -50,7 +57,9 @@ catalog record. A lean embedder — `pkg/database` or the Go SDK node without
 the seam — refuses such a database, and any `objstore` block, with
 `database.ObjectStorageNotWiredError`; a Go SDK standalone node serves it
 when built with `node.WithObjectStorage(objstoredb.Open)` and
-`node.WithObjectStorageValidator(objstoredb.ValidateSettings)`. A node running under the seal
+`node.WithObjectStorageValidator(objstoredb.ValidateSettings)`, and releases
+it on drop with `node.WithObjectStorageNamespace(objstoredb.Namespace)` and
+`node.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld)`. A node running under the seal
 refuses such a database at create (`database.SealedNodeBackendError`),
 opener or not: the barrier never reaches that provider's objects (a
 database with no `objstore` block is served from the node's provider, sealed
