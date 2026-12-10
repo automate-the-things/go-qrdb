@@ -17,7 +17,6 @@ package service
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -28,8 +27,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // ---------------------------------------------------------------------------
@@ -48,6 +48,7 @@ import (
 type factorTenantHarness struct {
 	shared  *kvstore.MemoryKVStore
 	tenants tenant.TenantServicer
+	reg     *seal.BarrierRegistry
 	res     tenant.StoreResolver
 	svc     UserAuthFactorServicer
 }
@@ -57,24 +58,12 @@ type factorTenantHarness struct {
 func newFactorTenantHarness(t *testing.T, tenantIDs ...string) *factorTenantHarness {
 	t.Helper()
 	shared := kvstore.NewMemoryKVStore()
-	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("NewKVTenantService: %v", err)
-	}
-	for _, id := range tenantIDs {
-		if _, err := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
-			t.Fatalf("CreateTenant(%s): %v", id, err)
-		}
-	}
-	res, err := tenant.NewStoreResolver(shared, nil, tenants)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
+	tenants, reg, res := barrierTenantsWithRegistry(t, shared, tenantIDs...)
 	svc, err := NewRoutingUserAuthFactorService(RoutingUserAuthFactorServiceConfig{Resolver: res})
 	if err != nil {
 		t.Fatalf("NewRoutingUserAuthFactorService: %v", err)
 	}
-	return &factorTenantHarness{shared: shared, tenants: tenants, res: res, svc: svc}
+	return &factorTenantHarness{shared: shared, tenants: tenants, reg: reg, res: res, svc: svc}
 }
 
 // ctxFor returns a context bound to the named tenant.
@@ -131,16 +120,22 @@ func TestRoutedFactorKeysCarryTheTenantNamespace(t *testing.T) {
 		t.Fatalf("Add: %v", err)
 	}
 
-	want := tenant.IdentityNamespace("acme") + userFactorPrimaryPrefix + "factor-ns"
-	if v, err := h.shared.Get(context.Background(), want); err != nil || len(v) == 0 {
-		t.Fatalf("no record at %q (err=%v)", want, err)
-	}
-	flat, err := h.shared.List(context.Background(), userFactorPrimaryPrefix)
+	home, err := h.res.Resolve(ctxFor("acme"), "acme")
 	if err != nil {
-		t.Fatalf("List: %v", err)
+		t.Fatalf("Resolve(acme): %v", err)
 	}
-	if len(flat) != 0 {
-		t.Fatalf("routed Add wrote %d record(s) at the untenanted root: %v", len(flat), flat)
+	want := userFactorPrimaryPrefix + "factor-ns"
+	if v, err := home.Get(context.Background(), want); err != nil || len(v) == 0 {
+		t.Fatalf("no record at %q in acme's own store (err=%v)", want, err)
+	}
+	for _, prefix := range []string{userFactorPrimaryPrefix, tenant.IdentityNamespace("acme")} {
+		leaked, err := h.shared.List(context.Background(), prefix)
+		if err != nil {
+			t.Fatalf("List(%q): %v", prefix, err)
+		}
+		if len(leaked) != 0 {
+			t.Fatalf("routed Add wrote %d record(s) under %q in the shared store: %v", len(leaked), prefix, leaked)
+		}
 	}
 }
 
@@ -444,38 +439,39 @@ func factorIDs(factors []*auth.AuthFactor) string {
 // Routing by the USER id the call names
 // ---------------------------------------------------------------------------
 
-// TestRoutedFactorEnrolmentFollowsTheUsersTenant asserts an enrolment lands in
-// the tenant that OWNS the user, not in whatever tenant the enrolling context
-// happened to name.
-//
-// This is what keeps the sequencing safe. Enrolment for a user is performed by
-// a composer out of this repository, on a context whose tenant binding is its
-// own business; if the record landed there, the login that follows — begun
-// under the USER's tenant — would find nothing, and the failure would look
-// like a bad credential rather than a misplaced record.
+// TestRoutedFactorEnrolmentFollowsTheUsersTenant asserts an enrolment by a
+// context naming no tenant never lands in an isolated tenant's store: the
+// owning tenant's claim is in its own home, so the system index has nothing
+// to route by, and the record stays with the caller. A composer that enrols
+// for an isolated tenant's user does so on that tenant's context.
 func TestRoutedFactorEnrolmentFollowsTheUsersTenant(t *testing.T) {
 	h := newFactorTenantHarness(t, "acme", "globex")
 	owners, err := tenant.NewResolvedIdentityIndex(h.res)
 	if err != nil {
 		t.Fatalf("NewResolvedIdentityIndex: %v", err)
 	}
+	// acme is isolated (ruling 1897): its claim lives in its own home, and
+	// the system index never names it.
 	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(55), "acme"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-
-	cred := []byte("enrolled-without-a-tenant-context")
-	// A privileged (system) context naming no tenant of its own is refused
-	// the same as any other foreign-tenant caller: the system-tenant lift
-	// was removed (owner ruling, 2026-10-01). Routing to the owning tenant
-	// happens only for a caller already admitted to reach it.
-	err = h.svc.Add(context.Background(), 55, mtlsFactor("owner-routed", 55, cred))
-	var denied *tenant.CrossTenantDeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("Add = %v, want *tenant.CrossTenantDeniedError", err)
+	if claim, ok, err := owners.Lookup(context.Background(), tenant.IdentityUser, tenant.IdentityID(55)); err != nil || ok {
+		t.Fatalf("system index Lookup = %+v, %v, %v; want no claim for an isolated tenant's user", claim, ok, err)
 	}
 
+	cred := []byte("enrolled-without-a-tenant-context")
+	// A privileged (system) context naming no tenant of its own does not
+	// reach acme: the system-tenant lift was removed (owner ruling,
+	// 2026-10-01), and with no claim to follow the enrolment stays in the
+	// caller's own tenant.
+	if err := h.svc.Add(context.Background(), 55, mtlsFactor("owner-routed", 55, cred)); err != nil {
+		t.Fatalf("Add under the system tenant: %v", err)
+	}
 	if _, err := h.svc.LookupByCredentialKey(ctxFor("acme"), auth.AuthFactorMTLS, cred); err == nil {
-		t.Fatal("a refused enrolment must not resolve from the owning tenant")
+		t.Fatal("a system-context enrolment resolved from acme")
+	}
+	if _, err := h.svc.LookupByCredentialKey(context.Background(), auth.AuthFactorMTLS, cred); err != nil {
+		t.Fatalf("the enrolment does not resolve in the system tenant that made it: %v", err)
 	}
 }
 
@@ -489,7 +485,11 @@ func TestRoutedFactorEnrolmentRefusesAnotherTenantsUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewResolvedIdentityIndex: %v", err)
 	}
-	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(66), "acme"); err != nil {
+	// Every customer tenant is isolated (ruling 1897), so its users are
+	// claimed in its own home and never in the system index; the system
+	// tenant's users are the ones the index names. A customer tenant
+	// enrolling a credential for one of them is the cross-tenant write.
+	if _, err := owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(66), tenantid.System); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -499,7 +499,7 @@ func TestRoutedFactorEnrolmentRefusesAnotherTenantsUser(t *testing.T) {
 	if !errors.As(err, &denied) {
 		t.Fatalf("want *tenant.CrossTenantDeniedError, got %T: %v", err, err)
 	}
-	for _, tenantID := range []string{"acme", "globex"} {
+	for _, tenantID := range []string{tenantid.System, "acme", "globex"} {
 		if _, err := h.svc.LookupByCredentialKey(ctxFor(tenantID), auth.AuthFactorMTLS, cred); err == nil {
 			t.Fatalf("the refused enrolment is resolvable under %s", tenantID)
 		}
