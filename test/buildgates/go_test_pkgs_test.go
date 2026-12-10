@@ -168,8 +168,8 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		if !strings.Contains(out, "leg tenant runs none of GO_TEST_PKGS") {
 			t.Errorf("scoped coverage-leg tenant did not report running nothing:\n%s", out)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "leg-tenant.out")); !os.IsNotExist(err) {
-			t.Errorf("scoped coverage-leg tenant wrote a profile (stat err %v)", err)
+		if got, err := os.ReadFile(filepath.Join(dir, "leg-tenant.out")); err != nil || string(got) != "mode: atomic\n" {
+			t.Errorf("scoped coverage-leg tenant profile = %q (err %v), want its mode line alone", got, err)
 		}
 	})
 
@@ -181,12 +181,24 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 
 		errclass := "github.com/jeremyhahn/go-qrdb/pkg/api/errclass/errclass.go:1.1,9.2 10 "
-		merge := func(count string, extra ...string) (string, error) {
+		legs := strings.Fields(mustMake(t, exec.Command("make", "-s", "print-coverage-legs")))
+		// writeLegs writes every leg's profile as a scoped coverage-leg would: api-keys measures
+		// errclass with the given count (unless count is empty), each other leg ran nothing.
+		writeLegs := func(count string) string {
 			dir := freshCoverDir(t)
-			profile := "mode: atomic\n" + errclass + count + "\n"
-			if err := os.WriteFile(filepath.Join(dir, "leg-api-keys.out"), []byte(profile), 0o600); err != nil {
-				t.Fatal(err)
+			for _, leg := range legs {
+				profile := "mode: atomic\n"
+				if leg == "api-keys" && count != "" {
+					profile += errclass + count + "\n"
+				}
+				if err := os.WriteFile(filepath.Join(dir, "leg-"+leg+".out"), []byte(profile), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
+			return dir
+		}
+		merge := func(count string, extra ...string) (string, error) {
+			writeLegs(count)
 			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), extra...)
 		}
 
@@ -211,11 +223,19 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 			t.Errorf("scoped coverage-merge passed errclass at 0%% coverage, below its floor:\n%s", out)
 		}
 
-		if out, err := merge("1"); err == nil || !strings.Contains(out, "did not pass") {
-			t.Errorf("unset: coverage-merge passed with only one leg's profile (err %v):\n%s", err, out)
+		if out, err := merge("1"); err == nil {
+			t.Errorf("unset: coverage-merge passed a profile of errclass alone against the whole baseline:\n%s", out)
 		}
 
-		freshCoverDir(t)
+		dir := writeLegs("1")
+		if err := os.Remove(filepath.Join(dir, "leg-tenant.out")); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped); err == nil || !strings.Contains(out, "did not pass") {
+			t.Errorf("scoped: coverage-merge passed without leg tenant's profile (err %v):\n%s", err, out)
+		}
+
+		writeLegs("")
 		out := mustMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped)
 		if !strings.Contains(out, "nothing to gate") {
 			t.Errorf("scoped coverage-merge with no leg profile did not report nothing to gate:\n%s", out)

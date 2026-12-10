@@ -1337,7 +1337,7 @@ print-coverage-subprocess-scope:
 	printf '%s\n' "$$sub" | grep -xF -e "$$sel" || true
 
 # coverage-leg runs one leg under -race and writes its profile. With GO_TEST_PKGS set, a leg that
-# runs none of its packages writes no profile and succeeds.
+# runs none of its packages writes a profile of the mode line alone and succeeds.
 .PHONY: coverage-leg
 coverage-leg: | _cover-dir
 	@$(call unit-leg-check,$(COVER_LEG),COVER_LEG)
@@ -1346,7 +1346,7 @@ coverage-leg: | _cover-dir
 	sub=$(if $(filter rest,$(COVER_LEG)),$(if $(strip $(GO_TEST_PKGS)),$$($(MAKE) -s --no-print-directory print-coverage-subprocess-scope),all)); \
 	out=$(CURDIR)/$(COVER_DIR)/leg-$(COVER_LEG).out; \
 	rm -f "$$out" "$$out.part"; \
-	$(if $(strip $(GO_TEST_PKGS)),if [ -z "$$pkgs$$sub" ]; then echo "coverage-leg: leg $(COVER_LEG) runs none of GO_TEST_PKGS; nothing to run"; exit 0; fi,if [ -z "$$pkgs" ]; then echo "coverage-leg: leg $(COVER_LEG) names no package" >&2; exit 1; fi); \
+	$(if $(strip $(GO_TEST_PKGS)),if [ -z "$$pkgs$$sub" ]; then printf 'mode: atomic\n' > "$$out"; echo "coverage-leg: leg $(COVER_LEG) runs none of GO_TEST_PKGS; nothing to run"; exit 0; fi,if [ -z "$$pkgs" ]; then echo "coverage-leg: leg $(COVER_LEG) names no package" >&2; exit 1; fi); \
 	sub_rc=0; \
 	if [ -n "$$sub" ]; then \
 		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
@@ -1360,13 +1360,12 @@ coverage-leg: | _cover-dir
 	mv "$$out.part" "$$out"
 
 # COVERAGE_CONCAT joins the leg profiles into total.out after checking each. With GO_TEST_PKGS set,
-# a leg without a profile ran none of the packages and is left out.
+# a leg that ran none of the packages has a profile of its mode line alone.
 define COVERAGE_CONCAT
 	set -e; mode=; \
 	rm -f $(COVER_DIR)/total.out $(COVER_DIR)/total.out.part; \
 	for l in $(COVER_LEGS); do \
 		f=$(COVER_DIR)/leg-$$l.out; \
-		$(if $(strip $(GO_TEST_PKGS)),if [ ! -e "$$f" ]; then echo "coverage-merge: leg $$l ran none of GO_TEST_PKGS"; continue; fi;) \
 		if [ ! -s "$$f" ]; then echo "coverage-merge: $$f is missing or empty: leg $$l did not pass" >&2; exit 1; fi; \
 		m=$$(head -1 "$$f"); \
 		case "$$m" in "mode: "*) ;; *) echo "coverage-merge: $$f has no mode header" >&2; exit 1 ;; esac; \
@@ -1374,7 +1373,7 @@ define COVERAGE_CONCAT
 		elif [ "$$m" != "$$mode" ]; then echo "coverage-merge: $$f is '$$m', not '$$mode'" >&2; exit 1; fi; \
 		tail -n +2 "$$f" >> $(COVER_DIR)/total.out.part; \
 	done; \
-	$(if $(strip $(GO_TEST_PKGS)),if [ -z "$$mode" ]; then echo "coverage-merge: no leg ran a package of GO_TEST_PKGS; nothing to gate"; exit 0; fi;) \
+	$(if $(strip $(GO_TEST_PKGS)),if [ "$$(wc -l < $(COVER_DIR)/total.out.part)" -le 1 ]; then rm -f $(COVER_DIR)/total.out.part; echo "coverage-merge: no leg ran a package of GO_TEST_PKGS; nothing to gate"; exit 0; fi;) \
 	mv $(COVER_DIR)/total.out.part $(COVER_DIR)/total.out
 endef
 
