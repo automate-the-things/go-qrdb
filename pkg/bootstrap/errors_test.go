@@ -88,16 +88,16 @@ func TestProvisionTenant_MissingLoggerRejected(t *testing.T) {
 // path.
 func TestProvisionTenant_RoleSeedErrorWrapped(t *testing.T) {
 	sentinel := errors.New("role write failed")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	_, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{createErr: sentinel},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	var want *TenantAdminRoleCreationError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminRoleCreationError", err)
@@ -111,16 +111,16 @@ func TestProvisionTenant_RoleSeedErrorWrapped(t *testing.T) {
 // creation error path.
 func TestProvisionTenant_AdminUserErrorWrapped(t *testing.T) {
 	sentinel := errors.New("user write failed")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	_, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{createErr: sentinel}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	var want *TenantAdminUserCreationError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminUserCreationError", err)
@@ -138,11 +138,11 @@ func TestProvisionTenant_CertErrorWrapped(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: &fakeSignerErr{err: sentinel}, Binder: &fakeBinder{}, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var want *TenantAdminCertError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminCertError", err)
@@ -159,11 +159,11 @@ func TestProvisionTenant_InvalidCertPEMWrapped(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: []byte("not a pem")}, Binder: &fakeBinder{}, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var want *TenantAdminCertError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminCertError", err)

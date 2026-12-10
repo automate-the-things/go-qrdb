@@ -638,21 +638,19 @@ func TestProvisionTenant_CreatesTenantAdminAndBindsCert(t *testing.T) {
 	signer := &fakeSigner{cert: certPEM}
 	binder := &fakeBinder{}
 
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	result, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		DisplayName: "Acme Corp",
-		// Isolation pinned to prefix: barrier/volume/raft isolation keeps IAM
-		// behind the tenant's own barrier (tenant.IAMBehindTenantBarrier), so
-		// cert-mode provisioning for one of those takes the pending-admin
-		// path (provisionPendingAdmin) and creates no role or user at all --
-		// covered by its own tests. This test is about the direct path.
+		// A barrier tenant's IAM sits behind its own barrier: provisioning
+		// records the admin as pending and the completion (run when the
+		// barrier is usable) seeds the roles, creates and binds the admin.
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: roles,
 		Signer: signer, Binder: binder, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
@@ -663,7 +661,7 @@ func TestProvisionTenant_CreatesTenantAdminAndBindsCert(t *testing.T) {
 	}
 	tc := tenants.createCalls[0]
 	if tc.id != "acme" || tc.name != "Acme Corp" || tc.isolationType != tenant.IsolationBarrier {
-		t.Errorf("tenant create = %+v, want acme/Acme Corp/prefix", tc)
+		t.Errorf("tenant create = %+v, want acme/Acme Corp/barrier", tc)
 	}
 
 	// Tenant-scoped roles seeded.
@@ -705,8 +703,8 @@ func TestProvisionTenant_CreatesTenantAdminAndBindsCert(t *testing.T) {
 	if binder.userID == 0 {
 		t.Errorf("bound userID = %d, want non-zero", binder.userID)
 	}
-	if result.AdminUserID == 0 {
-		t.Errorf("AdminUserID = %d, want non-zero", result.AdminUserID)
+	if binder.userID != users.nextID {
+		t.Errorf("bound userID = %d, want the created admin's %d", binder.userID, users.nextID)
 	}
 
 	// Cert mode creates the admin active, not pending.
@@ -716,8 +714,8 @@ func TestProvisionTenant_CreatesTenantAdminAndBindsCert(t *testing.T) {
 	if result.AdminPending {
 		t.Error("result.AdminPending = true in cert mode, want false")
 	}
-	if result.AdminRoleID != wantRoleID {
-		t.Errorf("result.AdminRoleID = %q, want %q", result.AdminRoleID, wantRoleID)
+	if !result.AdminAwaitsBarrierInit {
+		t.Error("result.AdminAwaitsBarrierInit = false, want the admin completed behind the barrier")
 	}
 }
 
@@ -804,15 +802,15 @@ func TestProvisionTenant_CSRSignPathKeepsAdminKey(t *testing.T) {
 	signer := &fakeSigner{cert: certPEM}
 	binder := &fakeBinder{}
 
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	result, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: signer, Binder: binder, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
@@ -1336,12 +1334,12 @@ func TestProvisionTenant_TenantCreateErrorWrapped(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{createErr: sentinel}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	var want *TenantRecordCreationError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantRecordCreationError", err)
@@ -1359,22 +1357,29 @@ func TestProvisionTenant_IdempotentReRun(t *testing.T) {
 	}}
 	users := &fakeUsers{exists: true}
 	signer := &fakeSigner{cert: realCertPEM(t)}
-
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	cfg := TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}
+	deps := withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: roles,
 		Signer: signer, Binder: &fakeBinder{}, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
 	})
+	// The first run records the admin (pending, behind the barrier).
+	if _, err := ProvisionTenant(context.Background(), cfg, deps); err != nil {
+		t.Fatalf("ProvisionTenant (first run): %v", err)
+	}
+	signs := signer.called.Load()
+
+	result, err := ProvisionTenant(context.Background(), cfg, deps)
 	if err != nil {
 		t.Fatalf("ProvisionTenant (idempotent): %v", err)
 	}
-	// Admin already existed -> no cert rotation.
-	if signer.called.Load() != 0 {
-		t.Errorf("SignAdminCSR called %d times on idempotent re-run, want 0", signer.called.Load())
+	// Admin already recorded -> no cert rotation.
+	if signer.called.Load() != signs {
+		t.Errorf("SignAdminCSR called %d more times on idempotent re-run, want 0", signer.called.Load()-signs)
 	}
 	if result.AdminCertPEM != nil {
 		t.Error("AdminCertPEM set on idempotent re-run; want nil (no rotation)")
@@ -1397,17 +1402,21 @@ func TestProvisionTenant_RoleIDCollisionVerifiedIdempotent(t *testing.T) {
 		role.SystemRoleID("acme", role.RoleNameUser):     true,
 		role.SystemRoleID("acme", role.RoleNameAuditor):  true,
 	}}
-	users := &fakeUsers{exists: true}
+	// The admin exists too: the completion adopts the account that holds
+	// the tenant's admin role.
+	users := &fakeUsersWithLookup{fakeUsers: fakeUsers{exists: true}, lookupUser: &user.User{
+		ID: 7, Username: "admin", TenantID: "acme", RoleIDs: []string{role.SystemRoleID("acme", role.RoleNameAdmin)},
+	}}
 
-	if _, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	if _, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: roles,
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{}, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("ProvisionTenant (id-collision, verified identical): %v", err)
 	}
 }
@@ -1426,15 +1435,15 @@ func TestProvisionTenant_RoleCollisionMismatchFails(t *testing.T) {
 		{"id collision", &fakeRoles{mismatch: true, existsByID: map[string]bool{role.SystemRoleID("acme", role.RoleNameSO): true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+			_, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 				TenantID:    "acme",
 				Isolation:   tenant.IsolationBarrier,
 				AdminCSRPEM: validAdminCSR(t),
-			}, Dependencies{
+			}, withPendingAdmins(Dependencies{
 				Tenants: &fakeTenants{createAlreadyErr: true}, Users: &fakeUsers{exists: true}, Roles: tc.roles,
 				Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{}, Logger: discardLogger(),
 				TrustDomain: onboardingTrustDomain,
-			})
+			}))
 			var want *TenantAdminRoleCreationError
 			if !errors.As(err, &want) {
 				t.Fatalf("err = %v, want *TenantAdminRoleCreationError", err)
@@ -1811,11 +1820,11 @@ func TestEnrollAdminCert_SignerError(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: signer, Binder: &fakeBinder{}, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var want *TenantAdminCertError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminCertError", err)
@@ -1835,11 +1844,11 @@ func TestEnrollAdminCert_SignerReturnsEmptyCert(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: signer, Binder: &fakeBinder{}, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var want *TenantAdminCertError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminCertError", err)
@@ -1853,15 +1862,15 @@ func TestEnrollAdminCert_BinderError(t *testing.T) {
 	signer := &fakeSigner{cert: certPEM}
 	binder := &fakeBinder{err: sentinel}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	_, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: signer, Binder: binder, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var want *TenantAdminCertError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminCertError", err)
@@ -1886,11 +1895,11 @@ func TestSPKIThumbprintFromCertPEM_BadDER(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: signer, Binder: &fakeBinder{}, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var want *TenantAdminCertError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *TenantAdminCertError", err)

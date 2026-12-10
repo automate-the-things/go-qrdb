@@ -45,12 +45,12 @@ func TestProvisionTenant_EnsuresHomeBeforeFirstRecord(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Homes:       homes, Logger: discardLogger(),
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
@@ -74,12 +74,12 @@ func TestProvisionTenant_HomeFailureStopsProvisioning(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: roles,
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Homes:       homes, Logger: discardLogger(),
-	})
+	}))
 	var want *TenantHomeProvisionError
 	if !errors.As(err, &want) || !errors.Is(err, homeErr) {
 		t.Fatalf("err = %v, want *TenantHomeProvisionError wrapping the home error", err)

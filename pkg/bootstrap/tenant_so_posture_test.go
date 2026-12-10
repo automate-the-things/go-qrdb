@@ -29,10 +29,10 @@ func TestProvisionTenant_SO_StandardPostureTheAdminIsTheSO(t *testing.T) {
 	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: csr,
 		SO: &firstboot.SOConfig{Username: "Admin", CSRPEM: csr, PIN: sealedPIN(t, "so-pin-1234")},
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
 		TrustDomain: onboardingTrustDomain, SOPINs: pins, Logger: discardLogger(),
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
