@@ -218,6 +218,7 @@ type RebalanceService struct {
 	keyDeliverer   RebalanceKeyDeliverer
 	barrierLookup  RebalanceBarrierLookup
 	moveFence      MoveFence
+	replicaFilter  placement.ReplicaFilter
 	selfNodeID     string
 	raftHost       RaftHost
 	logger         *slog.Logger
@@ -496,6 +497,11 @@ func (s *RebalanceService) ExecuteRebalance(ctx context.Context, plan *Rebalance
 	if err != nil {
 		return nil, &RebalancePlacementReadError{Err: err}
 	}
+	// With a serving-set filter and no placement table, every tenant group
+	// would take the generic path and escape the filter: refuse the plan.
+	if s.replicaFilter != nil && s.placementStore == nil {
+		return nil, &RebalancePlacementReadError{Err: &RebalanceNoPlacementTableError{}}
+	}
 
 	for _, move := range plan.Moves {
 		// Dedicated-tenant path.
@@ -690,6 +696,14 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 			TenantID: p.TenantID,
 			Step:     "dropping",
 			Err:      &database.DroppingError{Name: p.Database, TenantID: p.TenantID},
+		}
+	}
+
+	// Step -0.75: the destination must be a node the tenant's serving set
+	// admits (go-qrdb#2210), checked before any membership change.
+	if s.replicaFilter != nil {
+		if err := s.replicaFilter(p.TenantID, p.ShardID, move.ToNode); err != nil {
+			return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "serving-set", Err: err}
 		}
 	}
 

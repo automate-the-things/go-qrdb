@@ -86,6 +86,16 @@ func WithRebalanceMoveFence(fence MoveFence) RebalanceServiceOption {
 	return func(r *RebalanceService) { r.moveFence = fence }
 }
 
+// WithRebalanceReplicaFilter installs the placement filter a MOVE
+// destination must pass, the one the scheduler applies to create and scale
+// (the serving-set filter, go-qrdb#2210): a refused destination fails the
+// move with the filter's typed error before any membership change. With a
+// filter installed and no placement table wired, ExecuteRebalance refuses
+// the plan, since a tenant's group could not be told from a generic shard.
+func WithRebalanceReplicaFilter(filter placement.ReplicaFilter) RebalanceServiceOption {
+	return func(r *RebalanceService) { r.replicaFilter = filter }
+}
+
 // WithRebalanceSelfNodeID sets the local Raft node ID. DistributeTenantKey
 // skips any replica whose NodeID matches selfNodeID so the leader never ships
 // the key to itself.

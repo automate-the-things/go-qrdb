@@ -81,6 +81,17 @@ func (e *RebalancePlacementReadError) Unwrap() error {
 	return e.Err
 }
 
+// RebalanceNoPlacementTableError is the cause of a RebalancePlacementReadError
+// when a serving-set filter is installed but no placement table is wired:
+// without the table a tenant's group cannot be told from a generic shard, so
+// its MOVE would escape the filter (go-qrdb#2210).
+type RebalanceNoPlacementTableError struct{}
+
+// Error implements error.
+func (*RebalanceNoPlacementTableError) Error() string {
+	return "service: rebalance: a serving-set filter is installed but no placement table is wired"
+}
+
 // RebalanceMoveError is returned when a single dedicated-tenant shard MOVE
 // fails during ExecuteRebalance. It carries the shard, the tenant whose group
 // was being moved, the name of the step that failed, and the underlying cause.
