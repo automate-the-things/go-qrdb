@@ -171,9 +171,10 @@ func buildQuotaStack(t *testing.T, store *fakeTenantStore) (*restServiceRegistry
 	dbReg := NewDatabaseServiceRegistry("default")
 	dbReg.Register("default", &DatabaseServices{KV: newMockKVService()})
 
+	// The barrier tenant acme keeps its databases in its own home.
+	homeOpts, _ := testHomeOptions(t, "acme")
 	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System,
-		WithTenantServicer(store),
-		withQuotaAccountant(acct),
+		append([]RESTRegistryOption{WithTenantServicer(store), withQuotaAccountant(acct)}, homeOpts...)...,
 	).(*restServiceRegistry)
 
 	rec, err := quota.NewReconciler(quota.ReconcilerConfig{
