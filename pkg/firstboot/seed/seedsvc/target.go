@@ -16,6 +16,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -31,6 +32,7 @@ type Onboarder interface {
 // tenant-undo feature is active, where a deletion retires it for good.
 type Tenants interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	ListTenants(ctx context.Context) ([]tenant.TenantInfo, error)
 	tenant.CreateUndoer
 }
 
@@ -183,6 +185,23 @@ func (t *Target) EnsureDatabase(ctx context.Context, tenantID string, d seed.Dat
 }
 
 // Remove implements seed.Target. An absent item is removed already.
+// InitialisedTenants returns every tenant the node serves other than the
+// system tenant, so that seed.Apply refuses a seed presented to a cluster
+// that was initialised without one.
+func (t *Target) InitialisedTenants(ctx context.Context) ([]string, error) {
+	infos, err := t.Tenants.ListTenants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, info := range infos {
+		if info.ID != tenantid.System {
+			ids = append(ids, info.ID)
+		}
+	}
+	return ids, nil
+}
+
 func (t *Target) Remove(ctx context.Context, it seed.Item) error {
 	switch it.Kind {
 	case seed.KindTenant:
@@ -229,8 +248,16 @@ func (t *Target) Remove(ctx context.Context, it seed.Item) error {
 		_, err = t.Users.UpdateUser(ctx, &user.UpdateUserRequest{ID: u.ID, RoleIDs: ids})
 		return err
 	case seed.KindDatabase:
-		err := t.Databases.DropForTenant(tenant.WithTenantID(ctx, it.Tenant), it.Name)
+		ctx = tenant.WithTenantID(ctx, it.Tenant)
+		// A step that failed may never have created its database; only an
+		// existing one is dropped.
 		var notFound *database.NotFoundError
+		if _, err := t.Databases.GetForTenant(ctx, it.Name); errors.As(err, &notFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		err := t.Databases.DropForTenant(ctx, it.Name)
 		if err != nil && !errors.As(err, &notFound) {
 			return err
 		}

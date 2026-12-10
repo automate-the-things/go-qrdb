@@ -79,6 +79,17 @@ func (e *SeedInProgressError) Error() string {
 	return fmt.Sprintf("firstboot seed: seed %s is being applied by %s", e.Digest, e.Holder)
 }
 
+// ClusterInitialisedError refuses a seed presented to a cluster that was
+// initialised without one: it holds no seed claim but already serves the
+// named tenants. Nothing is left written.
+type ClusterInitialisedError struct {
+	Tenants []string
+}
+
+func (e *ClusterInitialisedError) Error() string {
+	return fmt.Sprintf("firstboot seed: the cluster was initialised without a seed and already has tenants %v", e.Tenants)
+}
+
 // ApplyError reports a failed apply. RolledBack is true when every item the
 // run created was removed and the claim released, so nothing of the seed
 // remains; false leaves the claim held, and a retry with the same seed by

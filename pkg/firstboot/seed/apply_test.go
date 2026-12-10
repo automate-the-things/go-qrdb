@@ -189,6 +189,58 @@ func TestApplyRefusesADifferentSeedWithNoWrite(t *testing.T) {
 	}
 }
 
+// initialisedTarget is a memTarget on a cluster that was initialised
+// without a seed and already serves the given tenants.
+type initialisedTarget struct {
+	*memTarget
+	tenants []string
+	err     error
+}
+
+func (t *initialisedTarget) InitialisedTenants(context.Context) ([]string, error) {
+	return t.tenants, t.err
+}
+
+func TestApplyRefusesASeedOnAClusterInitialisedWithoutOne(t *testing.T) {
+	ctx := context.Background()
+	s := newSigner(t)
+	ledger := newLedger()
+	target := &initialisedTarget{memTarget: newTarget(), tenants: []string{"initech"}}
+	sd := openTestSeed(t, s, testDoc(t))
+	_, err := Apply(ctx, sd, ledger, target, "node-1")
+	var want *ClusterInitialisedError
+	if !errors.As(err, &want) || len(want.Tenants) != 1 || want.Tenants[0] != "initech" {
+		t.Fatalf("err = %v, want *ClusterInitialisedError naming initech", err)
+	}
+	if target.calls != 0 || len(target.items) != 0 {
+		t.Fatal("a refused seed wrote to the target")
+	}
+	if _, ok := ledger.kv[LedgerKey]; ok {
+		t.Fatal("a refused seed left its claim")
+	}
+
+	// A lookup fault refuses too, and releases the claim.
+	target.tenants, target.err = nil, errors.New("list failed")
+	if _, err := Apply(ctx, sd, ledger, target, "node-1"); err == nil {
+		t.Fatal("a tenant lookup fault was ignored")
+	}
+	if _, ok := ledger.kv[LedgerKey]; ok {
+		t.Fatal("a refused seed left its claim")
+	}
+
+	// A cluster with only the system tenant takes the seed.
+	target.err = nil
+	if _, err := Apply(ctx, sd, ledger, target, "node-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Once claimed, the seed's own tenants never count against it.
+	target.tenants = []string{"acme"}
+	res, err := Apply(ctx, sd, ledger, target, "node-1")
+	if err != nil || !res.Unchanged {
+		t.Fatalf("restart = %v, %v; want Unchanged", res, err)
+	}
+}
+
 func TestApplyIsAllOrNothing(t *testing.T) {
 	ctx := context.Background()
 	s := newSigner(t)
