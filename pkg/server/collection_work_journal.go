@@ -210,6 +210,22 @@ func (r *restServiceRegistry) journaledCollectionService(tenantID, db string) (s
 	if err != nil {
 		return nil, err
 	}
+	if isolation == tenant.IsolationBarrier && (r.homes != nil || r.raftBackend != nil) {
+		// Row 1729 slice 5: a barrier tenant's databases are served from
+		// its data home, and so is the journal the sweeper found there.
+		managed, err := r.managedDatabase(tenantID, db)
+		if err != nil {
+			return nil, err
+		}
+		svcs, err := r.resolveHome(tenantID, db, info, managed)
+		if err != nil {
+			return nil, err
+		}
+		if svcs.Collection == nil {
+			return nil, notImplemented("collection", "")
+		}
+		return svcs.Collection, nil
+	}
 	var base *DatabaseServices
 	switch isolation {
 	case tenant.IsolationVolume:

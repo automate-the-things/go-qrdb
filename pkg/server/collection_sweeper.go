@@ -492,17 +492,55 @@ func (s *Server) dataHomeJournaledTargets(ctx context.Context, isolation map[str
 		} else {
 			svcs, err = s.opts.raftBackend.Services(ctx, id, database.TenantHomeName)
 		}
-		if err != nil || svcs == nil || svcs.KV == nil {
+		if err != nil || svcs == nil || svcs.KV == nil || svcs.MVCC == nil {
 			s.logger.Debug("collection sweeper: tenant data home not resolvable", slog.String("tenant_id", id), slog.Any("error", err))
 			continue
 		}
-		targets, err := s.journaledTargets(ctx, svcs.KV, known)
+		targets, err := s.journaledTargets(ctx, dataHomeWorkStore{kv: svcs.KV, mvcc: svcs.MVCC}, known)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, targets...)
 	}
 	return out, nil
+}
+
+// dataHomeWorkStore is a barrier tenant's data home seen as a
+// collectionWorkStore. The journal entries are root-level "__sys:" keys,
+// which the home KV's Scan leaves out, so the scan lists them through the
+// home's MVCC view (ListAll) and reads each one; writes go through the KV
+// the journal was written with.
+type dataHomeWorkStore struct {
+	kv   service.KVServicer
+	mvcc service.MVCCKVServicer
+}
+
+func (h dataHomeWorkStore) Put(ctx context.Context, key string, value []byte) error {
+	return h.kv.Put(ctx, key, value)
+}
+
+func (h dataHomeWorkStore) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	keys, err := h.mvcc.ListAll(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		value, err := h.mvcc.Get(ctx, key)
+		if err != nil {
+			var notFound *service.KeyNotFoundError
+			if errors.As(err, &notFound) {
+				continue
+			}
+			return nil, err
+		}
+		out[key] = value
+	}
+	return out, nil
+}
+
+func (h dataHomeWorkStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return h.kv.CompareAndDelete(ctx, key, expected)
 }
 
 // startCollectionSweeper starts the sweeper when the server resolves
