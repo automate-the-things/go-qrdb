@@ -764,7 +764,7 @@ func quicOnlyTLSConfig(base *tls.Config) *tls.Config {
 		if !slices.ContainsFunc(hello.SupportedProtos, wire.Accepts) {
 			slog.Warn("quic: refusing a peer that offers no supported ALPN protocol",
 				slog.Any("offered", hello.SupportedProtos),
-				slog.Any("supported", wire.Protocols),
+				slog.Any("supported", wire.Protocols()),
 				slog.String("remote", remoteAddrString(hello)))
 		}
 		if next == nil {
