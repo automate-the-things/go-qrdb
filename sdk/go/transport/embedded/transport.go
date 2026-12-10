@@ -1309,6 +1309,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  caps.PostgreSQL,
 		Etcd:        caps.Etcd,
 		FTS:         caps.FTS,
+		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
 	}, nil
