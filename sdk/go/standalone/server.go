@@ -793,7 +793,7 @@ func createServerStorage(backendType database.BackendType, dataDir string, enc *
 // backends. hub and lr are the watch hub and lessor the engine publishes to
 // and keeps its leases in (see localengine.NewEngine).
 func createServerEngine(backendType database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
-	eng, err := localengine.NewEngine(backendType, stg, hub, lr)
+	eng, err := localengine.NewEngine(backendType, stg, hub, lr, server.TimeSeriesOption)
 	if err != nil {
 		return nil, &EngineCreateError{Engine: "mvcc", Err: err}
 	}

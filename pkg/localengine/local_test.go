@@ -513,7 +513,7 @@ func TestNewLocalEngine_EngineBoundary(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = stg.Close() })
 
-			eng, err := localengine.NewEngine(tc, stg, watch.NewHub(), lease.NewLessor())
+			eng, err := localengine.NewEngine(tc, stg, watch.NewHub(), lease.NewLessor(), nil)
 			if err != nil {
 				t.Fatalf("NewEngine(%s): %v", tc, err)
 			}
@@ -556,7 +556,7 @@ func TestLocalEngineKeepsLeases_MatchesTheComposedEngine(t *testing.T) {
 				t.Fatalf("NewStorage(%s): %v", tc.backend, err)
 			}
 			t.Cleanup(func() { _ = stg.Close() })
-			eng, err := localengine.NewEngine(tc.backend, stg, watch.NewHub(), lease.NewLessor())
+			eng, err := localengine.NewEngine(tc.backend, stg, watch.NewHub(), lease.NewLessor(), nil)
 			if err != nil {
 				t.Fatalf("NewEngine(%s): %v", tc.backend, err)
 			}
@@ -589,7 +589,7 @@ func TestNewLocalEngine_NilHubIsAccepted(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 
-	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, nil)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("NewEngine with a nil hub: %v", err)
 	}
@@ -619,7 +619,7 @@ func TestNewLocalEngine_AttachesAuditChainUnconditionally(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = stg.Close() })
 
-			eng, err := localengine.NewEngine(tc, stg, nil, nil)
+			eng, err := localengine.NewEngine(tc, stg, nil, nil, nil)
 			if err != nil {
 				t.Fatalf("NewEngine(%s): %v", tc, err)
 			}

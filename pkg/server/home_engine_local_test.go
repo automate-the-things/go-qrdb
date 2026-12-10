@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine/homestore"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -64,9 +66,27 @@ func homeTestRegistry(t *testing.T, ids ...string) *seal.BarrierRegistry {
 		if _, err := reg.RegisterTenantDefault(id); err != nil {
 			t.Fatalf("RegisterTenantDefault(%s): %v", id, err)
 		}
-		if err := reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
-			t.Fatalf("InitializeTenant(%s): %v", id, err)
-		}
+	}
+	// Each tenant root key is wrapped under an Argon2id-derived key, so
+	// hundreds of tenants initialize in parallel rather than one by one.
+	var wg sync.WaitGroup
+	errs := make(chan error, len(ids))
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for _, id := range ids {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(id string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+				errs <- fmt.Errorf("InitializeTenant(%s): %w", id, err)
+			}
+		}(id)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 	return reg
 }
@@ -445,9 +465,9 @@ func TestLocalHomeEngines_BusyHomeNotEvicted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var exhausted *HomeEnginesExhaustedError
+	var exhausted *localengine.HomeEnginesExhaustedError
 	if _, err := homes.Services(tenantCtx("c"), "c"); !errors.As(err, &exhausted) || exhausted.MaxOpen != 2 {
-		t.Fatalf("open with every home busy: err = %v, want *HomeEnginesExhaustedError", err)
+		t.Fatalf("open with every home busy: err = %v, want *localengine.HomeEnginesExhaustedError", err)
 	}
 	if !homes.Started("a") || !homes.Started("b") {
 		t.Fatal("a busy home was closed")
@@ -481,7 +501,7 @@ func TestLocalHomeEngines_DisjointDataRoots(t *testing.T) {
 	if err := homes.CloseOpen(); err != nil {
 		t.Fatal(err)
 	}
-	if dir := localengine.HomePebbleConfig(root, nil, nil).WALDir; dir != "" {
+	if dir := homestore.PebbleConfig(root, nil, nil).WALDir; dir != "" {
 		t.Fatalf("a home's WAL directory is %q, want none (inside the home)", dir)
 	}
 	seen := map[string]int{}

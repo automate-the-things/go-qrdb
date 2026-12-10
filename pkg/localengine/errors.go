@@ -100,6 +100,17 @@ func (e *ObjstoreBarrierSealedError) Error() string {
 	return "localengine: the storage barrier is sealed; an objstore LSM store cannot open until it is unsealed (object-storage-lsm, fails closed)"
 }
 
+// ObjstoreNotLinkedError reports an objstore node store requested from a
+// binary that does not link pkg/localengine/objstorelsm, the package that
+// registers its opener (RegisterObjstoreOpener). It is refused before
+// anything is created.
+type ObjstoreNotLinkedError struct{}
+
+// Error implements the error interface.
+func (e *ObjstoreNotLinkedError) Error() string {
+	return "localengine: the objstore backend is not linked into this binary (import github.com/jeremyhahn/go-qrdb/pkg/localengine/objstorelsm)"
+}
+
 // HomeEnginesExhaustedError is returned when a tenant's home engine must open
 // but every one of the node's storage.tenant_homes.max_open homes is busy (an
 // open watch, a live lease, an open transaction or import session, a running
