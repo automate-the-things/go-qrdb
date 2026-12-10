@@ -151,7 +151,9 @@ func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdb
 	serverOpts = append(serverOpts, extra...)
 
 	members := map[uint64]string{1: cfg.Raft.RaftAddress}
-	n, err := node.NewClusteredNode(context.Background(), cfg, members, serverOpts)
+	// Every tenant is barrier-isolated (ruling 1897), so the node serves
+	// each tenant from its own home on the configured volume pool.
+	n, err := node.NewClusteredNode(context.Background(), cfg, members, serverOpts, node.WithTenantIsolation())
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}
@@ -159,10 +161,13 @@ func bootCompactionCellWith(t *testing.T, tk transportKind, configure func(*qrdb
 	awaitWritable(t, c, n.Client().KV())
 
 	ctx := boundedCtx(t)
+	createConfiguredVolumePool(ctx, t, n)
 	for _, id := range compactionTenants {
 		if _, err := n.Services().Tenant.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
+		unsealTenantBarrier(ctx, t, n.Services().Tenant, id)
+		ensureTenantHome(ctx, t, n, id)
 	}
 
 	out := &compactionCell{node: n, tk: tk, base: map[string]*sdk.Client{}, roles: map[string]string{}}
