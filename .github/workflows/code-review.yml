@@ -1,4 +1,4 @@
-# code-review-template: v5.20.0 -- the code review in Gitea or GitHub CI for a pull request
+# code-review-template: v5.20.3 -- the code review in Gitea or GitHub CI for a pull request
 # that carries `code-review` and `task:ready`, routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every
 # such PR (v5.17.0, owner ruling 1856: the GPU host is out of the CI review
@@ -40,21 +40,16 @@
 #                             approval of the head too (extend only;
 #                             HEAD_APPROVAL_JQ)
 #
-# v5.20.0 (owner order 12-09, rulings 1898 and 1900): LABELS AND VARIABLES
-# CHOOSE THE REVIEW, NO FILE CHANGE. The runner job's route step
-# (REVIEW_ROUTE_JQ) reads `review:`, `model:`, `effort:`, `account:` and
-# `agent:` labels set by a REVIEW_LABELERS account (login, id and type) or
-# the PR's own factory App, within REVIEW_ROUTES (REVIEW_ROUTES_REPO only
-# narrows it); REVIEW_DEFAULT picks the reviewer with no label. On the
-# Claude route the hosted gate carries `Code Review (codex)` (the gate's
-# rules, B2), norunner starts code-review-claude.yml for a head the scope
-# job says needs a review, and CLAUDE_FLOOR_JQ keeps a deep, complex or
-# sensitive change at high effort on CLAUDE_DEEP_MODEL (B1). Claude
-# unavailable falls back to Codex once per head, and back the other way;
-# both out is said. The GPU and opencode routes run only when REVIEW_ROUTES
-# allows them (REVIEW_GPU is gone). Every refusal leaves one status comment
-# (CR_NOTICE_SH). #232: no label outranks a security path. README.md,
-# "Review routing"; CHANGELOG-code-review.md. Tests: code-review-v5200-tests.py.
+# v5.20.3 (ruling 1900, no silent pull request failure): THE CODEX STATUS
+# COMMENT LEAVES THE JOB THAT CHECKS OUT THE HEAD. The codex job's
+# review-status:codex comment moves to a new API-only job, review-status
+# (Codex review status): no checkout, pull-requests: write alone, the review
+# job's skip, guard outcome and result as its inputs, run on any result of
+# the review job, so a skip=, or a failed or cancelled review before Codex
+# ran, is said on the PR. The review job loses issues: write (GitHub refused
+# it the comment anyway: HTTP 403) and holds no scope that can comment.
+# Tests: code-review-v5200-tests.py (P, X). The v5.20.2 entry is in the
+# changelog.
 #
 # CHANGELOG-code-review.md, beside this file (the handbook's
 # software/templates/github-actions/, a repository's .github/workflows/),
@@ -513,7 +508,8 @@ env:
   # a head here; REVIEW_ROUTES_REPO only narrows REVIEW_ROUTES. CLAUDE_FLOOR_JQ: no label lowers a deep, complex or
   # sensitive change. code-review-claude.yml reads both from the default branch's copy of this file.
   REVIEW_LABELERS: 'jeremyhahn:287071:User,automatethethings-agent[bot]:353751782:Bot,dept-software-agent[bot]:353752029:Bot'
-  CLAUDE_DEEP_MODEL: ${{ vars.CLAUDE_DEEP_MODEL || 'claude-opus-5-5' }}
+  # v5.20.1 (N1): a literal like CODEX_DEEP_MODEL, so no variable or label lowers the deep floor.
+  CLAUDE_DEEP_MODEL: claude-opus-5-5
   REVIEW_ROUTE_JQ: |
     def clean: tostring | gsub("[^A-Za-z0-9._/+:\\[\\]-]"; "?");
     def ids($re): if type == "array" then [.[] | select(type == "string" and test($re))] | unique else [] end;
@@ -592,10 +588,11 @@ env:
        effort: (if .tier == "deep" or .tier == "complex" or .sensitive == true then "high" else .effort end),
        account: (if .account == "token-4" then "" else .account end)}
   # v5.20.0 (ruling 1900, no silent failure): cr_notice KEY TEXT [edit-only]: one github-actions[bot] comment per PR and
-  # KEY (<!-- review-status:KEY -->), edited in place, `@` defused; the text goes to the step summary too. Never fails.
+  # KEY (<!-- review-status:KEY -->), edited in place, `@` defused; the text goes to the step summary too. Never fails;
+  # v5.20.2: a comment it cannot write is a warning and a summary line with the HTTP status.
   CR_NOTICE_SH: |
     cr_notice() {
-      local m="<!-- review-status:$1 -->" t id='' p=1 h=(-H "Authorization: token $GH_API_TOKEN" -H 'Accept: application/vnd.github+json')
+      local m="<!-- review-status:$1 -->" t id='' p=1 c h=(-H "Authorization: token $GH_API_TOKEN" -H 'Accept: application/vnd.github+json')
       t=${2//@/@$'​'}
       echo "$t" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
       while [ "$p" -le 10 ]; do
@@ -608,7 +605,83 @@ env:
       jq -n --arg b "$m"$'\n'"$t" '{body: $b}' > cr-n-body.json
       if [ -n "$id" ] && jq -e --slurpfile b cr-n-body.json --argjson i "$id" 'any(.[]; .id == $i and .body == $b[0].body)' cr-n.json >/dev/null; then return 0; fi
       if [ -n "$id" ]; then set -- PATCH "/issues/comments/$id"; else set -- POST "/issues/$PR_NUM/comments"; fi
-      curl -sS --proto '=https' --max-time 20 "${h[@]}" -o /dev/null -X "$1" --data-binary @cr-n-body.json "$REPO_API$2" || true
+      c=$(curl -sS --proto '=https' --max-time 20 "${h[@]}" -o cr-n-out.json -w '%{http_code}' -X "$1" --data-binary @cr-n-body.json "$REPO_API$2") || c=000
+      case "$c" in
+        2??) ;;
+        *) echo "::warning::the review status comment on PR $PR_NUM was not written: $1 $2 answered HTTP $c"
+           if [ "$c" = 403 ]; then c="$c: the job's token needs pull-requests: write"; fi
+           echo "(Not written on the pull request: HTTP $c.)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}" ;;
+      esac
+      return 0
+    }
+  # v5.20.1 (N2, N3): cr_fallback HEAD DEFAULT_BRANCH -> {fallback, notes}, the one reader of Claude's fallback marker (the
+  # route, norunner, code-review-claude.yml). It counts only unedited, as github-actions[bot]'s `<!-- review-fallback head=HEAD
+  # to=codex run=ID -->`, ID being a workflow_dispatch run of the default branch's code-review-claude.yml for this PR and HEAD,
+  # created before the comment and not completed before it (any workflow can post as github-actions[bot]; the run binds it).
+  # Any other is ignored and named in notes. Exits 1 when a comment page or a run is unread. The token goes in a 0600
+  # header file in the working directory, removed after, never on a command line.
+  CR_FALLBACK_SH: |
+    cr_fallback() {
+      local rc=0
+      (umask 077; printf 'Authorization: token %s\n' "$GH_API_TOKEN" > cr-fb.hdr)
+      cr_fallback_read "$@" || rc=$?
+      rm -f cr-fb.hdr
+      return "$rc"
+    }
+    cr_fallback_read() {
+      local p=1 c k id r t h=(-H @cr-fb.hdr -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
+      local n='[]' ok=false
+      : > cr-fb.all
+      while :; do
+        [ "$p" -le 30 ] || return 1
+        c=$(curl -sS --proto '=https' --max-time 30 --retry 2 --retry-all-errors "${h[@]}" -o cr-fb.json -w '%{http_code}' \
+              "$REPO_API/issues/$PR_NUM/comments?per_page=100&page=$p") || return 1
+        case "$c" in 2??) ;; *) return 1 ;; esac
+        jq -c --arg m "<!-- review-fallback head=$1 to=codex " '.[] | select(.user.login == "github-actions[bot]" and ((.body // "") | startswith($m)))' cr-fb.json >> cr-fb.all || return 1
+        [ "$(jq length cr-fb.json)" -eq 100 ] || break
+        p=$((p + 1))
+      done
+      while IFS= read -r k; do
+        id=$(jq -r '.id' <<<"$k") r=$(jq -r '.body | capture("^<!-- review-fallback head=[0-9a-f]{40} to=codex run=(?<r>[0-9]{1,20}) -->").r // ""' <<<"$k")
+        if ! jq -e '.created_at == .updated_at' <<<"$k" >/dev/null; then t="was edited after it was posted"
+        elif [ -z "$r" ]; then t="names no Claude run"
+        else
+          c=$(curl -sS --proto '=https' --max-time 30 --retry 2 --retry-all-errors "${h[@]}" -o cr-fb.json -w '%{http_code}' "$REPO_API/actions/runs/$r") || return 1
+          case "$c" in 2??) t='' ;; 404) t="names run $r, which does not exist" ;; *) return 1 ;; esac
+          if [ -z "$t" ] && ! jq -e --slurpfile k <(printf '%s\n' "$k") --arg h "$1" --arg d "$2" --arg n "$PR_NUM" --arg g "$GITHUB_REPOSITORY" \
+               --arg f .github/workflows/code-review-claude.yml '$k[0].created_at as $at | .event == "workflow_dispatch"
+                 and (.path == $f or .path == "\($f)@refs/heads/\($d)") and .head_branch == $d and .repository.full_name == $g
+                 and .display_title == "Code Review (Claude): PR #\($n) at \($h)" and .created_at <= $at
+                 and (.status != "completed" or .updated_at >= $at)' cr-fb.json >/dev/null; then
+            t="names run $r, which is not the default branch's code-review-claude.yml for this head while it ran"
+          fi
+        fi
+        if [ -z "$t" ]; then ok=true; else n=$(jq -c --arg t "fallback comment $id $t: ignored" '. + [$t]' <<<"$n"); fi
+      done < cr-fb.all
+      jq -nc --argjson o "$ok" --argjson n "$n" '{fallback: $o, notes: $n}'
+    }
+  # v5.14.5 (owner decision 12-02): THE TRUE CAUSE OF NO APPROVAL. skip_cause names a guard skip= reason (GUARD_SKIP) as
+  # the action that clears it, never a label the PR already carries; both gates and, v5.20.1, the guard's status step.
+  CR_SKIP_SH: |
+    skip_cause() { # skip -> sentence, or nothing
+      case "$1" in
+        "") ;;
+        claimed) echo "the PR carries task:in-progress, so the Codex review is skipped while it is claimed (skip=claimed): take task:in-progress off, then re-apply task:ready (take it off and add it again) to start the review" ;;
+        same-patch) echo "$REVIEWER requested changes on an earlier head with the same patch at the same lines, so this head is not reviewed again (skip=same-patch): push a change that addresses those findings" ;;
+        round-limit) echo "the PR is at the round limit and the latest verdict on this unchanged head is not an approval (skip=round-limit): push a new head, which is reviewed as the next round" ;;
+        needs-owner) echo "the PR is labelled needs-owner, a hold (skip=needs-owner): the review resumes when a person takes the label off" ;;
+        retargeted) echo "the PR was retargeted since this run began (skip=retargeted): push a new head, or take code-review off and add it again, to review against the new base" ;;
+        stale) echo "the head moved since this run began (skip=stale): the run for the new head reviews it" ;;
+        unrequested) echo "no review was requested (skip=unrequested): label the PR code-review and task:ready" ;;
+        not-ready) echo "this event starts no review round (skip=not-ready): mark the PR ready for review, or add the code-review label, once the row is complete and CI Gate is green" ;;
+        ci-pending) echo "CI Gate was not green when the Codex review was due (skip=ci-pending): code-review-on-ci.yml re-runs the review when CI completes green" ;;
+        ci-not-green) echo "CI Gate failed on this head (skip=ci-not-green): push a fix or re-run CI; a green CI completion re-runs the review" ;;
+        closed) echo "the PR is closed or merged (skip=closed): reopen it to review it" ;;
+        draft) echo "the PR is a draft (skip=draft): mark it ready for review, which starts a round" ;;
+        reviewed) echo "$REVIEWER already approved this head (skip=reviewed): nothing is needed; a new head is reviewed when it is pushed and a round starts" ;;
+        label) echo "the label just added requests no review (skip=label): the standing verdict is unchanged; add code-review to start a round" ;;
+        *) echo "this run's guard ended skip=$1 without a review" ;;
+      esac
     }
   CODEX_ATTEMPT_JQ: |
     def cr_epoch:
@@ -1299,8 +1372,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
-      issues: write         # v5.20.0: the route notice comment
-      pull-requests: read   # v5.20.0: the labels and their timeline
+      pull-requests: write  # v5.20.2: the labels, their timeline and the route notice comment (a PR comment: the issues scope gets HTTP 403)
     outputs:
       codex_runner: ${{ steps.probe.outputs.codex_runner }}
       route: ${{ steps.route.outputs.reviewer == 'claude' && 'claude' || steps.probe.outputs.codex_runner == 'absent' && 'claude' || 'codex' }}
@@ -1323,6 +1395,7 @@ jobs:
           REVIEW_DEFAULT: ${{ vars.REVIEW_DEFAULT }}
           REVIEW_ROUTES: ${{ vars.REVIEW_ROUTES }}
           REVIEW_ROUTES_REPO: ${{ vars.REVIEW_ROUTES_REPO }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -uo pipefail
           hdr=(-H "Authorization: token $GH_API_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
@@ -1345,14 +1418,13 @@ jobs:
             done
             return 1
           }
-          eval "$CR_NOTICE_SH"
+          eval "$CR_NOTICE_SH"; eval "$CR_FALLBACK_SH"
           fb=codex
           if [ "${REVIEW_DEFAULT:-}" = claude ]; then fb=claude; fi
           echo null > route-events.json
-          # ruling 1900: Claude's fallback marker for this head (an unedited github-actions[bot] comment) routes to Codex.
-          echo '[]' > route-fb.json
-          all "/issues/$PR_NUM/comments?" '[.[] | select(.user.login == "github-actions[bot]" and .created_at == .updated_at and ((.body // "") | startswith("<!-- review-fallback head=")))]' route-fb.json ||
-            echo '[]' > route-fb.json
+          # ruling 1900: Claude's fallback marker for this head routes to Codex; v5.20.1 (N2, N3): cr_fallback reads it.
+          cr_fallback "$EVENT_SHA" "$DEFAULT_BRANCH" > route-fb.json ||
+            echo '{"fallback": false, "notes": ["the comments are unread, so no fallback marker is read"]}' > route-fb.json
           if api GET "/pulls/$PR_NUM"; then
             cp route-api.json route-pr.json
             all "/issues/$PR_NUM/timeline?" '[.[] | select(.event == "labeled") | {event, label: {name: .label.name}, actor: {login: .actor.login, id: .actor.id, type: .actor.type}}]' route-events.json ||
@@ -1361,17 +1433,18 @@ jobs:
             echo '{}' > route-pr.json
           fi
           r=$(jq -nc --slurpfile p route-pr.json --slurpfile e route-events.json --arg d "${REVIEW_DEFAULT:-}" \
-                --arg r "${REVIEW_ROUTES:-}" --arg rr "${REVIEW_ROUTES_REPO:-}" --slurpfile f route-fb.json --arg h "$EVENT_SHA" \
-                '$p[0] as $pr | {fallback: any($f[0][]; .body | startswith("<!-- review-fallback head=\($h) to=codex -->")), labels: [$pr.labels[]?.name], events: $e[0], author: ($pr.user.login // ""), author_id: ($pr.user.id // 0),
+                --arg r "${REVIEW_ROUTES:-}" --arg rr "${REVIEW_ROUTES_REPO:-}" --slurpfile f route-fb.json \
+                '$p[0] as $pr | {fallback: ($f[0].fallback == true), labels: [$pr.labels[]?.name], events: $e[0], author: ($pr.user.login // ""), author_id: ($pr.user.id // 0),
                   same: ($pr.head.repo.full_name != null and $pr.head.repo.full_name == $pr.base.repo.full_name),
                   default: $d, routes: $r, routes_repo: $rr}' | jq -c "$REVIEW_ROUTE_JQ") ||
             r=$(jq -nc --arg f "$fb" '{reviewer: $f, gpu: false, keep: [], codex_model: "", claude_model: "claude-opus-5-5", claude_effort: "", account: "", notes: ["the route could not be decided: \($f), the default, reviews with its defaults"]}')
+          r=$(jq -c --slurpfile f route-fb.json '.notes += $f[0].notes' <<<"$r")
           pr=$(jq -r '.number // empty' route-pr.json)
           if [ -z "$pr" ]; then r=$(jq -c --arg n "PR $PR_NUM is unread: the defaults apply" '.notes += [$n]' <<<"$r"); fi
           jq -r '"reviewer=\(.reviewer)", "gpu=\(.gpu)", "keep=\(.keep | tojson)", "codex_model=\(.codex_model)",
                  "claude_model=\(.claude_model)", "claude_effort=\(.claude_effort)", "account=\(.account)"' <<<"$r" >> "$GITHUB_OUTPUT"
           line=$(jq -r '"Review route: \(.reviewer)" + (if .reviewer == "claude" then " (\(.claude_model), effort \(if .claude_effort == "" then "the executor'"'"'s" else .claude_effort end), account \(if .account == "" then "the pool'"'"'s pick" else .account end); a deep, complex or sensitive change is raised)" else "" end)
-                        + (if .gpu then ", and the advisory GPU review" else "" end) + " (code-review.yml v5.20.0)."' <<<"$r")
+                        + (if .gpu then ", and the advisory GPU review" else "" end) + " (code-review.yml v5.20.3)."' <<<"$r")
           echo "$line"; echo "$line" >> "$GITHUB_STEP_SUMMARY"
           jq -r '.notes[] | "::warning::Review route: \(.)"' <<<"$r"
           [ -n "$pr" ] || exit 0
@@ -1514,6 +1587,7 @@ jobs:
       model: ${{ steps.guard.outputs.model }}
       effort: ${{ steps.guard.outputs.effort }}
       skip: ${{ steps.guard.outputs.skip }}
+      guard: ${{ steps.guard.outcome }}  # v5.20.3: for the status job
       codex_unavailable: ${{ steps.guard.outputs.unavailable == 'true' || steps.codex.outputs.unavailable == 'true' }}
       codex_ran: ${{ steps.codex.outcome == 'success' || steps.codex.outcome == 'failure' }}
       round: ${{ steps.guard.outputs.round }}
@@ -4642,27 +4716,8 @@ jobs:
               fail "cannot read the reviews of $2"
           }
 
-          # v5.14.5 (owner decision 12-02): THE TRUE CAUSE OF NO APPROVAL.
-          # A gate that finds no verdict names why, as the action that clears
-          # it, never a label the PR already carries. skip_cause reads a guard
-          # skip= reason (GUARD_SKIP: this run's guard, in this job or in the
-          # review job; empty when the guard did not run).
-          skip_cause() { # skip -> sentence, or nothing
-            case "$1" in
-              "") ;;
-              claimed) echo "the PR carries task:in-progress, so the Codex review is skipped while it is claimed (skip=claimed): take task:in-progress off, then re-apply task:ready (take it off and add it again) to start the review" ;;
-              same-patch) echo "$REVIEWER requested changes on an earlier head with the same patch at the same lines, so this head is not reviewed again (skip=same-patch): push a change that addresses those findings" ;;
-              round-limit) echo "the PR is at the round limit and the latest verdict on this unchanged head is not an approval (skip=round-limit): push a new head, which is reviewed as the next round" ;;
-              needs-owner) echo "the PR is labelled needs-owner, a hold (skip=needs-owner): the review resumes when a person takes the label off" ;;
-              retargeted) echo "the PR was retargeted since this run began (skip=retargeted): push a new head, or take code-review off and add it again, to review against the new base" ;;
-              stale) echo "the head moved since this run began (skip=stale): the run for the new head reviews it" ;;
-              unrequested) echo "no review was requested (skip=unrequested): label the PR code-review and task:ready" ;;
-              not-ready) echo "this event starts no review round (skip=not-ready): mark the PR ready for review, or add the code-review label, once the row is complete and CI Gate is green" ;;
-              ci-pending) echo "CI Gate was not green when the Codex review was due (skip=ci-pending): code-review-on-ci.yml re-runs the review when CI completes green" ;;
-              ci-not-green) echo "CI Gate failed on this head (skip=ci-not-green): push a fix or re-run CI; a green CI completion re-runs the review" ;;
-              *) echo "this run's guard ended skip=$1 without a review" ;;
-            esac
-          }
+          # v5.14.5: skip_cause names the true cause of no approval (CR_SKIP_SH).
+          eval "$CR_SKIP_SH"
           # same_patch: on GitHub, the head whose standing $REVIEWER rejection
           # the guard carries to $EVENT_SHA (skip=same-patch): the latest
           # standing verdict on another head with this head's review key (the
@@ -6073,27 +6128,8 @@ jobs:
               fail "cannot read the reviews of $2"
           }
 
-          # v5.14.5 (owner decision 12-02): THE TRUE CAUSE OF NO APPROVAL.
-          # A gate that finds no verdict names why, as the action that clears
-          # it, never a label the PR already carries. skip_cause reads a guard
-          # skip= reason (GUARD_SKIP: this run's guard, in this job or in the
-          # review job; empty when the guard did not run).
-          skip_cause() { # skip -> sentence, or nothing
-            case "$1" in
-              "") ;;
-              claimed) echo "the PR carries task:in-progress, so the Codex review is skipped while it is claimed (skip=claimed): take task:in-progress off, then re-apply task:ready (take it off and add it again) to start the review" ;;
-              same-patch) echo "$REVIEWER requested changes on an earlier head with the same patch at the same lines, so this head is not reviewed again (skip=same-patch): push a change that addresses those findings" ;;
-              round-limit) echo "the PR is at the round limit and the latest verdict on this unchanged head is not an approval (skip=round-limit): push a new head, which is reviewed as the next round" ;;
-              needs-owner) echo "the PR is labelled needs-owner, a hold (skip=needs-owner): the review resumes when a person takes the label off" ;;
-              retargeted) echo "the PR was retargeted since this run began (skip=retargeted): push a new head, or take code-review off and add it again, to review against the new base" ;;
-              stale) echo "the head moved since this run began (skip=stale): the run for the new head reviews it" ;;
-              unrequested) echo "no review was requested (skip=unrequested): label the PR code-review and task:ready" ;;
-              not-ready) echo "this event starts no review round (skip=not-ready): mark the PR ready for review, or add the code-review label, once the row is complete and CI Gate is green" ;;
-              ci-pending) echo "CI Gate was not green when the Codex review was due (skip=ci-pending): code-review-on-ci.yml re-runs the review when CI completes green" ;;
-              ci-not-green) echo "CI Gate failed on this head (skip=ci-not-green): push a fix or re-run CI; a green CI completion re-runs the review" ;;
-              *) echo "this run's guard ended skip=$1 without a review" ;;
-            esac
-          }
+          # v5.14.5: skip_cause names the true cause of no approval (CR_SKIP_SH).
+          eval "$CR_SKIP_SH"
           # same_patch: on GitHub, the head whose standing $REVIEWER rejection
           # the guard carries to $EVENT_SHA (skip=same-patch): the latest
           # standing verdict on another head with this head's review key (the
@@ -6356,6 +6392,43 @@ jobs:
               echo "Run $id is newer on $EVENT_SHA and its gate (job $gate) ended red: re-run, so the newest suite reads this approval."
             fi
           done <<<"$newer"
+
+  # v5.20.3 (ruling 1900, no silent failure): the review-status:codex comment, out of the review job, which later
+  # checks out the head: this job checks out nothing and holds pull-requests: write alone. It reads the review job's
+  # outputs and runs whatever that job's result, so a guard skip=, a failed or a cancelled review is said on the PR in
+  # the one comment (edited in place; the same text on the same head is not rewritten).
+  review-status:
+    name: Codex review status
+    needs: review
+    if: >-
+      always()
+      && github.server_url == 'https://github.com'
+      && github.event_name != 'merge_group'
+      && needs.review.result != 'skipped'
+      && (needs.review.outputs.skip != ''
+          || ((needs.review.result == 'failure' || needs.review.result == 'cancelled') && needs.review.outputs.codex_ran != 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write  # the review-status:codex comment (a PR comment: the issues scope gets HTTP 403); no checkout here
+    steps:
+      - name: Say on the pull request why the head is not reviewed
+        env:
+          GH_API_TOKEN: ${{ github.token }}
+          GUARD_SKIP: ${{ needs.review.outputs.skip }}
+          GUARD_OUTCOME: ${{ needs.review.outputs.guard }}
+          REVIEW_RESULT: ${{ needs.review.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP"
+          eval "$CR_NOTICE_SH"; eval "$CR_SKIP_SH"
+          case "$GUARD_OUTCOME:$GUARD_SKIP" in
+            success:same-patch) t="$REVIEWER carried its approval of the same patch at the same lines to this head (skip=same-patch): nothing is needed" ;;
+            *:) t="the Codex review job ended ${REVIEW_RESULT:-unknown} before Codex ran, so there is no verdict: the run says why ($RUN_URL); add code-review again to retry" ;;
+            *) t=$(skip_cause "$GUARD_SKIP") ;;
+          esac
+          cr_notice codex "Codex review of \`$EVENT_SHA\`, no round run: $t (code-review.yml v5.20.3)"
 
   # v5.14.0 (header): THE MERGE QUEUE'S `Code Review (codex)`. merge_group
   # only; no review runs here. The queued PR's live state and its standing
@@ -6640,9 +6713,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write  # v5.20.2: the marker and the status comment (a PR comment: the issues scope gets HTTP 403); no checkout here
       checks: read     # CI Gate, before the Claude review starts (v5.17.0 B3)
-      issues: write    # the unavailable marker comment
       actions: write   # dispatch code-review-claude.yml; cancel a twin waiting for the runner
     env:
       GH_API_TOKEN: ${{ github.token }}
@@ -6662,8 +6734,9 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
-          eval "$CR_NOTICE_SH"
-          fail() { cr_notice claude "Claude review of \`$EVENT_SHA\`: $* (code-review.yml v5.20.0)"; echo "::error::Code Review (claude route): $*" >&2; exit 3; }
+          eval "$CR_NOTICE_SH"; eval "$CR_FALLBACK_SH"
+          fbn=''  # v5.20.1 (N2, N3): the fallback markers cr_fallback ignored, said with the outcome
+          fail() { cr_notice claude "Claude review of \`$EVENT_SHA\`: $*$fbn (code-review.yml v5.20.3)"; echo "::error::Code Review (claude route): $*" >&2; exit 3; }
           [ -n "$REVIEWER" ] || fail "CODEX_REVIEWER is not set for this repository"
           [[ $EVENT_SHA =~ ^[0-9a-f]{40}$ && $PR_NUM =~ ^[0-9]+$ ]] || fail "the event names no pull request head"
           # B2: the scope job's decision (the reader the codex job folds in); the gate applies the rest.
@@ -6681,12 +6754,14 @@ jobs:
             cause=unavailable tail="tier=deep" because="no codex runner has taken a job for 10 minutes"
           fi
           hdr=(-H "Authorization: token $GH_API_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28')
-          api() { # method path [json-file] -> body; 1 unless 2xx
+          api() { # method path [json-file] -> body; 1 unless 2xx. v5.20.2: api_code and api_msg hold the answer.
             local code opt=()
+            api_code=000 api_msg='no answer'
             if [ "$1" = GET ]; then opt=(--retry 3 --retry-all-errors); fi
             if [ -n "${3:-}" ]; then opt+=(-H 'Content-Type: application/json' --data-binary "@$3"); fi
             code=$(curl -sS --proto '=https' --max-time 60 "${opt[@]}" -o nr.json -w '%{http_code}' -X "$1" "${hdr[@]}" "$REPO_API$2") || return 1
-            case "$code" in 2??) cat nr.json ;; *) echo "::warning::$1 $2 answered HTTP $code" >&2; return 1 ;; esac
+            api_code=$code api_msg=$(jq -j '.message? // empty' nr.json 2>/dev/null | head -c 200 | tr -c 'A-Za-z0-9 .,:;()/_-' ' ' || true)
+            case "$code" in 2??) cat nr.json ;; *) echo "::warning::$1 $2 answered HTTP $code${api_msg:+ ($api_msg)}" >&2; return 1 ;; esac
           }
           eval "$SENSITIVE_REPO_SH"; cr_repo_paths || fail "cannot read .github/sensitive-paths"
           get() { api GET "$1" || fail "cannot read $1"; }
@@ -6749,6 +6824,8 @@ jobs:
           # and fail; its approval re-runs the failed jobs and this one passes.
           case "$EVENT_ACTION:$EVENT_LABEL" in
             ready_for_review:*|labeled:code-review) ;;
+            # v5.20.2: the label that chose Claude starts no round itself; say so.
+            labeled:review:claude) fail "reviewer set to Claude; add code-review or mark ready to start a round ($REVIEWER has not approved it; the review:claude label alone starts none, v5.18.0)" ;;
             *) fail "$REVIEWER has not approved $EVENT_SHA, and this event starts no review round (v5.18.0): mark the PR ready for review or add code-review" ;;
           esac
           jq -e '[.labels[]?.name] | index("code-review") != null and index("task:ready") != null and index("task:in-progress") == null' <<<"$pr" >/dev/null ||
@@ -6784,9 +6861,12 @@ jobs:
           ours() { get_all "/issues/$PR_NUM/comments?" | jq -r --arg m "$m" \
                      '[ .[] | select((.body // "") | contains($m)) ] | sort_by(.id) | .[1:][] | select(.user.login == "github-actions[bot]") | .id'; }
           # Ruling 1900: Claude already failed on this head and Codex has no runner: both are out.
-          if [ "$cause" = unavailable ] && get_all "/issues/$PR_NUM/comments?" | jq -e --arg h "<!-- review-fallback head=$EVENT_SHA to=codex -->" \
-               'any(.[]; .user.login == "github-actions[bot]" and ((.body // "") | startswith($h)))' >/dev/null; then
-            fail "both reviewers are out: Claude could not review this head (its fallback comment says why) and no codex runner has taken a job for 10 minutes. Restore either, then add code-review again, or have the Tenant review it"
+          if [ "$cause" = unavailable ]; then
+            fbj=$(cr_fallback "$EVENT_SHA" "$DEFAULT_BRANCH") || fail "cannot read the comments of PR $PR_NUM, or the run a fallback comment names"
+            fbn=$(jq -r '.notes | map(". " + .) | join("")' <<<"$fbj")
+            if jq -e '.fallback' <<<"$fbj" >/dev/null; then
+              fail "both reviewers are out: Claude could not review this head (its fallback comment says why) and no codex runner has taken a job for 10 minutes. Restore either, then add code-review again, or have the Tenant review it"
+            fi
           fi
           seen=$(mine)
           if [ -z "$seen" ]; then
@@ -6805,14 +6885,19 @@ jobs:
                     "<!-- review-route model=\(.model) effort=\(if .effort == "" then "-" else .effort end) account=\(if .account == "" then "-" else .account end) tier='"$tier"' -->"')
             jq -n --arg m "$m" --arg r "$round" --arg s "$EVENT_SHA" --arg tl "$tail" --arg rl "$rl" --arg b "$because" \
                   --arg t "$([ "$sensitive" = no ] || echo " A sensitive path: the Tenant must approve it too.")" '{body: (
-                "\($m)round=\($r) \($tl) -->\n\($rl)\nClaude reviews `\($s)` in Codex'"'"'s place because \($b) "
-                + "(code-review-claude.yml); its approval re-runs `Code Review (codex)`.\($t) (code-review.yml v5.20.0)")}' > nr-comment.json
-            api POST "/issues/$PR_NUM/comments" nr-comment.json >/dev/null || fail "cannot post the Codex-unavailable marker"
+                "\($m)round=\($r) \($tl) run=\(env.GITHUB_RUN_ID) -->\n\($rl)\nClaude reviews `\($s)` in Codex'"'"'s place because \($b) "
+                + "(code-review-claude.yml); its approval re-runs `Code Review (codex)`.\($t) (code-review.yml v5.20.3)")}' > nr-comment.json
+            # v5.20.2: a failed post says why (HTTP 403: this job's token may not comment on a pull request).
+            if ! api POST "/issues/$PR_NUM/comments" nr-comment.json >/dev/null; then
+              lacks="the answer is not a permission refusal: add code-review again"
+              if [ "$api_code" = 403 ]; then lacks="this job's token may not comment on a pull request: the norunner job needs pull-requests: write (the issues scope is refused)"; fi
+              fail "cannot post the Claude-route marker on PR $PR_NUM: HTTP $api_code${api_msg:+ ($api_msg)}, so no Claude review started; $lacks"
+            fi
             for id in $(ours); do api DELETE "/issues/comments/$id" >/dev/null || true; done
           fi
           [[ $DEFAULT_BRANCH =~ ^[A-Za-z0-9._/-]+$ ]] || fail "the repository names no default branch"
           jq -n --arg r "$DEFAULT_BRANCH" --arg p "$PR_NUM" --arg h "$EVENT_SHA" '{ref: $r, inputs: {pr: $p, head: $h}}' > nr-dispatch.json
           api POST "/actions/workflows/code-review-claude.yml/dispatches" nr-dispatch.json >/dev/null ||
             fail "Claude reviews ($because), and starting the Claude review failed: run code-review-claude.yml with pr $PR_NUM and head $EVENT_SHA"
-          cr_notice claude "Claude reviews \`$EVENT_SHA\` because $because (code-review-claude.yml, started); its approval re-runs and passes \`Code Review (codex)\` (code-review.yml v5.20.0)"
+          cr_notice claude "Claude reviews \`$EVENT_SHA\` because $because (code-review-claude.yml, started); its approval re-runs and passes \`Code Review (codex)\`${fbn} (code-review.yml v5.20.3)"
           echo "::error::$REVIEWER has not approved $EVENT_SHA; Claude reviews it ($because)"; exit 3
