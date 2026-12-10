@@ -152,6 +152,20 @@ func (s *Scheduler) ClusterSize() int {
 	return len(s.topo.Nodes())
 }
 
+// ServingSize returns how many of the cluster's nodes the replica filter
+// admits for tenantID's group shardID: ClusterSize when no filter is
+// installed. A group replicated on every node it may live on (a tenant's
+// home group) takes this as its RF, so a serving set smaller than the cluster
+// places on exactly the set rather than being refused (go-qrdb#2210).
+func (s *Scheduler) ServingSize(tenantID string, shardID uint64) int {
+	nodes := s.topo.Nodes()
+	if s.filter == nil {
+		return len(nodes)
+	}
+	admitted, _ := s.admitted(tenantID, shardID, nodes)
+	return len(admitted)
+}
+
 // Place computes a placement for req. It selects RF distinct, healthy,
 // least-loaded nodes (anti-affinity: at most one voting replica per node),
 // assigns replica IDs 1..RF in increasing load order, and chooses the
