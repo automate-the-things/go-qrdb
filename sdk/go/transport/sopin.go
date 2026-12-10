@@ -66,8 +66,7 @@ func (s Secret) GoString() string { return secretRedacted }
 // Format writes the redaction marker for every verb, ignoring flags, width
 // and precision, so %s, %q, %x, %d and the rest never print the PIN or its
 // length. A nil and an empty Secret print the same marker.
-func (s Secret) Format(f fmt.State, verb rune) {
-	_ = verb
+func (s Secret) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, secretRedacted)
 }
 

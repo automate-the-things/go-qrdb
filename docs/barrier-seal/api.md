@@ -663,12 +663,25 @@ platform-custody barrier, whose statement names `system-barrier`, unseals
 with the platform strategy it was initialized under on that node; no provider
 resolves it.
 
-## Known limitation — PIN fields are text strings
+## PIN fields are wiped server-side
 
-The wipeable-bytes rule above covers the **wrapping credential** and the
-shares. `so_pin` and `user_pin` are text strings: they are secrets, and a Go
-string cannot be wiped. Quorum submissions carry the share as bytes, and every
-transport wipes the decoded share after the call.
+`so_pin` and `user_pin` are held to the wipeable-bytes rule above. In the Go
+SDK they are `transport.Secret` (`[]byte`), which the SDK zeroizes when the
+call returns. On the daemon every transport (REST, MCP, gRPC, QUIC, Unix
+through the gRPC service, the embedded SDK) seals the PIN bytes it decoded
+into a `*secure.Secret` (`pin.Seal`), which wipes the decoded buffer on the
+success path and on every error path, and destroys the Secret when the handler
+returns; the PIN backend opens it only for the one hash or verify, and the
+server makes no Go `string` copy of a PIN. The tenant-create SO PIN is wiped on
+every return of the onboarding service. A PIN prints as
+`transport.Secret(redacted)` or `secure.Secret(redacted)`, never as its text.
+Quorum submissions carry the share as bytes, and every transport wipes the
+decoded share after the call.
+
+What the server cannot wipe is the decoder's own copy: the gRPC and QUIC
+messages carry `so_pin` and `user_pin` as protobuf `string` fields, and an MCP
+PIN argument sent in its text form is a JSON string (the exception above).
+Those go unreferenced when the call returns and are collected, not zeroized.
 
 ## Versioning
 
