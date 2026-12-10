@@ -340,6 +340,9 @@ func (s *Server) buildHandlers() {
 	invitesOn := s.invitations != nil
 	s.handleIf(invitesOn, methodInviteUser, permission.UsersInvite, s.handleInviteUser)
 	s.handlePublicVerb(invitesOn, publicverbs.VerbInvitationRedeem, s.handleRedeemInvitation)
+	// Register is served on every node: one without a registration
+	// service is invite_only and refuses it like an invite_only tenant.
+	s.handlePublicVerb(true, publicverbs.VerbRegister, s.handleRegister)
 
 	// Collection
 	s.handle("collection.Create", permission.CollectionsCreate, s.handleCollectionCreate)
@@ -433,6 +436,8 @@ func (s *Server) buildHandlers() {
 	s.handle("tenant.Delete", permission.TenantsDelete, s.handleTenantDelete)
 	s.handle("tenant.UpdateQuotas", permission.TenantsSetQuotas, s.handleTenantUpdateQuotas)
 	s.handle("tenant.UpdateEntitlements", permission.TenantsSetEntitlements, s.handleTenantUpdateEntitlements)
+	s.handle("tenant.SetRegistration", permission.TenantsSetRegistration, s.handleTenantSetRegistration)
+	s.handle("tenant.GetRegistration", permission.TenantsRead, s.handleTenantGetRegistration)
 	s.handle("tenant.ListDeleted", permission.TenantsListDeleted, s.handleTenantListDeleted)
 	s.handle("tenant.ReconcileDeleted", permission.TenantsReconcileDeleted, s.handleTenantReconcileDeleted)
 
