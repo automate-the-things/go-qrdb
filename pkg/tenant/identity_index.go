@@ -106,7 +106,7 @@ var ErrIdentityStoreNotAtomic = errors.New("tenant: identity index store cannot 
 // deployment, and every transport exposes operations that name a record by
 // id alone — `users delete <id>`, `roles assign --role <id>`. Before tenant
 // keyspaces were confined (#41) those operations worked by accident: every
-// prefix tenant shared one keyspace, so "the caller's tenant" and "the
+// tenant shared one keyspace, so "the caller's tenant" and "the
 // tenant that holds the record" were the same store. Confining the keyspaces
 // made that accident stop working, which is what this index replaces — a
 // deliberate lookup instead of a coincidence.

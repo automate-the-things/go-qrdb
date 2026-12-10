@@ -320,7 +320,7 @@ func TestCreateTenant_AutoUnsealFeatureDenied(t *testing.T) {
 }
 
 // TestCreateTenant_StorePutRollback covers the persistence-failure rollback path
-// of CreateTenant for a prefix tenant (no barrier registration to undo).
+// of CreateTenant.
 func TestCreateTenant_StorePutRollback(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	reg := newTestBarrierRegistry(t)

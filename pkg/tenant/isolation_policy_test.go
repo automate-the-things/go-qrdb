@@ -219,7 +219,7 @@ func TestTenantService_CreateTenant_SharedAllowedWithExplicitIsolationPolicy(t *
 	svc, _ := newTestService(t)
 	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
 	if err != nil {
-		t.Fatalf("CreateTenant(prefix, isolation_policy=strict) = %v, want nil", err)
+		t.Fatalf("CreateTenant(barrier, isolation_policy=strict) = %v, want nil", err)
 	}
 	if info.IsolationPolicy != TenantIsolationPolicyStrict {
 		t.Fatalf("IsolationPolicy = %q, want strict", info.IsolationPolicy)
@@ -312,7 +312,7 @@ func TestTenantService_UpdateTenant_IsolationPolicy_SharedTenantAllowed(t *testi
 	}
 	updated, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationPolicy: TenantIsolationPolicyStrict})
 	if err != nil {
-		t.Fatalf("UpdateTenant(prefix tenant, isolation_policy=strict) = %v, want nil", err)
+		t.Fatalf("UpdateTenant(isolation_policy=strict) = %v, want nil", err)
 	}
 	if updated.IsolationPolicy != TenantIsolationPolicyStrict {
 		t.Fatalf("IsolationPolicy = %q, want strict", updated.IsolationPolicy)
@@ -331,7 +331,7 @@ func TestTenantService_UpdateTenant_IsolationPolicy_NoOpForCurrentValue(t *testi
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Patching with the tenant's current (inherit) policy must not run the S2
-	// check at all, even though the tenant is a prefix tenant.
+	// check at all.
 	if _, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationPolicy: TenantIsolationPolicyInherit}); err != nil {
 		t.Fatalf("UpdateTenant(no-op isolation policy) = %v, want nil", err)
 	}

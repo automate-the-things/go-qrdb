@@ -649,9 +649,9 @@ func TestTenantService_BarrierInit(t *testing.T) {
 	svc, reg := newTestService(t)
 	ctx := context.Background()
 
-	// A prefix tenant (the default) does not pre-register a barrier; the
-	// barrier is registered-and-initialized on demand by TenantBarrierInit
-	// via the register-shell path.
+	// A default tenant is barrier-isolated (ruling 1897): create registers
+	// its barrier sealed and uninitialized, and TenantBarrierInit
+	// initializes it with the tenant admin's passphrase.
 	_, err := svc.CreateTenant(ctx, "init-test", "Init Test", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
@@ -760,9 +760,9 @@ func TestTenantService_BarrierInitSuppliedPassphraseGoverns(t *testing.T) {
 	// pre-registers so that TenantBarrierInit takes the register-shell path
 	// and registers a deferred-software strategy that binds the supplied
 	// passphrase at init time.
-	// Prefix tenants (the new default) do not pre-register a barrier, so
-	// UnregisterTenant is a tolerated no-op here; the subsequent
-	// TenantBarrierInit takes the register-shell path either way.
+	// A default tenant registers its barrier at create (ruling 1897);
+	// unregistering it here sends the subsequent TenantBarrierInit down
+	// the register-shell path.
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("UnregisterTenant: %v", err)
 	}
@@ -824,9 +824,9 @@ func TestTenantService_BarrierInitWithStrategy_DefaultPassphrase(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy Default", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	// Prefix tenants (the new default) do not pre-register a barrier, so
-	// UnregisterTenant is a tolerated no-op here; the subsequent
-	// TenantBarrierInit takes the register-shell path either way.
+	// A default tenant registers its barrier at create (ruling 1897);
+	// unregistering it here sends the subsequent TenantBarrierInit down
+	// the register-shell path.
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("UnregisterTenant: %v", err)
 	}
@@ -861,9 +861,9 @@ func TestTenantService_BarrierInitWithStrategy_ExplicitPassphrase(t *testing.T) 
 	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy Explicit", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	// Prefix tenants (the new default) do not pre-register a barrier, so
-	// UnregisterTenant is a tolerated no-op here; the subsequent
-	// TenantBarrierInit takes the register-shell path either way.
+	// A default tenant registers its barrier at create (ruling 1897);
+	// unregistering it here sends the subsequent TenantBarrierInit down
+	// the register-shell path.
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("UnregisterTenant: %v", err)
 	}
@@ -893,9 +893,9 @@ func TestTenantService_BarrierInitWithStrategy_NoneStrategy(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy None", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	// Prefix tenants (the new default) do not pre-register a barrier, so
-	// UnregisterTenant is a tolerated no-op here; the subsequent
-	// TenantBarrierInit takes the register-shell path either way.
+	// A default tenant registers its barrier at create (ruling 1897);
+	// unregistering it here sends the subsequent TenantBarrierInit down
+	// the register-shell path.
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("UnregisterTenant: %v", err)
 	}
@@ -933,9 +933,9 @@ func TestTenantService_BarrierInitWithStrategy_RegistryInjection(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, tenantID, "Registry Injection", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	// Prefix tenants (the new default) do not pre-register a barrier, so
-	// UnregisterTenant is a tolerated no-op here; the subsequent
-	// TenantBarrierInit takes the register-shell path either way.
+	// A default tenant registers its barrier at create (ruling 1897);
+	// unregistering it here sends the subsequent TenantBarrierInit down
+	// the register-shell path.
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("UnregisterTenant: %v", err)
 	}
@@ -1009,9 +1009,9 @@ func TestTenantService_BarrierInitWithStrategy_BackCompat(t *testing.T) {
 	if _, err := svc.CreateTenant(ctx, tenantID, "BackCompat", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	// Prefix tenants (the new default) do not pre-register a barrier, so
-	// UnregisterTenant is a tolerated no-op here; the subsequent
-	// TenantBarrierInit takes the register-shell path either way.
+	// A default tenant registers its barrier at create (ruling 1897);
+	// unregistering it here sends the subsequent TenantBarrierInit down
+	// the register-shell path.
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		t.Fatalf("UnregisterTenant: %v", err)
 	}

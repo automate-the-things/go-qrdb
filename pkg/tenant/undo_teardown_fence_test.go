@@ -66,16 +66,16 @@ func TestUndoCreateTenant_OverlappingTeardownFencesTheAcknowledgement(t *testing
 
 		requireUndoPending(t, svc.ReconcileUndone(ctx, "acme"), "acme")
 		assertNoAcks(t, store.List)
-		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 		requireUndoPending(t, err, "acme")
 	}))
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 
 	mustReadAck(t, store.Get, "acme", "node-a")
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 }
 
@@ -97,7 +97,7 @@ func TestDeleteTenant_RetryVoidsAnEarlierAcknowledgement(t *testing.T) {
 	svc.SetKeyspaceReclaimer(overlapOnce(func() {
 		require.NoError(t, other.ReconcileUndone(ctx, "acme"))
 		mustReadAck(t, store.Get, "acme", "node-b")
-		_, err := other.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+		_, err := other.CreateTenant(ctx, "acme", "Acme", isolationFor(other), testFirstAdmin())
 		var pending *TenantUndoPendingError
 		require.True(t, errors.As(err, &pending), "got %v", err)
 		assert.Equal(t, []string{"node-a"}, pending.Pending)
@@ -105,7 +105,7 @@ func TestDeleteTenant_RetryVoidsAnEarlierAcknowledgement(t *testing.T) {
 	require.NoError(t, svc.DeleteTenant(ctx, "acme"))
 
 	require.NoError(t, svc.ReconcileUndone(ctx, "acme"))
-	_, err := other.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := other.CreateTenant(ctx, "acme", "Acme", isolationFor(other), testFirstAdmin())
 	require.NoError(t, err)
 }
 
@@ -120,16 +120,16 @@ func TestKVTenantService_OverlappingTeardownFencesTheAcknowledgement(t *testing.
 
 		requireUndoPending(t, svc.(UndoReconciler).ReconcileUndone(ctx, "acme"), "acme")
 		assertNoAcks(t, store.List)
-		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 		requireUndoPending(t, err, "acme")
 	}))
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.(CreateUndoer).UndoCreateTenant(ctx, "acme"))
 
 	mustReadAck(t, store.Get, "acme", "node-a")
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 }
 
@@ -144,13 +144,13 @@ func TestKVTenantService_RetryVoidsAnEarlierAcknowledgement(t *testing.T) {
 
 	svc.(TeardownWiring).SetKeyspaceReclaimer(overlapOnce(func() {
 		require.NoError(t, other.(UndoReconciler).ReconcileUndone(ctx, "acme"))
-		_, err := other.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+		_, err := other.CreateTenant(ctx, "acme", "Acme", isolationFor(other), testFirstAdmin())
 		requireUndoPending(t, err, "acme")
 	}))
 	require.NoError(t, svc.DeleteTenant(ctx, "acme"))
 
 	require.NoError(t, svc.(UndoReconciler).ReconcileUndone(ctx, "acme"))
-	_, err := other.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := other.CreateTenant(ctx, "acme", "Acme", isolationFor(other), testFirstAdmin())
 	require.NoError(t, err)
 }
 
@@ -164,7 +164,7 @@ func TestGuardTeardown(t *testing.T) {
 	t.Run("a retired id is destroyed", func(t *testing.T) {
 		store := seal.NewMemoryBackend()
 		svc := undoneService(t, store, "node-a")
-		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 		require.NoError(t, err)
 		require.NoError(t, svc.fence(ctx, "acme", newTombstone(&TenantInfo{ID: "acme"}, time.Now().UTC())))
 		destroy, err := guardTeardown(ctx, store, testLogger(), "acme")

@@ -83,10 +83,14 @@ type tenantCrypto struct {
 // and seals a payload for tenantID under it.
 func newTenantCrypto(t *testing.T, ctx context.Context, svc *TenantService, reg *seal.BarrierRegistry, tenantID string) *tenantCrypto {
 	t.Helper()
-	resolver, err := NewStoreResolver(kvstore.NewMemoryKVStore(), reg, svc)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
+	// Self-managed is the default: the tenant admin initializes the barrier
+	// before the tenant has data to encrypt.
+	if err := reg.InitializeTenant(ctx, tenantID, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant(%s): %v", tenantID, err)
 	}
+	// The resolver a node builds: an isolated tenant's keyring lives in its
+	// home store, reached through the local home-store source.
+	resolver := newLocalHomedResolver(t, kvstore.NewMemoryKVStore(), reg, svc)
 	keyring, err := dek.NewKeyring(resolver, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
 	if err != nil {
 		t.Fatalf("NewKeyring: %v", err)

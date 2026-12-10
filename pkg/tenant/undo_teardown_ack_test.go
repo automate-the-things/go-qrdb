@@ -98,7 +98,7 @@ func TestUndoCreateTenant_FailedReclaimIsNeverAcknowledged(t *testing.T) {
 	svc.SetKeyspaceReclaimer(reclaim)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	var ke *KeyspaceReclaimError
 	require.True(t, errors.As(svc.UndoCreateTenant(ctx, "acme"), &ke))
@@ -130,7 +130,7 @@ func TestUndoCreateTenant_NoAckWhileTeardownRuns(t *testing.T) {
 	}}
 	svc.SetKeyspaceReclaimer(reclaim)
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 	mustReadAck(t, store.Get, "acme", "node-a")
@@ -147,7 +147,7 @@ func TestKVTenantService_FailedReclaimIsNeverAcknowledged(t *testing.T) {
 	svc.(TeardownWiring).SetKeyspaceReclaimer(reclaim)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	var ke *KeyspaceReclaimError
 	require.True(t, errors.As(svc.(CreateUndoer).UndoCreateTenant(ctx, "acme"), &ke))
@@ -169,7 +169,7 @@ func TestUndoCreateTenant_TombstoneBeforeMetadataDeleteEndsAcked(t *testing.T) {
 	watcher := undoneService(t, store.MemoryBackend, "node-b")
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 
 	var sawLiveRecord []bool
