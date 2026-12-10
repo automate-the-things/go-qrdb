@@ -4694,12 +4694,15 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		// delegating tenant through a certificate that tenant's CA issued.
 		DelegatedPrincipal:  n.servicePrincipal,
 		PendingTenantAdmins: svcNode.PendingAdmins,
-		CertTargetGuard:     svcNode.CertTargets,
-		RevocationCacheTTL:  revocationTTL,
-		MTLSBindingPolicy:   bindingPolicy,
-		PeerAttestation:     n.peerAttestation,
-		RateLimitPolicies:   n.rateLimitPolicies,
-		RateLimiter:         n.rateLimiter,
+		// A pending first admin presenting its onboarded certificate
+		// completes its account on that request (go-qrdb#1851).
+		PendingAdminCompleter: svcNode,
+		CertTargetGuard:       svcNode.CertTargets,
+		RevocationCacheTTL:    revocationTTL,
+		MTLSBindingPolicy:     bindingPolicy,
+		PeerAttestation:       n.peerAttestation,
+		RateLimitPolicies:     n.rateLimitPolicies,
+		RateLimiter:           n.rateLimiter,
 		// A principal of a suspended or disabled tenant is refused.
 		TenantStatusReader: svcNode.Tenant,
 		// unix.peer_credentials: a Unix-socket caller's SO_PEERCRED uid/gid

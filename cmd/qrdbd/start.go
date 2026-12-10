@@ -2564,7 +2564,7 @@ func runStart(f *startFlags) (err error) {
 			// already initialized above and reused here.
 			var authResult *authBootstrapResult
 			if f.authEnabled {
-				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
+				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), pendingTenantAdmins(svcNode), firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					// Context cancellation from signal is a clean shutdown, not an error.
@@ -5121,6 +5121,9 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		// init window of a dedicated tenant's barrier admits only the admin
 		// that tenant was onboarded with.
 		PendingTenantAdmins: pendingAdmins,
+		// A pending first admin presenting its onboarded certificate
+		// completes its account on that request (go-qrdb#1851).
+		PendingAdminCompleter: pendingAdminCompleter(pendingAdmins),
 		// The first admin pinned for each barrier at onboarding: what that
 		// window admits on a node initializing after the record is consumed.
 		FirstAdminPins: pins,
@@ -5169,6 +5172,33 @@ func firstAdminPins(init *lifecycle.BarrierInit) middleware.FirstAdminPins {
 		return nil
 	}
 	return init
+}
+
+// pendingAdminsWithCompleter is the node's pending-first-admin store, carrying
+// the node so the auth middleware can complete a pending admin's account on
+// the admin's first request (go-qrdb#1851).
+type pendingAdminsWithCompleter struct {
+	middleware.PendingTenantAdmins
+	middleware.PendingAdminCompleter
+}
+
+// pendingTenantAdmins is the node's pending-first-admin store for the auth
+// middleware, nil when the node keeps none (a nil interface, never a typed
+// nil, so the middleware's nil check holds).
+func pendingTenantAdmins(svcNode *lifecycle.Node) middleware.PendingTenantAdmins {
+	if svcNode == nil || svcNode.PendingAdmins == nil {
+		return nil
+	}
+	return pendingAdminsWithCompleter{PendingTenantAdmins: svcNode.PendingAdmins, PendingAdminCompleter: svcNode}
+}
+
+// pendingAdminCompleter is the completer pendingTenantAdmins carries, nil when
+// the store carries none.
+func pendingAdminCompleter(pending middleware.PendingTenantAdmins) middleware.PendingAdminCompleter {
+	if c, ok := pending.(middleware.PendingAdminCompleter); ok {
+		return c
+	}
+	return nil
 }
 
 // soTrustSeams carries the node's trust-anchor registry and client-trust

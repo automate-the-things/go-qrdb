@@ -17,6 +17,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // This file is the single home of the tenant-barrier BOOTSTRAP authorization
@@ -296,6 +298,57 @@ type PendingTenantAdmins interface {
 // window admits that admin's certificate and no other.
 func WithPendingTenantAdmins(p PendingTenantAdmins) Option {
 	return func(m *AuthMiddleware) { m.pendingAdmins = p }
+}
+
+// PendingAdminCompleter writes a tenant's pending first admin -- the account
+// and its certificate binding -- from the record tenant onboarding left, in
+// one attempt on the caller's context. It is idempotent: a record another
+// completion already consumed is not an error. *lifecycle.Node implements it.
+type PendingAdminCompleter interface {
+	CompletePendingTenantAdminOnce(ctx context.Context, tenantID string) error
+}
+
+// WithPendingAdminCompleter lets authentication finish a tenant's first admin
+// that onboarding committed but has not yet written (go-qrdb#1851). A tenant
+// create answers once its tenant and pending admin record are committed, and
+// the admin's account and binding are written after it, so the admin's first
+// request can arrive before them. With a completer, a lookup that finds no
+// account, or one without a binding, for the certificate the pending record
+// names writes the account itself and reads it back, instead of refusing a
+// credential the create just issued. It needs WithPendingTenantAdmins.
+func WithPendingAdminCompleter(c PendingAdminCompleter) Option {
+	return func(m *AuthMiddleware) { m.pendingCompleter = c }
+}
+
+// completePendingAdmin reports whether it wrote tenantID's pending first
+// admin because the certificate on this request is the one that admin was
+// onboarded with, and the lookup that preceded it (u, err) found no account
+// for it or one without a certificate binding. Any other request, and every
+// system tenant one, leaves the record to onboarding's own completion.
+func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID string, u *user.User, err error) bool {
+	if m.pendingCompleter == nil || m.pendingAdmins == nil || tenantid.IsSystem(tenantID) {
+		return false
+	}
+	var unf *user.UserNotFoundError
+	switch {
+	case err == nil && u != nil && len(u.CertBindings) == 0:
+	case err != nil && errors.As(err, &unf):
+	default:
+		return false
+	}
+	presented := presentedThumbprint(ctx)
+	if presented == "" {
+		return false
+	}
+	pending, perr := m.pendingAdmins.Get(ctx, tenantID)
+	if perr != nil || pending == nil || pending.Thumbprint != presented {
+		return false
+	}
+	if cerr := m.pendingCompleter.CompletePendingTenantAdminOnce(ctx, tenantID); cerr != nil {
+		slog.Warn("auth/middleware: completing a tenant's pending first admin on its first request failed",
+			"tenant", tenantID, "error", cerr)
+	}
+	return true
 }
 
 // FirstAdminPins reads the SPKI thumbprint of the first admin each tenant's
