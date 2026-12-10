@@ -44,8 +44,12 @@ type CredentialService struct {
 	// so every node reads and conditionally writes the same records.
 	store    *boundStore
 	strategy string
-	logger   *slog.Logger
-	mu       sync.RWMutex
+	// backend keeps the records: every store bound is opened through it
+	// (backend.go). It is the local backend unless Config.Backend names
+	// another.
+	backend Backend
+	logger  *slog.Logger
+	mu      sync.RWMutex
 	// manualCreds holds manual-strategy credential values at rest inside
 	// go-enclave sealed enclaves (secure.Secret) — never as raw,
 	// garbage-collected heap bytes. The plaintext is only materialized
@@ -186,7 +190,7 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 	}
 
 	s := &CredentialService{
-		store:       newBoundStore(store),
+		store:       newBoundStore(nil),
 		strategy:    strategy,
 		logger:      logger,
 		manualCreds: make(map[string]*secure.Secret),
@@ -197,6 +201,18 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if err := s.resolveBackend(cfg); err != nil {
+		return nil, err
+	}
+	opened, err := s.openStore(store)
+	if err != nil {
+		return nil, err
+	}
+	if opened != nil {
+		if err := s.store.bind(opened); err != nil {
+			return nil, err
+		}
 	}
 	if strategy == StrategyBarrier && s.legacy == nil {
 		if barrier, ok := store.(*seal.StorageBarrier); ok && barrier != nil {
@@ -247,7 +263,7 @@ func (s *CredentialService) ForTenant(ctx context.Context, home Store, legacy *s
 	}
 	out, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, home, s.logger,
 		WithAuditLogger(s.auditLogger()), WithRotationValueSource(s.rotationSource),
-		WithLegacyStore(legacy))
+		WithLegacyStore(legacy), withBackend(s.backend))
 	if err != nil {
 		return nil, err
 	}
@@ -305,6 +321,8 @@ func (s *CredentialService) emitAuditOutcome(ctx context.Context, action, name, 
 		attrs = map[string]any{}
 	}
 	attrs["strategy"] = s.strategy
+	attrs["backend"] = s.backend.Descriptor().Name
+	attrs["custody"] = string(s.custody())
 	var actor, tenantID string
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		actor = id.Subject
