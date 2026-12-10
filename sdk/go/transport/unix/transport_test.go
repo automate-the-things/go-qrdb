@@ -212,6 +212,8 @@ func (m *mockKVService) ExistsWithConsistency(ctx context.Context, key string, _
 }
 
 type mockAdminService struct {
+	// rag is what Capabilities reports as RAG.
+	rag bool
 	// addIdentity records the member identity the last AddMember received.
 	addIdentity     atomic.Value
 	healthResult    *service.HealthStatus
@@ -304,6 +306,8 @@ func (m *mockAdminService) Capabilities(_ context.Context) (*capabilities.Capabi
 		Watch:       true,
 		Lease:       true,
 		Index:       true,
+		Vector:      m.rag,
+		RAG:         m.rag,
 	}, nil
 }
 

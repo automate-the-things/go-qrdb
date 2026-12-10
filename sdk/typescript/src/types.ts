@@ -169,6 +169,13 @@ export interface CapabilitiesResponse {
     readonly timeSeries: boolean;
     /** Whether vector database operations are available. */
     readonly vector: boolean;
+    /**
+     * Whether the RAG pipeline (`/v1/rag/...`) is served: a vector build
+     * with an embedding provider configured. The REST server reports it;
+     * the desktop binding's Go SDK response does not carry it, so it is
+     * absent there.
+     */
+    readonly rag?: boolean;
 }
 
 /** Simple success response. */
