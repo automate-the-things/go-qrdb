@@ -24,7 +24,6 @@ package integration_test
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -138,30 +137,8 @@ func TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk(t *testing.T) {
 		awaitLocalValue(t, client, port, key, value, 60*time.Second)
 
 		smDir := filepath.Join(dataDirs[i], "sm")
-		files, leaks := scanForPlaintext(t, smDir, key, value)
-		for _, leak := range leaks {
-			t.Errorf("node %d: %s", i+1, leak)
-		}
-		if files == 0 {
-			t.Fatalf("node %d: no replica storage under %s", i+1, smDir)
-		}
-	}
-}
-
-// scanForPlaintext reads every file under dir, which a running node is still
-// writing, and reports each one that holds any of plain in the clear. The node
-// writes a journal to a temporary file and renames it into place, so a file
-// listed by the walk can be gone by the time it is read. Its bytes then live
-// under a name the walk may already have passed, so skipping it would leave
-// them unread: the whole scan runs again instead, and only a pass that read
-// every file it listed counts.
-func scanForPlaintext(t *testing.T, dir string, plain ...string) (int, []string) {
-	t.Helper()
-	const attempts = 20
-	for attempt := 1; ; attempt++ {
 		files := 0
-		var leaks []string
-		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, walkErr error) error {
+		err := filepath.WalkDir(smDir, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil || d.IsDir() {
 				return walkErr
 			}
@@ -171,20 +148,19 @@ func scanForPlaintext(t *testing.T, dir string, plain ...string) (int, []string)
 			if err != nil {
 				return err
 			}
-			for _, s := range plain {
-				if bytes.Contains(body, []byte(s)) {
-					leaks = append(leaks, fmt.Sprintf("%s holds %q in the clear", p, s))
+			for _, plain := range []string{key, value} {
+				if bytes.Contains(body, []byte(plain)) {
+					t.Errorf("node %d: %s holds %q in the clear", i+1, p, plain)
 				}
 			}
 			return nil
 		})
-		if err == nil {
-			return files, leaks
+		if err != nil {
+			t.Fatalf("node %d: walk %s: %v", i+1, smDir, err)
 		}
-		if !errors.Is(err, fs.ErrNotExist) || attempt == attempts {
-			t.Fatalf("walk %s: %v", dir, err)
+		if files == 0 {
+			t.Fatalf("node %d: no replica storage under %s", i+1, smDir)
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
 
