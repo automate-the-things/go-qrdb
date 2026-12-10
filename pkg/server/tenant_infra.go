@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/cockroachdb/pebble/v2"
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -62,6 +63,94 @@ type TenantInfra struct {
 	//
 	//   if ti.Reconciler != nil { go ti.Reconciler.Run(ctx) }
 	Reconciler *TenantShardReconciler
+
+	// Homes is the standalone node's per-tenant home engines; non-nil when
+	// BarrierReg is present and Host is nil in TenantInfraConfig.
+	Homes *LocalHomeEngines
+
+	// Vectors is the per-tenant vector stores, in both modes; non-nil when
+	// BarrierReg is present in TenantInfraConfig. Homes, when built, serves
+	// its vector service from it.
+	Vectors *TenantVectors
+
+	// homeCache is the node-wide block cache Homes and Vectors read
+	// through; CloseHomes releases it.
+	homeCache *pebble.Cache
+}
+
+// homeBlockCacheSize is the node-wide block cache every tenant home and
+// vector store reads through: one cache for all of them, so the cache does
+// not grow with the number of open homes.
+const homeBlockCacheSize = 128 << 20
+
+// CloseTenantHome closes tenantID's home engine and vector store: the
+// tenant seal calls it, and a request after the unseal reopens them. Nil
+// registries are skipped.
+func (ti *TenantInfra) CloseTenantHome(tenantID string) error {
+	return ti.closeTenantHome(tenantID, false)
+}
+
+// FenceTenantHome closes tenantID's home engine and vector store and fences
+// the home (LocalHomeEngines.CloseFenced), so no request reopens it: tenant
+// delete calls it before the data root is removed, and a pool's close
+// before it locks. Nil registries are skipped.
+func (ti *TenantInfra) FenceTenantHome(tenantID string) error {
+	return ti.closeTenantHome(tenantID, true)
+}
+
+func (ti *TenantInfra) closeTenantHome(tenantID string, fence bool) error {
+	if ti == nil {
+		return nil
+	}
+	if ti.Homes != nil {
+		// Homes.Close also closes the tenant's vector store.
+		if fence {
+			return ti.Homes.CloseFenced(tenantID)
+		}
+		return ti.Homes.Close(tenantID)
+	}
+	if ti.Vectors != nil {
+		return ti.Vectors.Close(tenantID)
+	}
+	return nil
+}
+
+// CloseOpenHomes closes every open home engine and vector store and keeps
+// both registries serving: the node seal calls it, and a request after the
+// unseal reopens its home.
+func (ti *TenantInfra) CloseOpenHomes() error {
+	if ti == nil {
+		return nil
+	}
+	if ti.Homes != nil {
+		// Homes.CloseOpen also closes every open vector store.
+		return ti.Homes.CloseOpen()
+	}
+	if ti.Vectors != nil {
+		return ti.Vectors.CloseOpen()
+	}
+	return nil
+}
+
+// CloseHomes closes every home engine, then every vector store, then
+// releases the shared block cache: shutdown calls it once, after the
+// tenant hosts close and before the tenant barriers do.
+func (ti *TenantInfra) CloseHomes() error {
+	if ti == nil {
+		return nil
+	}
+	var errs []error
+	if ti.Homes != nil {
+		errs = append(errs, ti.Homes.CloseAll())
+	}
+	if ti.Vectors != nil {
+		errs = append(errs, ti.Vectors.CloseAll())
+	}
+	if ti.homeCache != nil {
+		ti.homeCache.Unref()
+		ti.homeCache = nil
+	}
+	return errors.Join(errs...)
 }
 
 // TenantInfraConfig carries the dependencies required by BuildTenantInfra.
@@ -193,6 +282,16 @@ type TenantInfraConfig struct {
 	// from the pool the move journal names for this node. Empty leaves it
 	// unset: every tenant opens from its assignment's pool.
 	VolumeNodeID string
+
+	// TenantHomes bounds the standalone home engines and the vector stores
+	// (storage.tenant_homes: max_open, idle_close). The zero value takes
+	// the config defaults.
+	TenantHomes qrdbconfig.TenantHomesConfig
+
+	// NodeBackend is the node's own store backend. A memory node gets
+	// memory homes and memory vector stores; every persistent backend gets
+	// Pebble ones (localengine.HomeBackend). Empty is Pebble.
+	NodeBackend database.BackendType
 }
 
 // BuildTenantInfra assembles the per-tenant isolation stack from cfg and
@@ -371,13 +470,96 @@ func BuildTenantInfra(cfg TenantInfraConfig) (*TenantInfra, error) {
 		}
 	}
 
+	// Per-tenant vector stores (both modes) and, on a standalone node, the
+	// per-tenant home engines. Both open lazily under the tenant's barrier
+	// at its data root and share one block cache.
+	if cfg.BarrierReg != nil {
+		if err := buildTenantHomes(cfg, ti, logger); err != nil {
+			if ti.Raft != nil {
+				_ = ti.Raft.CloseAll()
+			}
+			if ti.Hosts != nil {
+				_ = ti.Hosts.CloseAll()
+			}
+			return nil, err
+		}
+		if ti.Hosts != nil {
+			// A pool's stores close before it locks: the homes with them.
+			ti.Hosts.homes = ti
+		}
+		// The node seal closes every open home. The observer runs before
+		// the node key is wiped, after the tenant barriers seal; a request
+		// after the unseal reopens its home.
+		if sb := cfg.BarrierReg.SystemBarrier(); sb != nil {
+			sb.OnSealing(func(context.Context) error { return ti.CloseOpenHomes() })
+		}
+	}
+
 	// The on-demand reconcile must stop a retired tenant's runtimes before it
 	// removes their directories; the runtimes exist from here on.
-	if cfg.TenantSvc != nil && (ti.Hosts != nil || ti.Raft != nil) {
-		WireTenantRuntimeCloser(cfg.TenantSvc, ti.Hosts, ti.Raft)
+	if cfg.TenantSvc != nil && (ti.Hosts != nil || ti.Raft != nil || ti.Homes != nil || ti.Vectors != nil) {
+		WireTenantRuntimeCloser(cfg.TenantSvc, ti.Hosts, ti.Raft, WithTenantHomeCloser(ti))
 	}
 
 	return ti, nil
+}
+
+// buildTenantHomes builds ti.Vectors and, when cfg.Host is nil, ti.Homes
+// over one node-wide block cache. A configuration error releases the cache
+// and builds neither.
+func buildTenantHomes(cfg TenantInfraConfig, ti *TenantInfra, logger *slog.Logger) error {
+	maxOpen, err := cfg.TenantHomes.MaxOpenHomes()
+	if err != nil {
+		return &TenantInfraConfigError{Field: "TenantHomes.MaxOpen", Message: err.Error()}
+	}
+	idleClose, err := cfg.TenantHomes.IdleCloseDuration()
+	if err != nil {
+		return &TenantInfraConfigError{Field: "TenantHomes.IdleClose", Message: err.Error()}
+	}
+	nodeBackend := cfg.NodeBackend
+	if nodeBackend == "" {
+		nodeBackend = database.BackendPebble
+	}
+	memory := nodeBackend == database.BackendMemory
+	var cache *pebble.Cache
+	if !memory {
+		cache = pebble.NewCache(homeBlockCacheSize)
+	}
+	vectors := NewTenantVectors(TenantVectorsConfig{
+		Barriers:  cfg.BarrierReg,
+		DataRoot:  cfg.BarrierReg.LocalTenantDataRoot,
+		Memory:    memory,
+		Cache:     cache,
+		MaxOpen:   maxOpen,
+		IdleClose: idleClose,
+		Logger:    logger,
+	})
+	var homes *LocalHomeEngines
+	if cfg.Host == nil {
+		homes, err = NewLocalHomeEngines(LocalHomeEnginesConfig{
+			Barriers:        cfg.BarrierReg,
+			DataRoot:        cfg.BarrierReg.LocalTenantDataRoot,
+			NodeBackend:     nodeBackend,
+			Cache:           cache,
+			MaxOpen:         maxOpen,
+			IdleClose:       idleClose,
+			Vectors:         vectors,
+			WatchHubOptions: cfg.WatchHub,
+			ImportSession:   cfg.ImportSession,
+			Index:           cfg.Index,
+			TimeSeries:      cfg.TimeSeries,
+			Logger:          logger,
+		})
+		if err != nil {
+			_ = vectors.CloseAll()
+			if cache != nil {
+				cache.Unref()
+			}
+			return &TenantInfraConfigError{Field: "NodeBackend", Message: err.Error()}
+		}
+	}
+	ti.Vectors, ti.Homes, ti.homeCache = vectors, homes, cache
+	return nil
 }
 
 // ServerOptions returns the server.ServerOption slice that wires this

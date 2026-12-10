@@ -47,6 +47,12 @@ type TenantHostRegistry struct {
 	tenants    tenantInfoSource
 	logger     *slog.Logger
 
+	// homes closes a tenant's home engine and vector store beside its Host
+	// when a pool's stores close before the pool locks
+	// (CloseTenantStoresForPool). BuildTenantInfra sets it before the
+	// registry is published; nil closes none.
+	homes tenantHomeCloser
+
 	// importSessionCfg bounds a chunked import session on every tenant Host
 	// this registry builds (config.ImportSession, "import_session:" in
 	// YAML). The zero value resolves to the package defaults
