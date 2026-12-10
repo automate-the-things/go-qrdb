@@ -641,20 +641,14 @@ func TestBuildServices_StandaloneIsolatedTenantIsNotGated(t *testing.T) {
 	}
 }
 
-// The identity-index CLAIM, exercised end to end over the KVEngine-backed
-// state machine this node runs — the third implementation of
-// kv.OpPutIfAbsent, alongside PebbleStateMachine and MVCCEngine, and the one
-// that had no handler until #41 (a conditional write failed the whole
-// proposal with engine: unsupported operation: 0x04).
-//
 // Role IDs are caller-supplied: CreateRoleRequest.ID travels from the REST
-// and gRPC surfaces straight into the store. Without a claim, one tenant
-// could create a role carrying ANOTHER tenant's role id, take over that id's
-// entry in the system-plane index, and silently redirect every by-id
-// operation an administrator performs on it. Only shared tenants claim: an
-// isolated tenant's ids live in its own home store and are resolved there.
-func TestBuildServices_IdentityClaimRefusesACrossTenantCapture(t *testing.T) {
-	node, _ := buildRoutedIAMNode(t)
+// and gRPC surfaces straight into the store. One tenant creating a role that
+// carries ANOTHER tenant's role id must never redirect a by-id operation on
+// the other tenant's role. Every tenant is isolated (ruling 1897): its ids live
+// in its own home store and are resolved there, so the same id in two tenants
+// names two roles, each reachable only from its own tenant.
+func TestBuildServices_RoleIDCannotRedirectAcrossIsolatedTenants(t *testing.T) {
+	node, registry := buildRoutedIAMNode(t)
 	ctx := context.Background()
 
 	const victimTenant = "victim-tenant"
@@ -662,6 +656,9 @@ func TestBuildServices_IdentityClaimRefusesACrossTenantCapture(t *testing.T) {
 	for _, id := range []string{victimTenant, captorTenant} {
 		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
+		}
+		if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+			t.Fatalf("InitializeTenant(%s): %v", id, err)
 		}
 	}
 
@@ -676,38 +673,31 @@ func TestBuildServices_IdentityClaimRefusesACrossTenantCapture(t *testing.T) {
 	}
 
 	// The capture attempt: the captor names the victim's id explicitly, as
-	// its own caller.
+	// its own caller. Both are isolated tenants (ruling 1897): a role id is
+	// resolved in its own tenant's home and nowhere else, so no global claim
+	// is taken (tenant.kvIdentityIndex.Record) and the captor's role lands in
+	// the captor's home under the same id, beside nothing of the victim's.
 	captorCtx := tenant.WithTenantID(ctx, captorTenant)
-	before, err := node.Role.ListRoles(captorCtx, &role.ListRolesRequest{TenantID: captorTenant})
-	if err != nil {
-		t.Fatalf("ListRoles(captor): %v", err)
-	}
-	_, err = node.Role.CreateRole(captorCtx, &role.CreateRoleRequest{
+	impostor, err := node.Role.CreateRole(captorCtx, &role.CreateRoleRequest{
 		ID:          victim.ID,
 		Name:        "impostor",
 		TenantID:    captorTenant,
 		Permissions: []permission.Permission{permission.KVPut},
 	})
-	var exists *role.RoleIDExistsError
-	if !errors.As(err, &exists) {
-		t.Fatalf("cross-tenant capture of a role id = %v, want *role.RoleIDExistsError", err)
-	}
-
-	// Nothing was written for the captor: the claim is settled BEFORE the
-	// record, so a refused capture leaves no orphan behind.
-	captorRoles, err := node.Role.ListRoles(captorCtx, &role.ListRolesRequest{TenantID: captorTenant})
 	if err != nil {
-		t.Fatalf("ListRoles(captor): %v", err)
+		t.Fatalf("CreateRole(captor, victim's id) in the captor's own home: %v", err)
 	}
-	if len(captorRoles.Roles) != len(before.Roles) {
-		t.Fatalf("captor tenant holds %d roles after a refused capture, %d before",
-			len(captorRoles.Roles), len(before.Roles))
+	if impostor.TenantID != captorTenant {
+		t.Fatalf("captor's role = %+v, want it in the captor tenant", impostor)
+	}
+	if got, err := node.Role.GetRole(captorCtx, victim.ID); err != nil || got.Name != "impostor" {
+		t.Fatalf("captor's by-id read = (%+v, %v); want its own role, never the victim's", got, err)
 	}
 
 	// And the id still routes to the victim's role, unchanged.
 	got, err := node.Role.GetRole(victimCtx, victim.ID)
 	if err != nil {
-		t.Fatalf("GetRole after the refused capture: %v", err)
+		t.Fatalf("GetRole(victim) after the captor's create: %v", err)
 	}
 	if got.Name != "victim-admin" || got.TenantID != victimTenant {
 		t.Fatalf("GetRole = %+v; the id was redirected to the impostor", got)

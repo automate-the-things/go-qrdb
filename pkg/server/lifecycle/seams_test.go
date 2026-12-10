@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek/dektest"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -73,6 +74,24 @@ func buildSeamNode(t *testing.T, infra lifecycle.Infra) *lifecycle.Node {
 	return node
 }
 
+// buildBarrierSeamNode is buildSeamNode on a seal-enabled standalone node: an
+// unsealed system barrier, a pooled barrier registry and the tenants' home
+// stores attached, so the test can create barrier tenants (every tenant is
+// isolated, ruling 1897). It returns the registry to initialize them with.
+func buildBarrierSeamNode(t *testing.T, infra lifecycle.Infra) (*lifecycle.Node, *seal.BarrierRegistry) {
+	t.Helper()
+	barrier, _, credSvc := newTestBarrier(t)
+	registry := newPooledRegistry(t, barrier)
+	infra.SealBarrier = barrier
+	infra.BarrierRegistry = registry
+	infra.CredentialCoreSvc = credSvc
+	node := buildSeamNode(t, infra)
+	if !lifecycle.AttachLocalTenantHomes(node, registry, nil) {
+		t.Fatal("AttachLocalTenantHomes = false")
+	}
+	return node, registry
+}
+
 // buildSealedSeamNode is buildSeamNode with the seal subsystem on, which is
 // where the enrolment services (and so the invitation service) are built.
 func buildSealedSeamNode(t *testing.T, infra lifecycle.Infra) *lifecycle.Node {
@@ -89,13 +108,16 @@ func buildSealedSeamNode(t *testing.T, infra lifecycle.Infra) *lifecycle.Node {
 // the tenant DEK service, and no key bytes or key-wrap provider are needed.
 func TestBuildServices_DEKProviderReplacesTheKeyring(t *testing.T) {
 	device := dektest.New()
-	node := buildSeamNode(t, lifecycle.Infra{DEKProvider: device})
+	node, registry := buildBarrierSeamNode(t, lifecycle.Infra{DEKProvider: device})
 	if node.DEK == nil {
 		t.Fatal("DEK is nil although a provider was injected")
 	}
 	ctx := context.Background()
 	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := registry.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
 	}
 	acme := tenant.WithTenantID(ctx, "acme")
 	sealed, err := node.DEK.Encrypt(acme, "", []byte("s3cret"), []byte("aad"))

@@ -335,21 +335,26 @@ func TestLifecycleErrorMessages(t *testing.T) {
 		err     error
 		want    string
 		wrapped bool
+		prefix  string
 	}{
-		{"barrier service", &BarrierServiceError{Err: cause}, "cause", true},
-		{"database catalog", &DatabaseCatalogError{Err: cause}, "database catalog", true},
-		{"group service", &GroupServiceError{Err: cause}, "cause", true},
-		{"rag chunk defaults", &RAGChunkDefaultsError{Err: cause}, "rag chunking defaults", true},
-		{"objstore barrier sealed", &localengine.ObjstoreBarrierSealedError{}, "storage barrier is sealed", false},
-		{"node identity with cause", &NodeIdentityError{Reason: "bad pair", Err: cause}, "node identity: bad pair: cause", true},
-		{"node identity", &NodeIdentityError{Reason: "no node certificate"}, "node identity: no node certificate", false},
-		{"run-mode marker unknown", &RunModeMarkerError{Path: "p", Content: "x"}, `records unknown mode "x"`, false},
-		{"run mode invalid", &RunModeInvalidError{Mode: "rafft"}, `unknown run mode "rafft"; want standalone or raft`, false},
+		{"barrier service", &BarrierServiceError{Err: cause}, "cause", true, ""},
+		{"database catalog", &DatabaseCatalogError{Err: cause}, "database catalog", true, ""},
+		{"group service", &GroupServiceError{Err: cause}, "cause", true, ""},
+		{"rag chunk defaults", &RAGChunkDefaultsError{Err: cause}, "rag chunking defaults", true, ""},
+		{"objstore barrier sealed", &localengine.ObjstoreBarrierSealedError{}, "storage barrier is sealed", false, "localengine: "},
+		{"node identity with cause", &NodeIdentityError{Reason: "bad pair", Err: cause}, "node identity: bad pair: cause", true, ""},
+		{"node identity", &NodeIdentityError{Reason: "no node certificate"}, "node identity: no node certificate", false, ""},
+		{"run-mode marker unknown", &RunModeMarkerError{Path: "p", Content: "x"}, `records unknown mode "x"`, false, ""},
+		{"run mode invalid", &RunModeInvalidError{Mode: "rafft"}, `unknown run mode "rafft"; want standalone or raft`, false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if msg := tc.err.Error(); !strings.Contains(msg, tc.want) || !strings.HasPrefix(msg, "lifecycle: ") {
-				t.Fatalf("message %q lacks %q", msg, tc.want)
+			prefix := tc.prefix
+			if prefix == "" {
+				prefix = "lifecycle: "
+			}
+			if msg := tc.err.Error(); !strings.Contains(msg, tc.want) || !strings.HasPrefix(msg, prefix) {
+				t.Fatalf("message %q lacks %q or the %q prefix", msg, tc.want, prefix)
 			}
 			if got := errors.Is(tc.err, cause); got != tc.wrapped {
 				t.Fatalf("errors.Is(cause) = %v, want %v", got, tc.wrapped)
