@@ -38,7 +38,7 @@ func withPendingAdmins(deps Dependencies) Dependencies {
 		deps.PendingAdmins = tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
 	}
 	if deps.PendingSOs == nil {
-		deps.PendingSOs = tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
+		deps.PendingSOs = tenantadmin.NewSOKVStore(kvstore.NewMemoryKVStore())
 	}
 	return deps
 }

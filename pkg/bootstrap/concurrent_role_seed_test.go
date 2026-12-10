@@ -48,11 +48,13 @@ import (
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/raftharness"
 )
@@ -154,7 +156,7 @@ func (f *concurrentFakeTenants) CreateTenant(ctx context.Context, id, name strin
 type concurrentFakeUsers struct {
 	mu      sync.Mutex
 	nextID  uint64
-	created map[string]bool
+	created map[string]*user.User
 }
 
 func (f *concurrentFakeUsers) CreateUser(_ context.Context, req *user.CreateUserRequest) (*user.User, error) {
@@ -162,14 +164,26 @@ func (f *concurrentFakeUsers) CreateUser(_ context.Context, req *user.CreateUser
 	defer f.mu.Unlock()
 	key := req.TenantID + "/" + req.Username
 	if f.created == nil {
-		f.created = map[string]bool{}
+		f.created = map[string]*user.User{}
 	}
-	if f.created[key] {
+	if f.created[key] != nil {
 		return nil, &user.UsernameExistsError{Username: req.Username, TenantID: req.TenantID}
 	}
-	f.created[key] = true
 	f.nextID++
-	return &user.User{ID: f.nextID, Username: req.Username, TenantID: req.TenantID, RoleIDs: req.RoleIDs, Lifecycle: user.LifecycleActive}, nil
+	u := &user.User{ID: f.nextID, Username: req.Username, TenantID: req.TenantID, RoleIDs: req.RoleIDs, Lifecycle: user.LifecycleActive}
+	f.created[key] = u
+	return u, nil
+}
+
+// GetUserByUsername lets a concurrent completion that lost the create
+// adopt the admin account the winner made.
+func (f *concurrentFakeUsers) GetUserByUsername(_ context.Context, tenantID, username string) (*user.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if u := f.created[tenantID+"/"+username]; u != nil {
+		return u, nil
+	}
+	return nil, &user.UserNotFoundError{Lookup: tenantID + "/" + username}
 }
 
 // TestProvisionTenant_ConcurrentCallersConverge is the regression test for
@@ -243,16 +257,27 @@ func TestProvisionTenant_ConcurrentCallersConverge(t *testing.T) {
 			// A caller re-runs a provisioning an election cut short: the
 			// re-run is idempotent, and that is the contract a caller of a
 			// non-exclusive ProvisionTenant has on a leader change.
-			_, err := service.SettleLeadership(context.Background(), provisionSettle, func(ctx context.Context) (*bootstrap.TenantProvisionResult, error) {
-				return bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
+			//
+			// A barrier tenant's admin is recorded as pending, and the
+			// built-in roles are seeded by the completion that runs once
+			// its barrier is up. Each caller keeps its own pending record so
+			// every caller's completion reaches seedTenantRoles, the race
+			// under test.
+			deps := bootstrap.Dependencies{
+				Tenants: tenants, Users: users, Roles: roleSvcs[i],
+				Signer: signer, PendingAdminSigner: signer, Binder: binder, Logger: discardLogger(),
+				TrustDomain:   "db.example.com",
+				PendingAdmins: tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()),
+			}
+			_, err := service.SettleLeadership(context.Background(), provisionSettle, func(ctx context.Context) (bool, error) {
+				if _, err := bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 					TenantID:    tenantID,
 					Isolation:   tenant.IsolationBarrier,
 					AdminCSRPEM: adminCSRPEM,
-				}, bootstrap.Dependencies{
-					Tenants: tenants, Users: users, Roles: roleSvcs[i],
-					Signer: signer, Binder: binder, Logger: discardLogger(),
-					TrustDomain: "db.example.com",
-				})
+				}, deps); err != nil {
+					return false, err
+				}
+				return bootstrap.CompletePendingTenantAdmin(tenant.WithTenantID(ctx, tenantID), tenantID, deps)
 			})
 			errs[i] = err
 		}(i)

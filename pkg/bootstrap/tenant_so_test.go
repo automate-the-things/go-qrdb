@@ -159,14 +159,14 @@ func TestProvisionTenant_SO_UsesTheInjectedBYOCVerification(t *testing.T) {
 	so := &firstboot.SOConfig{Username: "officer", CertPEM: onboardingPEM(root.clientLeaf(t, "officer", "acme")), PIN: sealedPIN(t, "pin")}
 	signer := &fakeSigner{cert: realCertPEM(t)}
 	users := &fakeCertBindingUsers{}
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	_, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t), TrustAnchorsPEM: onboardingPEM(root.cert), SO: so,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{}, Signer: signer,
 		TrustAnchors: trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore()), TrustDomain: onboardingTrustDomain,
 		SOPINs: &fakeSOPINs{}, Logger: discardLogger(),
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
@@ -198,7 +198,9 @@ func TestProvisionTenant_SO_RefusedBeforeTheTenantIsCreated(t *testing.T) {
 		{"standard: admin's username, another key", nil, func(s *firstboot.SOConfig) { s.Username = "Admin" }, Dependencies{SOPINs: &fakeSOPINs{}}, isPartlyMatch("username")},
 		{"standard: admin's key, another name", sameKey, func(s *firstboot.SOConfig) { s.CSRPEM = sameKey }, Dependencies{SOPINs: &fakeSOPINs{}}, isPartlyMatch("key")},
 		{"unparsable CSR", nil, func(s *firstboot.SOConfig) { s.CSRPEM = []byte("not a csr") }, Dependencies{SOPINs: &fakeSOPINs{}}, errAs[*SOCredentialRejectedError]},
-		{"uncertifiable name", nil, func(s *firstboot.SOConfig) { s.Username = "bad/name" }, Dependencies{SOPINs: &fakeSOPINs{}}, errAs[*SOCredentialRejectedError]},
+		// A barrier tenant's SO name goes into a pending record before any
+		// user store sees it, so it is refused by the name check itself.
+		{"uncertifiable name", nil, func(s *firstboot.SOConfig) { s.Username = "bad/name" }, Dependencies{SOPINs: &fakeSOPINs{}}, errAs[*InvalidAdminUsernameError]},
 		{"no PIN seam", nil, func(*firstboot.SOConfig) {}, Dependencies{}, errAs[*MissingProvisioningSeamError]},
 	}
 	for _, tc := range cases {
@@ -336,45 +338,75 @@ func TestProvisionTenant_SO_PINCommittedSoTheSOAuthenticatorAdmitsIt(t *testing.
 }
 
 func TestProvisionTenant_SO_ExclusivePINFailureUndoesEverything(t *testing.T) {
+	ctx := context.Background()
 	users := &fakeCertBindingUsers{}
 	tenants := &fakeTenants{}
 	pinErr := errors.New("pin store down")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	admins := tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
+	sos := tenantadmin.NewSOKVStore(kvstore.NewMemoryKVStore())
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
 		TrustDomain: onboardingTrustDomain, SOPINs: &fakeSOPINs{err: pinErr}, Logger: discardLogger(),
-	})
+		PendingAdmins: admins, PendingSOs: sos,
+	}))
 	var undone *ProvisioningUndoneError
 	var enrol *TenantSOEnrollmentError
 	if !errors.As(err, &undone) || !errors.As(err, &enrol) || !errors.Is(err, pinErr) {
 		t.Fatalf("err = %v, want a ProvisioningUndoneError over the SO's PIN commit", err)
 	}
-	if len(users.deleteCalls) != 2 || len(tenants.undoCalls) != 1 {
-		t.Fatalf("deleted users = %v, tenant undos = %v; want both accounts and the tenant undone", users.deleteCalls, tenants.undoCalls)
+	if len(undone.UndoFailures) != 0 || len(tenants.undoCalls) != 1 {
+		t.Fatalf("undo failures = %v, tenant undos = %v; want the tenant undone cleanly", undone.UndoFailures, tenants.undoCalls)
+	}
+	// A barrier tenant's admin and SO are pending records until its barrier
+	// is up: the undo removes both records, and no account was ever made.
+	if rec, err := admins.Get(ctx, "acme"); err != nil || rec != nil {
+		t.Fatalf("pending admin = %+v, %v; want it undone", rec, err)
+	}
+	if rec, err := sos.Get(ctx, "acme"); err != nil || rec != nil {
+		t.Fatalf("pending SO = %+v, %v; want it undone", rec, err)
+	}
+	if len(users.createCalls) != 0 || len(users.bindCalls) != 0 {
+		t.Fatalf("user creates = %d, binds = %v; want none", len(users.createCalls), users.bindCalls)
 	}
 }
 
 func TestProvisionTenant_SO_ExclusiveRefusesACommittedPIN(t *testing.T) {
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
 		TrustDomain: onboardingTrustDomain, SOPINs: &fakeSOPINs{err: auth.ErrSOPINAlreadySet}, Logger: discardLogger(),
-	})
+	}))
 	if !errors.Is(err, auth.ErrSOPINAlreadySet) {
 		t.Fatalf("err = %v, want ErrSOPINAlreadySet refused", err)
 	}
 }
 
 func TestProvisionTenant_SO_ConvergentReRunKeepsTheAccountAndPIN(t *testing.T) {
-	users := &fakeCertBindingUsers{fakeUsers: fakeUsers{exists: true}}
-	result, err := provisionWithSO(t, soConfig(t), users, Dependencies{SOPINs: &fakeSOPINs{err: auth.ErrSOPINAlreadySet}})
+	users := &fakeCertBindingUsers{}
+	signer := &fakeSigner{cert: realCertPEM(t)}
+	deps := withPendingAdmins(Dependencies{
+		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{}, Signer: signer,
+		TrustDomain: onboardingTrustDomain, SOPINs: &fakeSOPINs{}, Logger: discardLogger(),
+	})
+	cfg := TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t)}
+	if _, err := ProvisionTenant(context.Background(), cfg, deps); err != nil {
+		t.Fatalf("ProvisionTenant: %v", err)
+	}
+	signs := signer.called.Load()
+
+	// The re-run finds the SO recorded and its PIN committed.
+	deps.SOPINs = &fakeSOPINs{err: auth.ErrSOPINAlreadySet}
+	cfg.SO = soConfig(t)
+	result, err := ProvisionTenant(context.Background(), cfg, deps)
 	if err != nil {
 		t.Fatalf("ProvisionTenant re-run: %v", err)
 	}
-	if result.SOUsername != "officer" || result.SOUserID != 0 || len(result.SOCertPEM) != 0 || len(users.bindCalls) != 0 {
-		t.Fatalf("result SO = %q %d %d bytes, binds %v; want the existing SO left as it is", result.SOUsername, result.SOUserID, len(result.SOCertPEM), users.bindCalls)
+	if result.SOUsername != "officer" || result.SOUserID != 0 || len(result.SOCertPEM) != 0 || len(users.bindCalls) != 0 || signer.called.Load() != signs {
+		t.Fatalf("result SO = %q %d %d bytes, binds %v, signs %d->%d; want the existing SO left as it is",
+			result.SOUsername, result.SOUserID, len(result.SOCertPEM), users.bindCalls, signs, signer.called.Load())
 	}
 }
 
