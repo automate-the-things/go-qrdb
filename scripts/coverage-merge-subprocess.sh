@@ -100,14 +100,22 @@ if [ "$found" -lt "$DISCOVERY_FLOOR" ]; then
 fi
 
 workdir="$(mktemp -d)"
-trap 'rm -rf "$workdir"' EXIT INT TERM
+pids=""
+trap 'rm -rf "$workdir"' EXIT
+trap 'kill $pids 2>/dev/null; exit 1' INT TERM
 
 rawdir="$workdir/rawcounters"
 mkdir -p "$rawdir"
 
-i=0
-for pkg in $packages; do
-	i=$((i + 1))
+# cover_one <i> <pkg> builds and runs one package's coverage-instrumented
+# test binary. The packages run concurrently, as `go test` runs packages
+# (#2179: one after another they set the rest coverage leg's wall time);
+# each writes its own binary, log and exit status under workdir, and the
+# covdata files every process writes into rawdir carry its own pid in
+# their names.
+cover_one() {
+	i=$1
+	pkg=$2
 	bin="$workdir/pkg$i.test"
 	# -c compiles the test binary without running it, exactly as `go test`
 	# would for this package, WITH coverage instrumentation. Running the
@@ -156,8 +164,32 @@ for pkg in $packages; do
 	if ! (cd "$pkgdir" && "$bin" -test.timeout="$TIMEOUT" -test.gocoverdir="$rawdir"); then
 		die "coverage-instrumented test run for $pkg failed (see output above)"
 	fi
-	unset GOCOVERDIR
+}
+
+i=0
+for pkg in $packages; do
+	i=$((i + 1))
+	(
+		rc=0
+		(cover_one "$i" "$pkg") > "$workdir/pkg$i.log" 2>&1 || rc=$?
+		echo "$rc" > "$workdir/pkg$i.rc"
+	) &
+	pids="$pids $!"
 done
+wait
+
+# Each package's output is printed whole and in discovery order, and every
+# package that failed is named, not only the first.
+failed=""
+i=0
+for pkg in $packages; do
+	i=$((i + 1))
+	cat "$workdir/pkg$i.log"
+	if [ "$(cat "$workdir/pkg$i.rc" 2>/dev/null)" != 0 ]; then
+		failed="$failed $pkg"
+	fi
+done
+[ -z "$failed" ] || die "coverage-instrumented test run failed for:$failed"
 
 fragment="$workdir/fragment.out"
 if ! "$GO" tool covdata textfmt -i="$rawdir" -o="$fragment"; then
