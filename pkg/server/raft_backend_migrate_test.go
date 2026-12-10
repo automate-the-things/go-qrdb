@@ -122,9 +122,9 @@ func newRaftMigrateStack(t *testing.T) *raftMigrateStack {
 		service.WithTenantDataRootResolver(reg),
 	)
 
-	host, _ := newSharedTestHost(t)
+	host, _, mux := newSharedTestHost(t)
 	raftReg := NewRaftBackendFactoryFromManager(
-		host, sharedHostReplicaID, sharedHostRaftAddr, reg, mgr, volTestLogger())
+		host, sharedHostReplicaID, sharedHostRaftAddr, reg, mgr, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = raftReg.CloseAll() })
 
 	return &raftMigrateStack{reg: reg, tenants: tenants, dbSvc: dbSvc, raftReg: raftReg}

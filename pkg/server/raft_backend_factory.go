@@ -1593,20 +1593,11 @@ func (f *RaftBackendFactory) CloseAll() error {
 // and the on-disk ciphertext is removed when the tenant DataRoot subtree is
 // deleted on database drop.
 func (f *RaftBackendFactory) stopShard(rs *raftShard) error {
-	if rs.cancel != nil {
-		rs.cancel()
+	if err := f.haltShard(rs); err != nil {
+		return err
 	}
-	if err := f.host.StopShard(rs.shardID); err != nil {
-		return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "stop-shard", Err: err}
-	}
-	if rs.dedicatedWAL != nil && f.walMux != nil {
-		if detached, ok := f.walMux.Unregister(rs.shardID); ok && detached != nil {
-			if err := detached.Close(); err != nil {
-				f.logger.Warn("failed to close dedicated tenant WAL on shard stop",
-					slog.String("tenant", rs.tenantID), slog.String("database", rs.database),
-					slog.Uint64("shard_id", rs.shardID), slog.Any("error", err))
-			}
-		}
+	if rs.dedicatedWAL != nil {
+		f.releaseDedicatedWAL(rs.tenantID, rs.database, rs.shardID)
 	}
 	f.logger.Info("dedicated raft database shard stopped",
 		slog.String("tenant", rs.tenantID),
@@ -1614,6 +1605,35 @@ func (f *RaftBackendFactory) stopShard(rs *raftShard) error {
 		slog.Uint64("shard_id", rs.shardID),
 		slog.Bool("dedicated_wal", rs.dedicatedWAL != nil))
 	return nil
+}
+
+// haltShard cancels the shard's background work and stops it on the host,
+// leaving its tenant-key WAL registered in the multiplex.
+func (f *RaftBackendFactory) haltShard(rs *raftShard) error {
+	if rs.cancel != nil {
+		rs.cancel()
+	}
+	if err := f.host.StopShard(rs.shardID); err != nil {
+		return &RaftBackendError{TenantID: rs.tenantID, Database: rs.database, Op: "stop-shard", Err: err}
+	}
+	return nil
+}
+
+// releaseDedicatedWAL detaches the shard's tenant-key WAL from the multiplex
+// and closes it.
+func (f *RaftBackendFactory) releaseDedicatedWAL(tenantID, db string, shardID uint64) {
+	if f.walMux == nil {
+		return
+	}
+	detached, ok := f.walMux.Unregister(shardID)
+	if !ok || detached == nil {
+		return
+	}
+	if err := detached.Close(); err != nil {
+		f.logger.Warn("failed to close dedicated tenant WAL on shard stop",
+			slog.String("tenant", tenantID), slog.String("database", db),
+			slog.Uint64("shard_id", shardID), slog.Any("error", err))
+	}
 }
 
 // shardOwner returns the (tenantID, database) pair owning the locally started
@@ -1628,12 +1648,13 @@ func (f *RaftBackendFactory) shardOwner(shardID uint64) (raftShardKey, bool) {
 	return raftShardKey{}, false
 }
 
-// StopForRestore stops the dedicated shard identified by shardID, releasing
-// its lease-sweeper goroutine and (for a 4d Option C shard) unregistering and
-// closing its dedicated per-tenant-KEY WAL — exactly what a graceful Close
-// does — then evicts it from the factory's cache so a subsequent Attach/
-// Services call rebuilds it fresh rather than returning the now-stopped
-// cached service set. The (tenantID, database) owning shardID is stashed so
+// StopForRestore stops the dedicated shard identified by shardID and releases
+// its lease-sweeper goroutine, then evicts it from the factory's cache so a
+// subsequent Attach/Services call rebuilds it fresh rather than returning the
+// now-stopped cached service set. The shard's tenant-key WAL stays registered
+// in the multiplex, because the snapshot import that follows writes the
+// shard's log state into it; RestartAfterRestore closes it before the shard
+// is attached again. The (tenantID, database) owning shardID is stashed so
 // RestartAfterRestore can restart it with the same identity.
 //
 // It satisfies service.ShardRestarter for server.RaftBackendFactory's
@@ -1652,7 +1673,7 @@ func (f *RaftBackendFactory) StopForRestore(shardID uint64) error {
 	f.forgetLocked(key)
 	f.mu.Unlock()
 
-	if err := f.stopShard(rs); err != nil {
+	if err := f.haltShard(rs); err != nil {
 		// Restore the cache entry: the shard was never actually stopped, so
 		// the factory's view of "what is running" must not diverge from
 		// reality.
@@ -1690,6 +1711,7 @@ func (f *RaftBackendFactory) RestartAfterRestore(ctx context.Context, shardID ui
 	delete(f.pendingRestore, shardID)
 	f.mu.Unlock()
 
+	f.releaseDedicatedWAL(key.tenantID, key.database, shardID)
 	return f.Attach(ctx, key.tenantID, key.database)
 }
 

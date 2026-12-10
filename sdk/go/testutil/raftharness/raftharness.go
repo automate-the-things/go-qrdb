@@ -80,6 +80,14 @@ type Option func(*options)
 
 type options struct {
 	hostOptions HostOptionsFunc
+	ownBarrier  bool
+}
+
+// WithOwnBarrier drops the harness's quicraft.WithoutEncryption so the
+// options from WithHostOptions can bring their own barrier, as a host built
+// on the barrier-sealed multiplex WAL does.
+func WithOwnBarrier() Option {
+	return func(o *options) { o.ownBarrier = true }
 }
 
 // WithHostOptions appends fn's options to each host's construction, after
@@ -141,7 +149,10 @@ func NewCluster(t testing.TB, n int, opts ...Option) *Cluster {
 			DeploymentID:  1,
 		}
 		cfg.TransportConfig.MTLSConfig = &quicraftconfig.MTLSConfig{CACert: caPEM, Cert: certs[i].CertPEM, Key: certs[i].KeyPEM}
-		hostOpts := []quicraft.HostOption{quicraft.WithoutEncryption()}
+		var hostOpts []quicraft.HostOption
+		if !o.ownBarrier {
+			hostOpts = append(hostOpts, quicraft.WithoutEncryption())
+		}
 		if o.hostOptions != nil {
 			hostOpts = append(hostOpts, o.hostOptions(t, uint64(i+1), cfg.WALDir)...)
 		}
