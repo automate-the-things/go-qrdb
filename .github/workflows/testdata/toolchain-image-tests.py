@@ -84,6 +84,36 @@ for name in ("lint", "image", "lint-gates"):
     check("ci-image-cache.sh" not in code(job(CI, name)), f"C5 {name} reaches no registry; it loads docker-build's artifact")
 check("ci-image-cache.sh pull || true" not in CI, "C6 no pull step swallows its own result")
 check(job(CI, "publish-images") == "", "C7 ci.yml has no publish-images job")
+# #2182: on a digest-record cache miss the build step builds (or pulls) the
+# images and pins each to the ID the build wrote; the history check then reads
+# that pin, never the shared content-hash tag another job on a pool host's
+# daemon can move or remove ("No such image: qrdb-toolchain:<hash>"). It runs
+# on every run (no if:), after the build and before the save archives the pin.
+def step(text, name):
+    m = re.search(rf"\n      - name: {re.escape(name)}\n((?:        .*\n|\s*\n)*)", text)
+    return m.group(1) if m else ""
+
+
+build = step(db, "Build the devcontainer images")
+hist = step(db, "Check the devcontainer images' history and config")
+check('scripts/ci-image.sh pin "$(make -s toolchain-image)" "$iids/toolchain"' in build
+      and 'scripts/ci-image.sh pin "$it_image" "$iids/it"' in build,
+      "C8a the build step pins both images to the IDs the build wrote")
+check(hist != "" and not re.search(r"^        if:", hist, re.M),
+      "C8b the history check runs on every run")
+hist_run = hist[hist.find("run:"):] if "run:" in hist else ""
+check('scripts/ci-image.sh run-tag "$CHECK_TOOLCHAIN_IMAGE"' in hist_run
+      and 'scripts/ci-image.sh run-tag "$CHECK_IT_IMAGE"' in hist_run
+      and 'scripts/ci-image-history.sh "${images[@]}"' in hist_run
+      and 'ci-image-history.sh "$CHECK_TOOLCHAIN_IMAGE"' not in hist_run
+      and "|| true" not in hist_run and "|| :" not in hist_run,
+      "C8c the history check reads each image by its per-run pin, never the shared tag, and swallows no failure")
+order = [db.find(f"      - name: {n}\n") for n in (
+    "Build the devcontainer images",
+    "Check the devcontainer images' history and config",
+    "Save the devcontainer images")]
+check(-1 not in order and order == sorted(order),
+      "C8d the build (and pin) comes before the history check, the check before the save")
 
 # ---- ci-image-cache.sh v5 ---------------------------------------------------
 check(CACHE.startswith("#!/usr/bin/env bash\n# ci-image-cache.sh v5 "), "S1 the script is v5")

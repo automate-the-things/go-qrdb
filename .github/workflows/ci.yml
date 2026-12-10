@@ -2528,11 +2528,20 @@ jobs:
       # image's history nor config may hold a cache address, an apt proxy
       # setting or a DEVCACHE_ name (scripts/ci-image-history.sh, which
       # names the entry, never the address). A hit fails the job.
+      # #2182: it reads each image by the per-run tag the build step pinned
+      # to the ID the build wrote (scripts/ci-image.sh run-tag), the image
+      # the save below archives, built or pulled on a digest-record miss
+      # and held on a hit. The shared content-hash tag is not read: on a
+      # pool host another job on the daemon can move or remove it after the
+      # build ("No such image" here). A missing pin fails the step.
       - name: Check the devcontainer images' history and config
         env:
           CHECK_TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
           CHECK_IT_IMAGE: ${{ steps.build.outputs.it_image }}
-        run: scripts/ci-image-history.sh "$CHECK_TOOLCHAIN_IMAGE" ${CHECK_IT_IMAGE:+"$CHECK_IT_IMAGE"}
+        run: |
+          images=("$(scripts/ci-image.sh run-tag "$CHECK_TOOLCHAIN_IMAGE")")
+          if [ -n "$CHECK_IT_IMAGE" ]; then images+=("$(scripts/ci-image.sh run-tag "$CHECK_IT_IMAGE")"); fi
+          scripts/ci-image-history.sh "${images[@]}"
 
       - name: Save the toolchain image's digest record
         if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.toolchain_recorded == 'true' }}

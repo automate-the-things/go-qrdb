@@ -93,6 +93,19 @@ untag() {
 	done
 }
 
+# run-tag <image>: the per-run tag pin set at the build, checked to exist, so
+# a step after the build reads the image the build wrote (the one save
+# archives) and never the shared content-hash tag, which another job on a
+# pool host's daemon can move or remove after the build (#2182).
+pinned_tag() {
+	[ $# -eq 1 ] || die "usage: run-tag <image>"
+	local image=$1 rtag
+	check_image "$image"
+	rtag=$(run_tag "$image")
+	docker image inspect "$rtag" >/dev/null 2>&1 || die "$rtag does not exist: pin $image right after its build"
+	printf '%s\n' "$rtag"
+}
+
 load() {
 	[ $# -eq 3 ] || die "usage: load <dir> <image> <id>"
 	local dir=$1 image=$2 want=$3 got out loaded="" l
@@ -442,7 +455,7 @@ prune() {
 }
 
 main() {
-	[ $# -ge 1 ] || die "usage: ci-image.sh pin|save|load|push|untag|prune|check-ref|registry-pull|registry-push ..."
+	[ $# -ge 1 ] || die "usage: ci-image.sh pin|save|load|push|untag|run-tag|prune|check-ref|registry-pull|registry-push ..."
 	local cmd=$1
 	shift
 	case $cmd in
@@ -451,6 +464,7 @@ main() {
 	load) load "$@" ;;
 	push) push "$@" ;;
 	untag) untag "$@" ;;
+	run-tag) pinned_tag "$@" ;;
 	prune) prune "$@" ;;
 	lock-file)
 		[ $# -eq 0 ] || die "usage: lock-file"
