@@ -98,7 +98,25 @@ type fakeObjectStorage struct{ opened []string }
 
 func (f *fakeObjectStorage) open(cfg database.DatabaseConfig) (storage.Storage, error) {
 	f.opened = append(f.opened, cfg.Name)
-	return memory.NewStorage(), nil
+	return reclaimableMemory{Storage: memory.NewStorage()}, nil
+}
+
+// reclaimableMemory is the fake opener's in-memory store. The factory refuses
+// an opener's store that a drop cannot reclaim (storage.Reclaimer), so it
+// reclaims by deleting every key it holds.
+type reclaimableMemory struct{ storage.Storage }
+
+func (s reclaimableMemory) Reclaim() error {
+	keys, err := s.List(nil)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := s.Delete(k); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // blockObjstoreDatabase is a backend "objstore" database with an Objstore

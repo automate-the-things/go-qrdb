@@ -633,7 +633,7 @@ func (o *openerStore) open(cfg DatabaseConfig) (storage.Storage, error) {
 }
 
 func TestOpenStorage_ObjstoreUsesTheOpener(t *testing.T) {
-	opener := &openerStore{store: memory.NewStorage()}
+	opener := &openerStore{store: &reclaimingStore{Storage: memory.NewStorage()}}
 	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore, Objstore: &DatabaseObjstoreConfig{Provider: "s3"}}
 	store, err := openStorage(cfg, "", opener.open, nil)
 	if err != nil {
@@ -662,6 +662,26 @@ func TestOpenStorage_ObjstoreOpenerErrorWrapped(t *testing.T) {
 	if !errors.Is(err, cause) {
 		t.Fatalf("openStorage objstore = %v, want it to wrap the opener's error", err)
 	}
+}
+
+// reclaimingStore is an in-memory object-storage store for the fake opener:
+// it implements storage.Reclaimer, as the factory requires of the opener's
+// store, by deleting every key it holds.
+type reclaimingStore struct {
+	storage.Storage
+}
+
+func (s *reclaimingStore) Reclaim() error {
+	keys, err := s.List(nil)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := s.Delete(k); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A factory built without WithObjectStorage (a lean embedder) refuses an
@@ -709,7 +729,7 @@ func TestEmbeddedBackendFactory_ObjectStorageNamespace(t *testing.T) {
 // A sealed node's manager refuses an objstore database before anything is
 // created, while an unsealed node's manager opens it.
 func TestManager_SealedNodeRefusesObjstoreDatabase(t *testing.T) {
-	opener := &openerStore{store: memory.NewStorage()}
+	opener := &openerStore{store: &reclaimingStore{Storage: memory.NewStorage()}}
 	factory := WithBackendFactory(NewEmbeddedBackendFactory(WithObjectStorage(opener.open), WithObjectStorageValidator(refuseSecretKey),
 		WithObjectStorageNamespace(func(DatabaseConfig) (string, error) { return "s3\x00blobs\x00", nil })))
 	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore, Objstore: &DatabaseObjstoreConfig{Provider: "s3"}}
@@ -746,7 +766,7 @@ func TestManager_SealedNodeRefusesObjstoreDatabase(t *testing.T) {
 func TestManager_SealedNodeRefusesToReopenObjstoreRecord(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	opener := &openerStore{store: memory.NewStorage()}
+	opener := &openerStore{store: &reclaimingStore{Storage: memory.NewStorage()}}
 	factory := WithBackendFactory(NewEmbeddedBackendFactory(WithObjectStorage(opener.open), WithObjectStorageValidator(refuseSecretKey),
 		WithObjectStorageNamespace(func(DatabaseConfig) (string, error) { return "s3\x00blobs\x00", nil })))
 	cfg := DatabaseConfig{Name: "blobs", Backend: BackendObjstore, Objstore: &DatabaseObjstoreConfig{Provider: "s3"}}
