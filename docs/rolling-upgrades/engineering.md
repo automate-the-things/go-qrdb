@@ -186,11 +186,26 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
 
    An activation that loses or aborts before the decision leaves members
    at `prepared`, so rollback stays open. A member down while the cluster
-   decided commits from the record when it restarts. Nothing in go-qrdb
-   writes `withdrawn`: there is no withdraw command or API (owner item
-   476), and a withdrawal is not cleared when membership changes (owner
-   question, finding 6 Q2). Tested by `TestRealStore_*` in
-   `pkg/cluster/featuregate`, standalone and Raft.
+   decided commits from the record when it restarts. The decision record
+   can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`),
+   a Go API of the gate with no command or wire API over it (owner item
+   476). With no decision, `Withdraw` creates a withdrawn record naming
+   this member; an `open` record turns withdrawn at its epoch; a withdrawn
+   record gains this member. Each rewrite is a compare-and-swap, so a
+   withdrawal racing the activation resolves on the decision key, and an
+   `activated` record refuses with `*WithdrawActivatedError`. Once the
+   withdrawal stands, every member drops its `prepared` ledger entry and
+   its `recorded/` key (`ClearPrepared`), so N starts on its data
+   directory. The withdrawal clears itself: when the committed system-shard
+   membership holds none of the members that withdrew, a gate turns the
+   record back to `open` at the next epoch by compare-and-swap, and the
+   activation may run again. The decision record's states are tested by
+   `TestRealStore_*`, standalone and Raft; the withdrawal and its clear by
+   `TestWithdraw_NamesSelfAndIsIdempotent`, `TestWithdraw_Refusals`,
+   `TestWithdraw_FromOpenKeepsEpoch`, `TestWithdraw_RestartClearsPrepared`,
+   `TestWithdraw_AutoClearAfterRemovalThenActivates`,
+   `TestWithdraw_NoAutoClearWhileOneWithdrawerRemains` and
+   `TestClearPrepared`, all in `pkg/cluster/featuregate`.
 3. **The go-quicraft seam.** Open; go-quicraft decides, with the owner. The
    Raft wire version is pinned at 1 for pre-release. Recommendation: a seam
    issue in go-quicraft lifts the pin and bumps `WireVersion` per release that
@@ -274,7 +289,7 @@ row. Each test states which pair of builds it runs on:
 
 ## Delivery
 
-PR #1638 delivers, on the row branch:
+PR #2076 delivers, on the row branch:
 
 1. The release stamp and the adjacency rule (`pkg/release`: `Version`,
    `Adjacent`, `Check`, `GapError`), and `qrdbd version`.
@@ -289,9 +304,22 @@ PR #1638 delivers, on the row branch:
    restarts, retired once their candidate records or when they are this
    node's own and no add of it is in flight; and release
    admission on a state machine without leases (`Gate.StartAdmission`).
+   The key-delivery sender also names its wire versions in the
+   `X-Qrdb-Keydelivery-Wire` request header, and the receiver answers 426
+   to a header naming none of them before it reads the envelope; the REST
+   and MCP on-behalf path refuses an unspoken signed `wire_version` before
+   it reads the body; `wire.Protocols()` lists the QUIC ALPN identifiers
+   current first, and the replica forwarder maps alert 120 to
+   `*clusterkeys.WireVersionError` at once.
 3. The cluster-wide feature gate with permanent activation and the Go SDK
-   node quarantine.
-4. The synthetic N+1 build and tests T1-T7 and T9.
+   node quarantine; the decision record's withdrawal (`Gate.Withdraw`) and
+   its automatic clear once every withdrawing member is removed.
+4. The standalone ledger (Q6 (a), ruling 1888): a standalone `qrdbd`
+   commits every feature of its build to the data directory's ledger
+   before its shards start (`checkFeatureLedger`,
+   `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
+   directory naming the feature (`TestRollingUpgrade_StandaloneBack`).
+5. The synthetic N+1 build and tests T1-T7 and T9.
 
 What remains open:
 
