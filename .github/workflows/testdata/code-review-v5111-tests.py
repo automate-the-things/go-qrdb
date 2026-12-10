@@ -26,6 +26,7 @@ measures nothing. Nothing reaches the network.
 Run: python3 -I software/templates/github-actions/testdata/code-review-v5111-tests.py
 """
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -34,6 +35,26 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = HERE.parent / "code-review.yml"
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(WORKFLOW.read_text())
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 FAILS = []
 
 
@@ -72,8 +93,12 @@ def main():
     # v5.14.0: a third, the merge queue job's, true on merge_group alone
     # (code-review-v5140-tests.py evaluates it).
     v514 = re.search(r"^# code-review-template: v5\.(1[4-9]|[2-9]\d)\.\d+\b", src, re.M) is not None
+    # v5.19.0: a fourth, the hosted norunner job's, true while the codex
+    # runner probe reads absent; the codex job's is false then
+    # (code-review-v5190-tests.py).
+    v519 = re.search(r"^# code-review-template: v5\.(19|[2-9]\d)\.\d+\b", src, re.M) is not None
     check(len(re.findall(r"\n    name: [^\n]*Code Review \(codex\)", src)) == 0
-          and src.count("&& 'Code Review (codex)' ||") == (3 if v514 else 2),
+          and src.count("&& 'Code Review (codex)' ||") == (4 if v519 else 3 if v514 else 2),
           "A1 one job is named Code Review (codex)")
     # v5.12.10: the name and if: are the draft clause alone
     # (code-review-v51210-tests.py evaluates them).
@@ -157,7 +182,12 @@ def main():
     # with REVIEW_APPROVERS empty (the Gitea value) only $REVIEWER counts,
     # which is the verdict these cases pin (code-review-v5160-tests.py).
     v516 = "approval_of() {" in gate
-    if v516:
+    v519 = "cr_head_approval(" in gate
+    if v519:
+        # v5.19.0 (B1): approval_of runs HEAD_APPROVAL_JQ's cr_head_approval,
+        # here on a change with no sensitive path.
+        prog = HEAD_ENV["HEAD_APPROVAL_JQ"] + '{reviews: ., files: ["cmd/app/main.go"]} | cr_head_approval($u; $l; $s; $a)'
+    elif v516:
         # The gate job and the queue job after it each hold a verbatim copy.
         progs = re.findall(r"jq -c --arg u \"\$REVIEWER\" --arg l \"\$\{REVIEW_APPROVERS:-\}\" --arg s \"\$2\" --arg a \"\$3\" '\n(.*?)' <<<\"\$1\"",
                            gate, re.S)
@@ -179,7 +209,8 @@ def main():
         args = (["jq", "-r", "--arg", "u", U, "--arg", "l", "", "--arg", "s", H, "--arg", "a", "row-author",
                  prog + " | .state"] if v516 else ["jq", "-r", "--arg", "u", U, "--arg", "s", H, prog])
         out = subprocess.run(args,
-                             input=json.dumps(reviews), capture_output=True, text=True, check=False)
+                             input=json.dumps(reviews), capture_output=True, text=True, check=False,
+                             env={**os.environ, **HEAD_ENV})
         if out.returncode != 0:
             fatal(f"jq exit {out.returncode}: {out.stderr.strip()}")
         return out.stdout.strip()
