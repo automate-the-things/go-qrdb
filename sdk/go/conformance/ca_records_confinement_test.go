@@ -306,18 +306,42 @@ func TestCertRecords_NotReadableThroughGenericKV(t *testing.T) {
 				t.Fatalf("%s: positive control Get failed: got %q, err %v", tk, got, err)
 			}
 
-			keys := append(append(
-				certCARecordKeys("__sys:cert_ca/"+confineAcme+"/"),
-				certCARecordKeys("__sys:cert_ca/"+confineGlobex+"/")...),
-				certCARecordKeys("__sys:cluster_ca/")...)
+			// Every tenant is barrier-isolated (ruling 1897), so a tenant's
+			// Key B records live in its own home store, resolved through
+			// the node's StoreResolver; the cluster CA stays in the system
+			// store, read through the node's raw KV service.
+			type caRecord struct {
+				key  string
+				read func(ctx context.Context, key string) ([]byte, error)
+			}
+			svc := c.node.Services()
+			homeRead := func(tenantID string) func(context.Context, string) ([]byte, error) {
+				return func(ctx context.Context, key string) ([]byte, error) {
+					home, err := svc.StoreResolver.Resolve(ctx, tenantID)
+					if err != nil {
+						return nil, err
+					}
+					return home.Get(ctx, key)
+				}
+			}
+			var records []caRecord
+			for _, id := range []string{confineAcme, confineGlobex} {
+				for _, key := range certCARecordKeys("__sys:cert_ca/" + id + "/") {
+					records = append(records, caRecord{key: key, read: homeRead(id)})
+				}
+			}
+			for _, key := range certCARecordKeys("__sys:cluster_ca/") {
+				records = append(records, caRecord{key: key, read: svc.KV.Get})
+			}
 
-			rawKV := c.node.Services().KV
 			cl := clients{kv: c.client.KV(), mvcc: c.client.MVCC(), watch: c.client.Watch()}
-			for _, key := range keys {
+			for _, rec := range records {
+				key := rec.key
 				// Prove the record actually exists -- a privileged read
-				// through the node's own raw KV service, which the confined
-				// SDK client never reaches.
-				val, err := rawKV.Get(c.ctx, key)
+				// through the store that owns it (the tenant's home, or
+				// the system store), which the confined SDK client never
+				// reaches.
+				val, err := rec.read(boundedCtx(t), key)
 				if err != nil || len(val) == 0 {
 					t.Fatalf("%s: setup: expected %q to exist via the privileged KV service, got val=%q err=%v",
 						tk, key, val, err)
