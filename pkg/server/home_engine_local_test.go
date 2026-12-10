@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -64,9 +65,27 @@ func homeTestRegistry(t *testing.T, ids ...string) *seal.BarrierRegistry {
 		if _, err := reg.RegisterTenantDefault(id); err != nil {
 			t.Fatalf("RegisterTenantDefault(%s): %v", id, err)
 		}
-		if err := reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
-			t.Fatalf("InitializeTenant(%s): %v", id, err)
-		}
+	}
+	// Each tenant root key is wrapped under an Argon2id-derived key, so
+	// hundreds of tenants initialize in parallel rather than one by one.
+	var wg sync.WaitGroup
+	errs := make(chan error, len(ids))
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for _, id := range ids {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(id string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+				errs <- fmt.Errorf("InitializeTenant(%s): %w", id, err)
+			}
+		}(id)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 	return reg
 }
