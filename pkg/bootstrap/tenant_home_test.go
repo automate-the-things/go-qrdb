@@ -41,7 +41,9 @@ func TestProvisionTenant_EnsuresHomeBeforeFirstRecord(t *testing.T) {
 	users := &fakeUsers{}
 	homes := &fakeHomes{users: users}
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	// The admin's account is made by the completion that runs once the
+	// tenant's barrier is up; the home is ensured before either step.
+	_, err := provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),

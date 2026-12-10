@@ -240,7 +240,8 @@ func (c *Connector) startLocked(ctx context.Context) (qrdbdriver.Connector, erro
 	dbReg := server.NewDatabaseServiceRegistry(c.cfg.Database)
 	serverOpts := []server.ServerOption{server.WithDatabaseServiceRegistry(dbReg)}
 
-	n, err := qrdbnode.NewStandaloneNode(ctx, nodeConfig(c.cfg, dataDir), serverOpts)
+	n, err := qrdbnode.NewStandaloneNode(ctx, nodeConfig(c.cfg, dataDir), serverOpts,
+		qrdbnode.WithTenantIsolation())
 	if err != nil {
 		return nil, &StartError{Database: c.cfg.Database, Err: err}
 	}
@@ -315,6 +316,16 @@ func nodeConfig(dsn *qrdbdriver.DSNConfig, dataDir string) *qrdbconfig.Config {
 		Name:    dsn.Database,
 		Backend: dsn.Backend,
 	}}
+	// Every tenant is barrier-isolated (ruling 1897): a tenant's records
+	// live in its own home store under its own barrier, so the node needs a
+	// barrier registry to serve any tenant at all. With no
+	// storage.volume_pools the node places tenant data roots in its
+	// built-in pool "node" under the data directory. The "none" strategy
+	// keeps the driver's no-passphrase boot: the barriers unseal at start,
+	// store plaintext exactly as the seal-less node did before, and the
+	// connector still needs no key material.
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "none"
 	cfg.Protocols = qrdbconfig.ProtocolsConfig{}
 	return cfg
 }

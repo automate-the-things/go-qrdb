@@ -23,31 +23,37 @@ import (
 // named by the admin's username and key together.
 
 func TestProvisionTenant_SO_StandardPostureTheAdminIsTheSO(t *testing.T) {
+	ctx := context.Background()
 	csr := validAdminCSR(t)
-	users := &fakeCertBindingUsers{}
+	users, roles := realIdentityStores(t)
 	pins := &fakeSOPINs{}
-	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	deps := withPendingAdmins(Dependencies{
+		Tenants: &fakeTenants{}, Users: users, Roles: roles, Signer: &fakeSigner{cert: realCertPEM(t)},
+		TrustDomain: onboardingTrustDomain, SOPINs: pins, Logger: discardLogger(),
+	})
+	// The SO names the admin in another case with the admin's own key: the
+	// standard posture makes the admin the SO.
+	result, err := provisionAndComplete(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: csr,
 		SO: &firstboot.SOConfig{Username: "Admin", CSRPEM: csr, PIN: sealedPIN(t, "so-pin-1234")},
-	}, withPendingAdmins(Dependencies{
-		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
-		TrustDomain: onboardingTrustDomain, SOPINs: pins, Logger: discardLogger(),
-	}))
+	}, deps)
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
-	if len(users.createCalls) != 1 {
-		t.Fatalf("createCalls = %d, want the admin's account alone", len(users.createCalls))
+	account, err := users.GetUserByUsername(ctx, "acme", "admin")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
 	}
-	want := []string{role.SystemRoleID("acme", role.RoleNameAdmin), role.SystemRoleID("acme", role.RoleNameSO)}
-	if got := users.createCalls[0]; got.Username != "admin" || !slices.Equal(got.RoleIDs, want) {
-		t.Fatalf("admin account = %q %v, want admin %v", got.Username, got.RoleIDs, want)
+	for _, name := range []string{role.RoleNameAdmin, role.RoleNameSO} {
+		if !slices.Contains(account.RoleIDs, role.SystemRoleID("acme", name)) {
+			t.Fatalf("admin RoleIDs = %v, want the %s role", account.RoleIDs, name)
+		}
 	}
-	if len(users.bindCalls) != 1 {
-		t.Fatalf("bindCalls = %v, want the admin's one key bound once", users.bindCalls)
+	if len(account.CertBindings) != 1 || account.CertBindings[0].Thumbprint != result.AdminCertThumbprint {
+		t.Fatalf("admin bindings = %+v, want the admin's one key bound once", account.CertBindings)
 	}
-	if result.SOUsername != "admin" || result.SOUserID != result.AdminUserID || result.SOCertThumbprint != result.AdminCertThumbprint || len(result.SOCertPEM) == 0 {
-		t.Fatalf("result SO = %q %d %q, want the admin's account and credential", result.SOUsername, result.SOUserID, result.SOCertThumbprint)
+	if result.SOUsername != "admin" || result.SOCertThumbprint != result.AdminCertThumbprint || len(result.SOCertPEM) == 0 {
+		t.Fatalf("result SO = %q %q, want the admin's account and credential", result.SOUsername, result.SOCertThumbprint)
 	}
 	if len(pins.tenants) != 1 || string(pins.pins[0]) != "so-pin-1234" {
 		t.Fatalf("SetSOPIN calls = %v, want the SO PIN committed", pins.tenants)
@@ -119,7 +125,9 @@ func TestProvisionTenant_SO_DistinctSOInBothPostures(t *testing.T) {
 				t.Fatalf("ProvisionTenant: %v", err)
 			}
 			want := []string{role.SystemRoleID("acme", role.RoleNameSO)}
-			if len(users.createCalls) != 2 || !slices.Equal(users.createCalls[1].RoleIDs, want) || result.SOUserID == result.AdminUserID {
+			// The completion makes the accounts: two distinct ones, the SO's
+			// holding the SO role alone.
+			if len(users.createCalls) != 2 || !slices.Equal(users.createCalls[1].RoleIDs, want) || users.createCalls[0].Username == users.createCalls[1].Username {
 				t.Fatalf("createCalls = %+v, want the admin and an SO holding %v alone", users.createCalls, want)
 			}
 			if len(pins.tenants) != 1 {
