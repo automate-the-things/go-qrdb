@@ -92,7 +92,7 @@ func TestCreateTenant_ClaimsThePlatformStatement(t *testing.T) {
 }
 
 // Only an isolated tenant in platform custody claims a platform statement:
-// an owner keeps custody of the rest, and a prefix tenant has no barrier.
+// an owner keeps custody of the rest.
 func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 	for name, tc := range map[string]struct {
 		id         string

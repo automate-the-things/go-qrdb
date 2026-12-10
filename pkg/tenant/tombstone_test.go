@@ -370,7 +370,7 @@ func TestDeletedAt_ReportsTheRetirement(t *testing.T) {
 
 // TestKVTenantService_DeletedIdIsRetired runs the same sequence on the
 // seal-disabled service. Keyspace isolation is not a property of encryption:
-// a node with the seal subsystem off still has prefix tenants, and they are
+// a node with the seal subsystem off still has volume tenants (Q2), and they are
 // exactly the tenants whose data stays readable after a delete.
 func TestKVTenantService_DeletedIdIsRetired(t *testing.T) {
 	ctx := context.Background()

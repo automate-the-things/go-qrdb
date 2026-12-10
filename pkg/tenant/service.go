@@ -89,7 +89,7 @@ type TenantInfo struct {
 	// parent of the tenant's "barrier" (IAM Pebble) and "databases"
 	// (per-tenant Raft host state) subdirectories. For an IsolationBarrier
 	// tenant it is the pool the registry placed the barrier's own Pebble on.
-	// Empty for prefix tenants.
+	// Empty when the tenant has no placement (the system tenant).
 	VolumePool string `json:"volume_pool,omitempty"`
 	// BarrierAutoUnseal selects the dedicated-isolation tenant's barrier
 	// key-management mode. False (the secure default) means self-managed: the
@@ -833,7 +833,7 @@ func WithTenantHolderDeps(deps ceremony.HolderDeps) TenantServiceOption {
 // adapter over the ALREADY-constructed, non-tenant-routed role.RoleServicer
 // (role.NewStore(authStore)) -- the one instance guaranteed to exist before
 // TenantService itself does, which is also exactly the correct one for a
-// prefix tenant, whose IAM lives in that same shared store either way.
+// tenant without a barrier, whose IAM lives in that same shared store.
 type RoleSeeder interface {
 	// ReconcileBuiltInRoles seeds tenantID's built-in roles, creating any
 	// that are missing. Idempotent: a tenant that already has them is a
@@ -1271,7 +1271,8 @@ func (s *TenantService) releaseVolumeReservation(ctx context.Context, id, poolNa
 }
 
 // rollbackRegistration undoes the barrier this create provisioned when its
-// metadata commit did not land. A prefix tenant provisioned nothing.
+// metadata commit did not land. A create that registered no barrier
+// provisioned nothing.
 //
 // What "undo" means depends on why the commit failed, and getting it wrong in
 // either direction is a defect:
@@ -1637,7 +1638,7 @@ func (s *TenantService) checkLocalResolution(ctx context.Context, info *TenantIn
 //     a record that still describes it -- never the reverse. Once both have
 //     committed the tenant no longer resolves: GetTenant reports not-found,
 //     ListTenants omits it, and StoreResolver refuses the id outright rather
-//     than serving it as an unregistered prefix tenant. That refusal is also
+//     than serving it as an unregistered tenant. That refusal is also
 //     what makes the tenant's DEK keyring unusable from this point on: the
 //     keyring is a record in the store the resolver no longer hands out.
 //     Neither step destroys anything, so a failure in either aborts with the

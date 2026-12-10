@@ -50,7 +50,7 @@ type kvTenantService struct {
 
 	// teardownSeams carries DeleteTenant's optional dependencies. The no-seal
 	// service needs them for the same reason the barrier-backed one does:
-	// every tenant it serves is prefix-isolated, and a prefix tenant's data
+	// every tenant it serves has no barrier, and such a tenant's data
 	// is the case that stays READABLE after a delete (go-qrdb#413).
 	teardownSeams
 

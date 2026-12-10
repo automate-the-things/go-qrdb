@@ -459,7 +459,7 @@ func TestStoreResolver_NilArguments(t *testing.T) {
 	}
 	// The registry is OPTIONAL. It used to be required, and the consequence
 	// was that a node with the seal subsystem disabled got no resolver at all
-	// — its IAM stayed on the raw shared store and every prefix tenant shared
+	// — its IAM stayed on the raw shared store and every tenant shared
 	// one keyspace, the exact exposure #41 closes. Keyspace isolation is not
 	// a property of encryption.
 	if _, err := NewStoreResolver(shared, nil, svc); err != nil {
@@ -768,12 +768,13 @@ func TestIAMBehindTenantBarrier(t *testing.T) {
 	}
 }
 
-// A resolver built WITHOUT a barrier registry still confines prefix tenants,
+// A resolver built WITHOUT a barrier registry still confines tenants it has
+// no record for,
 // and still fails closed for tenants that asked for cryptographic isolation.
 //
 // This is the seal-disabled embedded node: pkg/server/lifecycle supports
 // SealBarrier == nil, and in that configuration IAM used to stay on the raw
-// shared store, so two prefix tenants shared one keyspace.
+// shared store, so two such tenants shared one keyspace.
 func TestStoreResolver_WithoutRegistry(t *testing.T) {
 	svc, _ := newTestService(t)
 	shared := newMemKVStore()
@@ -784,7 +785,7 @@ func TestStoreResolver_WithoutRegistry(t *testing.T) {
 		t.Fatalf("NewStoreResolver without a registry: %v", err)
 	}
 
-	// Two prefix tenants are confined to their own keyspaces.
+	// Two tenants with no record are confined to their own keyspaces.
 	acme, err := resolver.Resolve(ctx, "acme")
 	if err != nil {
 		t.Fatalf("Resolve(acme): %v", err)
@@ -802,7 +803,7 @@ func TestStoreResolver_WithoutRegistry(t *testing.T) {
 	}
 	if crossed != nil {
 		t.Fatalf("globex read acme's user (%q) — a seal-disabled node still "+
-			"shares one IAM keyspace across prefix tenants", crossed)
+			"shares one IAM keyspace across tenants", crossed)
 	}
 	own, err := acme.Get(ctx, "__sys:users/id/1")
 	if err != nil || own == nil {
