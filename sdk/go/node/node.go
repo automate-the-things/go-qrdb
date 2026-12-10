@@ -348,6 +348,16 @@ func WithObjectStorageNamespace(ns database.ObjectStorageNamespacer) NodeOption 
 	return func(o *nodeOptions) { o.objectStorageNamespace = ns }
 }
 
+// WithObjectStorageMarkerCheck supplies the owner-marker check the standalone
+// database manager runs before it releases a dropped object-storage
+// database's namespace (pkg/database/objstoredb.OwnerMarkerHeld). Without it
+// the release cannot be shown safe, so the drop's owner marker, release entry
+// and catalog claim stay and the name cannot be created again on that
+// namespace.
+func WithObjectStorageMarkerCheck(check database.ObjectStorageMarkerCheck) NodeOption {
+	return func(o *nodeOptions) { o.objectStorageCheck = check }
+}
+
 // WithDEKProvider replaces the software tenant DEK keyring with a composer's
 // dek.Provider, typically one backed by a device that never exports the
 // tenant keys. Equivalent to server.WithDEKProvider; forwarded in both boot
@@ -537,6 +547,7 @@ type nodeOptions struct {
 	objectStorage           database.ObjectStorageOpener
 	objectStorageValidate   database.ObjectStorageSettingsValidator
 	objectStorageNamespace  database.ObjectStorageNamespacer
+	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
 	headSignerProvider      vlog.HeadSignerProvider
@@ -1580,6 +1591,10 @@ type Node struct {
 	// copied from nodeOptions; nil keeps a re-created name's release pending.
 	objectStorageNamespace database.ObjectStorageNamespacer
 
+	// objectStorageCheck is the WithObjectStorageMarkerCheck check, copied
+	// from nodeOptions; nil keeps a dropped namespace's release pending.
+	objectStorageCheck database.ObjectStorageMarkerCheck
+
 	// watchHubOpts configures every watch hub this node builds, its own and
 	// its tenants': watch.buffer_size and the one watch.max_watchers limit
 	// they share (server.WatchHubOptions). Set once by the constructor so a
@@ -2159,7 +2174,8 @@ func (n *Node) newStandaloneDatabaseManager(dataDir string, cfg *qrdbconfig.Conf
 		database.WithSealedNode(cfg.Seal.Enabled),
 		database.WithBackendFactory(database.NewEmbeddedBackendFactory(database.WithObjectStorage(n.objectStorage),
 			database.WithObjectStorageValidator(n.objectStorageValidate),
-			database.WithObjectStorageNamespace(n.objectStorageNamespace))),
+			database.WithObjectStorageNamespace(n.objectStorageNamespace),
+			database.WithObjectStorageMarkerCheck(n.objectStorageCheck))),
 		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 	return dbManager
@@ -3445,6 +3461,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		objectStorage:             nOpts.objectStorage,
 		objectStorageValidate:     nOpts.objectStorageValidate,
 		objectStorageNamespace:    nOpts.objectStorageNamespace,
+		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
 		abacPolicies:              nOpts.abacPolicies,
@@ -3692,6 +3709,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		objectStorage:             nOpts.objectStorage,
 		objectStorageValidate:     nOpts.objectStorageValidate,
 		objectStorageNamespace:    nOpts.objectStorageNamespace,
+		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
 		abacPolicies:              nOpts.abacPolicies,
