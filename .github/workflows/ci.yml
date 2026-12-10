@@ -1,4 +1,29 @@
-# ci-template: v1.84.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.85.1 — canonical CI for all first-party Go repos.
+# v1.85.1 (adoption notes from the go-enclave canary; ci.yml changes only its
+# version line). v1.85.0 (Tenant Agent order, rulings 1894, 1901 and 1906):
+# every CI image is built at most once per run, and normally not at all.
+# Preflight resolves main's ghcr.io toolchain tag for this content hash,
+# `<hash>-main`, once and read-only in every event class (packages: read,
+# outputs toolchain_ref and toolchain_hit). CUSTOMIZE (go-qrdb): docker-build
+# is the run's one image builder and hands both images to every consumer as
+# artifacts by image ID (DS-7377), as before; it pulled main's toolchain
+# image only on a push to main, so every pull request and merge queue run
+# built it (9.7 minutes on the critical path). Its pull step now takes
+# preflight's digest on every event, so a hit builds the integration image
+# alone; a miss builds the toolchain once, here, as before. No consumer
+# builds or pulls an image (test/buildgates ci_image_digest_test.go), so
+# go-qrdb has no template `toolchain` job and CI Gate gains no `once` line.
+# The hosted Go caches are one Actions cache entry per job class (lint,
+# unit, cover, tags) in place of the eleven per-job entries, which held
+# 10.48 GB against GitHub's 10 GB limit and evicted one another; only main's
+# nightly schedule saves one (CI_CACHE_SAVE, #1597), bounded by
+# CI_GO_CACHE_MAX_MB.
+# CI_CACHE_CLASS is `main` (push, schedule), `mq` (merge_group) or `pr` in
+# every job that runs a stage, and a pool runner's Go caches are one tree or
+# volume set per class (scripts/ci-cache-dir.sh,
+# scripts/in-toolchain-image.sh). test-typescript needs preflight alone: no
+# step of it reads an image. testdata/ci-v185-tests.py (go-qrdb's
+# adaptation) holds the cases.
 # v1.84.0 (2026-12-09, Tenant Agent order, ruling 1894: pull request runs
 # held most hosted slots while merge queue runs waited). Two path scopes, on
 # a pull request under the merge queue (CI_MERGE_QUEUE `true`) only; the
@@ -695,6 +720,7 @@ jobs:
       contents: read
       pull-requests: read     # v1.67: the hold step reads the live PR
       checks: read            # v1.80: the merge queue proof reads a PR run's tested-tree annotation
+      packages: read          # v1.85.0: the toolchain image lookup on ghcr.io (read-only)
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
@@ -712,6 +738,12 @@ jobs:
       # (v1.54: whichever pool `Balanced runner pool (ruling 1137)` picks).
       runner: ${{ steps.runner.outputs.runner }}
       runner_docker: ${{ steps.runner.outputs.runner_docker }}
+      # v1.85.0: main's toolchain image for this content hash, resolved once
+      # (`toolchain_ref`, a ghcr.io digest reference, and `toolchain_hit`
+      # true), or `toolchain_hit` false (a miss, which the toolchain job
+      # builds once).
+      toolchain_ref: ${{ steps.toolchain.outputs.ref }}
+      toolchain_hit: ${{ steps.toolchain.outputs.hit }}
     env:
       # go-qrdb: the objstore storage backend, and the embedded transport's
       # volume pool, which is go-objstore's pool type.
@@ -1492,6 +1524,11 @@ jobs:
       - name: Code path scope tests (v1.84.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v184-tests.py .github/workflows/ci.yml
+      # v1.85.0: the image is built at most once per run; the hosted Go cache
+      # classes; the cache trust classes (go-qrdb's adaptation).
+      - name: CI image and cache tests (v1.85.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/ci-v185-tests.py
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2294,6 +2331,35 @@ jobs:
           printf '%s\n' "$PUBLIC_RELEASE_PATTERNS" > "$RUNNER_TEMP/public-release-patterns"
           PUBLIC_RELEASE_PATTERNS_FILE="$RUNNER_TEMP/public-release-patterns" make check-public-releasable
           rm -f "$RUNNER_TEMP/public-release-patterns"
+
+      # v1.85.0 (Tenant Agent order, rulings 1894 and 1901): the toolchain
+      # image is resolved here, once per run, read-only, with the job token
+      # (packages: read). The lookup asks for main's tag for this CONTENT
+      # hash, `<hash>-main`, in every event class: a pull request (a fork's
+      # too), a merge_group run, a push and a schedule. The tag is keyed by
+      # the content hash of the image's inputs (the Dockerfile, the pin file,
+      # every go.mod and go.sum), so a pull request that changes an input
+      # names a different hash and can never be served a stale image. Only
+      # main writes that tag (toolchain-image.yml); no job of this workflow
+      # does. A hit hands the digest reference to every job that pulls the
+      # image (CUSTOMIZE, go-qrdb: docker-build, the run's one builder,
+      # which hands it to every consumer); a miss builds it once, there. A
+      # pr-proven run resolves too, since its full-tier fips job takes the
+      # image.
+      - name: Resolve the toolchain image once (v1.85.0)
+        id: toolchain
+        if: ${{ steps.guard.outputs.verdict != 'held' && (steps.guard.outputs.verdict == 'run' || steps.guard.outputs.verdict == 'pr-proven') }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ref=$(scripts/ci-image-cache.sh resolve toolchain); then
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "toolchain image: $ref (main's build of this content hash)"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=toolchain-image::no published toolchain image for this content hash; docker-build builds it once for this run"
+          fi
   # v1.21: every stage runs in the project's own devcontainer image and no
   # other (ci-standard.md §2, devcontainer.md §7). This job builds the images
   # once from build/docker/devcontainer/Dockerfile at this commit and hands
@@ -2350,6 +2416,7 @@ jobs:
       registry_toolchain_tag: ${{ steps.registry.outputs.toolchain_tag }}
       registry_it_tag: ${{ steps.registry.outputs.it_tag }}
     env:
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
       # #1593: the LAN CI registry, a repository secret so every log line
       # masks it; secrets cannot gate a step's if:, the job's env can.
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
@@ -2457,14 +2524,22 @@ jobs:
       # `make docker-build` builds the integration image alone (the
       # Makefile's docker-build-toolchain skips a tag the daemon holds and
       # still writes TOOLCHAIN_IIDFILE); a miss builds, as before.
+      # v1.85.0 (rulings 1894 and 1901): on every event, not only on main's
+      # push: preflight resolved main's `<hash>-main` once, read-only, and
+      # this step pulls that digest (IMAGE_REF). The tag is keyed by the
+      # content hash of the image's inputs, so a pull request that changes an
+      # input names another hash and builds; one that changes none runs the
+      # image main built from the same inputs. The step only reads: it
+      # never logs in to push, and the job's push steps keep the CI_PUBLISH
+      # condition (test/buildgates registryProblems). This job is the run's
+      # one toolchain build on a miss, as before: every consumer loads its
+      # artifact by image ID and none builds a copy.
       - name: Pull the toolchain image from the registry cache
         id: tcache
-        # CUSTOMIZE (go-qrdb): only main's push reaches a registry
-        # (test/buildgates registryProblems); a pull request builds the
-        # toolchain itself.
-        if: ${{ env.CI_PUBLISH == 'true' }}
+        if: ${{ needs.preflight.outputs.toolchain_ref != '' }}   # v1.85.0
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # v1.77: packages: read (CUSTOMIZE go-qrdb: CI runs on github.com alone)
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}   # v1.85.0: the digest preflight resolved once
         run: |
           if scripts/ci-image-cache.sh pull; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
@@ -2687,6 +2762,7 @@ jobs:
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -2766,17 +2842,44 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      # CUSTOMIZE (go-qrdb, DS-7377): the build and golangci-lint caches,
-      # restored from main's newest entry and saved on a push to main alone.
-      - name: Restore the Go caches
-        if: ${{ runner.environment == 'github-hosted' }}
+      # v1.85.0 (ruling 1906): the hosted Go build and lint caches. On a
+      # GitHub-hosted runner only, $RUNNER_TEMP/ci-cache (gobuild/, golangci/;
+      # CI_CACHE_DIR, scripts/ci-cache-dir.sh) is restored from the Actions
+      # cache in every event class. The key is the job class (GO_CACHE_JOB:
+      # one entry per class of build flags, in place of go-qrdb's eleven
+      # per-job entries, which held 10.48 GB against GitHub's 10 GB limit and
+      # evicted one another), the OS, the toolchain image's input hash (the Go
+      # version, the pins, every go.mod and go.sum), go.sum and the build
+      # tags; it falls back to the newest entry of the class. Only the
+      # nightly schedule on main saves (CI_CACHE_SAVE, go-qrdb #1597: a push
+      # to main runs on the pool or is proven by the queue), so no pull
+      # request or merge_group run writes an entry a trusted run restores.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
+        env:
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          tc=$(make -s toolchain-image)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${tc##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/ci-cache"
+          echo "GO_CACHE_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-lint-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
-            go-lint-${{ hashFiles('**/go.sum') }}-
-            go-lint-
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
@@ -2819,12 +2922,35 @@ jobs:
           tags=$(printf '%s' "$GO_BUILD_TAGS" | tr -s ' ' ',')
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
 
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+      # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
+      # go-qrdb #1597), on a hosted runner. The entry
+      # keeps only what this job used (files older than its start less two
+      # hours are dropped; Go refreshes an entry it uses once an hour), and an
+      # entry still over CI_GO_CACHE_MAX_MB is not saved, so the classes stay
+      # within the repository's 10 GB.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        env:
+          CI_GO_CACHE_MAX_MB: 2048   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+        run: |
+          d="$RUNNER_TEMP/ci-cache"
+          sudo chown -R "$(id -u):$(id -g)" "$d"
+          find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$d" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-lint-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -2854,6 +2980,7 @@ jobs:
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       # CUSTOMIZE (go-qrdb, #1778): depth 2, so make check-proto-breaking has HEAD^1 as its base.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -2945,15 +3072,44 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Restore the Go caches
-        if: ${{ steps.probe.outputs.has_target == 'true' && runner.environment == 'github-hosted' }}
+      # v1.85.0 (ruling 1906): the hosted Go build and lint caches. On a
+      # GitHub-hosted runner only, $RUNNER_TEMP/ci-cache (gobuild/, golangci/;
+      # CI_CACHE_DIR, scripts/ci-cache-dir.sh) is restored from the Actions
+      # cache in every event class. The key is the job class (GO_CACHE_JOB:
+      # one entry per class of build flags, in place of go-qrdb's eleven
+      # per-job entries, which held 10.48 GB against GitHub's 10 GB limit and
+      # evicted one another), the OS, the toolchain image's input hash (the Go
+      # version, the pins, every go.mod and go.sum), go.sum and the build
+      # tags; it falls back to the newest entry of the class. Only the
+      # nightly schedule on main saves (CI_CACHE_SAVE, go-qrdb #1597: a push
+      # to main runs on the pool or is proven by the queue), so no pull
+      # request or merge_group run writes an entry a trusted run restores.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
+        env:
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          tc=$(make -s toolchain-image)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${tc##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/ci-cache"
+          echo "GO_CACHE_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-lint-gates-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
-            go-lint-gates-${{ hashFiles('**/go.sum') }}-
-            go-lint-gates-
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: Point the stages at the Go caches
         if: ${{ steps.probe.outputs.has_target == 'true' }}
@@ -2965,12 +3121,7 @@ jobs:
           IN_IMAGE_NETWORK: bridge
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-gates GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: go-lint-gates-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+      # v1.85.0: lint-gates restores the `lint` class and never saves.
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -2999,6 +3150,7 @@ jobs:
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3123,15 +3275,44 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Restore the Go caches
-        if: ${{ runner.environment == 'github-hosted' }}
+      # v1.85.0 (ruling 1906): the hosted Go build and lint caches. On a
+      # GitHub-hosted runner only, $RUNNER_TEMP/ci-cache (gobuild/, golangci/;
+      # CI_CACHE_DIR, scripts/ci-cache-dir.sh) is restored from the Actions
+      # cache in every event class. The key is the job class (GO_CACHE_JOB:
+      # one entry per class of build flags, in place of go-qrdb's eleven
+      # per-job entries, which held 10.48 GB against GitHub's 10 GB limit and
+      # evicted one another), the OS, the toolchain image's input hash (the Go
+      # version, the pins, every go.mod and go.sum), go.sum and the build
+      # tags; it falls back to the newest entry of the class. Only the
+      # nightly schedule on main saves (CI_CACHE_SAVE, go-qrdb #1597: a push
+      # to main runs on the pool or is proven by the queue), so no pull
+      # request or merge_group run writes an entry a trusted run restores.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
+        env:
+          GO_CACHE_JOB: unit   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          tc=$(make -s toolchain-image)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${tc##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/ci-cache"
+          echo "GO_CACHE_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-image-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
-            go-image-${{ hashFiles('**/go.sum') }}-
-            go-image-
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
@@ -3159,12 +3340,35 @@ jobs:
       # on dispatch on main and opens or updates ONE issue on a finding;
       # gosec runs in the lint job on every event.
 
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+      # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
+      # go-qrdb #1597), on a hosted runner. The entry
+      # keeps only what this job used (files older than its start less two
+      # hours are dropped; Go refreshes an entry it uses once an hour), and an
+      # entry still over CI_GO_CACHE_MAX_MB is not saved, so the classes stay
+      # within the repository's 10 GB.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        env:
+          CI_GO_CACHE_MAX_MB: 768   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+        run: |
+          d="$RUNNER_TEMP/ci-cache"
+          sudo chown -R "$(id -u):$(id -g)" "$d"
+          find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$d" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-image-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3224,6 +3428,7 @@ jobs:
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3289,15 +3494,44 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Restore the Go caches
-        if: ${{ runner.environment == 'github-hosted' }}
+      # v1.85.0 (ruling 1906): the hosted Go build and lint caches. On a
+      # GitHub-hosted runner only, $RUNNER_TEMP/ci-cache (gobuild/, golangci/;
+      # CI_CACHE_DIR, scripts/ci-cache-dir.sh) is restored from the Actions
+      # cache in every event class. The key is the job class (GO_CACHE_JOB:
+      # one entry per class of build flags, in place of go-qrdb's eleven
+      # per-job entries, which held 10.48 GB against GitHub's 10 GB limit and
+      # evicted one another), the OS, the toolchain image's input hash (the Go
+      # version, the pins, every go.mod and go.sum), go.sum and the build
+      # tags; it falls back to the newest entry of the class. Only the
+      # nightly schedule on main saves (CI_CACHE_SAVE, go-qrdb #1597: a push
+      # to main runs on the pool or is proven by the queue), so no pull
+      # request or merge_group run writes an entry a trusted run restores.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
+        env:
+          GO_CACHE_JOB: cover   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          tc=$(make -s toolchain-image)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${tc##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/ci-cache"
+          echo "GO_CACHE_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-coverage-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
-            go-coverage-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-
-            go-coverage-${{ matrix.leg }}-
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
@@ -3321,12 +3555,35 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+      # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
+      # go-qrdb #1597), on a hosted runner. The entry
+      # keeps only what this job used (files older than its start less two
+      # hours are dropped; Go refreshes an entry it uses once an hour), and an
+      # entry still over CI_GO_CACHE_MAX_MB is not saved, so the classes stay
+      # within the repository's 10 GB.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        env:
+          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+        run: |
+          d="$RUNNER_TEMP/ci-cache"
+          sudo chown -R "$(id -u):$(id -g)" "$d"
+          find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$d" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-coverage-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3361,6 +3618,7 @@ jobs:
     timeout-minutes: 30
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -3456,6 +3714,7 @@ jobs:
     timeout-minutes: 20
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -3544,6 +3803,7 @@ jobs:
     timeout-minutes: 20
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -3629,6 +3889,7 @@ jobs:
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3694,15 +3955,44 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Restore the Go caches
-        if: ${{ runner.environment == 'github-hosted' }}
+      # v1.85.0 (ruling 1906): the hosted Go build and lint caches. On a
+      # GitHub-hosted runner only, $RUNNER_TEMP/ci-cache (gobuild/, golangci/;
+      # CI_CACHE_DIR, scripts/ci-cache-dir.sh) is restored from the Actions
+      # cache in every event class. The key is the job class (GO_CACHE_JOB:
+      # one entry per class of build flags, in place of go-qrdb's eleven
+      # per-job entries, which held 10.48 GB against GitHub's 10 GB limit and
+      # evicted one another), the OS, the toolchain image's input hash (the Go
+      # version, the pins, every go.mod and go.sum), go.sum and the build
+      # tags; it falls back to the newest entry of the class. Only the
+      # nightly schedule on main saves (CI_CACHE_SAVE, go-qrdb #1597: a push
+      # to main runs on the pool or is proven by the queue), so no pull
+      # request or merge_group run writes an entry a trusted run restores.
+      - name: Name the hosted Go cache (v1.85.0)
+        id: gocache
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
+        env:
+          GO_CACHE_JOB: tags   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
+          tc=$(make -s toolchain-image)
+          {
+            echo "prefix=go-$GO_CACHE_JOB-$RUNNER_OS-${tc##*:}-"
+            echo "class=go-$GO_CACHE_JOB-$RUNNER_OS-"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/ci-cache"
+          echo "GO_CACHE_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Restore the hosted Go cache (v1.85.0)
+        id: gorestore
+        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
-            go-test-tags-${{ hashFiles('**/go.sum') }}-
-            go-test-tags-
+            ${{ steps.gocache.outputs.prefix }}
+            ${{ steps.gocache.outputs.class }}
 
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
@@ -3717,12 +4007,35 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+      # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
+      # go-qrdb #1597), on a hosted runner. The entry
+      # keeps only what this job used (files older than its start less two
+      # hours are dropped; Go refreshes an entry it uses once an hour), and an
+      # entry still over CI_GO_CACHE_MAX_MB is not saved, so the classes stay
+      # within the repository's 10 GB.
+      - name: Bound the hosted Go cache (v1.85.0)
+        id: gobound
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        env:
+          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+        run: |
+          d="$RUNNER_TEMP/ci-cache"
+          sudo chown -R "$(id -u):$(id -g)" "$d"
+          find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
+          mb=$(du -sm "$d" | cut -f1)
+          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
+            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
+            exit 0
+          fi
+          echo "save=true" >> "$GITHUB_OUTPUT"
+          echo "Go cache: $mb MB"
+
+      - name: Save the hosted Go cache (v1.85.0)
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -4125,6 +4438,7 @@ jobs:
       # No cache, as the comment above says: the legs mount no Go cache.
       CI_CACHE: 'off'
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -4275,13 +4589,20 @@ jobs:
   # the frontend against the built SDK, then the MOCKED Playwright tier. A job
   # of its own because the toolchain image carries no Node. Web tier (owner
   # order, Tenant Agent 20:53Z 11-30): it runs on every run but a docs-only
-  # PR, a web-only PR included. It needs docker-build only for the web-tier
-  # `if:`, which reads toolchain_image, set on every run (v1.29.2).
+  # PR, a web-only PR included. v1.85.0: it needs
+  # preflight alone. Its steps are a checkout, setup-node and `make
+  # test-typescript` (npm ci, tsc, vitest against committed fixtures,
+  # svelte-check, the mocked Playwright tier served by `vite preview`) on the
+  # runner: none loads, pulls or runs an image, so waiting for docker-build
+  # bought nothing but its 13 minutes. Its `if:` read docker-build's
+  # toolchain_image only as "docker-build ran", which is preflight's
+  # verdict `run` (docker-build ran on `run` and `pr-proven`, and this job
+  # skipped `pr-proven`).
   test-typescript:
     name: Test (TypeScript SDK + desktop frontend)
     runs-on: ubuntu-latest
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, docker-build]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven; v1.85.0 needs preflight alone
+    needs: [preflight]
     timeout-minutes: 30
     steps:
       # No credential is left in the checkout: nothing after it fetches or
