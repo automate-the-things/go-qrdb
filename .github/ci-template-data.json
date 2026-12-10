@@ -1,0 +1,9 @@
+{
+  "version": "ci-template v1.86.0",
+  "comment": "go-qrdb's jobs for the template tests. Only lint runs the selector: the unit tests run in the coverage legs, whose Makefile recipes take no package list yet (selection stays full there), and integration-image builds without the toolchain image (CI_IT_SHARDS is empty). No job skips on go_paths: every Go job skips a web-only pull request through web_only, the same file set (WEB_GO_PATTERN is in CI_AFFECTED_ALL_PATTERN). unit_job is coverage: the twelve `Unit [make coverage-leg <leg>]` legs run the unit suite (affected-audit needs it, UNIT_JOB 'Unit ['); it_family stays true: every integration job takes integration-image's image.",
+  "selector_jobs": [
+    "lint"
+  ],
+  "go_scoped_jobs": [],
+  "unit_job": "coverage"
+}
