@@ -15,19 +15,22 @@
 package sdk
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
 // fullInitializeOptions builds the options through the SDK alias with SOPin,
 // UserPin, CredentialSealStrategy, Threshold, Policy and Officers set, so a field renamed or removed
 // in pkg/ceremony fails this package's build rather than a consumer's.
-func fullInitializeOptions() InitializeOptions {
+func fullInitializeOptions(t testing.TB) InitializeOptions {
+	t.Helper()
 	return InitializeOptions{
-		SOPin:                  "so-pin-1234",
-		UserPin:                "user-pin-5678",
+		SOPin:                  pintest.Seal(t, "so-pin-1234"),
+		UserPin:                pintest.Seal(t, "user-pin-5678"),
 		CredentialSealStrategy: "passphrase",
 		Threshold:              2,
 		Policy:                 "designated",
@@ -50,10 +53,11 @@ func TestInitializeOptions_IsAnAliasNotACopy(t *testing.T) {
 // TestInitializeOptions_EveryFieldThroughTheSDK checks every field set
 // through the alias survives on pkg/ceremony's type.
 func TestInitializeOptions_EveryFieldThroughTheSDK(t *testing.T) {
-	var opts ceremony.InitializeOptions = fullInitializeOptions()
+	var opts ceremony.InitializeOptions = fullInitializeOptions(t)
 
-	if opts.SOPin != "so-pin-1234" || opts.UserPin != "user-pin-5678" {
-		t.Errorf("PINs did not survive the alias: SOPin=%q UserPin=%q", opts.SOPin, opts.UserPin)
+	so, user := pintest.String(context.Background(), opts.SOPin), pintest.String(context.Background(), opts.UserPin)
+	if so != "so-pin-1234" || user != "user-pin-5678" {
+		t.Errorf("PINs did not survive the alias: SOPin=%q UserPin=%q", so, user)
 	}
 	if opts.CredentialSealStrategy != "passphrase" {
 		t.Errorf("CredentialSealStrategy = %q, want passphrase", opts.CredentialSealStrategy)

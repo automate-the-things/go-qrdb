@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -82,7 +83,7 @@ func (h *holderBarrier) BarrierQuorumSubmit(_ context.Context, r *service.Quorum
 }
 
 func (h *holderBarrier) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th int, p seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}
@@ -90,7 +91,7 @@ func (h *holderBarrier) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain
 }
 
 func (h *holderBarrier) BarrierOfficerRevoke(_ context.Context, d seal.QuorumDomain, u string, _ int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}

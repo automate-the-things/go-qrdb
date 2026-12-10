@@ -40,7 +40,7 @@ func TestRequest_CeremonyDispatch(t *testing.T) {
 	if initOut == nil || initOut.State != "initialized" || initOut.ShareCount != 3 {
 		t.Fatalf("initialize response = %+v", initOut)
 	}
-	if svc.lastInitOpts == nil || svc.lastInitOpts.SOPin != "so-pin-1234" || svc.lastInitOpts.Threshold != 2 {
+	if svc.lastInitOpts == nil || svc.lastSOPIN != "so-pin-1234" || svc.lastInitOpts.Threshold != 2 {
 		t.Fatalf("the service saw %+v, want the request's SO PIN and threshold", svc.lastInitOpts)
 	}
 
