@@ -2774,7 +2774,7 @@ jobs:
     # Its digest references are toolchain_ref and it_ref, for developers and
     # the release workflow; scans.yml and deps-bump.yml pull main's toolchain
     # digest. The integration image is pushed when its job built one.
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.toolchain.result == 'success' && (needs.integration-image.result == 'success' || needs.integration-image.result == 'skipped') }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.toolchain.result == 'success' && (needs.integration-image.result == 'success' || needs.integration-image.result == 'skipped') && !github.event.pull_request.draft }}   # ruling 214
     name: Publish images
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, toolchain, integration-image]
