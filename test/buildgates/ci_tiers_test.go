@@ -149,12 +149,13 @@ const (
 	codeTierIf        = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
 
 	// webTierIf is the `if:` of every web-tier job (test-typescript): every
-	// event but a docs-only pull request, a web-only one included. It reads
-	// preflight alone (#2178): the web tier uses no devcontainer image, so it
-	// does not wait for codeTierImageJob. proofSkipCondition (verdict run) is
-	// what codeTierImageJob's own `if:` left of it once the pr-proven and
-	// draft skips are taken out, so it still skips on a held or proven run.
-	webTierIf = "needs.preflight.outputs.docs_only != 'true' && " + proofSkipCondition
+	// event but a docs-only pull request, a web-only one included. It tested
+	// codeTierImageJob's toolchain_image, set on every run (v1.29.2), until
+	// ci-template v1.85.0: a web-tier job reads no image, so it needs
+	// changesJob alone and tests preflight's verdict `run`, where
+	// codeTierImageJob ran (it waited 13 minutes for an
+	// image it never loaded).
+	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run'"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
@@ -735,7 +736,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 			if slices.Contains(needsList(job.Needs), codeTierImageJob) {
 				problems = append(problems, "web-tier job "+name+" needs "+codeTierImageJob+
-					": it uses no devcontainer image and would wait for the image build (#2178)")
+					": it reads no image, so it would wait for the image build for nothing (ci-template v1.85.0)")
 			}
 			if slices.Contains(prTierJobs, name) || fullTierJob(name) {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged web: it would "+
@@ -1096,7 +1097,7 @@ func TestCITierProblems_CanFail(t *testing.T) {
 		"web job without preflight in needs": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
 			"    if: "+webTierIf+"\n    needs: [lint]\n"),
 			"web-tier job test-typescript does not need preflight"},
-		"web job waiting for docker-build": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+		"web job waits for docker-build": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
 			"    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n"),
 			"web-tier job test-typescript needs docker-build"},
 		"web job reading the toolchain image": {replace("    if: "+webTierIf+"\n",
