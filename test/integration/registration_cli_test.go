@@ -28,6 +28,8 @@
 package integration_test
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -35,6 +37,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/server"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/volume"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
 
 // registrationClosedText is the one refusal an invite_only, unknown,
@@ -147,6 +157,18 @@ func testRegistrationPolicyOverProtocol(t *testing.T, node *multiProtoNode, prot
 	// The system Admin sets any tenant's mode (the cross permission).
 	setTenantRegistration(t, node, proto, nil, other, "open", "open")
 	registerOK(t, node, proto, other, "cross-"+suffix)
+
+	// An inactive tenant refuses with the same error though its mode is
+	// open; set active again, it registers.
+	if got := setTenantStatus(t, node, proto, other, "suspended"); got != "suspended" {
+		t.Fatalf("[%s] tenant update %s --status suspended answered %q", proto.name, other, got)
+	}
+	requireTenantRegistration(t, node, proto, nil, other, "open", "open")
+	requireRegisterClosed(t, node, proto, other, "susp-"+suffix, "an open tenant that is suspended")
+	if got := setTenantStatus(t, node, proto, other, "active"); got != "active" {
+		t.Fatalf("[%s] tenant update %s --status active answered %q", proto.name, other, got)
+	}
+	registerOK(t, node, proto, other, "resumed-"+suffix)
 
 	// The system tenant is always invite_only, and a mode outside the three
 	// is refused.
@@ -303,5 +325,199 @@ func requireTenantRegistration(t *testing.T, node *multiProtoNode, proto multiPr
 	got := runRegistrationCmd(t, node, proto, conn, "get", tenantID)
 	if got.TenantID != tenantID || got.Mode != wantMode || got.Effective != wantEffective {
 		t.Fatalf("[%s] tenant registration get %s = %+v, want mode %q effective %q", proto.name, tenantID, got, wantMode, wantEffective)
+	}
+}
+
+// pendingCLIRegistrationGate is a composer RegistrationGate that admits
+// every request and holds the account for approval.
+type pendingCLIRegistrationGate struct{}
+
+func (pendingCLIRegistrationGate) AdmitRegistration(context.Context, service.RegistrationRequest) (service.RegistrationDecision, error) {
+	return service.RegistrationDecision{Pending: true}, nil
+}
+
+// pendingRegistrationTenant is the tenant TestRegistrationPolicy_CLI_GatePending
+// onboards on its node.
+const pendingRegistrationTenant = "rg-pending"
+
+// startPendingRegistrationNode starts an in-process node, every transport
+// on, with pendingCLIRegistrationGate installed (a gate is a composer seam,
+// so the qrdbd binary has none), and onboards pendingRegistrationTenant.
+// It returns the node and the tenant Admin's credential.
+func startPendingRegistrationNode(t *testing.T) (*multiProtoNode, delegationCredential) {
+	t.Helper()
+	ca := generateTestCA(t)
+	serverKP := ca.issue(t, t.TempDir(), qrdbdharness.WithSubject("node", ""), qrdbdharness.WithServerAuth())
+	serverCert, err := serverKP.TLSCertificate()
+	if err != nil {
+		t.Fatalf("server TLS certificate: %v", err)
+	}
+	sockDir, err := os.MkdirTemp("", "qrdb-rgp-")
+	if err != nil {
+		t.Fatalf("socket dir: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	unixSocket := filepath.Join(sockDir, "qrdbd.sock")
+	tcp := allocateTCPPorts(t, 3)
+	quic := allocatePorts(t, 1)
+
+	cfg := qrdbconfig.DefaultConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Server.AdminPort, cfg.Server.GRPCPort, cfg.MCP.Port = tcp[0], tcp[1], tcp[2]
+	cfg.Server.QUICPort = quic[0]
+	cfg.Unix.SocketPath = unixSocket
+	cfg.Protocols.REST, cfg.Protocols.GRPC, cfg.Protocols.QUIC = true, true, true
+	cfg.Protocols.MCP, cfg.Protocols.Unix = true, true
+	cfg.Storage.Backend = string(database.BackendMemory)
+	cfg.Databases = []qrdbconfig.DatabaseConfig{{Name: "default", Backend: string(database.BackendMemory)}}
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "none"
+	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+	// Every register and enroll below comes from 127.0.0.1 into one tenant.
+	cfg.Auth.InvitationRedeemLimit.PerSource.Burst = len(multiProtocols) * registrationCallsPerProtocol
+	cfg.Auth.InvitationRedeemLimit.PerTenant.Burst = len(multiProtocols) * registrationCallsPerProtocol
+
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{serverCert},
+		ClientCAs:    ca.Pool,
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		MinVersion:   tls.VersionTLS13,
+	}
+	keys := delegationKeyB{pendingRegistrationTenant: newDelegationCA(t, pendingRegistrationTenant+"-login-ca")}
+	n, err := qrdbnode.NewStandaloneNode(context.Background(), cfg,
+		[]server.ServerOption{server.WithTLS(tlsCfg)},
+		qrdbnode.WithRegistrationGate(pendingCLIRegistrationGate{}),
+		qrdbnode.WithCertKeyProviderFactory(keys),
+		qrdbnode.WithTenantIsolation(),
+		qrdbnode.WithDefaultTenantEntitlements(delegationEntitlements()),
+	)
+	if err != nil {
+		t.Fatalf("NewStandaloneNode: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	pools, ok := n.BarrierRegistry().VolumeService()
+	if !ok {
+		t.Fatal("the node attached no volume catalog")
+	}
+	if _, err := pools.CreatePool(context.Background(), volume.CreatePoolRequest{Name: "default"}); err != nil {
+		t.Fatalf("CreatePool: %v", err)
+	}
+	admin := onboardDelegationTenant(t, n, pendingRegistrationTenant)
+	return &multiProtoNode{
+		cli:        buildCLIBinary(t),
+		ca:         ca,
+		clientCert: admin.certPath,
+		clientKey:  admin.keyPath,
+		unixSocket: unixSocket,
+		restPort:   tcp[0],
+		grpcPort:   tcp[1],
+		mcpPort:    tcp[2],
+		quicPort:   quic[0],
+	}, admin
+}
+
+// TestRegistrationPolicy_CLI_GatePending: on a node whose composer
+// RegistrationGate holds every registration, an invite_only tenant still
+// refuses `qrdb register` (the gate cannot open it); opened, it answers
+// with a pending account and no certificate. The account is activated only
+// through the invitation path: the tenant Admin re-invites it with
+// `qrdb users invite --username`, the user redeems the token with
+// `qrdb enroll`, and the issued certificate authenticates. Every step runs
+// on every transport.
+func TestRegistrationPolicy_CLI_GatePending(t *testing.T) {
+	t.Parallel()
+	node, admin := startPendingRegistrationNode(t)
+	for _, proto := range multiProtocols {
+		conn := tenantCLIArgsForProto(node, proto, admin.certPath, admin.keyPath)
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			out, err := runQRDB(t, node.cli, conn, "roles", "own-permissions")
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("[%s] the transport did not serve tenant %s's Admin: %v\noutput: %s", proto.name, pendingRegistrationTenant, err, out)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+
+	first := multiProtocols[0]
+	firstConn := tenantCLIArgsForProto(node, first, admin.certPath, admin.keyPath)
+	requireTenantRegistration(t, node, first, firstConn, pendingRegistrationTenant, "inherit", "invite_only")
+	requireRegisterClosed(t, node, first, pendingRegistrationTenant, "gated-closed", "an invite_only tenant behind a pending gate")
+	setTenantRegistration(t, node, first, firstConn, pendingRegistrationTenant, "open", "open")
+
+	for _, proto := range multiProtocols {
+		proto := proto
+		t.Run(proto.name, func(t *testing.T) {
+			testGatePendingOverProtocol(t, node, proto, tenantCLIArgsForProto(node, proto, admin.certPath, admin.keyPath))
+		})
+	}
+}
+
+func testGatePendingOverProtocol(t *testing.T, node *multiProtoNode, proto multiProtocol, admin []string) {
+	t.Helper()
+	tenantID := pendingRegistrationTenant
+	username := fmt.Sprintf("pend-%s-%d", proto.name, time.Now().UnixNano())
+
+	// The gate holds the account: pending, no certificate written.
+	outDir := t.TempDir()
+	out, err := runCLI(t, node.cli, registerArgs(node, proto, tenantID, username, outDir, "--output", "json")...)
+	if err != nil {
+		t.Fatalf("[%s] register %s: %v\noutput: %s", proto.name, username, err, out)
+	}
+	var res registerResultJSON
+	if jerr := json.Unmarshal([]byte(out), &res); jerr != nil {
+		t.Fatalf("[%s] decode register JSON: %v\noutput: %s", proto.name, jerr, out)
+	}
+	if !res.Pending || res.UserID == 0 || res.Username != username || res.TenantID != tenantID {
+		t.Fatalf("[%s] register = %s, want a pending account %q in %q", proto.name, out, username, tenantID)
+	}
+	if len(res.Certificate) != 0 && string(res.Certificate) != "null" {
+		t.Fatalf("[%s] a pending registration returned a certificate: %s", proto.name, out)
+	}
+	if _, serr := os.Stat(filepath.Join(outDir, "cert.pem")); serr == nil {
+		t.Fatalf("[%s] a pending registration wrote a certificate", proto.name)
+	}
+	// The username is held by the pending account.
+	if out, err := runCLI(t, node.cli, registerArgs(node, proto, tenantID, username, t.TempDir())...); err == nil {
+		t.Fatalf("[%s] a second registration of the pending %q succeeded: %s", proto.name, username, out)
+	}
+
+	// The tenant Admin re-invites the pending account: the same account, a
+	// token, no new account.
+	out, err = runQRDB(t, node.cli, admin, "--output", "json", "users", "invite", "--username", username)
+	if err != nil {
+		t.Fatalf("[%s] users invite --username %s (re-invite): %v\noutput: %s", proto.name, username, err, out)
+	}
+	var inv invitationCLIJSON
+	if jerr := json.Unmarshal([]byte(out), &inv); jerr != nil {
+		t.Fatalf("[%s] decode users invite JSON: %v\noutput: %s", proto.name, jerr, out)
+	}
+	if inv.Created || inv.UserID != res.UserID || inv.Token == "" || inv.TenantID != tenantID {
+		t.Fatalf("[%s] re-invite = %+v, want a token for the pending account %d in %s, Created=false", proto.name, inv, res.UserID, tenantID)
+	}
+
+	// The user redeems it with no credential; the certificate authenticates.
+	enrollDir := t.TempDir()
+	if out, err := runCLI(t, node.cli, unauthenticatedEnrollArgs(node, proto, tenantID, inv.Token, username, enrollDir)...); err != nil {
+		t.Fatalf("[%s] enroll with the re-invite token: %v\noutput: %s", proto.name, err, out)
+	}
+	certPath, keyPath := filepath.Join(enrollDir, "cert.pem"), filepath.Join(enrollDir, "key.pem")
+	if certPEM, rerr := os.ReadFile(certPath); rerr != nil || !strings.Contains(string(certPEM), "BEGIN CERTIFICATE") {
+		t.Fatalf("[%s] enroll did not write a certificate to %s: %v", proto.name, certPath, rerr)
+	}
+	if out, err := runQRDB(t, node.cli, tenantCLIArgsForProto(node, proto, certPath, keyPath), "roles", "own-permissions"); err != nil {
+		t.Fatalf("[%s] the activated account's certificate did not authenticate: %v\noutput: %s", proto.name, err, out)
+	}
+
+	// Activated, the account is no longer re-invitable, and the token is spent.
+	if out, err := runQRDB(t, node.cli, admin, "users", "invite", "--username", username); err == nil {
+		t.Fatalf("[%s] re-inviting the activated %q succeeded: %s", proto.name, username, out)
+	}
+	if out, err := runCLI(t, node.cli, unauthenticatedEnrollArgs(node, proto, tenantID, inv.Token, username, t.TempDir())...); err == nil {
+		t.Fatalf("[%s] redeeming the spent token again succeeded: %s", proto.name, out)
 	}
 }
