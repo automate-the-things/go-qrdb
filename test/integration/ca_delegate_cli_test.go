@@ -209,7 +209,6 @@ func delegationEntitlements() *quota.Entitlements {
 			quota.IsolationModeBarrier, quota.IsolationModeVolume, quota.IsolationModeRaft,
 		},
 		AllowDedicatedRaft:        true,
-		AllowDedicatedWAL:         true,
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
 		AllowedVolumePools:        []string{"default"},

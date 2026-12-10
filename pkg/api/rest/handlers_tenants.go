@@ -143,9 +143,6 @@ type setTenantQuotasRequest struct {
 	// SystemBarrierQuota governs an isolated tenant's use of the shared system
 	// barrier (bytes): 0 makes the option unavailable, -1 unlimited, >0 a cap.
 	SystemBarrierQuota int64 `json:"system_barrier_quota"`
-	// MaxDedicatedWALGroups caps the number of dedicated-raft groups a tenant
-	// may opt into a per-tenant-key WAL: -1 = unlimited.
-	MaxDedicatedWALGroups int64 `json:"max_dedicated_wal_groups"`
 	// MaxSQLiteDatabases caps the number of SQLite databases the tenant may
 	// hold in the sqlite-vfs page store (a soft bound): -1 or 0 = unlimited.
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
@@ -158,7 +155,6 @@ type setTenantEntitlementsRequest struct {
 	AllowDedicatedRaft        bool     `json:"allow_dedicated_raft,omitempty"`
 	AllowVolumeStorage        bool     `json:"allow_volume_storage,omitempty"`
 	AllowSystemManagedBarrier bool     `json:"allow_system_managed_barrier,omitempty"`
-	AllowDedicatedWAL         bool     `json:"allow_dedicated_wal,omitempty"`
 	// AllowSQLiteVFS grants the sqlite-vfs entitlement: the tenant may create
 	// SQLite databases in the sqlite-vfs page store.
 	AllowSQLiteVFS bool `json:"allow_sqlite_vfs,omitempty"`
@@ -692,23 +688,22 @@ func (s *Server) handleSetTenantQuotas(w http.ResponseWriter, r *http.Request, i
 	}
 
 	q := &quota.Quotas{
-		MaxDatabases:          req.MaxDatabases,
-		MaxRaftGroups:         req.MaxRaftGroups,
-		MaxReplicasPerGroup:   req.MaxReplicasPerGroup,
-		MaxTotalReplicas:      req.MaxTotalReplicas,
-		MaxCollections:        req.MaxCollections,
-		MaxKeys:               req.MaxKeys,
-		MaxStorageBytes:       req.MaxStorageBytes,
-		MaxDatabaseSizeBytes:  req.MaxDatabaseSizeBytes,
-		MaxUsers:              req.MaxUsers,
-		MaxRoles:              req.MaxRoles,
-		MaxCertificates:       req.MaxCertificates,
-		MaxBackups:            req.MaxBackups,
-		MaxVectorDims:         req.MaxVectorDims,
-		MaxTSMetrics:          req.MaxTSMetrics,
-		SystemBarrierQuota:    req.SystemBarrierQuota,
-		MaxDedicatedWALGroups: req.MaxDedicatedWALGroups,
-		MaxSQLiteDatabases:    req.MaxSQLiteDatabases,
+		MaxDatabases:         req.MaxDatabases,
+		MaxRaftGroups:        req.MaxRaftGroups,
+		MaxReplicasPerGroup:  req.MaxReplicasPerGroup,
+		MaxTotalReplicas:     req.MaxTotalReplicas,
+		MaxCollections:       req.MaxCollections,
+		MaxKeys:              req.MaxKeys,
+		MaxStorageBytes:      req.MaxStorageBytes,
+		MaxDatabaseSizeBytes: req.MaxDatabaseSizeBytes,
+		MaxUsers:             req.MaxUsers,
+		MaxRoles:             req.MaxRoles,
+		MaxCertificates:      req.MaxCertificates,
+		MaxBackups:           req.MaxBackups,
+		MaxVectorDims:        req.MaxVectorDims,
+		MaxTSMetrics:         req.MaxTSMetrics,
+		SystemBarrierQuota:   req.SystemBarrierQuota,
+		MaxSQLiteDatabases:   req.MaxSQLiteDatabases,
 	}
 
 	ctx := r.Context()
@@ -738,7 +733,6 @@ func (s *Server) handleSetTenantEntitlements(w http.ResponseWriter, r *http.Requ
 		AllowDedicatedRaft:        req.AllowDedicatedRaft,
 		AllowVolumeStorage:        req.AllowVolumeStorage,
 		AllowSystemManagedBarrier: req.AllowSystemManagedBarrier,
-		AllowDedicatedWAL:         req.AllowDedicatedWAL,
 		AllowSQLiteVFS:            req.AllowSQLiteVFS,
 		AllowedBarrierModes:       req.AllowedBarrierModes,
 		AllowedVolumePools:        req.AllowedVolumePools,
