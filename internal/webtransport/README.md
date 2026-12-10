@@ -11,7 +11,7 @@ only when go-qrdb itself is the main module.
 
 ## Why
 
-- v0.13.0 does not build against quic-go v0.65.0, which go-qrdb uses.
+- v0.13.0 does not build against quic-go v0.66.0, which go-qrdb uses.
 - v0.13.0 buffers streams for a session that is not established yet without
   limit, and every new stream moves the cleanup deadline. A peer can flood a
   connection with streams that are never CONNECTed and keep them buffered
@@ -38,14 +38,28 @@ Return to the upstream module once a release fixes all ten patches below
 
 ## Patches
 
-1. **quic-go v0.65.0 `HTTPStream`** (`server.go`). `HTTPStream` now returns
+Each `Upstream:` line gives the quic-go/webtransport-go items on the patch's
+ground and their state, from a read of the upstream tracker through item
+#393 (a later item is not covered); upstream v0.14.0's state for the patch,
+from a reading of its sources; and the result of go-qrdb's contract tests
+(under "Tests") run against v0.14.0 in place of this copy.
+
+1. **quic-go v0.66.0 `HTTPStream`** (`server.go`). `HTTPStream` now returns
    `(*Stream, error)` and sends the response header only if `WriteHeader`
    came first. `Upgrade` writes the 200 header and then takes over the
    stream. If `HTTPStream` fails, the session is refused with the error. A
    second session without flow control is refused before any header is
    written.
-   Upstream: quic-go/webtransport-go#377, #380, #381 open; #378 closed
-   unmerged (2026-11-23).
+   Upstream: PR quic-go/webtransport-go#381 merged, in v0.14.0; PRs #377,
+   #378 and #380 closed unmerged; PR #342 (refuse pooled sessions without
+   flow control) merged; for `ErrStreamTakenOver`, none found (tracker read
+   to #393). v0.14.0: partial, it refuses the second session before the 200
+   but has no `ErrStreamTakenOver`, so go-qrdb does not build against it
+   unmodified. Run against v0.14.0, with that branch removed:
+   `TestWebTransport_SecondSessionWithoutFlowControlRejected` passes;
+   `TestWebTransport_NegotiationFailureOpensNoSession` fails, in its "legacy
+   protocol" case (see "Protocol token") and, in two of three runs, at its
+   valid-handshake baseline, where the client read H3_DATAGRAM_ERROR.
 2. **Bounded pre-session buffering** (`session_manager.go`). A connection
    buffers at most 16 streams per unknown session
    (`maxBufferedStreamsPerSession`) and 64 in total
@@ -53,7 +67,12 @@ Return to the upstream module once a release fixes all ten patches below
    that recently closed, is reset at once with WT_BUFFERED_STREAM_REJECTED
    (0x3994bd84). The cleanup deadline starts with the first buffered stream
    for a session and is never renewed.
-   Upstream: none filed (2026-11-23).
+   Upstream: none found (tracker read to #393); PRs #382 and #385 (stream
+   credit released only when a stream is done, and required on user-provided
+   QUIC connections) merged, upstream's bound by stream credit, which resets
+   nothing and sets no deadline. v0.14.0: absent. Run against v0.14.0:
+   `TestWebTransportLibrary_BufferingDeadlineNotExtended` and
+   `TestWebTransport_PreSessionStreamFloodIsBounded` fail.
 3. **Bounded accept queue** (`streams_map_incoming.go`, `session.go`,
    `config.go`). At most `Config.MaxIncomingStreams` /
    `MaxIncomingUniStreams` streams (`defaultMaxPendingStreams`, 100, when
@@ -62,46 +81,87 @@ Return to the upstream module once a release fixes all ten patches below
    WT_BUFFERED_STREAM_REJECTED and its stream credit returned; the session
    stays up. A stream past a negotiated WT_MAX_STREAMS limit still closes the
    session with WT_FLOW_CONTROL_ERROR.
-   Upstream: none filed (2026-11-23).
+   Upstream: none found (tracker read to #393); PRs #382 and #385 merged,
+   upstream's bound by stream credit, as under patch 2. v0.14.0: absent. Run
+   against v0.14.0: `TestWebTransportLibrary_AcceptQueueBounded` fails;
+   `TestWebTransportLibrary_StreamLimitExceededClosesSession`, the half
+   v0.13.0 already had, passes.
 4. **No lock across the stream map** (`session.go`). `OpenStream` and
    `OpenUniStream` no longer hold the session's close lock while opening. At
    the peer's stream limit the map queues WT_STREAMS_BLOCKED, and with a full
    capsule queue that closes the session, which takes the same lock.
-   Upstream: none filed (2026-11-23).
+   Upstream: none found (tracker read to #393). v0.14.0: absent. Run against
+   v0.14.0: `TestWebTransportLibrary_OpenStreamAtPeerLimitDoesNotDeadlock`
+   fails at its deadline.
 5. **Local cancel ends the session-gone wait** (`receive_stream.go`,
    `send_stream.go`). After the peer resets a stream with WT_SESSION_GONE,
    Read and Write wait for the session to close. `CancelRead` and
    `CancelWrite` take the stream out of the session's map, so they now end
    that wait themselves, with the local `StreamError`.
-   Upstream: issue quic-go/webtransport-go#373, PR #374 open (2026-11-23).
+   Upstream: issue quic-go/webtransport-go#373 closed; PR #374 merged, in
+   v0.14.0. v0.14.0: present, in other code. Run against v0.14.0:
+   `TestWebTransportLibrary_LocalCancelEndsSessionGoneWait` passes.
 6. **CancelWrite and Close do not wait for the stream header**
    (`send_stream.go`). Write sends the stream header without holding the
    header lock. A `CancelWrite` or `Close` during that send returns at once;
    Write finishes the header, then cancels or closes the stream and returns
    their error without sending its payload.
-   Upstream: none filed (2026-11-23).
+   Upstream: issue quic-go/webtransport-go#386 open; PR #366 open; PR #384
+   (documents that `Close` must not be called concurrently with `Write`)
+   merged. v0.14.0: absent. Run against v0.14.0: no contract test; a peer
+   cannot block the header send, because quic-go buffers the 3-byte header
+   without stream credit. The evidence is this copy's
+   `TestSendStreamStopWhileWriteSendsHeader` and, at the drop, the upstream
+   change that closes #386 with its test.
 7. **Every queued stream wakes an acceptor** (`streams_map_incoming.go`).
    The accept queue's notification channel holds one signal. Taking a stream
    off the queue while others remain re-arms it, so a second `AcceptStream`
    or `AcceptUniStream` caller waiting at the same time is woken for the next
    stream.
-   Upstream: none filed (2026-11-23).
+   Upstream: none found (tracker read to #393). v0.14.0: absent. Run against
+   v0.14.0: no contract test; a peer cannot reach the window this patch
+   closes, and a test with the patch reverted passed in every run. The
+   evidence is this copy's `TestIncomingStreamsMapConcurrentAcceptors` and,
+   at the drop, the upstream change that carries the re-arm with its test.
 8. **Session shutdown resets a cancelled stream** (`send_stream.go`).
    Session shutdown resets the send stream with WT_SESSION_GONE even after a
    local `CancelWrite`. That cancel's reset waits for the stream header, so
    only the session's reset ends a header write that never gets credit.
-   Upstream: none filed (2026-11-23).
+   Upstream: issue quic-go/webtransport-go#387 open; PR #366 open. v0.14.0:
+   present (its `CancelWrite` does not use `closeOnce`). Run against
+   v0.14.0: no contract test, for the reason under patch 6. The evidence is
+   this copy's `TestSendStreamCancelWriteThenCloseSessionAbortsHeader` and,
+   at the drop, the upstream change that closes #387 with its test.
 9. **A clean CONNECT FIN is a remote close** (`session.go`). A FIN on the
    CONNECT stream closes the session like WT_CLOSE_SESSION with code 0 and an
    empty message, and the session answers with a FIN, not a reset. A FIN
    inside a capsule is still H3_DATAGRAM_ERROR. A known capsule whose body
    ends before its field (`capsule.go`) is H3_DATAGRAM_ERROR too.
-   Upstream: none filed (2026-11-23).
+   Upstream: none found (tracker read to #393). v0.14.0: absent. Run against
+   v0.14.0: `TestWebTransportLibrary_ConnectFINIsCleanClose` fails (reset
+   0x33, H3_DATAGRAM_ERROR, for a FIN); `TestWebTransportLibrary_FINInsideCapsuleIsAnError`,
+   the half v0.13.0 already had, passes.
 10. **WT_CLOSE_SESSION messages are validated** (`capsule.go`,
     `session.go`). A message over 1024 bytes is rejected before its body is
     read, and one that is not UTF-8 after; either closes the session with
     H3_MESSAGE_ERROR.
-    Upstream: none filed (2026-11-23).
+    Upstream: PR quic-go/webtransport-go#202 merged, which truncates the
+    message at 1024 bytes; for refusing an over-long message or checking
+    UTF-8, none found (tracker read to #393). v0.14.0: absent (it
+    truncates). Run against v0.14.0:
+    `TestWebTransportLibrary_CloseSessionMessageValidated` fails in its
+    "1025 bytes" and "not UTF-8" cases and passes in "1024 bytes".
+
+## Protocol token
+
+Not a patch: this copy's `isWebTransportProtocol` (`protocol.go`) accepts
+only the `webtransport-h3` token, while upstream v0.13.0 and v0.14.0 also
+accept the legacy `webtransport` token. go-qrdb's webtransport-session row
+accepts only `webtransport-h3`, and
+`TestWebTransport_NegotiationFailureOpensNoSession` asserts the 400 for the
+legacy token; against v0.14.0 that case fails. Whether a release that
+accepts the legacy token can replace this copy is an open owner question
+(question 6 of the row's plan).
 
 ## Tests
 
@@ -123,16 +183,35 @@ deadline; its waits now fit inside one deadline.
 `TestParseCloseSessionCapsuleAcceptsLongestMessage` and
 `TestMalformedCloseSessionMessageClosesSessionWithMessageError` patch 10.
 `TestParseCloseSessionCapsuleMessageTruncation` asserted the truncation that
-patch 10 replaces. go-qrdb's
-`pkg/api/rest` `TestWebTransport_PreSessionStreamFloodIsBounded` floods a
-server over raw QUIC, and `TestWebTransport_SessionStreamLimitsConfigured`
-holds the REST server to configured session limits.
+patch 10 replaces. These tests are inside this copy and go with it.
+
+go-qrdb's contract tests in `pkg/api/rest` drive a started REST server over
+a real QUIC connection with a hand-written draft-16 peer, through the
+exported API only, so they run unchanged against an upstream release; each
+`Upstream:` line gives their result against v0.14.0. By patch:
+`TestWebTransport_SecondSessionWithoutFlowControlRejected` and
+`TestWebTransport_NegotiationFailureOpensNoSession` patch 1,
+`TestWebTransportLibrary_BufferingDeadlineNotExtended` and
+`TestWebTransport_PreSessionStreamFloodIsBounded` patch 2,
+`TestWebTransportLibrary_AcceptQueueBounded` and
+`TestWebTransportLibrary_StreamLimitExceededClosesSession` patch 3,
+`TestWebTransportLibrary_OpenStreamAtPeerLimitDoesNotDeadlock` patch 4,
+`TestWebTransportLibrary_LocalCancelEndsSessionGoneWait` patch 5,
+`TestWebTransportLibrary_ConnectFINIsCleanClose` and
+`TestWebTransportLibrary_FINInsideCapsuleIsAnError` patch 9, and
+`TestWebTransportLibrary_CloseSessionMessageValidated` patch 10.
+`TestWebTransportLibrary_StreamCreditReturned` holds a listener's stream
+credit, and `TestWebTransport_SessionStreamLimitsConfigured` holds the REST
+server to configured session limits. Patches 6, 7 and 8 have no contract
+test; their `Upstream:` lines name the evidence.
 
 ## Dropping this copy
 
 Condition: a tagged upstream webtransport-go release that builds against
 the quic-go version go-qrdb requires and covers every patch above, so that
-each patch's entry under "Tests" passes against that release.
+each patch's contract test under "Tests" passes against that release
+unchanged, and patches 6, 7 and 8 have the upstream evidence their
+`Upstream:` lines name.
 
 Steps, all in one PR:
 

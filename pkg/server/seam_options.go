@@ -52,6 +52,7 @@ type seamOptions struct {
 	dekProvider             dek.Provider
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
+	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
 	webTransportPath        string
 	webTransportHandler     rest.WebTransportHandler
@@ -113,6 +114,15 @@ func WithHeadSignerProvider(p vlog.HeadSignerProvider) ServerOption {
 // The limiter's owner closes it.
 func WithInvitationRedeemLimiter(l ratelimit.Limiter) ServerOption {
 	return func(o *serverOptions) { o.invitationRedeemLimiter = l }
+}
+
+// WithRegistrationGate installs the composer's RegistrationGate, which the
+// public Register verb consults before it creates an account: it can deny
+// the request or make the account pending (email verification, CAPTCHA,
+// billing), but cannot open a tenant whose registration mode is
+// invite_only. Nil admits every request an open tenant allows.
+func WithRegistrationGate(g service.RegistrationGate) ServerOption {
+	return func(o *serverOptions) { o.registrationGate = g }
 }
 
 // WithWebTransportHandler serves WebTransport sessions

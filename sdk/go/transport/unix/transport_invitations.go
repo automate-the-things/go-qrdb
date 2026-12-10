@@ -76,3 +76,34 @@ func (t *Transport) RedeemInvitation(ctx context.Context, req *transport.RedeemI
 	}
 	return enrollconv.EnrolledCert(resp), nil
 }
+
+// Register asks for a new account in an open tenant via the PUBLIC
+// Register RPC; it needs no credential.
+func (t *Transport) Register(ctx context.Context, req *transport.RegisterRequest) (*transport.RegisterResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &transport.NilRequestError{}}
+	}
+	if err := t.ensureClient(); err != nil {
+		return nil, err
+	}
+	resp, err := t.client.Register(ctx, &pb.RegisterRequest{
+		TenantId: req.TenantID,
+		Username: req.Username,
+		Email:    req.Email,
+		Name:     req.Name,
+		CsrPem:   req.CSRPEM,
+		CertPem:  req.CertPEM,
+		ChainPem: req.ChainPEM,
+	})
+	if err != nil {
+		return nil, mapGRPCError("Register", err)
+	}
+	out := &transport.RegisterResult{UserID: resp.GetUserId(), Username: resp.GetUsername(), TenantID: resp.GetTenantId(), Pending: resp.GetPending()}
+	if c := resp.GetCertificate(); c != nil {
+		out.Certificate = enrollconv.EnrolledCert(c)
+	}
+	return out, nil
+}
