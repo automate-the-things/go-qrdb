@@ -500,6 +500,17 @@ func (s *Session) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 
 // markClosed records closeErr and closes the stream maps. It reports false
 // for a duplicate call, or when the remote already closed this session.
+// closed reports whether markClosed has run. Every close path runs it
+// before the CONNECT stream's FIN or WT_CLOSE_SESSION is queued and before
+// the context ends (which makes the session manager forget the session), so
+// a peer that has seen the session end and then opens a stream for it always
+// finds the session closed here, however far the teardown has got.
+func (s *Session) closed() bool {
+	s.closeMx.Lock()
+	defer s.closeMx.Unlock()
+	return s.closeErr != nil
+}
+
 func (s *Session) markClosed(closeErr error) bool {
 	s.closeMx.Lock()
 	if s.closeErr != nil {
