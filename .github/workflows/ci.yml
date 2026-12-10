@@ -4665,8 +4665,11 @@ jobs:
   # qrdbd), both built from the head. test-typescript runs the mocked tier
   # only, so without this job a web UI change could break the live qrdbd
   # round trip under a green Gate. A web-tier job: it runs on every event
-  # but a docs-only pull request and never skips on pr-proven (merge_group
-  # always runs the tiers). On a pull request its steps run only when
+  # but a docs-only pull request where preflight's verdict is `run`; it needs
+  # preflight alone (ci-template v1.85.0: it reads no image). On a pr-proven
+  # merge_group run it skips, as test-typescript does: the green pull request
+  # run of the same tree proved it (PR_PROVEN_JOBS). On a pull request
+  # its steps run only when
   # preflight's webui_e2e selects them (a changed file matches
   # WEBUI_E2E_PATTERN, or ci:full); push, merge_group, schedule and dispatch
   # always run them, and an unread selection runs them (fail closed).
@@ -4675,8 +4678,8 @@ jobs:
   test-webui-e2e:
     name: Test (web UI DOM + real-backend Playwright)
     runs-on: ubuntu-latest
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != '') && !github.event.pull_request.draft }}   # #2054: web tier; no pr-proven skip
-    needs: [preflight, docker-build]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run') && !github.event.pull_request.draft }}   # #2054: web tier; v1.85.0 needs preflight alone
+    needs: [preflight]
     timeout-minutes: 60
     env:
       WEBUI_E2E: ${{ needs.preflight.outputs.webui_e2e }}
@@ -5550,7 +5553,7 @@ jobs:
           # the queued PR recorded as tested (verdict `pr-proven`), these jobs skip and
           # their skip passes on the proving PR run. The full tier, the build
           # and every nightly or clusterproof rule are unchanged.
-          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript integration-cluster template-harness
+          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript test-webui-e2e integration-cluster template-harness
           PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
