@@ -53,10 +53,14 @@ func (h fixedHome) Resolve(_ context.Context, _ string) (kvstore.KVStore, error)
 type workNode struct {
 	system service.KVServicer
 	home   kvstore.KVStore
-	srv    *server.Server
+	// data is the KV of the barrier tenant's home its databases are
+	// served from (the collection records and the document keys).
+	data func(t *testing.T) *server.DatabaseServices
+	srv  *server.Server
 }
 
-func newWorkNode(t *testing.T, system service.KVServicer, homes tenant.StoreResolver, home kvstore.KVStore) *workNode {
+func newWorkNode(t *testing.T, system service.KVServicer, homes tenant.StoreResolver, home kvstore.KVStore,
+	homeOpts []server.ServerOption, data func(t *testing.T, id string) *server.DatabaseServices) *workNode {
 	t.Helper()
 	dbReg := server.NewDatabaseServiceRegistry("system")
 	svcs := &server.DatabaseServices{
@@ -66,12 +70,13 @@ func newWorkNode(t *testing.T, system service.KVServicer, homes tenant.StoreReso
 	}
 	dbReg.Register("system", svcs)
 	dbReg.Register("appdb", svcs)
-	srv := server.NewServerForTest(t, system,
+	srv := server.NewServerForTest(t, system, append(homeOpts,
 		server.WithDatabaseServiceRegistry(dbReg),
 		server.WithTenantService(server.BarrierTenantsForTest(workTenant)),
 		server.WithCollectionWorkHomes(homes),
-		server.WithCollectionSweepLeader(func() bool { return true }))
-	return &workNode{system: system, home: home, srv: srv}
+		server.WithCollectionSweepLeader(func() bool { return true }))...)
+	return &workNode{system: system, home: home, srv: srv,
+		data: func(t *testing.T) *server.DatabaseServices { t.Helper(); return data(t, workTenant) }}
 }
 
 // systemKeys returns every key of the system shard, internal keys included.
@@ -93,6 +98,19 @@ func homeWork(t *testing.T, home kvstore.KVStore) []string {
 	})
 	if err != nil {
 		t.Fatalf("scan the home's collection work: %v", err)
+	}
+	return keys
+}
+
+// dataWork lists the collection work entries in a tenant's home store, at
+// any database namespace.
+func dataWork(t *testing.T, home *server.DatabaseServices) []string {
+	t.Helper()
+	// MVCC ListAll: the KV listing leaves out root-level "__" keys, and
+	// the journal entries are exactly that.
+	keys, err := home.MVCC.ListAll(context.Background(), service.CollectionWorkPrefix)
+	if err != nil {
+		t.Fatalf("list the home's collection work: %v", err)
 	}
 	return keys
 }
@@ -149,26 +167,27 @@ func requireJournaledInHome(t *testing.T, writer, sweeper *workNode) {
 		t.Fatal(err)
 	}
 
-	// Residue scan of the system shard: no journal key of the tenant.
+	// Residue scan of the system shard: nothing of the tenant's collection,
+	// neither its journal entry nor its record nor its documents.
 	for _, key := range systemKeys(t, writer.system) {
-		if strings.Contains(key, service.CollectionWorkPrefix) {
-			t.Fatalf("the barrier tenant's collection work is in the system shard: %s", key)
+		if strings.Contains(key, service.CollectionWorkPrefix) || strings.Contains(key, "__sys:collections/") || strings.Contains(key, "__col:") {
+			t.Fatalf("the barrier tenant's collection is in the system shard: %s", key)
 		}
 	}
-	if got := homeWork(t, sweeper.home); len(got) != 1 || !strings.Contains(got[0], workTenant+"/appdb/events") {
+	if got := dataWork(t, sweeper.data(t)); len(got) != 1 || !strings.Contains(got[0], workTenant+"/appdb/events") {
 		t.Fatalf("home collection work = %v, want the one entry of %s/appdb/events", got, workTenant)
 	}
 
-	markDropping(t, writer.system)
+	markDropping(t, writer.data(t).KV)
 	if got := server.SweepCollectionsOnceForTest(ctx, sweeper.srv); got != 1 {
 		t.Fatalf("sweepOnce finished %d collections, want 1", got)
 	}
-	for _, key := range systemKeys(t, sweeper.system) {
+	for _, key := range systemKeys(t, sweeper.data(t).KV) {
 		if strings.Contains(key, "__sys:collections/") || strings.Contains(key, "__col:") {
-			t.Fatalf("the interrupted drop was not finished: %s survives", key)
+			t.Fatalf("the interrupted drop was not finished: %s survives in the tenant's home", key)
 		}
 	}
-	if got := homeWork(t, sweeper.home); len(got) != 0 {
+	if got := dataWork(t, sweeper.data(t)); len(got) != 0 {
 		t.Fatalf("the finished collection's work entry survives in the home: %v", got)
 	}
 }
@@ -194,7 +213,8 @@ func TestCollectionWorkJournal_BarrierTenantJournalsInItsHome_StandaloneAndRaft(
 		storage := memorystorage.NewStorage()
 		t.Cleanup(func() { _ = storage.Close() })
 		system := service.NewBackendKVService(database.NewStandaloneBackend(storage))
-		node := newWorkNode(t, system, homes, home)
+		homeOpts, data := server.TenantHomesForTest(t, workTenant)
+		node := newWorkNode(t, system, homes, home, homeOpts, data)
 		requireJournaledInHome(t, node, node)
 	})
 
@@ -217,6 +237,9 @@ func TestCollectionWorkJournal_BarrierTenantJournalsInItsHome_StandaloneAndRaft(
 		}
 		cluster.WaitReadable(t, homeGroupShard, cluster.Hosts...)
 
+		// The journal is in the three-replica home group above; the
+		// databases are served from the tenant's Raft home group.
+		homeOpts, data := server.RaftTenantHomesForTest(t, workTenant)
 		nodes := make([]*workNode, 2)
 		for i := range nodes {
 			adapter := raftbackend.New(cluster.Hosts[i])
@@ -229,7 +252,7 @@ func TestCollectionWorkJournal_BarrierTenantJournalsInItsHome_StandaloneAndRaft(
 				t.Fatal(err)
 			}
 			system := service.NewKVService(adapter, shard.ShardKV)
-			nodes[i] = newWorkNode(t, system, fixedHome{store: home}, home)
+			nodes[i] = newWorkNode(t, system, fixedHome{store: home}, home, homeOpts, data)
 		}
 		requireJournaledInHome(t, nodes[0], nodes[1])
 	})

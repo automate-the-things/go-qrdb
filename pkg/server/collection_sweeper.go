@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -290,10 +291,16 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 			}
 			out = append(out, targets...)
 		}
-		// A barrier tenant's journal is in its home (row 1729 slice 3).
-		// Its databases are served from the shared bundle the system
-		// shard's leader sweeps, so the same leader sweeps its home.
+		// A barrier tenant's journal is in its home (row 1729 slice 3):
+		// the journal store of a database served from the shared bundle,
+		// and the data home its databases are served from (slice 5). The
+		// system shard's leader sweeps both.
 		targets, err := s.homeJournaledTargets(ctx, isolation, known)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, targets...)
+		targets, err = s.dataHomeJournaledTargets(ctx, isolation, known)
 		if err != nil {
 			return nil, err
 		}
@@ -453,6 +460,43 @@ func (s *Server) homeJournaledTargets(ctx context.Context, isolation map[string]
 			continue
 		}
 		targets, err := s.journaledTargets(ctx, homeWorkStore{store: store}, known)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, targets...)
+	}
+	return out, nil
+}
+
+// dataHomeJournaledTargets lists the collection work journaled in each
+// barrier tenant's data home: the home its databases are served from
+// (WithTenantHomes on a standalone node, the tenant's home group of
+// WithRaftBackendFactory on a Raft node), whose collection services journal
+// in the home itself. A home that does not open (a sealed tenant) is skipped
+// until it does.
+func (s *Server) dataHomeJournaledTargets(ctx context.Context, isolation map[string]tenant.IsolationType, known map[string]bool) ([]collectionSweepTarget, error) {
+	if s.opts.homeEngines == nil && s.opts.raftBackend == nil {
+		return nil, nil
+	}
+	var out []collectionSweepTarget
+	for id, iso := range isolation {
+		if iso != tenant.IsolationBarrier {
+			continue
+		}
+		var (
+			svcs *DatabaseServices
+			err  error
+		)
+		if s.opts.homeEngines != nil {
+			svcs, err = s.opts.homeEngines.Services(tenant.WithTenantID(ctx, id), id)
+		} else {
+			svcs, err = s.opts.raftBackend.Services(ctx, id, database.TenantHomeName)
+		}
+		if err != nil || svcs == nil || svcs.KV == nil {
+			s.logger.Debug("collection sweeper: tenant data home not resolvable", slog.String("tenant_id", id), slog.Any("error", err))
+			continue
+		}
+		targets, err := s.journaledTargets(ctx, svcs.KV, known)
 		if err != nil {
 			return nil, err
 		}

@@ -66,25 +66,7 @@ func newStandaloneHomeDataNode(t *testing.T, ids ...string) *homeDataNode {
 // each group's log and store under the tenant's own barrier and data root.
 func newRaftHomeDataNode(t *testing.T, ids ...string) *homeDataNode {
 	t.Helper()
-	host, mux := newSharedTestHostAt(t, t.TempDir(), newTestSystemBarrier(t))
-	reg := newVolumePooledRegistry(t)
-	src := newFakeRaftInfoSource()
-	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
-		volTestLogger(), WithMultiplexLogDB(mux))
-	t.Cleanup(func() { _ = f.CloseAll() })
-	roots := map[string]string{}
-	for i, id := range ids {
-		root, _ := registerVolumeTenant(t, reg, id)
-		src.add(id, database.TenantHomeName, uint64(2600+i), root)
-		roots[id] = root
-	}
-	vectors := NewTenantVectors(TenantVectorsConfig{
-		Barriers: reg,
-		DataRoot: func(_ context.Context, id string) (string, error) { return roots[id], nil },
-		MaxOpen:  8,
-		Logger:   volTestLogger(),
-	})
-	t.Cleanup(func() { _ = vectors.CloseAll() })
+	f, vectors, reg, roots := raftTestHomes(t, ids...)
 	dbReg, system := newHomeSystemShard(t)
 	r := newRESTRegistry(dbReg, reg, "system",
 		WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}),

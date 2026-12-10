@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"sort"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -14,6 +17,33 @@ func testHomeOptions(t *testing.T, ids ...string) ([]RESTRegistryOption, *LocalH
 	t.Helper()
 	homes, vectors := newTestHomes(t, homeTestRegistry(t, ids...), t.TempDir(), 8)
 	return []RESTRegistryOption{withLocalHomeEngines(homes), withTenantVectors(vectors)}, homes
+}
+
+// raftTestHomes builds a Raft node's homes for barrier tenants ids: one home
+// group per tenant on a single-replica host with a multiplex log DB, and the
+// per-tenant vector stores at each tenant's data root.
+func raftTestHomes(t *testing.T, ids ...string) (*RaftBackendFactory, *TenantVectors, *seal.BarrierRegistry, map[string]string) {
+	t.Helper()
+	host, mux := newSharedTestHostAt(t, t.TempDir(), newTestSystemBarrier(t))
+	reg := newVolumePooledRegistry(t)
+	src := newFakeRaftInfoSource()
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+		volTestLogger(), WithMultiplexLogDB(mux))
+	t.Cleanup(func() { _ = f.CloseAll() })
+	roots := map[string]string{}
+	for i, id := range ids {
+		root, _ := registerVolumeTenant(t, reg, id)
+		src.add(id, database.TenantHomeName, uint64(2600+i), root)
+		roots[id] = root
+	}
+	vectors := NewTenantVectors(TenantVectorsConfig{
+		Barriers: reg,
+		DataRoot: func(_ context.Context, id string) (string, error) { return roots[id], nil },
+		MaxOpen:  8,
+		Logger:   volTestLogger(),
+	})
+	t.Cleanup(func() { _ = vectors.CloseAll() })
+	return f, vectors, reg, roots
 }
 
 // homeRawKeys lists every raw key of the stores of the homes of ids, opening

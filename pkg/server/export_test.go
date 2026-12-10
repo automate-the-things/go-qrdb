@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -60,4 +61,32 @@ func BarrierTenantsForTest(id string) tenant.TenantServicer {
 func BarrierTenantHomeForTest(t *testing.T, id string) (tenant.StoreResolver, kvstore.KVStore) {
 	t.Helper()
 	return barrierTenantHome(t, id)
+}
+
+// TenantHomesForTest builds a standalone node's homes for barrier tenants ids
+// and returns the server option serving their databases from them and the
+// services of a tenant's home store.
+func TenantHomesForTest(t *testing.T, ids ...string) ([]ServerOption, func(t *testing.T, id string) *DatabaseServices) {
+	t.Helper()
+	homes, vectors := newTestHomes(t, homeTestRegistry(t, ids...), t.TempDir(), 8)
+	return []ServerOption{WithTenantHomes(homes, vectors)}, func(t *testing.T, id string) *DatabaseServices {
+		t.Helper()
+		return mustServices(t, homes, id)
+	}
+}
+
+// RaftTenantHomesForTest builds a Raft node's homes for barrier tenants ids,
+// one home group each, and returns the server options serving their
+// databases from them and the services of a tenant's home group.
+func RaftTenantHomesForTest(t *testing.T, ids ...string) ([]ServerOption, func(t *testing.T, id string) *DatabaseServices) {
+	t.Helper()
+	f, vectors, _, _ := raftTestHomes(t, ids...)
+	return []ServerOption{WithRaftBackendFactory(f), WithTenantHomes(nil, vectors)}, func(t *testing.T, id string) *DatabaseServices {
+		t.Helper()
+		svcs, err := f.Services(context.Background(), id, database.TenantHomeName)
+		if err != nil {
+			t.Fatalf("home group of %s: %v", id, err)
+		}
+		return svcs
+	}
 }
