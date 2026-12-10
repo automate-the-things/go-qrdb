@@ -66,6 +66,7 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 | embeddings | shipped | A text-to-vector provider proxy with caching. | [embeddings/](embeddings/) |
 | rag | shipped | Chunking, ingestion, semantic retrieval. | [rag/](rag/) |
 | etcd-compatibility | in progress | Per-database etcd v3 endpoints, under `qrdb_etcd`, on a node in mode `raft`: one listener per database, confined to that database, serving `KV`, `Watch`, `Lease`, `Cluster.MemberList` and `Maintenance.Status` with etcd's error semantics. The row ships with etcd-txn, which makes a `Txn` one atomic entry; etcd-range-delete, etcd-watch and etcd-status add the options an API-server-class client depends on. | [etcd-compatibility/](etcd-compatibility/) |
+| log-cosigning | planned | The verifiable log accepts C2SP co-signatures on its checkpoints from a configured co-signer set and reports a checkpoint as co-signed when the configured threshold is met; a co-signer program verifies consistency with the last checkpoint it signed before signing. Acceptance: a checkpoint with a threshold of valid co-signatures is reported co-signed; one short of it is not; a co-signer refuses a checkpoint that does not extend its last one. | #2231 |
 
 ### Storage and operations
 
