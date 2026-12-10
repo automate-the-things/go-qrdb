@@ -9,6 +9,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -73,12 +74,12 @@ func TestWireIdentityTeardownIndex_NoReleaserFailsTheBoot(t *testing.T) {
 // trail: keyed on the deleted tenant, the entitlement lookup would answer
 // with the defaults and the event would be dropped (go-qrdb#1783).
 func TestWireIdentityTeardown_TenantDeletedReachesThePlatformTrail(t *testing.T) {
+	// acme is a barrier tenant (every tenant is isolated, ruling 1897) on
+	// the seal-backed tenant service, so its identity records live under its
+	// own barrier.
 	store := kvstore.NewMemoryKVStore()
-	svc := newKVTenantService(t, store)
-	resolver, err := tenant.NewStoreResolver(store, nil, svc)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
+	svc, reg := tenanttest.Service(t)
+	resolver := tenanttest.Resolver(t, store, reg, svc)
 	// The platform trail is a real trail that appends a keyed event once
 	// (audit.OnceEmitter), as the node's ReplicatedLogger does: the
 	// teardown refuses a trail that cannot, so a fake that only records
@@ -90,8 +91,11 @@ func TestWireIdentityTeardown_TenantDeletedReachesThePlatformTrail(t *testing.T)
 	}
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin-7", TenantID: tenantid.System})
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := reg.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
 	}
 	home, err := resolver.Resolve(ctx, "acme")
 	if err != nil {

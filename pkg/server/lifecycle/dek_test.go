@@ -23,21 +23,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
-	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // keyringRecordKey is where the keyring record lands inside a tenant's
 // resolved store (pkg/dek's keyringStoreKey).
 const keyringRecordKey = "__sys:dek/keyring"
 
-// TestBuildServices_DEKRidesThePrefixTenantsNamespace runs the seal-DISABLED
-// branch: the keyring is served there too, and a prefix tenant's record lives
-// in that tenant's own namespace of the replicated shared store. With no
-// barrier the record is stored without at-rest encryption, which is the
-// documented "none" behaviour.
 // fakeSoftwareKeyWrapProvider is a same-shaped test double claiming the
 // built-in "software" provider ID with a WORKING identity Wrap/Unwrap --
 // unlike softwareIDKeyWrapProvider (lifecycle_test.go), whose Wrap/Unwrap
@@ -74,48 +67,6 @@ func fakeSoftwareKeyWrapRegistry() keywrap.Registry {
 		return fakeSoftwareKeyWrapProvider{}, nil
 	})
 	return r
-}
-
-func TestBuildServices_DEKRidesThePrefixTenantsNamespace(t *testing.T) {
-	host := newLocalHost()
-	defer func() { _ = host.Close() }()
-	hub := watch.NewHub()
-	defer hub.Close()
-
-	node, err := lifecycle.BuildServices(context.Background(), lifecycle.Infra{
-		Host:            host,
-		WatchHub:        hub,
-		DataDir:         t.TempDir(),
-		KeyWrapRegistry: fakeSoftwareKeyWrapRegistry(),
-	})
-	if err != nil {
-		t.Fatalf("BuildServices: %v", err)
-	}
-	defer func() { _ = node.Stop(context.Background()) }()
-	if node.DEK == nil {
-		t.Fatal("DEK is nil on a node with a StoreResolver")
-	}
-
-	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
-	}
-	acme := tenant.WithTenantID(ctx, "acme")
-	sealed, err := node.DEK.Encrypt(acme, "", []byte("s3cret"), []byte("aad"))
-	if err != nil {
-		t.Fatalf("Encrypt: %v", err)
-	}
-	raw, err := node.KV.Get(ctx, tenant.IdentityNamespace("acme")+keyringRecordKey)
-	if err != nil || len(raw) == 0 {
-		t.Fatalf("keyring record not in acme's namespace: %v", err)
-	}
-	opened, err := node.DEK.Decrypt(acme, "", sealed.Ciphertext, []byte("aad"))
-	if err != nil || !bytes.Equal(opened.Plaintext, []byte("s3cret")) {
-		t.Fatalf("Decrypt = %v, %v", opened, err)
-	}
-	if _, err := node.DEK.Status(tenant.WithTenantID(ctx, "globex"), "acme"); !errors.Is(err, dek.ErrCrossTenant) {
-		t.Fatalf("cross-tenant: %v, want ErrCrossTenant", err)
-	}
 }
 
 // TestBuildServices_DEKIsWrappedByTheTenantsBarrier runs the seal-ENABLED
@@ -170,6 +121,9 @@ func TestBuildServices_DEKIsWrappedByTheTenantsBarrier(t *testing.T) {
 	opened, err := node.DEK.Decrypt(caller, "", sealed.Ciphertext, nil)
 	if err != nil || !bytes.Equal(opened.Plaintext, []byte("s3cret")) {
 		t.Fatalf("Decrypt after unseal = %v, %v", opened, err)
+	}
+	if _, err := node.DEK.Status(tenant.WithTenantID(ctx, "globex"), id); !errors.Is(err, dek.ErrCrossTenant) {
+		t.Fatalf("cross-tenant: %v, want ErrCrossTenant", err)
 	}
 
 	// Deleting the tenant leaves no keyring behind: the home store goes with
