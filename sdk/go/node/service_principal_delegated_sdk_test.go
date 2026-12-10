@@ -19,8 +19,7 @@
 // embedder's view of the service principal acting inside one tenant (with
 // sdk/go/server for the audit trail), and it compiles only while that path stays reachable from the SDK alone. The node
 // makes the principal (node.WithServicePrincipal) and binds it to a tenant
-// only through a delegation that tenant issued (DelegatedContext); the SDK
-// exports no constructor for it.
+// through a delegation that tenant issued (DelegatedContext).
 package node_test
 
 import (
@@ -32,6 +31,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"testing"
 	"time"
@@ -194,7 +194,7 @@ func TestServicePrincipal_SDKOnly_DelegatedIssuesCertsInItsOwnTenantOnly(t *test
 		ctx          context.Context
 		tenant, user string
 	}{
-		{ctxA, tenantA, "alice"}, {ctxB, tenantB, "bob"},
+		{ctxA, tenantA, "alice"}, {ctxA, tenantA, "bob"}, {ctxB, tenantB, "bob"},
 	} {
 		if _, err := users.CreateUser(acct.ctx, &transport.CreateUserRequest{
 			Username: acct.user, WithoutEmailLoginKey: true, TenantID: acct.tenant,
@@ -211,10 +211,10 @@ func TestServicePrincipal_SDKOnly_DelegatedIssuesCertsInItsOwnTenantOnly(t *test
 		t.Fatalf("IssueCert = %+v; want a certificate for alice in %s", issued, tenantA)
 	}
 
-	// Tenant A's delegation reaches no account of tenant B.
-	if got, err := certs.IssueCert(ctxA, &transport.IssueCertRequest{Username: "bob", CSRPEM: string(sdkCSR(t, "bob"))}); err == nil {
-		t.Fatalf("IssueCert for %s's account bob under %s's delegation = %+v; want a refusal", tenantB, tenantA, got)
-	}
+	// Tenant A's delegation reaches no account of tenant B. bob exists in
+	// both tenants, so only the tenant boundary can refuse it.
+	got, err := certs.IssueCert(sdk.ContextWithTenant(ctxA, tenantB), &transport.IssueCertRequest{Username: "bob", CSRPEM: string(sdkCSR(t, "bob"))})
+	requireCrossTenantDenied(t, err, tenantA, tenantB, fmt.Sprintf("IssueCert for %s's account bob under %s's delegation = %+v", tenantB, tenantA, got))
 	if _, err := users.CreateUser(ctxA, &transport.CreateUserRequest{
 		Username: "escaped", WithoutEmailLoginKey: true, TenantID: tenantB,
 	}); err == nil {
