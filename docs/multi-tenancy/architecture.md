@@ -1431,7 +1431,7 @@ form within its startup budget.
 
 | Setting | Where | Values | Who sets it |
 |---|---|---|---|
-| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`. A value the stored floor already holds is a no-op. A node in FIPS 140 mode tightens it to `strict` at start. |
+| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). |
 | Tenant policy | the tenant's registry entry (`isolation_policy`) | `inherit` (empty, the default) or `strict` | The Go API: `tenant.WithIsolationPolicy` at create, or a `TenantPatch.IsolationPolicy` on update. No transport or CLI verb sets it. |
 
 `tenant.EffectiveIsolationPolicy` is `strict` when either setting is `strict`.
