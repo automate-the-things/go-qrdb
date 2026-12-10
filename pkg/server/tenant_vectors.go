@@ -172,67 +172,69 @@ func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.V
 	if err != nil {
 		return nil, nil, err
 	}
-	for {
-		v.mu.Lock()
-		if v.closed {
-			v.mu.Unlock()
-			return nil, nil, service.ErrNodeClosed
-		}
-		if fb, ok := v.fenced[tenantID]; ok {
-			if fb == tb {
-				v.mu.Unlock()
-				return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantFenced}
-			}
-			// The barrier was replaced (a committed migration): the fence
-			// was against the old instance's store.
-			delete(v.fenced, tenantID)
-		}
-		if s, ok := v.stores[tenantID]; ok {
-			s.pins++
-			v.mu.Unlock()
-			select {
-			case <-s.ready:
-			case <-ctx.Done():
-				v.release(tenantID, s)
-				return nil, nil, ctx.Err()
-			}
-			if s.err != nil {
-				v.release(tenantID, s)
-				// The opener removed the failed entry; a later call retries.
-				return nil, nil, s.err
-			}
-			return s.svc, func() { v.release(tenantID, s) }, nil
-		}
-		var victim *tenantVectorStore
-		if len(v.stores) >= v.cfg.MaxOpen {
-			id, s := v.lruIdleLocked()
-			if s == nil {
-				v.mu.Unlock()
-				return nil, nil, &localengine.HomeEnginesExhaustedError{MaxOpen: v.cfg.MaxOpen}
-			}
-			delete(v.stores, id)
-			victim = s
-		}
-		s := &tenantVectorStore{ready: make(chan struct{}), pins: 1, lastUsed: time.Now()}
-		v.stores[tenantID] = s
+	v.mu.Lock()
+	if v.closed {
 		v.mu.Unlock()
-
-		if victim != nil {
-			v.closeStore(victim)
-		}
-		s.storage, s.svc, s.err = v.openStore(ctx, tenantID, tb)
-		if s.err != nil {
-			v.mu.Lock()
-			if v.stores[tenantID] == s {
-				delete(v.stores, tenantID)
-			}
+		return nil, nil, service.ErrNodeClosed
+	}
+	if fb, ok := v.fenced[tenantID]; ok {
+		if fb == tb {
 			v.mu.Unlock()
-			close(s.ready)
+			return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantFenced}
+		}
+		// The barrier was replaced (a committed migration): the fence
+		// was against the old instance's store.
+		delete(v.fenced, tenantID)
+	}
+	if s, ok := v.stores[tenantID]; ok {
+		s.pins++
+		v.mu.Unlock()
+		select {
+		case <-s.ready:
+		case <-ctx.Done():
+			v.release(tenantID, s)
+			return nil, nil, ctx.Err()
+		}
+		if s.err != nil {
+			v.release(tenantID, s)
+			// The opener removed the failed entry; a later call retries.
 			return nil, nil, s.err
 		}
-		close(s.ready)
 		return s.svc, func() { v.release(tenantID, s) }, nil
 	}
+	var victimID string
+	var victim *tenantVectorStore
+	if len(v.stores) >= v.cfg.MaxOpen {
+		victimID, victim = v.lruIdleLocked()
+		if victim == nil {
+			v.mu.Unlock()
+			return nil, nil, &localengine.HomeEnginesExhaustedError{MaxOpen: v.cfg.MaxOpen}
+		}
+		delete(v.stores, victimID)
+	}
+	s := &tenantVectorStore{ready: make(chan struct{}), pins: 1, lastUsed: time.Now()}
+	v.stores[tenantID] = s
+	v.mu.Unlock()
+
+	if victim != nil {
+		// The evicted store is already out of the registry: a failed close
+		// is the idle sweep's failure, not this tenant's open.
+		if cerr := v.closeStore(victim); cerr != nil {
+			v.log.Warn("tenant vector store evict close", "tenant_id", victimID, "error", cerr)
+		}
+	}
+	s.storage, s.svc, s.err = v.openStore(ctx, tenantID, tb)
+	if s.err != nil {
+		v.mu.Lock()
+		if v.stores[tenantID] == s {
+			delete(v.stores, tenantID)
+		}
+		v.mu.Unlock()
+		close(s.ready)
+		return nil, nil, s.err
+	}
+	close(s.ready)
+	return s.svc, func() { v.release(tenantID, s) }, nil
 }
 
 // SetMoveHold has the stores refuse a tenant while h holds it: a volume-pool
@@ -486,7 +488,7 @@ func vectorLogger(log *slog.Logger) *logger.LoggerAdapter {
 		// LogConfig{Level: "warn"} with a non-nil handler is always valid.
 		panic("server: vector logger: " + err.Error())
 	}
-	return logger.NewAdapter(l).(*logger.LoggerAdapter)
+	return &logger.LoggerAdapter{Logger: l}
 }
 
 // CloseOpen closes every open store and keeps the registry serving: the node
