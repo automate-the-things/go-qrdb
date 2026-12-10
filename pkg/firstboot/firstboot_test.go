@@ -1420,6 +1420,40 @@ func TestInitialize_RealTenantServicerAcceptsSystemTenantID(t *testing.T) {
 	}
 }
 
+// TestFirstboot_SystemTenantStillCreated proves first boot still creates the
+// system tenant once CreateTenant requires a first admin: the system tenant
+// is exempt (an internal call for a reserved id), and its admin is minted by
+// Initialize in the same call. The same servicer refuses a create of any
+// other tenant that names no first admin.
+func TestFirstboot_SystemTenantStillCreated(t *testing.T) {
+	tenantSvc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	result, err := Initialize(context.Background(), Dependencies{
+		MTLSBindingPolicy: auth.MTLSBindingEnrolled,
+		Tenants:           tenantSvc,
+		Users:             &fakeUsers{},
+		Roles:             &fakeRoles{},
+		Logger:            discardLogger(),
+	})
+	if err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if !result.SystemTenantCreated {
+		t.Fatalf("SystemTenantCreated = false, want true")
+	}
+	if _, err := tenantSvc.GetTenant(context.Background(), tenantid.System); err != nil {
+		t.Fatalf("GetTenant(%q): %v", tenantid.System, err)
+	}
+
+	_, err = tenantSvc.CreateTenant(tenant.WithInternalCall(context.Background()), "acme", "acme", tenant.IsolationPrefix)
+	var required *tenant.FirstAdminRequiredError
+	if !errors.As(err, &required) {
+		t.Fatalf("create of a non-reserved tenant without a first admin = %v, want *tenant.FirstAdminRequiredError", err)
+	}
+}
+
 // TestInitialize_ReconcilesPreExistingAdminToSystem is the go-qrdb#106
 // review's Finding 1, closed against the REAL store rather than a double:
 // an admin created by a build that predates the System flag (or one whose
