@@ -390,10 +390,11 @@ func TestTenantDelete_DeletedIdDoesNotResolveToAKeyspace(t *testing.T) {
 		t.Fatalf("NewStoreResolver: %v", err)
 	}
 
-	// An id that was never registered still resolves: that fall-through is
-	// deliberate and must survive this change.
-	if _, err := resolver.Resolve(ctx, "never-registered"); err != nil {
-		t.Fatalf("an unknown tenant must still resolve to the shared store: %v", err)
+	// An id that was never registered resolves to no store (row 1729,
+	// ruling 1897: the shared-store fall-through is gone).
+	var notRegistered *tenant.TenantNotRegisteredError
+	if store, err := resolver.Resolve(ctx, "never-registered"); !errors.As(err, &notRegistered) || store != nil {
+		t.Fatalf("an unknown tenant resolved to (%v, %v), want *tenant.TenantNotRegisteredError and no store", store, err)
 	}
 
 	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {

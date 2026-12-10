@@ -276,8 +276,10 @@ func TestRESTServiceRegistry_NilServices_AllServiceMethods(t *testing.T) {
 }
 
 func TestRESTServiceRegistry_NoBarrierRegistry_SkipsTenantCheck(t *testing.T) {
-	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system")
-	// Any tenant name should succeed when no barrier registry is configured.
+	// Row 1729: an unregistered tenant is refused, so the tenant is known
+	// to the tenant service; the barrier check is what this test skips.
+	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system", WithTenantServicer(&knownTenantServicer{}))
+	// Any registered tenant should succeed when no barrier registry is configured.
 	svc, err := r.KVService("any-tenant", "default")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -507,9 +509,10 @@ func TestRESTServiceRegistry_VectorService_Set(t *testing.T) {
 // TestRESTServiceRegistry_ApplyNamespace_NonSystemTenant verifies that a
 // non-system tenant gets a namespace-prefixed KV service.
 func TestRESTServiceRegistry_ApplyNamespace_NonSystemTenant(t *testing.T) {
-	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system")
+	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system", WithTenantServicer(&knownTenantServicer{}))
 
-	// Requesting "othertenant"/"default" without a barrierReg or tenantSvc:
+	// Requesting "othertenant"/"default" without a barrierReg (row 1729: the
+	// tenant is registered, an unregistered one is refused):
 	// checkTenantBarrier returns nil (no barrier configured), so resolve
 	// should succeed and return a namespacedKVService.
 	svc, err := r.KVService("othertenant", "default")
@@ -532,7 +535,7 @@ func TestRESTServiceRegistry_ApplyNamespace_NilKV(t *testing.T) {
 	svcs := &DatabaseServices{Name: "default", MVCC: &stubMVCCService{}}
 	reg.Register("default", svcs)
 
-	r := NewRESTServiceRegistry(reg, nil, "system")
+	r := NewRESTServiceRegistry(reg, nil, "system", WithTenantServicer(&knownTenantServicer{}))
 
 	// Non-system tenant should not panic even with nil KV.
 	_, err := r.KVService("othertenant", "default")

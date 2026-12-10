@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -36,6 +37,11 @@ func newWiringStoreResolver(t *testing.T) tenant.StoreResolver {
 	tenants, err := tenant.NewKVTenantService(store, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
+	}
+	// Row 1729: the resolver refuses an unregistered tenant, so the tenant
+	// these tests write as is registered first.
+	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant(acme): %v", err)
 	}
 	resolver, err := tenant.NewStoreResolver(store, nil, tenants)
 	if err != nil {

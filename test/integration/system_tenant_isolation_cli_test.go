@@ -30,7 +30,9 @@ import (
 // every transport and in both modes, cannot read, write, list or route to the
 // system tenant's store or the cluster metadata: naming the system tenant
 // (--tenant-id) or one of its databases is refused, and the customer's own
-// writes never land where the system tenant reads.
+// writes never land where the system tenant reads. The customer is a barrier
+// tenant (the default once the prefix type is removed); both nodes carry the
+// entitlement for a system-managed barrier.
 func TestSystemTenantIsolation_CustomerCannotReachSystem_StandaloneAndRaft(t *testing.T) {
 	t.Parallel()
 	modes := []struct {
@@ -38,14 +40,19 @@ func TestSystemTenantIsolation_CustomerCannotReachSystem_StandaloneAndRaft(t *te
 		start func(t *testing.T) *multiProtoNode
 	}{
 		{"standalone", func(t *testing.T) *multiProtoNode {
-			n := startStandaloneModeNodeWithConfig(t, "pebble", "")
+			n := startStandaloneModeNodeWithConfig(t, "pebble", standaloneBarrierTenantYAML(t.TempDir()))
 			for _, proto := range multiProtocols {
 				waitForCLIProtoReady(t, n, proto, 60*time.Second)
 			}
+			// Barrier tenants register through the pooled path; the
+			// catalog holds no pool until one is created.
+			createVolumePoolCLI(t, n.cli, n.cliArgsFor(multiProtocols[0]), "default")
 			return n
 		}},
 		{"raft", func(t *testing.T) *multiProtoNode {
-			return startMultiProtocolNode(t)
+			n := startMultiProtocolNodeWithConfig(t, "mvcc", standaloneBarrierTenantYAML(t.TempDir()))
+			createVolumePoolCLI(t, n.cli, n.cliArgsFor(multiProtocols[0]), "default")
+			return n
 		}},
 	}
 	for _, mode := range modes {
@@ -83,7 +90,12 @@ func testCustomerCannotReachSystemTenant(t *testing.T, node *multiProtoNode, pro
 		t.Fatalf("[%s] system kv put: %v\n%s", proto.name, err, out)
 	}
 
-	createTenant(t, node, proto, customer, "Customer", "prefix", false)
+	adminCert, adminKey := createTenantWithAdminCert(t, node, proto, customer, "Customer", "barrier", false, customer+"-admin")
+	registerTenantAdminCred(customer, adminCert, adminKey)
+	adminConn := tenantCLIArgsForProto(node, proto, adminCert, adminKey)
+	if out, err := runCLI(t, node.cli, append(adminConn, "tenant", "barrier-init", "--id", customer, "--strategy", "none")...); err != nil {
+		t.Fatalf("[%s] customer barrier-init: %v\n%s", proto.name, err, out)
+	}
 	perms := append(append([]string{}, dataPlanePermissions...), iamPermissions...)
 	cert, keyPath := provisionTenantIdentity(t, node, customer, "cust-admin-"+suffix, perms)
 	conn := tenantCLIArgsForProto(node, proto, cert, keyPath)

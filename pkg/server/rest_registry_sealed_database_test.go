@@ -66,7 +66,7 @@ func newSealedDatabaseRegistry(t *testing.T, owner, name string) (*restServiceRe
 		t.Fatalf("Create(%q): %v", name, err)
 	}
 	reg, ok := NewRESTServiceRegistry(newFilledRegistry(), nil, tenantid.System,
-		WithRegistryDatabaseManager(mgr),
+		WithRegistryDatabaseManager(mgr), WithTenantServicer(&knownTenantServicer{}),
 	).(*restServiceRegistry)
 	if !ok {
 		t.Fatal("NewRESTServiceRegistry did not return *restServiceRegistry")

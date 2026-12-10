@@ -227,7 +227,7 @@ func TestReclaim_NamespacedTruncateIsDrainedThroughTheRegistry(t *testing.T) {
 	dbReg := NewDatabaseServiceRegistry("system")
 	dbReg.Register("system", sys)
 	reg := newRESTRegistry(dbReg, nil, tenantid.System,
-		WithSharedSQLDefaultDatabase("shop"), withReclaimOrigin("1"))
+		WithSharedSQLDefaultDatabase("shop"), WithTenantServicer(&knownTenantServicer{}), withReclaimOrigin("1"))
 
 	tables, err := reg.TableService("acme", "shop")
 	if err != nil {
@@ -291,7 +291,7 @@ func TestRegistry_TableServicePublishesPlacementAndOrigin(t *testing.T) {
 	_, sys := newLockDataPlane(t, "system")
 	dbReg := NewDatabaseServiceRegistry("system")
 	dbReg.Register("system", sys)
-	reg := newRESTRegistry(dbReg, nil, tenantid.System, WithSharedSQLDefaultDatabase("shop"), withReclaimOrigin("7"))
+	reg := newRESTRegistry(dbReg, nil, tenantid.System, WithSharedSQLDefaultDatabase("shop"), WithTenantServicer(&knownTenantServicer{}), withReclaimOrigin("7"))
 
 	tables, err := reg.TableService("acme", "shop")
 	if err != nil {

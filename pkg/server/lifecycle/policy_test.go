@@ -49,9 +49,12 @@ func TestBuildServices_PolicyRidesTheStoreResolver(t *testing.T) {
 	if node.Policy == nil {
 		t.Fatal("Policy is nil on a node with a StoreResolver")
 	}
-	// Row 1729: the store resolver refuses an unregistered tenant.
-	if _, err := node.Tenant.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(acme): %v", err)
+	// Row 1729: the store resolver refuses an unregistered tenant, so both
+	// tenants are registered.
+	for _, id := range []string{"acme", "globex"} {
+		if _, err := node.Tenant.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+			t.Fatalf("CreateTenant(%s): %v", id, err)
+		}
 	}
 
 	ctx := tenant.WithTenantID(context.Background(), "acme")
