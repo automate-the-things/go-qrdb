@@ -362,7 +362,10 @@ test.describe("tenant metadata on a 3-node raft cluster", () => {
 
   test.beforeEach(async () => {
     // Node 1 serves on the Vite proxy's target port, so the UI talks to it.
-    cluster = await startCluster(3);
+    // A seal-off node builds no tenant onboarding service (POST /v1/tenants
+    // answers 501), so the cluster runs a passphrase barrier, as the
+    // single-node cases run a committed barrier.
+    cluster = await startCluster(3, { seal: "passphrase" });
   });
 
   test.afterEach(async () => {
