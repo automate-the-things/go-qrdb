@@ -27,10 +27,12 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -116,16 +118,15 @@ var _ service.KVServicer = fakeAuthFactorKV{}
 // thing that must not be a stub here.
 func newDaemonStoreResolver(t *testing.T, tenantIDs ...string) (tenant.StoreResolver, kvstore.KVStore) {
 	t.Helper()
+	ctx := context.Background()
 	store := kvstore.NewMemoryKVStore()
-	tenants, err := tenant.NewKVTenantService(store, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	tenants, reg := tenanttest.Service(t)
 	for _, id := range tenantIDs {
-		_, cErr := tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume, tenanttest.FirstAdmin())
+		_, cErr := tenants.CreateTenant(ctx, id, id, "", tenanttest.FirstAdmin())
 		require.NoError(t, cErr)
+		require.NoError(t, reg.InitializeTenant(ctx, id, seal.Credentials{}))
 	}
-	resolver, err := tenant.NewStoreResolver(store, nil, tenants)
-	require.NoError(t, err)
-	return resolver, store
+	return tenanttest.Resolver(t, store, reg, tenants), store
 }
 
 // TestBuildUserAuthFactorServiceOption_Routed verifies that a resolver yields
@@ -161,18 +162,24 @@ func TestBuildUserAuthFactorServiceOption_Routed(t *testing.T) {
 // credential enrolled under the old flat keyspace still resolves afterwards,
 // in its owning tenant only.
 func TestBuildUserAuthFactorServiceOption_MigratesLegacyRecords(t *testing.T) {
+	ctx := context.Background()
 	resolver, store := newDaemonStoreResolver(t, "acme")
 	owners, err := tenant.NewResolvedIdentityIndex(resolver)
 	require.NoError(t, err)
-	_, err = owners.Record(context.Background(), tenant.IdentityUser, tenant.IdentityID(31), "acme")
+	// A barrier tenant's owner claim lives in the system tenant's store; write
+	// it there as a pre-routing node held it.
+	claim, _, err := owners.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(31), "acme")
 	require.NoError(t, err)
+	system, err := resolver.Resolve(ctx, tenantid.System)
+	require.NoError(t, err)
+	require.NoError(t, system.Put(ctx, claim.Key, claim.Value))
 
 	legacy := &auth.AuthFactor{ID: "legacy", UserID: 31, Type: auth.AuthFactorMTLS, Credential: []byte("legacy-cred")}
 	data, err := json.Marshal(legacy)
 	require.NoError(t, err)
-	require.NoError(t, store.Put(context.Background(), "__sys:auth/factors/legacy", data))
+	require.NoError(t, store.Put(ctx, "__sys:auth/factors/legacy", data))
 
-	opt, err := buildUserAuthFactorServiceOption(context.Background(), resolver, store, nil, slog.New(slog.DiscardHandler))
+	opt, err := buildUserAuthFactorServiceOption(ctx, resolver, store, nil, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	require.NotNil(t, opt)
 
@@ -185,14 +192,16 @@ func TestBuildUserAuthFactorServiceOption_MigratesLegacyRecords(t *testing.T) {
 	})
 	require.NoError(t, err)
 	found, err := svc.LookupByCredentialKey(
-		tenant.WithTenantID(context.Background(), "acme"), auth.AuthFactorMTLS, []byte("legacy-cred"))
+		tenant.WithTenantID(ctx, "acme"), auth.AuthFactorMTLS, []byte("legacy-cred"))
 	require.NoError(t, err, "a credential enrolled before routing no longer resolves")
 	assert.Equal(t, "legacy", found.ID)
 
-	moved, err := store.Get(context.Background(), tenant.IdentityNamespace("acme")+"__sys:auth/factors/legacy")
+	home, err := resolver.Resolve(ctx, "acme")
 	require.NoError(t, err)
-	assert.NotEmpty(t, moved, "the legacy record was not migrated into its owning tenant")
-	remaining, err := store.List(context.Background(), "__sys:auth/factors/")
+	moved, err := home.Get(ctx, "__sys:auth/factors/legacy")
+	require.NoError(t, err)
+	assert.NotEmpty(t, moved, "the legacy record was not migrated into its owning tenant's home")
+	remaining, err := store.List(ctx, "__sys:auth/factors/")
 	require.NoError(t, err)
 	assert.Empty(t, remaining, "the legacy record was left at the untenanted root")
 }
