@@ -35,18 +35,10 @@
 
   let directoryUnavailable = $derived(usersError !== "" && users.length === 0);
   // Only the group's tenant's users who are not members yet can be added.
+  // users holds that tenant's directory (loadUsers lists group.tenantId).
   let candidates = $derived(
-    users.filter((u) => tenantOf(u) === group.tenantId && !members.some((m) => m.userId === u.id)),
+    users.filter((u) => u.tenantId === group.tenantId && !members.some((m) => m.userId === u.id)),
   );
-
-  /**
-   * The tenant of a listed user. users.list hands back the node's record
-   * as sent, and pkg/user.User names the field tenantID, not the tenantId
-   * the SDK type declares.
-   */
-  function tenantOf(u: User): string {
-    return (u as User & { tenantID?: string }).tenantID ?? u.tenantId ?? "";
-  }
 
   async function loadMembers(): Promise<void> {
     try {
@@ -59,7 +51,9 @@
 
   async function loadUsers(): Promise<void> {
     try {
-      users = await listAllUsers(client);
+      // A user list with no tenant is the caller's own tenant; a group of
+      // another tenant takes its members from that tenant.
+      users = await listAllUsers(client, group.tenantId);
       usersError = "";
     } catch (err: unknown) {
       usersError = `The user list did not load: ${errorText(err)}.`;
