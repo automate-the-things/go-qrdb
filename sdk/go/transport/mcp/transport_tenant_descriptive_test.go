@@ -17,26 +17,21 @@ package mcp
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"maps"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // connectDescriptiveTenants connects to an in-process MCP server over the
-// REAL seal-disabled tenant service holding one tenant, "acme".
+// REAL seal-backed tenant service holding one tenant, "acme".
 func connectDescriptiveTenants(t *testing.T) *Transport {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc, _ := tenanttest.Service(t)
 	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}

@@ -17,7 +17,6 @@ package grpc
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"maps"
 	"net"
 	"strings"
@@ -27,20 +26,16 @@ import (
 	"google.golang.org/grpc/codes"
 
 	grpcpkg "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // connectDescriptiveTenants connects to a gRPC server over the REAL
-// seal-disabled tenant service holding one tenant, "acme".
+// seal-backed tenant service holding one tenant, "acme".
 func connectDescriptiveTenants(t *testing.T) *Transport {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc, _ := tenanttest.Service(t)
 	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}

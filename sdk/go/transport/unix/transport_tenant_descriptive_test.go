@@ -29,7 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// startDescriptiveServer starts a unix server over the REAL seal-disabled
+// startDescriptiveServer starts a unix server over the REAL seal-backed
 // tenant service holding one tenant, "acme".
 func startDescriptiveServer(t *testing.T) *Transport {
 	t.Helper()

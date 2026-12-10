@@ -28,10 +28,12 @@ import (
 )
 
 // descriptiveRoundTrip connects to a real REST server over the REAL
-// seal-disabled tenant service holding one tenant, "acme".
+// seal-backed tenant service holding one tenant, "acme".
 func descriptiveRoundTrip(t *testing.T) *Transport {
 	t.Helper()
-	svc := realKVTenants(t)
+	// Every tenant is barrier-isolated, so the server's tenant service runs
+	// with the seal subsystem on.
+	svc, _ := tenanttest.Service(t)
 	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}

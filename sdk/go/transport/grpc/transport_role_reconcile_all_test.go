@@ -17,14 +17,12 @@ package grpc
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"testing"
 
 	googlegrpc "google.golang.org/grpc"
 
 	grpcpkg "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -36,10 +34,7 @@ import (
 // serves the system tenant, the platform operator the verb requires.
 func startReconcileAllServer(t *testing.T, reconcileErr error) (string, func()) {
 	t.Helper()
-	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tenants, _ := tenanttest.Service(t)
 	if _, err := tenants.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
