@@ -212,6 +212,12 @@ func WithRegisterInvitationService(svc service.InvitationServicer) RegisterOptio
 	return func(s *qrdbServiceServer) { s.invitationSvc = svc }
 }
 
+// WithRegisterRegistrationService sets the account registration service
+// on the registered qrdbServiceServer.
+func WithRegisterRegistrationService(svc service.RegistrationServicer) RegisterOption {
+	return func(s *qrdbServiceServer) { s.registrationSvc = svc }
+}
+
 // WithRegisterTenantOnboarding attaches the tenant-create service for the
 // registered gRPC service.
 func WithRegisterTenantOnboarding(svc service.TenantOnboardingServicer) RegisterOption {

@@ -70,6 +70,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-dek** — the per-tenant DEK keyring — [docs/tenant-dek/](docs/tenant-dek/) — done
 - **hardware-crypto-seams** — every key, signing and encryption need is a composer-supplied seam with a software default — [#912](../../issues/912), [docs/barrier-seal/](docs/barrier-seal/), [docs/key-wrapping/](docs/key-wrapping/), [docs/tenant-dek/](docs/tenant-dek/), [docs/certificate-authority/](docs/certificate-authority/), [docs/clustering/](docs/clustering/), [docs/volume-pools/](docs/volume-pools/), [docs/auth-factors/](docs/auth-factors/), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
 - **identity-rbac** — users, roles, the RBAC PDP — [docs/identity-rbac/](docs/identity-rbac/) — done
+- **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — done
 - **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
@@ -178,7 +179,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **multi-model-databases** — a database as a multi-model container over one storage choice — [docs/databases/](docs/databases/) — open
 - **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
-- **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — open
 
 ## Dependencies
 
