@@ -40,6 +40,9 @@ type (
 	NodeAttributeSource = placement.NodeAttributeSource
 	// NodeAdmission says whether a node may be in a tenant's serving set now.
 	NodeAdmission = placement.NodeAdmission
+	// ServingPolicySource serves each tenant's verified serving policy; pass
+	// it with both seams to node.WithServingSetPlacement.
+	ServingPolicySource = placement.ServingPolicySource
 	// ServingSet evaluates a policy against the two seams.
 	ServingSet = placement.ServingSet
 	// ServingSetMove is one add-then-remove step of a policy change.

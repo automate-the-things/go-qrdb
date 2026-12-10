@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
@@ -1510,6 +1511,11 @@ type CryptoOptions struct {
 	InvitationRedeemLimiter ratelimit.Limiter
 	RegistrationGate        service.RegistrationGate
 	HolderActLimiter        ratelimit.Limiter
+	// ServingPolicies, NodeAttributes and NodeAdmission are the serving-set
+	// placement seams of WithServingSetPlacement.
+	ServingPolicies placement.ServingPolicySource
+	NodeAttributes  placement.NodeAttributeSource
+	NodeAdmission   placement.NodeAdmission
 	// BackupSinkSet is true when any WithBackupSink option was applied, nil included.
 	BackupSinkSet bool
 }
@@ -1553,6 +1559,9 @@ func ResolveCryptoOptions(opts ...ServerOption) CryptoOptions {
 		InvitationRedeemLimiter: o.invitationRedeemLimiter,
 		RegistrationGate:        o.registrationGate,
 		HolderActLimiter:        o.holderActLimiter,
+		ServingPolicies:         o.servingPolicies,
+		NodeAttributes:          o.nodeAttributes,
+		NodeAdmission:           o.nodeAdmission,
 		BackupSinkSet:           o.backupSinkSet,
 	}
 }
