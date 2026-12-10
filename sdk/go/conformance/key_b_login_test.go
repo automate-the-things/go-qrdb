@@ -159,7 +159,11 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 		cfg.MCP.Port = freeTCPPort(t)
 	}
 
-	n, err := node.NewStandaloneNode(context.Background(), cfg, []server.ServerOption{server.WithTLS(tlsCfg)})
+	// Every tenant is barrier-isolated (ruling 1897): acme's KV is served
+	// from its own home on the "default" volume pool.
+	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+
+	n, err := node.NewStandaloneNode(context.Background(), cfg, []server.ServerOption{server.WithTLS(tlsCfg)}, node.WithTenantIsolation())
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}
@@ -167,9 +171,12 @@ func bootKeyBLoginCell(t *testing.T, tk transportKind) (*node.Node, *x509.CertPo
 
 	ctx := boundedCtx(t)
 	svc := n.Services()
+	createConfiguredVolumePool(ctx, t, n)
 	if _, err := svc.Tenant.CreateTenant(ctx, "acme", "Acme Corp", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(acme): %v", err)
 	}
+	unsealTenantBarrier(ctx, t, svc.Tenant, "acme")
+	ensureTenantHome(ctx, t, n, "acme")
 	ctx = tenant.WithTenantID(ctx, "acme")
 	r, err := svc.Role.CreateRole(ctx, &role.CreateRoleRequest{
 		Name:     "key-b-login",
