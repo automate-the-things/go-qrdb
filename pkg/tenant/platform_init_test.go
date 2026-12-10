@@ -138,6 +138,35 @@ func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 	}
 }
 
+// The system tenant takes barrier auto-unseal on the platform-init path
+// and is created: it has no barrier of its own (its data stays in the
+// system store until plan 1729 slice 6 gives it a home), so the option
+// registers, initializes and claims nothing, and its record keeps no
+// isolation type.
+func TestCreateTenant_SystemTenantAcceptsAutoUnseal(t *testing.T) {
+	book := &bookDouble{}
+	signer := &platformSignerDouble{raw: []byte("signed")}
+	svc, reg := newPlatformService(t, book, signer)
+	ctx := WithInternalCall(context.Background())
+
+	info, err := svc.CreateTenant(ctx, tenantid.System, "System", "", WithBarrierAutoUnseal(true), testFirstAdmin())
+	if err != nil {
+		t.Fatalf("CreateTenant(system, auto-unseal): %v", err)
+	}
+	if info.IsolationType != "" {
+		t.Fatalf("system tenant isolation = %q, want none", info.IsolationType)
+	}
+	if _, err := reg.GetTenant(tenantid.System); !errors.Is(err, seal.ErrTenantNotFound) {
+		t.Fatalf("registry barrier for the system tenant: err = %v, want seal.ErrTenantNotFound", err)
+	}
+	if got := book.claimed(); len(got) != 0 {
+		t.Fatalf("claims = %+v, want none", got)
+	}
+	if len(signer.asked) != 0 {
+		t.Fatalf("signer asked for %v, want nothing", signer.asked)
+	}
+}
+
 // A platform statement that cannot be signed or claimed undoes the create: no
 // record and no barrier remain, so the tenant can be created again. A node
 // with no platform signer has nothing any other node could verify, so it
