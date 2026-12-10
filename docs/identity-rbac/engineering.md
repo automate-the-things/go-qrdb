@@ -1217,15 +1217,18 @@ The `tenant-agent` grant set lives in one place,
 `permission.registerTenantAgentGrants`, and three tests pin it: the golden
 sets in `pkg/permission/role_grant_test.go` and
 `pkg/role/builtin_grants_equivalence_test.go`, and
-`TestTenantAgentGrants_SubsetOfAdminOrOperator`, which keeps every grant one
-the tenant's Admin or Operator holds. It holds the users, roles, permissions
+`TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor`, which keeps every
+grant one the tenant's Admin, Operator or Auditor holds (owner ruling 1888,
+QR-10b). It holds the users, roles, permissions
 and groups reads (`users:read`, `users:list`, `roles:read`, `roles:list`,
 `permissions:list`, `groups:read`, `groups:list`), `roles:assign` and
-`roles:unassign`, `audit:read` and `audit:query`, and the data families: KV
+`roles:unassign`, `audit:read`, `audit:query` and `audit:stream`, and the data families: KV
 and the MVCC reads, `transaction:execute`, `batch:execute`,
 `databases:read` and `databases:list`, watch, leases with
 `mvcc:put_with_lease`, `index:query` and `index:scan`, time series
-`write`, `write_batch`, `query` and `aggregate`, the vector data
+`write`, `write_batch`, `query`, `aggregate`, `write_point`, `rich_query`,
+`get_retention` and `list_metrics` (the last four ruling 1888, which also
+grants them to the built-in Operator in `registerOperatorGrants`), the vector data
 permissions and the vector namespace list and info, index stats and
 progress reads (row #1877 slice 4, ruling 1873, item 464). SQL data statements
 are authorized as `kv:range`, so they need no grant of their own.
