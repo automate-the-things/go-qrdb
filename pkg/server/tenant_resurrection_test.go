@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -79,6 +80,12 @@ type tenantFixture struct {
 	tenants  *tenant.TenantService
 	barriers *seal.BarrierRegistry
 	registry restKVResolver
+	// homes serves each barrier tenant's databases from its own home under
+	// its data root, as BuildTenantInfra wires them.
+	homes *LocalHomeEngines
+	// dataRoots records each populated tenant's data root, read while the
+	// tenant is live, so survivors can still look for it after the delete.
+	dataRoots map[string]string
 }
 
 // restKVResolver is the slice of rest.ServiceRegistry these tests use.
@@ -105,11 +112,31 @@ func newTenantFixture(t *testing.T, wireTeardown bool) *tenantFixture {
 			service.ReclaimTarget{KV: root, Index: idx}))
 	}
 
+	log := reattachTestLogger()
+	vectors := NewTenantVectors(TenantVectorsConfig{Barriers: barriers, DataRoot: barriers.LocalTenantDataRoot, MaxOpen: 8, Logger: log})
+	homes, err := NewLocalHomeEngines(LocalHomeEnginesConfig{
+		Barriers:    barriers,
+		DataRoot:    barriers.LocalTenantDataRoot,
+		NodeBackend: database.BackendPebble,
+		MaxOpen:     8,
+		Vectors:     vectors,
+		Logger:      log,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalHomeEngines: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = homes.CloseAll()
+		_ = vectors.CloseAll()
+	})
+	WireTenantRuntimeCloser(svc, nil, nil, WithTenantHomeCloser(&TenantInfra{Homes: homes, Vectors: vectors}))
+
 	dbReg := NewDatabaseServiceRegistry("system")
 	dbReg.Register("system", &DatabaseServices{Name: "system", KV: root, Index: idx})
-	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(svc))
+	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(svc),
+		withLocalHomeEngines(homes), withTenantVectors(vectors))
 
-	return &tenantFixture{root: root, index: idx, tenants: svc, barriers: barriers, registry: reg}
+	return &tenantFixture{root: root, index: idx, tenants: svc, barriers: barriers, registry: reg, homes: homes, dataRoots: map[string]string{}}
 }
 
 // newAllIsolationTenantService builds a TenantService over a pooled barrier
@@ -171,20 +198,31 @@ func (f *tenantFixture) populate(ctx context.Context, t *testing.T, tenantID str
 	if err := kv.Put(ctx, "payroll", []byte("top secret")); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+	dataRoot, err := f.barriers.LocalTenantDataRoot(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("LocalTenantDataRoot(%s): %v", tenantID, err)
+	}
+	f.dataRoots[tenantID] = dataRoot
 
+	// The identity records are the system's; the time-series records are
+	// the tenant's own and live in its home.
+	identity := tenant.IdentityNamespace(tenantID) + "user/alice"
+	if err := f.root.Put(ctx, identity, []byte("v")); err != nil {
+		t.Fatalf("Put(%s): %v", identity, err)
+	}
+	home := mustServices(t, f.homes, tenantID).KV
 	ns := tenant.ComposeNamespace(tenantID, "system")
-	raw := []string{
-		tenant.IdentityNamespace(tenantID) + "user/alice",
+	series := []string{
 		timeseries.KeyPrefixPoints + ns + "cpu:1:0",
 		timeseries.KeyPrefixMetricIndex + ns + "cpu",
 		timeseries.KeyPrefixRetention + ns + "cpu",
 	}
-	for _, k := range raw {
-		if err := f.root.Put(ctx, k, []byte("v")); err != nil {
+	for _, k := range series {
+		if err := home.Put(ctx, k, []byte("v")); err != nil {
 			t.Fatalf("Put(%s): %v", k, err)
 		}
 	}
-	return append([]string{ns + "payroll"}, raw...)
+	return append([]string{ns + "payroll", identity}, series...)
 }
 
 // survivors returns the keys still in the store that belong to tenantID.
@@ -198,6 +236,12 @@ func (f *tenantFixture) survivors(ctx context.Context, t *testing.T, tenantID st
 	if err != nil {
 		t.Fatalf("ListAll: %v", err)
 	}
+	_, liveErr := f.barriers.GetTenant(tenantID)
+	if liveErr == nil {
+		// A live tenant's own records are in its home's store; a KV listing
+		// leaves out the internal time-series keyspaces, so read the store.
+		all = append(all, logicalKeys(homeRawKeys(t, f.homes, tenantID))...)
+	}
 	prefixes := service.TenantKeyPrefixes(tenantID)
 	var owned []string
 	for _, k := range all {
@@ -208,7 +252,33 @@ func (f *tenantFixture) survivors(ctx context.Context, t *testing.T, tenantID st
 			}
 		}
 	}
+	if root := f.dataRoots[tenantID]; liveErr != nil && root != "" {
+		// A deleted tenant's home cannot be opened any more; whatever is left
+		// of it on disk survived the delete.
+		if _, err := os.Stat(root); err == nil {
+			owned = append(owned, "data root "+root)
+		}
+	}
 	return owned
+}
+
+// logicalKeys reduces raw store keys, which frame each key with encoding and
+// version bytes, to the distinct printable keys they carry.
+func logicalKeys(raw []string) []string {
+	framing := func(r rune) bool { return r < 0x20 || r >= 0x7f }
+	seen := map[string]bool{}
+	var out []string
+	for _, k := range raw {
+		k = strings.TrimLeftFunc(k, framing)
+		if i := strings.IndexFunc(k, framing); i >= 0 {
+			k = k[:i]
+		}
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // assertDataRootGone fails when a deleted tenant's dedicated directory is
@@ -230,7 +300,7 @@ func TestTenantDelete_PrefixIdIsRetired(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	written := f.populate(ctx, t, "acme")
@@ -269,7 +339,7 @@ func TestTenantDelete_UnreclaimedKeyspaceIsStillUnreachable(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, false)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	f.populate(ctx, t, "acme")
@@ -297,7 +367,7 @@ func TestTenantDelete_ReclamationIsScopedToTheTenant(t *testing.T) {
 
 	var globexKeys int
 	for _, id := range []string{"acme", "globex"} {
-		if _, err := f.tenants.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+		if _, err := f.tenants.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		globexKeys = len(f.populate(ctx, t, id))
@@ -350,7 +420,7 @@ func TestTenantDelete_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	f.populate(ctx, t, "acme")
