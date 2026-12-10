@@ -50,6 +50,12 @@ type FirstAdmin struct {
 	Username string `json:"username"`
 	CertPEM  string `json:"cert_pem,omitempty"`
 	CSRPEM   string `json:"csr_pem,omitempty"`
+	// ChainPEM holds intermediates for CertPEM. Optional.
+	ChainPEM string `json:"chain_pem,omitempty"`
+	// TrustAnchorsPEM registers the tenant's trust anchors, which a
+	// presented CertPEM must chain to. Required with CertPEM, optional with
+	// a CSR (whose certificate the tenant's own CA issues).
+	TrustAnchorsPEM string `json:"trust_anchors_pem,omitempty"`
 }
 
 // Role is one custom role in a seeded tenant.
@@ -240,6 +246,11 @@ func validateFirstAdmin(a *FirstAdmin) error {
 		if _, err := x509.ParseCertificate(der); err != nil {
 			return fmt.Errorf("certificate: %w", err)
 		}
+		if a.TrustAnchorsPEM == "" {
+			return fmt.Errorf("a presented certificate needs the tenant's trust anchors")
+		}
+	case a.CSRPEM != "" && a.ChainPEM != "":
+		return fmt.Errorf("a chain belongs to a presented certificate, not a CSR")
 	case a.CSRPEM != "":
 		der, err := onePEM(a.CSRPEM, "CERTIFICATE REQUEST")
 		if err != nil {
@@ -254,6 +265,31 @@ func validateFirstAdmin(a *FirstAdmin) error {
 		}
 	default:
 		return fmt.Errorf("neither a certificate nor a CSR")
+	}
+	for name, s := range map[string]string{"chain": a.ChainPEM, "trust anchors": a.TrustAnchorsPEM} {
+		if err := certificates(s); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// certificates accepts an empty s or one of CERTIFICATE blocks only, each of
+// which parses.
+func certificates(s string) error {
+	rest := []byte(s)
+	for len(bytes.TrimSpace(rest)) != 0 {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return fmt.Errorf("not PEM")
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("PEM block %q, want CERTIFICATE", block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return err
+		}
 	}
 	return nil
 }

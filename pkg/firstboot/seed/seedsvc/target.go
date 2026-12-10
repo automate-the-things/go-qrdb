@@ -1,0 +1,288 @@
+// Package seedsvc is the seed.Target a qrdb node applies a first-boot seed
+// through: tenant onboarding (tenant-first-admin) for each tenant and its
+// first Admin, and the node's role, user and database services for the rest.
+package seedsvc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
+)
+
+// Onboarder creates a tenant with its first Admin as one unit
+// (service.TenantOnboardingServicer).
+type Onboarder interface {
+	OnboardTenant(ctx context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error)
+}
+
+// Tenants reads tenants and undoes a seed's tenant create
+// (tenant.TenantServicer). A rollback undoes the create rather than deleting
+// the tenant: an undo leaves the id free for the seed's retry once the
+// tenant-undo feature is active, where a deletion retires it for good.
+type Tenants interface {
+	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	tenant.CreateUndoer
+}
+
+// Roles is the part of role.RoleServicer a seed writes through.
+type Roles interface {
+	CreateRole(ctx context.Context, req *role.CreateRoleRequest) (*role.Role, error)
+	GetRoleByName(ctx context.Context, tenantID, name string) (*role.Role, error)
+	DeleteRole(ctx context.Context, id string) error
+}
+
+// Users is the part of user.UserServicer a seed writes through.
+type Users interface {
+	GetUserByUsername(ctx context.Context, tenantID, username string) (*user.User, error)
+	UpdateUser(ctx context.Context, req *user.UpdateUserRequest) (*user.User, error)
+}
+
+// Databases is the tenant-scoped part of service.DatabaseServicer; the
+// tenant is the one on the context (tenant.WithTenantID).
+type Databases interface {
+	CreateForTenant(ctx context.Context, cfg database.DatabaseConfig) (*database.DatabaseInfo, error)
+	GetForTenant(ctx context.Context, name string) (*database.DatabaseInfo, error)
+	DropForTenant(ctx context.Context, name string) error
+}
+
+// DefaultUserWait bounds how long an assignment waits for a first Admin's
+// account, which onboarding may complete just after it answers.
+const DefaultUserWait = 30 * time.Second
+
+// Target is a seed.Target over a node's services. Every field but UserWait
+// is required. Each write within a tenant runs with that tenant on the
+// context (tenant.WithTenantID), as the services' tenant checks require.
+type Target struct {
+	Onboarding Onboarder
+	Tenants    Tenants
+	Roles      Roles
+	Users      Users
+	Databases  Databases
+	// UserWait bounds the wait for a first Admin's account; zero is
+	// DefaultUserWait.
+	UserWait time.Duration
+}
+
+var _ seed.Target = (*Target)(nil)
+
+// ConflictError reports an item that exists but not as the seed describes
+// it, so the seed cannot be applied over it.
+type ConflictError struct {
+	Item   seed.Item
+	Reason string
+}
+
+func (e *ConflictError) Error() string {
+	return fmt.Sprintf("firstboot seed: %s exists and differs from the seed: %s", e.Item, e.Reason)
+}
+
+// EnsureTenant implements seed.Target.
+func (t *Target) EnsureTenant(ctx context.Context, st seed.Tenant) (bool, []byte, error) {
+	_, err := t.Tenants.GetTenant(ctx, st.ID)
+	switch {
+	case err == nil:
+		u, uerr := t.Users.GetUserByUsername(tenant.WithTenantID(ctx, st.ID), st.ID, st.FirstAdmin.Username)
+		if uerr != nil || u == nil {
+			return false, nil, &ConflictError{Item: seed.Item{Kind: seed.KindTenant, Tenant: st.ID},
+				Reason: fmt.Sprintf("first admin %q not found: %v", st.FirstAdmin.Username, uerr)}
+		}
+		return false, nil, nil
+	case !errors.Is(err, tenant.ErrTenantNotFound):
+		return false, nil, err
+	}
+	req := &service.OnboardTenantRequest{
+		ID:              st.ID,
+		Name:            st.DisplayName,
+		AdminUsername:   st.FirstAdmin.Username,
+		AdminCertPEM:    bytesOrNil(st.FirstAdmin.CertPEM),
+		AdminCSRPEM:     bytesOrNil(st.FirstAdmin.CSRPEM),
+		AdminChainPEM:   bytesOrNil(st.FirstAdmin.ChainPEM),
+		TrustAnchorsPEM: bytesOrNil(st.FirstAdmin.TrustAnchorsPEM),
+	}
+	res, err := t.Onboarding.OnboardTenant(ctx, req)
+	if err != nil {
+		return false, nil, err
+	}
+	var issued []byte
+	if st.FirstAdmin.CSRPEM != "" && res != nil {
+		issued = res.Admin.CertPEM
+	}
+	return true, issued, nil
+}
+
+// EnsureRole implements seed.Target.
+func (t *Target) EnsureRole(ctx context.Context, tenantID string, r seed.Role) (bool, error) {
+	ctx = tenant.WithTenantID(ctx, tenantID)
+	want := make([]permission.Permission, 0, len(r.Permissions))
+	for _, p := range r.Permissions {
+		want = append(want, permission.Permission(p))
+	}
+	got, err := t.Roles.GetRoleByName(ctx, tenantID, r.Name)
+	if err == nil {
+		if !samePermissions(got.Permissions, want) {
+			return false, &ConflictError{Item: seed.Item{Kind: seed.KindRole, Tenant: tenantID, Name: r.Name},
+				Reason: "its permissions differ"}
+		}
+		return false, nil
+	}
+	if !isRoleNotFound(err) {
+		return false, err
+	}
+	if _, err := t.Roles.CreateRole(ctx, &role.CreateRoleRequest{Name: r.Name, TenantID: tenantID, Permissions: want}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// EnsureAssignment implements seed.Target.
+func (t *Target) EnsureAssignment(ctx context.Context, tenantID string, a seed.Assignment) (bool, error) {
+	ctx = tenant.WithTenantID(ctx, tenantID)
+	r, err := t.Roles.GetRoleByName(ctx, tenantID, a.Role)
+	if err != nil {
+		return false, err
+	}
+	u, err := t.awaitUser(ctx, tenantID, a.Username)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(u.RoleIDs, r.ID) {
+		return false, nil
+	}
+	ids := append(slices.Clone(u.RoleIDs), r.ID)
+	if _, err := t.Users.UpdateUser(ctx, &user.UpdateUserRequest{ID: u.ID, RoleIDs: ids}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// EnsureDatabase implements seed.Target.
+func (t *Target) EnsureDatabase(ctx context.Context, tenantID string, d seed.Database) (bool, error) {
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	_, err := t.Databases.GetForTenant(tctx, d.Name)
+	if err == nil {
+		return false, nil
+	}
+	var notFound *database.NotFoundError
+	if !errors.As(err, &notFound) {
+		return false, err
+	}
+	if _, err := t.Databases.CreateForTenant(tctx, database.DatabaseConfig{TenantID: tenantID, Name: d.Name}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Remove implements seed.Target. An absent item is removed already.
+func (t *Target) Remove(ctx context.Context, it seed.Item) error {
+	switch it.Kind {
+	case seed.KindTenant:
+		if err := t.Tenants.UndoCreateTenant(ctx, it.Tenant); err != nil && !errors.Is(err, tenant.ErrTenantNotFound) {
+			return err
+		}
+		return nil
+	case seed.KindRole:
+		ctx = tenant.WithTenantID(ctx, it.Tenant)
+		r, err := t.Roles.GetRoleByName(ctx, it.Tenant, it.Name)
+		if isRoleNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := t.Roles.DeleteRole(ctx, r.ID); err != nil && !isRoleNotFound(err) {
+			return err
+		}
+		return nil
+	case seed.KindAssignment:
+		ctx = tenant.WithTenantID(ctx, it.Tenant)
+		u, err := t.Users.GetUserByUsername(ctx, it.Tenant, it.Name)
+		if isUserNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r, err := t.Roles.GetRoleByName(ctx, it.Tenant, it.Role)
+		if isRoleNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(u.RoleIDs, r.ID) {
+			return nil
+		}
+		ids := slices.DeleteFunc(slices.Clone(u.RoleIDs), func(id string) bool { return id == r.ID })
+		if ids == nil {
+			ids = []string{}
+		}
+		_, err = t.Users.UpdateUser(ctx, &user.UpdateUserRequest{ID: u.ID, RoleIDs: ids})
+		return err
+	case seed.KindDatabase:
+		err := t.Databases.DropForTenant(tenant.WithTenantID(ctx, it.Tenant), it.Name)
+		var notFound *database.NotFoundError
+		if err != nil && !errors.As(err, &notFound) {
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("firstboot seed: unknown item kind %q", it.Kind)
+}
+
+// awaitUser reads the user, waiting out an account onboarding completes
+// just after it answers.
+func (t *Target) awaitUser(ctx context.Context, tenantID, username string) (*user.User, error) {
+	wait := t.UserWait
+	if wait <= 0 {
+		wait = DefaultUserWait
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		u, err := t.Users.GetUserByUsername(ctx, tenantID, username)
+		if err == nil {
+			return u, nil
+		}
+		if !isUserNotFound(err) || time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func isRoleNotFound(err error) bool {
+	var nf *role.RoleNotFoundError
+	return errors.As(err, &nf)
+}
+
+func isUserNotFound(err error) bool {
+	var nf *user.UserNotFoundError
+	return errors.As(err, &nf)
+}
+
+func samePermissions(a, b []permission.Permission) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y))
+}
+
+func bytesOrNil(s string) []byte {
+	if s == "" {
+		return nil
+	}
+	return []byte(s)
+}
