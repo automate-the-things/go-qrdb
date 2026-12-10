@@ -922,6 +922,17 @@ update-public-surface:
 	cd $(SDK_DIR) && QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 -run TestExportedAPI_MatchesGolden ./internal/apisurface/
 	QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 $(TAG_FLAG) -run TestRouteTable_MatchesGolden ./pkg/api/rest/
 
+# format-fixtures writes the golden fixture of a versioned on-disk or
+# replicated record format at its new version (SPEC row
+# public-surface-stability). It only creates fixtures that do not exist yet;
+# an existing fixture is never overwritten, so every old version stays
+# checked in and its decode test keeps proving an upgrade reads it.
+# Narrow it with FORMAT_PKGS=./pkg/<pkg>/.
+FORMAT_PKGS ?= ./pkg/...
+.PHONY: format-fixtures
+format-fixtures:
+	QRDB_WRITE_FORMAT_FIXTURES=1 $(GO) test -count=1 $(TAG_FLAG) -run 'Golden_Current' $(FORMAT_PKGS)
+
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
