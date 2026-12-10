@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -71,6 +72,16 @@ func newStandaloneHost() *backend.LocalBackend {
 // only when a tenant resolves.
 func newHomeRegistry(t *testing.T) *seal.BarrierRegistry {
 	t.Helper()
+	reg, err := seal.NewBarrierRegistry(slog.Default(), newSystemBarrier(t))
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	return reg
+}
+
+// newSystemBarrier returns an uninitialized in-memory system barrier.
+func newSystemBarrier(t *testing.T) *seal.StorageBarrier {
+	t.Helper()
 	strategy, err := seal.NewSoftwareStrategy(context.Background(), []byte("home-registry-passphrase"))
 	if err != nil {
 		t.Fatalf("NewSoftwareStrategy: %v", err)
@@ -80,19 +91,22 @@ func newHomeRegistry(t *testing.T) *seal.BarrierRegistry {
 	if err != nil {
 		t.Fatalf("NewStorageBarrier: %v", err)
 	}
-	reg, err := seal.NewBarrierRegistry(slog.Default(), system)
-	if err != nil {
-		t.Fatalf("NewBarrierRegistry: %v", err)
-	}
-	return reg
+	return system
 }
 
 // initThroughOpts builds a TenantService from buildTenantServiceOpts(infra)
 // and starts a barrier init for strategy, returning the init's error.
 func initThroughOpts(t *testing.T, infra Infra, strategy seal.StrategyID) error {
 	t.Helper()
-	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), newHomeRegistry(t), slog.Default(),
-		buildTenantServiceOpts(infra)...)
+	// acme is a barrier tenant (the default, ruling 1897), so the registry
+	// carries a volume pool and a per-tenant store registry, as a node's does.
+	system := newSystemBarrier(t)
+	if err := system.Initialize(context.Background(), seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize system barrier: %v", err)
+	}
+	reg, _, allocator := sealtest.PooledRegistry(t, system)
+	opts := append(buildTenantServiceOpts(infra), tenant.WithVolumeAllocator(allocator))
+	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, slog.Default(), opts...)
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
