@@ -361,7 +361,7 @@ func TestUpdateTenantQuotas_Closed(t *testing.T) {
 
 // TestUpdateTenantEntitlements_BarrierModesAndWALRoundTrip is a regression
 // test for the MCP entitlements round-trip bug: the SDK client encoder never
-// sent the allowed_barrier_modes/allow_dedicated_wal tool arguments, so a
+// sent the allowed_barrier_modes tool argument, so a
 // `tenant set-entitlement --allowed-barrier-modes ...` call over the MCP
 // transport silently cleared those fields even though the request carried
 // them. mockTenantSvc.UpdateEntitlements echoes back exactly the

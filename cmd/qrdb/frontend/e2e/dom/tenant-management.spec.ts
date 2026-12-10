@@ -224,7 +224,6 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   // --- 3. Set entitlements ----------------------------------------------
   await page.getByTestId("entitlement-allow-dedicated-raft").check();
   await page.getByTestId("entitlement-allow-volume-storage").check();
-  await page.getByTestId("entitlement-allow-dedicated-wal").check();
   await page.getByTestId("allowed-mode-raft").check();
   await page.getByTestId("allowed-mode-volume").check();
 
@@ -236,11 +235,6 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   // The toggles stay set after the server round trip.
   await expect(page.getByTestId("entitlement-allow-dedicated-raft")).toBeChecked();
   await expect(page.getByTestId("entitlement-allow-volume-storage")).toBeChecked();
-  // Note: allow_dedicated_wal requires the backend handler DTO to be updated
-  // (setTenantEntitlementsRequest currently lacks AllowDedicatedWAL).
-  // We assert the UI toggle remains visible and was not reset by the response
-  // repopulation (UI renders from SDK types which include the field).
-  await expect(page.getByTestId("entitlement-allow-dedicated-wal")).toBeVisible();
   await expect(page.getByTestId("allowed-mode-raft")).toBeChecked();
   await expect(page.getByTestId("allowed-mode-volume")).toBeChecked();
 
@@ -268,9 +262,4 @@ test("tenant create + quotas + entitlements round-trip (UI ↔ live daemon)", as
   expect(body.entitlements.allow_volume_storage).toBe(true);
   expect(body.entitlements.allowed_isolation_modes).toContain("raft");
   expect(body.entitlements.allowed_isolation_modes).toContain("volume");
-  // allow_dedicated_wal is persisted end-to-end: the UI toggle (checked above)
-  // → PATCH /entitlements → GET round-trip returns true, proving the backend
-  // handler DTO (setTenantEntitlementsRequest.AllowDedicatedWAL) accepts and
-  // stores it with no UI↔backend drift.
-  expect(body.entitlements.allow_dedicated_wal).toBe(true);
 });

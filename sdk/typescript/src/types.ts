@@ -3321,10 +3321,8 @@ export interface CreateDatabaseRequest {
     /** Replication factor for a dedicated-raft database. Meaningful only for the
      * raft backend; unset defaults to 1 replica. */
     readonly replicas?: number;
-    /** Enables per-database dedicated WAL encryption under the tenant's own key.
-     * Gated on the tenant's `allow_dedicated_wal` entitlement and the
-     * `max_dedicated_wal_groups` quota. Only honoured for the raft backend;
-     * a non-raft request silently clears the flag server-side. */
+    /** Ignored by the server: every raft-backend database writes its Raft log
+     * to a WAL under the tenant's own key, and no other backend has one. */
     readonly dedicatedWal?: boolean;
     /** Raft consensus configuration. */
     readonly raft?: DatabaseRaftConfig;
@@ -3481,12 +3479,6 @@ export interface TenantQuotas {
      */
     readonly maxTotalReplicas: number;
     /**
-     * Maximum number of dedicated-raft groups for which this tenant may enable
-     * the per-database WAL encryption feature. -1 = unlimited, 0 = system
-     * default. Wire name: `max_dedicated_wal_groups`.
-     */
-    readonly maxDedicatedWalGroups: number;
-    /**
      * Maximum number of SQLite databases the tenant may hold in the
      * sqlite-vfs page store (a soft bound). `0` or `-1` = unlimited.
      * Wire name: `max_sqlite_databases`.
@@ -3540,12 +3532,6 @@ export interface TenantEntitlements {
      * default) the tenant must self-manage its barrier keys.
      */
     readonly allowSystemManagedBarrier?: boolean;
-    /**
-     * Whether the tenant may opt a dedicated-raft database into per-database
-     * WAL encryption (the `dedicatedWal` create-database flag). Requires the
-     * `max_dedicated_wal_groups` quota. Wire name: `allow_dedicated_wal`.
-     */
-    readonly allowDedicatedWal?: boolean;
     /**
      * Whether the tenant may create SQLite databases in the sqlite-vfs page
      * store (the sqlite-vfs entitlement; fail-closed). Wire name:

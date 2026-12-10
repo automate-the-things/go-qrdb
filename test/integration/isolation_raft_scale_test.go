@@ -475,11 +475,10 @@ func TestIsolationRaft_Scale_Foundation(t *testing.T) {
 	quotaBody, quotaStatus := iraftAPIPost(t, sysClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/tenants/%s/quotas", leaderPort, scaleFoundationTenantID),
 		map[string]interface{}{
-			"max_databases":            -1,
-			"max_raft_groups":          -1,
-			"max_replicas_per_group":   2,
-			"max_total_replicas":       -1,
-			"max_dedicated_wal_groups": -1,
+			"max_databases":          -1,
+			"max_raft_groups":        -1,
+			"max_replicas_per_group": 2,
+			"max_total_replicas":     -1,
 		},
 	)
 	if quotaStatus != http.StatusOK {

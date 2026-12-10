@@ -107,8 +107,8 @@ export interface DatabaseWizardState {
     replicas: number;
     /**
      * Whether to enable per-database WAL encryption under the tenant's own key.
-     * Only honoured for the raft backend; requires the `allow_dedicated_wal`
-     * entitlement and the `max_dedicated_wal_groups` quota. Defaults to false.
+     * The server applies it to every raft-backend database whatever this
+     * says. Defaults to false.
      */
     dedicatedWal: boolean;
     /** Remote connection configuration (remote only, null when not applicable). */

@@ -135,29 +135,27 @@ curl -X POST https://localhost:63002/v1/databases \
   -d '{
     "name": "payments",
     "backend": "raft",
-    "replicas": 3,
-    "dedicatedWal": true
+    "replicas": 3
   }'
 ```
 
-`dedicatedWal: true` opts the group into a per-tenant-KEY WAL (its raft log
-encrypted under the tenant's own barrier instead of the shared system barrier).
-It is gated by the `allow_dedicated_wal` entitlement and the
-`max_dedicated_wal_groups` quota; when not opted-in or quota-exhausted the group
-uses the shared, system-key-encrypted WAL. Omit the field for the default.
+Every tenant Raft group writes its log to a WAL under the tenant's own key
+(`<data_root>/databases/<name>/wal`), never to the node's shared WAL, which
+holds only the system groups. There is no entitlement or quota for it and no
+request field turns it off.
 
 ### Web UI
 
 The admin web UI exposes these operations directly:
 
 - **Create database wizard** (raft mode): a **Replication Factor (Replicas)**
-  input and a **Dedicated WAL** toggle (raft-only) — the toggle sends
-  `dedicatedWal` on create.
-- **Tenant detail → Quotas**: `Max Replicas / Group`, `Max Total Replicas`, and
-  `Max Dedicated WAL Groups` fields.
+  input and a **Dedicated WAL** toggle (raft-only). The server puts every
+  raft database's log on the tenant-key WAL whatever the toggle says.
+- **Tenant detail → Quotas**: `Max Replicas / Group` and `Max Total Replicas`
+  fields.
 - **Tenant detail → Entitlements**: `Allow dedicated Raft`, `Allow volume
-  storage`, `Allow system-managed barrier`, and `Allow dedicated WAL` toggles,
-  plus the allowed isolation modes.
+  storage` and `Allow system-managed barrier` toggles, plus the allowed
+  isolation modes.
 - **Admin → Topology** (raft clusters): the placement/replica-distribution view
   — per node, its raft address, shard count, and the per-shard replica/leader
   layout (backed by `GET /admin/topology`).
