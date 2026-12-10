@@ -61,12 +61,17 @@ var errNotDedicatedDatabaseBarrier = errors.New("server: database has no dedicat
 //
 // restServiceRegistry is safe for concurrent use.
 type restServiceRegistry struct {
-	dbReg        *DatabaseServiceRegistry
-	barrierReg   *seal.BarrierRegistry
-	tenantSvc    tenant.TenantServicer
-	catalog      DatabaseCatalog
-	tenantHosts  *TenantHostRegistry
-	raftBackend  *RaftBackendFactory
+	dbReg       *DatabaseServiceRegistry
+	barrierReg  *seal.BarrierRegistry
+	tenantSvc   tenant.TenantServicer
+	catalog     DatabaseCatalog
+	tenantHosts *TenantHostRegistry
+	raftBackend *RaftBackendFactory
+	// homes serves a standalone node's barrier tenants from their home
+	// stores; on a Raft node they are served from their home groups
+	// (raftBackend). vectors is every isolated tenant's own vector store.
+	homes        *LocalHomeEngines
+	vectors      *TenantVectors
 	accountant   *quota.Accountant
 	systemTenant string
 
@@ -232,6 +237,22 @@ func withRaftBackendFactory(f *RaftBackendFactory) RESTRegistryOption {
 	}
 }
 
+// withLocalHomeEngines serves a standalone node's barrier tenants from their
+// home stores (see resolveHome).
+func withLocalHomeEngines(e *LocalHomeEngines) RESTRegistryOption {
+	return func(r *restServiceRegistry) {
+		r.homes = e
+	}
+}
+
+// withTenantVectors serves every isolated tenant's vectors from its own
+// vector store (see tenantVector).
+func withTenantVectors(v *TenantVectors) RESTRegistryOption {
+	return func(r *restServiceRegistry) {
+		r.vectors = v
+	}
+}
+
 // withQuotaAccountant sets the storage-byte quota accountant. When configured,
 // the resolved KV and MVCC servicers for any non-system tenant with a positive
 // MaxStorageBytes limit are wrapped so writes are enforced and accounted before
@@ -346,7 +367,7 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		if err != nil {
 			return nil, err
 		}
-		svcs := r.applyQuota(r.applyComposite(base, tenantID, db, fence), tenantID, info)
+		svcs := r.applyQuota(r.tenantVector(r.applyComposite(base, tenantID, db, fence), tenantID, db, fence), tenantID, info)
 		svcs.Placement = service.StorePlacementNode
 		return svcs, nil
 	}
@@ -410,7 +431,7 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 		if base.Collection != nil {
 			fenced.Collection = &guardedCollectionService{dbGuard: dbGuard{guard: fence.guard}, inner: base.Collection}
 		}
-		svcs := r.applyQuota(fenced, tenantID, info)
+		svcs := r.applyQuota(r.tenantVector(fenced, tenantID, db, fence), tenantID, info)
 		svcs.Placement = service.StorePlacementShard
 		return svcs, nil
 	}
@@ -429,6 +450,12 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 			svcs.Placement = service.StorePlacementNode
 		}
 		return svcs, err
+	}
+
+	// Every barrier tenant but the system tenant keeps its databases in its
+	// own home store, never the shared one below.
+	if isolation == tenant.IsolationBarrier && tenantID != r.systemTenant {
+		return r.resolveHome(tenantID, db, info, managed)
 	}
 
 	// A database is a key-namespace layered over the shared service set, so
@@ -457,6 +484,67 @@ func (r *restServiceRegistry) resolve(tenantID, db string) (*DatabaseServices, e
 // the existence check reads this NODE's catalog, which a node other than the
 // one that created the database does not hold -- while the shared store
 // itself is replicated and reachable from every node.
+// resolveHome serves a barrier tenant's database from the tenant's home
+// store: on a standalone node the local home engines at the tenant's data root
+// under its own barrier, on a Raft node the tenant's home group. Each
+// database is a "<tenant>/<db>/" namespace of that one store, as on a volume
+// tenant's host. A node that wires neither fails closed: the tenant's data
+// never falls through to the shared store.
+//
+// The namespace cannot reach the tenant's identity records in the same
+// store: a tenant ID is a trust domain, which holds no ':' and no '/', so
+// every namespaced key has a '/' before any ':', and every identity record
+// key ("__sys:...") a ':' before any '/'.
+func (r *restServiceRegistry) resolveHome(tenantID, db string, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
+	if managed.notFound != nil && !r.implicitDatabase(db) {
+		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
+	}
+	if r.dbReg.GetOrDefault(db) == nil && !r.databaseExists(tenantID, db) {
+		return nil, &rest.DatabaseNotFoundError{TenantID: tenantID, Database: db}
+	}
+	ctx := context.Background()
+	var (
+		base      *DatabaseServices
+		placement service.StorePlacement
+		err       error
+	)
+	switch {
+	case r.homes != nil:
+		base, err = r.homes.Services(ctx, tenantID)
+		placement = service.StorePlacementNode
+	case r.raftBackend != nil:
+		base, err = r.raftBackend.Services(ctx, tenantID, database.TenantHomeName)
+		if errors.Is(err, ErrRaftDatabaseUnknown) {
+			err = &tenant.TenantHomeUnavailableError{TenantID: tenantID, Err: err}
+		}
+		placement = service.StorePlacementShard
+	default:
+		return nil, &rest.IsolationBackendUnavailableError{TenantID: tenantID, Isolation: string(tenant.IsolationBarrier)}
+	}
+	if err != nil {
+		return nil, err
+	}
+	fence, err := r.sharedStoreFence(tenantID, db, managed)
+	if err != nil {
+		return nil, err
+	}
+	svcs := r.applyQuota(r.tenantVector(r.applyComposite(base, tenantID, db, fence), tenantID, db, fence), tenantID, info)
+	svcs.Placement = placement
+	return svcs, nil
+}
+
+// tenantVector gives svcs, a fenced view of an isolated tenant's database,
+// the tenant's own vector store in the database's namespace, where the store
+// that serves the database has none. Without the per-tenant vector stores
+// the view keeps no vector service: it never borrows the node's.
+func (r *restServiceRegistry) tenantVector(svcs *DatabaseServices, tenantID, db string, fence databaseFence) *DatabaseServices {
+	if svcs.Vector != nil || r.vectors == nil {
+		return svcs
+	}
+	svcs.Vector = fence.apply(&DatabaseServices{Vector: r.vectors.Service(tenantID)}, tenant.ComposeNamespace(tenantID, db), true).Vector
+	return svcs
+}
+
 func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.TenantInfo, managed managedRecord) (*DatabaseServices, error) {
 	svcs := r.dbReg.GetOrDefault(db)
 	if svcs == nil {

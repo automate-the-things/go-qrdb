@@ -1329,8 +1329,11 @@ type Node struct {
 	// standalone boot built; its runtimes survive a system-scope recycle,
 	// so the rebuild wires the new move worker onto it.
 	standaloneTenantInfra *server.TenantInfra
-	openVolumes           *volume.OpenVolumes
-	volumePoolRows        []openedVolumePool
+	// tenantVectors is every isolated tenant's own vector store, built
+	// with the tenant infrastructure in either mode.
+	tenantVectors  *server.TenantVectors
+	openVolumes    *volume.OpenVolumes
+	volumePoolRows []openedVolumePool
 	// nodePoolBuiltIn: see nodeSealSubsystem.nodePoolBuiltIn.
 	nodePoolBuiltIn bool
 	// stopNodePoolRecord stops startNodePoolRecord's goroutine; nil when
@@ -2066,6 +2069,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 			n.tenantHostsHolder.Store(ti.Hosts)
 		}
 		n.standaloneTenantInfra = ti
+		n.tenantVectors = ti.Vectors
 		n.startTenantMoves(svcNode, ti, nil, pending.cfg.Raft.ReplicaID, pending.cfg)
 	} else if n.tenantHosts != nil && svcNode.Tenant != nil {
 		// A system-scope recycle rebuilt the tenant service; the runtimes
@@ -2757,6 +2761,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			n.tenantHostsHolder.Store(ti.Hosts)
 		}
 		n.raftBackend = ti.Raft
+		n.tenantVectors = ti.Vectors
 		// An isolated tenant's records live in its home group, a dedicated
 		// Raft group of its own; until it is attached they fail closed.
 		if ti.Raft != nil && !lifecycle.AttachTenantHomes(svcNode, ti.Raft) {
@@ -4944,6 +4949,13 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// only in Phase 1).
 	if n.raftBackend != nil {
 		allOpts = append(allOpts, server.WithRaftBackendFactory(n.raftBackend))
+	}
+	if n.tenantVectors != nil {
+		var homes *server.LocalHomeEngines
+		if n.standaloneTenantInfra != nil {
+			homes = n.standaloneTenantInfra.Homes
+		}
+		allOpts = append(allOpts, server.WithTenantHomes(homes, n.tenantVectors))
 	}
 
 	// Build and cache the scoped migration router used by Node.EnableEncryption.

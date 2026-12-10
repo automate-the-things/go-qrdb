@@ -3272,6 +3272,9 @@ func runStart(f *startFlags) (err error) {
 			if raftBackendReg != nil {
 				serverOpts = append(serverOpts, server.WithRaftBackendFactory(raftBackendReg))
 			}
+			if ti.Homes != nil || ti.Vectors != nil {
+				serverOpts = append(serverOpts, server.WithTenantHomes(ti.Homes, ti.Vectors))
+			}
 			if quotaAccountant != nil {
 				serverOpts = append(serverOpts, server.WithQuotaAccountant(quotaAccountant))
 			}

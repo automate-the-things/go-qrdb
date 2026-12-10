@@ -342,6 +342,8 @@ type serverOptions struct {
 	reclaimSweeper      *service.ReclaimSweeper
 	tenantHosts         *TenantHostRegistry
 	raftBackend         *RaftBackendFactory
+	homeEngines         *LocalHomeEngines
+	tenantVectors       *TenantVectors
 	quotaAccountant     *quota.Accountant
 	webUI               http.Handler
 	auditLogger         audit.AuditLogger
@@ -1208,6 +1210,18 @@ func WithTenantHostRegistry(reg *TenantHostRegistry) ServerOption {
 func WithRaftBackendFactory(f *RaftBackendFactory) ServerOption {
 	return func(o *serverOptions) {
 		o.raftBackend = f
+	}
+}
+
+// WithTenantHomes serves every barrier tenant's databases from its home store
+// and every isolated tenant's vectors from its own vector store: the local
+// home engines a standalone node builds (nil on a Raft node, whose homes are
+// the home groups of WithRaftBackendFactory) and the per-tenant vector stores
+// (TenantInfra.Homes and TenantInfra.Vectors).
+func WithTenantHomes(homes *LocalHomeEngines, vectors *TenantVectors) ServerOption {
+	return func(o *serverOptions) {
+		o.homeEngines = homes
+		o.tenantVectors = vectors
 	}
 }
 
@@ -2561,6 +2575,12 @@ func (s *Server) restRegistryOptions() []RESTRegistryOption {
 	}
 	if s.opts.raftBackend != nil {
 		regOpts = append(regOpts, withRaftBackendFactory(s.opts.raftBackend))
+	}
+	if s.opts.homeEngines != nil {
+		regOpts = append(regOpts, withLocalHomeEngines(s.opts.homeEngines))
+	}
+	if s.opts.tenantVectors != nil {
+		regOpts = append(regOpts, withTenantVectors(s.opts.tenantVectors))
 	}
 	if s.opts.quotaAccountant != nil {
 		regOpts = append(regOpts, withQuotaAccountant(s.opts.quotaAccountant))
