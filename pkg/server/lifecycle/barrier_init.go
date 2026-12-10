@@ -342,7 +342,9 @@ func runBarrierInitWatcher(n *Node, serves func(context.Context, clusterseal.Bar
 	if wiring, ok := n.Tenant.(tenant.BarrierInitDeliveryWiring); ok {
 		wiring.SetBarrierInitDelivery(watcherDelivery{watcher: w})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// The watcher stops with the node's work (StopWork), which shutdown
+	// ends before it closes the hosts the watcher reads through.
+	ctx, cancel := context.WithCancel(n.work.context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

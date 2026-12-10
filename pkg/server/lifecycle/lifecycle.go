@@ -912,6 +912,18 @@ func (n *Node) Stop(_ context.Context) error {
 	return firstErr
 }
 
+// StopWork cancels what the node runs on its own behalf -- the tenant admin
+// completions and the barrier-init watcher -- and waits for it to return.
+// Shutdown calls it before it closes the Raft hosts, so none of that work
+// goes on retrying reads and writes against a host that is closing; Stop
+// calls it again, which is a no-op. The work it cancels is retried state,
+// not durability: a pending admin record is completed at the tenant's next
+// barrier unseal or status read, and an init statement is delivered by the
+// next start's watcher.
+func (n *Node) StopWork() {
+	n.work.stop()
+}
+
 // BuildServices constructs all service-layer objects from the provided
 // already-initialised infrastructure. It does not open storage, create
 // listeners, or initialize the seal barrier — those responsibilities remain
