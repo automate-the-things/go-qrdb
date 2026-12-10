@@ -61,14 +61,17 @@ func raftTenantBootConfig(t *testing.T) TenantInfraConfig {
 		t.Fatalf("SealTenant(rauto): %v", err)
 	}
 
+	// The host and its multiplex WAL are wired as a node wires them.
+	host, mux := newRaftReattachHost(t)
 	return TenantInfraConfig{
+		MultiplexLogDB:       mux,
 		Ctx:                  ctx,
 		BarrierReg:           reg,
 		TenantSvc:            svc,
 		TenantLookup:         svc,
 		VolumePoolConfigured: true,
 		Logger:               reattachTestLogger(),
-		Host:                 newRaftReattachHost(t),
+		Host:                 host,
 		Manager:              mgr,
 		ReplicaID:            raftReattachReplicaID,
 		RaftAddr:             raftReattachRaftAddr,

@@ -543,8 +543,10 @@ func TestPlacementInfoSource_DedicatedWAL(t *testing.T) {
 	host, mux := newSharedTestHostWithMux(t)
 	reg := newVolumePooledRegistry(t)
 	fallback := newFakeRaftInfoSource()
+	// The shard really starts, so its data root is the registry's own
+	// tenant volume (as on a node), not the /pool stand-in.
 	src := &placementRaftInfoSource{store: store, localNodeID: "local:1", fallback: fallback,
-		timeout: placementResolveTimeout, localRootResolver: poolRootResolver}
+		timeout: placementResolveTimeout, localRootResolver: reg.LocalTenantDataRoot}
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
 		volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })

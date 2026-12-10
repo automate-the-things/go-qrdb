@@ -76,21 +76,36 @@ func newRaftReattachFixture(t *testing.T) (*tenant.TenantService, *seal.BarrierR
 
 // newRaftReattachHost builds a single-node, transport-less shared Host for
 // the reattach test.
-func newRaftReattachHost(t *testing.T) *quicraft.Host {
+func newRaftReattachHost(t *testing.T) (*quicraft.Host, *database.MultiplexLogDB) {
 	t.Helper()
 	dir := t.TempDir()
-	host, err := quicraft.NewHost(quicraftconfig.HostConfig{
+	cfg := quicraftconfig.HostConfig{
 		WALDir:        filepath.Join(dir, "wal"),
 		NodeHostDir:   filepath.Join(dir, "nodehost"),
 		RaftAddress:   raftReattachRaftAddr,
 		ListenAddress: raftReattachRaftAddr,
 		DeploymentID:  1,
-	}, quicraft.WithoutTransport(), quicraft.WithoutEncryption())
+	}
+	// The WAL is decided by database.NewRaftWAL, as on a node: a tenant's
+	// re-attached shard logs to its tenant-key WAL through the multiplex.
+	wal, err := database.NewRaftWAL(database.RaftWALConfig{
+		Dir:           cfg.WALDir,
+		SystemBarrier: newTestSystemBarrier(t).EpochBarrier(),
+	})
 	if err != nil {
+		t.Fatalf("NewRaftWAL: %v", err)
+	}
+	if wal.Multiplex == nil {
+		_ = wal.Close()
+		t.Fatal("a node with a system barrier must get the multiplex")
+	}
+	host, err := quicraft.NewHost(cfg, append([]quicraft.HostOption{quicraft.WithoutTransport()}, wal.Options...)...)
+	if err != nil {
+		_ = wal.Close()
 		t.Fatalf("NewHost: %v", err)
 	}
 	t.Cleanup(func() { _ = host.Close() })
-	return host
+	return host, wal.Multiplex
 }
 
 // TestReattachRaftTenants_AutoStartsShard_SelfStaysSealed verifies the boot
@@ -137,9 +152,10 @@ func TestReattachRaftTenants_AutoStartsShard_SelfStaysSealed(t *testing.T) {
 		t.Fatalf("SealTenant(rauto): %v", err)
 	}
 
-	host := newRaftReattachHost(t)
+	host, mux := newRaftReattachHost(t)
 	raftReg := NewRaftBackendFactoryFromManager(
-		host, raftReattachReplicaID, raftReattachRaftAddr, reg, mgr, reattachTestLogger())
+		host, raftReattachReplicaID, raftReattachRaftAddr, reg, mgr, reattachTestLogger(),
+		WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = raftReg.CloseAll() })
 
 	if err := reattachRaftTenants(ctx, svc, reg, raftReg, mgr, reattachTestLogger()); err != nil {
