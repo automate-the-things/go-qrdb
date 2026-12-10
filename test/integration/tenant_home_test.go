@@ -146,7 +146,7 @@ func TestTenantHome_RecordsLiveOnlyInTheHomeStore(t *testing.T) {
 
 			// The control: a shared tenant's user is in the system shard,
 			// found by the same exact-key probe the isolated tenants must fail.
-			onboardHomeTenant(t, n, "shared", tenant.IsolationPrefix)
+			onboardHomeTenant(t, n, "shared", tenant.IsolationBarrier)
 			shared := writeHomeRecords(t, n, "shared")
 			if found := systemShardHolds(t, n, shared); len(found) == 0 {
 				t.Fatalf("the probe found none of the shared tenant's records %v in the system shard; it cannot fail", shared.keys)
@@ -219,11 +219,10 @@ func homeNodeOptions() []qrdbnode.NodeOption {
 		qrdbnode.WithNoSyncWrites(),
 		qrdbnode.WithDefaultTenantEntitlements(&quota.Entitlements{
 			AllowedIsolationModes: []string{
-				quota.IsolationModePrefix, quota.IsolationModeBarrier,
+				quota.IsolationModeBarrier,
 				quota.IsolationModeVolume, quota.IsolationModeRaft,
 			},
 			AllowDedicatedRaft:        true,
-			AllowDedicatedWAL:         true,
 			AllowVolumeStorage:        true,
 			AllowSystemManagedBarrier: true,
 			AllowedVolumePools:        []string{"default"},

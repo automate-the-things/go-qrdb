@@ -81,7 +81,7 @@ func TestTenantCreate_WithoutAdmin_RefusedOnEveryTransport(t *testing.T) {
 				_, err := client.Tenants().CreateTenant(ctx, &transport.CreateTenantRequest{
 					ID:            id,
 					Name:          id,
-					IsolationType: transport.TenantIsolationPrefix,
+					IsolationType: transport.TenantIsolationBarrier,
 				})
 				var reqErr *transport.RequestError
 				if !errors.As(err, &reqErr) {
@@ -108,7 +108,7 @@ func TestTenantCreate_WithoutAdmin_RefusedOnEveryTransport(t *testing.T) {
 			t.Run(proto.name+"/cli", func(t *testing.T) {
 				id := fmt.Sprintf("noadm-cli-%s-%d", proto.name, time.Now().UnixNano())
 				out, err := runCLIProto(t, node, proto, "tenant", "create",
-					"--id", id, "--name", id, "--isolation-type", "prefix")
+					"--id", id, "--name", id, "--isolation-type", "barrier")
 				if err == nil {
 					t.Fatalf("[%s] CLI create without a first admin succeeded: %s", proto.name, out)
 				}

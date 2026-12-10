@@ -335,17 +335,20 @@ type serverOptions struct {
 	// collectionSweepLeader reports whether this node leads the system
 	// shard; see WithCollectionSweepLeader. Nil means a single node.
 	collectionSweepLeader func() bool
-	keyspaceReclaim       *service.KeyspaceReclaimService
-	reclaimSweeper        *service.ReclaimSweeper
-	tenantHosts           *TenantHostRegistry
-	raftBackend           *RaftBackendFactory
-	quotaAccountant       *quota.Accountant
-	webUI                 http.Handler
-	auditLogger           audit.AuditLogger
-	replicatedAudit       *service.OptInAuditLogger
-	authFactorSvc         service.AuthFactorServicer
-	userAuthFactorSvc     service.UserAuthFactorServicer
-	soAuthenticator       *auth.SOAuthenticator
+	// collectionWorkHomes resolves the home stores barrier tenants'
+	// collection work journals live in; see WithCollectionWorkHomes.
+	collectionWorkHomes tenant.StoreResolver
+	keyspaceReclaim     *service.KeyspaceReclaimService
+	reclaimSweeper      *service.ReclaimSweeper
+	tenantHosts         *TenantHostRegistry
+	raftBackend         *RaftBackendFactory
+	quotaAccountant     *quota.Accountant
+	webUI               http.Handler
+	auditLogger         audit.AuditLogger
+	replicatedAudit     *service.OptInAuditLogger
+	authFactorSvc       service.AuthFactorServicer
+	userAuthFactorSvc   service.UserAuthFactorServicer
+	soAuthenticator     *auth.SOAuthenticator
 
 	// strategyRegistry is the canonical name→factory lookup for sealing
 	// strategies. qrdb provides a default registry pre-populated with
@@ -2570,6 +2573,9 @@ func (s *Server) restRegistryOptions() []RESTRegistryOption {
 	}
 	if admitter := s.streamAdmitter(); admitter != nil {
 		regOpts = append(regOpts, withStreamAdmitter(admitter))
+	}
+	if homes := s.collectionWorkHomes(); homes != nil {
+		regOpts = append(regOpts, withCollectionWorkHomes(homes))
 	}
 	return regOpts
 }

@@ -646,7 +646,7 @@ func TestProvisionTenant_CreatesTenantAdminAndBindsCert(t *testing.T) {
 		// cert-mode provisioning for one of those takes the pending-admin
 		// path (provisionPendingAdmin) and creates no role or user at all --
 		// covered by its own tests. This test is about the direct path.
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: roles,
@@ -662,7 +662,7 @@ func TestProvisionTenant_CreatesTenantAdminAndBindsCert(t *testing.T) {
 		t.Fatalf("tenant createCalls = %d, want 1", len(tenants.createCalls))
 	}
 	tc := tenants.createCalls[0]
-	if tc.id != "acme" || tc.name != "Acme Corp" || tc.isolationType != tenant.IsolationPrefix {
+	if tc.id != "acme" || tc.name != "Acme Corp" || tc.isolationType != tenant.IsolationBarrier {
 		t.Errorf("tenant create = %+v, want acme/Acme Corp/prefix", tc)
 	}
 
@@ -732,9 +732,9 @@ func TestProvisionTenant_ReportsTheCommittedTenantRecord(t *testing.T) {
 		existing  bool
 		wantNil   bool
 	}{
-		{name: "direct admin", isolation: tenant.IsolationPrefix},
+		{name: "direct admin", isolation: tenant.IsolationBarrier},
 		{name: "pending admin", isolation: tenant.IsolationBarrier},
-		{name: "re-run on an existing tenant", isolation: tenant.IsolationPrefix, existing: true, wantNil: true},
+		{name: "re-run on an existing tenant", isolation: tenant.IsolationBarrier, existing: true, wantNil: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
@@ -806,7 +806,7 @@ func TestProvisionTenant_CSRSignPathKeepsAdminKey(t *testing.T) {
 
 	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -1334,7 +1334,7 @@ func TestProvisionTenant_TenantCreateErrorWrapped(t *testing.T) {
 	sentinel := errors.New("not leader")
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{createErr: sentinel}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -1362,7 +1362,7 @@ func TestProvisionTenant_IdempotentReRun(t *testing.T) {
 
 	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: roles,
@@ -1401,7 +1401,7 @@ func TestProvisionTenant_RoleIDCollisionVerifiedIdempotent(t *testing.T) {
 
 	if _, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: roles,
@@ -1428,7 +1428,7 @@ func TestProvisionTenant_RoleCollisionMismatchFails(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 				TenantID:    "acme",
-				Isolation:   tenant.IsolationPrefix,
+				Isolation:   tenant.IsolationBarrier,
 				AdminCSRPEM: validAdminCSR(t),
 			}, Dependencies{
 				Tenants: &fakeTenants{createAlreadyErr: true}, Users: &fakeUsers{exists: true}, Roles: tc.roles,
@@ -1809,7 +1809,7 @@ func TestEnrollAdminCert_SignerError(t *testing.T) {
 	signer := &fakeSignerErr{err: sentinel}
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -1833,7 +1833,7 @@ func TestEnrollAdminCert_SignerReturnsEmptyCert(t *testing.T) {
 	signer := &fakeSignerEmpty{}
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -1855,7 +1855,7 @@ func TestEnrollAdminCert_BinderError(t *testing.T) {
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
@@ -1884,7 +1884,7 @@ func TestSPKIThumbprintFromCertPEM_BadDER(t *testing.T) {
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},

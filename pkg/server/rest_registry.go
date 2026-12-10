@@ -53,8 +53,8 @@ var errNotDedicatedDatabaseBarrier = errors.New("server: database has no dedicat
 //     pair — receives a namespace-prefixed service set so that each database's
 //     keys are physically separated under the shared Raft state machine.
 //
-// Both IsolationBarrier and IsolationPrefix modes use namespace prefixing for
-// keyspace separation. The difference is that IsolationBarrier additionally
+// IsolationBarrier uses namespace prefixing for keyspace separation, like the
+// system tenant's untyped record. IsolationBarrier additionally
 // validates the per-tenant cryptographic barrier (when the seal subsystem is
 // configured). The IsolationType name reflects what the admin is configuring
 // from their perspective.
@@ -120,6 +120,19 @@ type restServiceRegistry struct {
 	// withSQLiteAdmission). nil when the tenant service checks no
 	// entitlements, provides no quotas or records no usage.
 	sqliteAdm *sqliteAdmission
+
+	// workHomes resolves a barrier tenant's home store, where its collection
+	// work journal lives (see sharedStoreJournal). nil when the server wires
+	// no tenant homes; a barrier tenant's journal then fails closed.
+	workHomes tenant.StoreResolver
+}
+
+// withCollectionWorkHomes sets the resolver of the tenant home stores
+// barrier tenants' collection work journals live in.
+func withCollectionWorkHomes(homes tenant.StoreResolver) RESTRegistryOption {
+	return func(r *restServiceRegistry) {
+		r.workHomes = homes
+	}
 }
 
 // withClusterSealRegistry makes the registry enforce cluster seals; see
@@ -462,7 +475,7 @@ func (r *restServiceRegistry) resolveShared(tenantID, db string, info *tenant.Te
 	if err != nil {
 		return nil, err
 	}
-	out := r.applyQuota(r.applyComposite(svcs, tenantID, db, fence), tenantID, info)
+	out := r.applyQuota(r.applyCompositeJournal(svcs, tenantID, db, fence, r.sharedStoreJournal(svcs, tenantID, info)), tenantID, info)
 	out.Placement = service.StorePlacementShared
 	return out, nil
 }
@@ -859,14 +872,33 @@ func (r *restServiceRegistry) checkTenantBarrier(tenantID string) error {
 // built over the guarded views, every collection write carries the fence
 // guard too.
 func (r *restServiceRegistry) applyComposite(svcs *DatabaseServices, tenantID, db string, fence databaseFence) *DatabaseServices {
+	return r.applyCompositeJournal(svcs, tenantID, db, fence, collectionJournalFor(svcs, tenantID))
+}
+
+// applyCompositeJournal is applyComposite with the collection work journal
+// named by the caller: the shared-store path journals a barrier tenant's
+// collection work in its home store (sharedStoreJournal).
+func (r *restServiceRegistry) applyCompositeJournal(svcs *DatabaseServices, tenantID, db string, fence databaseFence, journal service.CollectionWorkJournal) *DatabaseServices {
 	prefix := tenant.ComposeNamespace(tenantID, db)
 	out := fence.apply(svcs, prefix, true)
 	nameView(out, db)
 	if svcs.Watch != nil {
 		out.Watch = newNamespacedWatchService(svcs.Watch, prefix)
 	}
-	out.Collection = r.collections.getOrBuild(svcs, out, tenantID, db, fence.guard)
+	out.Collection = r.collections.getOrBuild(svcs, out, tenantID, db, fence.guard, journal)
 	return out
+}
+
+// sharedStoreJournal is the collection work journal of tenantID's database
+// served from the shared bundle src. A barrier tenant's journal is its home
+// store (row 1729 slice 3): no tenant's work entry is written to the system
+// shard. Only the system tenant, which has no home yet (slice 6), journals
+// in src.
+func (r *restServiceRegistry) sharedStoreJournal(src *DatabaseServices, tenantID string, info *tenant.TenantInfo) service.CollectionWorkJournal {
+	if info == nil || info.EffectiveIsolationType() != tenant.IsolationBarrier {
+		return collectionJournalFor(src, tenantID)
+	}
+	return &homeCollectionWorkJournal{homes: r.workHomes, tenant: tenantID}
 }
 
 // nameView names a database's view after the database it serves. The view

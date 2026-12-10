@@ -36,7 +36,7 @@ func retiredMCPTenants(t *testing.T, ids ...string) tenant.TenantServicer {
 	}
 	ctx := context.Background()
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 			t.Fatal(err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {

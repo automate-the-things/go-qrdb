@@ -16,9 +16,10 @@ import (
 // release still knows.
 const noIsolatedStoreType = "shared"
 
-// noIsolatedStoreRefusal is the text of tenant.NoIsolatedStoreError the
-// daemon answers a refused create with.
-const noIsolatedStoreRefusal = "which has no isolated store"
+// noIsolatedStoreRefusal is the text of tenant.InvalidIsolationTypeError
+// the daemon answers a refused create with: the type is checked before
+// admission, so a type no store backs is refused as invalid.
+const noIsolatedStoreRefusal = "invalid isolation type"
 
 // systemManagedBarrierYAML is the daemon config for a system-managed
 // (auto-unseal) barrier tenant, the isolated type the admitted creates
@@ -114,7 +115,7 @@ func assertFloorAdmitsOnlyIsolatedStores(t *testing.T, driver *multiProtoNode, a
 		t.Fatalf("[%s] tenant create %s (isolation=%s) succeeded under the strict floor; want refusal\noutput: %s", proto.name, refused, noIsolatedStoreType, out)
 	}
 	if !strings.Contains(out, noIsolatedStoreRefusal) {
-		t.Fatalf("[%s] tenant create %s refused without the no-isolated-store error: %v\noutput: %s", proto.name, refused, err, out)
+		t.Fatalf("[%s] tenant create %s refused without the invalid-isolation-type error: %v\noutput: %s", proto.name, refused, err, out)
 	}
 
 	// An isolated tenant: admitted, and every node serves its record.

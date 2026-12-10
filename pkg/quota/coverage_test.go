@@ -26,8 +26,8 @@ import (
 
 // TestEntitlements_AllowsIsolation covers membership and absence.
 func TestEntitlements_AllowsIsolation(t *testing.T) {
-	e := &Entitlements{AllowedIsolationModes: []string{IsolationModePrefix, IsolationModeVolume}}
-	if !e.AllowsIsolation(IsolationModePrefix) {
+	e := &Entitlements{AllowedIsolationModes: []string{IsolationModeBarrier, IsolationModeVolume}}
+	if !e.AllowsIsolation(IsolationModeBarrier) {
 		t.Errorf("AllowsIsolation(prefix) = false, want true")
 	}
 	if !e.AllowsIsolation(IsolationModeVolume) {
@@ -45,9 +45,8 @@ func TestEntitlements_AllowsFeature(t *testing.T) {
 		AllowDedicatedRaft:        true,
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
-		AllowDedicatedWAL:         true,
 	}
-	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier, FeatureDedicatedWAL} {
+	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier} {
 		if !e.AllowsFeature(f) {
 			t.Errorf("AllowsFeature(%q) = false, want true", f)
 		}
@@ -57,7 +56,7 @@ func TestEntitlements_AllowsFeature(t *testing.T) {
 	}
 
 	denied := &Entitlements{}
-	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier, FeatureDedicatedWAL} {
+	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier} {
 		if denied.AllowsFeature(f) {
 			t.Errorf("AllowsFeature(%q) on zero-value = true, want false", f)
 		}
@@ -67,7 +66,7 @@ func TestEntitlements_AllowsFeature(t *testing.T) {
 // TestDefaultEntitlements returns prefix-only entitlements as a fresh value.
 func TestDefaultEntitlements(t *testing.T) {
 	d := DefaultEntitlements()
-	if !d.AllowsIsolation(IsolationModePrefix) {
+	if !d.AllowsIsolation(IsolationModeBarrier) {
 		t.Fatalf("default must allow prefix isolation")
 	}
 	if d.AllowsIsolation(IsolationModeVolume) || d.AllowsIsolation(IsolationModeRaft) {

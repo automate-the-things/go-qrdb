@@ -351,7 +351,7 @@ func existingDirs(candidates ...string) []string {
 }
 
 // externalPebbleWAL returns the storage.wal_dir the system Pebble store under
-// dataDir was opened with (lifecycle.NewLocalStorage), or "" when its WAL
+// dataDir was opened with (localengine.NewStorage), or "" when its WAL
 // lives in the store directory: wal_dir unset, or naming that directory.
 func externalPebbleWAL(cfg *qrdbconfig.Config, dataDir string) string {
 	if cfg == nil || cfg.Storage.WALDir == "" {

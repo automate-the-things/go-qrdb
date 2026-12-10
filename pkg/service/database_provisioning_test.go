@@ -49,8 +49,8 @@ func TestProvisioningPermissions(t *testing.T) {
 		isolation tenant.IsolationType
 		want      []permission.Permission
 	}{
-		{"shared pebble", database.BackendPebble, tenant.IsolationPrefix, nil},
-		{"raft backend", database.BackendRaft, tenant.IsolationPrefix, []permission.Permission{permission.DatabasesCreateRaft}},
+		{"shared pebble", database.BackendPebble, tenant.IsolationBarrier, nil},
+		{"raft backend", database.BackendRaft, tenant.IsolationBarrier, []permission.Permission{permission.DatabasesCreateRaft}},
 		{"volume tenant", database.BackendPebble, tenant.IsolationVolume, []permission.Permission{permission.DatabasesCreateVolume}},
 		{"raft tenant", database.BackendMemory, tenant.IsolationRaft, []permission.Permission{permission.DatabasesCreateRaft}},
 		{"raft backend, raft tenant", database.BackendRaft, tenant.IsolationRaft, []permission.Permission{permission.DatabasesCreateRaft}},
@@ -131,7 +131,7 @@ func TestProvisioningAuthorizedDatabaseService_RefusesBeforeCreating(t *testing.
 func TestProvisioningAuthorizedDatabaseService_Passes(t *testing.T) {
 	inner := &provisionCreates{}
 	authz := &provisionDeny{}
-	svc := NewProvisioningAuthorizedDatabaseService(inner, authz, provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}}, nil)
+	svc := NewProvisioningAuthorizedDatabaseService(inner, authz, provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}}, nil)
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 
 	if _, err := svc.CreateForTenant(ctx, database.DatabaseConfig{Name: "plain", Backend: database.BackendPebble}); err != nil {
@@ -166,7 +166,7 @@ func TestProvisioningAuthorizedDatabaseService_ChecksResolvedDefaults(t *testing
 		}
 		return cfg
 	}
-	prefix := provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}}
+	prefix := provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}}
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 
 	inner := &provisionCreates{}
@@ -1007,7 +1007,7 @@ func TestCreateForTenant_Defaults_RaftBackendEntitled(t *testing.T) {
 	}}
 	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 10}}
 	d := database.Defaults{Backend: database.BackendRaft, RaftClusterMode: database.RaftLocal}
-	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}
+	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}
 	svc := newDefaultsDatabaseService(t, d, prefix, ent, f)
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 
@@ -1039,7 +1039,7 @@ func newSystemDefaultsDatabaseService(t *testing.T, d database.Defaults) Databas
 func TestCreate_Defaults_RaftTopologyResolvedFirst(t *testing.T) {
 	raftDefault := database.Defaults{Backend: database.BackendRaft}
 	distributed := database.Defaults{Backend: database.BackendRaft, RaftClusterMode: database.RaftDistributed}
-	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}
+	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}
 	paths := []struct {
 		name   string
 		create func(t *testing.T, d database.Defaults, cfg database.DatabaseConfig) (*database.DatabaseInfo, error)
@@ -1094,67 +1094,38 @@ func TestCreate_Defaults_RaftTopologyResolvedFirst(t *testing.T) {
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// TestCreateForTenant_DedicatedWAL_Persisted verifies the per-tenant-KEY WAL
-// opt-in is honored for a dedicated-raft database when both the entitlement and
-// the MaxDedicatedWALGroups quota permit it: the flag is persisted and the
-// counter is reserved.
-func TestCreateForTenant_DedicatedWAL_Persisted(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+// TestCreateForTenant_DedicatedWAL_RaftAlwaysRecorded: every tenant raft
+// database's log is on a WAL under the tenant's key (row 1729), so the record
+// carries DedicatedWAL without any opt-in, entitlement or quota.
+func TestCreateForTenant_DedicatedWAL_RaftAlwaysRecorded(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
-	cfg.DedicatedWAL = true
+	cfg := testDBConfig("app") // no DedicatedWAL request
 	got, err := svc.CreateForTenant(ctx, cfg)
 	if err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
 	if !got.DedicatedWAL {
-		t.Errorf("persisted DedicatedWAL = false, want true")
-	}
-	if f.incWAL != 1 {
-		t.Errorf("dedicated-WAL increment = %d, want 1", f.incWAL)
+		t.Errorf("raft database DedicatedWAL = false, want true: every tenant raft group's log is on its tenant-key WAL")
 	}
 }
 
-// TestCreateForTenant_DedicatedWAL_OverQuota rejects an opt-in that would exceed
-// MaxDedicatedWALGroups and reserves nothing (the gate fires before the raft
-// reservation block).
-func TestCreateForTenant_DedicatedWAL_OverQuota(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{
-		MaxTotalReplicas:          10,
-		MaxDedicatedWALGroups:     1,
-		CurrentDedicatedWALGroups: 1,
-	}}
-	svc := newReplicaDatabaseService(t, raftTenant(t), f)
-	ctx := tenant.WithTenantID(context.Background(), "rt")
-
-	cfg := testDBConfig("app")
-	cfg.DedicatedWAL = true
-	_, err := svc.CreateForTenant(ctx, cfg)
-	var exceeded *quota.ExceededError
-	if !errors.As(err, &exceeded) {
-		t.Fatalf("CreateForTenant error = %v, want *quota.ExceededError", err)
-	}
-	if exceeded.Resource != quota.ResourceDedicatedWALGroups {
-		t.Errorf("ExceededError.Resource = %v, want ResourceDedicatedWALGroups", exceeded.Resource)
-	}
-	if f.incWAL != 0 || f.incRaft != 0 {
-		t.Errorf("an over-quota opt-in must reserve nothing; incWAL=%d incRaft=%d", f.incWAL, f.incRaft)
-	}
-}
-
-// TestCreateForTenant_DedicatedWAL_EntitlementRejected rejects an opt-in when the
-// tenant's plan permits dedicated raft but not the dedicated_wal feature.
-func TestCreateForTenant_DedicatedWAL_EntitlementRejected(t *testing.T) {
+// TestCreateForTenant_DedicatedWAL_NoEntitlementAsked: the tenant-key WAL is
+// not a plan feature any more, so a create never asks the entitlement checker
+// for "dedicated_wal", even when the caller still sets the old flag.
+func TestCreateForTenant_DedicatedWAL_NoEntitlementAsked(t *testing.T) {
 	dataDir := t.TempDir()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	mgr := claimingManager(t, logger, dataDir)
 	t.Cleanup(func() { _ = mgr.Close() })
 
+	var asked []string
 	entChecker := &mockEntitlementChecker{
 		featureFn: func(_ context.Context, tenantID, feature string) error {
-			if feature == quota.FeatureDedicatedWAL {
+			asked = append(asked, feature)
+			if feature == "dedicated_wal" {
 				return &quota.EntitlementError{TenantID: tenantID, Feature: feature}
 			}
 			return nil
@@ -1165,22 +1136,26 @@ func TestCreateForTenant_DedicatedWAL_EntitlementRejected(t *testing.T) {
 
 	cfg := raftDBConfig("dedicated")
 	cfg.DedicatedWAL = true
-	_, err := svc.CreateForTenant(ctx, cfg)
-	var entErr *quota.EntitlementError
-	if !errors.As(err, &entErr) {
-		t.Fatalf("CreateForTenant error = %v, want *quota.EntitlementError", err)
+	got, err := svc.CreateForTenant(ctx, cfg)
+	if err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
 	}
-	if entErr.Feature != quota.FeatureDedicatedWAL {
-		t.Errorf("EntitlementError.Feature = %q, want %q", entErr.Feature, quota.FeatureDedicatedWAL)
+	if !got.DedicatedWAL {
+		t.Errorf("raft database DedicatedWAL = false, want true")
+	}
+	for _, f := range asked {
+		if f == "dedicated_wal" {
+			t.Errorf("entitlement checker asked for %q; the tenant-key WAL is not an entitlement", f)
+		}
 	}
 }
 
-// TestCreateForTenant_DedicatedWAL_NonRaftCleared verifies that a dedicated-WAL
-// opt-in on a non-raft backend is silently cleared (never persisted or metered).
+// TestCreateForTenant_DedicatedWAL_NonRaftCleared: the flag records where a
+// Raft log lives, so a non-raft database never carries it, even on request.
 func TestCreateForTenant_DedicatedWAL_NonRaftCleared(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxDedicatedWALGroups: 5}}
-	// A prefix tenant so the IsolationRaft backend-forcing path does not run.
-	info := &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationPrefix}
+	f := &fakeReplicaQuota{q: &quota.Quotas{}}
+	// A barrier tenant so the IsolationRaft backend-forcing path does not run.
+	info := &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationBarrier}
 	svc := newReplicaDatabaseService(t, info, f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
@@ -1193,28 +1168,24 @@ func TestCreateForTenant_DedicatedWAL_NonRaftCleared(t *testing.T) {
 	if got.DedicatedWAL {
 		t.Errorf("non-raft DedicatedWAL must be cleared, got true")
 	}
-	if f.incWAL != 0 {
-		t.Errorf("non-raft opt-in must not reserve the dedicated-WAL counter; incWAL=%d", f.incWAL)
-	}
 }
 
-// TestCreateForTenant_DedicatedWAL_CounterRoundTrip verifies the dedicated-WAL
-// counter is reserved on create and released on drop.
-func TestCreateForTenant_DedicatedWAL_CounterRoundTrip(t *testing.T) {
-	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+// TestCreateForTenant_DedicatedWAL_DropReleasesOnlyRaftCounters: with no
+// dedicated-WAL quota, a raft database's create/drop moves only the raft-group
+// counter, in balance.
+func TestCreateForTenant_DedicatedWAL_DropReleasesOnlyRaftCounters(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10}}
 	svc := newReplicaDatabaseService(t, raftTenant(t), f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 
-	cfg := testDBConfig("app")
-	cfg.DedicatedWAL = true
-	if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("app")); err != nil {
 		t.Fatalf("CreateForTenant: %v", err)
 	}
 	if err := svc.DropForTenant(ctx, "app"); err != nil {
 		t.Fatalf("DropForTenant: %v", err)
 	}
-	if f.incWAL != 1 || f.decWAL != 1 {
-		t.Errorf("dedicated-WAL counter round-trip: inc=%d dec=%d, want 1/1", f.incWAL, f.decWAL)
+	if f.incRaft != f.decRaft {
+		t.Errorf("raft-group counter round-trip: inc=%d dec=%d, want equal", f.incRaft, f.decRaft)
 	}
 }
 

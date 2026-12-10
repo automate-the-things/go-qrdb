@@ -38,7 +38,7 @@ type Checker interface {
 // to everything.
 type EntitlementChecker interface {
 	// CheckIsolation returns nil if the tenant is entitled to the given
-	// isolation mode (e.g. "prefix", "barrier", "volume", "raft"), or an
+	// isolation mode (e.g. "barrier", "volume", "raft"), or an
 	// *EntitlementError when the mode is not permitted by the tenant's plan.
 	CheckIsolation(ctx context.Context, tenantID string, mode string) error
 

@@ -162,7 +162,7 @@ func TestRaftBackendFactory_ColdDedicatedDatabaseIsDroppable(t *testing.T) {
 	allocVal, _ := testVolumeAllocators.Load(reg)
 	tenants, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, volTestLogger(),
 		tenant.WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+			AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 			AllowDedicatedRaft:    true,
 			AllowedVolumePools:    []string{"default"},
 		}),

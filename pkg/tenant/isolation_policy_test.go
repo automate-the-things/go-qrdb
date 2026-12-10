@@ -176,7 +176,7 @@ func TestTenantService_SetClusterIsolationPolicy_PersistsAcrossNewServiceInstanc
 }
 
 // ---------------------------------------------------------------------------
-// The policy governs isolated tenants only: a shared tenant is never refused
+// Only a tenant with an isolated store is admitted, under any policy
 // ---------------------------------------------------------------------------
 
 func TestTenantService_CreateTenant_SharedRefusedUnderStrictFloor(t *testing.T) {
@@ -186,21 +186,27 @@ func TestTenantService_CreateTenant_SharedRefusedUnderStrictFloor(t *testing.T) 
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
-	var refused *NoIsolatedStoreError
-	if !errors.As(err, &refused) {
-		t.Fatalf("CreateTenant(prefix) under a strict floor = %v, want *NoIsolatedStoreError", err)
+	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
+	if err != nil {
+		t.Fatalf("CreateTenant(barrier) under a strict floor = %v, want nil", err)
 	}
-	if refused.TenantID != "acme" || refused.IsolationType != IsolationPrefix {
-		t.Fatalf("refusal = %+v, want acme/prefix", refused)
+	if info.EffectiveIsolationType() != IsolationBarrier {
+		t.Fatalf("isolation type = %q, want barrier", info.EffectiveIsolationType())
 	}
-	if _, err := svc.GetTenant(ctx, "acme"); !errors.Is(err, ErrTenantNotFound) {
+
+	// A type with no isolated store is refused before any side effect.
+	_, err = svc.CreateTenant(ctx, "shared", "Shared", IsolationType("shared"), testFirstAdmin())
+	var invalid *InvalidIsolationTypeError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("CreateTenant(shared) under a strict floor = %v, want *InvalidIsolationTypeError", err)
+	}
+	if _, err := svc.GetTenant(ctx, "shared"); !errors.Is(err, ErrTenantNotFound) {
 		t.Fatalf("GetTenant after refusal = %v, want ErrTenantNotFound", err)
 	}
 }
 
 // TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor: first boot
-// creates the system tenant as a prefix tenant, the only type CreateTenant
+// creates the system tenant with no isolation type, the only one CreateTenant
 // allows it, after a FIPS 140-3 node has set the strict floor. S2 must not
 // refuse it, on the first boot or on a restart.
 func TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T) {
@@ -210,10 +216,10 @@ func TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(system) under a strict floor = %v, want success", err)
 	}
-	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationPrefix, testFirstAdmin()); !errors.Is(err, ErrTenantAlreadyExists) {
+	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationBarrier, testFirstAdmin()); !errors.Is(err, ErrTenantAlreadyExists) {
 		t.Fatalf("second CreateTenant(system) = %v, want ErrTenantAlreadyExists", err)
 	}
 }
@@ -221,16 +227,27 @@ func TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T
 func TestTenantService_CreateTenant_SharedRefusedWithExplicitIsolationPolicy(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
-	var refused *NoIsolatedStoreError
-	if !errors.As(err, &refused) {
-		t.Fatalf("CreateTenant(prefix, isolation_policy=strict) = %v, want *NoIsolatedStoreError", err)
+	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
+	if err != nil {
+		t.Fatalf("CreateTenant(barrier, isolation_policy=strict) = %v, want nil", err)
+	}
+	if info.IsolationPolicy != TenantIsolationPolicyStrict {
+		t.Fatalf("IsolationPolicy = %q, want strict", info.IsolationPolicy)
+	}
+
+	_, err = svc.CreateTenant(ctx, "shared", "Shared", IsolationType("shared"), WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
+	var invalid *InvalidIsolationTypeError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("CreateTenant(shared, isolation_policy=strict) = %v, want *InvalidIsolationTypeError", err)
+	}
+	if _, err := svc.GetTenant(ctx, "shared"); !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("GetTenant after refusal = %v, want ErrTenantNotFound", err)
 	}
 }
 
 func TestTenantService_CreateTenant_InvalidIsolationPolicyRefused(t *testing.T) {
 	svc, _ := newTestService(t)
-	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, WithIsolationPolicy("bogus"), testFirstAdmin())
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, WithIsolationPolicy("bogus"), testFirstAdmin())
 	var invalid *InvalidIsolationPolicyError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("CreateTenant(bogus policy) = %v, want *InvalidIsolationPolicyError", err)
@@ -306,23 +323,26 @@ func TestTenantService_SetClusterIsolationPolicy_StrictOverExistingIsolatedTenan
 	}
 }
 
-func TestTenantService_UpdateTenant_IsolationPolicy_SharedTenantRefused(t *testing.T) {
+// TestTenantService_UpdateTenant_IsolationType_SharedTypeRefused: a tenant
+// cannot be changed to a type without an isolated store, and the refused
+// patch is not applied.
+func TestTenantService_UpdateTenant_IsolationType_SharedTypeRefused(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	_, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationPolicy: TenantIsolationPolicyStrict})
-	var refused *NoIsolatedStoreError
-	if !errors.As(err, &refused) {
-		t.Fatalf("UpdateTenant(prefix tenant, isolation_policy=strict) = %v, want *NoIsolatedStoreError", err)
+	_, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationType: IsolationType("shared"), IsolationPolicy: TenantIsolationPolicyStrict})
+	var invalidType *InvalidIsolationTypeError
+	if !errors.As(err, &invalidType) {
+		t.Fatalf("UpdateTenant(isolation_type=shared, isolation_policy=strict) = %v, want *InvalidIsolationTypeError", err)
 	}
 	info, err := svc.GetTenant(ctx, "acme")
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if info.IsolationPolicy == TenantIsolationPolicyStrict {
-		t.Fatal("refused patch was applied: IsolationPolicy = strict")
+	if info.EffectiveIsolationType() != IsolationBarrier || info.IsolationPolicy == TenantIsolationPolicyStrict {
+		t.Fatalf("refused patch was applied: isolation type %q, policy %q", info.EffectiveIsolationType(), info.IsolationPolicy)
 	}
 	_, err = svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationPolicy: "bogus"})
 	var invalid *InvalidIsolationPolicyError
@@ -333,27 +353,30 @@ func TestTenantService_UpdateTenant_IsolationPolicy_SharedTenantRefused(t *testi
 
 // TestTenantService_SetClusterIsolationPolicy_StrictRefusedOverSharedTenant:
 // the strict floor admits only tenants with an isolated store, so raising
-// it over a stored shared-store tenant is refused and the floor stays put;
-// the system tenant does not block it (row 1729 slice 6 isolates it).
+// it over a stored tenant record without one is refused and the floor stays
+// put; the system tenant does not block it (row 1729 slice 6 isolates it).
 func TestTenantService_SetClusterIsolationPolicy_StrictRefusedOverSharedTenant(t *testing.T) {
 	ctx := WithInternalCall(context.Background())
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(system): %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant(acme): %v", err)
+	// No create makes a tenant without an isolated store, so the record is
+	// stored directly.
+	record := `{"id":"acme","name":"Acme","isolation_type":"shared"}`
+	if err := svc.store.Put(ctx, metadataPrefix+"acme", []byte(record)); err != nil {
+		t.Fatalf("store acme record: %v", err)
 	}
 	err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict)
 	var refused *NoIsolatedStoreError
-	if !errors.As(err, &refused) || refused.TenantID != "acme" {
-		t.Fatalf("SetClusterIsolationPolicy(strict) over a prefix tenant = %v, want *NoIsolatedStoreError for acme", err)
+	if !errors.As(err, &refused) || refused.TenantID != "acme" || refused.IsolationType != IsolationType("shared") {
+		t.Fatalf("SetClusterIsolationPolicy(strict) over a shared-store record = %v, want *NoIsolatedStoreError for acme/shared", err)
 	}
 	if floor, err := svc.ClusterIsolationPolicy(ctx); err != nil || floor == ClusterIsolationPolicyStrict {
 		t.Fatalf("floor after refusal = %q, %v; want not strict", floor, err)
 	}
-	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
-		t.Fatalf("DeleteTenant(acme): %v", err)
+	if err := svc.store.Delete(ctx, metadataPrefix+"acme"); err != nil {
+		t.Fatalf("remove acme record: %v", err)
 	}
 	if err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
 		t.Fatalf("SetClusterIsolationPolicy(strict) with only the system tenant = %v, want nil", err)
@@ -361,36 +384,30 @@ func TestTenantService_SetClusterIsolationPolicy_StrictRefusedOverSharedTenant(t
 }
 
 // TestRefusesSharedStore pins the admission rule: isolated types are always
-// admitted; a type without an isolated store is refused under a strict
-// policy, except the system tenant while the shared type is still the
-// default (row 1729 slices 1 and 6 remove it), and always once it is not.
+// admitted, and a type without an isolated store is always refused, except
+// for the system tenant until row 1729 slice 6 gives it a home store.
 func TestRefusesSharedStore(t *testing.T) {
 	for _, typ := range []IsolationType{IsolationBarrier, IsolationVolume, IsolationRaft} {
-		for _, strict := range []bool{false, true} {
-			if RefusesSharedStore("acme", typ, strict) {
-				t.Errorf("RefusesSharedStore(acme, %q, %v) = true, want false", typ, strict)
+		for _, id := range []string{"acme", tenantid.System} {
+			if RefusesSharedStore(id, typ) {
+				t.Errorf("RefusesSharedStore(%s, %q) = true, want false", id, typ)
 			}
 		}
 	}
-	if !RefusesSharedStore("acme", IsolationPrefix, true) {
-		t.Error("RefusesSharedStore(acme, prefix, strict) = false, want true")
+	for _, typ := range []IsolationType{"", "shared", "bogus"} {
+		if !RefusesSharedStore("acme", typ) {
+			t.Errorf("RefusesSharedStore(acme, %q) = false, want true", typ)
+		}
 	}
-	if !RefusesSharedStore("acme", IsolationType("bogus"), true) {
-		t.Error("RefusesSharedStore(acme, bogus, strict) = false, want true")
-	}
-	remains := sharedStoreTypeRemains()
-	if got := RefusesSharedStore("acme", IsolationPrefix, false); got == remains {
-		t.Errorf("RefusesSharedStore(acme, prefix, operator-access) = %v with sharedStoreTypeRemains = %v", got, remains)
-	}
-	if got := RefusesSharedStore(tenantid.System, IsolationPrefix, true); got == remains {
-		t.Errorf("RefusesSharedStore(system, prefix, strict) = %v with sharedStoreTypeRemains = %v", got, remains)
+	if RefusesSharedStore(tenantid.System, "") {
+		t.Error("RefusesSharedStore(system, \"\") = true, want false")
 	}
 }
 
 func TestTenantService_UpdateTenant_IsolationPolicy_NoOpForCurrentValue(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Patching with the tenant's current (inherit) policy must not run the S2
@@ -443,7 +460,7 @@ func TestKVCreateTenant_SharedAllowedUnderStrictFloor(t *testing.T) {
 	}
 	// This service only ever creates shared tenants, and the floor governs
 	// isolated ones only, so a strict floor refuses nothing here.
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant under a strict floor = %v, want nil", err)
 	}
 }
@@ -458,7 +475,7 @@ func TestKVCreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T) {
 	if err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
-	if _, err := svc.CreateTenant(WithInternalCall(ctx), tenantid.System, "System", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(WithInternalCall(ctx), tenantid.System, "System", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(system) under a strict floor = %v, want success", err)
 	}
 }

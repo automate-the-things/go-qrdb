@@ -54,7 +54,7 @@ func TestUndoCreateTenant_ActiveGateLeavesAnUndoneTombstone(t *testing.T) {
 	WithTenantUndoGate(undoActive)(svc)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 
@@ -79,13 +79,13 @@ func TestUndoCreateTenant_InactiveGateRetiresTheId(t *testing.T) {
 			WithTenantUndoGate(gate)(svc)
 			ctx := context.Background()
 
-			_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+			_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
 			require.NoError(t, err)
 			require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 
 			assert.False(t, mustReadTombstone(t, store.Get, "acme").Undone())
 			var deleted *TenantDeletedError
-			_, err = svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin())
+			_, err = svc.CreateTenant(ctx, "acme", "Acme Two", IsolationBarrier, testFirstAdmin())
 			assert.True(t, errors.As(err, &deleted), "got %v", err)
 		})
 	}
@@ -116,7 +116,7 @@ func TestKVTenantService_UndoCreateTenant(t *testing.T) {
 			svcI.(interface{ SetTenantUndoGate(func() error) }).SetTenantUndoGate(tc.gate)
 			ctx := context.Background()
 
-			_, err = svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+			_, err = svcI.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
 			require.NoError(t, err)
 			require.NoError(t, svcI.(CreateUndoer).UndoCreateTenant(ctx, "acme"))
 			assert.Equal(t, tc.undone, mustReadTombstone(t, store.Get, "acme").Undone())

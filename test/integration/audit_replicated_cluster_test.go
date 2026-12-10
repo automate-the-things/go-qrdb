@@ -67,7 +67,7 @@ func writeReplicatedAuditSealConfig(t *testing.T) string {
 tenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
+      - barrier
     allow_replicated_audit: true
 `
 	dir := t.TempDir()
@@ -213,7 +213,7 @@ func TestAuditReplicated_ThreeNodeCluster(t *testing.T) {
 			map[string]interface{}{
 				"id":             tenantID,
 				"name":           "Audit Acme",
-				"isolation_type": "prefix",
+				"isolation_type": "barrier",
 				"admin_username": tenantID + "-admin",
 				"admin_csr_pem":  string(adminCSRPEM),
 			})

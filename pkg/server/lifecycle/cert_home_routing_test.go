@@ -61,7 +61,7 @@ func buildStrictCANode(t *testing.T) *lifecycle.Node {
 		CredentialCoreSvc:  credSvc,
 		ClusterTrustDomain: "cluster.example.com",
 		DefaultTenantEntitlements: &quota.Entitlements{
-			AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+			AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 			AllowDedicatedRaft:    true,
 			AllowedVolumePools:    []string{"default"},
 		},
@@ -86,7 +86,7 @@ func buildStrictCANode(t *testing.T) *lifecycle.Node {
 			t.Fatalf("InitializeTenant(%s): %v", id, err)
 		}
 	}
-	if _, err := node.Tenant.CreateTenant(ctx, sharedCATenant, sharedCATenant, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, sharedCATenant, sharedCATenant, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", sharedCATenant, err)
 	}
 	return node

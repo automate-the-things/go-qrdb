@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // BindingKind is the kind of host that applies a binding's writes.
@@ -81,10 +82,13 @@ type isolationPlacement struct {
 	raftHost   RaftHostScope
 }
 
+// systemTenantPlacement places the system tenant's databases, whose record
+// carries no isolation type: the node's encryptor, the system Raft host.
+var systemTenantPlacement = isolationPlacement{tenantRoot: false, encryptor: EncryptorNode, raftHost: RaftHostSystem}
+
 // isolationPlacements is the tenant isolation x backend composition table of
 // docs/databases/architecture.md, one row per isolation mode.
 var isolationPlacements = map[tenant.IsolationType]isolationPlacement{
-	tenant.IsolationPrefix:  {tenantRoot: false, encryptor: EncryptorNode, raftHost: RaftHostSystem},
 	tenant.IsolationBarrier: {tenantRoot: false, encryptor: EncryptorTenant, raftHost: RaftHostSystem},
 	tenant.IsolationVolume:  {tenantRoot: true, encryptor: EncryptorTenant, raftHost: RaftHostTenant},
 	tenant.IsolationRaft:    {tenantRoot: true, encryptor: EncryptorTenant, raftHost: RaftHostSystem},
@@ -156,8 +160,9 @@ type BindingNode struct {
 type BindingTenant struct {
 	// ID is the tenant's identifier.
 	ID string
-	// Isolation is the tenant's isolation mode. Empty is prefix, the
-	// tenant service's default.
+	// Isolation is the tenant's isolation mode. Empty is barrier, the
+	// tenant service's default, except for the system tenant, whose record
+	// carries no isolation type.
 	Isolation tenant.IsolationType
 	// DataRoot is a volume- or raft-isolated tenant's dedicated data root,
 	// resolved on this node. It is unused for prefix and barrier tenants.
@@ -223,10 +228,21 @@ func ResolveBinding(cfg *DatabaseConfig, t BindingTenant, node BindingNode) (*Bi
 		return nil, &TenantIDRequiredError{Operation: "resolve binding"}
 	}
 	isolation := t.Isolation
-	if isolation == "" {
-		isolation = tenant.IsolationPrefix
+	// Every tenant is isolated (ruling 1897): "" is barrier. The system
+	// tenant alone carries no isolation type: until it has a home store of
+	// its own (plan 1729, slice 6) its databases stay on the node's
+	// encryptor and the system Raft host.
+	var placement isolationPlacement
+	ok := true
+	switch {
+	case isolation == "" && tenantid.IsSystem(t.ID):
+		placement = systemTenantPlacement
+	case isolation == "":
+		isolation = tenant.IsolationBarrier
+		placement = isolationPlacements[isolation]
+	default:
+		placement, ok = isolationPlacements[isolation]
 	}
-	placement, ok := isolationPlacements[isolation]
 	if !ok {
 		return nil, &InvalidTenantIsolationError{TenantID: t.ID, Isolation: string(isolation)}
 	}

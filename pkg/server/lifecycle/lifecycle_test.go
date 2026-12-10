@@ -237,7 +237,7 @@ func TestBuildServices_MigratesLegacyTenantMetadataIntoTheReplicatedStore(t *tes
 	barrier, registry, credSvc := newTestBarrier(t)
 	ctx := context.Background()
 
-	legacy, err := json.Marshal(tenant.TenantInfo{ID: "legacy", Name: "Legacy Co", IsolationType: tenant.IsolationPrefix})
+	legacy, err := json.Marshal(tenant.TenantInfo{ID: "legacy", Name: "Legacy Co", IsolationType: tenant.IsolationBarrier})
 	if err != nil {
 		t.Fatalf("marshal legacy TenantInfo: %v", err)
 	}
@@ -660,7 +660,7 @@ func TestBuildServices_IdentityClaimRefusesACrossTenantCapture(t *testing.T) {
 	const victimTenant = "victim-tenant"
 	const captorTenant = "captor-tenant"
 	for _, id := range []string{victimTenant, captorTenant} {
-		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

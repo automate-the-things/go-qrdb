@@ -391,7 +391,7 @@ type TenantConfig struct {
 
 	// DefaultEntitlements are the feature entitlements applied to tenants whose
 	// own entitlements are unset (nil). Conservative production defaults: only
-	// shared prefix isolation, no dedicated raft/volume tiers.
+	// barrier isolation, no dedicated raft/volume tiers.
 	DefaultEntitlements TenantEntitlementDefaults `yaml:"default_entitlements"`
 
 	// QuotaReconcileInterval is how often the background storage-quota
@@ -486,13 +486,12 @@ func (c TenantConfig) QuotaReconcileIntervalDuration() (time.Duration, error) {
 // applied to tenants that have not had explicit quotas set. A value of -1 means
 // unlimited; 0 means use the built-in system default.
 type TenantQuotaDefaults struct {
-	MaxDatabases          int64 `yaml:"max_databases"`
-	MaxRaftGroups         int64 `yaml:"max_raft_groups"`
-	MaxReplicasPerGroup   int64 `yaml:"max_replicas_per_group"`
-	MaxTotalReplicas      int64 `yaml:"max_total_replicas"`
-	MaxStorageBytes       int64 `yaml:"max_storage_bytes"`
-	MaxDatabaseSizeBytes  int64 `yaml:"max_database_size_bytes"`
-	MaxDedicatedWALGroups int64 `yaml:"max_dedicated_wal_groups"`
+	MaxDatabases         int64 `yaml:"max_databases"`
+	MaxRaftGroups        int64 `yaml:"max_raft_groups"`
+	MaxReplicasPerGroup  int64 `yaml:"max_replicas_per_group"`
+	MaxTotalReplicas     int64 `yaml:"max_total_replicas"`
+	MaxStorageBytes      int64 `yaml:"max_storage_bytes"`
+	MaxDatabaseSizeBytes int64 `yaml:"max_database_size_bytes"`
 	// MaxSQLiteDatabases caps a tenant's SQLite databases in the sqlite-vfs
 	// page store. 0 (the default) or -1 = unlimited, so no cap appears on
 	// upgrade; the sqlite-vfs entitlement is what gates creation.
@@ -506,15 +505,14 @@ type TenantQuotaDefaults struct {
 // ToQuotas converts the config defaults into a quota.Quotas value.
 func (d TenantQuotaDefaults) ToQuotas() *quota.Quotas {
 	return &quota.Quotas{
-		MaxDatabases:          d.MaxDatabases,
-		MaxRaftGroups:         d.MaxRaftGroups,
-		MaxReplicasPerGroup:   d.MaxReplicasPerGroup,
-		MaxTotalReplicas:      d.MaxTotalReplicas,
-		MaxStorageBytes:       d.MaxStorageBytes,
-		MaxDatabaseSizeBytes:  d.MaxDatabaseSizeBytes,
-		MaxDedicatedWALGroups: d.MaxDedicatedWALGroups,
-		MaxSQLiteDatabases:    d.MaxSQLiteDatabases,
-		SystemBarrierQuota:    d.SystemBarrierQuota,
+		MaxDatabases:         d.MaxDatabases,
+		MaxRaftGroups:        d.MaxRaftGroups,
+		MaxReplicasPerGroup:  d.MaxReplicasPerGroup,
+		MaxTotalReplicas:     d.MaxTotalReplicas,
+		MaxStorageBytes:      d.MaxStorageBytes,
+		MaxDatabaseSizeBytes: d.MaxDatabaseSizeBytes,
+		MaxSQLiteDatabases:   d.MaxSQLiteDatabases,
+		SystemBarrierQuota:   d.SystemBarrierQuota,
 	}
 }
 
@@ -525,7 +523,6 @@ type TenantEntitlementDefaults struct {
 	AllowDedicatedRaft        bool     `yaml:"allow_dedicated_raft"`
 	AllowVolumeStorage        bool     `yaml:"allow_volume_storage"`
 	AllowSystemManagedBarrier bool     `yaml:"allow_system_managed_barrier"`
-	AllowDedicatedWAL         bool     `yaml:"allow_dedicated_wal"`
 	// AllowSQLiteVFS grants the sqlite-vfs entitlement by default. False (the
 	// default) fails closed: no tenant may create a SQLite database.
 	AllowSQLiteVFS bool `yaml:"allow_sqlite_vfs"`
@@ -555,14 +552,13 @@ type TenantEntitlementDefaults struct {
 func (d TenantEntitlementDefaults) ToEntitlements() *quota.Entitlements {
 	modes := d.AllowedIsolationModes
 	if len(modes) == 0 {
-		modes = []string{quota.IsolationModePrefix}
+		modes = []string{quota.IsolationModeBarrier}
 	}
 	return &quota.Entitlements{
 		AllowedIsolationModes:     modes,
 		AllowDedicatedRaft:        d.AllowDedicatedRaft,
 		AllowVolumeStorage:        d.AllowVolumeStorage,
 		AllowSystemManagedBarrier: d.AllowSystemManagedBarrier,
-		AllowDedicatedWAL:         d.AllowDedicatedWAL,
 		AllowSQLiteVFS:            d.AllowSQLiteVFS,
 		AllowedBarrierModes:       d.AllowedBarrierModes,
 		AllowedVolumePools:        d.AllowedVolumePools,
@@ -903,6 +899,62 @@ type StorageConfig struct {
 	// Objstore configures the object-storage key-value backend, used when
 	// Backend (or a database's backend) is "objstore".
 	Objstore ObjstoreConfig `yaml:"objstore,omitempty"`
+
+	// TenantHomes bounds the per-tenant home engines a raft-free node keeps
+	// open (docs/plans/1729.md, "Resource bounds").
+	TenantHomes TenantHomesConfig `yaml:"tenant_homes,omitempty"`
+}
+
+// DefaultTenantHomesMaxOpen is storage.tenant_homes.max_open when unset.
+const DefaultTenantHomesMaxOpen = 256
+
+// DefaultTenantHomesIdleCloseString is storage.tenant_homes.idle_close when
+// unset.
+const DefaultTenantHomesIdleCloseString = "5m"
+
+// TenantHomesConfig bounds a node's open tenant home engines. A home is one
+// tenant's own engine, opened on its first request; at most MaxOpen are open
+// at once, the least recently used idle one closing to make room, and a home
+// with no request for IdleClose closes on its own.
+type TenantHomesConfig struct {
+	// MaxOpen is the most tenant homes open at once. 0 means
+	// DefaultTenantHomesMaxOpen; a negative value is refused.
+	MaxOpen int `yaml:"max_open,omitempty"`
+
+	// IdleClose is how long a home stays open with no request, as a Go
+	// duration. Empty means DefaultTenantHomesIdleCloseString; zero or a
+	// negative value is refused.
+	IdleClose string `yaml:"idle_close,omitempty"`
+}
+
+// MaxOpenHomes is MaxOpen with its default applied. A negative value is
+// refused with a *ValidationError.
+func (c TenantHomesConfig) MaxOpenHomes() (int, error) {
+	switch {
+	case c.MaxOpen < 0:
+		return 0, &ValidationError{Field: "storage.tenant_homes.max_open", Reason: "must not be negative"}
+	case c.MaxOpen == 0:
+		return DefaultTenantHomesMaxOpen, nil
+	}
+	return c.MaxOpen, nil
+}
+
+// IdleCloseDuration is IdleClose parsed, with its default applied. A value
+// that does not parse, or is not positive, is refused with a
+// *ValidationError.
+func (c TenantHomesConfig) IdleCloseDuration() (time.Duration, error) {
+	s := strings.TrimSpace(c.IdleClose)
+	if s == "" {
+		s = DefaultTenantHomesIdleCloseString
+	}
+	d, err := parseDuration(s)
+	if err != nil {
+		return 0, &ValidationError{Field: "storage.tenant_homes.idle_close", Reason: "not a duration", Err: err}
+	}
+	if d <= 0 {
+		return 0, &ValidationError{Field: "storage.tenant_homes.idle_close", Reason: "must be positive"}
+	}
+	return d, nil
 }
 
 // ObjstoreConfig configures the object-storage key-value backend. The backend
@@ -2126,7 +2178,7 @@ func DefaultConfig() *Config {
 		Tenant: TenantConfig{
 			// Conservative multi-tenant defaults: a tenant with no explicit
 			// quotas/entitlements may create up to 5 databases, consume up to
-			// 1 GiB, and use only shared prefix isolation. Dedicated raft and
+			// 1 GiB, and use only barrier isolation. Dedicated raft and
 			// volume tiers are denied until the operator grants them.
 			DefaultQuotas: TenantQuotaDefaults{
 				MaxDatabases:        5,
@@ -2136,7 +2188,7 @@ func DefaultConfig() *Config {
 				MaxStorageBytes:     1 << 30, // 1 GiB
 			},
 			DefaultEntitlements: TenantEntitlementDefaults{
-				AllowedIsolationModes: []string{quota.IsolationModePrefix},
+				AllowedIsolationModes: []string{quota.IsolationModeBarrier},
 				AllowDedicatedRaft:    false,
 				AllowVolumeStorage:    false,
 			},
@@ -2591,6 +2643,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Storage.MaxOpenFiles < 0 {
 		return &ValidationError{Field: "storage.max_open_files", Reason: "must not be negative"}
+	}
+	if _, err := c.Storage.TenantHomes.MaxOpenHomes(); err != nil {
+		return err
+	}
+	if _, err := c.Storage.TenantHomes.IdleCloseDuration(); err != nil {
+		return err
 	}
 	if err := validateVolumePools(c.Storage.VolumePools, c.Raft.DataDir); err != nil {
 		return err

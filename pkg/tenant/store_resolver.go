@@ -78,9 +78,9 @@ type StoreResolver interface {
 //   - IsolationRaft:    dedicated DataRoot + per-database raft shards, IAM
 //     barrier at {DataRoot}/barrier.
 //
-// IsolationPrefix (and the legacy empty isolation type, which
-// EffectiveIsolationType coerces to IsolationPrefix) is deliberately absent:
-// prefix tenants keep their IAM in the shared store.
+// The empty isolation type is deliberately absent: only the system tenant's
+// record carries it (EffectiveIsolationType reads "" as barrier for every
+// other tenant), and the system tenant keeps its IAM in the system store.
 var barrierRoutedIsolation = map[IsolationType]struct{}{
 	IsolationBarrier: {},
 	IsolationVolume:  {},
@@ -222,9 +222,9 @@ func (r *defaultStoreResolver) Resolve(ctx context.Context, tenantID string) (kv
 		return nil, err
 	}
 
-	// Only the isolated modes resolve to a home store. Prefix isolation — and
-	// the legacy empty IsolationType, which EffectiveIsolationType coerces to
-	// IsolationPrefix — resolves to the shared store.
+	// Only the isolated modes resolve to a home store. The system tenant's
+	// empty IsolationType (the only one EffectiveIsolationType keeps empty)
+	// resolves to the shared store.
 	if _, routed := barrierRoutedIsolation[info.EffectiveIsolationType()]; !routed {
 		return r.sharedFor(ctx, tenantID)
 	}

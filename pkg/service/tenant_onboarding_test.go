@@ -271,7 +271,7 @@ func TestOnboardTenant_CSRSuccess_CreatesTenantAndAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OnboardTenant: %v", err)
 	}
-	if result.Tenant == nil || result.Tenant.ID != "acme" || result.Tenant.IsolationType != tenant.IsolationPrefix {
+	if result.Tenant == nil || result.Tenant.ID != "acme" || result.Tenant.IsolationType != tenant.IsolationBarrier {
 		t.Fatalf("Tenant = %+v, want acme/prefix", result.Tenant)
 	}
 	if result.Admin.Username != "admin" || result.Admin.UserID == 0 {
@@ -364,7 +364,7 @@ func TestOnboardTenant_EmitsAuditRecordOnSuccess(t *testing.T) {
 	}
 
 	if _, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
-		ID: "acme", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationPrefix,
+		ID: "acme", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationBarrier,
 	}); err != nil {
 		t.Fatalf("OnboardTenant: %v", err)
 	}
@@ -382,8 +382,8 @@ func TestOnboardTenant_EmitsAuditRecordOnSuccess(t *testing.T) {
 	if ev.Attributes["admin_username"] != "admin" {
 		t.Fatalf("event admin_username = %v, want admin", ev.Attributes["admin_username"])
 	}
-	if ev.Attributes["isolation_type"] != string(tenant.IsolationPrefix) {
-		t.Fatalf("event isolation_type = %v, want %q", ev.Attributes["isolation_type"], tenant.IsolationPrefix)
+	if ev.Attributes["isolation_type"] != string(tenant.IsolationBarrier) {
+		t.Fatalf("event isolation_type = %v, want %q", ev.Attributes["isolation_type"], tenant.IsolationBarrier)
 	}
 }
 
@@ -824,7 +824,7 @@ func TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor(t *testing.T) {
 		t.Fatalf("OnboardTenant(isolated): %v", err)
 	}
 	if _, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
-		ID: "shared", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationPrefix,
+		ID: "shared", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationBarrier,
 	}); err != nil {
 		t.Fatalf("OnboardTenant(shared): %v", err)
 	}
@@ -868,7 +868,7 @@ func TestOnboardTenant_PendingAdminSignerSignsBehindBarrierAdmins(t *testing.T) 
 		isolation tenant.IsolationType
 	}{
 		{"isolated", tenant.IsolationVolume},
-		{"shared", tenant.IsolationPrefix},
+		{"shared", tenant.IsolationBarrier},
 	} {
 		result, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
 			ID: tc.id, AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tc.isolation,

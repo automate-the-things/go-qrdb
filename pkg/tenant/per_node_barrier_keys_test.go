@@ -51,7 +51,7 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 			t.Fatalf("a refused %s create left a record behind", isolation)
 		}
 	}
-	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix) before activation: %v", err)
 	}
 
@@ -66,14 +66,14 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 func TestTenantService_UpdateTenant_ToIsolatedBeforePerNodeBarrierKeysActivation(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newRaftService(t, WithPerNodeBarrierKeysGate(notActivePerNodeBarrierKeys))
-	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "shared", "Shared", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 	var notActive *feature.NotActiveError
 	if _, err := svc.UpdateTenant(ctx, "shared", TenantPatch{IsolationType: IsolationRaft}); !errors.As(err, &notActive) || notActive.Feature != featuregate.PerNodeBarrierKeys {
 		t.Fatalf("UpdateTenant(prefix -> raft) before activation = %v, want NotActiveError(%s)", err, featuregate.PerNodeBarrierKeys)
 	}
-	if _, err := svc.UpdateTenant(ctx, "shared", TenantPatch{Name: "Renamed", IsolationType: IsolationPrefix}); err != nil {
+	if _, err := svc.UpdateTenant(ctx, "shared", TenantPatch{Name: "Renamed", IsolationType: IsolationBarrier}); err != nil {
 		t.Fatalf("UpdateTenant keeping prefix isolation: %v", err)
 	}
 }

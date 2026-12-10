@@ -224,7 +224,7 @@ func TestAdmitTenantMove_PrefixTenantRefused(t *testing.T) {
 	svc, _ := newVolumeService(t)
 	src := &fakeMoveNodes{nodes: []string{"1"}}
 	svc.SetMoveReplicaNodeSource(src)
-	if _, err := svc.CreateTenant(context.Background(), "ptenant", "Prefix Tenant", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "ptenant", "Prefix Tenant", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 	_, err := svc.AdmitTenantMove(context.Background(), volume.MoveTenantRequest{TenantID: "ptenant", ToPool: "default"})

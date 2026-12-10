@@ -42,15 +42,13 @@ func TestToTenantInfo_Full(t *testing.T) {
 		CreatedAt:     "2026-06-27T08:00:00Z",
 		UpdatedAt:     "2026-06-27T09:00:00Z",
 		Quotas: &pb.TenantQuotas{
-			MaxDatabases:          5,
-			MaxKeys:               100,
-			SystemBarrierQuota:    2,
-			MaxDedicatedWalGroups: 3,
-			MaxSqliteDatabases:    4,
+			MaxDatabases:       5,
+			MaxKeys:            100,
+			SystemBarrierQuota: 2,
+			MaxSqliteDatabases: 4,
 		},
 		Entitlements: &pb.TenantEntitlements{
 			AllowDedicatedRaft:  true,
-			AllowDedicatedWal:   true,
 			AllowSqliteVfs:      true,
 			AllowedBarrierModes: []string{"passphrase"},
 		},
@@ -61,12 +59,12 @@ func TestToTenantInfo_Full(t *testing.T) {
 		t.Fatalf("scalar fields wrong: %+v", got)
 	}
 	if got.Quotas == nil || got.Quotas.MaxDatabases != 5 || got.Quotas.MaxKeys != 100 ||
-		got.Quotas.SystemBarrierQuota != 2 || got.Quotas.MaxDedicatedWALGroups != 3 ||
+		got.Quotas.SystemBarrierQuota != 2 ||
 		got.Quotas.MaxSQLiteDatabases != 4 {
 		t.Fatalf("quotas wrong: %+v", got.Quotas)
 	}
 	if got.Entitlements == nil || !got.Entitlements.AllowDedicatedRaft ||
-		!got.Entitlements.AllowDedicatedWAL || !got.Entitlements.AllowSQLiteVFS ||
+		!got.Entitlements.AllowSQLiteVFS ||
 		len(got.Entitlements.AllowedBarrierModes) != 1 {
 		t.Fatalf("entitlements wrong: %+v", got.Entitlements)
 	}

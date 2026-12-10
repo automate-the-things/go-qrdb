@@ -64,7 +64,7 @@ func TestKVUpdateEntitlements(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	ents := &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 		AllowVolumeStorage:    true,
 	}
 	updated, err := svc.UpdateEntitlements(ctx, "acme", ents)
@@ -95,7 +95,7 @@ func TestKVCheckIsolation(t *testing.T) {
 	}
 
 	// A missing tenant surfaces the lookup error (no default short-circuit here).
-	if err := ec.CheckIsolation(ctx, "ghost", quota.IsolationModePrefix); !errors.Is(err, ErrTenantNotFound) {
+	if err := ec.CheckIsolation(ctx, "ghost", quota.IsolationModeBarrier); !errors.Is(err, ErrTenantNotFound) {
 		t.Errorf("missing tenant CheckIsolation: got %v, want ErrTenantNotFound", err)
 	}
 
@@ -103,7 +103,7 @@ func TestKVCheckIsolation(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Default entitlements allow prefix only.
-	if err := ec.CheckIsolation(ctx, "acme", quota.IsolationModePrefix); err != nil {
+	if err := ec.CheckIsolation(ctx, "acme", quota.IsolationModeBarrier); err != nil {
 		t.Errorf("prefix should be allowed by default: %v", err)
 	}
 	var entErr *quota.EntitlementError
@@ -116,7 +116,7 @@ func TestKVCheckIsolation(t *testing.T) {
 	// After granting volume, it is allowed (exercises effectiveEntitlements
 	// returning the tenant's own entitlements).
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 	}); err != nil {
 		t.Fatalf("UpdateEntitlements: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestKVCheckFeature(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier},
 		AllowDedicatedRaft:    true,
 	}); err != nil {
 		t.Fatalf("UpdateEntitlements: %v", err)
@@ -174,7 +174,7 @@ func TestWithDefaultQuotas(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -243,7 +243,7 @@ func TestKVQuotaUsage_InvalidResource(t *testing.T) {
 func TestTenantServiceQuotaUsage_InvalidResource(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{}); err != nil {
@@ -291,7 +291,7 @@ func TestTenantServiceQuotaUsage_StorePutFaults(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewTenantService: %v", err)
 			}
-			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			svc.store = &failingBackend{inner: store, failPut: true}
@@ -330,7 +330,7 @@ func TestCreateTenant_StorePutRollback(t *testing.T) {
 	}
 	svc.store = &failingBackend{inner: store, failPut: true}
 	ctx := context.Background()
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
 	var se *StoreError
 	if !errors.As(err, &se) {
 		t.Fatalf("error = %v, want *StoreError", err)

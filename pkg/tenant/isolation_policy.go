@@ -274,7 +274,7 @@ func (s *TenantService) refuseSharedTenants(ctx context.Context) error {
 	}
 	for i := range tenants {
 		info := &tenants[i]
-		if RefusesSharedStore(info.ID, info.EffectiveIsolationType(), true) {
+		if RefusesSharedStore(info.ID, info.EffectiveIsolationType()) {
 			return &NoIsolatedStoreError{TenantID: info.ID, IsolationType: info.EffectiveIsolationType()}
 		}
 	}

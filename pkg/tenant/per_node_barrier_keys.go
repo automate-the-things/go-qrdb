@@ -15,7 +15,6 @@
 package tenant
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -44,34 +43,18 @@ func (t IsolationType) HasIsolatedStore() bool {
 	return false
 }
 
-// sharedStoreTypeRemains reports whether the default isolation type still
-// has no isolated store. Until row 1729's type-removal slice makes ""
-// mean barrier, the shared type stays the default and the system tenant's
-// type, so only the strict floor (which FIPS 140-3 mode forces) refuses
-// it; once the default is isolated, every tenant without an isolated
-// store is refused.
-func sharedStoreTypeRemains() bool {
-	return !(&TenantInfo{}).EffectiveIsolationType().HasIsolatedStore()
-}
-
 // RefusesSharedStore reports whether tenant id of isolationType is refused
-// for lacking an isolated store. strict is the effective isolation policy
-// (the cluster floor or the tenant's own opt-in; FIPS 140-3 mode forces the
-// floor strict). See sharedStoreTypeRemains: while the shared type is still
-// the default, a non-strict tenant and the system tenant are not refused.
-func RefusesSharedStore(id string, isolationType IsolationType, strict bool) bool {
-	if isolationType.HasIsolatedStore() {
-		return false
-	}
-	if !sharedStoreTypeRemains() {
-		return true
-	}
-	return strict && id != tenantid.System
+// for lacking an isolated store. Every tenant is isolated (ruling 1897), so
+// every tenant without an isolated store is refused, under any isolation
+// policy, FIPS 140-3 mode's forced strict floor included. The one exception
+// is the system tenant, whose record carries no isolation type: it stays in
+// the system store until plan 1729's slice 6 gives it a home store.
+func RefusesSharedStore(id string, isolationType IsolationType) bool {
+	return !isolationType.HasIsolatedStore() && id != tenantid.System
 }
 
 // NoIsolatedStoreError is returned when a tenant, or a tenant record, has
-// an isolation type without an isolated store under a policy that admits
-// only isolated stores.
+// an isolation type without an isolated store.
 type NoIsolatedStoreError struct {
 	TenantID      string
 	IsolationType IsolationType
@@ -82,30 +65,18 @@ func (e *NoIsolatedStoreError) Error() string {
 		e.TenantID, e.IsolationType)
 }
 
-// admitIsolated refuses a tenant id of isolationType under policy (the
-// tenant's own isolation policy) that RefusesSharedStore refuses, reading
-// the cluster floor when the tenant's own policy is not strict; and, with
-// the per-node-barrier-keys check's error, an isolated tenant before that
-// feature is active.
-func (s *TenantService) admitIsolated(ctx context.Context, id string, isolationType IsolationType, policy TenantIsolationPolicy) error {
-	if !isolationType.HasIsolatedStore() {
-		strict := policy == TenantIsolationPolicyStrict
-		if !strict && sharedStoreTypeRemains() && id != tenantid.System {
-			floor, err := getClusterIsolationPolicy(ctx, s.store)
-			if err != nil {
-				return err
-			}
-			strict = floor == ClusterIsolationPolicyStrict
-		}
-		if RefusesSharedStore(id, isolationType, strict) {
-			return &NoIsolatedStoreError{TenantID: id, IsolationType: isolationType}
-		}
+// admitIsolated refuses a tenant id of isolationType that RefusesSharedStore
+// refuses; and, with the per-node-barrier-keys check's error, an isolated
+// tenant before that feature is active. The system tenant, which has no
+// isolated store yet, has no key of its own and is never refused.
+func (g perNodeBarrierKeysGate) admitIsolated(id string, isolationType IsolationType) error {
+	if RefusesSharedStore(id, isolationType) {
+		return &NoIsolatedStoreError{TenantID: id, IsolationType: isolationType}
+	}
+	if !isolationType.HasIsolatedStore() || g.perNodeBarrierKeysRequired == nil {
 		return nil
 	}
-	if s.perNodeBarrierKeysRequired == nil {
-		return nil
-	}
-	return s.perNodeBarrierKeysRequired()
+	return g.perNodeBarrierKeysRequired()
 }
 
 // WithPerNodeBarrierKeysGate injects the per-node-barrier-keys activation

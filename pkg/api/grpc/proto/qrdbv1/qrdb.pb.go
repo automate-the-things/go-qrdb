@@ -23978,9 +23978,6 @@ type TenantQuotas struct {
 	// system_barrier_quota governs an isolated tenant's use of the shared system
 	// barrier (bytes): 0 makes the option unavailable, -1 unlimited, >0 a cap.
 	SystemBarrierQuota int64 `protobuf:"varint,15,opt,name=system_barrier_quota,json=systemBarrierQuota,proto3" json:"system_barrier_quota,omitempty"`
-	// max_dedicated_wal_groups caps the number of dedicated-raft groups a tenant
-	// may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
-	MaxDedicatedWalGroups int64 `protobuf:"varint,16,opt,name=max_dedicated_wal_groups,json=maxDedicatedWalGroups,proto3" json:"max_dedicated_wal_groups,omitempty"`
 	// max_sqlite_databases caps the number of SQLite databases a tenant may
 	// hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
 	// admission). -1 = unlimited; 0 = default (unlimited).
@@ -24124,13 +24121,6 @@ func (x *TenantQuotas) GetSystemBarrierQuota() int64 {
 	return 0
 }
 
-func (x *TenantQuotas) GetMaxDedicatedWalGroups() int64 {
-	if x != nil {
-		return x.MaxDedicatedWalGroups
-	}
-	return 0
-}
-
 func (x *TenantQuotas) GetMaxSqliteDatabases() int64 {
 	if x != nil {
 		return x.MaxSqliteDatabases
@@ -24151,9 +24141,6 @@ type TenantEntitlements struct {
 	// allowed_barrier_modes lists the dedicated-barrier sealing strategies the
 	// isolated tenant may select (none/passphrase/shamir or an xkms hardware id).
 	AllowedBarrierModes []string `protobuf:"bytes,5,rep,name=allowed_barrier_modes,json=allowedBarrierModes,proto3" json:"allowed_barrier_modes,omitempty"`
-	// allow_dedicated_wal permits a tenant to opt a dedicated-raft database into
-	// a dedicated WAL group (requires the allow_dedicated_raft entitlement).
-	AllowDedicatedWal bool `protobuf:"varint,6,opt,name=allow_dedicated_wal,json=allowDedicatedWal,proto3" json:"allow_dedicated_wal,omitempty"`
 	// allowed_volume_pools lists the named volume pools (pkg/volume's
 	// catalog) a volume/raft tenant may be placed on. The first entry is
 	// the tenant's default pool. Fail-closed: empty entitles no pool.
@@ -24229,13 +24216,6 @@ func (x *TenantEntitlements) GetAllowedBarrierModes() []string {
 		return x.AllowedBarrierModes
 	}
 	return nil
-}
-
-func (x *TenantEntitlements) GetAllowDedicatedWal() bool {
-	if x != nil {
-		return x.AllowDedicatedWal
-	}
-	return false
 }
 
 func (x *TenantEntitlements) GetAllowedVolumePools() []string {
@@ -24323,7 +24303,7 @@ type TenantResponse struct {
 	Entitlements  *TenantEntitlements    `protobuf:"bytes,7,opt,name=entitlements,proto3" json:"entitlements,omitempty"`
 	// volume_pool is the named volume pool an IsolationVolume/IsolationRaft
 	// tenant is placed on, or the pool the registry placed an IsolationBarrier
-	// tenant's barrier on. Empty for prefix tenants.
+	// tenant's barrier on. Empty for the system tenant.
 	VolumePool string `protobuf:"bytes,9,opt,name=volume_pool,json=volumePool,proto3" json:"volume_pool,omitempty"`
 	// refusal is set when the answering node will not serve this tenant's
 	// data; absent otherwise.
@@ -24466,7 +24446,7 @@ type TenantCreateRequest struct {
 	// volume_pool names the pool a volume/raft tenant is placed on. Empty
 	// (the default) uses the tenant's default pool, the first entry of its
 	// allowed_volume_pools; with none entitled, creation is refused
-	// (PERMISSION_DENIED, volume_pool:<none>). Refused for prefix/barrier.
+	// (PERMISSION_DENIED, volume_pool:<none>). Refused for barrier.
 	VolumePool string `protobuf:"bytes,6,opt,name=volume_pool,json=volumePool,proto3" json:"volume_pool,omitempty"`
 	// admin_username is the tenant's first admin. Required: a tenant is
 	// created with its first admin's login credential, or not at all.
@@ -24994,7 +24974,7 @@ type DeletedTenant struct {
 	CreatedAt     string                 `protobuf:"bytes,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	DeletedAt     string                 `protobuf:"bytes,6,opt,name=deleted_at,json=deletedAt,proto3" json:"deleted_at,omitempty"`
 	// volume_pool is the named volume pool the deleted tenant was placed
-	// on; empty for prefix tenants.
+	// on; empty for the system tenant.
 	VolumePool    string `protobuf:"bytes,7,opt,name=volume_pool,json=volumePool,proto3" json:"volume_pool,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -38690,7 +38670,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\acsr_pem\x18\x03 \x01(\tR\x06csrPem\x12\x12\n" +
 	"\x04role\x18\x04 \x01(\tR\x04role\"4\n" +
 	"\x17CeremonySignCSRResponse\x12\x19\n" +
-	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"\xd6\x05\n" +
+	"\bcert_pem\x18\x01 \x01(\tR\acertPem\"\xbd\x05\n" +
 	"\fTenantQuotas\x12#\n" +
 	"\rmax_databases\x18\x01 \x01(\x03R\fmaxDatabases\x12&\n" +
 	"\x0fmax_raft_groups\x18\x02 \x01(\x03R\rmaxRaftGroups\x12'\n" +
@@ -38708,18 +38688,16 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x17max_database_size_bytes\x18\f \x01(\x03R\x14maxDatabaseSizeBytes\x123\n" +
 	"\x16max_replicas_per_group\x18\r \x01(\x03R\x13maxReplicasPerGroup\x12,\n" +
 	"\x12max_total_replicas\x18\x0e \x01(\x03R\x10maxTotalReplicas\x120\n" +
-	"\x14system_barrier_quota\x18\x0f \x01(\x03R\x12systemBarrierQuota\x127\n" +
-	"\x18max_dedicated_wal_groups\x18\x10 \x01(\x03R\x15maxDedicatedWalGroups\x120\n" +
-	"\x14max_sqlite_databases\x18\x11 \x01(\x03R\x12maxSqliteDatabases\"\xb1\x03\n" +
+	"\x14system_barrier_quota\x18\x0f \x01(\x03R\x12systemBarrierQuota\x120\n" +
+	"\x14max_sqlite_databases\x18\x11 \x01(\x03R\x12maxSqliteDatabasesJ\x04\b\x10\x10\x11R\x18max_dedicated_wal_groups\"\x9c\x03\n" +
 	"\x12TenantEntitlements\x126\n" +
 	"\x17allowed_isolation_modes\x18\x01 \x03(\tR\x15allowedIsolationModes\x120\n" +
 	"\x14allow_dedicated_raft\x18\x02 \x01(\bR\x12allowDedicatedRaft\x120\n" +
 	"\x14allow_volume_storage\x18\x03 \x01(\bR\x12allowVolumeStorage\x12?\n" +
 	"\x1callow_system_managed_barrier\x18\x04 \x01(\bR\x19allowSystemManagedBarrier\x122\n" +
-	"\x15allowed_barrier_modes\x18\x05 \x03(\tR\x13allowedBarrierModes\x12.\n" +
-	"\x13allow_dedicated_wal\x18\x06 \x01(\bR\x11allowDedicatedWal\x120\n" +
+	"\x15allowed_barrier_modes\x18\x05 \x03(\tR\x13allowedBarrierModes\x120\n" +
 	"\x14allowed_volume_pools\x18\a \x03(\tR\x12allowedVolumePools\x12(\n" +
-	"\x10allow_sqlite_vfs\x18\b \x01(\bR\x0eallowSqliteVfs\"=\n" +
+	"\x10allow_sqlite_vfs\x18\b \x01(\bR\x0eallowSqliteVfsJ\x04\b\x06\x10\aR\x13allow_dedicated_wal\"=\n" +
 	"\rTenantRefusal\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"\xa7\x04\n" +

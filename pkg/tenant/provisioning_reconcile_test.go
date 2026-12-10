@@ -32,7 +32,7 @@ type provisioningFixture struct {
 // not acknowledged the cleanup.
 func provisioningFixtures() []provisioningFixture {
 	return []provisioningFixture{
-		{name: "standalone", isolation: IsolationPrefix, new: func(t *testing.T) (TenantServicer, tombstoneReader) {
+		{name: "standalone", isolation: IsolationBarrier, new: func(t *testing.T) (TenantServicer, tombstoneReader) {
 			store := seal.NewMemoryBackend()
 			svc := undoneService(t, store, "node-a")
 			WithUndoCleanupRoster(rosterOf("node-a", "node-b"))(svc)
@@ -45,7 +45,7 @@ func provisioningFixtures() []provisioningFixture {
 			WithUndoCleanupRoster(rosterOf("node-a", "node-b"))(svc)
 			return svc, svc.store.Get
 		}},
-		{name: "kv", isolation: IsolationPrefix, new: func(t *testing.T) (TenantServicer, tombstoneReader) {
+		{name: "kv", isolation: IsolationBarrier, new: func(t *testing.T) (TenantServicer, tombstoneReader) {
 			store := kvstore.NewMemoryKVStore()
 			svc, err := NewKVTenantService(store, testLogger())
 			require.NoError(t, err)
@@ -187,7 +187,7 @@ func TestReconcileDeletedTenants_UndoesUnfinishedCreates(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	svc := undoneService(t, store, "node-a")
 	ctx := context.Background()
-	crashBeforeBind(t, svc, "acme", IsolationPrefix)
+	crashBeforeBind(t, svc, "acme", IsolationBarrier)
 	// Age the record past the bound, as a node restarted long after the
 	// crash finds it.
 	_, err := svc.swapRecord(ctx, "acme", func(info *TenantInfo) (func(error), error) {
@@ -224,7 +224,7 @@ func TestCreateTenant_ActivationRefusedUndoesTheCreate(t *testing.T) {
 		})
 		return err
 	})
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithFirstAdmin(binder))
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithFirstAdmin(binder))
 	var bindErr *FirstAdminBindError
 	require.True(t, errors.As(err, &bindErr), "CreateTenant = %v, want *FirstAdminBindError", err)
 	assert.NoError(t, bindErr.UndoErr)

@@ -38,7 +38,7 @@ func retiredRESTTenants(t *testing.T, ids ...string) tenant.TenantServicer {
 	}
 	ctx := context.Background()
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 			t.Fatal(err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {
@@ -101,7 +101,7 @@ func TestTenantNamedDeleted_StillResolves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "deleted", "Named Deleted", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "deleted", "Named Deleted", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	srv := newTenantServer(svc)

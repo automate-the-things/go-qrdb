@@ -204,7 +204,7 @@ be named the SO, by its username and key together.`,
 	_ = cmd.MarkFlagRequired("id")
 	cmd.Flags().StringVar(&name, "name", "", "Human-readable tenant name")
 	_ = cmd.MarkFlagRequired("name")
-	cmd.Flags().StringVar(&isolationType, "isolation-type", "", "Isolation type (prefix|barrier|volume|raft); empty = prefix")
+	cmd.Flags().StringVar(&isolationType, "isolation-type", "", "Isolation type (barrier|volume|raft); empty = barrier")
 	cmd.Flags().BoolVar(&barrierAutoUnseal, "barrier-auto-unseal", false,
 		"For a dedicated-isolation tenant (barrier/volume/raft), use system-managed auto-unseal instead of the secure self-managed default (entitlement-gated)")
 	cmd.Flags().StringVar(&volumePool, "pool", "",
@@ -360,7 +360,7 @@ tenant is not active every principal of it is refused.`,
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "New human-readable tenant name")
-	cmd.Flags().StringVar(&isolationType, "isolation-type", "", "Isolation type (barrier|prefix)")
+	cmd.Flags().StringVar(&isolationType, "isolation-type", "", "Isolation type (barrier|volume|raft)")
 	cmd.Flags().StringVar(&description, "description", "", "New tenant description (\"\" clears it)")
 	cmd.Flags().StringArrayVar(&metadata, "metadata", nil, "Metadata entry key=value; repeatable, replaces the whole map")
 	cmd.Flags().BoolVar(&clearMetadata, "clear-metadata", false, "Remove every metadata entry")
@@ -510,7 +510,7 @@ func newTenantSetEntitlementCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringSliceVar(&isolationModes, "isolation-modes", nil, "Comma-separated list of permitted isolation modes (e.g. prefix,volume,raft)")
+	cmd.Flags().StringSliceVar(&isolationModes, "isolation-modes", nil, "Comma-separated list of permitted isolation modes (e.g. barrier,volume,raft)")
 	cmd.Flags().BoolVar(&allowDedicatedRaft, "allow-dedicated-raft", false, "Permit provisioning dedicated Raft-backed databases")
 	cmd.Flags().BoolVar(&allowVolumeStorage, "allow-volume-storage", false, "Permit provisioning databases on a dedicated storage volume")
 	cmd.Flags().BoolVar(&allowSystemManagedBarrier, "allow-system-managed-barrier", false, "Permit opting a dedicated-isolation tenant into system-managed barrier auto-unseal")
