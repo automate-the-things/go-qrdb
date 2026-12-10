@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/securefile"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -804,6 +805,9 @@ func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID st
 	// The same layout as a volume tenant's (registerVolumeTenant), so the
 	// boot restore finds every tenant's barrier store in one place.
 	barrierPath := filepath.Join(dataRoot, "barrier")
+	if err := ensureTenantDataRoot(tenantID, dataRoot); err != nil {
+		return nil, err
+	}
 	storage, err := perTenantReg.Open(ctx, tenantID, barrierPath)
 	if err != nil {
 		return nil, err
@@ -815,6 +819,18 @@ func (r *BarrierRegistry) allocatePooledBackend(ctx context.Context, tenantID st
 	}
 
 	return NewStorageAdapter(storage), nil
+}
+
+// ensureTenantDataRoot creates a tenant's data root owner-only (0700), and
+// durably, before its barrier store opens beneath it. Pebble creates a
+// missing parent of the store directory with mode 0755, which would leave
+// the tenant's root listable by every local user. An existing root is left
+// as it is.
+func ensureTenantDataRoot(tenantID, dataRoot string) error {
+	if err := securefile.MkdirAll(dataRoot, 0o700); err != nil {
+		return &TenantDataRootCreateError{TenantID: tenantID, DataRoot: dataRoot, Err: err}
+	}
+	return nil
 }
 
 // ensureGenericPoolAssignment reserves tenantID a path on this node's
@@ -1190,6 +1206,9 @@ func (r *BarrierRegistry) registerVolumeTenant(ctx context.Context, tenantID str
 		if err := assertTenantStorePresent(tenantID, barrierPath); err != nil {
 			return "", nil, err
 		}
+	}
+	if err := ensureTenantDataRoot(tenantID, dataRoot); err != nil {
+		return "", nil, err
 	}
 	storage, err := perTenantReg.Open(ctx, tenantID, barrierPath)
 	if err != nil {
