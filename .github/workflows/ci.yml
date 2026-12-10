@@ -2382,52 +2382,39 @@ jobs:
   # secret, from a file outside the context that the job removes. No step and
   # no make target prints that file, the job environment (`env`, `printenv`,
   # `set -x`) or a matched line (ci-standard.md §5, Company Agent m605 item 8).
-  docker-build:
-    # v1.67 (CUSTOMIZE, go-qrdb): never on a held run (preflight's verdict
-    # `held`); every other job but row and signatures needs this one, so it
-    # skips with it. row and signatures each carry the held skip themselves
-    # (v1.70 rollout: signatures needs preflight). v1.72: nor on a proven
-    # push to main (verdict `proven`, a green merge_group run on the same
-    # commit), so every job that needs it skips too; its GHCR push only
-    # feeds this run's own jobs.
+  toolchain:
+    # mf2192a (#2192, ruling 1906): docker-build split into the template's
+    # job layout. This job resolves or builds the toolchain image, once per
+    # run, and hands it on as an artifact (and a LAN CI registry tag); every
+    # job that runs only the toolchain needs this job alone, so none waits
+    # for the integration image build. Same `if:` as docker-build had: never
+    # on a held run, a proven push to main, or a draft; pr-proven still runs.
     if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80: pr-proven still builds for the full tier
-    name: Devcontainer images
+    name: Toolchain image
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight]
     timeout-minutes: 90
-    # CUSTOMIZE (go-qrdb): on a push to main this job alone pushes the images
-    # to GHCR, so it alone may write packages.
+    # packages: read for the pull of main's digest; the GHCR push is the
+    # publish job's alone.
     permissions:
       contents: read
-      packages: write
+      packages: read
     outputs:
       toolchain_image: ${{ steps.build.outputs.toolchain_image }}
       toolchain_id: ${{ steps.save.outputs.toolchain_id }}
-      # v1.29.2 (ruling 239(8)): the code-tier jobs' `if:` reads it, empty on
-      # a docs-only PR.
-      it_image: ${{ steps.build.outputs.it_image }}
-      it_id: ${{ steps.save.outputs.it_id }}
-      toolchain_ref: ${{ steps.push.outputs.toolchain_ref }}
-      it_ref: ${{ steps.push.outputs.it_ref }}
-      # #1593 (rulings 682/687): the tag each image carries in the LAN CI
-      # registry (secrets.CI_IMAGE_REGISTRY), empty when it was not pushed there.
-      # The tag alone crosses jobs: an output naming the masked registry would
-      # be dropped.
+      # #1593 (rulings 682/687): the tag the image carries in the LAN CI
+      # registry, empty when it was not pushed there.
       registry_toolchain_tag: ${{ steps.registry.outputs.toolchain_tag }}
-      registry_it_tag: ${{ steps.registry.outputs.it_tag }}
     env:
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
-      # #1593: the LAN CI registry, a repository secret so every log line
-      # masks it; secrets cannot gate a step's if:, the job's env can.
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # v1.21.1 (Company Agent m605 item 8): mask the forge credentials before
-      # any other step. A runner that injects them as plain environment
-      # (dependency-resolution.md §6) does not mask them in the log by itself,
-      # and the token sits inside GIT_CONFIG_KEY_0's URL, so it is masked alone
-      # as well. On a runner that injects none the step does nothing.
+      # any other step.
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -2448,58 +2435,33 @@ jobs:
         run: scripts/ci-mask-lan.sh
 
       # CUSTOMIZE (go-qrdb): every compose service that names a build target
-      # names a stage its Dockerfile declares, with each overlay resolved by
-      # `docker compose config` (client-side, no daemon). The toolchain image
-      # carries no Docker CLI, so the check runs on the runner's. A docker-build
-      # step since m2479: preflight runs on the bigdisk pool, which has no
-      # Docker, and this job has Docker (bigdisk-docker or hosted) and runs on
-      # every event preflight does.
+      # names a stage its Dockerfile declares (client-side, no daemon). The
+      # toolchain image carries no Docker CLI, so the check runs on the
+      # runner's; this job has Docker and runs on every event preflight does.
       - name: make check-compose-targets test-compose-targets
         if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true'
         run: make check-compose-targets test-compose-targets
 
       # CUSTOMIZE (go-qrdb, DS-7377): the preinstalled SDKs no stage uses take
-      # most of a hosted runner's disk; the two images and their tars need it.
+      # most of a hosted runner's disk.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # v1.29 (ruling 220(5)): the Alpine package index checksum joins the
-      # integration image's tag hash (scripts/apk-index-sum.sh). A base image
-      # the script cannot read fails the step. Every caller runs
-      # `make -s apk-index-sum`, which gives the script the GO_IMAGE pin from
-      # scripts/tool-pins.sh. A docs-only PR builds no integration image and
-      # reads none. The consumers take the image's tag from this job's
-      # outputs, so no other job reads the sum.
-      - name: Read the Alpine package index
-        if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' }}
-        run: |
-          sum=$(make -s apk-index-sum)
-          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
-
       # #1609 (P1): scripts/image-registry.sh pulls an image from the runner's
       # CI_IMAGE_REGISTRY only by the repo digest a push recorded in
       # CI_IMAGE_DIGEST_DIR, one file per content-hash name (':' as '_'). The
-      # record lives in the GitHub cache, never in the repository or the
-      # registry: each self-hosted build restores the newest record for its
-      # name, and a push to main alone (CI_PUBLISH) saves one, when its own
-      # push wrote a new digest, so a pull request never writes a record. No
-      # record is a miss, and the image is built.
-      - name: Name the devcontainer images
+      # record lives in the GitHub cache: each self-hosted build restores the
+      # newest record for its name, and a push to main alone (CI_PUBLISH)
+      # saves one, so a pull request never writes a record.
+      - name: Name the toolchain image
         id: names
         if: ${{ runner.environment != 'github-hosted' }}
-        env:
-          DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
-          WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
         run: |
           t=$(make -s toolchain-image)
           echo "toolchain_record=${t//:/_}" >> "$GITHUB_OUTPUT"
-          if [ "$DOCS_ONLY" != true ] && [ "$WEB_ONLY" != true ]; then
-            i=$(make -s it-image)
-            echo "it_record=${i//:/_}" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Restore the toolchain image's digest record
         if: ${{ steps.names.outputs.toolchain_record != '' }}
@@ -2509,31 +2471,12 @@ jobs:
           key: ci-image-digest-${{ steps.names.outputs.toolchain_record }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-image-digest-${{ steps.names.outputs.toolchain_record }}-
 
-      - name: Restore the integration image's digest record
-        if: ${{ steps.names.outputs.it_record != '' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
-          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ci-image-digest-${{ steps.names.outputs.it_record }}-
-
-      # v1.77 (CUSTOMIZE, go-qrdb): the toolchain image from ghcr.io first,
-      # by digest (toolchain-image.yml publishes it from main). This job
-      # already holds packages: write for its own GHCR push on main, which
-      # includes the read. On a hit the daemon holds the toolchain tag, so
-      # `make docker-build` builds the integration image alone (the
-      # Makefile's docker-build-toolchain skips a tag the daemon holds and
-      # still writes TOOLCHAIN_IIDFILE); a miss builds, as before.
-      # v1.85.0 (rulings 1894 and 1901): on every event, not only on main's
-      # push: preflight resolved main's `<hash>-main` once, read-only, and
-      # this step pulls that digest (IMAGE_REF). The tag is keyed by the
-      # content hash of the image's inputs, so a pull request that changes an
-      # input names another hash and builds; one that changes none runs the
-      # image main built from the same inputs. The step only reads: it
-      # never logs in to push, and the job's push steps keep the CI_PUBLISH
-      # condition (test/buildgates registryProblems). This job is the run's
-      # one toolchain build on a miss, as before: every consumer loads its
-      # artifact by image ID and none builds a copy.
+      # v1.77/v1.85.0 (rulings 1894 and 1901): the toolchain image from
+      # ghcr.io first, by the digest preflight resolved once, read-only
+      # (IMAGE_REF). On a hit the daemon holds the toolchain tag, so
+      # `make docker-build-toolchain` builds nothing and still writes
+      # TOOLCHAIN_IIDFILE; a miss builds, once for this run. The step never
+      # logs in to push (test/buildgates registryProblems).
       - name: Pull the toolchain image from the registry cache
         id: tcache
         if: ${{ needs.preflight.outputs.toolchain_ref != '' }}   # v1.85.0
@@ -2547,61 +2490,40 @@ jobs:
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
 
-      - name: Build the devcontainer images
+      - name: Build the toolchain image
         id: build
         env:
-          DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
-          WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
-          # v1.84.0: false only on a PR under the merge queue whose diff
-          # misses CODE_PATTERN; it_image stays empty, so the code jobs skip.
-          CODE_PATHS: ${{ needs.preflight.outputs.code_paths }}
           # #1609: set on a self-hosted runner alone; unset, no pull is tried.
           CI_IMAGE_DIGEST_DIR: ${{ runner.environment != 'github-hosted' && format('{0}/ci-image-digests', runner.temp) || '' }}
           TOOLCHAIN_RECORD: ${{ steps.names.outputs.toolchain_record }}
-          IT_RECORD: ${{ steps.names.outputs.it_record }}
         run: |
-          # The digest each record holds before the build; a record the build's
+          # The digest the record holds before the build; a record the build's
           # push changed is saved to the cache below.
           record() { [ -n "$CI_IMAGE_DIGEST_DIR" ] && [ -n "$1" ] && cat "$CI_IMAGE_DIGEST_DIR/$1" 2>/dev/null || true; }
           toolchain_was=$(record "$TOOLCHAIN_RECORD")
-          it_was=$(record "$IT_RECORD")
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
             done )
-          # Each build writes its own image ID to a file of this job's
+          # The build writes its own image ID to a file of this job's
           # (--iidfile), and pin tags that ID under a per-run tag: never a
           # lookup of the shared content-hash tag, which another job on the
-          # daemon can retag between the build and the pin. save archives
-          # the pin.
+          # daemon can retag between the build and the pin.
           iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
-          if [ "$DOCS_ONLY" = true ] || [ "$WEB_ONLY" = true ] || [ "$CODE_PATHS" = false ]; then
-            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"
-            it_image=
-          else
-            make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain" IT_IIDFILE="$iids/it"
-            it_image=$(make -s it-image)
-          fi
+          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           scripts/ci-image.sh pin "$(make -s toolchain-image)" "$iids/toolchain" >/dev/null
-          if [ -n "$it_image" ]; then scripts/ci-image.sh pin "$it_image" "$iids/it" >/dev/null; fi
           rm -rf "$iids"
           echo "toolchain_image=$(make -s toolchain-image)" >> "$GITHUB_OUTPUT"
-          echo "it_image=$it_image" >> "$GITHUB_OUTPUT"
           now=$(record "$TOOLCHAIN_RECORD")
           if [ -n "$now" ] && [ "$now" != "$toolchain_was" ]; then echo "toolchain_recorded=true" >> "$GITHUB_OUTPUT"; fi
-          now=$(record "$IT_RECORD")
-          if [ -n "$now" ] && [ "$now" != "$it_was" ]; then echo "it_recorded=true" >> "$GITHUB_OUTPUT"; fi
 
-      # #2061: the dev caches reach the builds as BuildKit secrets; neither
-      # image's history nor config may hold a cache address, an apt proxy
-      # setting or a DEVCACHE_ name (scripts/ci-image-history.sh, which
-      # names the entry, never the address). A hit fails the job.
-      - name: Check the devcontainer images' history and config
+      # #2061: neither the image's history nor its config may hold a cache
+      # address, an apt proxy setting or a DEVCACHE_ name.
+      - name: Check the toolchain image's history and config
         env:
           CHECK_TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
-          CHECK_IT_IMAGE: ${{ steps.build.outputs.it_image }}
-        run: scripts/ci-image-history.sh "$CHECK_TOOLCHAIN_IMAGE" ${CHECK_IT_IMAGE:+"$CHECK_IT_IMAGE"}
+        run: scripts/ci-image-history.sh "$CHECK_TOOLCHAIN_IMAGE"
 
       - name: Save the toolchain image's digest record
         if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.toolchain_recorded == 'true' }}
@@ -2610,28 +2532,15 @@ jobs:
           path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.toolchain_record }}
           key: ci-image-digest-${{ steps.names.outputs.toolchain_record }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Save the integration image's digest record
-        if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_recorded == 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
-          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Save the devcontainer images
+      - name: Save the toolchain image
         id: save
         env:
           TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
-          IT_IMAGE: ${{ steps.build.outputs.it_image }}
         run: |
           id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")
           echo "toolchain_id=$id" >> "$GITHUB_OUTPUT"
-          if [ -n "$IT_IMAGE" ]; then
-            id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
-            echo "it_id=$id" >> "$GITHUB_OUTPUT"
-          fi
 
-      # compression-level 1: an image tar is mostly compressed layers already,
-      # and the default level spends minutes for little.
+      # compression-level 1: an image tar is mostly compressed layers already.
       - name: Upload the toolchain image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -2641,31 +2550,16 @@ jobs:
           compression-level: 1
           if-no-files-found: error
 
-      - name: Upload the integration image
-        if: ${{ steps.build.outputs.it_image != '' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: it-image
-          path: ${{ runner.temp }}/it-image/image.tar
-          retention-days: 1
-          compression-level: 1
-          if-no-files-found: error
-
       # #1593 (rulings 682/687): on a self-hosted runner with
-      # secrets.CI_IMAGE_REGISTRY set (CI_REGISTRY in the job's env), push both
-      # images to the LAN CI registry,
-      # tagged <run_id>-<run_attempt>; the consumers pull them from there and
-      # fall back to the artifacts above, which stay the path on GitHub-hosted
-      # runners. The address is a secret, so the runner masks it in every
-      # line; no run: script names it with ${{ }}. A refused
-      # push is a warning: its consumers take the artifact.
-      - name: Push the devcontainer images to the LAN CI registry
+      # secrets.CI_IMAGE_REGISTRY set, push the image to the LAN CI registry,
+      # tagged <run_id>-<run_attempt>; the consumers pull it from there and
+      # fall back to the artifact above. A refused push is a warning.
+      - name: Push the toolchain image to the LAN CI registry
         id: registry
         if: ${{ env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
         env:
           TAG: ${{ github.run_id }}-${{ github.run_attempt }}
           TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
-          IT_IMAGE: ${{ steps.build.outputs.it_image }}
         run: |
           . scripts/image-registry.sh
           lan_push() {
@@ -2680,60 +2574,196 @@ jobs:
             docker rmi "$ref" >/dev/null 2>&1 || true
           }
           lan_push "$TOOLCHAIN_IMAGE" toolchain-image toolchain_tag
-          if [ -n "$IT_IMAGE" ]; then
-            lan_push "$IT_IMAGE" it-image it_tag
-          fi
-
-      # CUSTOMIZE (go-qrdb): on a push to main alone, push each image once per
-      # run and output its digest reference. #1597: the push takes the ID the
-      # save step recorded and pushes a per-run tag created from it
-      # (<content-hash>-main-<run id>-<attempt>), never the shared
-      # content-hash tag, which another run can move on a shared daemon.
-      # scripts/ci-image.sh feeds the login to docker on stdin, into a private
-      # DOCKER_CONFIG it deletes, and validates every reference it prints
-      # (check-ref: a digest reference under the repository owner in GHCR).
-      # A refused login or push fails the job. Every other event skips it.
-      - name: Push the devcontainer images to GHCR
-        id: push
-        if: ${{ env.CI_PUBLISH == 'true' }}
-        env:
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
-          IT_IMAGE: ${{ steps.build.outputs.it_image }}
-          TOOLCHAIN_ID: ${{ steps.save.outputs.toolchain_id }}
-          IT_ID: ${{ steps.save.outputs.it_id }}
-        run: |
-          toolchain_ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$TOOLCHAIN_ID")
-          it_ref=
-          if [ -n "$IT_IMAGE" ]; then
-            it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")
-          fi
-          echo "toolchain_ref=$toolchain_ref" >> "$GITHUB_OUTPUT"
-          echo "it_ref=$it_ref" >> "$GITHUB_OUTPUT"
 
       - name: Tear down
         if: always()
         env:
           TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
-          IT_IMAGE: ${{ steps.build.outputs.it_image }}
         run: |
-          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/toolchain-image" "$RUNNER_TEMP/it-image" "$RUNNER_TEMP/ci-image-digests"
-          if [ -n "$TOOLCHAIN_IMAGE" ]; then scripts/ci-image.sh untag "$TOOLCHAIN_IMAGE" ${IT_IMAGE:+"$IT_IMAGE"}; fi
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/toolchain-image" "$RUNNER_TEMP/ci-image-digests"
+          if [ -n "$TOOLCHAIN_IMAGE" ]; then scripts/ci-image.sh untag "$TOOLCHAIN_IMAGE"; fi
 
-      # #1597: a pool daemon outlives the job, and each commit's integration
-      # image has its own tag; drop the CI images neither built nor tagged in
-      # the last 24 h, never one a running container uses.
+      # #1597: drop the CI images neither built nor tagged in the last 24 h,
+      # never one a running container uses.
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: scripts/ci-image.sh prune 24
 
-      # A runner killed mid-job never ran its teardown or its EXIT traps:
-      # drop the dangling CI volumes of runs that ended over 3 h ago.
+      # A runner killed mid-job never ran its teardown: drop the dangling CI
+      # volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: scripts/ci-sweep-volumes.sh
 
+  integration-image:
+    # mf2192a (#2192): the integration image, built once per run, beside the
+    # toolchain job (the integration stage builds FROM base, not from the
+    # toolchain image). A docs-only or web-only PR, or a PR under the merge
+    # queue whose diff misses CODE_PATTERN, builds none: the job skips, and
+    # so does every job that needs it (CI Gate excuses it as a code-tier job).
+    if: ${{ (needs.preflight.outputs.verdict == 'run' || needs.preflight.outputs.verdict == 'pr-proven') && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !github.event.pull_request.draft }}   # ruling 214; v1.80 pr-proven; v1.84.0 code_paths
+    name: Integration image
+    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    needs: [preflight]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      it_image: ${{ steps.build.outputs.it_image }}
+      it_id: ${{ steps.save.outputs.it_id }}
+      registry_it_tag: ${{ steps.registry.outputs.it_tag }}
+    env:
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      - name: Mask the LAN addresses
+        # v1.53: a registry a later step takes from `vars` is masked here.
+        # CUSTOMIZE: one VARS_<NAME> line per vars.<NAME> ending in _REGISTRY
+        # that this job reads (testdata/ci-mask-lan-tests.py M1 to M3). None
+        # here: CI_REGISTRY comes from secrets.CI_IMAGE_REGISTRY, which the
+        # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
+        run: scripts/ci-mask-lan.sh
+
+      - name: Free the runner's disk
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # v1.29 (ruling 220(5)): the Alpine package index checksum joins the
+      # integration image's tag hash (scripts/apk-index-sum.sh, given the
+      # GO_IMAGE pin by `make -s apk-index-sum`). The consumers take the
+      # image's tag from this job's outputs, so no other job reads the sum.
+      - name: Read the Alpine package index
+        run: |
+          sum=$(make -s apk-index-sum)
+          echo "APK_INDEX_SUM=$sum" >> "$GITHUB_ENV"
+
+      # #1609: see the toolchain job.
+      - name: Name the integration image
+        id: names
+        if: ${{ runner.environment != 'github-hosted' }}
+        run: |
+          i=$(make -s it-image)
+          echo "it_record=${i//:/_}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the integration image's digest record
+        if: ${{ steps.names.outputs.it_record != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
+          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-image-digest-${{ steps.names.outputs.it_record }}-
+
+      - name: Build the integration image
+        id: build
+        env:
+          CI_IMAGE_DIGEST_DIR: ${{ runner.environment != 'github-hosted' && format('{0}/ci-image-digests', runner.temp) || '' }}
+          IT_RECORD: ${{ steps.names.outputs.it_record }}
+        run: |
+          record() { [ -n "$CI_IMAGE_DIGEST_DIR" ] && [ -n "$1" ] && cat "$CI_IMAGE_DIGEST_DIR/$1" 2>/dev/null || true; }
+          it_was=$(record "$IT_RECORD")
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
+            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+            done )
+          iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
+          make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IIDFILE="$iids/it"
+          it_image=$(make -s it-image)
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          scripts/ci-image.sh pin "$it_image" "$iids/it" >/dev/null
+          rm -rf "$iids"
+          echo "it_image=$it_image" >> "$GITHUB_OUTPUT"
+          now=$(record "$IT_RECORD")
+          if [ -n "$now" ] && [ "$now" != "$it_was" ]; then echo "it_recorded=true" >> "$GITHUB_OUTPUT"; fi
+
+      # #2061: see the toolchain job.
+      - name: Check the integration image's history and config
+        env:
+          CHECK_IT_IMAGE: ${{ steps.build.outputs.it_image }}
+        run: scripts/ci-image-history.sh "$CHECK_IT_IMAGE"
+
+      - name: Save the integration image's digest record
+        if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_recorded == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
+          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save the integration image
+        id: save
+        env:
+          IT_IMAGE: ${{ steps.build.outputs.it_image }}
+        run: |
+          id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
+          echo "it_id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the integration image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+
+      # #1593: see the toolchain job.
+      - name: Push the integration image to the LAN CI registry
+        id: registry
+        if: ${{ env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
+        env:
+          TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+          IT_IMAGE: ${{ steps.build.outputs.it_image }}
+        run: |
+          . scripts/image-registry.sh
+          lan_push() {
+            ref="$CI_REGISTRY/go-qrdb/$2:$TAG"
+            if ! ci_registry_skip "$CI_REGISTRY" "${ref#"$CI_REGISTRY"/}" &&
+               docker tag "$1" "$ref" >/dev/null 2>&1 && timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker push -q "$ref" >/dev/null 2>&1; then
+              echo "$3=$TAG" >> "$GITHUB_OUTPUT"
+            else
+              ci_registry_outage "$CI_REGISTRY" "$?"
+              echo "::warning::the push of $2 to the LAN CI registry failed; its consumers take the artifact"
+            fi
+            docker rmi "$ref" >/dev/null 2>&1 || true
+          }
+          lan_push "$IT_IMAGE" it-image it_tag
+
+      - name: Tear down
+        if: always()
+        env:
+          IT_IMAGE: ${{ steps.build.outputs.it_image }}
+        run: |
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-image" "$RUNNER_TEMP/ci-image-digests"
+          if [ -n "$IT_IMAGE" ]; then scripts/ci-image.sh untag "$IT_IMAGE"; fi
+
+      - name: Prune old CI images
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: scripts/ci-image.sh prune 24
+
+      - name: Sweep stale CI volumes
+        if: ${{ always() && runner.environment != 'github-hosted' }}
+        run: scripts/ci-sweep-volumes.sh
+
+  # TODO(mf2192a, next slice): the publish job. On a push to main alone it
+  # loads both images by the IDs above (LAN tag or artifact) and pushes them to
+  # GHCR with scripts/ci-image.sh push; it alone holds packages: write, with
+  # persist-credentials: false on its checkout.
   # Every stage below runs its `make` target in the toolchain image as its own
   # step, through scripts/in-toolchain-image.sh, which copies the checkout
   # into the container. A failed step names its stage; `if: !cancelled()` runs
@@ -2757,7 +2787,7 @@ jobs:
     if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
     name: Devcontainer image [lint]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    needs: [preflight, docker-build]
+    needs: [preflight, toolchain]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -2798,11 +2828,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
@@ -2835,8 +2865,8 @@ jobs:
 
       - name: Load the toolchain image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
           PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
@@ -2975,7 +3005,7 @@ jobs:
     if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
     name: Lint Gates [toolchain image]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    needs: [preflight, docker-build]
+    needs: [preflight, toolchain]
     timeout-minutes: 90
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3027,11 +3057,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ steps.probe.outputs.has_target == 'true' && needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
@@ -3065,8 +3095,8 @@ jobs:
       - name: Load the toolchain image
         if: ${{ steps.probe.outputs.has_target == 'true' }}
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
           PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
@@ -3144,8 +3174,8 @@ jobs:
   image:
     name: Devcontainer image [build]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, docker-build]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [preflight, toolchain, integration-image]   # mf2192a: the full tier's trivy scans the integration image
     timeout-minutes: 90
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3182,11 +3212,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
@@ -3219,8 +3249,8 @@ jobs:
 
       - name: Load the toolchain image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
           PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
@@ -3230,11 +3260,11 @@ jobs:
       # built, so the full tier loads it too.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ env.CI_FULL_TIER == 'true' && needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ env.CI_FULL_TIER == 'true' && needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/it-image:$TAG"
@@ -3268,8 +3298,8 @@ jobs:
       - name: Load the integration image
         if: ${{ env.CI_FULL_TIER == 'true' }}
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
           PULLED: ${{ steps.pull_it.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
@@ -3406,8 +3436,8 @@ jobs:
   coverage:
     name: Unit [make coverage-leg ${{ matrix.leg }}]
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, docker-build]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [preflight, toolchain]
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -3450,11 +3480,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
@@ -3487,8 +3517,8 @@ jobs:
 
       - name: Load the toolchain image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
           PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
@@ -3613,8 +3643,8 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, docker-build, coverage]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [preflight, toolchain, coverage]
     timeout-minutes: 30
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3671,8 +3701,8 @@ jobs:
       - name: Load the toolchain image
         if: runner.environment == 'github-hosted'
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
@@ -3709,8 +3739,8 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, docker-build]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [preflight, toolchain]
     timeout-minutes: 20
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3767,8 +3797,8 @@ jobs:
       - name: Load the toolchain image
         if: runner.environment == 'github-hosted'
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
@@ -3798,8 +3828,8 @@ jobs:
     # and a same-repository PR; hosted otherwise. Hosted steps keep the
     # toolchain image; the pool runs the same target natively.
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # ruling 862 (DS-10476): no toolchain image on the pool (native make, artifact download hosted-only), so the balanced selection for a push to main or a same-repository head; hosted otherwise
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, docker-build]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [preflight, toolchain]
     timeout-minutes: 20
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3856,8 +3886,8 @@ jobs:
       - name: Load the toolchain image
         if: runner.environment == 'github-hosted'
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
@@ -3883,8 +3913,8 @@ jobs:
   test-tags:
     name: Unit [make test-tags]
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, docker-build]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [preflight, toolchain]
     timeout-minutes: 90
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3911,11 +3941,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
@@ -3948,8 +3978,8 @@ jobs:
 
       - name: Load the toolchain image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
           PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
@@ -4067,8 +4097,8 @@ jobs:
   integration-features:
     name: Integration (${{ matrix.feature }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
-    needs: [docker-build, preflight]
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
+    needs: [integration-image, preflight]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -4152,11 +4182,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/it-image:$TAG"
@@ -4189,8 +4219,8 @@ jobs:
 
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
           PULLED: ${{ steps.pull_it.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
@@ -4219,8 +4249,8 @@ jobs:
   integration-cluster:
     name: Integration (cluster)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [docker-build, preflight]
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
+    needs: [integration-image, preflight]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -4259,11 +4289,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/it-image:$TAG"
@@ -4296,8 +4326,8 @@ jobs:
 
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
           PULLED: ${{ steps.pull_it.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
@@ -4325,8 +4355,8 @@ jobs:
   integration-standalone:
     name: Integration (standalone stack)
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
-    needs: [docker-build, preflight]
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
+    needs: [integration-image, preflight]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -4407,8 +4437,8 @@ jobs:
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
-    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214
-    needs: [preflight, docker-build]   # v1.48: runs-on reads preflight's runner_docker
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false') && !github.event.pull_request.draft }}   # ruling 214
+    needs: [preflight, toolchain]   # v1.48: runs-on reads preflight's runner_docker
     strategy:
       fail-fast: false
       # DS-7377: the unit legs measured 7 to 14.3 minutes (run 76127) on the
@@ -4460,11 +4490,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
@@ -4497,8 +4527,8 @@ jobs:
 
       - name: Load the toolchain image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
           PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
@@ -4649,7 +4679,7 @@ jobs:
     name: Soak [integration image]
     if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !github.event.pull_request.draft }}   # ruling 214
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
-    needs: [preflight, docker-build]   # v1.48: runs-on reads preflight's runner_docker
+    needs: [preflight, integration-image]   # v1.48: runs-on reads preflight's runner_docker
     timeout-minutes: 90
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -4687,11 +4717,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/it-image:$TAG"
@@ -4724,8 +4754,8 @@ jobs:
 
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
           PULLED: ${{ steps.pull_it.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
@@ -5342,7 +5372,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5372,7 +5402,9 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft == true }}
           RESULT_PREFLIGHT: ${{ needs.preflight.result }}
           RESULT_ROW: ${{ needs.row.result }}
-          RESULT_DOCKER_BUILD: ${{ needs.docker-build.result }}
+          RESULT_TOOLCHAIN: ${{ needs.toolchain.result }}
+          RESULT_INTEGRATION_IMAGE: ${{ needs.integration-image.result }}
+          RESULT_PUBLISH: ${{ needs.publish.result }}
           RESULT_LINT: ${{ needs.lint.result }}
           RESULT_LINT_GATES: ${{ needs.lint-gates.result }}
           RESULT_IMAGE: ${{ needs.image.result }}
@@ -5491,6 +5523,8 @@ jobs:
                   echo "SKIP $1 (no changed file matches CODE_PATTERN; the merge queue runs it)"
                 elif [ "$3" = web ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
+                elif [ "$3" = publish ] && [ "${CI_PUBLISH}" != true ]; then
+                  echo "SKIP $1 (publishes on a push to main only)"
                 else
                   echo "FAIL $1 (skipped)"; BAD=1
                 fi;;
@@ -5507,7 +5541,9 @@ jobs:
           # v1.55: row runs on pull_request only, so it is pull.
           check preflight "$RESULT_PREFLIGHT" pr
           check row "$RESULT_ROW" pull
-          check docker-build "$RESULT_DOCKER_BUILD" pr
+          check toolchain "$RESULT_TOOLCHAIN" pr
+          check integration-image "$RESULT_INTEGRATION_IMAGE" code
+          check publish "$RESULT_PUBLISH" publish
           check lint "$RESULT_LINT" pr
           check lint-gates "$RESULT_LINT_GATES" pr
           check image "$RESULT_IMAGE" code
@@ -5539,7 +5575,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, gitleaks, signatures, row, ci-gate]
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, gitleaks, signatures, row, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
