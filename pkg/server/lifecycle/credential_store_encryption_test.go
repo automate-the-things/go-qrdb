@@ -76,7 +76,9 @@ func TestBuildServices_BindsTheSealBarrierOnAnUnencryptedDataPlane(t *testing.T)
 		t.Fatalf("legacy credential after the bind does not match %q", want)
 	}
 
-	// A new credential is stored by the barrier, which encrypts it.
+	// A new credential is stored by the barrier, which encrypts it, sealed
+	// under the credential store's wrapped data key: even the barrier's
+	// plaintext view of the record does not hold the value.
 	fresh := []byte("fresh-secret")
 	if err := credSvc.StoreCredential(ctx, "api-key", fresh); err != nil {
 		t.Fatalf("StoreCredential: %v", err)
@@ -85,8 +87,20 @@ func TestBuildServices_BindsTheSealBarrierOnAnUnencryptedDataPlane(t *testing.T)
 	if err != nil {
 		t.Fatalf("barrier.Get new credential: %v", err)
 	}
-	if !bytes.Equal(got, fresh) {
-		t.Fatalf("new credential in the barrier = %q, want %q", got, fresh)
+	if len(got) == 0 || bytes.Contains(got, fresh) {
+		t.Fatalf("new credential in the barrier = %q, want it sealed", got)
+	}
+	buf, err = credSvc.RetrieveCredentialBuffer(ctx, "api-key")
+	if err != nil {
+		t.Fatalf("new credential: %v", err)
+	}
+	equal, err = buf.EqualBytes(fresh)
+	buf.Destroy()
+	if err != nil {
+		t.Fatalf("EqualBytes: %v", err)
+	}
+	if !equal {
+		t.Fatalf("new credential does not match %q", fresh)
 	}
 }
 
