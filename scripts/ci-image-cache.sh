@@ -213,12 +213,22 @@ ghcr() {
         exit 0
       fi
       # #1856: the image this job takes is held by the run's own tag the
-      # moment it takes it (ci-image.sh hold), so another job that retags
-      # $local_tag and removes the image it named cannot take it away before
-      # the build step's pin. The build step reuses what the run's tag holds.
-      ci_image="$(dirname "${BASH_SOURCE[0]}")/ci-image.sh"
+      # moment it takes it, so another job that retags $local_tag and
+      # removes the image it named cannot take it away before the build
+      # step's pin; the build step reuses what the run's tag holds. The tag is
+      # the one `scripts/ci-image.sh run-tag` prints for $local_tag. One
+      # daemon call resolves <from> and adds the tag, and the ID is read back
+      # from the run's tag, which no other job moves. A pr job holds the tag
+      # it uses as is; a main or mq job holds main's digest only.
+      local rsuf=${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}
+      [[ $rsuf =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$ ]] || die "GITHUB_RUN_ID/GITHUB_RUN_ATTEMPT do not form a tag suffix"
+      local rtag="$local_tag-run-$rsuf"
+      hold() {
+        docker tag "$1" "$rtag" >/dev/null 2>&1 || return 1
+        docker image inspect -f '{{.Id}}' "$rtag" 2>/dev/null
+      }
       if [ -n "$held" ] && [ "$class" = pr ]; then
-        if "$ci_image" hold "$local_tag" "$local_tag" >/dev/null; then
+        if hold "$local_tag" >/dev/null; then
           echo "ci-image-cache: the daemon holds $local_tag; no pull (a pr job)"
           exit 0
         fi
@@ -249,7 +259,7 @@ ghcr() {
         echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed; the job builds $local_tag"
         exit 1
       fi
-      if ! got=$("$ci_image" hold "$local_tag" "ghcr.io/$path@$digest"); then
+      if ! got=$(hold "ghcr.io/$path@$digest"); then
         distrust
         echo "ci-image-cache: ghcr.io/$path@$digest left the daemon before this job held it; the job builds $local_tag"
         exit 1
