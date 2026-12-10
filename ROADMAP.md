@@ -167,6 +167,11 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-txn** — an etcd `Txn` is one entry of the atomic transaction service at one revision, with an absent key comparing as zero; completes etcd-compatibility — [docs/etcd-compatibility/](docs/etcd-compatibility/) — open
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [docs/firstboot-seed/](docs/firstboot-seed/) — open
 - **public-surface-stability** — every public surface listed with its version; free to change until the version 1 release-candidate freeze, additive only after it; guards that fail the build on an incompatible change — open
+- **etcd-range-delete** — etcd `Range` with `count` and `more` from one read at one revision, compacted and future-revision errors, `RangeStream` unimplemented; `DeleteRange` at one revision; `Put` returns `prev_kv` — [docs/etcd-range-delete/](docs/etcd-range-delete/) — open
+- **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [docs/etcd-watch/](docs/etcd-watch/) — open
+- **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [docs/etcd-status/](docs/etcd-status/) — open
+- **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — open
+- **etcd-kubernetes-conformance** — a scheduled job runs the upstream API server storage and integration tests, etcd's robustness tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open
 
 ## Future
 
@@ -174,11 +179,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
 - **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — open
-- **etcd-range-delete** — etcd `Range` with `count` and `more` from one read at one revision, compacted and future-revision errors, `RangeStream` unimplemented; `DeleteRange` at one revision; `Put` returns `prev_kv` — [docs/etcd-range-delete/](docs/etcd-range-delete/) — open
-- **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [docs/etcd-watch/](docs/etcd-watch/) — open
-- **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [docs/etcd-status/](docs/etcd-status/) — open
-- **etcd-kubernetes-conformance** — a scheduled job runs the upstream API server storage and integration tests, etcd's robustness tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open
-- **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — open
 
 ## Dependencies
 
