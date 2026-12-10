@@ -544,11 +544,16 @@ func bootCellAs(t *testing.T, tk transportKind, callerTenant string, extraOpts [
 	}
 	serverOpts = append(serverOpts, extraOpts...)
 
-	n, err := node.NewStandaloneNode(context.Background(), cfg, serverOpts)
+	// Every tenant is barrier-isolated (ruling 1897): a tenant the seed
+	// creates registers its barrier on the "default" volume pool and is
+	// served from its own home there.
+	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+	n, err := node.NewStandaloneNode(context.Background(), cfg, serverOpts, node.WithTenantIsolation())
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}
 	t.Cleanup(func() { _ = n.Close() })
+	createConfiguredVolumePool(boundedCtx(t), t, n)
 
 	seed(n)
 
