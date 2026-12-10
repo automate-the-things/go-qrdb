@@ -137,9 +137,10 @@ func newRaftE2EStack(t *testing.T) *raftE2EStack {
 		service.WithTenantDataRootResolver(reg),
 	)
 
-	host, _ := newSharedTestHost(t)
+	host, mux := newSharedTestHostWithMux(t)
 	raftReg := NewRaftBackendFactoryFromManager(
-		host, sharedHostReplicaID, sharedHostRaftAddr, reg, mgr, volTestLogger())
+		host, sharedHostReplicaID, sharedHostRaftAddr, reg, mgr, volTestLogger(),
+		WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = raftReg.CloseAll() })
 
 	resolver := &restServiceRegistry{

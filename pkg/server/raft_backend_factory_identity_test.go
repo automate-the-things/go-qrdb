@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/internal/netport"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -42,7 +43,7 @@ import (
 // newSharedTransportTestHost builds a shared Host WITH a Raft transport — the
 // clustered daemon's shape — so a dedicated shard started on it is subject to
 // go-quicraft's member-identity rule (go-qrdb#556). No shard is started here.
-func newSharedTransportTestHost(t *testing.T) (*quicraft.Host, uint64, string) {
+func newSharedTransportTestHost(t *testing.T) (*quicraft.Host, *database.MultiplexLogDB, uint64, string) {
 	t.Helper()
 	pki := t.TempDir()
 	ca, err := qrdbdharness.NewCA(pki)
@@ -71,15 +72,68 @@ func newSharedTransportTestHost(t *testing.T) (*quicraft.Host, uint64, string) {
 		DeploymentID:  1,
 	}
 	cfg.TransportConfig.MTLSConfig = &quicraftconfig.MTLSConfig{CACert: caPEM, Cert: leaf.CertPEM, Key: leaf.KeyPEM}
-	host, err := quicraft.NewHost(cfg, quicraft.WithoutEncryption())
+	// The WAL is decided by database.NewRaftWAL, as on a node: every tenant
+	// Raft group goes on its tenant-key WAL through the multiplex (row 1729).
+	wal, err := database.NewRaftWAL(database.RaftWALConfig{
+		Dir:           cfg.WALDir,
+		SystemBarrier: newTestSystemBarrier(t).EpochBarrier(),
+	})
 	if err != nil {
+		t.Fatalf("NewRaftWAL: %v", err)
+	}
+	if wal.Multiplex == nil {
+		_ = wal.Close()
+		t.Fatal("a node with a system barrier must get the multiplex")
+	}
+	host, err := quicraft.NewHost(cfg, wal.Options...)
+	if err != nil {
+		_ = wal.Close()
 		t.Fatalf("NewHost: %v", err)
 	}
 	t.Cleanup(func() { _ = host.Close() })
 	if host.NodeIdentity() == "" {
 		t.Fatal("a host with a transport must report a node identity")
 	}
-	return host, sharedHostReplicaID, addr
+	return host, wal.Multiplex, sharedHostReplicaID, addr
+}
+
+// muxTrio starts a three-host raftharness cluster whose hosts each carry the
+// multiplex WAL a node builds, so a tenant shard founded on them lands on its
+// tenant-key WAL. raftharness declares the host-wide route plaintext (its
+// system shard), which go-quicraft refuses beside WithBarrier, so each host
+// gets the multiplex and its per-shard barriers — the tenant path — only.
+func muxTrio(t *testing.T) (*raftharness.Cluster, []*database.MultiplexLogDB) {
+	t.Helper()
+	muxes := make([]*database.MultiplexLogDB, 3)
+	var mu sync.Mutex
+	trio := raftharness.NewCluster(t, 3, raftharness.WithHostOptions(
+		func(_ testing.TB, replicaID uint64, walDir string) []quicraft.HostOption {
+			wal, err := database.NewRaftWAL(database.RaftWALConfig{
+				Dir:           walDir,
+				SystemBarrier: newTestSystemBarrier(t).EpochBarrier(),
+			})
+			if err != nil {
+				t.Fatalf("NewRaftWAL(replica %d): %v", replicaID, err)
+			}
+			mux := wal.Multiplex
+			if mux == nil {
+				_ = wal.Close()
+				t.Fatalf("replica %d: a node with a system barrier must get the multiplex", replicaID)
+			}
+			mu.Lock()
+			muxes[replicaID-1] = mux
+			mu.Unlock()
+			return []quicraft.HostOption{
+				quicraft.WithLogDB(mux),
+				quicraft.WithShardBarriers(func(shardID uint64) quicraft.Barrier {
+					if b := mux.BarrierForShard(shardID); b != nil {
+						return b
+					}
+					return nil
+				}),
+			}
+		}))
+	return trio, muxes
 }
 
 // TestRaftBackendFactory_TransportHostFoundsDedicatedShard pins the dedicated
@@ -87,10 +141,10 @@ func newSharedTransportTestHost(t *testing.T) (*quicraft.Host, uint64, string) {
 // replica's identity (the host's own), so go-quicraft admits the one founding
 // member instead of refusing the start with InvalidMemberError.
 func TestRaftBackendFactory_TransportHostFoundsDedicatedShard(t *testing.T) {
-	host, replicaID, addr := newSharedTransportTestHost(t)
+	host, mux, replicaID, addr := newSharedTransportTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
-	f := NewRaftBackendFactory(host, replicaID, addr, reg, src, volTestLogger())
+	f := NewRaftBackendFactory(host, replicaID, addr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
@@ -117,7 +171,7 @@ func TestRaftBackendFactory_TransportHostFoundsDedicatedShard(t *testing.T) {
 // the system shard's committed membership. With only its own identity, each
 // founder is refused by go-quicraft.
 func TestRaftBackendFactory_FoundsThreeReplicaDedicatedShard(t *testing.T) {
-	trio := raftharness.NewCluster(t, 3)
+	trio, muxes := muxTrio(t)
 	const shardID = uint64(1000)
 	p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: shardID}
 	for i, addr := range trio.Addrs {
@@ -131,7 +185,7 @@ func TestRaftBackendFactory_FoundsThreeReplicaDedicatedShard(t *testing.T) {
 		src := newFakeRaftInfoSource()
 		src.add("rt", "app", shardID, dataRoot)
 		src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "app"}: p}
-		factories[i] = NewRaftBackendFactory(host, uint64(i+1), trio.Addrs[i], reg, src, volTestLogger())
+		factories[i] = NewRaftBackendFactory(host, uint64(i+1), trio.Addrs[i], reg, src, volTestLogger(), WithMultiplexLogDB(muxes[i]))
 		f := factories[i]
 		t.Cleanup(func() { _ = f.CloseAll() })
 	}
@@ -185,7 +239,7 @@ func TestRaftBackendFactory_FoundsThreeReplicaDedicatedShard(t *testing.T) {
 // TestRaftBackendFactory_FounderWithUnknownPeerRefused pins the typed refusal
 // when a placement names a host the system shard has never committed.
 func TestRaftBackendFactory_FounderWithUnknownPeerRefused(t *testing.T) {
-	trio := raftharness.NewCluster(t, 3)
+	trio, muxes := muxTrio(t)
 	const shardID = uint64(1001)
 	p := &placement.Placement{TenantID: "rt", Database: "app", ShardID: shardID, Replicas: []placement.Replica{
 		{ReplicaID: 1, NodeID: trio.Addrs[0], RaftAddr: trio.Addrs[0]},
@@ -196,7 +250,7 @@ func TestRaftBackendFactory_FounderWithUnknownPeerRefused(t *testing.T) {
 	src := newFakeRaftInfoSource()
 	src.add("rt", "app", shardID, dataRoot)
 	src.placements = map[raftShardKey]*placement.Placement{{tenantID: "rt", database: "app"}: p}
-	f := NewRaftBackendFactory(trio.Hosts[0], 1, trio.Addrs[0], reg, src, volTestLogger())
+	f := NewRaftBackendFactory(trio.Hosts[0], 1, trio.Addrs[0], reg, src, volTestLogger(), WithMultiplexLogDB(muxes[0]))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	_, err := f.Services(context.Background(), "rt", "app")

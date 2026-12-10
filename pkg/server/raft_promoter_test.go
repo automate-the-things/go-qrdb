@@ -31,10 +31,10 @@ import (
 // shard has one local voter, so it elects itself and commits on its own.
 func startLocalRaftShard(t *testing.T, tenantID, db string, shardID uint64) (*RaftBackendFactory, *raftPromoter, string) {
 	t.Helper()
-	host, _ := newSharedTestHost(t)
+	host, mux := newSharedTestHostWithMux(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
-	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger())
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	dataRoot, _ := registerVolumeTenant(t, reg, tenantID)
@@ -135,10 +135,10 @@ func TestRaftBackendFactory_CloseAndPurge_RemovesDataDir(t *testing.T) {
 // host -- is stopped, its directory is left exactly as it was, and the purge is
 // refused with *seal.DataRootOutsideLocalRootsError.
 func TestRaftBackendFactory_CloseAndPurge_RefusesADirectoryOutsideThisNodesPool(t *testing.T) {
-	host, _ := newSharedTestHost(t)
+	host, mux := newSharedTestHostWithMux(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
-	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger())
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	registerVolumeTenant(t, reg, "rp")
