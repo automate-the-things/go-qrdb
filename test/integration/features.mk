@@ -136,5 +136,8 @@ INTTEST_trust_anchors       := tenant_trust_anchors_cli_test.go
 INTTEST_trust_bootstrap     := bootstrap_cli_test.go
 INTTEST_typescript_sdk      :=
 INTTEST_vectors             := vector_cli_test.go vector_namespace_update_cli_test.go
-INTTEST_volume_pools        := volume_pool_cli_test.go volume_boot_cli_test.go volume_boot_degraded_cli_test.go volume_move_cli_test.go volume_move_shutdown_cli_test.go
+# volume-pools: node_pool_cli_test.go is the built-in "node" pool at
+# <data_dir>/tenants on nodes with no storage.volume_pools
+# (TestNodePool_BarrierTenantWithoutConfiguredPools_StandaloneAndRaft).
+INTTEST_volume_pools        := volume_pool_cli_test.go volume_boot_cli_test.go volume_boot_degraded_cli_test.go volume_move_cli_test.go volume_move_shutdown_cli_test.go node_pool_cli_test.go
 INTTEST_watch               := watch_cli_test.go
