@@ -77,14 +77,14 @@ def gate_step(text):
     # its script; the script under test exports them first, so the cases below
     # set and read them as the template's inline expressions.
     pre = "".join(f"export {v}='{e}'\n" for v, e in
-                  re.findall(r"\n          (RESULT_[A-Z_]+): (\$\{\{ needs\.[a-z-]+\.result \}\})", "\n" + s.group(1)))
+                  re.findall(r"\n          (RESULT_[A-Z0-9_]+): (\$\{\{ needs\.[a-z0-9-]+\.result \}\})", "\n" + s.group(1)))
     return pre + "\n".join(line[10:] for line in s.group(2).splitlines())
 
 
 def run_gate(script, results, guard="run", proof="", pull="true"):
     """Runs the step as a pull request's gate would, each needs.<job>.result
     set from results. Returns (exit code, output)."""
-    body = re.sub(r"\$\{\{ needs\.([a-z-]+)\.result \}\}", lambda m: results.get(m.group(1), "success"), script)
+    body = re.sub(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}", lambda m: results.get(m.group(1), "success"), script)
     check("${{" not in body, "the gate step has an expression the test does not set")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DRAFT": "false", "FULL_TIER": "true",
            "NIGHTLY": "false", "SCHEDULE": "false", "SCHEDULE_GUARD": guard, "PROOF": proof,
@@ -102,7 +102,7 @@ def pr_cancel_cases(text):
     check(script is not None, "no `Fail closed on any non-success` step in CI Gate")
     if script is None:
         return
-    jobs = re.findall(r"\$\{\{ needs\.([a-z-]+)\.result \}\}", script)
+    jobs = re.findall(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}", script)
     check(len(jobs) >= 2, "the gate step reads fewer than two needs results")
     rc, out = run_gate(script, {"soak": "skipped"})
     check(rc == 0, f"G7 control: a PR run with every pr job green fails the gate: {out}")
@@ -113,6 +113,16 @@ def pr_cancel_cases(text):
                   f"G8 a PR run with {job} cancelled (verdict {guard}) leaves a passing CI Gate")
     rc, out = run_gate(script, {j: "cancelled" for j in jobs})
     check(rc != 0, "G9 a PR run with every job cancelled leaves a passing CI Gate")
+    # CUSTOMIZE (go-qrdb, #2054): the gate reads the web UI DOM and
+    # real-backend tiers, and a red or skipped run of them fails it on a
+    # pull request that is not docs-only, a proven one too (the job has no
+    # pr-proven skip).
+    check("test-webui-e2e" in jobs, "G9w CI Gate does not read test-webui-e2e's result")
+    for res in ("failure", "skipped"):
+        for guard, proof in (("run", ""), ("proven", "12345")):
+            rc, out = run_gate(script, {"soak": "skipped", "test-webui-e2e": res}, guard, proof)
+            check(rc != 0 and f"FAIL test-webui-e2e ({res})" in out,
+                  f"G9w a PR run with test-webui-e2e {res} (verdict {guard}) leaves a passing CI Gate: {out}")
     # v1.70: the held step passes a held run only under the merge queue; the
     # fail-closed step runs only when it skipped and has no held branch.
     held = {j: "skipped" for j in jobs if j != "preflight"}
