@@ -47,9 +47,10 @@ func (e *TenantHomeUnplaceableError) Error() string {
 // The home group is a placement and nothing else. It is not a catalog
 // database, so it counts against no database or raft-group quota and no
 // caller can list, drop or rename it; database.TenantHomeName is reserved so
-// no database can collide with it. It is replicated on every node (RF is the
-// cluster size), which is what lets every node authenticate the tenant's
-// callers from a local replica. Deleting the tenant retires it through
+// no database can collide with it. It is replicated on every node the
+// tenant's serving set admits (RF is Scheduler.ServingSize: the cluster size
+// when no serving-set filter is installed), which is what lets every node
+// that serves the tenant authenticate its callers from a local replica. Deleting the tenant retires it through
 // RetireTenantHome.
 //
 // Starting the group is not done here: the replicas start where the tenant's
@@ -78,7 +79,9 @@ func (s *DatabaseService) ProvisionTenantHome(ctx context.Context, tenantID stri
 	if err != nil {
 		return nil, err
 	}
-	rf := max(s.placementScheduler.ClusterSize(), 1)
+	// Every node the tenant's serving set admits holds the home group: the
+	// whole cluster when no serving-set filter is installed (go-qrdb#2210).
+	rf := max(s.placementScheduler.ServingSize(tenantID, shardID), 1)
 	plan, err := s.placementScheduler.Place(ctx, placement.PlaceRequest{
 		TenantID: tenantID,
 		Database: database.TenantHomeName,
