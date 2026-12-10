@@ -505,6 +505,18 @@ func (g *sqliteAdmitGate) settle(ctx context.Context, live map[string]bool, rese
 	if resp.Succeeded {
 		applied = successOps
 	}
+	if resp.DeletedCounted && len(resp.Responses) == len(applied) {
+		// A delete that removed nothing drops no database, and an entry
+		// of such deletes alone stays at the revision before it.
+		kept := make([]service.Op, 0, len(applied))
+		for i, op := range applied {
+			if op.Type == service.OpDelete && resp.Responses[i].Deleted == 0 {
+				continue
+			}
+			kept = append(kept, op)
+		}
+		applied = kept
+	}
 	return resp, g.record(ctx, live, reserved, applied, resp.Revision)
 }
 

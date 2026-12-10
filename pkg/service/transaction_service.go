@@ -240,7 +240,7 @@ func txnResponse(r *protocol.TxnResult, successOps, failureOps []Op, revision in
 		}
 		responses[i].Txn = nested
 	}
-	return &TransactionResponse{Succeeded: r.Succeeded, Revision: revision, Responses: responses}, nil
+	return &TransactionResponse{Succeeded: r.Succeeded, Revision: revision, Responses: responses, DeletedCounted: true}, nil
 }
 
 // refuseInactiveReads refuses a transaction holding a read until every
