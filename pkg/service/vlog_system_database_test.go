@@ -38,9 +38,12 @@ func TestLogService_BarrierTenantsSystemDatabaseLogsStayBehindItsBarrier(t *test
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
 		"vault": {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
-	auditResolver := NewSystemShardAuditResolver(barrierHomeGroup(t), 1, lookup)
+	// Row #1729: the tenant's audit chain is in its home group, never on
+	// the system shard.
+	home := &fakeLogGroups{host: barrierHomeGroup(t), homes: map[string]uint64{"vault": 7}}
+	auditResolver := NewSystemShardAuditResolver(&mockHost{}, 1, lookup, home)
 	if err := NewReplicatedLogger(auditResolver).Emit(f.ctx, fixedAuditEvent("vault")); err != nil {
-		t.Fatalf("Emit = %v, want the event on the system shard", err)
+		t.Fatalf("Emit = %v, want the event in the tenant's home group", err)
 	}
 	svc, err := NewLogService(LogServiceConfig{
 		Resolver:      &standaloneBarrierResolver{f: f},

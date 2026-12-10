@@ -229,7 +229,6 @@ func (staticRaftInfo) databaseInfo(string, string, bool) (uint64, string, bool) 
 func (staticRaftInfo) placementInfo(string, string) (*placement.Placement, bool, error) {
 	return nil, false, nil
 }
-func (staticRaftInfo) dedicatedWAL(string, string) bool { return false }
 func (staticRaftInfo) recordedIncarnation(context.Context, string, string) (string, bool, error) {
 	return "", false, nil
 }

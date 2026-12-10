@@ -26,7 +26,7 @@ describe('WailsClient tenants.create', () => {
             tenant: {
                 id: 't1',
                 name: 'acme',
-                isolation_type: 'prefix',
+                isolation_type: 'barrier',
                 status: 'active',
                 created_at: '2026-11-12T00:00:00Z',
                 updated_at: '2026-11-12T00:00:00Z',
@@ -57,7 +57,7 @@ describe('WailsClient tenants.create', () => {
             so_csr_pem: 'SO-CSR',
             so_pin: '123456',
         });
-        expect(resp.tenant.isolationType).toBe('prefix');
+        expect(resp.tenant.isolationType).toBe('barrier');
         expect(resp.tenant.status).toBe('active');
         expect(resp.tenant.createdAt).toBe('2026-11-12T00:00:00Z');
         expect(resp.admin.username).toBe('alice');

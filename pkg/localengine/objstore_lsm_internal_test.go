@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package lifecycle
+package localengine
 
 import (
 	"bytes"
@@ -117,11 +117,11 @@ func roundTripObjstoreLSM(t *testing.T, dataDir string, enc *atrest.Encryptor) (
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dataDir, objstoreLSMDir, "QRDB-CREATORID")); err != nil {
+	if _, err := os.Stat(filepath.Join(dataDir, ObjstoreLSMDir, "QRDB-CREATORID")); err != nil {
 		t.Fatalf("QRDB-CREATORID in the local Pebble dir: %v", err)
 	}
 	var tables bytes.Buffer
-	sharedDir := filepath.Join(dataDir, "objstore", objstoreLSMPrefix)
+	sharedDir := filepath.Join(dataDir, "objstore", ObjstoreLSMPrefix)
 	root, err := os.OpenRoot(sharedDir)
 	if err != nil {
 		t.Fatalf("OpenRoot: %v", err)
@@ -149,7 +149,7 @@ func roundTripObjstoreLSM(t *testing.T, dataDir string, enc *atrest.Encryptor) (
 		t.Fatalf("no .sst object under %s; the flush did not reach the shared store", sharedDir)
 	}
 
-	cacheDir := filepath.Join(dataDir, objstoreLSMCacheDir)
+	cacheDir := filepath.Join(dataDir, ObjstoreLSMCacheDir)
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		t.Fatalf("read the local object cache %s: %v", cacheDir, err)
@@ -198,7 +198,7 @@ func TestObjstoreLSM_SealedBarrierRefused(t *testing.T) {
 	if !errors.As(err, &sealedErr) {
 		t.Fatalf("err = %v; want *ObjstoreBarrierSealedError", err)
 	}
-	for _, dir := range []string{objstoreLSMDir, objstoreLSMCacheDir, "objstore"} {
+	for _, dir := range []string{ObjstoreLSMDir, ObjstoreLSMCacheDir, "objstore"} {
 		if _, err := os.Stat(filepath.Join(dataDir, dir)); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s after a sealed refusal: stat err = %v; want it absent", dir, err)
 		}
@@ -260,14 +260,14 @@ func TestObjstoreLSM_CloseReleasesTheCache(t *testing.T) {
 func TestObjstoreLSM_PebbleOpenFailureReleasesTheCache(t *testing.T) {
 	dataDir := t.TempDir()
 	// A regular file where Pebble's directory belongs fails pebble.New.
-	if err := os.WriteFile(filepath.Join(dataDir, objstoreLSMDir), []byte("not a dir"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, ObjstoreLSMDir), []byte("not a dir"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	if _, err := newObjstoreLSMStorage(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{}); err == nil {
 		t.Fatal("open over a file at the Pebble dir succeeded; want an error")
 	}
 	// The inner storage is never called: only the directory lock is probed.
-	cache, err := objstore.NewCachedRemote(struct{ remote.Storage }{}, filepath.Join(dataDir, objstoreLSMCacheDir))
+	cache, err := objstore.NewCachedRemote(struct{ remote.Storage }{}, filepath.Join(dataDir, ObjstoreLSMCacheDir))
 	if err != nil {
 		t.Fatalf("cache dir still locked after a failed open: %v", err)
 	}

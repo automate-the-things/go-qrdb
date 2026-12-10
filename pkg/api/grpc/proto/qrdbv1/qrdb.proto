@@ -5101,9 +5101,10 @@ message TenantQuotas {
     // system_barrier_quota governs an isolated tenant's use of the shared system
     // barrier (bytes): 0 makes the option unavailable, -1 unlimited, >0 a cap.
     int64 system_barrier_quota = 15;
-    // max_dedicated_wal_groups caps the number of dedicated-raft groups a tenant
-    // may grant a dedicated WAL. -1 = unlimited; 0 = default (no dedicated WAL).
-    int64 max_dedicated_wal_groups = 16;
+    // 16 was max_dedicated_wal_groups: every tenant Raft group's log is on a
+    // WAL under the tenant's key, so there is nothing to cap.
+    reserved 16;
+    reserved "max_dedicated_wal_groups";
     // max_sqlite_databases caps the number of SQLite databases a tenant may
     // hold in the sqlite-vfs page store (Q5 A; a soft bound, counted at
     // admission). -1 = unlimited; 0 = default (unlimited).
@@ -5122,9 +5123,10 @@ message TenantEntitlements {
     // allowed_barrier_modes lists the dedicated-barrier sealing strategies the
     // isolated tenant may select (none/passphrase/shamir or an xkms hardware id).
     repeated string allowed_barrier_modes   = 5;
-    // allow_dedicated_wal permits a tenant to opt a dedicated-raft database into
-    // a dedicated WAL group (requires the allow_dedicated_raft entitlement).
-    bool allow_dedicated_wal                = 6;
+    // 6 was allow_dedicated_wal: every tenant Raft group's log is on a WAL
+    // under the tenant's key, so there is nothing to grant.
+    reserved 6;
+    reserved "allow_dedicated_wal";
     // allowed_volume_pools lists the named volume pools (pkg/volume's
     // catalog) a volume/raft tenant may be placed on. The first entry is
     // the tenant's default pool. Fail-closed: empty entitles no pool.
