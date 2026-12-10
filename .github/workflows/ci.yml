@@ -4,15 +4,18 @@
 # every CI image is built at most once per run, and normally not at all.
 # Preflight resolves main's ghcr.io toolchain tag for this content hash,
 # `<hash>-main`, once and read-only in every event class (packages: read,
-# outputs toolchain_ref and toolchain_hit). CUSTOMIZE (go-qrdb): docker-build
-# is the run's one image builder and hands both images to every consumer as
-# artifacts by image ID (DS-7377), as before; it pulled main's toolchain
-# image only on a push to main, so every pull request and merge queue run
-# built it (9.7 minutes on the critical path). Its pull step now takes
-# preflight's digest on every event, so a hit builds the integration image
-# alone; a miss builds the toolchain once, here, as before. No consumer
-# builds or pulls an image (test/buildgates ci_image_digest_test.go), so
-# go-qrdb has no template `toolchain` job and CI Gate gains no `once` line.
+# outputs toolchain_ref and toolchain_hit). CUSTOMIZE (go-qrdb, mf2192a,
+# #2192): the template's job layout. `toolchain` takes preflight's digest on
+# every event and builds the toolchain image once on a miss; beside it,
+# `integration-image` builds the integration image once per run (its stage
+# builds FROM base, not from the toolchain image); both hand their image to
+# every consumer as an artifact by image ID (DS-7377). A consumer that runs
+# in the toolchain image alone needs `toolchain`, never the integration
+# build. `publish`, on a push to main alone, holds the GHCR push and
+# packages: write. No consumer builds or pulls an image, no job pulls an
+# unpinned tag and no job but publish pushes (test/buildgates
+# ci_image_digest_test.go). scans.yml and deps-bump.yml pull main's
+# published toolchain by digest.
 # The hosted Go caches are one Actions cache entry per job class (lint,
 # unit, cover, tags) in place of the eleven per-job entries, which held
 # 10.48 GB against GitHub's 10 GB limit and evicted one another; only main's
@@ -37,9 +40,9 @@
 # every scope off, as in v1.41. A docs-only PR or one that misses
 # CODE_PATTERN sets integration_paths false.
 # CUSTOMIZE (go-qrdb): the code and full jobs' `if:` are pinned by
-# test/buildgates/ci_tiers_test.go to read docker-build's it_image, so
-# code_paths reaches them there: docker-build builds the toolchain image
-# alone and leaves it_image empty on code_paths false, as on a docs-only or
+# test/buildgates/ci_tiers_test.go to read integration-image's it_image (the
+# toolchain-only ones read code_paths), so code_paths reaches them there:
+# integration-image skips and leaves it_image empty on code_paths false, as on a docs-only or
 # web-only PR. Web paths stay in CODE_PATTERN, so test-typescript keeps its
 # web-tier rule. testdata/ci-v184-tests.py (go-qrdb's adaptation) holds
 # the cases.
@@ -179,15 +182,14 @@
 # content hash and pushes it to ghcr.io under the repository,
 # ghcr.io/<owner>/<repo>/toolchain:<hash>-main, with the workflow GITHUB_TOKEN
 # (packages: write on that job alone). CUSTOMIZE (go-qrdb): the toolchain is
-# built in one job, docker-build, and every other job loads it from there, so
-# docker-build's pull step (scripts/ci-image-cache.sh v5) resolves that tag
-# to its digest and pulls the image BY DIGEST before `make docker-build`; on
-# a hit the daemon holds the toolchain tag and the build makes the
-# integration image alone. A miss (a pull request that changes a toolchain
+# built in one job, toolchain, and every other job loads it from there, so
+# the toolchain job's pull step (scripts/ci-image-cache.sh v5) resolves that tag
+# to its digest and pulls the image BY DIGEST before `make docker-build-toolchain`;
+# on a hit the daemon holds the toolchain tag and the build is a no-op. A miss (a pull request that changes a toolchain
 # input, an unreachable registry, a fork run without the token) prints a
-# notice and builds as before, so no job goes red on the cache. go-qrdb has
-# no publish-images job; docker-build keeps its own GHCR push on main (its
-# packages: write, CUSTOMIZE). A repository adopts v1.77 in one CI-file PR
+# notice and builds as before, so no job goes red on the cache. go-qrdb's
+# GHCR push on main is the publish job's (its packages: write, CUSTOMIZE;
+# mf2192a). A repository adopts v1.77 in one CI-file PR
 # that also takes toolchain-image.yml v1 and ci-image-cache.sh v5.
 # CUSTOMIZE (go-qrdb, #1902; Tenant 12:55Z review of #1902): go-qrdb drops
 # test-sdk (the coverage legs sdk-transport + sdk run its packages under
@@ -234,8 +236,8 @@
 # (`0 4 * * *`), which is never proven, so main's full tier still runs
 # every night. testdata/main-proof-tests.py P1-P11 run the guard.
 # CUSTOMIZE (go-qrdb): the proof sits in the `Is this pull request run
-# held? (v1.67)` guard, github.com only, and `proven` skips docker-build
-# and so every job that needs it.
+# held? (v1.67)` guard, github.com only, and `proven` skips toolchain and
+# integration-image and so every job that needs them.
 # v1.66 (2026-12-01, the Tenant Agent's order at 13:43Z, handbook issue 172,
 # Codex round 2 on go-trusted-platform 2585; the #150 defect): under
 # CI_RUNNER_POOL=balanced, preflight no longer takes the main-only label. A
@@ -405,9 +407,9 @@
 #   - preflight's timeout is 15 minutes against the template's 10, because it
 #     runs the diff and every full-tree architecture gate
 #   - a changes-gated `code` tier beside pr, full and nightly (DS-3160)
-#   - a docker-build job builds both images once and hands them on as run
-#     artifacts (scripts/ci-image.sh); on a push to main it also pushes them
-#     to GHCR by digest
+#   - the toolchain and integration-image jobs build each image at most once
+#     and hand it on as a run artifact (scripts/ci-image.sh); on a push to
+#     main the publish job pushes them to GHCR by digest
 #   - lint and image are two jobs, lint-gates a third (#1046)
 #   - the unit suites are code-tier jobs, not image steps (ruling 211); the
 #     coverage profile is measured in matrix legs and gated by coverage-merge
@@ -421,8 +423,8 @@
 # fork's PR's and the schedule's, is an ephemeral VM with 4 vCPUs, 16 GB of
 # memory and about 14 GB of free disk, exclusive to one job, with a 6-hour
 # job limit, and every job of every event runs on one (owner ruling 999). So:
-#   - nothing a job builds survives into another job: docker-build saves each
-#     image it builds and uploads it as an artifact, and every consumer
+#   - nothing a job builds survives into another job: each build job saves
+#     the image it builds and uploads it as an artifact, and every consumer
 #     downloads and loads it, checking its image ID (scripts/ci-image.sh),
 #     and launches every stage by that ID, never by the content-hash tag,
 #     which another run on a shared daemon can move;
@@ -624,11 +626,14 @@ jobs:
   #
   # CUSTOMIZE (go-qrdb, DS-3160): docs_only also selects the `code` tier, the
   # jobs that run on every event but a docs-only PR. Each carries exactly
-  # `if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''`
-  # (and the draft test) and lists preflight and docker-build in needs; CI Gate
-  # excuses its skip only when DOCS_ONLY or WEB_ONLY is true. v1.29.2 (ruling
-  # 239(8)): the `if:` also tests docker-build's it_image, empty on a
-  # docs-only or web-only PR.
+  # `if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != ''`
+  # (and the draft test) and lists preflight and integration-image in needs;
+  # a job that runs in the toolchain image alone tests
+  # `needs.preflight.outputs.code_paths != 'false'` in place of it_image and
+  # lists preflight and toolchain (mf2192a). CI Gate excuses its skip only
+  # when DOCS_ONLY or WEB_ONLY is true. v1.29.2 (ruling 239(8)): the `if:`
+  # also tests integration-image's it_image, empty on a docs-only or
+  # web-only PR.
   #
   # Owner order (Tenant Agent 20:53Z 11-30): a PR whose every changed file
   # matches WEB_ONLY_PATTERN, none matches WEB_GO_PATTERN and that is not
@@ -657,7 +662,7 @@ jobs:
     name: Preflight
     # m2479: the entry job every other job waits on. git, grep and sh only;
     # no Go, no Docker (the compose-target check, which runs the docker CLI,
-    # is a docker-build step).
+    # is a toolchain step).
     # v1.49 (Tenant Agent ruling 1047 (3), (2)): on github.com the Dells'
     # bigdisk pool, so no run waits in the hosted queue for its first ten
     # seconds of work; the repository variable CI_PREFLIGHT_RUNS_ON, runs-on
@@ -2342,8 +2347,8 @@ jobs:
       # names a different hash and can never be served a stale image. Only
       # main writes that tag (toolchain-image.yml); no job of this workflow
       # does. A hit hands the digest reference to every job that pulls the
-      # image (CUSTOMIZE, go-qrdb: docker-build, the run's one builder,
-      # which hands it to every consumer); a miss builds it once, there. A
+      # image (CUSTOMIZE, go-qrdb: the toolchain job, the run's one
+      # toolchain builder, which hands it to every consumer); a miss builds it once, there. A
       # pr-proven run resolves too, since its full-tier fips job takes the
       # image.
       - name: Resolve the toolchain image once (v1.85.0)
@@ -2358,7 +2363,7 @@ jobs:
             echo "toolchain image: $ref (main's build of this content hash)"
           else
             echo "hit=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=toolchain-image::no published toolchain image for this content hash; docker-build builds it once for this run"
+            echo "::notice title=toolchain-image::no published toolchain image for this content hash; the toolchain job builds it once for this run"
           fi
   # v1.21: every stage runs in the project's own devcontainer image and no
   # other (ci-standard.md §2, devcontainer.md §7). This job builds the images
@@ -3431,8 +3436,8 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      # The full tier's trivy step scans the integration image docker-build
-      # built, so the full tier loads it too.
+      # The full tier's trivy step scans the integration image
+      # integration-image built, so the full tier loads it too.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
         if: ${{ env.CI_FULL_TIER == 'true' && needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
@@ -4266,7 +4271,8 @@ jobs:
   # or in integration-cluster (test/buildgates/feature_jobs_gate_test.go).
   # Each job runs `make integration-test IT_FEATURE=<feature>` for its one
   # feature in the hardened integration container. The job loads the
-  # integration image docker-build built (IT_PREBUILT=1), never builds one.
+  # integration image the integration-image job built (IT_PREBUILT=1),
+  # never builds one.
   # The longest feature, barrier-seal, measures about 580 s; at a 4x
   # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
@@ -4817,7 +4823,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Mask the forge credentials before any other step (see docker-build):
+      # Mask the forge credentials before any other step (see toolchain):
       # npm, curl and make all run here with them in the environment.
       - name: Mask the forge credentials
         run: |
@@ -4848,7 +4854,7 @@ jobs:
   # fails the job. v1.24 (owner ruling 2026-10-19, Company Agent m751 (e)):
   # nightly and workflow_dispatch only; the Gate marks it `nightly`.
   # CUSTOMIZE (go-qrdb): clustering runs real 3-node Raft clusters, the suite
-  # most sensitive to load. The soak loads docker-build's integration image
+  # most sensitive to load. The soak loads integration-image's integration image
   # (IT_PREBUILT=1) and never builds one.
   soak:
     name: Soak [integration image]
@@ -5299,7 +5305,7 @@ jobs:
   signatures:
     name: Signatures
     # CUSTOMIZE (go-qrdb, v1.70 rollout): never on a held run (preflight's
-    # verdict `held`), in the form docker-build uses. automerge v13.6 counts a
+    # verdict `held`), in the form the toolchain job uses. automerge v13.6 counts a
     # run as held only when every job but Preflight and CI Gate skipped; a
     # Signatures job that ran on a held run made the run look not held, so
     # removing needs-owner never restarted it. testdata/hold-tests.py holds
