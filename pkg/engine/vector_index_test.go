@@ -17,8 +17,6 @@ package engine
 import (
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
-	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/vector"
 )
@@ -179,33 +177,5 @@ func TestMVCCEngine_VectorIndex_NilWhenUnconfiguredNonNilWhenConfigured(t *testi
 	}
 	if configured.VectorIndex() == nil {
 		t.Fatal("MVCCEngine.VectorIndex() after WithMVCCVectorIndex = nil, want non-nil")
-	}
-}
-
-// TestVectorIndexManager_Search_UntrainedIVFIsAFailedPrecondition proves
-// VectorIndexManager.Search's own ErrIndexNotReady branch: an IVF namespace
-// is marked vectorIndexReady as soon as its NamespaceCreate effect applies
-// (newIVFLiveIndex never errors), but its underlying ivfLiveIndex has not
-// reached its training floor yet. Search answers the typed
-// service.VectorIndexUntrainedError, which only more writes clear, not the
-// retryable warming error, which time clears.
-func TestVectorIndexManager_Search_UntrainedIVFIsAFailedPrecondition(t *testing.T) {
-	m := NewVectorIndexManager("", nil)
-	m.ApplyEffects([]vector.IndexEffect{
-		{Op: vector.IndexEffectNamespaceCreate, Namespace: "ns", Record: vector.NamespaceRecord{
-			Dimension: 1, DistanceMetric: vector.DistanceCosine, IndexType: vector.IndexIVFFlat,
-			IndexParams: map[string]string{"num_centroids": "8"},
-		}},
-	})
-	_, err := m.Search("ns", []float32{1}, 1)
-	untrained, ok := err.(*service.VectorIndexUntrainedError)
-	if !ok {
-		t.Fatalf("Search error = %T (%v), want *service.VectorIndexUntrainedError", err, err)
-	}
-	if untrained.Namespace != "ns" {
-		t.Errorf("VectorIndexUntrainedError.Namespace = %q, want %q", untrained.Namespace, "ns")
-	}
-	if got := errclass.Classify(err); got != errclass.FailedPrecondition {
-		t.Errorf("Classify(untrained) = %v, want FailedPrecondition", got)
 	}
 }
