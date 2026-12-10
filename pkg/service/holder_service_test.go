@@ -211,7 +211,7 @@ func TestBarrierService_HolderCustodyEndToEnd(t *testing.T) {
 	assert.False(t, e.barrier.IsSealed())
 
 	// Revoke carol: a rekey of the remaining two.
-	round, err := e.svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "carol", 0, svcSOPIN)
+	round, err := e.svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "carol", 0, pintest.Seal(t, svcSOPIN))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"carol"}, round.Remove)
 	_, err = e.submit(seal.DomainUnseal, seal.OpRekey, a)
@@ -223,7 +223,7 @@ func TestBarrierService_HolderCustodyEndToEnd(t *testing.T) {
 	assert.Equal(t, 2, out.Rekey.TotalShares)
 
 	// An explicit rekey round opens under the service too.
-	round, err = e.svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, seal.FactorPolicyAnyEnrolled, svcSOPIN)
+	round, err = e.svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, seal.FactorPolicyAnyEnrolled, pintest.Seal(t, svcSOPIN))
 	require.NoError(t, err)
 	assert.Equal(t, seal.OpRekey, round.Op)
 }
@@ -300,8 +300,14 @@ func TestBarrierService_HolderOpsNeedACeremony(t *testing.T) {
 			return err
 		},
 		"quorum begin": func() error { _, err := svc.BarrierQuorumBegin(ctx, &QuorumBeginRequest{}); return err },
-		"revoke":       func() error { _, err := svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "a", 0, svcSOPIN); return err },
-		"rekey start":  func() error { _, err := svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, "", svcSOPIN); return err },
+		"revoke": func() error {
+			_, err := svc.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "a", 0, pintest.Seal(t, svcSOPIN))
+			return err
+		},
+		"rekey start": func() error {
+			_, err := svc.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, "", pintest.Seal(t, svcSOPIN))
+			return err
+		},
 	}
 	for name, call := range calls {
 		assert.ErrorIs(t, call(), ErrCeremonyNotConfigured, name)
@@ -342,13 +348,13 @@ func TestCeremonyService_InitializeWithHolders(t *testing.T) {
 
 	// go-qrdb#548: sign-csr issues HOLDER certificates only (so, custodian);
 	// "admin" was removed from roleProfileMap.
-	signed, err := e.cer.CeremonySignCSR(ctx, "operator-1", "so-pin-1234", string(newTestOfficerCSR(t, "ignored")), "so")
+	signed, err := e.cer.CeremonySignCSR(ctx, "operator-1", pintest.Seal(t, "so-pin-1234"), string(newTestOfficerCSR(t, "ignored")), "so")
 	require.NoError(t, err)
 	cert, err := mtls.ParseCertificatePEM(signed.CertPEM)
 	require.NoError(t, err)
 	assert.Equal(t, "operator-1", cert.Subject.CommonName)
 
-	_, err = e.cer.CeremonySignCSR(ctx, "operator-2", "wrong", string(newTestOfficerCSR(t, "x")), "so")
+	_, err = e.cer.CeremonySignCSR(ctx, "operator-2", pintest.Seal(t, "wrong"), string(newTestOfficerCSR(t, "x")), "so")
 	assert.ErrorIs(t, err, pin.ErrPINInvalid)
 
 	core, ok := CeremonyServiceCore(e.cer)

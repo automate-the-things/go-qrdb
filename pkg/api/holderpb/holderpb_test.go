@@ -15,6 +15,7 @@
 package holderpb
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -106,7 +108,7 @@ func TestCeremonyInit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CeremonyInitFromPB: %v", err)
 	}
-	if opts.SOPin != "so" || opts.Threshold != 2 || opts.Policy != seal.FactorPolicyDesignated || len(opts.Officers) != 1 ||
+	if pintest.String(context.Background(), opts.SOPin) != "so" || opts.Threshold != 2 || opts.Policy != seal.FactorPolicyDesignated || len(opts.Officers) != 1 ||
 		opts.Officers[0].Role != seal.RoleSecurityOfficer || opts.Officers[0].CSRPEM != "a" || opts.Hostname != "db.example.com" {
 		t.Errorf("CeremonyInitFromPB = %+v", opts)
 	}

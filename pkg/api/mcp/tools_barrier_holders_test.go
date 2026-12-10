@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -111,7 +112,7 @@ func (h *holderSvc) BarrierQuorumSubmit(_ context.Context, r *service.QuorumSubm
 }
 
 func (h *holderSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th int, p seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}
@@ -119,7 +120,7 @@ func (h *holderSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th
 }
 
 func (h *holderSvc) BarrierOfficerRevoke(_ context.Context, d seal.QuorumDomain, u string, _ int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}

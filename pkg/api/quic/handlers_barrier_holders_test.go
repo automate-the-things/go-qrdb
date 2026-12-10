@@ -102,7 +102,7 @@ func (h *quicHolderSvc) BarrierQuorumSubmit(_ context.Context, r *service.Quorum
 }
 
 func (h *quicHolderSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain, th int, p seal.FactorPolicy, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}
@@ -110,7 +110,7 @@ func (h *quicHolderSvc) BarrierRekeyStart(_ context.Context, d seal.QuorumDomain
 }
 
 func (h *quicHolderSvc) BarrierOfficerRevoke(_ context.Context, d seal.QuorumDomain, u string, _ int, soPIN *secure.Secret) (*service.QuorumRoundInfo, error) {
-	h.soPINs = append(h.soPINs, soPIN)
+	h.soPINs = append(h.soPINs, pintest.String(context.Background(), soPIN))
 	if h.err != nil {
 		return nil, h.err
 	}

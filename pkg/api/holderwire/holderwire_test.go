@@ -15,10 +15,12 @@
 package holderwire
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -142,7 +144,7 @@ func TestCeremonyInit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CeremonyInitFrom: %v", err)
 	}
-	if opts.SOPin != "so" || opts.UserPin != "user" || opts.CredentialSealStrategy != "shamir" || opts.Threshold != 2 ||
+	if pintest.String(context.Background(), opts.SOPin) != "so" || pintest.String(context.Background(), opts.UserPin) != "user" || opts.CredentialSealStrategy != "shamir" || opts.Threshold != 2 ||
 		opts.Policy != seal.FactorPolicyAnyEnrolled || opts.Hostname != "db.example.com" || len(opts.SANs) != 1 {
 		t.Errorf("CeremonyInitFrom = %+v", opts)
 	}
