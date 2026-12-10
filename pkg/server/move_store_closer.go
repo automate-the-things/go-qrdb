@@ -55,6 +55,16 @@ type MoveTenantHosts interface {
 	Close(tenantID string) error
 }
 
+// MoveTenantHomes is a barrier tenant's home engine and vector store, kept in
+// its pool data root beside any Host. A move closes them with the rest of the
+// tenant's stores and keeps them fenced until the reopen: their files are
+// copied to the destination root, and a request in between must not reopen
+// them on the source. TenantInfra implements it.
+type MoveTenantHomes interface {
+	FenceTenantStores(tenantID string) error
+	UnfenceTenantStores(tenantID string)
+}
+
 // fencedCloser is the part of TenantHostRegistry that closes a Host and
 // fences its tenant until the next Attach (#1912).
 type fencedCloser interface {
@@ -115,8 +125,11 @@ var ErrMoveCatchUpTimeout = errors.New("server: reopened replica did not catch u
 // closes the tenant's shard replicas (or its Host) and barrier on this
 // node, and reopens them from the directory the registry then resolves.
 type MoveStoreCloser struct {
-	shards   MoveShardLifecycle
-	hosts    MoveTenantHosts
+	shards MoveShardLifecycle
+	hosts  MoveTenantHosts
+	// homes fences a tenant's home engine and vector store across a move;
+	// nil when the node keeps none.
+	homes    MoveTenantHomes
 	barriers MoveBarriers
 	caughtUp ReplicaCaughtUp
 	poll     time.Duration
@@ -158,6 +171,16 @@ func WithMoveTenantHosts(hosts MoveTenantHosts) MoveStoreCloserOption {
 	return func(c *MoveStoreCloser) {
 		if hosts != nil {
 			c.hosts = hosts
+		}
+	}
+}
+
+// WithMoveTenantHomes has the closer fence a tenant's home engine and vector
+// store with its other stores, and lift the fence on its reopen.
+func WithMoveTenantHomes(homes MoveTenantHomes) MoveStoreCloserOption {
+	return func(c *MoveStoreCloser) {
+		if homes != nil {
+			c.homes = homes
 		}
 	}
 }
@@ -244,8 +267,14 @@ func NewMoveStoreCloser(shards MoveShardLifecycle, barriers MoveBarriers, caught
 func (c *MoveStoreCloser) CloseTenantStores(ctx context.Context, tenantID string) (err error) {
 	c.hold(tenantID)
 	hostClosed := false
+	homeFenced := false
 	defer func() {
 		if err != nil {
+			// A failed close hands nothing over: the home serves on the
+			// source again.
+			if homeFenced {
+				c.homes.UnfenceTenantStores(tenantID)
+			}
 			// A close that failed after the Host closed (the Host close
 			// itself, or the barrier close after it) hands nothing over:
 			// the barrier is still registered, so the uncopied abort sees
@@ -306,6 +335,15 @@ func (c *MoveStoreCloser) CloseTenantStores(ctx context.Context, tenantID string
 			return err
 		}
 		c.closedHost[tenantID] = true
+	}
+	if c.homes != nil {
+		// The home and vector store close before their barrier does, and
+		// stay fenced: a request while the move holds the tenant must not
+		// reopen them on the source root.
+		homeFenced = true
+		if err := c.homes.FenceTenantStores(tenantID); err != nil {
+			return fmt.Errorf("move: close the home of tenant %s: %w", tenantID, err)
+		}
 	}
 	if err := c.barriers.CloseVolumeTenant(ctx, tenantID); err != nil {
 		return err
@@ -451,6 +489,11 @@ func (c *MoveStoreCloser) reopen(ctx context.Context, tenantID string) error {
 		// serves, attaches them and awaits their catch-up; the move step
 		// that called it keeps settling until then.
 		return fail(&volume.TenantSealedError{TenantID: tenantID})
+	}
+	if c.homes != nil {
+		// The home and vector store reopen on their next request, from
+		// the root the tenant now serves from.
+		c.homes.UnfenceTenantStores(tenantID)
 	}
 	if host && !c.hosts.Started(tenantID) {
 		if err := c.hosts.Attach(ctx, tenantID); err != nil {
