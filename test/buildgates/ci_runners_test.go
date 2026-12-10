@@ -190,8 +190,15 @@ var giteaOnlyJobs = map[string]map[string]bool{
 // GitHub issues API, and pr-closed.yml v1's cancel job cancels a closed pull
 // request's runs through the GitHub Actions API. Both keep the github.com
 // guard of the template.
+//
+// ci-budget-template v1 adds ci-budget.yml's measure and report jobs,
+// verbatim from the handbook template: they read a finished CI run through
+// the GitHub Actions API and post the CI Budget check through the GitHub
+// checks API. Its failure-issue job calls failure-issue.yml and is held to
+// the local-call rule instead.
 var githubOnlyJobs = map[string]map[string]string{
 	"automerge.yml":     {"restart-held": restartHeldIf},
+	"ci-budget.yml":     {"measure": ciBudgetMeasureIf, "report": ciBudgetReportIf},
 	"failure-issue.yml": {"issue": failureIssueWorkflowIf},
 	"pr-closed.yml":     {"cancel": prClosedCancelIf},
 }
@@ -204,6 +211,19 @@ const failureIssueWorkflowIf = "${{ github.server_url == 'https://github.com' &&
 
 // prClosedCancelIf is pr-closed.yml v1's cancel job if: (ci-template v1.81).
 const prClosedCancelIf = "${{ github.server_url == 'https://github.com' }}"
+
+// ciBudgetMeasureIf is ci-budget.yml v1's measure job if:
+// (ci-budget-template v1): github.com only, and only a green CI run of a
+// pull request, the merge queue or a push to the default branch.
+// ciBudgetReportIf is its report job's: the same run, whatever the measure
+// job's result.
+const (
+	ciBudgetMeasureIf = "${{ github.server_url == 'https://github.com' && " + ciBudgetRunTerms + " }}"
+	ciBudgetReportIf  = "${{ always() && github.server_url == 'https://github.com' && " + ciBudgetRunTerms + " }}"
+	ciBudgetRunTerms  = "github.event.workflow_run.conclusion == 'success' && " +
+		"(github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'merge_group' || " +
+		"(github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch))"
+)
 
 // restartHeldIf is automerge v13.7's restart-held if: (v13.6's), as the folded
 // scalar reads (its more-indented lines keep their line breaks): the
@@ -1079,6 +1099,11 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 	if p, _ := runnerProblems("failure-issue.yml", []byte(held("issue", failureIssueWorkflowIf))); len(p) != 0 {
 		t.Errorf("failure-issue.yml's issue keeps its pinned guard (ci-template v1.81), got %v", p)
 	}
+	for job, cond := range githubOnlyJobs["ci-budget.yml"] {
+		if p, _ := runnerProblems("ci-budget.yml", []byte(held(job, cond))); len(p) != 0 {
+			t.Errorf("ci-budget.yml's %s keeps its pinned guard (ci-budget-template v1), got %v", job, p)
+		}
+	}
 	for _, c := range []struct{ file, job, cond string }{
 		{"automerge.yml", "sweep", restartHeldIf},
 		{ciFile, "restart-held", restartHeldIf},
@@ -1090,6 +1115,11 @@ func TestRunnerProblems_Exemptions(t *testing.T) {
 		{ciFile, "cancel", prClosedCancelIf},
 		{"failure-issue.yml", "cancel", failureIssueWorkflowIf},
 		{"failure-issue.yml", "issue", prClosedCancelIf},
+		// ci-budget-template v1's pins hold only on their own workflow and job.
+		{"ci-budget.yml", "measure", ciBudgetReportIf},
+		{"ci-budget.yml", "report", ciBudgetMeasureIf},
+		{"ci-budget.yml", "sweep", ciBudgetMeasureIf},
+		{ciFile, "measure", ciBudgetMeasureIf},
 	} {
 		if p, _ := runnerProblems(c.file, []byte(held(c.job, c.cond))); len(p) == 0 {
 			t.Errorf("%s job %s with if: %q passed", c.file, c.job, c.cond)
