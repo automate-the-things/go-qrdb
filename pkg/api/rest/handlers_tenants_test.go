@@ -357,7 +357,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnResolveError(t *testing
 	reg := &mockServiceRegistry{kvErr: errors.New("leader unavailable")}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_FailsClosedOnListError proves the change
@@ -368,7 +368,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnListError(t *testing.T)
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasOnlyRelationalData
@@ -392,7 +392,7 @@ func TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasOnlyRelationalD
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_FailsClosedOnRangeError proves an
@@ -412,7 +412,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnRangeError(t *testing.T
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_NonMVCCShardUsesKVList proves that a
@@ -433,7 +433,7 @@ func TestHandleUpdateTenant_IsolationChange_NonMVCCShardUsesKVList(t *testing.T)
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasData proves the
@@ -444,7 +444,7 @@ func TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasData(t *testing
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_AllowedWhenNoData proves the change
@@ -479,7 +479,7 @@ func TestHandleUpdateTenant_IsolationChangedNoRegistry(t *testing.T) {
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationPrefix)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,8 +1311,8 @@ func TestHandleCreateTenant_WithIsolationType(t *testing.T) {
 
 	var resp tenantResponse
 	decodeJSON(t, rec, &resp)
-	if resp.IsolationType != tenant.IsolationPrefix {
-		t.Fatalf("isolation_type = %q, want %q", resp.IsolationType, tenant.IsolationPrefix)
+	if resp.IsolationType != tenant.IsolationBarrier {
+		t.Fatalf("isolation_type = %q, want %q", resp.IsolationType, tenant.IsolationBarrier)
 	}
 }
 

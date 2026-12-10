@@ -49,8 +49,8 @@ func TestProvisioningPermissions(t *testing.T) {
 		isolation tenant.IsolationType
 		want      []permission.Permission
 	}{
-		{"shared pebble", database.BackendPebble, tenant.IsolationPrefix, nil},
-		{"raft backend", database.BackendRaft, tenant.IsolationPrefix, []permission.Permission{permission.DatabasesCreateRaft}},
+		{"shared pebble", database.BackendPebble, tenant.IsolationBarrier, nil},
+		{"raft backend", database.BackendRaft, tenant.IsolationBarrier, []permission.Permission{permission.DatabasesCreateRaft}},
 		{"volume tenant", database.BackendPebble, tenant.IsolationVolume, []permission.Permission{permission.DatabasesCreateVolume}},
 		{"raft tenant", database.BackendMemory, tenant.IsolationRaft, []permission.Permission{permission.DatabasesCreateRaft}},
 		{"raft backend, raft tenant", database.BackendRaft, tenant.IsolationRaft, []permission.Permission{permission.DatabasesCreateRaft}},
@@ -131,7 +131,7 @@ func TestProvisioningAuthorizedDatabaseService_RefusesBeforeCreating(t *testing.
 func TestProvisioningAuthorizedDatabaseService_Passes(t *testing.T) {
 	inner := &provisionCreates{}
 	authz := &provisionDeny{}
-	svc := NewProvisioningAuthorizedDatabaseService(inner, authz, provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}}, nil)
+	svc := NewProvisioningAuthorizedDatabaseService(inner, authz, provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}}, nil)
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 
 	if _, err := svc.CreateForTenant(ctx, database.DatabaseConfig{Name: "plain", Backend: database.BackendPebble}); err != nil {
@@ -166,7 +166,7 @@ func TestProvisioningAuthorizedDatabaseService_ChecksResolvedDefaults(t *testing
 		}
 		return cfg
 	}
-	prefix := provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}}
+	prefix := provisionTenants{info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}}
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 
 	inner := &provisionCreates{}
@@ -1007,7 +1007,7 @@ func TestCreateForTenant_Defaults_RaftBackendEntitled(t *testing.T) {
 	}}
 	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 3, MaxTotalReplicas: 10}}
 	d := database.Defaults{Backend: database.BackendRaft, RaftClusterMode: database.RaftLocal}
-	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}
+	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}
 	svc := newDefaultsDatabaseService(t, d, prefix, ent, f)
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 
@@ -1039,7 +1039,7 @@ func newSystemDefaultsDatabaseService(t *testing.T, d database.Defaults) Databas
 func TestCreate_Defaults_RaftTopologyResolvedFirst(t *testing.T) {
 	raftDefault := database.Defaults{Backend: database.BackendRaft}
 	distributed := database.Defaults{Backend: database.BackendRaft, RaftClusterMode: database.RaftDistributed}
-	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationPrefix}
+	prefix := &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}
 	paths := []struct {
 		name   string
 		create func(t *testing.T, d database.Defaults, cfg database.DatabaseConfig) (*database.DatabaseInfo, error)
@@ -1180,7 +1180,7 @@ func TestCreateForTenant_DedicatedWAL_EntitlementRejected(t *testing.T) {
 func TestCreateForTenant_DedicatedWAL_NonRaftCleared(t *testing.T) {
 	f := &fakeReplicaQuota{q: &quota.Quotas{MaxDedicatedWALGroups: 5}}
 	// A prefix tenant so the IsolationRaft backend-forcing path does not run.
-	info := &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationPrefix}
+	info := &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationBarrier}
 	svc := newReplicaDatabaseService(t, info, f)
 	ctx := tenant.WithTenantID(context.Background(), "rt")
 

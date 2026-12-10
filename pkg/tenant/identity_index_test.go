@@ -123,7 +123,7 @@ func TestIdentityIndex_IsolatedTenantTakesNoClaim(t *testing.T) {
 	ctx := context.Background()
 	putTenant(t, svc, "vault", IsolationRaft, TenantIsolationPolicyStrict)
 	putTenant(t, svc, "loose", IsolationBarrier, TenantIsolationPolicyInherit)
-	putTenant(t, svc, "shared", IsolationPrefix, TenantIsolationPolicyInherit)
+	putTenant(t, svc, "shared", IsolationBarrier, TenantIsolationPolicyInherit)
 
 	index, err := NewResolvedIdentityIndex(resolver)
 	if err != nil {

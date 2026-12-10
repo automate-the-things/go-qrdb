@@ -112,7 +112,7 @@ type TenantInfo struct {
 	IsolationType TenantIsolationType `json:"isolation_type,omitempty"`
 	// VolumePool is the named volume pool for an IsolationVolume /
 	// IsolationRaft tenant, or the pool the registry placed an IsolationBarrier
-	// tenant's barrier on. Empty for prefix tenants.
+	// tenant's barrier on. Empty for the system tenant.
 	VolumePool   string              `json:"volume_pool,omitempty"`
 	Quotas       *TenantQuotas       `json:"quotas,omitempty"`
 	Entitlements *TenantEntitlements `json:"entitlements,omitempty"`

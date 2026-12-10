@@ -485,7 +485,7 @@ func TestHandleTenantList_Success(t *testing.T) {
 	svc.listFn = func(_ context.Context) ([]tenant.TenantInfo, error) {
 		return []tenant.TenantInfo{
 			{ID: "t1", Name: "Tenant One", IsolationType: tenant.IsolationBarrier, CreatedAt: time.Now(), UpdatedAt: time.Now()},
-			{ID: "t2", Name: "Tenant Two", IsolationType: tenant.IsolationPrefix, CreatedAt: time.Now(), UpdatedAt: time.Now()},
+			{ID: "t2", Name: "Tenant Two", IsolationType: tenant.IsolationBarrier, CreatedAt: time.Now(), UpdatedAt: time.Now()},
 		}, nil
 	}
 	handler := handleTenantList(svc, nil)

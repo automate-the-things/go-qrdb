@@ -186,11 +186,11 @@ func TestTenantService_CreateTenant_SharedAllowedUnderStrictFloor(t *testing.T) 
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
 
-	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(prefix) under a strict floor = %v, want nil", err)
 	}
-	if info.EffectiveIsolationType() != IsolationPrefix {
+	if info.EffectiveIsolationType() != IsolationBarrier {
 		t.Fatalf("isolation type = %q, want prefix", info.EffectiveIsolationType())
 	}
 }
@@ -206,10 +206,10 @@ func TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(system) under a strict floor = %v, want success", err)
 	}
-	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationPrefix, testFirstAdmin()); !errors.Is(err, ErrTenantAlreadyExists) {
+	if _, err := svc.CreateTenant(ctx, tenantid.System, "System", IsolationBarrier, testFirstAdmin()); !errors.Is(err, ErrTenantAlreadyExists) {
 		t.Fatalf("second CreateTenant(system) = %v, want ErrTenantAlreadyExists", err)
 	}
 }
@@ -217,7 +217,7 @@ func TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T
 func TestTenantService_CreateTenant_SharedAllowedWithExplicitIsolationPolicy(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
+	info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(prefix, isolation_policy=strict) = %v, want nil", err)
 	}
@@ -228,7 +228,7 @@ func TestTenantService_CreateTenant_SharedAllowedWithExplicitIsolationPolicy(t *
 
 func TestTenantService_CreateTenant_InvalidIsolationPolicyRefused(t *testing.T) {
 	svc, _ := newTestService(t)
-	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, WithIsolationPolicy("bogus"), testFirstAdmin())
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, WithIsolationPolicy("bogus"), testFirstAdmin())
 	var invalid *InvalidIsolationPolicyError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("CreateTenant(bogus policy) = %v, want *InvalidIsolationPolicyError", err)
@@ -307,7 +307,7 @@ func TestTenantService_SetClusterIsolationPolicy_StrictOverExistingIsolatedTenan
 func TestTenantService_UpdateTenant_IsolationPolicy_SharedTenantAllowed(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	updated, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationPolicy: TenantIsolationPolicyStrict})
@@ -327,7 +327,7 @@ func TestTenantService_UpdateTenant_IsolationPolicy_SharedTenantAllowed(t *testi
 func TestTenantService_UpdateTenant_IsolationPolicy_NoOpForCurrentValue(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Patching with the tenant's current (inherit) policy must not run the S2
@@ -380,7 +380,7 @@ func TestKVCreateTenant_SharedAllowedUnderStrictFloor(t *testing.T) {
 	}
 	// This service only ever creates shared tenants, and the floor governs
 	// isolated ones only, so a strict floor refuses nothing here.
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant under a strict floor = %v, want nil", err)
 	}
 }
@@ -395,7 +395,7 @@ func TestKVCreateTenant_S2_SystemTenantUnderStrictFloor(t *testing.T) {
 	if err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
 		t.Fatalf("SetClusterIsolationPolicy: %v", err)
 	}
-	if _, err := svc.CreateTenant(WithInternalCall(ctx), tenantid.System, "System", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(WithInternalCall(ctx), tenantid.System, "System", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(system) under a strict floor = %v, want success", err)
 	}
 }

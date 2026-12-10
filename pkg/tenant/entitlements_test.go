@@ -36,12 +36,12 @@ func TestUpdateEntitlements_RoundTrip(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
 	ents := &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 		AllowVolumeStorage:    true,
 	}
 	updated, err := svc.UpdateEntitlements(ctx, "acme", ents)
@@ -89,7 +89,7 @@ func TestUpdateEntitlements_Errors(t *testing.T) {
 func TestCheckIsolation_SystemTenantImplicitlyAllowed(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
-	for _, mode := range []string{quota.IsolationModePrefix, quota.IsolationModeRaft, quota.IsolationModeVolume} {
+	for _, mode := range []string{quota.IsolationModeBarrier, quota.IsolationModeRaft, quota.IsolationModeVolume} {
 		if err := svc.CheckIsolation(ctx, tenantid.System, mode); err != nil {
 			t.Errorf("system tenant CheckIsolation(%q): %v", mode, err)
 		}
@@ -105,12 +105,12 @@ func TestCheckIsolation_SystemTenantImplicitlyAllowed(t *testing.T) {
 func TestCheckIsolation_NilEntitlementsUsesDefaults(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
 	// Default allows prefix only.
-	if err := svc.CheckIsolation(ctx, "acme", quota.IsolationModePrefix); err != nil {
+	if err := svc.CheckIsolation(ctx, "acme", quota.IsolationModeBarrier); err != nil {
 		t.Errorf("prefix should be allowed by default: %v", err)
 	}
 	// Raft is denied by default.
@@ -130,7 +130,7 @@ func TestCheckIsolation_ConfiguredDefaults(t *testing.T) {
 	store := seal.NewMemoryBackend()
 	reg := newTestBarrierRegistry(t)
 	defaults := &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 		AllowDedicatedRaft:    true,
 	}
 	svc, err := NewTenantService(store, reg, testLogger(), WithDefaultEntitlements(defaults))
@@ -138,7 +138,7 @@ func TestCheckIsolation_ConfiguredDefaults(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svc.CheckIsolation(ctx, "acme", quota.IsolationModeRaft); err != nil {
@@ -153,11 +153,11 @@ func TestCheckIsolation_ConfiguredDefaults(t *testing.T) {
 func TestCheckFeature_FlagsAndDenials(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier},
 		AllowDedicatedRaft:    true,
 		AllowVolumeStorage:    false,
 	}); err != nil {

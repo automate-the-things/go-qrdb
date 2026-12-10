@@ -150,7 +150,7 @@ func testEmbeddedDeleteRefusesCredentials(t *testing.T, n *node.Node) {
 	client := n.Client()
 
 	const tenantID = "tdc-embedded"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, "Credential Teardown Embedded", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, "Credential Teardown Embedded", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	tenantCtx := tenant.WithTenantID(context.Background(), tenantID)

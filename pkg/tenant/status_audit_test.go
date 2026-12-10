@@ -64,7 +64,7 @@ func statusAuditServices(t *testing.T) map[string]struct {
 		auditor *fakeStatusAuditor
 	}{}
 	for name, svc := range map[string]TenantServicer{"barrier": barrierSvc, "kv": kvSvc} {
-		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("%s CreateTenant: %v", name, err)
 		}
 		a := &fakeStatusAuditor{}
@@ -167,7 +167,7 @@ func TestUpdateTenant_StatusChangeSettlesStoreFailure(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	a := &fakeStatusAuditor{}

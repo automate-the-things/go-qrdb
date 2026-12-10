@@ -97,7 +97,7 @@ func TestBuildServices_DEKRidesThePrefixTenantsNamespace(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	acme := tenant.WithTenantID(ctx, "acme")

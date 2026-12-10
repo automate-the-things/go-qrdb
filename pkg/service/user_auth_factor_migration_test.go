@@ -693,7 +693,7 @@ func TestRoutedServiceRetriesAfterATransientRefusal(t *testing.T) {
 	}
 	w.SetTenantDataProbe(noTenantData{})
 	if _, uErr := h.tenants.UpdateTenant(context.Background(), sealed,
-		tenant.TenantPatch{IsolationType: tenant.IsolationPrefix}); uErr != nil {
+		tenant.TenantPatch{IsolationType: tenant.IsolationBarrier}); uErr != nil {
 		t.Fatalf("UpdateTenant: %v", uErr)
 	}
 	if _, rErr := h.res.Resolve(context.Background(), sealed); rErr != nil {
@@ -1138,7 +1138,7 @@ func TestRoutedDelete_reachesTheCallersTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	res, err := tenant.NewStoreResolver(shared, nil, tenants)

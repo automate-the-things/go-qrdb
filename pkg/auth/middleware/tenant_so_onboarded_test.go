@@ -118,7 +118,7 @@ func newOnboardedSOFixture(t *testing.T) *onboardedSOFixture {
 	ctx := tenant.WithTenantID(context.Background(), onboardedSOTenant)
 	f.result, err = bootstrap.ProvisionTenant(ctx, bootstrap.TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    onboardedSOTenant,
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: newCSRPEM(t, "admin"),
 		SO:          &firstboot.SOConfig{Username: "officer", CSRPEM: newCSRPEM(t, "officer"), PIN: sealedSOPIN(t)},
 	}, bootstrap.Dependencies{

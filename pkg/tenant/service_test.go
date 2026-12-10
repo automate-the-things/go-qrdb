@@ -299,7 +299,7 @@ func TestTenantService_CreateSeedsPrefixTenantRoles(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(context.Background(), "acme-roles", "Acme Roles", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme-roles", "Acme Roles", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if len(seeder.calls) != 1 || seeder.calls[0] != "acme-roles" {
@@ -316,7 +316,7 @@ func TestTenantService_CreateRoleSeedFailureDoesNotRollbackTenant(t *testing.T) 
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(context.Background(), "seed-lag", "Seed Lag", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "seed-lag", "Seed Lag", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if len(seeder.calls) != 1 || seeder.calls[0] != "seed-lag" {

@@ -674,7 +674,7 @@ func TestTenantUpdateCmd_IsolationTypeFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tenant update --isolation-type: %v", err)
 	}
-	if capturedPatch.IsolationType != tenant.IsolationPrefix {
+	if capturedPatch.IsolationType != tenant.IsolationBarrier {
 		t.Fatalf("expected IsolationType=prefix, got %q", capturedPatch.IsolationType)
 	}
 }

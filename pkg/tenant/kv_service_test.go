@@ -544,7 +544,7 @@ func TestKVTenantService_CreateTenant_BarrierIsolationLeavesPrefixUnaffected(t *
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "p1", "Prefix One", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "p1", "Prefix One", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 	if _, err := svc.CreateTenant(ctx, "p2", "Default", "", testFirstAdmin()); err != nil {
@@ -559,7 +559,7 @@ func TestKVTenantService_UpdateTenant_BarrierIsolationRejected(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	if _, err := svc.CreateTenant(ctx, "upg", "Upgrade", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "upg", "Upgrade", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -576,8 +576,8 @@ func TestKVTenantService_UpdateTenant_BarrierIsolationRejected(t *testing.T) {
 	if getErr != nil {
 		t.Fatalf("GetTenant: %v", getErr)
 	}
-	if stored.IsolationType != IsolationPrefix {
-		t.Fatalf("isolation type = %q, want %q (unchanged)", stored.IsolationType, IsolationPrefix)
+	if stored.IsolationType != IsolationBarrier {
+		t.Fatalf("isolation type = %q, want %q (unchanged)", stored.IsolationType, IsolationBarrier)
 	}
 }
 
@@ -589,13 +589,13 @@ func TestKVCreateTenant_DefaultIsolationType(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	// Empty isolation type should default to IsolationPrefix (barrier is opt-in).
+	// Empty isolation type should default to IsolationBarrier (barrier is opt-in).
 	info, err := svc.CreateTenant(ctx, "iso-default", "Default ISO", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if info.EffectiveIsolationType() != IsolationPrefix {
-		t.Fatalf("isolation type = %q, want %q", info.EffectiveIsolationType(), IsolationPrefix)
+	if info.EffectiveIsolationType() != IsolationBarrier {
+		t.Fatalf("isolation type = %q, want %q", info.EffectiveIsolationType(), IsolationBarrier)
 	}
 }
 
@@ -603,12 +603,12 @@ func TestKVCreateTenant_ExplicitPrefixIsolationType(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	info, err := svc.CreateTenant(ctx, "iso-prefix", "Prefix ISO", IsolationPrefix, testFirstAdmin())
+	info, err := svc.CreateTenant(ctx, "iso-prefix", "Prefix ISO", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if info.IsolationType != IsolationPrefix {
-		t.Fatalf("isolation type = %q, want %q", info.IsolationType, IsolationPrefix)
+	if info.IsolationType != IsolationBarrier {
+		t.Fatalf("isolation type = %q, want %q", info.IsolationType, IsolationBarrier)
 	}
 }
 
@@ -616,7 +616,7 @@ func TestKVCreateTenant_IsolationTypeRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t)
 
-	_, err := svc.CreateTenant(ctx, "rt", "Round Trip", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "rt", "Round Trip", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -626,8 +626,8 @@ func TestKVCreateTenant_IsolationTypeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if info.IsolationType != IsolationPrefix {
-		t.Fatalf("isolation type = %q, want %q", info.IsolationType, IsolationPrefix)
+	if info.IsolationType != IsolationBarrier {
+		t.Fatalf("isolation type = %q, want %q", info.IsolationType, IsolationBarrier)
 	}
 }
 
@@ -635,8 +635,8 @@ func TestKVCreateTenant_MissingIsolationTypeBackCompat(t *testing.T) {
 	// Simulate an old tenant record with no isolation_type field by
 	// unmarshalling a minimal JSON blob and verifying the default.
 	info := &TenantInfo{ID: "old", Name: "Old Tenant"}
-	if info.EffectiveIsolationType() != IsolationPrefix {
-		t.Fatalf("EffectiveIsolationType() = %q, want %q for zero value (legacy -> shared store)", info.EffectiveIsolationType(), IsolationPrefix)
+	if info.EffectiveIsolationType() != IsolationBarrier {
+		t.Fatalf("EffectiveIsolationType() = %q, want %q for zero value (legacy -> shared store)", info.EffectiveIsolationType(), IsolationBarrier)
 	}
 }
 
@@ -668,16 +668,16 @@ func TestKVUpdateTenant_IsolationType(t *testing.T) {
 	// Barrier creation is rejected in no-seal mode (see
 	// TestKVCreateTenant_BarrierIsolationRejected); create a prefix tenant
 	// and verify a prefix->prefix patch round-trips through UpdateTenant.
-	if _, err := svc.CreateTenant(ctx, "iso-upd", "ISO Update", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "iso-upd", "ISO Update", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
-	info, err := svc.UpdateTenant(ctx, "iso-upd", TenantPatch{IsolationType: IsolationPrefix})
+	info, err := svc.UpdateTenant(ctx, "iso-upd", TenantPatch{IsolationType: IsolationBarrier})
 	if err != nil {
 		t.Fatalf("UpdateTenant: %v", err)
 	}
-	if info.IsolationType != IsolationPrefix {
-		t.Fatalf("isolation type = %q, want %q", info.IsolationType, IsolationPrefix)
+	if info.IsolationType != IsolationBarrier {
+		t.Fatalf("isolation type = %q, want %q", info.IsolationType, IsolationBarrier)
 	}
 }
 

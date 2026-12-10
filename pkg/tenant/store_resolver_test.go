@@ -117,7 +117,7 @@ func TestStoreResolver_PrefixTenantUsesSharedStore(t *testing.T) {
 	shared, svc, _, resolver := newResolverFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 
@@ -509,7 +509,7 @@ func TestStoreResolver_AdjacentTenantIDsDoNotCollide(t *testing.T) {
 	ctx := context.Background()
 
 	for _, id := range []string{"acme", "acme2"} {
-		if _, err := svc.CreateTenant(ctx, id, id, IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
@@ -580,7 +580,7 @@ func TestStoreResolver_IdentityIsTenantWideNotPerDatabase(t *testing.T) {
 	_, svc, _, resolver := newResolverFixture(t)
 	base := context.Background()
 
-	if _, err := svc.CreateTenant(base, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(base, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -735,7 +735,7 @@ func TestIAMBehindTenantBarrier(t *testing.T) {
 		want      bool
 	}{
 		{name: "legacy default", want: false},
-		{name: "prefix", isolation: IsolationPrefix, want: false},
+		{name: "prefix", isolation: IsolationBarrier, want: false},
 		{name: "barrier", isolation: IsolationBarrier, want: true},
 		{name: "volume", isolation: IsolationVolume, want: true},
 		{name: "raft", isolation: IsolationRaft, want: true},

@@ -55,7 +55,7 @@ func isolationServices(t *testing.T) map[string]interface {
 		IsolationChangeWiring
 	}{"barrier": barrierSvc, "kv": kvSvc.(*kvTenantService)}
 	for name, svc := range out {
-		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("%s CreateTenant: %v", name, err)
 		}
 	}
@@ -73,7 +73,7 @@ func TestUpdateTenant_IsolationChangeRefusedWhenTenantHasData(t *testing.T) {
 				t.Fatalf("err = %v, want ErrTenantHasData", err)
 			}
 			info, _ := svc.GetTenant(context.Background(), "acme")
-			if info.EffectiveIsolationType() != IsolationPrefix {
+			if info.EffectiveIsolationType() != IsolationBarrier {
 				t.Fatalf("a refused change moved acme to %s", info.EffectiveIsolationType())
 			}
 		})
@@ -126,7 +126,7 @@ func TestUpdateTenant_IsolationChangeAllowedOnAnEmptyTenant(t *testing.T) {
 func TestUpdateTenant_NoOpIsolationNeedsNoProbe(t *testing.T) {
 	for name, svc := range isolationServices(t) {
 		t.Run(name, func(t *testing.T) {
-			if _, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: IsolationPrefix}); err != nil {
+			if _, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{IsolationType: IsolationBarrier}); err != nil {
 				t.Fatalf("same isolation type without a probe = %v, want nil", err)
 			}
 			if _, err := svc.UpdateTenant(context.Background(), "acme", TenantPatch{Name: "Acme Corp"}); err != nil {

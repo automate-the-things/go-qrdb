@@ -117,7 +117,7 @@ func TestOpenCursor_TenantSuspensionClosesOnlyItsConnection(t *testing.T) {
 	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
 	require.NoError(t, err)
 	for _, id := range []string{"acme", "globex"} {
-		_, err = tenants.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin())
+		_, err = tenants.CreateTenant(context.Background(), id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin())
 		require.NoError(t, err)
 	}
 	srv := tenantCursorServer(t, tenants)
