@@ -34,6 +34,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
 )
 
@@ -151,6 +153,90 @@ func TestManager_DropReclaimsProviderObjects(t *testing.T) {
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("List after re-create = %q, %v; want no keys", keys, err)
 	}
+}
+
+// unreclaimableStore is an embedder's object-storage store that does not
+// implement storage.Reclaimer: a drop could not delete what it holds with its
+// provider. It records its Close.
+type unreclaimableStore struct {
+	storage.Storage
+	closed atomic.Bool
+}
+
+func (s *unreclaimableStore) Close() error {
+	s.closed.Store(true)
+	return s.Storage.Close()
+}
+
+// TestManager_ObjectStorageOpenerStoreMustReclaim pins that the factory's
+// WithObjectStorage opener must return a store a drop can reclaim. A store
+// without storage.Reclaimer is refused at create with
+// *ObjectStorageNotReclaimableError, closed, and never served or recorded, so
+// no data lands where a drop would leave it. The node's own objstore engine
+// (objstoredb.Open) is a Reclaimer: it opens, and its drop deletes every
+// object it wrote.
+func TestManager_ObjectStorageOpenerStoreMustReclaim(t *testing.T) {
+	factory := func(open database.ObjectStorageOpener) database.ManagerOption {
+		return database.WithBackendFactory(database.NewEmbeddedBackendFactory(database.WithObjectStorage(open),
+			database.WithObjectStorageValidator(objstoredb.ValidateSettings),
+			database.WithObjectStorageNamespace(objstoredb.Namespace),
+			database.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld)))
+	}
+
+	t.Run("store without Reclaimer", func(t *testing.T) {
+		var opened []*unreclaimableStore
+		open := func(database.DatabaseConfig) (storage.Storage, error) {
+			s := &unreclaimableStore{Storage: memory.NewStorage()}
+			opened = append(opened, s)
+			return s, nil
+		}
+		mgr := databasetest.NewManager(nil, t.TempDir(), factory(open))
+		t.Cleanup(func() { _ = mgr.Close() })
+
+		_, err := mgr.Create(localObjstore("blobs", filepath.Join(t.TempDir(), "objects")))
+		var refused *database.ObjectStorageNotReclaimableError
+		if !errors.As(err, &refused) {
+			t.Fatalf("Create = %v, want *database.ObjectStorageNotReclaimableError", err)
+		}
+		if refused.Name != "blobs" || refused.Store != "*database_test.unreclaimableStore" {
+			t.Fatalf("refusal = %+v, want database blobs and the opener's store type", refused)
+		}
+		if len(opened) != 1 || !opened[0].closed.Load() {
+			t.Fatalf("opener stores = %d, closed = %v; want the one refused store closed", len(opened), len(opened) == 1 && opened[0].closed.Load())
+		}
+		if _, err := mgr.Get("blobs"); err == nil {
+			t.Fatal("the refused database is served")
+		}
+		for _, cfg := range mgr.List() {
+			if cfg.Name == "blobs" {
+				t.Fatal("the refused database is recorded in the catalog")
+			}
+		}
+	})
+
+	t.Run("objstore engine", func(t *testing.T) {
+		ctx := context.Background()
+		root := filepath.Join(t.TempDir(), "objects")
+		mgr := databasetest.NewManager(nil, t.TempDir(), factory(objstoredb.Open))
+		t.Cleanup(func() { _ = mgr.Close() })
+
+		db, err := mgr.Create(localObjstore("blobs", root))
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if err := db.Backend().Put(ctx, []byte("key"), []byte("v")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if len(objects(t, root)) == 0 {
+			t.Fatal("no objects written to the provider")
+		}
+		if err := mgr.Drop(ctx, "blobs"); err != nil {
+			t.Fatalf("Drop: %v", err)
+		}
+		if left := objects(t, root); len(left) != 0 {
+			t.Fatalf("Drop left provider objects: %v", left)
+		}
+	})
 }
 
 // TestManager_DropReclaimsAClosedOrFailedBackendsObjects pins that a drop

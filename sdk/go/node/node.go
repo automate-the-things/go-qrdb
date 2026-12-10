@@ -323,7 +323,9 @@ func WithReplicaStorageFactory(f ReplicaStorageFactory) NodeOption {
 // through a database.ObjstoreOpener, row #1862). The SDK node does not link
 // the object-storage engine itself, so an embedder that wants it passes
 // objstoredb.Open (pkg/database/objstoredb). Without it such a database is
-// refused with *database.ObjectStorageNotWiredError; a sealed node refuses
+// refused with *database.ObjectStorageNotWiredError, and an opener whose
+// store does not implement storage.Reclaimer with
+// *database.ObjectStorageNotReclaimableError; a sealed node refuses
 // such a database with *database.SealedNodeBackendError either way (one with
 // no block is served from the node's provider under the node barrier).
 func WithObjectStorage(open database.ObjectStorageOpener) NodeOption {

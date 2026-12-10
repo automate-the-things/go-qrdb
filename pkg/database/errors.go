@@ -122,6 +122,22 @@ func (e *ObjectStorageNotWiredError) Error() string {
 		" (the backend factory lacks the WithObjectStorage opener or the WithObjectStorageValidator settings validator)"
 }
 
+// ObjectStorageNotReclaimableError reports a store the factory's
+// WithObjectStorage opener returned that does not implement
+// storage.Reclaimer. Its data lives with its provider, outside the node's
+// data directory, so a drop that removes the directory would leave it in
+// place; the factory refuses the database at open, with the store closed,
+// rather than accept data no drop can reclaim.
+type ObjectStorageNotReclaimableError struct {
+	Name  string
+	Store string // the opener's store type, as %T prints it
+}
+
+func (e *ObjectStorageNotReclaimableError) Error() string {
+	return "database: " + strconv.Quote(e.Name) + ": the WithObjectStorage opener returned a " + e.Store +
+		", which does not implement storage.Reclaimer: a drop could not reclaim its data"
+}
+
 // AlreadyExistsError is returned when attempting to create a database with
 // a name that is already in use.
 type AlreadyExistsError struct {

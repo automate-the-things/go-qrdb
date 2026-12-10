@@ -17,6 +17,7 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -70,7 +71,10 @@ type EmbeddedBackendFactoryOption func(*EmbeddedBackendFactory)
 
 // WithObjectStorage supplies the opener for `backend: objstore` databases.
 // Without it the factory refuses such a database with
-// *ObjectStorageNotWiredError.
+// *ObjectStorageNotWiredError. The store the opener returns must implement
+// storage.Reclaimer, so a drop can delete the data it keeps with its
+// provider; a store without it is closed and the database refused with
+// *ObjectStorageNotReclaimableError.
 func WithObjectStorage(open ObjectStorageOpener) EmbeddedBackendFactoryOption {
 	return func(f *EmbeddedBackendFactory) {
 		f.objectStorage = open
@@ -349,6 +353,15 @@ func openStorage(cfg DatabaseConfig, dataDir string, objectStorage ObjectStorage
 		store, err := objectStorage(cfg)
 		if err != nil {
 			return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: err}
+		}
+		// The store's data lives with its provider, so only the store can
+		// delete it: a drop reclaims it through storage.Reclaimer
+		// (StandaloneBackend.Reclaim). A store without one is refused here,
+		// before any write, rather than left for a drop that would reclaim
+		// nothing.
+		if _, ok := store.(storage.Reclaimer); !ok {
+			refused := &ObjectStorageNotReclaimableError{Name: name, Store: fmt.Sprintf("%T", store)}
+			return nil, errors.Join(refused, store.Close())
 		}
 		return store, nil
 	case BackendRaft:

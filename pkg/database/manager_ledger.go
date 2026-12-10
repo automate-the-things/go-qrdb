@@ -616,13 +616,14 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 	for i := len(u.backends) - 1; i >= 0; i-- {
 		// A backend whose open claimed its provider namespace (an
 		// object-storage database) gives the claim back, so the failed
-		// create reserves nothing: a namespace claimed new is reclaimed
-		// and released; on a namespace that held data before, only the
-		// owner marker this open wrote is removed and the data stays. A
-		// namespace that was already this owner's is left as it was. A
-		// give-back that fails leaves the namespace reserved by an
-		// incarnation with no record, so its release is recorded for
-		// retryNamespaceReleases, claim-only unless the claim was fresh.
+		// create reserves nothing. An owned open claims only a namespace
+		// that held no object but the format marker, so ReleaseClaim
+		// releases the namespace whole (ReleaseOwner), as the engine's
+		// undoClaim does for an open that fails after its claim: what this
+		// open wrote is reclaimed and its owner marker deleted. A namespace this open did not claim
+		// (unowned, or already this owner's) is left as it was. A give-back
+		// that fails leaves the namespace reserved by an incarnation with no
+		// record, so its release is recorded for retryNamespaceReleases.
 		if r, ok := u.backends[i].(backendReleaser); ok {
 			if err := r.ReleaseClaim(); err != nil {
 				u.releasePending = true

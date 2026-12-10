@@ -420,7 +420,9 @@ type backendReclaimer interface {
 // Reclaim deletes the data the store holds outside the node's data directory
 // when it keeps any there (storage.Reclaimer: the object-storage engine). A
 // store held wholly inside that directory has nothing to reclaim: the drop
-// that removes the directory removes its data.
+// that removes the directory removes its data. A store from the factory's
+// WithObjectStorage opener is always a Reclaimer: openStorage refuses one
+// that is not (*ObjectStorageNotReclaimableError).
 func (b *StandaloneBackend) Reclaim() error {
 	r, ok := b.store.(storage.Reclaimer)
 	if !ok {
