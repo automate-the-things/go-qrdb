@@ -102,7 +102,7 @@ func TestBarrierReadyHook_CalledAfterInit_None(t *testing.T) {
 	ctx := context.Background()
 	const tenantID = "hook-init-none"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Init None", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Init None", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
@@ -124,7 +124,7 @@ func TestBarrierReadyHook_CalledAfterInit_Passphrase(t *testing.T) {
 	ctx := context.Background()
 	const tenantID = "hook-init-passphrase"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Init Passphrase", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Init Passphrase", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
@@ -146,7 +146,7 @@ func TestBarrierReadyHook_CalledAfterInit_Shamir(t *testing.T) {
 	svc, _, hook := newHookService(t, WithTenantHolderDeps(ceremony.HolderDeps{CA: newTenantHolderCA(t), TrustDomain: holderTrustDomain}))
 	const tenantID = "hook-init-shamir"
 
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Hook Init Shamir", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Hook Init Shamir", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -178,7 +178,7 @@ func TestBarrierReadyHook_CalledAfterUnseal(t *testing.T) {
 	const tenantID = "hook-unseal"
 	const passphrase = "hook-unseal-pw"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Unseal", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Unseal", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(passphrase), 0, 0, seal.StrategyPassphrase, nil); err != nil {
@@ -212,7 +212,7 @@ func TestBarrierReadyHook_InitFailsWithTheHookError(t *testing.T) {
 	ctx := context.Background()
 	const tenantID = "hook-init-fails"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Init Fails", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Init Fails", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	hook.failWith(errHookFailed)
@@ -232,7 +232,7 @@ func TestBarrierReadyHook_ShamirInitFailsWithTheHookError(t *testing.T) {
 	svc, _, hook := newHookService(t, WithTenantHolderDeps(ceremony.HolderDeps{CA: newTenantHolderCA(t), TrustDomain: holderTrustDomain}))
 	const tenantID = "hook-shamir-init-fails"
 
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Hook Shamir Init Fails", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Hook Shamir Init Fails", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	ctx := tenantAdminCtx(tenantID)
@@ -254,7 +254,7 @@ func TestBarrierReadyHook_ShamirInitFailsWithTheHookError(t *testing.T) {
 // Shamir init, returning the tenant admin's context.
 func registerHookHolders(t *testing.T, svc *TenantService, tenantID string) (context.Context, int) {
 	t.Helper()
-	if _, err := svc.CreateTenant(context.Background(), tenantID, tenantID, ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, tenantID, "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	ctx := tenantAdminCtx(tenantID)
@@ -328,7 +328,7 @@ func TestBarrierReadyHook_OtherTriggersWaitWithinTheHooksBounds(t *testing.T) {
 	svc, _, hook := newHookService(t)
 	ctx := context.Background()
 	const tenantID = "hook-modes"
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Modes", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Modes", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte("hook-modes-pw"), 0, 0, seal.StrategyPassphrase, nil); err != nil {
@@ -354,7 +354,7 @@ func TestBarrierReadyHook_UnsealAndStatusSucceedWhateverTheHookReturns(t *testin
 	const tenantID = "hook-unseal-ignores"
 	const passphrase = "hook-unseal-ignores-pw"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Unseal Ignores", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Unseal Ignores", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(passphrase), 0, 0, seal.StrategyPassphrase, nil); err != nil {
@@ -386,7 +386,7 @@ func TestBarrierReadyHook_NotCalledWhileSealed(t *testing.T) {
 	const tenantID = "hook-sealed-only"
 	const passphrase = "hook-sealed-pw"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Sealed Only", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Sealed Only", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(passphrase), 0, 0, seal.StrategyPassphrase, nil); err != nil {
@@ -413,7 +413,7 @@ func newHookQuorumTenant(t *testing.T, tenantID string, extra ...TenantServiceOp
 	t.Helper()
 	opts := append([]TenantServiceOption{WithTenantHolderDeps(ceremony.HolderDeps{CA: newTenantHolderCA(t), TrustDomain: holderTrustDomain})}, extra...)
 	svc, reg, hook := newHookService(t, opts...)
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Hook Quorum", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Hook Quorum", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	holders := []*tenantHolder{newTenantHolder(t, "alice"), newTenantHolder(t, "bob")}
@@ -567,7 +567,7 @@ func TestBarrierReadyHook_Status_CalledWhenInitializedAndUnsealed(t *testing.T) 
 	ctx := context.Background()
 	const tenantID = "hook-status-ready"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Status Ready", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Status Ready", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(""), 0, 0, seal.StrategyNone, nil); err != nil {
@@ -597,7 +597,7 @@ func TestBarrierReadyHook_Status_NotCalledWhenSealed(t *testing.T) {
 	const tenantID = "hook-status-sealed"
 	const passphrase = "hook-status-sealed-pw"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Status Sealed", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Status Sealed", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(passphrase), 0, 0, seal.StrategyPassphrase, nil); err != nil {
@@ -628,7 +628,7 @@ func TestBarrierReadyHook_Status_NotCalledWhenNeverRegistered(t *testing.T) {
 	ctx := context.Background()
 	const tenantID = "hook-status-unregistered"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Status Unregistered", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Status Unregistered", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
@@ -661,7 +661,7 @@ func TestBarrierReadyHook_NilHookIsNoop(t *testing.T) {
 	const tenantID = "hook-nil-noop"
 	const passphrase = "hook-nil-noop-pw"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Nil Noop", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Nil Noop", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(passphrase), 0, 0, seal.StrategyPassphrase, nil); err != nil {
@@ -690,7 +690,7 @@ func TestBarrierReadyHook_HomeLeadershipGained_CalledWhenInitializedAndUnsealed(
 	ctx := context.Background()
 	const tenantID = "hook-leader-ready"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Leader Ready", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Leader Ready", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(""), 0, 0, seal.StrategyNone, nil); err != nil {
@@ -716,7 +716,7 @@ func TestBarrierReadyHook_HomeLeadershipGained_NotCalledWhenNotReady(t *testing.
 	const sealed, uninitialized = "hook-leader-sealed", "hook-leader-uninit"
 
 	for _, id := range []string{sealed, uninitialized} {
-		if _, err := svc.CreateTenant(ctx, id, id, ""); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, "", testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
@@ -745,7 +745,7 @@ func TestBarrierReadyHook_HomeLeadershipGained_NilHookIsNoop(t *testing.T) {
 	}
 	ctx := context.Background()
 	const tenantID = "hook-leader-nil"
-	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Leader Nil", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Hook Leader Nil", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, tenantID, []byte(""), 0, 0, seal.StrategyNone, nil); err != nil {
