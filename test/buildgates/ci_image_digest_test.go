@@ -83,15 +83,6 @@ const (
 	// registryTokenExpr is the one credential the publish step may hold: the
 	// run's own token, which writes the repository owner's packages.
 	registryTokenExpr = "${{ secrets.GITHUB_TOKEN }}"
-
-	// #2177: cacheWriteTerm guards the step that publishes the images
-	// under their content keys (ci-image.sh ghcr-publish), and the job env
-	// sets CI_IMAGE_CACHE_WRITE to cacheWriteExpr alone: a merge-queue run or
-	// a push to main, never a pull request's run, writes the tags every
-	// run's ghcr-pull reads.
-	cacheWriteIf   = "${{ env.CI_IMAGE_CACHE_WRITE == 'true' }}"
-	cacheWriteTerm = "env.CI_IMAGE_CACHE_WRITE == 'true'"
-	cacheWriteExpr = "${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}"
 )
 
 // digestConsumersWant names every ci.yml job that runs a docker-build image.
@@ -140,15 +131,10 @@ var (
 	imageRebuild      = regexp.MustCompile(`docker image inspect|docker (buildx )?build|make (-s )?docker-build|docker-build-(toolchain|it)`)
 	// registryAccess is every way a step reaches a registry with a
 	// credential: the script's push, which logs in, and the docker CLI's own
-	// login, push and pull, and the content-keyed GHCR pull and publish
-	// (#2177).
-	registryAccess = regexp.MustCompile(`scripts/ci-image\.sh (push|ghcr-pull|ghcr-publish)\s|docker (login|push|pull)\s|docker/login-action`)
-	// ghcrPull reads only the <key>-main tags, so a step that does nothing
-	// else with the registry runs on every event; ghcrPublish writes them.
-	ghcrPull    = regexp.MustCompile(`scripts/ci-image\.sh ghcr-pull\s`)
-	ghcrPublish = regexp.MustCompile(`scripts/ci-image\.sh ghcr-publish\s`)
-	// ghcrWrite is every registry access but the read-only ghcr-pull.
-	ghcrWrite = regexp.MustCompile(`scripts/ci-image\.sh (push|ghcr-publish)\s|docker (login|push|pull)\s|docker/login-action`)
+	// login, push and pull, and ci-image-cache.sh publish, which writes
+	// main's `<hash>-main` tag (#2177: docker-build publishes the integration
+	// image under it on a push to main, never on another event).
+	registryAccess = regexp.MustCompile(`scripts/ci-image\.sh push\s|scripts/ci-image-cache\.sh publish(\s|$)|docker (login|push|pull)\s|docker/login-action`)
 )
 
 const (
@@ -195,6 +181,9 @@ func digestProblems(body []byte, floor int) (problems, consumers []string) {
 	}
 	if holdsRegistryToken(wf.Env) {
 		problems = append(problems, "ci.yml's workflow env holds the registry token: every step of every event would have it")
+	}
+	if !cacheClassOK(wf.Env) {
+		problems = append(problems, "ci.yml's workflow env sets "+cacheClassVar+" to "+strconv.Quote(wf.Env[cacheClassVar])+cacheClassWhy)
 	}
 	for _, k := range slices.Sorted(maps.Keys(wf.Env)) {
 		if v := wf.Env[k]; lanRegistryVar.MatchString(v) || strings.Contains(v, "secrets.CI_IMAGE_REGISTRY") {
@@ -268,10 +257,6 @@ func producerProblems(job digestJob) []string {
 					strconv.Quote(s.With["path"])+"; want the tar scripts/ci-image.sh save wrote, <dir>/"+name+"/image.tar")
 			}
 			uploaded[name] = true
-		}
-		if (ghcrPull.MatchString(s.Run) || ghcrPublish.MatchString(s.Run)) && strings.TrimSpace(s.Env["CI_REGISTRY_TOKEN"]) != registryTokenExpr {
-			problems = append(problems, digestProducer+"'s step "+strconv.Quote(s.Name)+" reaches GHCR by content key with CI_REGISTRY_TOKEN "+
-				strconv.Quote(s.Env["CI_REGISTRY_TOKEN"])+"; want "+registryTokenExpr+": the run's own token, never a stored credential")
 		}
 		if imagePush.MatchString(s.Run) {
 			pushed = true
@@ -380,6 +365,9 @@ func registryProblems(name string, job digestJob) []string {
 	if holdsRegistryToken(job.Env) {
 		problems = append(problems, name+"'s job env holds the registry token: every step of every event would have it")
 	}
+	if !cacheClassOK(job.Env) {
+		problems = append(problems, name+"'s job env sets "+cacheClassVar+" to "+strconv.Quote(job.Env[cacheClassVar])+cacheClassWhy)
+	}
 	problems = append(problems, lanLeakProblems(name, job)...)
 	for _, s := range job.Steps {
 		if lan, ok := lanRegistryProblems(name, job, s); ok {
@@ -396,17 +384,6 @@ func registryProblems(name string, job digestJob) []string {
 		case name != digestProducer:
 			problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+" reaches a registry: a consumer takes "+
 				digestProducer+"'s artifact, never a registry image, so every event runs the image this commit built")
-		case ghcrPublish.MatchString(s.Run):
-			if ghcrPull.MatchString(s.Run) || !condHasTerm(s.If, cacheWriteTerm) {
-				problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+" publishes content-keyed images under if: "+
-					strconv.Quote(s.If)+"; want "+cacheWriteIf+", in a step that does not also pull: a pull request's run never writes a tag main's runs read")
-			}
-			if got := job.Env["CI_IMAGE_CACHE_WRITE"]; got != cacheWriteExpr {
-				problems = append(problems, name+"'s env sets CI_IMAGE_CACHE_WRITE to "+strconv.Quote(got)+"; want "+
-					cacheWriteExpr+": only a merge-queue run or a push to main publishes content-keyed images")
-			}
-		case ghcrPull.MatchString(s.Run) && !ghcrWrite.MatchString(s.Run) && s.Uses == "":
-			// The read-only content-keyed pull runs on every event.
 		case !condHasTerm(s.If, ciPublishTerm):
 			problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+" reaches the registry under if: "+
 				strconv.Quote(s.If)+"; want "+ciPublishIf+": a pull request never logs in or pushes")
@@ -427,6 +404,22 @@ const (
 	toolchainResolveRun = "scripts/ci-image-cache.sh resolve toolchain"
 	toolchainPullRun    = "scripts/ci-image-cache.sh pull"
 	toolchainRefExpr    = "${{ needs.preflight.outputs.toolchain_ref }}"
+	// #2177: docker-build's lookup of the integration image in the same
+	// cache. Its `<hash>-main` tag is keyed by `make -s it-hash`, the
+	// content hash of the integration image's inputs, and written only by
+	// docker-build's publish on a push to main. The lookup takes no handover
+	// (IMAGE_TAR, IMAGE_ID) and no digest (IMAGE_REF): it resolves main's tag
+	// itself and pulls by that digest.
+	itPullRun = "scripts/ci-image-cache.sh pull it"
+	// cacheClassVar is the trust class ci-image-cache.sh pull reads: a
+	// merge_group or main job untags an image the daemon holds unless it is
+	// main's published build (distrust). An env may set it only to
+	// cacheClassExpr, the class of the event; set to `pr` on another event,
+	// that job would run, and publish, whatever a pull request's job left on
+	// a shared daemon under the tag.
+	cacheClassVar  = "CI_CACHE_CLASS"
+	cacheClassExpr = "${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}"
+	cacheClassWhy  = "; want it unset or " + cacheClassExpr + ": ci-image-cache.sh pull takes the trust class from the event, so a merge_group or main run never uses an image a pull request's job left on the daemon"
 )
 
 // toolchainLookup reports whether step s of job name is one of the two
@@ -436,13 +429,41 @@ func toolchainLookup(name string, s digestStep) bool {
 	if registryAccess.MatchString(s.Run) || registryAccess.MatchString(s.Uses) || imagePush.MatchString(s.Run) {
 		return false
 	}
+	if !cacheClassOK(s.Env) {
+		return false
+	}
 	switch name {
 	case "preflight":
 		return strings.Contains(s.Run, toolchainResolveRun) && !strings.Contains(s.Run, toolchainPullRun)
 	case digestProducer:
-		return strings.Contains(s.Run, toolchainPullRun) && strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr
+		if strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr {
+			return strings.Contains(s.Run, toolchainPullRun) && !strings.Contains(s.Run, itPullRun)
+		}
+		return itLookup(s)
 	}
 	return false
+}
+
+// itLookup reports whether s is docker-build's lookup of the integration
+// image (#2177): `ci-image-cache.sh pull it` alone, with no handover or digest
+// in its env, so it reads main's `<hash>-main` tag and nothing else.
+func itLookup(s digestStep) bool {
+	if s.Uses != "" || !strings.Contains(s.Run, itPullRun) {
+		return false
+	}
+	for _, k := range []string{"IMAGE_REF", "IMAGE_TAR", "IMAGE_ID"} {
+		if _, ok := s.Env[k]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+// cacheClassOK reports whether env leaves ci-image-cache.sh's trust class to
+// the event: CI_CACHE_CLASS unset, or set to the event's class alone.
+func cacheClassOK(env map[string]string) bool {
+	v, ok := env[cacheClassVar]
+	return !ok || strings.TrimSpace(v) == cacheClassExpr
 }
 
 // The LAN CI registry hand-off (#1593, rulings 682/687). On a self-hosted
@@ -1042,17 +1063,7 @@ jobs:
       registry_it_tag: ${{ steps.registry.outputs.it_tag }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
-      CI_IMAGE_CACHE_WRITE: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
-      - name: Pull by content key
-        id: ghcr
-        env:
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          k=$(scripts/ci-image.sh key build/docker/devcontainer/Dockerfile toolchain)
-          echo "toolchain_key=$k" >> "$GITHUB_OUTPUT"
-          if ref=$(scripts/ci-image.sh ghcr-pull "$(make -s toolchain-image)" go-qrdb-toolchain "$k"); then echo "toolchain_hit=true" >> "$GITHUB_OUTPUT"; fi
       - name: Name the images
         id: names
         run: |
@@ -1072,6 +1083,12 @@ jobs:
           path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
           key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-image-digest-${{ steps.names.outputs.it_record }}-
+      - name: Pull the integration image from the registry cache
+        id: icache
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if scripts/ci-image-cache.sh pull it; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
       - name: Build the images
         id: build
         env:
@@ -1117,13 +1134,11 @@ jobs:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: toolchain_ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain)
-      - name: Publish by content key
-        if: ${{ env.CI_IMAGE_CACHE_WRITE == 'true' }}
+      - name: Publish the integration image to the registry cache
+        if: ${{ env.CI_PUBLISH == 'true' && steps.icache.outputs.hit != 'true' }}
         env:
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TOOLCHAIN_KEY: ${{ steps.ghcr.outputs.toolchain_key }}
-        run: scripts/ci-image.sh ghcr-publish "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$TOOLCHAIN_KEY" "$TOOLCHAIN_ID"
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IT_IMAGE=$own scripts/ci-image-cache.sh publish it
       - name: Push to the LAN CI registry
         id: registry
         if: ${{ env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
@@ -1296,16 +1311,6 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 		legsTest = "        run: make integration-test IT_FEATURE=audit IT_PREBUILT=1\n"
 	)
 	for _, tc := range []struct{ name, old, new string }{
-		{name: "a content-keyed publish on every event", old: "        if: ${{ env.CI_IMAGE_CACHE_WRITE == 'true' }}\n",
-			new: "        if: ${{ always() }}\n"},
-		{name: "a content-keyed publish under CI_PUBLISH alone", old: "        if: ${{ env.CI_IMAGE_CACHE_WRITE == 'true' }}\n",
-			new: "        if: ${{ env.CI_PUBLISH == 'true' }}\n"},
-		{name: "a content-keyed cache written by a pull request", old: "CI_IMAGE_CACHE_WRITE: ${{ github.event_name == 'merge_group' ||",
-			new: "CI_IMAGE_CACHE_WRITE: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' ||"},
-		{name: "a content-keyed pull step that pushes", old: "if ref=$(scripts/ci-image.sh ghcr-pull",
-			new: "docker push \"$k\"; if ref=$(scripts/ci-image.sh ghcr-pull"},
-		{name: "a content-keyed pull step that publishes", old: "          echo \"toolchain_key=$k\" >> \"$GITHUB_OUTPUT\"\n",
-			new: "          echo \"toolchain_key=$k\" >> \"$GITHUB_OUTPUT\"\n          scripts/ci-image.sh ghcr-publish \"$T\" go-qrdb-toolchain \"$k\" \"$ID\"\n"},
 		{name: "no digest record directory", old: "          CI_IMAGE_DIGEST_DIR: ${{ format('{0}/ci-image-digests', runner.temp) }}\n",
 			new: "          DOCS_ONLY: x\n"},
 		{name: "a record saved by a pull request", old: "if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_recorded == 'true' }}",
@@ -1374,10 +1379,24 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 		{name: "a push under a widened condition", old: "        if: ${{ env.CI_PUBLISH == 'true' }}\n        env:\n          CI_REGISTRY_USER",
 			new: "        if: ${{ env.CI_PUBLISH == 'true' || github.event_name == 'pull_request' }}\n        env:\n          CI_REGISTRY_USER"},
 		{name: "a stored credential", old: "CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}", new: "CI_REGISTRY_TOKEN: ${{ secrets.GHCR_PAT }}"},
-		{name: "a stored credential on the push", old: "CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: toolchain_ref=",
-			new: "CI_REGISTRY_TOKEN: ${{ secrets.GHCR_PAT }}\n        run: toolchain_ref="},
-		{name: "a stored credential on the content-keyed publish", old: "CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          TOOLCHAIN_KEY:",
-			new: "CI_REGISTRY_TOKEN: ${{ secrets.GHCR_PAT }}\n          TOOLCHAIN_KEY:"},
+		// #2177: main's `<hash>-main` integration tag is written by a push
+		// to main alone, and read only through ci-image-cache.sh's trust class.
+		{name: "an integration-image publish on every event", old: "        if: ${{ env.CI_PUBLISH == 'true' && steps.icache.outputs.hit != 'true' }}\n",
+			new: "        if: ${{ steps.icache.outputs.hit != 'true' }}\n"},
+		{name: "an integration-image publish from the merge queue", old: "        if: ${{ env.CI_PUBLISH == 'true' && steps.icache.outputs.hit != 'true' }}\n",
+			new: "        if: ${{ github.event_name == 'merge_group' || env.CI_PUBLISH == 'true' }}\n"},
+		{name: "an integration-image publish with no token on every event",
+			old: "        if: ${{ env.CI_PUBLISH == 'true' && steps.icache.outputs.hit != 'true' }}\n        env:\n          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: IT_IMAGE",
+			new: "        run: IT_IMAGE"},
+		{name: "an integration-image lookup that publishes", old: "if scripts/ci-image-cache.sh pull it; then",
+			new: "scripts/ci-image-cache.sh publish it; if scripts/ci-image-cache.sh pull it; then"},
+		{name: "an integration-image lookup under a pull request's trust class", old: "        id: icache\n        env:\n",
+			new: "        id: icache\n        env:\n          CI_CACHE_CLASS: pr\n"},
+		{name: "an integration-image lookup of a handed-over digest", old: "        id: icache\n        env:\n",
+			new: "        id: icache\n        env:\n          IMAGE_REF: ghcr.io/o/r/ci-it@sha256:0000000000000000000000000000000000000000000000000000000000000000\n"},
+		{name: "the trust class in the producer's env", old: "      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n    steps:\n      - name: Name the images\n",
+			new: "      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n      CI_CACHE_CLASS: pr\n    steps:\n      - name: Name the images\n"},
+		{name: "the trust class in the workflow env", old: "env:\n  CI_PUBLISH:", new: "env:\n  CI_CACHE_CLASS: pr\n  CI_PUBLISH:"},
 		{name: "no push", old: `scripts/ci-image.sh push "$TOOLCHAIN_IMAGE"`, new: `scripts/ci-image.sh tag "$TOOLCHAIN_IMAGE"`},
 		{name: "an output not from a step", old: "it_id: ${{ steps.save.outputs.it_id }}", new: "it_id: latest"},
 		{name: "no ref output", old: "      it_ref: ${{ steps.push.outputs.it_ref }}\n", new: ""},
@@ -1450,8 +1469,8 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 			new: "    needs: [preflight, docker-build]\n    env:\n      CI_REGISTRY: ${{ vars.CI_IMAGE_REGISTRY }}\n"},
 		{name: "a pull job without the registry env", old: "    needs: [preflight, docker-build]\n    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n",
 			new: "    needs: [preflight, docker-build]\n"},
-		{name: "a producer without the registry env", old: "    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n      CI_IMAGE_CACHE_WRITE:",
-			new: "    env:\n      CI_IMAGE_CACHE_WRITE:"},
+		{name: "a producer without the registry env", old: "    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n    steps:\n      - name: Name the images\n",
+			new: "    steps:\n      - name: Name the images\n"},
 		{name: "the registry in the workflow env", old: "env:\n  CI_PUBLISH:", new: "env:\n  CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n  CI_PUBLISH:"},
 		{name: "an output naming the registry", old: "      registry_it_tag: ${{ steps.registry.outputs.it_tag }}\n",
 			new: "      registry_it_tag: ${{ steps.registry.outputs.it_tag }}\n      registry: ${{ env.CI_REGISTRY }}\n"},
