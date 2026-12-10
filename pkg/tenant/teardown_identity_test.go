@@ -56,7 +56,7 @@ func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, d TenantDeletio
 }
 
 // homeResolver gives each tenant its own IAM store, as the real resolver
-// gives a prefix tenant its confined view and an isolated tenant its home
+// gives a seal-less tenant its confined view and an isolated tenant its home
 // store. When isolated, a tenant whose record is gone no longer resolves:
 // its home store is destroyed with it.
 type homeResolver struct {

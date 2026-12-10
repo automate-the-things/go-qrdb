@@ -218,9 +218,9 @@ func TestUpdateQuotas_Volume_AdjustsCatalogReservation(t *testing.T) {
 	}
 }
 
-// TestUpdateQuotas_Prefix_NeverTouchesTheCatalog proves the new wiring is
-// scoped to volume/raft tenants: a prefix-isolation tenant has no catalog
-// Assignment at all, and UpdateQuotas must not try to adjust one.
+// TestUpdateQuotas_Barrier_LeavesTheCatalogReservation proves the new wiring
+// is scoped to volume/raft tenants: a barrier tenant's storage quota is not a
+// pool reservation, so UpdateQuotas leaves its catalog reservation unchanged.
 func TestUpdateQuotas_Barrier_LeavesTheCatalogReservation(t *testing.T) {
 	svc, reg := newVolumeService(t)
 	ctx := context.Background()

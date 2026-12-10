@@ -39,7 +39,7 @@ func (p *fakeDataProbe) TenantHasData(context.Context, string) (bool, error) {
 var _ TenantDataProbe = (*fakeDataProbe)(nil)
 
 // isolationServices returns both shipped tenant services, each holding tenant
-// "acme" on prefix isolation, so every case runs against both.
+// "acme", so every case runs against both.
 func isolationServices(t *testing.T) map[string]interface {
 	TenantServicer
 	IsolationChangeWiring
