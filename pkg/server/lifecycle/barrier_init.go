@@ -330,11 +330,12 @@ func servesEveryTenant(_ context.Context, b clusterseal.Barrier) (bool, error) {
 // serving the barriers serves reports, until n is closed.
 func runBarrierInitWatcher(n *Node, serves func(context.Context, clusterseal.Barrier) (bool, error), handle func(context.Context, barrierinit.InitStatement) error, logger *slog.Logger) error {
 	w, err := barrierinit.NewWatcher(barrierinit.WatcherConfig{
-		KV:      n.BarrierInit.KV,
-		Anchors: n.BarrierInit.anchors,
-		Serves:  serves,
-		Handle:  handle,
-		Logger:  logger,
+		KV:         n.BarrierInit.KV,
+		Anchors:    n.BarrierInit.anchors,
+		Serves:     serves,
+		Handle:     handle,
+		HostClosed: raftHostClosed,
+		Logger:     logger,
 	})
 	if err != nil {
 		return err

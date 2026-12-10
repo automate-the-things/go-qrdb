@@ -257,6 +257,7 @@ func TestWatcher_RunStopsOnClosedHost(t *testing.T) {
 	f := newWatchFixture(t)
 	cfg := f.config(t)
 	cfg.KV = closedHostKV{f.kv}
+	cfg.HostClosed = func(err error) bool { return errors.Is(err, quicraft.ErrClosed) }
 	cfg.PollInterval = time.Minute
 	w, err := NewWatcher(cfg)
 	if err != nil {

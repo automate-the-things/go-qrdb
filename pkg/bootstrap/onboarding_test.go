@@ -1404,6 +1404,7 @@ func TestCompletePendingTenantAdminWithin_StopsOnAMissingSeam(t *testing.T) {
 func TestCompletePendingTenantAdminWithin_StopsOnAClosedHost(t *testing.T) {
 	bounds, clk := testAdminCompletionBounds()
 	_, deps, _ := provisionAutoUnsealTenant(t, &fakeUsers{})
+	deps.HostClosed = func(err error) bool { return errors.Is(err, quicraft.ErrClosed) }
 	closed := &pendingAdminsFaulting{inner: deps.PendingAdmins, getErr: fmt.Errorf("read through raft: %w", quicraft.ErrClosed)}
 	// A second attempt would be the closed host retried: the budget runs out
 	// there, so a regression fails this test rather than retrying on a clock
