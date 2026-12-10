@@ -761,13 +761,17 @@ func advertiseJoiner(ctx context.Context, t *testing.T, leader *Node, replicaID 
 	// the cluster's activations and record, before its reply, that the
 	// joiner was told of them. The caller hands the returned activations
 	// to the joiner's ledger, as the joiner's enrolment client does.
-	activated, err := advertiser.ActivatedFeatures(ctx)
-	if err != nil {
-		t.Fatalf("ActivatedFeatures: %v", err)
+	enrol := func() []string {
+		activated, err := advertiser.ActivatedFeatures(ctx)
+		if err != nil {
+			t.Fatalf("ActivatedFeatures: %v", err)
+		}
+		if err := advertiser.RecordTold(ctx, replicaID, activated); err != nil {
+			t.Fatalf("RecordTold(%d, %v): %v", replicaID, activated, err)
+		}
+		return activated
 	}
-	if err := advertiser.RecordTold(ctx, replicaID, activated); err != nil {
-		t.Fatalf("RecordTold(%d, %v): %v", replicaID, activated, err)
-	}
+	activated := enrol()
 	deadline := time.Now().Add(clusterFormationBudget)
 	poll := time.NewTicker(clusterPollInterval)
 	defer poll.Stop()
@@ -775,6 +779,15 @@ func advertiseJoiner(ctx context.Context, t *testing.T, leader *Node, replicaID 
 		err := leader.featureGate.AdmitReplica(shard.ShardKV, addr)
 		if err == nil {
 			return activated
+		}
+		// A feature the cluster activated after the told record (the
+		// founders' gates activate every supported feature as they settle,
+		// and the build's tags decide how many there are) makes the record
+		// stale: the gate refuses the candidate as untold and says to
+		// enrol it again, which is what an enrolment retry does.
+		var untold *featuregate.UntoldCandidateError
+		if errors.As(err, &untold) {
+			activated = enrol()
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the leader's gate never admitted %s after its enrolment: %v", addr, err)
