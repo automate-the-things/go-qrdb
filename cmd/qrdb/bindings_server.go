@@ -26,13 +26,13 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/expfmt"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	quicraftsm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/wiring"
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
@@ -55,7 +55,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
-	"github.com/jeremyhahn/go-qrdb/pkg/util/metrics"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -289,8 +288,14 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// and drop fence from it, so a write resolved before DROP DATABASE is
 	// refused rather than landing after reclamation or in a same-named
 	// replacement.
+	// The embedded server has no storage.objstore section: an "objstore"
+	// database is served from the "local" provider under dataDir, sealed
+	// under the embedded barrier as its data-plane store is.
+	dbObjstoreEnc := atrest.New(embeddedBarrier)
 	dbManager := database.NewManager(slog.Default(), dataDir,
-		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone}))
+		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone}),
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, qrdbconfig.StorageConfig{},
+			func() *atrest.Encryptor { return dbObjstoreEnc })))
 	b.dbManager = dbManager
 
 	// Build all services via the shared lifecycle package.
@@ -587,9 +592,9 @@ func (b *EmbeddedServerBinding) openEmbeddedAudit(cfg *EmbeddedConfig) (audit.Au
 	return trail, nil
 }
 
-// metricsText gathers the process's Prometheus registries, the pair a node
-// serves on /metrics (pkg/server metricsGatherer): the process registry and
-// the shared Raft registry. It returns them in the text exposition format.
+// metricsText gathers what a node serves on /metrics, through the same
+// gatherer (server.MetricsGatherer: the process registry and the shared Raft
+// registry), and returns it in the text exposition format.
 // It does not take b.mu: running is atomic and both registries are
 // process-wide and outlive the server, so a scrape never waits on a start or
 // stop and a scrape racing StopEmbedded returns either the text or the
@@ -598,7 +603,7 @@ func (b *EmbeddedServerBinding) metricsText() (string, error) {
 	if !b.running.Load() {
 		return "", &EmbeddedServerError{Op: "metrics", Err: &NotRunningError{}}
 	}
-	families, err := prometheus.Gatherers{metrics.Registry(), database.SharedRaftMetrics().Registry}.Gather()
+	families, err := server.MetricsGatherer().Gather()
 	if err != nil {
 		return "", &EmbeddedServerError{Op: "metrics", Err: err}
 	}
