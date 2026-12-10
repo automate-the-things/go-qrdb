@@ -110,7 +110,7 @@ func testDoc(t *testing.T) Document {
 		Tenants: []Tenant{
 			{
 				ID:          "acme",
-				FirstAdmin:  FirstAdmin{Username: "alice", CertPEM: testCertPEM(t)},
+				FirstAdmin:  FirstAdmin{Username: "alice", CertPEM: testCertPEM(t), TrustAnchorsPEM: testCertPEM(t)},
 				Roles:       []Role{{Name: "reader", Permissions: []string{"db:read"}}},
 				Assignments: []Assignment{{Username: "alice", Role: "reader"}},
 				Databases:   []Database{{Name: "orders"}},
@@ -220,6 +220,9 @@ func TestOpenRefusesAnInvalidSeed(t *testing.T) {
 	cases := map[string]func(*Document){
 		"both cert and csr": func(d *Document) { d.Tenants[1].FirstAdmin.CertPEM = d.Tenants[0].FirstAdmin.CertPEM },
 		"no admin binding":  func(d *Document) { d.Tenants[0].FirstAdmin.CertPEM = "" },
+		"cert, no anchors":  func(d *Document) { d.Tenants[0].FirstAdmin.TrustAnchorsPEM = "" },
+		"anchor not a cert": func(d *Document) { d.Tenants[1].FirstAdmin.TrustAnchorsPEM = d.Tenants[1].FirstAdmin.CSRPEM },
+		"chain with a CSR":  func(d *Document) { d.Tenants[1].FirstAdmin.ChainPEM = d.Tenants[0].FirstAdmin.CertPEM },
 		"unknown role":      func(d *Document) { d.Tenants[0].Assignments[0].Role = "nope" },
 		"other assignee":    func(d *Document) { d.Tenants[0].Assignments[0].Username = "mallory" },
 		"system tenant":     func(d *Document) { d.Tenants[0].ID = "system" },
