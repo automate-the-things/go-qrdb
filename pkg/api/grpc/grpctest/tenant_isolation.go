@@ -149,7 +149,7 @@ func byIDCalls() []byID {
 			return err
 		}},
 		{"entitlements", func(ctx context.Context, c pb.QRDBServiceClient, id string) error {
-			_, err := c.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{Id: id, Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}})
+			_, err := c.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{Id: id, Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true}})
 			return err
 		}},
 		{"delete", func(ctx context.Context, c pb.QRDBServiceClient, id string) error {
@@ -190,7 +190,7 @@ func TenantIsolation(t *testing.T, start StartFunc) {
 				return err
 			},
 			"entitlements": func(ctx context.Context, c pb.QRDBServiceClient) error {
-				_, err := c.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}})
+				_, err := c.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true}})
 				return err
 			},
 			"isolation": func(ctx context.Context, c pb.QRDBServiceClient) error {
@@ -224,7 +224,7 @@ func TenantIsolation(t *testing.T, start StartFunc) {
 		if _, err := f.client.TenantUpdateQuotas(ctx, &pb.TenantUpdateQuotasRequest{Id: "acme", Quotas: &pb.TenantQuotas{MaxDatabases: 1000}}); err != nil {
 			t.Fatalf("operator setting acme's quotas = %v, want nil", err)
 		}
-		if _, err := f.client.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowDedicatedWal: true}}); err != nil {
+		if _, err := f.client.TenantUpdateEntitlements(ctx, &pb.TenantUpdateEntitlementsRequest{Id: "acme", Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true}}); err != nil {
 			t.Fatalf("operator granting acme entitlements = %v, want nil", err)
 		}
 		if _, err := f.client.TenantCreate(ctx, &pb.TenantCreateRequest{Id: "initech", Name: "initech"}); err != nil {
@@ -234,7 +234,7 @@ func TenantIsolation(t *testing.T, start StartFunc) {
 		if err != nil {
 			t.Fatalf("GetTenant: %v", err)
 		}
-		if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
+		if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowSQLiteVFS {
 			t.Fatalf("the operator's plan did not reach acme: %+v", got)
 		}
 	})
