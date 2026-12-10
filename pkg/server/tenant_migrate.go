@@ -92,12 +92,35 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		return &TenantHostError{TenantID: tenantID, Op: "migrate-data-root", Err: ErrTenantDataRootUnset}
 	}
 
+	// The home engine and the vector store sit under the same barrier: close
+	// them fenced before their directories are read, so no request reopens
+	// them under the source barrier mid-copy. A committed migration replaces
+	// the barrier, which drops the fences; a failed one lifts them here.
+	stores, _ := r.homes.(tenantStoreFencer)
+	if stores != nil {
+		if ferr := stores.FenceTenantStores(tenantID); ferr != nil {
+			return &TenantHostError{TenantID: tenantID, Op: "migrate-fence-home", Err: ferr}
+		}
+		defer func() {
+			if err != nil {
+				stores.UnfenceTenantStores(tenantID)
+			}
+		}()
+	}
+
 	// The IsolationVolume tenant Host roots its Raft state under
 	// {dataRoot}/databases: the WAL at .../wal and the state-machine Pebble at
 	// .../nodehost/snapshots/shard-{ShardKV} (see newTenantHost + host.go).
 	hostRoot := filepath.Join(dataRoot, "databases")
 	walDir := filepath.Join(hostRoot, "wal")
 	smDir := filepath.Join(hostRoot, "nodehost", "snapshots", fmt.Sprintf("shard-%d", shard.ShardKV))
+	// The home engine's Pebble (homestore.Open under {dataRoot}/databases) and
+	// the vector store ({dataRoot}/vector) are plain Pebble stores under the
+	// same barrier; a tenant that never opened one has no directory to carry.
+	// Only a tenant Host (IsolationVolume) writes the SM Pebble + WAL; a
+	// barrier tenant's databases live in its standalone home engine alone.
+	hosted := len(existingStoreDirs(smDir, walDir)) > 0
+	homeDirs := existingStoreDirs(filepath.Join(hostRoot, "pebble"), filepath.Join(dataRoot, "vector"))
 
 	// Mint the keyed target over the tenant barrier's exact backend + config.
 	var target *seal.StorageBarrier
@@ -134,7 +157,12 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	// the swaps forward (or back) from the journal alone. The Host's snapshots
 	// ride the smDir swap; the shards' are staged in the shared host tree and
 	// recorded as the copy stages them.
-	j.StoreDirs = append([]string{smDir, walDir}, shards.StoreDirs()...)
+	var storeDirs []string
+	if hosted {
+		storeDirs = append(storeDirs, smDir, walDir)
+	}
+	storeDirs = append(storeDirs, homeDirs...)
+	j.StoreDirs = append(storeDirs, shards.StoreDirs()...)
 	// A standalone tenant's home store (tenant.LocalHomes) keeps its IAM
 	// records, CA material and DEK keyring in the barrier's own backend, under
 	// the HomeName keyspace, beside the root key and this journal: no store
@@ -216,29 +244,38 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 	}
 	r.migrationPhase(tenantID, j.Phase)
 	smKeyed := smDir + database.KeyedDirSuffix
-	_ = os.RemoveAll(smKeyed)
 	recode := database.ReencryptPebbleStore
 	if opts.Mechanism == seal.MechanismInPlace {
 		recode = database.ReencryptStoreFiles
 	}
-	if _, cerr := recode(ctx, smDir, srcEnc, smKeyed, dstEnc); cerr != nil {
-		err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-sm", Err: cerr}
-		return err
+	for _, dir := range homeDirs {
+		_ = os.RemoveAll(dir + database.KeyedDirSuffix)
+		if _, cerr := recode(ctx, dir, srcEnc, dir+database.KeyedDirSuffix, dstEnc); cerr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-home", Err: cerr}
+			return err
+		}
 	}
-	walKeyed := walDir + database.KeyedDirSuffix
-	_ = os.RemoveAll(walKeyed)
-	// The volume tenant's snapshot directories sit UNDER smDir (the host's
-	// nodehost/snapshots/shard tree), so re-encrypt each snapshot's data file
-	// into the matching path inside smKeyed. The SwapStoreDir(smDir) below then
-	// makes the keyed snapshot live, and a rolled-back migration discards it with
-	// smKeyed — no separate snapshot commit is required, so the staged slice is
-	// intentionally ignored here.
-	snapDest := func(snapDir string) string {
-		return filepath.Join(strings.Replace(snapDir, smDir, smKeyed, 1), database.SnapshotDataFile)
-	}
-	if _, _, cerr := database.ReencryptWALStore(walDir, source, walKeyed, target, snapDest); cerr != nil {
-		err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-wal", Err: cerr}
-		return err
+	if hosted {
+		_ = os.RemoveAll(smKeyed)
+		if _, cerr := recode(ctx, smDir, srcEnc, smKeyed, dstEnc); cerr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-sm", Err: cerr}
+			return err
+		}
+		walKeyed := walDir + database.KeyedDirSuffix
+		_ = os.RemoveAll(walKeyed)
+		// The volume tenant's snapshot directories sit UNDER smDir (the host's
+		// nodehost/snapshots/shard tree), so re-encrypt each snapshot's data file
+		// into the matching path inside smKeyed. The SwapStoreDir(smDir) below then
+		// makes the keyed snapshot live, and a rolled-back migration discards it with
+		// smKeyed — no separate snapshot commit is required, so the staged slice is
+		// intentionally ignored here.
+		snapDest := func(snapDir string) string {
+			return filepath.Join(strings.Replace(snapDir, smDir, smKeyed, 1), database.SnapshotDataFile)
+		}
+		if _, _, cerr := database.ReencryptWALStore(walDir, source, walKeyed, target, snapDest); cerr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-recode-wal", Err: cerr}
+			return err
+		}
 	}
 	if cerr := shards.Copy(ctx, source, target, recode, func(staged []database.StagedSnapshot) error {
 		j.StagedSnapshots = staged
@@ -262,9 +299,17 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		return err
 	}
 	r.migrationPhase(tenantID, j.Phase)
-	if verr := database.VerifyReencryptedStore(ctx, smDir, srcEnc, smKeyed, dstEnc); verr != nil {
-		err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-sm", Err: verr}
-		return err
+	if hosted {
+		if verr := database.VerifyReencryptedStore(ctx, smDir, srcEnc, smKeyed, dstEnc); verr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-sm", Err: verr}
+			return err
+		}
+	}
+	for _, dir := range homeDirs {
+		if verr := database.VerifyReencryptedStore(ctx, dir, srcEnc, dir+database.KeyedDirSuffix, dstEnc); verr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-home", Err: verr}
+			return err
+		}
 	}
 	if verr := shards.Verify(ctx, source, target); verr != nil {
 		err = &TenantHostError{TenantID: tenantID, Op: "migrate-verify-shards", Err: verr}
@@ -348,15 +393,47 @@ func (r *TenantHostRegistry) MigrateEncryption(ctx context.Context, tenantID str
 		return nil
 	}
 
-	// Reopen the tenant Host eagerly under the keyed barrier; this also verifies
-	// the WAL re-encryption by replaying it into the keyed state machine.
-	if aerr := r.Attach(ctx, tenantID); aerr != nil {
-		err = &TenantHostError{TenantID: tenantID, Op: "migrate-reopen-host", Err: aerr}
-		return err
+	if hosted {
+		// Reopen the tenant Host eagerly under the keyed barrier; this also verifies
+		// the WAL re-encryption by replaying it into the keyed state machine.
+		if aerr := r.Attach(ctx, tenantID); aerr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-reopen-host", Err: aerr}
+			return err
+		}
+		if stores != nil {
+			stores.UnfenceTenantStores(tenantID)
+		}
+	} else if stores != nil {
+		// Reopen the standalone home engine eagerly under the keyed barrier;
+		// this also proves its re-encrypted store opens.
+		if aerr := stores.ReopenTenantHome(ctx, tenantID); aerr != nil {
+			err = &TenantHostError{TenantID: tenantID, Op: "migrate-reopen-home", Err: aerr}
+			return err
+		}
 	}
 	r.logger.Info("tenant encryption migration complete",
 		"tenant", tenantID, "strategy", string(opts.TargetStrategy))
 	return nil
+}
+
+// tenantStoreFencer is the home-engine and vector-store side of a tenant-scope
+// encryption migration (TenantInfra): it keeps both closed while their
+// directories are re-encrypted and reopens them afterwards.
+type tenantStoreFencer interface {
+	FenceTenantStores(tenantID string) error
+	UnfenceTenantStores(tenantID string)
+	ReopenTenantHome(ctx context.Context, tenantID string) error
+}
+
+// existingStoreDirs returns the dirs that exist as directories.
+func existingStoreDirs(dirs ...string) []string {
+	var out []string
+	for _, dir := range dirs {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			out = append(out, dir)
+		}
+	}
+	return out
 }
 
 // migrationPhase reports the durable journal checkpoint phase of tenantID's

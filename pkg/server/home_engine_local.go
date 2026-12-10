@@ -178,6 +178,9 @@ func (e *LocalHomeEngines) Acquire(ctx context.Context, tenantID string) (*Datab
 // Attach opens tenantID's home, lifting a CloseFenced fence; the move hold
 // does not hold it back. It is the explicit re-open after a fence.
 func (e *LocalHomeEngines) Attach(ctx context.Context, tenantID string) error {
+	if e.cfg.Vectors != nil {
+		e.cfg.Vectors.Unfence(tenantID)
+	}
 	_, release, err := e.acquire(ctx, tenantID, false)
 	if err != nil {
 		return err
@@ -438,7 +441,15 @@ func (e *LocalHomeEngines) CloseFenced(tenantID string) error {
 		e.fenced[tenantID] = tb
 		e.mu.Unlock()
 	}
-	return e.Close(tenantID)
+	err := e.Close(tenantID)
+	// The vector store sits beside the home and shares its barrier: a
+	// store-level operation owns both, so both stay closed.
+	if e.cfg.Vectors != nil {
+		if verr := e.cfg.Vectors.CloseFenced(tenantID); err == nil {
+			err = verr
+		}
+	}
+	return err
 }
 
 // Unfence lifts a CloseFenced fence without opening the home.
@@ -446,6 +457,9 @@ func (e *LocalHomeEngines) Unfence(tenantID string) {
 	e.mu.Lock()
 	delete(e.fenced, tenantID)
 	e.mu.Unlock()
+	if e.cfg.Vectors != nil {
+		e.cfg.Vectors.Unfence(tenantID)
+	}
 }
 
 // CloseIdle closes every home that is not busy and had no request since

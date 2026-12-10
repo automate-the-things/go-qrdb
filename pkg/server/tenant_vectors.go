@@ -79,6 +79,12 @@ type TenantVectors struct {
 	mu     sync.Mutex
 	stores map[string]*tenantVectorStore
 	closed bool
+	// fenced holds tenants whose store was closed for a store-level
+	// operation (encryption migration, pool move) against the barrier
+	// they were fenced under: an open under that barrier is refused until
+	// Unfence, and a different barrier instance (the migrated one) drops
+	// the fence.
+	fenced map[string]*seal.TenantBarrier
 
 	stopSweep chan struct{}
 	sweepDone chan struct{}
@@ -108,6 +114,7 @@ func NewTenantVectors(cfg TenantVectorsConfig) *TenantVectors {
 		cfg:    cfg,
 		log:    log.With("component", "tenant_vectors"),
 		stores: make(map[string]*tenantVectorStore),
+		fenced: make(map[string]*seal.TenantBarrier),
 	}
 	if cfg.IdleClose > 0 && !cfg.Memory {
 		v.stopSweep = make(chan struct{})
@@ -161,6 +168,15 @@ func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.V
 		if v.closed {
 			v.mu.Unlock()
 			return nil, nil, service.ErrNodeClosed
+		}
+		if fb, ok := v.fenced[tenantID]; ok {
+			if fb == tb {
+				v.mu.Unlock()
+				return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantFenced}
+			}
+			// The barrier was replaced (a committed migration): the fence
+			// was against the old instance's store.
+			delete(v.fenced, tenantID)
 		}
 		if s, ok := v.stores[tenantID]; ok {
 			s.pins++
@@ -309,6 +325,26 @@ func (v *TenantVectors) Close(tenantID string) error {
 		return nil
 	}
 	return v.closeStore(s)
+}
+
+// CloseFenced closes tenantID's vector store and refuses to reopen it under
+// the tenant's current barrier until Unfence: a store-level operation
+// (encryption migration, pool move) owns the store's files meanwhile. A
+// tenant whose barrier does not resolve has no store to fence.
+func (v *TenantVectors) CloseFenced(tenantID string) error {
+	if tb, err := v.barrier(tenantID); err == nil {
+		v.mu.Lock()
+		v.fenced[tenantID] = tb
+		v.mu.Unlock()
+	}
+	return v.Close(tenantID)
+}
+
+// Unfence lifts a CloseFenced fence: the next call reopens the store.
+func (v *TenantVectors) Unfence(tenantID string) {
+	v.mu.Lock()
+	delete(v.fenced, tenantID)
+	v.mu.Unlock()
 }
 
 // CloseIdle closes every store with no call in flight and no call since
