@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -260,7 +261,7 @@ func testEmbeddedTenantAgentScope(t *testing.T, n *node.Node) {
 	// (2) Tenant A's tenant-agent role, assigned from tenant B.
 	const tenantA, tenantB = "ta-embedded-a", "ta-embedded-b"
 	for _, id := range []string{tenantA, tenantB} {
-		if _, err := svc.Tenant.CreateTenant(sysCtx, id, "Tenant Agent "+id, tenant.IsolationPrefix); err != nil {
+		if _, err := svc.Tenant.CreateTenant(sysCtx, id, "Tenant Agent "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant %s: %v", id, err)
 		}
 	}
