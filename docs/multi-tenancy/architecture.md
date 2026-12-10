@@ -1156,8 +1156,8 @@ crosses a node boundary.
 
 **The Raft log of tenant groups — S4, ruled: under the tenant key from day
 one.**
-- **A strict tenant never has a log under a node key.** Every database group
-  of a strict tenant, and its home group, writes its Raft log to a
+- **No tenant has a log under a node key.** Every database group of every
+  tenant, and its home group, writes its Raft log to a
   **dedicated WAL** under that node's tenant barrier from the first entry
   (G1). Volume tenants already do this on their own host. `raft` and
   `barrier` tenants use the existing dedicated-WAL mechanism: the multiplex
