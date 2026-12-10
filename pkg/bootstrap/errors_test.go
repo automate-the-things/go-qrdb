@@ -75,7 +75,7 @@ func TestErrorMessagesAndUnwrap(t *testing.T) {
 // TestProvisionTenant_MissingLoggerRejected covers the logger guard on the
 // provisioning path.
 func TestProvisionTenant_MissingLoggerRejected(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{TenantID: "acme"}, Dependencies{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin", TenantID: "acme"}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 	})
 	var want *MissingLoggerError
@@ -88,7 +88,7 @@ func TestProvisionTenant_MissingLoggerRejected(t *testing.T) {
 // path.
 func TestProvisionTenant_RoleSeedErrorWrapped(t *testing.T) {
 	sentinel := errors.New("role write failed")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -111,7 +111,7 @@ func TestProvisionTenant_RoleSeedErrorWrapped(t *testing.T) {
 // creation error path.
 func TestProvisionTenant_AdminUserErrorWrapped(t *testing.T) {
 	sentinel := errors.New("user write failed")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -134,7 +134,7 @@ func TestProvisionTenant_AdminUserErrorWrapped(t *testing.T) {
 // error path (Signer failure).
 func TestProvisionTenant_CertErrorWrapped(t *testing.T) {
 	sentinel := errors.New("signer sealed")
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),
@@ -155,7 +155,7 @@ func TestProvisionTenant_CertErrorWrapped(t *testing.T) {
 // TestProvisionTenant_InvalidCertPEMWrapped covers the SPKI-thumbprint parse
 // failure path (Signer returns non-PEM bytes).
 func TestProvisionTenant_InvalidCertPEMWrapped(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{
+	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationPrefix,
 		AdminCSRPEM: validAdminCSR(t),

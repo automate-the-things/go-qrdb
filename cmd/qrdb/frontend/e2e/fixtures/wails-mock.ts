@@ -1579,6 +1579,10 @@ let authFactorSetVersion = 0;
               rebalance: raft,
               timeSeries: false,
               vector: false,
+              fts: false,
+              // The stateless RAGBinding below answers, so the mocked
+              // server advertises RAG; rag.spec.ts overrides it to false.
+              rag: true,
             };
           },
           // NodeCompaction and SetNodeCompaction mirror AdminBinding: the Go
@@ -2221,6 +2225,18 @@ let authFactorSetVersion = 0;
             },
           };
         })(),
+        // Stateless RAGBinding: the Go transport.RAG* response shapes.
+        // rag.spec.ts installs a stateful one.
+        RAGBinding: {
+          IngestDocument: async (_database: unknown, req: { document_id?: string; namespace?: string }) => ({
+            document_id: req?.document_id ?? "", chunk_count: 0, namespace: req?.namespace ?? "",
+          }),
+          Query: async () => ({ results: [] }),
+          ListDocuments: async () => ({ documents: [], total: 0 }),
+          DeleteDocument: async (_database: unknown, req: { document_id?: string }) => ({
+            document_id: req?.document_id ?? "", chunks_removed: 0,
+          }),
+        },
         VectorBinding: {
           CreateNamespace: async () => ({}),
           DeleteNamespace: async () => {},
@@ -3636,8 +3652,15 @@ let authFactorSetVersion = 0;
             if (!t) throw new Error(`tenant "${tenantId}" not found`);
             if (req?.name) t.name = req.name;
             if (req?.isolation_type) t.isolation_type = req.isolation_type;
-            if (req?.description !== undefined && req.description !== null) t.description = req.description;
-            if (req?.metadata !== undefined) t.metadata = req.metadata;
+            // As the server: "" and {} clear, and a cleared field is absent.
+            if (req?.description !== undefined && req.description !== null) {
+              if (req.description === "") delete t.description;
+              else t.description = req.description;
+            }
+            if (req?.metadata !== undefined && req.metadata !== null) {
+              if (Object.keys(req.metadata).length === 0) delete t.metadata;
+              else t.metadata = { ...req.metadata };
+            }
             if (req?.status !== undefined) {
               // pkg/tenant/status.go: active->suspended|disabled,
               // suspended->active|disabled, disabled->active.
