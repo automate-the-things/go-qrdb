@@ -257,7 +257,17 @@ func startMultiProtocolClusterWithNodeConfig(t *testing.T, spareCount int, nodeY
 		waitForAdmin(t, ca.Pool, adminPorts[i], 90*time.Second)
 	}
 	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
-	warmupWrite(t, ca, leaderPort, 15*time.Second)
+	// Under strict separation of duties the system admin holds no data
+	// permission, so there is no admin write to warm up with: every node's
+	// transports are confirmed serving below instead.
+	var firstYAML string
+	if nodeYAML != nil {
+		firstYAML = nodeYAML(0)
+	}
+	strict := strictSeparationPosture(firstYAML)
+	if !strict {
+		warmupWrite(t, ca, leaderPort, 15*time.Second)
+	}
 
 	// Leadership of an 8-voter genesis group can land on any of them,
 	// including one of the 5 nodes meant as spares -- the 3 "control" nodes
@@ -313,6 +323,7 @@ func startMultiProtocolClusterWithNodeConfig(t *testing.T, spareCount int, nodeY
 			configPath: cfgPaths[idx],
 
 			clusterRestPorts: adminPorts,
+			strictSeparation: strict,
 		}
 	}
 

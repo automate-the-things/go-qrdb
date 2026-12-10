@@ -152,6 +152,8 @@ func startStandaloneModeNodeWithConfig(t *testing.T, backend, extraYAML string) 
 		bin:        bin,
 		startArgs:  args,
 		proc:       proc,
+
+		strictSeparation: strictSeparationPosture(extraYAML),
 	}
 
 	for _, proto := range multiProtocols {

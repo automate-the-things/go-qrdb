@@ -293,6 +293,22 @@ func startStrictSeparationNodeWithoutSO(t *testing.T) *multiProtoNode {
 // duties; startMultiProtocolNodeWithConfig marks a node booted with it.
 const strictSeparationYAML = "auth:\n  separation_of_duties: true\n"
 
+// strictSeparationPosture reports whether a daemon booted with extraYAML
+// from this process runs strict separation of duties: the fragment above
+// asks for it, and FIPS 140-3 mode, which the daemon inherits from this
+// process's GODEBUG (setGODEBUG), forces it whatever the config says.
+func strictSeparationPosture(extraYAML string) bool {
+	if strings.Contains(extraYAML, strictSeparationYAML) {
+		return true
+	}
+	for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
+		if setting == "fips140=on" || setting == "fips140=only" {
+			return true
+		}
+	}
+	return false
+}
+
 // systemSOUser is the system Security Officer a strict separation node's
 // ceremony enrols, by a presented certificate under the system tenant.
 const systemSOUser = "secofficer"
