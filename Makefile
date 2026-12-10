@@ -480,7 +480,8 @@ UNIT_LEG_api-keys      := ./pkg/api/... ./pkg/seal/encfs/... ./pkg/seal/kdf/... 
                           ./pkg/ceremony/... ./pkg/credentials/... ./pkg/firstboot/... ./pkg/pin/... \
                           ./pkg/clusterseal/... ./pkg/barrierinit/... ./pkg/authfactors/... \
                           ./pkg/keywrap/... ./pkg/dek/... ./pkg/sql/...
-# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder and the subprocess run.
+# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder. The coverage
+# run of the subprocess packages is in COVER_SUBPROCESS_LEG (storage).
 UNIT_LEG_vector        := ./pkg/vector/... ./pkg/storage/vector/...
 UNIT_LEG_storage       := ./pkg/util/fsync/... ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
                           ./pkg/secure/analyzer/... ./pkg/storage/objstore/... ./pkg/sqlitevfs/... ./pkg/rowlock/...
@@ -1284,11 +1285,23 @@ COVER_RATCHET       = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/
 
 # Coverage runs in legs, COVER_LEGS: make coverage-leg COVER_LEG=<leg> writes $(COVER_DIR)/leg-<leg>.out.
 COVER_LEGS      := $(UNIT_LEGS)
+# COVER_SUBPROCESS_LEG also runs scripts/coverage-merge-subprocess.sh, beside its own bulk run, and appends
+# that profile to its own; every other leg, `rest` included, excludes those packages. It is `storage`, the
+# shortest leg (#2179 review: under `rest` the subprocess run kept `rest` the longest unit job).
+# COVER_SUBPROCESS_JOBS bounds how many of those packages build and run at once, so the leg's bulk run
+# keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
+COVER_SUBPROCESS_LEG  := storage
+COVER_SUBPROCESS_JOBS := 2
 COVER_ROOT_PKGS := ./pkg/... ./cmd/...
 
 .PHONY: print-coverage-legs
 print-coverage-legs:
 	@printf '%s\n' $(COVER_LEGS)
+
+# print-cover-subprocess-leg prints the coverage leg that runs scripts/coverage-merge-subprocess.sh.
+.PHONY: print-cover-subprocess-leg
+print-cover-subprocess-leg:
+	@printf '%s\n' $(COVER_SUBPROCESS_LEG)
 
 # print-cover-root-pkgs prints the root module's package patterns the coverage suite measures.
 .PHONY: print-cover-root-pkgs
@@ -1319,13 +1332,13 @@ coverage-leg: | _cover-dir
 	out=$(CURDIR)/$(COVER_DIR)/leg-$(COVER_LEG).out; \
 	rm -f "$$out" "$$out.part"; \
 	sub_rc=0; \
-	if [ "$(COVER_LEG)" = rest ]; then \
-		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then \
+		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" COVERAGE_MERGE_JOBS="$(COVER_SUBPROCESS_JOBS)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
 	fi; \
 	rc=0; (cd $(call unit-leg-dir,$(COVER_LEG)) && $(COVER_GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(COVER_LEG)) -coverprofile="$$out.part" $$pkgs) || rc=$$?; \
-	if [ "$(COVER_LEG)" = rest ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
 	if [ $$rc -ne 0 ] || [ $$sub_rc -ne 0 ]; then echo "coverage-leg $(COVER_LEG): test run exit $$rc, subprocess run exit $$sub_rc" >&2; exit 1; fi; \
-	if [ "$(COVER_LEG)" = rest ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; fi; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; fi; \
 	mv "$$out.part" "$$out"
 
 # COVERAGE_CONCAT joins the leg profiles into total.out after checking each.
