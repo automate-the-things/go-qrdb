@@ -562,9 +562,9 @@ var iamPermissions = []string{
 // IAM leak: the effective tenant is NEVER sourced from the request for ANY
 // caller.
 //
-// Both A and B are plain "prefix" tenants sharing the system store, so before
-// the ORIGINAL fix (confining non-system callers) tenant A's admin could read
-// tenant B's records straight out of the shared store by prefix -- the
+// Before the ORIGINAL fix (confining non-system callers), when tenants could
+// share the system store, tenant A's admin could read tenant B's records
+// straight out of it by prefix. A and B are now barrier tenants, and the
 // assertions below therefore also confirm no tenant-B record name leaks into
 // the refused output, for every caller including the system admin.
 func TestTenantIsolation_CrossTenantIAM_FailsClosed_PerProtocol(t *testing.T) {
@@ -1028,7 +1028,7 @@ func assertSealedIAMRefused(t *testing.T, node *multiProtoNode, proto multiProto
 // property noted above: sealing the SYSTEM barrier locks tenant data out
 // too, on EVERY transport. There must be no
 // sealed-window bypass path that leaves a tenant's own (independently
-// created, unsealed-by-default "prefix") namespace reachable while the
+// created, auto-unsealed barrier) namespace reachable while the
 // platform-wide barrier is sealed -- every transport's sealed-window gate
 // (pkg/api/{grpc,quic,mcp,unix,rest}) is built from the same canonical
 // transport-neutral allowlist in pkg/api/sealedwindow, and KV is not on it.
@@ -1109,8 +1109,8 @@ var dbBarrierControlPermissions = []string{
 // the SYSTEM admin, is NOT refused -- proving the refusal is the server-side
 // ownership check and not a blanket loss of the permission.
 //
-// Both tenants are plain "prefix" tenants sharing the system store, so the
-// target database carries no dedicated barrier; the ownership check is
+// Both tenants are auto-unsealed barrier tenants and the target database
+// carries no database barrier of its own; the ownership check is
 // evaluated BEFORE the barrier manager is consulted, so a non-owner never
 // learns whether the database or its barrier exists, while the owner/system
 // caller passes the ownership gate and reaches the barrier layer.

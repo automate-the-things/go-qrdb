@@ -272,9 +272,9 @@ func raftLockSceneWith(t *testing.T, ts tenant.TenantServicer, opts ...RESTRegis
 
 // lockScenes is the isolation matrix every consequence below is asserted over.
 var lockScenes = map[string]func(*testing.T) *lockScene{
-	"prefix": prefixLockScene,
-	"volume": volumeLockScene,
-	"raft":   raftLockScene,
+	"barrier": prefixLockScene,
+	"volume":  volumeLockScene,
+	"raft":    raftLockScene,
 }
 
 // lockSceneWith builds a lock scene over a caller's tenant servicer (which
@@ -286,9 +286,9 @@ type lockSceneWith struct {
 
 // lockScenesWith has lockScenes' keys, each scene built by its *With variant.
 var lockScenesWith = map[string]lockSceneWith{
-	"prefix": {isolation: tenant.IsolationBarrier, build: prefixLockSceneWith},
-	"volume": {isolation: tenant.IsolationVolume, build: volumeLockSceneWith},
-	"raft":   {isolation: tenant.IsolationRaft, build: raftLockSceneWith},
+	"barrier": {isolation: tenant.IsolationBarrier, build: prefixLockSceneWith},
+	"volume":  {isolation: tenant.IsolationVolume, build: volumeLockSceneWith},
+	"raft":    {isolation: tenant.IsolationRaft, build: raftLockSceneWith},
 }
 
 // lockSvcFor resolves a tenant's LockServicer or fails the test.

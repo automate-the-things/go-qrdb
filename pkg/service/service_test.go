@@ -2159,7 +2159,7 @@ func TestKVService_PutGetRoundTripsRawBytes(t *testing.T) {
 // TestKVService_PutGetStaleRoundTripsRawBytes verifies GetStale also passes
 // values through verbatim without any codec transformation.
 func TestKVService_PutGetStaleRoundTripsRawBytes(t *testing.T) {
-	payload := []byte(`{"id":"t1","name":"T1","isolation_type":"prefix"}`)
+	payload := []byte(`{"id":"t1","name":"T1","isolation_type":"barrier"}`)
 
 	host := &mockHost{
 		syncProposeFn: func(_ context.Context, _ uint64, _ []byte) (sm.Result, error) {

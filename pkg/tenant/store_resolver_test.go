@@ -735,7 +735,7 @@ func TestIAMBehindTenantBarrier(t *testing.T) {
 		want      bool
 	}{
 		{name: "legacy default", want: false},
-		{name: "prefix", isolation: IsolationBarrier, want: false},
+		{name: "removed prefix type", isolation: IsolationType("prefix"), want: false},
 		{name: "barrier", isolation: IsolationBarrier, want: true},
 		{name: "volume", isolation: IsolationVolume, want: true},
 		{name: "raft", isolation: IsolationRaft, want: true},

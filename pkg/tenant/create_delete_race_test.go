@@ -105,7 +105,7 @@ func TestCreateTenant_RefusedWhenADeleteRetiresTheIdMidCreate(t *testing.T) {
 // half: two creates of one id, the second committing after the first. The
 // loser is refused and the winner's record is untouched.
 func TestCreateTenant_RefusedWhenAnotherCreateWinsTheIdMidCreate(t *testing.T) {
-	winner := []byte(`{"id":"acme","name":"Winner","isolation_type":"prefix"}`)
+	winner := []byte(`{"id":"acme","name":"Winner","isolation_type":"barrier"}`)
 	store := &interleaveOnCommit{
 		MemoryBackend: seal.NewMemoryBackend(),
 		before: func(ctx context.Context, s *seal.MemoryBackend) {

@@ -98,7 +98,7 @@ func TestUpdateTenant_DescriptiveRecordWithoutFieldsDecodes(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, put := fx.new(t)
 			ctx := context.Background()
-			old := []byte(`{"id":"t-old","name":"Old","isolation_type":"prefix","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}`)
+			old := []byte(`{"id":"t-old","name":"Old","isolation_type":"barrier","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}`)
 			if err := put(ctx, metadataPrefix+"t-old", old); err != nil {
 				t.Fatalf("put old record: %v", err)
 			}
