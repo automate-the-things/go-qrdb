@@ -164,6 +164,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pulls/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in review
 - **object-storage-provider** — object storage is configurable as a backend storage provider of go-qrdb's storage API, the `pkg/storage.Storage` seam; go-objstore supplies the backends (owner ruling 228(3)) — [docs/storage-engines/](docs/storage-engines/) — open
 - **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own (owner ruling 228(2), 228(3)) — [docs/storage-engines/](docs/storage-engines/) — open
+- **etcd-txn** — an etcd `Txn` is one Raft entry at one revision, and a compare against an absent key behaves as etcd's does; the transaction defect of the shipped row etcd-compatibility — [docs/etcd-compatibility/](docs/etcd-compatibility/) — open
 
 ## Future
 
@@ -171,6 +172,11 @@ The cluster engine and database system for every project in the stack: embedded,
 - **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
 - **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — open
+- **etcd-range-delete** — etcd `Range` at the revision it read with `limit`, `more` and `count`; `DeleteRange` at one revision; `Put` returns `prev_kv` — [docs/etcd-range-delete/](docs/etcd-range-delete/) — open
+- **etcd-watch** — etcd watch with `range_end`, `prev_kv`, filters, progress requests and `start_revision` replay; lease expiry emits deletes — [docs/etcd-watch/](docs/etcd-watch/) — open
+- **etcd-status** — etcd `Status` reports the API version, database size and Raft term and index — [docs/etcd-status/](docs/etcd-status/) — open
+- **etcd-kubernetes-conformance** — a scheduled job runs the upstream Kubernetes storage and integration tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open
+- **replica-filter** — a tenant's Raft groups place replicas only on the nodes its filter names — [docs/replica-filter/](docs/replica-filter/) — open
 
 ## Dependencies
 
