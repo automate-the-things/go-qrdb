@@ -6,9 +6,17 @@
 > storage API offers the consumer and lays each missing piece out as a
 > question with options and a recommendation. Plan #1863
 > ([../plans/1863.md](../plans/1863.md)) built on the recommended default of
-> each question (marked **Built on** below). The owner answered Q1 and Q3 in
-> ruling 1835 and Q2 and Q4-Q9 in ruling 1888 (marked **Answered** below);
-> no question is open.
+> each question (marked **Built on** below). The owner answered every
+> question (marked **Answered** below); no question is open. Sources, as the
+> Tenant relayed them:
+>
+> - Q1 and Q3: owner ruling 1835 (Tenant, 2026-12-09 14:20Z).
+> - Q4-Q8 as this record recommends: owner ruling 1888, item QR-8a (Tenant,
+>   2026-12-09 14:25Z).
+> - Q2, one provider per node for this row: owner ruling 1888, item QR-8b
+>   (Tenant, 2026-12-09 14:25Z).
+> - Q9, go-qrdb's key-value store: owner ruling 1888, item QR-8c (Tenant,
+>   2026-12-09 14:25Z).
 
 ## Problem
 
@@ -248,14 +256,17 @@ API of go-qrdb's own design.
 
 ## Answer summary
 
+Ruling 1835 reached the coordinator from the Tenant on 2026-12-09 at 14:20Z,
+ruling 1888 on 2026-12-09 at 14:25Z.
+
 | Q | Recommendation | Built on (plan #1863) | Answer (owner) | Lower-project dependency |
 |---|---|---|---|---|
-| Q1 reach | A, in process | A | A (ruling 1835) | none |
-| Q2 per database | B, object-storage volume provider | A (one per node section) | A, one provider per node for this row (ruling 1888, QR-8b) | none |
-| Q3 discovery | A, `objstore.Providers()` | A | A (ruling 1835) | go-objstore v0.9.2-alpha `factory.ListStorageBackends` |
-| Q4 pools | A, none at the seam | A | A (ruling 1888, QR-8a) | none |
-| Q5 archive | A, refuse | A | A (ruling 1888, QR-8a) | none |
-| Q6 buckets | A, consumer provisions | A | A (ruling 1888, QR-8a) | none |
-| Q7 live change | A, reopen | A | A (ruling 1888, QR-8a) | none |
-| Q8 creator type | A, go-objstore `StorageCreator` | A | A (ruling 1888, QR-8a) | none |
-| Q9 open returns | A, `Storage` from `NewObjStoreStorage` | A | A, key-value store (ruling 1888, QR-8c) | none |
+| Q1 reach | A, in process | A | A (ruling 1835; Tenant, 2026-12-09 14:20Z) | none |
+| Q2 per database | B, object-storage volume provider | A (one per node section) | A, one provider per node for this row (ruling 1888, QR-8b; Tenant, 2026-12-09 14:25Z) | none |
+| Q3 discovery | A, `objstore.Providers()` | A | A (ruling 1835; Tenant, 2026-12-09 14:20Z) | go-objstore v0.9.2-alpha `factory.ListStorageBackends` |
+| Q4 pools | A, none at the seam | A | A (ruling 1888, QR-8a; Tenant, 2026-12-09 14:25Z) | none |
+| Q5 archive | A, refuse | A | A (ruling 1888, QR-8a; Tenant, 2026-12-09 14:25Z) | none |
+| Q6 buckets | A, consumer provisions | A | A (ruling 1888, QR-8a; Tenant, 2026-12-09 14:25Z) | none |
+| Q7 live change | A, reopen | A | A (ruling 1888, QR-8a; Tenant, 2026-12-09 14:25Z) | none |
+| Q8 creator type | A, go-objstore `StorageCreator` | A | A (ruling 1888, QR-8a; Tenant, 2026-12-09 14:25Z) | none |
+| Q9 open returns | A, `Storage` from `NewObjStoreStorage` | A | A, key-value store (ruling 1888, QR-8c; Tenant, 2026-12-09 14:25Z) | none |

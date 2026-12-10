@@ -422,7 +422,8 @@ A project above go-quicbaas reaches the provider only through the go-quicbaas
 SDK, never through go-qrdb. The consumer's open returns go-qrdb's key-value
 `Storage`, not a go-objstore blob interface, so row `object-storage-lsm` must
 keep an SDK opener that returns `Storage` on a named provider when it changes
-the layout behind `NewObjStoreStorage`. The open questions are in
+the layout behind `NewObjStoreStorage`. The owner's answers to the seam's
+questions (decided, rulings 1835 and 1888) are in
 [../decisions/object-storage-provider-seam.md](../decisions/object-storage-provider-seam.md).
 
 ## Trust boundaries
