@@ -162,7 +162,7 @@ func byIDTools(id string) []struct {
 		{"qrdb_tenant_get", map[string]any{"id": id}},
 		{"qrdb_tenant_update", map[string]any{"id": id, "name": "pwned"}},
 		{"qrdb_tenant_update_quotas", map[string]any{"id": id, "max_databases": 1000}},
-		{"qrdb_tenant_update_entitlements", map[string]any{"id": id, "allow_dedicated_wal": true}},
+		{"qrdb_tenant_update_entitlements", map[string]any{"id": id, "allow_sqlite_vfs": true}},
 		{"qrdb_tenant_delete", map[string]any{"id": id}},
 	}
 }
@@ -195,7 +195,7 @@ func TestTenantIsolation_TenantAdminCannotChangeItsOwnPlan(t *testing.T) {
 		args       map[string]any
 	}{
 		{"quotas", "qrdb_tenant_update_quotas", map[string]any{"id": "acme", "max_databases": 1000}},
-		{"entitlements", "qrdb_tenant_update_entitlements", map[string]any{"id": "acme", "allow_dedicated_wal": true}},
+		{"entitlements", "qrdb_tenant_update_entitlements", map[string]any{"id": "acme", "allow_sqlite_vfs": true}},
 		{"isolation", "qrdb_tenant_update", map[string]any{"id": "acme", "isolation_type": string(tenant.IsolationBarrier)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,14 +216,14 @@ func TestTenantIsolation_PlatformOperatorSetsAPlanAndCreates(t *testing.T) {
 	f := newIsolationFixture(t)
 	f.operator()
 	wantOK(t, "operator setting acme's quotas", f.call(t, "qrdb_tenant_update_quotas", map[string]any{"id": "acme", "max_databases": 1000}))
-	wantOK(t, "operator granting acme entitlements", f.call(t, "qrdb_tenant_update_entitlements", map[string]any{"id": "acme", "allow_dedicated_wal": true}))
+	wantOK(t, "operator granting acme entitlements", f.call(t, "qrdb_tenant_update_entitlements", map[string]any{"id": "acme", "allow_sqlite_vfs": true}))
 	wantOK(t, "operator creating a tenant", f.call(t, "qrdb_tenant_create", map[string]any{"id": "initech", "name": "initech"}))
 
 	got, err := f.tenants.GetTenant(context.Background(), "acme")
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
+	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowSQLiteVFS {
 		t.Fatalf("the operator's plan did not reach acme: %+v", got)
 	}
 }
