@@ -276,7 +276,9 @@ func TestRESTServiceRegistry_NilServices_AllServiceMethods(t *testing.T) {
 }
 
 func TestRESTServiceRegistry_NoBarrierRegistry_SkipsTenantCheck(t *testing.T) {
-	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system")
+	// any-tenant is a barrier tenant served from its home.
+	homeOpts, _ := testHomeOptions(t, "any-tenant")
+	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system", homeOpts...)
 	// Any tenant name should succeed when no barrier registry is configured.
 	svc, err := r.KVService("any-tenant", "default")
 	if err != nil {
@@ -348,11 +350,12 @@ func TestRESTServiceRegistry_NonDefaultDatabase_ReturnsCorrectServices(t *testin
 // tenant service is configured and GetTenant succeeds, the request is routed
 // correctly using the effective isolation type.
 func TestRESTServiceRegistry_WithTenantSvc_KnownTenant(t *testing.T) {
+	homeOpts, _ := testHomeOptions(t, "sometenant")
 	r := NewRESTServiceRegistry(
 		newFilledRegistry(),
 		nil,
 		"system",
-		WithTenantServicer(&knownTenantServicer{}),
+		append([]RESTRegistryOption{WithTenantServicer(&knownTenantServicer{})}, homeOpts...)...,
 	)
 	svc, err := r.KVService("sometenant", "default")
 	if err != nil {
@@ -507,7 +510,8 @@ func TestRESTServiceRegistry_VectorService_Set(t *testing.T) {
 // TestRESTServiceRegistry_ApplyNamespace_NonSystemTenant verifies that a
 // non-system tenant gets a namespace-prefixed KV service.
 func TestRESTServiceRegistry_ApplyNamespace_NonSystemTenant(t *testing.T) {
-	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system")
+	homeOpts, _ := testHomeOptions(t, "othertenant")
+	r := NewRESTServiceRegistry(newFilledRegistry(), nil, "system", homeOpts...)
 
 	// Requesting "othertenant"/"default" without a barrierReg or tenantSvc:
 	// checkTenantBarrier returns nil (no barrier configured), so resolve
@@ -534,8 +538,9 @@ func TestRESTServiceRegistry_ApplyNamespace_NilKV(t *testing.T) {
 
 	r := NewRESTServiceRegistry(reg, nil, "system")
 
-	// Non-system tenant should not panic even with nil KV.
-	_, err := r.KVService("othertenant", "default")
+	// A tenant's home always carries a KV; the one scope that can lack it is
+	// the system tenant's shared bundle, which must not panic either.
+	_, err := r.KVService("system", "default")
 	if err == nil {
 		t.Fatal("expected ServiceNotImplementedError when KV is nil, got nil")
 	}
