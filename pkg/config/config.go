@@ -83,6 +83,30 @@ func ParsePendingUserSweepInterval(s string) (time.Duration, error) {
 	return d, nil
 }
 
+// Registration modes accepted by auth.registration_mode.
+const (
+	// RegistrationModeInviteOnly admits no unauthenticated account
+	// creation; it is the default.
+	RegistrationModeInviteOnly = "invite_only"
+	// RegistrationModeOpen lets an unauthenticated caller create their
+	// own account with the public Register verb.
+	RegistrationModeOpen = "open"
+)
+
+// ParseRegistrationMode parses auth.registration_mode, treating empty as
+// RegistrationModeInviteOnly. Any other value than invite_only or open is
+// a *ValidationError on auth.registration_mode.
+func ParseRegistrationMode(s string) (string, error) {
+	switch strings.TrimSpace(s) {
+	case "", RegistrationModeInviteOnly:
+		return RegistrationModeInviteOnly, nil
+	case RegistrationModeOpen:
+		return RegistrationModeOpen, nil
+	default:
+		return "", &ValidationError{Field: "auth.registration_mode", Reason: "must be \"invite_only\" or \"open\""}
+	}
+}
+
 // ParseInvitationTTL parses auth.invitation_ttl, treating empty as
 // DefaultInvitationTTLString. It must be positive and at most
 // MaxInvitationTTL.
@@ -736,6 +760,13 @@ type ProtocolsConfig struct {
 	// QUIC enables the native binary QUIC transport.
 	QUIC bool `yaml:"quic"`
 
+	// HTTP3 enables the REST server's HTTP/3 listener: the UDP socket on the
+	// REST port and the Alt-Svc header that advertises it. It is on unless
+	// set to false; nil (a Config built without DefaultConfig) means on, so
+	// read it through HTTP3Enabled. WebTransport is served over HTTP/3 and
+	// needs it. Overridable via QRDB_PROTOCOLS_HTTP3 and --enable-http3.
+	HTTP3 *bool `yaml:"http3"`
+
 	// Unix enables the gRPC-over-Unix-socket service.
 	Unix bool `yaml:"unix"`
 
@@ -747,6 +778,12 @@ type ProtocolsConfig struct {
 
 	// PostgreSQL enables the PostgreSQL wire protocol server.
 	PostgreSQL bool `yaml:"postgresql"`
+}
+
+// HTTP3Enabled reports whether the REST server serves HTTP/3: true unless
+// protocols.http3 is set to false.
+func (p ProtocolsConfig) HTTP3Enabled() bool {
+	return p.HTTP3 == nil || *p.HTTP3
 }
 
 // RaftConfig configures the QuicRaft consensus layer.
@@ -1412,6 +1449,15 @@ type AuthConfig struct {
 	// duration, positive and at most MaxInvitationTTL. Default: "24h".
 	InvitationTTL string `yaml:"invitation_ttl"`
 
+	// RegistrationMode is the node default account registration mode:
+	// "invite_only" (no unauthenticated account creation) or "open" (an
+	// unauthenticated caller may create their own account with the
+	// public Register verb). Empty means "invite_only". A tenant may set
+	// its own value; one that does not inherits this default. The system
+	// tenant is always invite_only. See ParseRegistrationMode and
+	// docs/identity-rbac/registration.md.
+	RegistrationMode string `yaml:"registration_mode"`
+
 	// PendingUserSweepInterval is how often the leader deletes pending
 	// users whose pending TTL has run out: a positive Go duration, or "off"
 	// to disable the reaper. Default: "1m".
@@ -2050,8 +2096,9 @@ func DefaultConfig() *Config {
 			SecureMemoryBudgetMiB: 0, // derive from RLIMIT_MEMLOCK at start
 		},
 		Protocols: ProtocolsConfig{
-			REST: true,
-			GRPC: true,
+			REST:  true,
+			GRPC:  true,
+			HTTP3: BoolPtr(true),
 		},
 		Raft: RaftConfig{
 			DataDir:      "./data",
@@ -2724,6 +2771,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := ParsePendingUserSweepInterval(c.Auth.PendingUserSweepInterval); err != nil {
 		return &ValidationError{Field: "auth.pending_user_sweep_interval", Reason: "must be a positive Go duration or \"off\" (" + err.Error() + ")"}
+	}
+	if _, err := ParseRegistrationMode(c.Auth.RegistrationMode); err != nil {
+		return err
 	}
 	if _, err := ParseInvitationTTL(c.Auth.InvitationTTL); err != nil {
 		return &ValidationError{Field: "auth.invitation_ttl", Reason: "must be a positive Go duration of at most " + MaxInvitationTTL.String() + " (" + err.Error() + ")"}

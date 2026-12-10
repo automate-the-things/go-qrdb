@@ -202,6 +202,11 @@ type CapabilitiesResponse struct {
 	Etcd        bool `json:"etcd"`
 	FTS         bool `json:"fts"`
 
+	// RAG reports the RAG pipeline (docs/rag/api.md): a build with vector
+	// support whose configuration names at least one embedding provider.
+	// A client hides its RAG view when it is false.
+	RAG bool `json:"rag"`
+
 	// UnencryptedAtRest lists, when seal is enabled, where the node keeps
 	// data on disk outside the barrier's at-rest encryption. Empty otherwise.
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`

@@ -68,6 +68,15 @@ import type {
     TransactionClient,
     UserClient,
     VectorClient,
+    RAGClient,
+    RAGIngestRequest,
+    RAGIngestResponse,
+    RAGQueryRequest,
+    RAGQueryResponse,
+    RAGListDocumentsRequest,
+    RAGListDocumentsResponse,
+    RAGDeleteDocumentRequest,
+    RAGDeleteDocumentResponse,
     VolumePoolClient,
     ABACPolicyClient,
     VolumePoolMove,
@@ -93,6 +102,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -170,6 +181,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -482,6 +494,7 @@ interface WailsBindings {
         IndexBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         TimeSeriesBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VectorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        RAGBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         UserBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         InvitationBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         RoleBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -1279,6 +1292,32 @@ export class WailsClient implements Client {
         };
     }
 
+    /** @inheritdoc */
+    get rag(): RAGClient | null {
+        // RAGBinding's Go methods take the database first, as VectorBinding's
+        // do, and the request in the Go SDK's snake_case transport types.
+        const b = withDatabaseArg(wrapBindings(getBindings().main.RAGBinding), this.activeDatabase);
+        return {
+            ingestDocument: async (req: RAGIngestRequest): Promise<RAGIngestResponse> => {
+                return b.IngestDocument(toSnake(req)) as Promise<RAGIngestResponse>;
+            },
+            query: async (req: RAGQueryRequest): Promise<RAGQueryResponse> => {
+                const resp = await b.Query(toSnake(req)) as { results?: RAGQueryResponse['results'] | null } | null;
+                return { results: resp?.results ?? [] };
+            },
+            listDocuments: async (req: RAGListDocumentsRequest): Promise<RAGListDocumentsResponse> => {
+                const resp = await b.ListDocuments(toSnake(req)) as {
+                    documents?: RAGListDocumentsResponse['documents'] | null;
+                    total?: number;
+                } | null;
+                return { documents: resp?.documents ?? [], total: resp?.total ?? 0 };
+            },
+            deleteDocument: async (req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
+                return b.DeleteDocument(toSnake(req)) as Promise<RAGDeleteDocumentResponse>;
+            },
+        };
+    }
+
     // -----------------------------------------------------------------------
     // Users
     // -----------------------------------------------------------------------
@@ -1411,6 +1450,10 @@ export class WailsClient implements Client {
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
             },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
+                return perms ?? [];
+            },
         };
     }
 
@@ -1524,6 +1567,19 @@ export class WailsClient implements Client {
             },
             list: async (tenantId: string): Promise<ListCertsResponse> => {
                 return b.List(tenantId) as Promise<ListCertsResponse>;
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                // transport.DelegationPolicyRequest's tags are literal
+                // (principal, scope, ttl); send verbatim, not toSnake().
+                return b.PutDelegationPolicy({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }) as Promise<DelegationPolicy>;
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                // A rejected binding promise propagates: a refusal is never [].
+                const out = (await b.ListDelegationPolicies()) as DelegationPolicy[] | null;
+                return out ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                await b.DeleteDelegationPolicy(principal);
             },
         };
     }
