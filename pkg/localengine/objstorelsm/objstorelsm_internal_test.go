@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
@@ -281,5 +282,48 @@ func TestObjstoreLSM_PebbleOpenFailureReleasesTheCache(t *testing.T) {
 	}
 	if err := cache.Close(); err != nil {
 		t.Fatalf("cache Close: %v", err)
+	}
+}
+
+func TestObjstoreLSM_EmptyPrefixRefused(t *testing.T) {
+	dataDir := t.TempDir()
+	layout := Layout{Prefix: "", LocalDir: dataDir, ProviderDir: dataDir}
+	_, err := Open(layout, atrest.New(nil), qrdbconfig.StorageConfig{})
+	var invalid *objstore.InvalidRemoteError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("open with an empty prefix: err = %v, want *objstore.InvalidRemoteError", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, Dir)); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("Pebble dir after a refused open: stat err = %v, want not-exist", statErr)
+	}
+}
+
+func TestObjstoreLSM_CacheDirFailureRefused(t *testing.T) {
+	dataDir := t.TempDir()
+	// A regular file where the shared-object cache directory belongs fails
+	// the cache before Pebble opens.
+	if err := os.WriteFile(filepath.Join(dataDir, CacheDir), []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := openNodeLayout(dataDir, atrest.New(nil), qrdbconfig.StorageConfig{}); err == nil {
+		t.Fatal("open over a file at the cache dir succeeded; want an error")
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, Dir)); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("Pebble dir after a refused open: stat err = %v, want not-exist", statErr)
+	}
+}
+
+func TestObjstoreLSM_NodeStoreBackendIsObjstore(t *testing.T) {
+	stg, err := openNodeLayout(t.TempDir(), atrest.New(nil), qrdbconfig.StorageConfig{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := stg.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	if got := stg.NodeStoreBackend(); got != database.BackendObjstore {
+		t.Fatalf("NodeStoreBackend = %v, want %v", got, database.BackendObjstore)
 	}
 }

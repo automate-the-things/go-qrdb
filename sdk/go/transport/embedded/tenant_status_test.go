@@ -17,13 +17,11 @@ package embedded
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -34,10 +32,7 @@ import (
 // refused with the auth chain's *TenantNotActiveError, and served again once
 // the tenant is reactivated.
 func TestEmbedded_IdentityRefusedOnceTenantSuspended(t *testing.T) {
-	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
-	if err != nil {
-		t.Fatalf("NewKVTenantService: %v", err)
-	}
+	tenants, _ := tenanttest.Service(t)
 	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}

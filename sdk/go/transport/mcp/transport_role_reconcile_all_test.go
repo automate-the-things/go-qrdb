@@ -17,11 +17,9 @@ package mcp
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"testing"
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
@@ -29,10 +27,7 @@ import (
 // withMCPTenants is the server option for a tenant service holding tenant t1.
 func withMCPTenants(t *testing.T) mcpapi.ServerOption {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc, _ := tenanttest.Service(t)
 	if _, err := svc.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}

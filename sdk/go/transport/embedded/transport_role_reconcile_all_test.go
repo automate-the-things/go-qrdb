@@ -17,24 +17,19 @@ package embedded
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// liveEmbeddedTenants returns the REAL seal-disabled tenant service with the
+// liveEmbeddedTenants returns the REAL seal-backed tenant service with the
 // named tenants created through it.
 func liveEmbeddedTenants(t *testing.T, ids ...string) tenant.TenantServicer {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc, _ := tenanttest.Service(t)
 	for _, id := range ids {
 		if _, err := svc.CreateTenant(context.Background(), id, "Tenant "+id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatal(err)

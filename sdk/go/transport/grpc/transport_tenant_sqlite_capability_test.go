@@ -17,7 +17,6 @@ package grpc
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"testing"
 
@@ -25,7 +24,6 @@ import (
 
 	grpcpkg "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -53,10 +51,7 @@ func dropSQLiteFields(ctx context.Context, req any, _ *googlegrpc.UnaryServerInf
 // returns a transport connected to it.
 func connectSQLiteTenants(t *testing.T, oldServer bool) *Transport {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc, _ := tenanttest.Service(t)
 	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
