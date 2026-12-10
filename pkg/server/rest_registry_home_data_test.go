@@ -272,6 +272,40 @@ func TestResolve_VectorsInTenantStore(t *testing.T) {
 	}, ids...)
 }
 
+// TestRAGBinding_BarrierTenantVectorsInTenantStore: the RAG pipeline's
+// vectors are resolved per call through the node's registry (RAGBinding,
+// bound by the server at start), so a barrier tenant's RAG vectors land in
+// its own vector store (TenantVectors), never the node's, standalone and
+// Raft alike.
+func TestRAGBinding_BarrierTenantVectorsInTenantStore(t *testing.T) {
+	ids := []string{"acme", "beta"}
+	forEachHomeMode(t, func(t *testing.T, n *homeDataNode) {
+		binding := service.NewRAGBinding()
+		binding.Bind(n.r)
+		for i, id := range ids {
+			ctx := tenant.WithDatabase(tenant.WithTenantID(tenantCtx(id), id), "default")
+			vec, err := binding.Vector(ctx)
+			if err != nil {
+				t.Fatalf("RAG vector service of %s: %v", id, err)
+			}
+			if _, err := vec.CreateNamespace(ctx, &service.CreateNamespaceRequest{Namespace: "rag", Dimension: 2, DistanceMetric: "cosine"}); err != nil {
+				t.Fatalf("CreateNamespace(%s): %v", id, err)
+			}
+			if _, err := vec.UpsertVector(ctx, &service.UpsertVectorRequest{Namespace: "rag", ID: uint64(i + 1), Vector: []float32{1, 0}}); err != nil {
+				t.Fatalf("UpsertVector(%s): %v", id, err)
+			}
+		}
+		for i, id := range ids {
+			ctx := tenant.WithTenantID(tenantCtx(id), id)
+			got, err := n.vectors.Service(id).GetVector(ctx, &service.GetVectorRequest{Namespace: tenant.ComposeNamespace(id, "default") + "rag", ID: uint64(i + 1)})
+			if err != nil || !got.Found {
+				t.Fatalf("tenant store of %s: GetVector = %+v, %v", id, got, err)
+			}
+		}
+		requireNoTenantResidue(t, n, ids...)
+	}, ids...)
+}
+
 // The registry fails closed for a barrier tenant on a node that wires no
 // home: the tenant's data never falls through to the shared store.
 func TestResolve_BarrierTenantWithoutHomeFailsClosed(t *testing.T) {

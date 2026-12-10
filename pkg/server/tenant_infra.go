@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -533,6 +534,10 @@ func buildTenantHomes(cfg TenantInfraConfig, ti *TenantInfra, logger *slog.Logge
 		MaxOpen:   maxOpen,
 		IdleClose: idleClose,
 		Logger:    logger,
+		// The cluster isolation floor is read by every tenant's vector
+		// store, as by the node's: a create that carries no tenant is
+		// refused under a strict floor wherever the vectors live.
+		ServiceOptions: tenantVectorServiceOptions(cfg),
 	})
 	var homes *LocalHomeEngines
 	if cfg.Host == nil {
@@ -559,6 +564,21 @@ func buildTenantHomes(cfg TenantInfraConfig, ti *TenantInfra, logger *slog.Logge
 		}
 	}
 	ti.Vectors, ti.Homes, ti.homeCache = vectors, homes, cache
+	return nil
+}
+
+// tenantVectorServiceOptions returns the options every tenant's vector
+// service is built with: the cluster isolation-floor reader. The reader is
+// the long-lived lookup when it reads the floor (it resolves the current
+// tenant service on every call), else the tenant service itself; with
+// neither, no reader, as on a node without a tenant service.
+func tenantVectorServiceOptions(cfg TenantInfraConfig) []service.VectorServiceOption {
+	if r, ok := cfg.TenantLookup.(tenant.ClusterIsolationPolicyReader); ok && r != nil {
+		return []service.VectorServiceOption{service.WithClusterIsolationPolicyReader(r)}
+	}
+	if r, ok := cfg.TenantSvc.(tenant.ClusterIsolationPolicyReader); ok && r != nil {
+		return []service.VectorServiceOption{service.WithClusterIsolationPolicyReader(r)}
+	}
 	return nil
 }
 
