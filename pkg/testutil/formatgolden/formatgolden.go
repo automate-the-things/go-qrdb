@@ -101,6 +101,27 @@ func Current(t testing.TB, format, versionConst string, version uint64, ext stri
 	}
 }
 
+// Value returns the value a format's golden test encodes, for formats whose
+// writer draws random content (identifiers, nonces, keys): the value decoded
+// from the current version's fixture when it exists, so Current then proves
+// that decoding and re-encoding reproduces the fixture byte for byte, and
+// generate() only when that fixture is still to be written.
+func Value[T any](t testing.TB, format string, version uint64, ext string, decode func([]byte) (T, error), generate func() T) T {
+	t.Helper()
+	data, err := os.ReadFile(Path(format, version, ext))
+	if os.IsNotExist(err) {
+		return generate()
+	}
+	if err != nil {
+		t.Fatalf("read %s: %v", Path(format, version, ext), err)
+	}
+	v, err := decode(data)
+	if err != nil {
+		t.Fatalf("current code cannot read golden fixture %s: %v", Path(format, version, ext), err)
+	}
+	return v
+}
+
 // Fixtures returns every checked-in fixture of format, oldest version first.
 // It fails the test when there is none.
 func Fixtures(t testing.TB, format string) []Fixture {
