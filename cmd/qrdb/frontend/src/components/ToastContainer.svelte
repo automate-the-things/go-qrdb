@@ -39,7 +39,7 @@
   } as const;
 </script>
 
-<div class="toast toast-end toast-bottom z-50">
+<div class="toasts toast toast-end toast-bottom z-50">
   {#each toastStore.toasts as toast (toast.id)}
     <div
       role="alert"
@@ -82,3 +82,18 @@
     </div>
   {/each}
 </div>
+
+<style>
+  /*
+    An open Sheet ends at the right edge and keeps its actions (Done, Save) in
+    its bottom-end footer, right where toasts stack. While a sheet is open the
+    toasts move to the bottom-start corner, beside the sheet on a wide window
+    and clear of the end-justified footer actions on a narrow one, so a toast
+    never covers the button that closes the sheet.
+  */
+  :global(body:has([data-sheet])) .toasts {
+    inset-inline-start: 0;
+    inset-inline-end: auto;
+    align-items: flex-start;
+  }
+</style>

@@ -116,6 +116,7 @@ type capabilitiesResponse struct {
 	PostgreSQL  bool   `json:"postgresql"`
 	Etcd        bool   `json:"etcd"`
 	FTS         bool   `json:"fts"`
+	RAG         bool   `json:"rag"`
 
 	UnencryptedAtRest []string `json:"unencryptedAtRest,omitempty"`
 }
@@ -335,6 +336,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		PostgreSQL:  caps.PostgreSQL,
 		Etcd:        caps.Etcd,
 		FTS:         caps.FTS,
+		RAG:         caps.RAG,
 
 		UnencryptedAtRest: caps.UnencryptedAtRest,
 	})

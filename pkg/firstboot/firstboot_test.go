@@ -1120,8 +1120,8 @@ func TestBuiltInRoleAlreadySeededWithin(t *testing.T) {
 	}
 
 	t.Run("nil resolver", func(t *testing.T) {
-		if BuiltInRoleAlreadySeededWithin(context.Background(), nil, tenantid.System, want) {
-			t.Error("expected false with a nil resolver")
+		if seeded, err := BuiltInRoleAlreadySeededWithin(context.Background(), nil, tenantid.System, want); seeded || err != nil {
+			t.Errorf("got (%v, %v), want (false, nil) with a nil resolver", seeded, err)
 		}
 	})
 
@@ -1130,8 +1130,8 @@ func TestBuiltInRoleAlreadySeededWithin(t *testing.T) {
 		roles := &fakeRoles{}
 		roles.remember(role.Role{ID: "a-different-id", Name: want.Name, TenantID: want.TenantID, Permissions: want.Permissions, System: want.System})
 		start := time.Now()
-		if BuiltInRoleAlreadySeededWithin(context.Background(), roles, tenantid.System, want) {
-			t.Error("expected false when the persisted id differs from the canonical one")
+		if seeded, err := BuiltInRoleAlreadySeededWithin(context.Background(), roles, tenantid.System, want); seeded || err != nil {
+			t.Errorf("got (%v, %v), want (false, nil) when the persisted id differs from the canonical one", seeded, err)
 		}
 		if elapsed := time.Since(start); elapsed > time.Second {
 			t.Errorf("a definitive mismatch waited %s; it must return at once, not retry out the window", elapsed)
@@ -1142,8 +1142,8 @@ func TestBuiltInRoleAlreadySeededWithin(t *testing.T) {
 		shrinkBuiltInRoleSeedRetry(t, time.Second, time.Millisecond)
 		resolver := &countingNotFoundResolver{role: want}
 		resolver.misses.Store(3)
-		if !BuiltInRoleAlreadySeededWithin(context.Background(), resolver, tenantid.System, want) {
-			t.Error("expected true once the winner's write becomes visible within the window")
+		if seeded, err := BuiltInRoleAlreadySeededWithin(context.Background(), resolver, tenantid.System, want); !seeded || err != nil {
+			t.Errorf("got (%v, %v), want (true, nil) once the winner's write becomes visible within the window", seeded, err)
 		}
 	})
 
@@ -1151,8 +1151,8 @@ func TestBuiltInRoleAlreadySeededWithin(t *testing.T) {
 		shrinkBuiltInRoleSeedRetry(t, 30*time.Millisecond, 5*time.Millisecond)
 		roles := &fakeRoles{}
 		start := time.Now()
-		if BuiltInRoleAlreadySeededWithin(context.Background(), roles, tenantid.System, want) {
-			t.Error("expected false when the role never resolves before the window closes")
+		if seeded, err := BuiltInRoleAlreadySeededWithin(context.Background(), roles, tenantid.System, want); seeded || err != nil {
+			t.Errorf("got (%v, %v), want (false, nil) when the role never resolves before the window closes", seeded, err)
 		}
 		if elapsed := time.Since(start); elapsed < 25*time.Millisecond {
 			t.Errorf("returned after %s; expected to wait out close to the whole %s window", elapsed, 30*time.Millisecond)
@@ -1165,8 +1165,9 @@ func TestBuiltInRoleAlreadySeededWithin(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		start := time.Now()
-		if BuiltInRoleAlreadySeededWithin(ctx, roles, tenantid.System, want) {
-			t.Error("expected false when the context is already cancelled")
+		seeded, err := BuiltInRoleAlreadySeededWithin(ctx, roles, tenantid.System, want)
+		if seeded || !errors.Is(err, context.Canceled) {
+			t.Errorf("got (%v, %v), want (false, context.Canceled) when the context is already cancelled", seeded, err)
 		}
 		if elapsed := time.Since(start); elapsed > time.Second {
 			t.Errorf("a cancelled context waited %s; it must stop the retry loop immediately", elapsed)
