@@ -389,7 +389,7 @@ func TestInitialize_AdminCredential_SPIFFEIdentityRefusedWithoutSideEffects(t *t
 			svc := newTestCeremonyService(t, defaultConfig(), barrier)
 			svc.SetTrustDomain(tc.trustDomain)
 			opts := tc.opts
-			opts.SOPin, opts.UserPin = "test-so-pin", "test-user-pin"
+			opts.SOPin, opts.UserPin = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin")
 
 			result, err := svc.Initialize(context.Background(), ca, &opts)
 			require.Error(t, err)
@@ -601,11 +601,11 @@ func TestVerifyReissueSOPIN(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, svc.VerifyReissueSOPIN(context.Background(), "test-so-pin"))
-	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), "wrong-so-pin"), pin.ErrPINInvalid)
+	require.NoError(t, svc.VerifyReissueSOPIN(context.Background(), pintest.Seal(t, "test-so-pin")))
+	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), pintest.Seal(t, "wrong-so-pin")), pin.ErrPINInvalid)
 
 	svc.SetPINBackend(pintest.NewBackend(t))
-	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), "test-so-pin"), pin.ErrPINNotSet)
+	assert.ErrorIs(t, svc.VerifyReissueSOPIN(context.Background(), pintest.Seal(t, "test-so-pin")), pin.ErrPINNotSet)
 }
 
 // TestReissueAdminCredential_WrongPINRefusedBeforeAnyCredentialWork is the

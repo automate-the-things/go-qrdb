@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/authfactors/mtls"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -93,7 +94,7 @@ func TestSetCA_DoesNotOverwrite(t *testing.T) {
 func TestSetCA_DoesNotOverwriteInitializeCA(t *testing.T) {
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, noneStrategyBarrier(t))
 	initCA := testCA(t)
-	_, err := svc.Initialize(context.Background(), initCA, initOpts(0))
+	_, err := svc.Initialize(context.Background(), initCA, initOpts(t, 0))
 	require.NoError(t, err)
 
 	svc.SetCA(testCA(t))
@@ -140,7 +141,7 @@ func TestReplaceCA_NilIsNoOp(t *testing.T) {
 func TestReplaceCA_TakesEffectPastInitialize(t *testing.T) {
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, noneStrategyBarrier(t))
 	initCA := testCA(t)
-	_, err := svc.Initialize(context.Background(), initCA, initOpts(0))
+	_, err := svc.Initialize(context.Background(), initCA, initOpts(t, 0))
 	require.NoError(t, err)
 	require.Equal(t, StateOperational, svc.State())
 
@@ -168,7 +169,7 @@ func TestReplaceCA_PostOperationalSigningSurvivesRestart(t *testing.T) {
 	barrier := noneStrategyBarrier(t)
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, barrier)
 	initCA := testCA(t)
-	_, err := svc.Initialize(context.Background(), initCA, initOpts(0))
+	_, err := svc.Initialize(context.Background(), initCA, initOpts(t, 0))
 	require.NoError(t, err)
 	require.Equal(t, StateOperational, svc.State())
 
@@ -212,13 +213,13 @@ func TestReplaceCA_PostOperationalSigningSurvivesRestart(t *testing.T) {
 func TestSignCSRInit_SignsWithCAReplacedWhileEnrolling(t *testing.T) {
 	ctx := context.Background()
 	e := newHolderEnv(t, 2, 2)
-	_, err := e.svc.Initialize(ctx, e.ca, initOpts(2, newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleSecurityOfficer)))
+	_, err := e.svc.Initialize(ctx, e.ca, initOpts(t, 2, newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleSecurityOfficer)))
 	require.NoError(t, err)
 	require.Equal(t, StateEnrolling, e.svc.State())
 
 	keyA := testCA(t)
 	e.svc.ReplaceCA(keyA)
-	res, err := e.svc.SignCSRInit(ctx, "operator-1", "so-pin-1234", newHolder(t, "ignored", "").csrPEM, "so")
+	res, err := e.svc.SignCSRInit(ctx, "operator-1", pintest.Seal(t, "so-pin-1234"), newHolder(t, "ignored", "").csrPEM, "so")
 	require.NoError(t, err)
 	cert, err := mtls.ParseCertificatePEM(res.CertPEM)
 	require.NoError(t, err)
@@ -235,7 +236,7 @@ func TestSignCSRInit_NoCARefuses(t *testing.T) {
 	svc.state = StateEnrolling
 	svc.mu.Unlock()
 
-	_, err := svc.SignCSRInit(context.Background(), "", "", nil, "")
+	_, err := svc.SignCSRInit(context.Background(), "", nil, nil, "")
 	assert.ErrorIs(t, err, ErrCANotInitialized)
 }
 

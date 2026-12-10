@@ -66,7 +66,7 @@ func TestInitialize_ShamirRollbackLeftoverSystemSORecordIsRemoved(t *testing.T) 
 	bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
 	carol := newHolder(t, "carol", seal.RoleSecurityOfficer)
 	soCSR, _ := generateCSRPEM(t, "ignored-cn")
-	opts := initOpts(2, alice, bob, carol)
+	opts := initOpts(t, 2, alice, bob, carol)
 	opts.SOUsername = "secofficer"
 	opts.SOCSRPEM = soCSR
 
@@ -93,7 +93,7 @@ func TestInitialize_ShamirRollbackLeftoverSystemSORecordIsRemoved(t *testing.T) 
 	alice2 := newHolder(t, "alice", seal.RoleSecurityOfficer)
 	bob2 := newHolder(t, "bob", seal.RoleSecurityOfficer)
 	carol2 := newHolder(t, "carol", seal.RoleSecurityOfficer)
-	_, err = e2.svc.Initialize(ctx, e2.ca, initOpts(2, alice2, bob2, carol2))
+	_, err = e2.svc.Initialize(ctx, e2.ca, initOpts(t, 2, alice2, bob2, carol2))
 	require.NoError(t, err)
 	require.Empty(t, backend2.soRecordKeys(t), "the fresh initialization removed the stale SO record")
 	officers, err := e2.svc.ListOfficers(ctx, seal.DomainUnseal)

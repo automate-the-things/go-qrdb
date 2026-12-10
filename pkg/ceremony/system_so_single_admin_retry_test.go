@@ -59,8 +59,8 @@ func (e *singleAdminSOFaultEnv) opts() *InitializeOptions {
 	adminCSR, _ := generateCSRPEM(e.t, "ignored-cn")
 	soCSR, _ := generateCSRPEM(e.t, "ignored-too")
 	return &InitializeOptions{
-		SOPin:       pintest.Seal(t, "test-so-pin"),
-		UserPin:     pintest.Seal(t, "test-user-pin"),
+		SOPin:       pintest.Seal(e.t, "test-so-pin"),
+		UserPin:     pintest.Seal(e.t, "test-user-pin"),
 		AdminCSRPEM: adminCSR,
 		SOUsername:  "secofficer",
 		SOCSRPEM:    soCSR,
@@ -131,7 +131,7 @@ func TestInitialize_SingleAdminSystemSOPersistFaultIsRetriableAcrossRestart(t *t
 	requireRecoverable(t, b2, svc2)
 
 	wrongPIN := e.opts()
-	wrongPIN.SOPin = "not-the-so-pin"
+	wrongPIN.SOPin = pintest.Seal(t, "not-the-so-pin")
 	_, err = svc2.Initialize(ctx, e.ca, wrongPIN)
 	require.Error(t, err, "the retry must prove the provisioned SO PIN")
 
@@ -265,7 +265,7 @@ func TestInitialize_SingleAdminRetryVerifiesPINsBeforeSigning(t *testing.T) {
 	t.Run("wrong SO PIN", func(t *testing.T) {
 		e, b, svc, ca := failOnce(t, pintest.NewBackend(t))
 		wrong := e.opts()
-		wrong.SOPin = "not-the-so-pin"
+		wrong.SOPin = pintest.Seal(t, "not-the-so-pin")
 		_, err := svc.Initialize(ctx, ca, wrong)
 		require.ErrorIs(t, err, pin.ErrPINInvalid)
 		assert.Zero(t, ca.signs.Load(), "a wrong SO PIN must not cost a CA signing")
@@ -279,7 +279,7 @@ func TestInitialize_SingleAdminRetryVerifiesPINsBeforeSigning(t *testing.T) {
 	t.Run("wrong user PIN", func(t *testing.T) {
 		e, _, svc, ca := failOnce(t, pintest.NewBackend(t))
 		wrong := e.opts()
-		wrong.UserPin = "not-the-user-pin"
+		wrong.UserPin = pintest.Seal(t, "not-the-user-pin")
 		_, err := svc.Initialize(ctx, ca, wrong)
 		require.ErrorIs(t, err, pin.ErrPINInvalid)
 		assert.Zero(t, ca.signs.Load(), "a wrong user PIN must not cost a CA signing")
@@ -288,7 +288,7 @@ func TestInitialize_SingleAdminRetryVerifiesPINsBeforeSigning(t *testing.T) {
 	t.Run("locked-out SO PIN", func(t *testing.T) {
 		e, _, svc, ca := failOnce(t, pin.NewLockoutBackend(pintest.NewBackend(t)))
 		wrong := e.opts()
-		wrong.SOPin = "not-the-so-pin"
+		wrong.SOPin = pintest.Seal(t, "not-the-so-pin")
 		var err error
 		for i := 0; i < 32 && !errors.Is(err, pin.ErrPINLocked); i++ {
 			_, err = svc.Initialize(ctx, ca, wrong)
