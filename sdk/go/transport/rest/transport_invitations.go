@@ -60,3 +60,23 @@ func (t *Transport) RedeemInvitation(ctx context.Context, req *transport.RedeemI
 	}
 	return &enrolled, nil
 }
+
+// Register asks for a new account in an open tenant via the PUBLIC
+// POST /v1/registrations; it needs no credential.
+func (t *Transport) Register(ctx context.Context, req *transport.RegisterRequest) (*transport.RegisterResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &transport.NilRequestError{}}
+	}
+	if err := t.ensureClient(); err != nil {
+		return nil, err
+	}
+
+	var out transport.RegisterResult
+	if err := t.postJSONDecode(ctx, "Register", "/v1/registrations", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
