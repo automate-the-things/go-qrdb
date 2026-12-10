@@ -2420,10 +2420,6 @@ jobs:
       # #1593: the LAN CI registry, a repository secret so every log line
       # masks it; secrets cannot gate a step's if:, the job's env can.
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
-      # #2177: the runs that publish the devcontainer images under their
-      # content keys, the tags every run's pull reads. docker-build skips a
-      # proven push to main, so the merge queue publishes them.
-      CI_IMAGE_CACHE_WRITE: ${{ github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -2551,56 +2547,36 @@ jobs:
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
 
-      # #2177: on every event each devcontainer image is looked up in GHCR
-      # by the content key of its inputs (scripts/ci-image.sh key: the
-      # Dockerfile, every file its target's stages COPY, the build args and
-      # the digest-pinned base images, plus the Makefile's content-hash tag).
-      # Only the <key>-main tags are read, and only a merge-queue run or a
-      # push to main writes them (the publish step below), so no tag a pull
-      # request's run wrote reaches a run main trusts. A hit is tagged as the
-      # Makefile's image, so the build step finds it on the daemon and hands
-      # it on exactly as a build: the same iidfile, pin, save, artifact and
-      # image-ID check. A miss, or a fork's run with no registry access,
-      # builds as before; no key or pull failure fails the job.
-      - name: Pull the devcontainer images from GHCR by content key
-        id: ghcr
+      # #2177: the integration image from the same registry cache, keyed by
+      # its content hash (`make -s it-hash`, IT_TAG: the tree, GO_IMAGE, the
+      # feature tags and APK_INDEX_SUM). ci-image-cache.sh reads main's
+      # `<hash>-main` tag alone, which only the publish step below writes, on
+      # a push to main. It takes the trust class from the event: a
+      # merge_group or main run untags an image the daemon holds unless it is
+      # main's published build (distrust), so it never runs, nor publishes,
+      # one a pull request's job left there. A hit tags main's build as
+      # `make -s it-image`, and the build step finds it on the daemon and
+      # hands it on as a build (iidfile, pin, save, artifact, image-ID
+      # check); a miss builds, as before. A run that builds no integration
+      # image (docs-only, web-only, no code paths) looks none up.
+      - name: Pull the integration image from the registry cache
+        id: icache
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}
         env:
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
-          WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
-          CODE_PATHS: ${{ needs.preflight.outputs.code_paths }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          arg() { make -s --no-print-directory --eval "ci-image-arg-%: ; @printf '%s\\n' \"\$(\$*)\"" "ci-image-arg-$1"; }
-          df=build/docker/devcontainer/Dockerfile
-          apk=${APK_INDEX_SUM:-}
-          if [ -z "$apk" ] && ! apk=$(make -s apk-index-sum); then
-            echo "::warning title=devcontainer-image::no Alpine package index sum, so no content key; this job builds the images"
+          if scripts/ci-image-cache.sh pull it; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # The build args the Makefile's DEVCONTAINER_BUILD passes, and the
-          # package index both images install from.
-          common=("GO_IMAGE=$(arg GO_IMAGE)" "TRIVY_IMAGE=$(arg TRIVY_IMAGE)" "IT_TAGS=$(arg INT_FEATURE_TAGS)" "APK_INDEX_SUM=$apk")
-          # lookup <output prefix> <local image> <target> <GHCR name>
-          lookup() {
-            local k ref
-            if ! k=$(scripts/ci-image.sh key "$df" "$3" "${common[@]}" "LOCAL_IMAGE=$2"); then
-              echo "::warning title=devcontainer-image::no content key for $2; this job builds it"
-              return 0
-            fi
-            echo "$1_key=$k" >> "$GITHUB_OUTPUT"
-            if ref=$(scripts/ci-image.sh ghcr-pull "$2" "$4" "$k") && [ -n "$ref" ]; then
-              echo "$1_hit=true" >> "$GITHUB_OUTPUT"
-              echo "::notice title=devcontainer-image::$2 pulled from $ref; not built"
-            elif [ -z "${ref:-}" ] && docker image inspect "$2" >/dev/null 2>&1; then
-              echo "::notice title=devcontainer-image::$2 is already on this daemon"
-            else
-              echo "::notice title=devcontainer-image::no GHCR image under the content key of $2; this job builds it"
-            fi
-          }
-          lookup toolchain "$(make -s toolchain-image)" toolchain go-qrdb-toolchain
-          if [ "$DOCS_ONLY" != true ] && [ "$WEB_ONLY" != true ] && [ "$CODE_PATHS" != false ]; then
-            lookup it "$(make -s it-image)" integration go-qrdb-ci-it
+          echo "::notice title=it-image::no cached integration image for this content hash; this job builds it"
+          # A miss leaves the build to make docker-build, which takes any
+          # image the daemon holds under the tag: outside a pull request's
+          # run that must be none (a held tag distrust could not untag).
+          image=$(make -s it-image)
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && docker image inspect "$image" >/dev/null 2>&1; then
+            echo "::error title=it-image::the daemon still holds $image, which is not main's published build; a $GITHUB_EVENT_NAME run does not build on it"
+            exit 1
           fi
 
       - name: Build the devcontainer images
@@ -2768,39 +2744,33 @@ jobs:
           echo "toolchain_ref=$toolchain_ref" >> "$GITHUB_OUTPUT"
           echo "it_ref=$it_ref" >> "$GITHUB_OUTPUT"
 
-      # #2177: a merge-queue run or a push to main (CI_IMAGE_CACHE_WRITE)
-      # publishes each image it built under <key>-main, the tag the pull step
-      # above reads, from the ID the save step recorded. A pull request's run
-      # never publishes. A failed publish is a warning: a later run builds.
-      - name: Publish the devcontainer images under their content keys
-        if: ${{ env.CI_IMAGE_CACHE_WRITE == 'true' }}
+      # #2177: on a push to main (CI_PUBLISH) alone, the integration image
+      # this job built goes to the registry cache under its content hash,
+      # `<it-hash>-main`, the tag the lookup above reads. No merge_group run
+      # writes it, so a queue group that is later dequeued leaves no tag
+      # behind. The image published is the one the save step recorded
+      # (IT_ID), under a tag of this run's own, never the shared
+      # content-hash tag another job can move on a shared daemon; the hash is
+      # the one the build named. ci-image-cache.sh publish runs its
+      # vulnerability scan and history check before the push, and does nothing when
+      # main's tag exists. A failed publish is a warning: the next push to
+      # main publishes.
+      - name: Publish the integration image to the registry cache
+        if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_image != '' && steps.icache.outputs.hit != 'true' }}
         env:
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
-          IT_IMAGE: ${{ steps.build.outputs.it_image }}
-          TOOLCHAIN_ID: ${{ steps.save.outputs.toolchain_id }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_IMAGE: ${{ steps.build.outputs.it_image }}
           IT_ID: ${{ steps.save.outputs.it_id }}
-          TOOLCHAIN_KEY: ${{ steps.ghcr.outputs.toolchain_key }}
-          IT_KEY: ${{ steps.ghcr.outputs.it_key }}
-          TOOLCHAIN_HIT: ${{ steps.ghcr.outputs.toolchain_hit }}
-          IT_HIT: ${{ steps.ghcr.outputs.it_hit }}
         run: |
-          # publish <local image> <GHCR name> <key> <id>
-          publish() {
-            local ref
-            if ref=$(scripts/ci-image.sh ghcr-publish "$@"); then
-              echo "::notice title=devcontainer-image::$1 published as $ref"
-            else
-              echo "::warning title=devcontainer-image::$1 was not published under its content key; a later run builds it"
-            fi
-          }
-          if [ -n "$TOOLCHAIN_KEY" ] && [ "$TOOLCHAIN_HIT" != true ]; then
-            publish "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$TOOLCHAIN_KEY" "$TOOLCHAIN_ID"
+          own="qrdb-ci-it:publish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [ "$(make -s it-hash)" != "${BUILT_IMAGE##*:}" ]; then
+            echo "::warning title=it-image::the work tree no longer hashes to ${BUILT_IMAGE##*:}; the integration image is not published"
+          elif ! docker tag "$IT_ID" "$own" || [ "$(docker image inspect -f '{{.Id}}' "$own" 2>/dev/null)" != "$IT_ID" ]; then
+            echo "::warning title=it-image::cannot tag $IT_ID as $own; the integration image is not published"
+          elif ! IT_IMAGE=$own scripts/ci-image-cache.sh publish it; then
+            echo "::warning title=it-image::the integration image was not published to the registry cache; the next push to main publishes it"
           fi
-          if [ -n "$IT_IMAGE" ] && [ -n "$IT_KEY" ] && [ "$IT_HIT" != true ]; then
-            publish "$IT_IMAGE" go-qrdb-ci-it "$IT_KEY" "$IT_ID"
-          fi
+          docker image rm "$own" >/dev/null 2>&1 || true
 
       - name: Tear down
         if: always()
