@@ -159,7 +159,7 @@ func TestInitialize_SystemSO_SharedKeyChangesNothing(t *testing.T) {
 			svc := newTestCeremonyService(t, defaultConfig(), barrier)
 			pins := pintest.NewBackend(t)
 			svc.SetPINBackend(pins)
-			opts.SOPin, opts.UserPin, opts.SOUsername, opts.AdminCertPoolPEM = "test-so-pin", "test-user-pin", "secofficer", poolPEM
+			opts.SOPin, opts.UserPin, opts.SOUsername, opts.AdminCertPoolPEM = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin"), "secofficer", poolPEM
 			_, err := svc.Initialize(context.Background(), ca, &opts)
 			var rejected *SystemSORejectedError
 			require.ErrorAs(t, err, &rejected)
@@ -195,7 +195,7 @@ func TestInitialize_SystemSO_MalformedUsernameChangesNothing(t *testing.T) {
 			svc.SetPINBackend(pins)
 			adminCSR, _ := generateCSRPEM(t, "ignored-cn")
 			opts.AdminCSRPEM, opts.AdminCertPoolPEM = adminCSR, poolPEM
-			opts.SOPin, opts.UserPin, opts.SOUsername = "test-so-pin", "test-user-pin", "bad/name"
+			opts.SOPin, opts.UserPin, opts.SOUsername = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin"), "bad/name"
 			_, err := svc.Initialize(context.Background(), ca, &opts)
 			var rejected *SystemSORejectedError
 			require.ErrorAs(t, err, &rejected)
@@ -306,7 +306,7 @@ func TestInitialize_SystemSO_Refusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 			opts := tc.opts
-			opts.SOPin, opts.UserPin = "test-so-pin", "test-user-pin"
+			opts.SOPin, opts.UserPin = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin")
 			if opts.AdminCertPEM == nil {
 				opts.AdminCSRPEM = adminCSR
 			} else {

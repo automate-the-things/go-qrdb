@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
 // A single-admin init that fails after it unsealed a fresh barrier -- here

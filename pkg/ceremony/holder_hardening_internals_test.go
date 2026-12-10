@@ -37,19 +37,19 @@ import (
 func TestAuthorizeSOPIN_ProvisionedAndLockedOut(t *testing.T) {
 	e := newHolderEnv(t, 2, 2)
 	e.svc.SetPINBackend(pin.NewLockoutBackend(e.pins))
-	require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "so-pin-1234"), pin.ErrPINNotSet)
+	require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")), pin.ErrPINNotSet)
 	require.NoError(t, e.pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1234")))
-	require.NoError(t, e.svc.AuthorizeSOPIN(context.Background(), "so-pin-1234"))
+	require.NoError(t, e.svc.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")))
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
-		require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "wrong-pin-00"), pin.ErrPINInvalid)
+		require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "wrong-pin-00")), pin.ErrPINInvalid)
 	}
 	var locked *pin.SOPINLockedError
-	require.ErrorAs(t, e.svc.AuthorizeSOPIN(context.Background(), "so-pin-1234"), &locked)
-	require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "so-pin-1234"), pin.ErrPINLocked)
+	require.ErrorAs(t, e.svc.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")), &locked)
+	require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")), pin.ErrPINLocked)
 
 	unwired, err := NewCeremonyService(&CeremonyConfig{DataDir: t.TempDir()}, testBarrier(t), testLogger())
 	require.NoError(t, err)
-	require.ErrorIs(t, unwired.AuthorizeSOPIN(context.Background(), "so-pin-1234"), pin.ErrBackendNotConfigured)
+	require.ErrorIs(t, unwired.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")), pin.ErrBackendNotConfigured)
 }
 
 // TestSetPINBackend_InstallsTheLockout: a backend handed to the ceremony
@@ -60,9 +60,9 @@ func TestSetPINBackend_InstallsTheLockout(t *testing.T) {
 	e.svc.SetPINBackend(e.pins)
 	require.NoError(t, e.pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, "so-pin-1234")))
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
-		require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "wrong-pin-00"), pin.ErrPINInvalid)
+		require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "wrong-pin-00")), pin.ErrPINInvalid)
 	}
-	require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), "so-pin-1234"), pin.ErrPINLocked)
+	require.ErrorIs(t, e.svc.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")), pin.ErrPINLocked)
 }
 
 // TestShareClaim_EmptyNonceRefused: a claim message is never signed or
