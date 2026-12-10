@@ -321,9 +321,15 @@ func publisherProblems(job digestJob) []string {
 		problems = append(problems, imagePublisher+" does not set permissions packages: write: its push to GHCR would be refused")
 	}
 	var pushed bool
+	pushedFamily := map[string]bool{}
 	for _, s := range job.Steps {
 		if imagePush.MatchString(s.Run) {
 			pushed = true
+			for family, f := range imageFamilies {
+				if strings.Contains(s.Run, `scripts/ci-image.sh push "$`+f.env+`"`) {
+					pushedFamily[family] = true
+				}
+			}
 			if v := strings.TrimSpace(s.Env["CI_REGISTRY_TOKEN"]); v != registryTokenExpr {
 				problems = append(problems, imagePublisher+"'s step "+strconv.Quote(s.Name)+" pushes with CI_REGISTRY_TOKEN "+
 					strconv.Quote(v)+"; want "+registryTokenExpr+": the run's own token, never a stored credential")
@@ -337,6 +343,9 @@ func publisherProblems(job digestJob) []string {
 		f := imageFamilies[family]
 		if !slices.Contains(job.Needs, f.producer) {
 			problems = append(problems, imagePublisher+" does not need "+f.producer+": it would push no "+family+" image")
+		}
+		if pushed && !pushedFamily[family] {
+			problems = append(problems, imagePublisher+" never runs scripts/ci-image.sh push \"$"+f.env+"\": main publishes no "+family+" image")
 		}
 		if !strings.Contains(job.Outputs[f.ref], "steps.") {
 			problems = append(problems, imagePublisher+" has no "+f.ref+" output from a step: main's digest goes unrecorded")
@@ -1065,70 +1074,56 @@ func TestCIImageDigest_RevertedConsumerFails(t *testing.T) {
 	t.Logf("the reverted consumer: %s", strings.Join(problems, "; "))
 }
 
-const digestFixture = `env:
+var digestFixture = `env:
   CI_PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 jobs:
-  docker-build:
+  toolchain:
     runs-on: ubuntu-latest
+    needs: [preflight]
     permissions:
       contents: read
-      packages: write
+      packages: read
     outputs:
       toolchain_image: ${{ steps.build.outputs.toolchain_image }}
       toolchain_id: ${{ steps.save.outputs.toolchain_id }}
-      it_image: ${{ steps.build.outputs.it_image }}
-      it_id: ${{ steps.save.outputs.it_id }}
-      toolchain_ref: ${{ steps.push.outputs.toolchain_ref }}
-      it_ref: ${{ steps.push.outputs.it_ref }}
       registry_toolchain_tag: ${{ steps.registry.outputs.toolchain_tag }}
-      registry_it_tag: ${{ steps.registry.outputs.it_tag }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
     steps:
-      - name: Name the images
+      - name: Name the toolchain image
         id: names
         run: |
           t=$(make -s toolchain-image)
           echo "toolchain_record=${t//:/_}" >> "$GITHUB_OUTPUT"
-          i=$(make -s it-image)
-          echo "it_record=${i//:/_}" >> "$GITHUB_OUTPUT"
       - name: Restore the toolchain record
         uses: actions/cache/restore@0000000000000000000000000000000000000000 # v0
         with:
           path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.toolchain_record }}
           key: ci-image-digest-${{ steps.names.outputs.toolchain_record }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-image-digest-${{ steps.names.outputs.toolchain_record }}-
-      - name: Restore the integration record
-        uses: actions/cache/restore@0000000000000000000000000000000000000000 # v0
-        with:
-          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
-          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ci-image-digest-${{ steps.names.outputs.it_record }}-
-      - name: Build the images
+      - name: Pull main's toolchain image
+        id: tcache
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: scripts/ci-image-cache.sh pull
+      - name: Build the toolchain image
         id: build
         env:
           CI_IMAGE_DIGEST_DIR: ${{ format('{0}/ci-image-digests', runner.temp) }}
         run: |
-          make docker-build
+          make docker-build-toolchain
           echo "toolchain_recorded=true" >> "$GITHUB_OUTPUT"
-          echo "it_recorded=true" >> "$GITHUB_OUTPUT"
       - name: Save the toolchain record
         if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.toolchain_recorded == 'true' }}
         uses: actions/cache/save@0000000000000000000000000000000000000000 # v0
         with:
           path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.toolchain_record }}
           key: ci-image-digest-${{ steps.names.outputs.toolchain_record }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Save the integration record
-        if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_recorded == 'true' }}
-        uses: actions/cache/save@0000000000000000000000000000000000000000 # v0
-        with:
-          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
-          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Save
+      - name: Save the toolchain image
         id: save
         run: |
           id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")
-          id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
       - name: Upload the toolchain image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -1136,56 +1131,81 @@ jobs:
           path: ${{ runner.temp }}/toolchain-image/image.tar
           retention-days: 1
           if-no-files-found: error
+      - name: Push the toolchain image to the LAN CI registry
+        id: registry
+        if: ${{ env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
+        env:
+          TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+          TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
+        run: |
+` + indentRun(lanPushRunFor(imageFamilies["toolchain"])) + `
+  integration-image:
+    runs-on: ubuntu-latest
+    needs: [preflight]
+    permissions:
+      contents: read
+    outputs:
+      it_image: ${{ steps.build.outputs.it_image }}
+      it_id: ${{ steps.save.outputs.it_id }}
+      registry_it_tag: ${{ steps.registry.outputs.it_tag }}
+    env:
+      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
+    steps:
+      - name: Name the integration image
+        id: names
+        run: |
+          i=$(make -s it-image)
+          echo "it_record=${i//:/_}" >> "$GITHUB_OUTPUT"
+      - name: Restore the integration record
+        uses: actions/cache/restore@0000000000000000000000000000000000000000 # v0
+        with:
+          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
+          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-image-digest-${{ steps.names.outputs.it_record }}-
+      - name: Build the integration image
+        id: build
+        env:
+          CI_IMAGE_DIGEST_DIR: ${{ format('{0}/ci-image-digests', runner.temp) }}
+        run: |
+          make docker-build-it
+          echo "it_recorded=true" >> "$GITHUB_OUTPUT"
+      - name: Save the integration record
+        if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_recorded == 'true' }}
+        uses: actions/cache/save@0000000000000000000000000000000000000000 # v0
+        with:
+          path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
+          key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save the integration image
+        id: save
+        run: |
+          id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
       - name: Upload the integration image
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
           if-no-files-found: error
-      - name: Push
-        id: push
-        if: ${{ env.CI_PUBLISH == 'true' }}
-        env:
-          CI_REGISTRY_USER: ${{ github.actor }}
-          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: toolchain_ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain)
-      - name: Push to the LAN CI registry
+      - name: Push the integration image to the LAN CI registry
         id: registry
         if: ${{ env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
         env:
           TAG: ${{ github.run_id }}-${{ github.run_attempt }}
-          TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
           IT_IMAGE: ${{ steps.build.outputs.it_image }}
         run: |
-          . scripts/image-registry.sh
-          lan_push() {
-            ref="$CI_REGISTRY/go-qrdb/$2:$TAG"
-            if ! ci_registry_skip "$CI_REGISTRY" "${ref#"$CI_REGISTRY"/}" &&
-               docker tag "$1" "$ref" >/dev/null 2>&1 && timeout -k 10 "${CI_IMAGE_REGISTRY_TIMEOUT:-300}" docker push -q "$ref" >/dev/null 2>&1; then
-              echo "$3=$TAG" >> "$GITHUB_OUTPUT"
-            else
-              ci_registry_outage "$CI_REGISTRY" "$?"
-              echo "::warning::the push of $2 to the LAN CI registry failed; its consumers take the artifact"
-            fi
-            docker rmi "$ref" >/dev/null 2>&1 || true
-          }
-          lan_push "$TOOLCHAIN_IMAGE" toolchain-image toolchain_tag
-          if [ -n "$IT_IMAGE" ]; then
-            lan_push "$IT_IMAGE" it-image it_tag
-          fi
+` + indentRun(lanPushRunFor(imageFamilies["it"])) + `
   lint:
     runs-on: ubuntu-latest
-    needs: [preflight, docker-build]
+    needs: [preflight, toolchain]
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
     steps:
       - name: Pull the toolchain image from the LAN CI registry
         id: pull_toolchain
-        if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/toolchain-image:$TAG"
@@ -1215,8 +1235,8 @@ jobs:
           path: ${{ runner.temp }}/toolchain-image
       - name: Load the toolchain image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}
-          ID: ${{ needs.docker-build.outputs.toolchain_id }}
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
           PULLED: ${{ steps.pull_toolchain.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
@@ -1224,18 +1244,18 @@ jobs:
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make lint
   legs:
     runs-on: ubuntu-latest
-    needs: [docker-build]
+    needs: [integration-image]
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
       FULL: 'true'
     steps:
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ env.FULL == 'true' && needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ env.FULL == 'true' && needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/it-image:$TAG"
@@ -1265,8 +1285,8 @@ jobs:
           path: ${{ runner.temp }}/it-image
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
           PULLED: ${{ steps.pull_it.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
@@ -1275,10 +1295,10 @@ jobs:
   soak:
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
-    needs: [docker-build]
+    needs: [integration-image]
     env:
-      IMAGE: ${{ needs.docker-build.outputs.it_image }}
-      ID: ${{ needs.docker-build.outputs.it_id }}
+      IMAGE: ${{ needs.integration-image.outputs.it_image }}
+      ID: ${{ needs.integration-image.outputs.it_id }}
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         id: download_it
@@ -1300,18 +1320,74 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: make test-typescript
+  publish:
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    needs: [preflight, toolchain, integration-image]
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      toolchain_ref: ${{ steps.push.outputs.toolchain_ref }}
+      it_ref: ${{ steps.push.outputs.it_ref }}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: download_toolchain
+        continue-on-error: true
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+      - name: Retry the toolchain download
+        if: ${{ steps.download_toolchain.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image
+      - name: Load the toolchain image for the push
+        env:
+          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}
+          ID: ${{ needs.toolchain.outputs.toolchain_id }}
+        run: scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        id: download_it
+        continue-on-error: true
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image
+      - name: Retry the integration download
+        if: ${{ steps.download_it.outcome == 'failure' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image
+      - name: Load the integration image for the push
+        env:
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
+        run: scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
+      - name: Push
+        id: push
+        if: ${{ env.CI_PUBLISH == 'true' }}
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TOOLCHAIN_ID: ${{ needs.toolchain.outputs.toolchain_id }}
+          IT_ID: ${{ needs.integration-image.outputs.it_id }}
+        run: |
+          toolchain_ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$TOOLCHAIN_ID")
+          it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")
 `
 
 func TestCIImageDigest_FixtureIsValid(t *testing.T) {
-	problems, consumers := digestProblems([]byte(digestFixture), 3)
+	problems, consumers := digestProblems([]byte(digestFixture), 4)
 	if len(problems) != 0 {
 		t.Fatalf("the valid fixture must have no problems, got %v", problems)
 	}
-	if !slices.Equal(consumers, []string{"legs", "lint", "soak"}) {
-		t.Fatalf("consumers = %v; want [legs lint soak]", consumers)
+	if !slices.Equal(consumers, []string{"legs", "lint", "publish", "soak"}) {
+		t.Fatalf("consumers = %v; want [legs lint publish soak]", consumers)
 	}
-	if problems, _ := digestProblems([]byte(digestFixture), 4); len(problems) == 0 {
-		t.Fatal("three consumers under a floor of four passed the gate")
+	if problems, _ := digestProblems([]byte(digestFixture), 5); len(problems) == 0 {
+		t.Fatal("four consumers under a floor of five passed the gate")
 	}
 }
 
@@ -1351,14 +1427,14 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 			new: "      - name: make lint\n        env:\n          GH: ${{ secrets.GITHUB_TOKEN }}\n"},
 		{name: "a consumer job env holds the token", old: "  lint:\n    runs-on: ubuntu-latest\n",
 			new: "  lint:\n    runs-on: ubuntu-latest\n    env:\n      CI_REGISTRY_TOKEN: x\n"},
-		{name: "a consumer reads a registry reference", old: "IMAGE: ${{ needs.docker-build.outputs.it_image }}\n          ID",
-			new: "IMAGE: ${{ needs.docker-build.outputs.it_ref }}\n          ID"},
+		{name: "a consumer reads a registry reference", old: "IMAGE: ${{ needs.integration-image.outputs.it_image }}\n          ID",
+			new: "IMAGE: ${{ needs.integration-image.outputs.it_ref }}\n          ID"},
 		{name: "a consumer reads an unknown output", old: "      - name: make lint\n",
-			new: "      - name: make lint\n        env:\n          R: ${{ needs.docker-build.outputs.runner }}\n"},
+			new: "      - name: make lint\n        env:\n          R: ${{ needs.toolchain.outputs.runner }}\n"},
 		{name: "a load of an unbound variable", old: `"$RUNNER_TEMP/it-image" "$IMAGE" "$ID"`,
 			new: `"$RUNNER_TEMP/it-image" "$OTHER" "$ID"`},
-		{name: "the other family's ID", old: "          ID: ${{ needs.docker-build.outputs.toolchain_id }}",
-			new: "          ID: ${{ needs.docker-build.outputs.it_id }}"},
+		{name: "the other family's ID", old: "          ID: ${{ needs.toolchain.outputs.toolchain_id }}",
+			new: "          ID: ${{ needs.integration-image.outputs.it_id }}"},
 		{name: "the other family's directory", old: lintLoad,
 			new: `scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"`},
 		{name: "a download to another directory", old: "          path: ${{ runner.temp }}/toolchain-image\n",
@@ -1373,7 +1449,24 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 			new: "    steps:\n      - name: Early\n        run: scripts/ci-image.sh load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"\n      - uses: actions/download-artifact"},
 		{name: "the integration stage without IT_PREBUILT", old: legsTest,
 			new: "        run: make integration-test IT_FEATURE=audit\n"},
-		{name: "docker-build not needed", old: "needs: [preflight, docker-build]", new: "needs: [preflight]"},
+		{name: "the toolchain job not needed", old: "needs: [preflight, toolchain]", new: "needs: [preflight]"},
+		{name: "the integration-image job not needed", old: "    needs: [integration-image]\n", new: "    needs: [preflight]\n"},
+		{name: "a consumer builds its own image", old: "      - name: make lint\n",
+			new: "      - name: Build\n        run: make docker-build-toolchain\n      - name: make lint\n"},
+		{name: "a consumer pulls main's toolchain by tag", old: "      - name: make lint\n",
+			new: "      - name: Pull\n        env:\n          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: scripts/ci-image-cache.sh pull\n      - name: make lint\n"},
+		{name: "an unpinned-tag pull", old: "IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}",
+			new: "IMAGE_REF: ghcr.io/x/go-qrdb-toolchain:latest"},
+		{name: "a push outside publish", old: `id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")`,
+			new: `scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$ID"; id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")`},
+		{name: "a build job writes packages", old: "      contents: read\n      packages: read\n", new: "      contents: read\n      packages: write\n"},
+		{name: "a consumer reads publish's registry reference", old: "IMAGE: ${{ needs.integration-image.outputs.it_image }}\n          ID",
+			new: "IMAGE: ${{ needs.publish.outputs.it_ref }}\n          ID"},
+		{name: "the publish job without its event test", old: "if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+			new: "if: ${{ !cancelled() }}"},
+		{name: "publish without a build job", old: "needs: [preflight, toolchain, integration-image]", new: "needs: [preflight, toolchain]"},
+		{name: "no publish job", old: "  publish:\n", new: "  publish-old:\n"},
+		{name: "no integration-image job", old: "  integration-image:\n", new: "  integration-old:\n"},
 		{name: "a consumer writes packages", old: "  lint:\n    runs-on: ubuntu-latest\n",
 			new: "  lint:\n    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n"},
 		{name: "no packages write", old: "packages: write", new: "packages: read"},
@@ -1390,9 +1483,12 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 			new: "        if: ${{ env.CI_PUBLISH == 'true' || github.event_name == 'pull_request' }}\n        env:\n          CI_REGISTRY_USER"},
 		{name: "a stored credential", old: "CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}", new: "CI_REGISTRY_TOKEN: ${{ secrets.GHCR_PAT }}"},
 		{name: "no push", old: `scripts/ci-image.sh push "$TOOLCHAIN_IMAGE"`, new: `scripts/ci-image.sh tag "$TOOLCHAIN_IMAGE"`},
+		{name: "no integration push", old: `scripts/ci-image.sh push "$IT_IMAGE"`, new: `scripts/ci-image.sh tag "$IT_IMAGE"`},
+		{name: "no push at all", old: "          toolchain_ref=$(scripts/ci-image.sh push \"$TOOLCHAIN_IMAGE\" go-qrdb-toolchain \"$TOOLCHAIN_ID\")\n          it_ref=$(scripts/ci-image.sh push \"$IT_IMAGE\" go-qrdb-ci-it \"$IT_ID\")\n",
+			new: "          true\n"},
 		{name: "an output not from a step", old: "it_id: ${{ steps.save.outputs.it_id }}", new: "it_id: latest"},
 		{name: "no ref output", old: "      it_ref: ${{ steps.push.outputs.it_ref }}\n", new: ""},
-		{name: "no producer", old: "  docker-build:\n", new: "  docker-build-old:\n"},
+		{name: "no toolchain job", old: "  toolchain:\n", new: "  toolchain-old:\n"},
 		{name: "CI_PUBLISH on a pull request", old: "  CI_PUBLISH: ${{ github.event_name == 'push'", new: "  CI_PUBLISH: ${{ github.event_name == 'pull_request'"},
 		{name: "a LAN pull without the ID check", old: `[ "$(docker image inspect -f '{{.Id}}' "$REF" 2>/dev/null)" = "$ID" ]`, new: `true`},
 		{name: "a LAN push printing the registry's stderr", old: `docker push -q "$ref" >/dev/null 2>&1;`, new: `docker push -q "$ref" >/dev/null;`},
@@ -1402,16 +1498,16 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 		{name: "a LAN pull with no timeout", old: lanTimeout + `docker pull -q "$REF"`, new: `docker pull -q "$REF"`},
 		{name: "a LAN pull with a bound of its own", old: lanTimeout + `docker pull -q "$REF"`, new: `timeout 99999 docker pull -q "$REF"`},
 		{name: "a LAN pull without the registry check",
-			old: "if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}",
-			new: "if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' }}"},
+			old: "if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}",
+			new: "if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' }}"},
 		{name: "a LAN pull without the tag check",
-			old: "if: ${{ needs.docker-build.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}",
+			old: "if: ${{ needs.toolchain.outputs.registry_toolchain_tag != '' && env.CI_REGISTRY != '' }}",
 			new: "if: ${{ env.CI_REGISTRY != '' }}"},
-		{name: "a LAN pull of the other family's tag", old: "TAG: ${{ needs.docker-build.outputs.registry_toolchain_tag }}",
-			new: "TAG: ${{ needs.docker-build.outputs.registry_it_tag }}"},
+		{name: "a LAN pull of the other family's tag", old: "TAG: ${{ needs.toolchain.outputs.registry_toolchain_tag }}",
+			new: "TAG: ${{ needs.integration-image.outputs.registry_it_tag }}"},
 		{name: "a LAN pull checked against the other family's ID",
-			old: "toolchain_tag }}\n          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}\n          ID: ${{ needs.docker-build.outputs.toolchain_id }}",
-			new: "toolchain_tag }}\n          IMAGE: ${{ needs.docker-build.outputs.toolchain_image }}\n          ID: ${{ needs.docker-build.outputs.it_id }}"},
+			old: "toolchain_tag }}\n          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}\n          ID: ${{ needs.toolchain.outputs.toolchain_id }}",
+			new: "toolchain_tag }}\n          IMAGE: ${{ needs.toolchain.outputs.toolchain_image }}\n          ID: ${{ needs.integration-image.outputs.it_id }}"},
 		{name: "a LAN pull under another id", old: "        id: pull_toolchain\n", new: "        id: pull\n"},
 		{name: "a LAN push on a GitHub-hosted runner", old: "env.CI_REGISTRY != '' && runner.environment != 'github-hosted'",
 			new: "env.CI_REGISTRY != ''"},
@@ -1457,12 +1553,14 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 			new: `ref="${{ env.CI_REGISTRY }}/go-qrdb/$2:$TAG"`},
 		{name: "a run: masking the registry variable", old: "      - name: make lint\n",
 			new: "      - name: Mask\n        run: echo \"::add-mask::${{ vars.CI_IMAGE_REGISTRY }}\"\n      - name: make lint\n"},
-		{name: "the registry from a variable", old: "    needs: [preflight, docker-build]\n    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n",
-			new: "    needs: [preflight, docker-build]\n    env:\n      CI_REGISTRY: ${{ vars.CI_IMAGE_REGISTRY }}\n"},
-		{name: "a pull job without the registry env", old: "    needs: [preflight, docker-build]\n    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n",
-			new: "    needs: [preflight, docker-build]\n"},
-		{name: "a producer without the registry env", old: "    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n    steps:\n      - name: Name the images\n",
-			new: "    steps:\n      - name: Name the images\n"},
+		{name: "the registry from a variable", old: "    needs: [preflight, toolchain]\n    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n",
+			new: "    needs: [preflight, toolchain]\n    env:\n      CI_REGISTRY: ${{ vars.CI_IMAGE_REGISTRY }}\n"},
+		{name: "a pull job without the registry env", old: "    needs: [preflight, toolchain]\n    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n",
+			new: "    needs: [preflight, toolchain]\n"},
+		{name: "a producer without the registry env", old: "    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n    steps:\n      - name: Name the toolchain image\n",
+			new: "    steps:\n      - name: Name the toolchain image\n"},
+		{name: "an integration producer without the registry env", old: "    env:\n      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n    steps:\n      - name: Name the integration image\n",
+			new: "    steps:\n      - name: Name the integration image\n"},
 		{name: "the registry in the workflow env", old: "env:\n  CI_PUBLISH:", new: "env:\n  CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n  CI_PUBLISH:"},
 		{name: "an output naming the registry", old: "      registry_it_tag: ${{ steps.registry.outputs.it_tag }}\n",
 			new: "      registry_it_tag: ${{ steps.registry.outputs.it_tag }}\n      registry: ${{ env.CI_REGISTRY }}\n"},
@@ -1492,7 +1590,7 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 			if !strings.Contains(digestFixture, tc.old) {
 				t.Fatalf("the fixture has no %q: the case tests nothing", tc.old)
 			}
-			problems, _ := digestProblems([]byte(strings.Replace(digestFixture, tc.old, tc.new, 1)), 3)
+			problems, _ := digestProblems([]byte(strings.Replace(digestFixture, tc.old, tc.new, 1)), 4)
 			if len(problems) == 0 {
 				t.Fatalf("%s passed the gate", tc.name)
 			}
@@ -1507,8 +1605,10 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 // prints its stderr. The canonical scripts pass, each regressed form fails
 // lanScriptProblems on its own and the whole gate on the fixture.
 func TestCIImageDigest_LANVerifyBeforeTag(t *testing.T) {
-	if p := lanScriptProblems("push", lanPushRun, false); len(p) != 0 {
-		t.Fatalf("the canonical push fails its own gate: %s", strings.Join(p, "; "))
+	for _, family := range []string{"toolchain", "it"} {
+		if p := lanScriptProblems("push", lanPushRunFor(imageFamilies[family]), false); len(p) != 0 {
+			t.Fatalf("the canonical %s push fails its own gate: %s", family, strings.Join(p, "; "))
+		}
 	}
 	const (
 		skip    = `if ! ci_registry_skip "$CI_REGISTRY" "${REF#"$CI_REGISTRY"/}" &&`
@@ -1547,7 +1647,7 @@ func TestCIImageDigest_LANVerifyBeforeTag(t *testing.T) {
 					t.Fatalf("the fixture's %s pull has no %q: the case tests nothing", family, tc.old)
 				}
 				mutated := digestFixture[:i+j] + tc.new + digestFixture[i+j+len(tc.old):]
-				if problems, _ := digestProblems([]byte(mutated), 3); len(problems) == 0 {
+				if problems, _ := digestProblems([]byte(mutated), 4); len(problems) == 0 {
 					t.Fatalf("a %s pull with %s passed the gate", family, tc.name)
 				}
 				script := strings.Replace(strings.ReplaceAll(canon, "\n   ", "\n             "), tc.old, tc.new, 1)
