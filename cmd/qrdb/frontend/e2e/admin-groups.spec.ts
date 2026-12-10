@@ -337,6 +337,30 @@ test.describe("Admin - Group Management", () => {
     expect(group!.description).toBe("on call");
   });
 
+  test("a refused save shows a form-level alert, not a Name field error", async ({ page }) => {
+    await waitForShell(page);
+    const officerID = await seedRole(page, "officer");
+    await seedGroup(page, "guarded-roles");
+    await openGroupsView(page);
+    await openGroup(page, "guarded-roles");
+
+    await injectError(page, "GroupBinding.Update", "granting the Security Officer role is refused");
+    await roleSwitch(page, "officer").click();
+    await page.getByTestId("group-save").click();
+    const alert = page.getByTestId("group-save-error");
+    await expect(alert).toContainText("The group was not saved:");
+    await expect(alert).toContainText("granting the Security Officer role is refused");
+    // Shown once, in the form alert: the Name field carries no error.
+    await expect(page.getByText("The group was not saved:")).toHaveCount(1);
+    await expect(page.getByTestId("group-detail-sheet")).toBeVisible();
+    expect((await getGroupByName(page, "guarded-roles"))!.roleIDs).not.toContain(officerID);
+    await clearError(page, "GroupBinding.Update");
+
+    // The next save clears the alert.
+    await page.getByTestId("group-save").click();
+    await expect(page.getByTestId("group-save-error")).toHaveCount(0);
+  });
+
   test("adds then removes a member picked from the tenant's users", async ({ page }) => {
     await waitForShell(page);
     await seedGroup(page, "oncall");

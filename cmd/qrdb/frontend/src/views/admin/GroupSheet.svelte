@@ -56,6 +56,9 @@
   let rolesError = $state("");
   let nameError = $state("");
   let tenantError = $state("");
+  // A server refusal is about the whole form (a role refused by the
+  // Security Officer guard, say), not the Name field.
+  let saveError = $state("");
   let busy = $state(false);
   let confirmDelete = $state(false);
 
@@ -113,6 +116,7 @@
     const n = name.trim();
     nameError = n === "" ? "Enter a group name, unique within its tenant." : "";
     tenantError = isCreate && tenantId === "" ? "Choose the tenant the group belongs to." : "";
+    saveError = "";
     if (nameError !== "" || tenantError !== "") return;
     busy = true;
     try {
@@ -136,7 +140,7 @@
         onchanged();
       }
     } catch (err: unknown) {
-      nameError = `The group was not ${isCreate ? "created" : "saved"}: ${errorText(err)}.`;
+      saveError = `The group was not ${isCreate ? "created" : "saved"}: ${errorText(err)}.`;
       showToast("error", `${errorText(err)}.`);
     } finally {
       busy = false;
@@ -185,6 +189,9 @@
 >
   <div class="flex flex-col gap-6">
     <form id="group-form" class="flex flex-col gap-4" onsubmit={(e) => void save(e)} novalidate>
+      {#if saveError !== ""}
+        <p role="alert" class="text-sm" data-testid="group-save-error">{saveError}</p>
+      {/if}
       <Field label="Name" required error={nameError}>
         {#snippet control(c)}<TextInput
             {...c}
