@@ -304,7 +304,7 @@ RUN set -eu; \
     for i in 1 2 3; do \
         ( d="$(mktemp -d)" && cd "$d" && \
           go mod init wails-build && \
-          go get "github.com/wailsapp/wails/v2@${WAILS_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" && \
+          go get "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" && \
           go build -o /usr/local/bin/wails github.com/wailsapp/wails/v2/cmd/wails && \
           cd / && rm -rf "$d" ) && \
         wails version && \
