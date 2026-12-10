@@ -42,18 +42,24 @@ func TestWithDatabase_DoesNotGrantWithheldFamilies(t *testing.T) {
 	if _, err := scoped.PutWithLease(ctx, "k", []byte("v"), 1); !errors.As(err, &nilSvc) {
 		t.Errorf("scoped PutWithLease = %v, want *NilServiceError like the unscoped transport", err)
 	}
-	if _, err := scoped.LeaseGrant(ctx, 10); !errors.As(err, &nilSvc) {
-		t.Errorf("scoped LeaseGrant = %v, want *NilServiceError like the unscoped transport", err)
-	}
 	if len(reg.asked) != 0 {
 		t.Fatalf("a withheld family resolved through the registry: %v", reg.asked)
+	}
+
+	// Leases are not withheld once a registry is wired: every tenant's
+	// leases resolve per (tenant, database) through it (row 1729 slice 2).
+	if _, err := scoped.LeaseGrant(ctx, 10); err != nil {
+		t.Fatalf("scoped LeaseGrant: %v", err)
+	}
+	if len(reg.asked) != 1 || reg.asked[0] != "system/ledger" {
+		t.Fatalf("scoped LeaseGrant resolved %v, want [system/ledger]", reg.asked)
 	}
 
 	// A family the receiver serves is scoped.
 	if err := scoped.Put(ctx, "k", []byte("v")); err != nil {
 		t.Fatalf("scoped Put: %v", err)
 	}
-	if len(reg.asked) != 1 || reg.asked[0] != "system/ledger" {
-		t.Fatalf("scoped Put resolved %v, want [system/ledger]", reg.asked)
+	if len(reg.asked) != 2 || reg.asked[1] != "system/ledger" {
+		t.Fatalf("scoped Put resolved %v, want [system/ledger system/ledger]", reg.asked)
 	}
 }
