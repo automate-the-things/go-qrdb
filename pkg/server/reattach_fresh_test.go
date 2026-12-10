@@ -211,9 +211,9 @@ func TestReattachRaftTenants_FreshRegistryReRegisters(t *testing.T) {
 		t.Fatal("precondition: rebuilt registry must not know the tenant before reattach")
 	}
 
-	host := newRaftReattachHost(t)
+	host, mux := newRaftReattachHost(t)
 	raftReg := NewRaftBackendFactoryFromManager(
-		host, raftReattachReplicaID, raftReattachRaftAddr, reg2, mgr, reattachTestLogger())
+		host, raftReattachReplicaID, raftReattachRaftAddr, reg2, mgr, reattachTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = raftReg.CloseAll() })
 
 	// Mirror the boot sequence: RestoreVolumeTenants re-registers + unseals the

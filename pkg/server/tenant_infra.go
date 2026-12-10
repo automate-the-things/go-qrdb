@@ -234,8 +234,9 @@ type TenantInfraConfig struct {
 	// TenantShardReconciler to be built.
 	PlacementStore *placement.Store
 
-	// MultiplexLogDB, when non-nil, routes opted-in IsolationRaft shards to
-	// per-tenant-KEY WALs inside the shared host's multiplex LogDB.
+	// MultiplexLogDB routes every IsolationRaft tenant shard to a WAL under
+	// its tenant's key inside the shared host's multiplex LogDB. Without it,
+	// no tenant shard starts.
 	MultiplexLogDB *database.MultiplexLogDB
 
 	// FeatureGate, when non-nil, decides when the IsolationRaft shards on

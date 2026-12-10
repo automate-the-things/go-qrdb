@@ -61,6 +61,7 @@ func raftTenantBootConfig(t *testing.T) TenantInfraConfig {
 		t.Fatalf("SealTenant(rauto): %v", err)
 	}
 
+	host, mux := newRaftReattachHost(t)
 	return TenantInfraConfig{
 		Ctx:                  ctx,
 		BarrierReg:           reg,
@@ -68,7 +69,8 @@ func raftTenantBootConfig(t *testing.T) TenantInfraConfig {
 		TenantLookup:         svc,
 		VolumePoolConfigured: true,
 		Logger:               reattachTestLogger(),
-		Host:                 newRaftReattachHost(t),
+		Host:                 host,
+		MultiplexLogDB:       mux,
 		Manager:              mgr,
 		ReplicaID:            raftReattachReplicaID,
 		RaftAddr:             raftReattachRaftAddr,
