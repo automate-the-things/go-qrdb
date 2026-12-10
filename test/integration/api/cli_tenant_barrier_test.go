@@ -110,7 +110,7 @@ func TestCLIMultiProtocolTenantSetEntitlement(t *testing.T) {
 			// permitted.
 			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
 				"tenant", "set-entitlement", tenantID,
-				"--isolation-modes", "prefix,volume,raft",
+				"--isolation-modes", "barrier,volume,raft",
 				"--allow-dedicated-raft",
 				"--allow-volume-storage",
 				"--allow-system-managed-barrier",
@@ -130,7 +130,7 @@ func TestCLIMultiProtocolTenantSetEntitlement(t *testing.T) {
 				t.Fatalf("[%s] tenant get after broad set-entitlement: entitlements is nil", proto)
 			}
 			assertStringSliceEqual(t, info.Entitlements.AllowedIsolationModes,
-				[]string{"prefix", "volume", "raft"},
+				[]string{"barrier", "volume", "raft"},
 				fmt.Sprintf("[%s] broad AllowedIsolationModes", proto))
 			assertTrue(t, info.Entitlements.AllowDedicatedRaft,
 				fmt.Sprintf("[%s] broad AllowDedicatedRaft should be true", proto))
@@ -149,7 +149,7 @@ func TestCLIMultiProtocolTenantSetEntitlement(t *testing.T) {
 			// This must fully replace the broad entitlements set above.
 			stdout, stderr, err = execCLIWithProtocol(t, cfg, proto,
 				"tenant", "set-entitlement", tenantID,
-				"--isolation-modes", "prefix",
+				"--isolation-modes", "barrier",
 				"--allowed-barrier-modes", "passphrase",
 			)
 			if err != nil {
@@ -163,7 +163,7 @@ func TestCLIMultiProtocolTenantSetEntitlement(t *testing.T) {
 				t.Fatalf("[%s] tenant get after narrow set-entitlement: entitlements is nil", proto)
 			}
 			assertStringSliceEqual(t, info.Entitlements.AllowedIsolationModes,
-				[]string{"prefix"},
+				[]string{"barrier"},
 				fmt.Sprintf("[%s] narrow AllowedIsolationModes", proto))
 			assertFalse(t, info.Entitlements.AllowDedicatedRaft,
 				fmt.Sprintf("[%s] narrow AllowDedicatedRaft should be false (replaced, not merged)", proto))

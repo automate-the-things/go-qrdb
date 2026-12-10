@@ -53,7 +53,7 @@ func newReattachFixture(t *testing.T) (*tenant.TenantService, *seal.BarrierRegis
 
 	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, reattachTestLogger(),
 		tenant.WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes:     []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+			AllowedIsolationModes:     []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 			AllowVolumeStorage:        true,
 			AllowSystemManagedBarrier: true,
 			AllowedVolumePools:        []string{"default"},

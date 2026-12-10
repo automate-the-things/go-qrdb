@@ -26,7 +26,7 @@ import (
 // Every staged record is bound to its session's lease, so that revoking or
 // expiring the lease reclaims it (handleImportStage in mvcc_import_stage.go,
 // pebbleHandleImportStage in pkg/store). The KV engine keeps no leases -- it
-// is the file and objstore backends' engine, and lifecycle.NewLocalEngine
+// is the file and objstore backends' engine, and localengine.NewEngine
 // hands it no lessor -- so it answers exactly as those handlers answer when
 // built without a lessor: a well-formed command is refused with
 // *statemachine.ServiceNotConfiguredError naming "lease", and nothing is

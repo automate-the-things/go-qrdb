@@ -180,7 +180,7 @@ func TestScaleForTenant_NoopIdempotent(t *testing.T) {
 func TestScaleForTenant_NotDedicatedRaftDatabase(t *testing.T) {
 	t.Parallel()
 
-	// An IsolationPrefix tenant's isolation switch does not force the raft
+	// An IsolationBarrier tenant's isolation switch does not force the raft
 	// backend (unlike IsolationRaft), so the database stays on the plain
 	// (non-raft) memory backend and never gets a placement entry -- mirroring
 	// TestCreateForTenant_Replicas_NonRaftIgnored.
@@ -195,7 +195,7 @@ func TestScaleForTenant_NotDedicatedRaftDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
-	info := &tenant.TenantInfo{ID: "pf-scale", IsolationType: tenant.IsolationPrefix}
+	info := &tenant.TenantInfo{ID: "pf-scale", IsolationType: tenant.IsolationBarrier}
 	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
 	svc := NewDatabaseService(mgr,
 		WithEntitlementChecker(&mockEntitlementChecker{}),
@@ -1544,7 +1544,7 @@ func TestGetForTenant_NonRaftDatabase_ReplicasUntouchedByPlacementLookup(t *test
 	if err != nil {
 		t.Fatalf("placement.NewScheduler: %v", err)
 	}
-	info := &tenant.TenantInfo{ID: "pf-get-scale", IsolationType: tenant.IsolationPrefix}
+	info := &tenant.TenantInfo{ID: "pf-get-scale", IsolationType: tenant.IsolationBarrier}
 	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
 	svc := NewDatabaseService(mgr,
 		WithEntitlementChecker(&mockEntitlementChecker{}),

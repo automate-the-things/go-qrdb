@@ -35,7 +35,7 @@ func auditedTenants(t *testing.T, logger audit.AuditLogger, policy audit.Failure
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	svc.(tenant.StatusAuditWiring).SetStatusChangeAuditor(NewTenantStatusAudit(logger, policy))

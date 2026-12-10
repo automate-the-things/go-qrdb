@@ -27,7 +27,7 @@ func TestProvisionTenant_SO_StandardPostureTheAdminIsTheSO(t *testing.T) {
 	users := &fakeCertBindingUsers{}
 	pins := &fakeSOPINs{}
 	result, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-		TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: csr,
+		TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: csr,
 		SO: &firstboot.SOConfig{Username: "Admin", CSRPEM: csr, PIN: sealedPIN(t, "so-pin-1234")},
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},

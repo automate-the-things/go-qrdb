@@ -76,7 +76,7 @@ func TestClusteredNode_FollowersAcknowledgeAnUndoWhileServing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
 	defer cancel()
 	tenants := leader.Services().Tenant
-	if _, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	undoer, ok := tenants.(tenant.CreateUndoer)
@@ -93,7 +93,7 @@ func TestClusteredNode_FollowersAcknowledgeAnUndoWhileServing(t *testing.T) {
 	poll := time.NewTicker(clusterPollInterval)
 	defer poll.Stop()
 	for {
-		_, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+		_, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
 		if err == nil {
 			return
 		}

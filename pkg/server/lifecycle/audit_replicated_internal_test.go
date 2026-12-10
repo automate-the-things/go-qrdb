@@ -59,7 +59,7 @@ func TestNodeAuditIsolationLookup_DelegatesOnceTenantIsSet(t *testing.T) {
 	l := &nodeAuditIsolationLookup{node: n}
 
 	n.Tenant = &fakeTenantServicer{tenants: map[string]*tenant.TenantInfo{
-		"acme": {ID: "acme", IsolationType: tenant.IsolationPrefix},
+		"acme": {ID: "acme", IsolationType: tenant.IsolationBarrier},
 	}}
 
 	info, err := l.GetTenant(context.Background(), "acme")

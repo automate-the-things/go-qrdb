@@ -509,16 +509,14 @@ func fwdEmbeddedConfig(t *testing.T, n *fwdNode, i int, dataDir string, quicPort
 	cfg.Seal.Enabled = true
 	cfg.Seal.Strategy = "none"
 	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir()}}
-	cfg.Tenant.DefaultEntitlements.AllowedIsolationModes = []string{"prefix", "raft"}
+	cfg.Tenant.DefaultEntitlements.AllowedIsolationModes = []string{"barrier", "raft"}
 	cfg.Tenant.DefaultEntitlements.AllowDedicatedRaft = true
 	cfg.Tenant.DefaultEntitlements.AllowSystemManagedBarrier = true
-	cfg.Tenant.DefaultEntitlements.AllowDedicatedWAL = true
 	cfg.Tenant.DefaultEntitlements.AllowedVolumePools = []string{"default"}
 	cfg.Tenant.DefaultQuotas.MaxDatabases = -1
 	cfg.Tenant.DefaultQuotas.MaxRaftGroups = -1
 	cfg.Tenant.DefaultQuotas.MaxReplicasPerGroup = -1
 	cfg.Tenant.DefaultQuotas.MaxTotalReplicas = -1
-	cfg.Tenant.DefaultQuotas.MaxDedicatedWALGroups = -1
 	cfg.Auth.PeerAdminURLs = peerAdmin
 	cfg.Auth.ClusterTrustDomain = fwdTrustDomain
 	cfg.Server.Host = "127.0.0.1"

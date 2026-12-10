@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const (
@@ -65,13 +66,6 @@ func TestResolveBinding_IsolationByBackend(t *testing.T) {
 	}
 
 	matrix := map[tenant.IsolationType]map[BackendType]cell{
-		tenant.IsolationPrefix: {
-			BackendMemory:   local(BackendMemory, "", EncryptorNode),
-			BackendFile:     local(BackendFile, nodeRoot, EncryptorNode),
-			BackendPebble:   local(BackendPebble, nodeRoot, EncryptorNode),
-			BackendObjstore: local(BackendObjstore, nodeRoot, EncryptorNode),
-			BackendRaft:     raftCell(nodeRoot, EncryptorNode, RaftHostSystem),
-		},
 		tenant.IsolationBarrier: {
 			BackendMemory:   local(BackendMemory, "", EncryptorTenant),
 			BackendFile:     local(BackendFile, nodeRoot, EncryptorTenant),
@@ -146,28 +140,28 @@ func TestResolveBinding_Refusals(t *testing.T) {
 		{
 			name:    "raft on a standalone node",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendRaft},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    BindingNode{DataDir: bindNodeDir},
 			wantErr: &RaftBackendUnavailableError{Name: "app"},
 		},
 		{
 			name:    "replicas on pebble",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendPebble, Replicas: 3},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    raftNode,
 			wantErr: &RaftOptionsRequireRaftBackendError{Name: "app", Backend: BackendPebble, Option: "replicas"},
 		},
 		{
 			name:    "dedicated wal on file",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendFile, DedicatedWAL: true},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    raftNode,
 			wantErr: &RaftOptionsRequireRaftBackendError{Name: "app", Backend: BackendFile, Option: "dedicated_wal"},
 		},
 		{
 			name:    "cluster mode on memory",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendMemory, Raft: &DatabaseRaftConfig{ClusterMode: RaftDistributed}},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    raftNode,
 			wantErr: &RaftOptionsRequireRaftBackendError{Name: "app", Backend: BackendMemory, Option: "raft.clusterMode"},
 		},
@@ -181,7 +175,7 @@ func TestResolveBinding_Refusals(t *testing.T) {
 		{
 			name:    "state storage on pebble",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendPebble, Raft: &DatabaseRaftConfig{StateStorage: BackendFile}},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    raftNode,
 			wantErr: &RaftOptionsRequireRaftBackendError{Name: "app", Backend: BackendPebble, Option: "raft.stateStorage"},
 		},
@@ -195,7 +189,7 @@ func TestResolveBinding_Refusals(t *testing.T) {
 		{
 			name:    "etcd on pebble",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendPebble, Protocol: ProtocolConfig{Etcd: &EtcdConfig{Enabled: true}}},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    raftNode,
 			wantErr: &EtcdRequiresRaftBackendError{Name: "app", Backend: BackendPebble},
 		},
@@ -237,14 +231,14 @@ func TestResolveBinding_Refusals(t *testing.T) {
 		{
 			name:    "objstore state storage",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendRaft},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    BindingNode{DataDir: bindNodeDir, RaftMode: true, Defaults: Defaults{RaftStateStorage: BackendObjstore}},
 			wantErr: &InvalidRaftStateStorageError{Name: "app", StateStorage: BackendObjstore},
 		},
 		{
 			name:    "unknown backend",
 			cfg:     &DatabaseConfig{Name: "app", Backend: "tape"},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    raftNode,
 			wantErr: &InvalidBackendError{Backend: "tape"},
 		},
@@ -271,9 +265,9 @@ func TestResolveBinding_Refusals(t *testing.T) {
 		{
 			name:    "node without a data dir",
 			cfg:     &DatabaseConfig{Name: "app", Backend: BackendPebble},
-			tenant:  bindTenant(tenant.IsolationPrefix),
+			tenant:  bindTenant(tenant.IsolationBarrier),
 			node:    BindingNode{RaftMode: true},
-			wantErr: &BindingRootUnresolvedError{TenantID: "acme", Name: "app", Isolation: string(tenant.IsolationPrefix)},
+			wantErr: &BindingRootUnresolvedError{TenantID: "acme", Name: "app", Isolation: string(tenant.IsolationBarrier)},
 		},
 	}
 	for _, tc := range cases {
@@ -296,7 +290,7 @@ func TestResolveBinding_Refusals(t *testing.T) {
 // record left empty: the run mode picks raft or pebble (OD-3), a node default
 // overrides that, and a value the record sets is never replaced.
 func TestResolveBinding_Defaults(t *testing.T) {
-	prefix := bindTenant(tenant.IsolationPrefix)
+	prefix := bindTenant(tenant.IsolationBarrier)
 	cases := []struct {
 		name        string
 		cfg         *DatabaseConfig
@@ -381,7 +375,7 @@ func TestResolveBinding_DataDirAndBarrier(t *testing.T) {
 	node := BindingNode{DataDir: bindNodeDir, RaftMode: true}
 
 	got, err := ResolveBinding(&DatabaseConfig{Name: "app", Backend: BackendPebble, DataDir: "/data/app/"},
-		bindTenant(tenant.IsolationPrefix), node)
+		bindTenant(tenant.IsolationBarrier), node)
 	if err != nil || got.DataRoot != "/data/app" {
 		t.Fatalf("prefix explicit data dir: %+v, %v", got, err)
 	}
@@ -405,13 +399,13 @@ func TestResolveBinding_DataDirAndBarrier(t *testing.T) {
 		t.Fatalf("raft tenant dedicated WAL: %+v, %v", got, err)
 	}
 	got, err = ResolveBinding(&DatabaseConfig{Name: "app", Backend: BackendRaft, DedicatedWAL: true},
-		bindTenant(tenant.IsolationPrefix), node)
+		bindTenant(tenant.IsolationBarrier), node)
 	if err != nil || got.Raft.DedicatedWAL {
 		t.Fatalf("a dedicated WAL is a raft tenant's only: %+v, %v", got, err)
 	}
 
 	got, err = ResolveBinding(&DatabaseConfig{Name: "app", Backend: BackendRaft, Protocol: ProtocolConfig{Etcd: &EtcdConfig{Enabled: true}}},
-		bindTenant(tenant.IsolationPrefix), node)
+		bindTenant(tenant.IsolationBarrier), node)
 	if err != nil || got.Kind != BindingRaft {
 		t.Fatalf("etcd on raft: %+v, %v", got, err)
 	}
@@ -419,6 +413,50 @@ func TestResolveBinding_DataDirAndBarrier(t *testing.T) {
 
 // TestBeneathRoot pins the containment rule a tenant's explicit data_dir is
 // held to.
+// TestResolveBinding_EmptyTypeIsBarrier pins the tenant type set of row 1729:
+// a customer tenant record with no isolation type binds exactly like a
+// barrier tenant, "prefix" is no longer a type, and only the system tenant's
+// untyped record keeps the node encryptor on the system Raft host.
+func TestResolveBinding_EmptyTypeIsBarrier(t *testing.T) {
+	node := BindingNode{DataDir: bindNodeDir, RaftMode: true}
+	for _, backend := range []BackendType{BackendMemory, BackendFile, BackendPebble, BackendObjstore, BackendRaft} {
+		t.Run(string(backend), func(t *testing.T) {
+			cfg := &DatabaseConfig{Name: "app", Backend: backend}
+			barrier, err := ResolveBinding(cfg, bindTenant(tenant.IsolationBarrier), node)
+			if err != nil {
+				t.Fatalf("barrier tenant: %v", err)
+			}
+			empty, err := ResolveBinding(cfg, BindingTenant{ID: "acme"}, node)
+			if err != nil {
+				t.Fatalf("untyped tenant: %v", err)
+			}
+			if !reflect.DeepEqual(empty, barrier) {
+				t.Fatalf("untyped tenant binding = %+v, want the barrier binding %+v", empty, barrier)
+			}
+			if !empty.TenantBarrierBound() {
+				t.Fatalf("untyped tenant binding is not bound to the tenant barrier: %+v", empty)
+			}
+
+			_, err = ResolveBinding(cfg, BindingTenant{ID: "acme", Isolation: "prefix"}, node)
+			want := &InvalidTenantIsolationError{TenantID: "acme", Isolation: "prefix"}
+			if !reflect.DeepEqual(err, want) {
+				t.Fatalf("prefix tenant err = %#v, want %#v", err, want)
+			}
+
+			sys, err := ResolveBinding(cfg, BindingTenant{ID: tenantid.System}, node)
+			if err != nil {
+				t.Fatalf("system tenant: %v", err)
+			}
+			if sys.Encryptor != EncryptorNode || sys.TenantBarrierBound() {
+				t.Fatalf("system tenant binding = %+v, want the node encryptor", sys)
+			}
+			if backend == BackendRaft && sys.Raft.Host != RaftHostSystem {
+				t.Fatalf("system tenant raft host = %s, want %s", sys.Raft.Host, RaftHostSystem)
+			}
+		})
+	}
+}
+
 func TestBeneathRoot(t *testing.T) {
 	cases := []struct {
 		root, dir string
@@ -443,7 +481,7 @@ func TestBeneathRoot(t *testing.T) {
 // TestResolveBinding_RefusalsAreTyped checks the new refusals are matched by
 // errors.As, the way every transport's error table classifies them.
 func TestResolveBinding_RefusalsAreTyped(t *testing.T) {
-	_, err := ResolveBinding(&DatabaseConfig{Name: "app", Backend: BackendRaft}, bindTenant(tenant.IsolationPrefix), BindingNode{DataDir: bindNodeDir})
+	_, err := ResolveBinding(&DatabaseConfig{Name: "app", Backend: BackendRaft}, bindTenant(tenant.IsolationBarrier), BindingNode{DataDir: bindNodeDir})
 	var unavailable *RaftBackendUnavailableError
 	if !errors.As(err, &unavailable) || unavailable.Name != "app" {
 		t.Fatalf("err = %v, want *RaftBackendUnavailableError", err)

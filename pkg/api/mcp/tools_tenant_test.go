@@ -485,7 +485,7 @@ func TestHandleTenantList_Success(t *testing.T) {
 	svc.listFn = func(_ context.Context) ([]tenant.TenantInfo, error) {
 		return []tenant.TenantInfo{
 			{ID: "t1", Name: "Tenant One", IsolationType: tenant.IsolationBarrier, CreatedAt: time.Now(), UpdatedAt: time.Now()},
-			{ID: "t2", Name: "Tenant Two", IsolationType: tenant.IsolationPrefix, CreatedAt: time.Now(), UpdatedAt: time.Now()},
+			{ID: "t2", Name: "Tenant Two", IsolationType: tenant.IsolationBarrier, CreatedAt: time.Now(), UpdatedAt: time.Now()},
 		}, nil
 	}
 	handler := handleTenantList(svc, nil)
@@ -623,7 +623,7 @@ func TestHandleTenantUpdate_HasData(t *testing.T) {
 
 	req := buildCallToolRequest(t, "qrdb_tenant_update", map[string]any{
 		"id":             "acme",
-		"isolation_type": "prefix",
+		"isolation_type": "volume",
 	})
 	_, err := handler(context.Background(), req)
 	if err == nil {

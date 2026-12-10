@@ -141,7 +141,7 @@ func TestCADelegatePolicy_CLI_TenantDeleteReclaims_PerProtocol(t *testing.T) {
 	node, _, _, n := startDelegationNodeWith(t, gone...)
 	creds := make(map[string]delegationCredential, len(gone))
 	for _, id := range gone {
-		creds[id] = onboardDelegationTenantIn(t, n, id, tenant.IsolationPrefix)
+		creds[id] = onboardDelegationTenantIn(t, n, id, tenant.IsolationBarrier)
 		grantDelegationDataRole(t, n, id)
 	}
 	waitForDelegationNode(t, node, protocols)

@@ -26,7 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -98,7 +98,7 @@ func TestLocalDataPlaneCloser_ClosesBackendThenStorage(t *testing.T) {
 	t.Parallel()
 
 	stg := memory.NewStorage()
-	eng, err := lifecycle.NewLocalEngine(database.BackendMemory, stg, nil, nil)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, nil, nil)
 	require.NoError(t, err)
 	c := localDataPlaneCloser{local: backend.NewLocalBackend(eng), storage: stg}
 	require.NoError(t, c.Close())

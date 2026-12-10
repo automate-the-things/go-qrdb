@@ -82,12 +82,12 @@ type isolationPlacement struct {
 	raftHost   RaftHostScope
 }
 
-// isolationPlacements is the tenant isolation x backend composition table of
-// docs/databases/architecture.md, one row per isolation mode.
 // systemTenantPlacement places the system tenant's databases, whose record
 // carries no isolation type: the node's encryptor, the system Raft host.
 var systemTenantPlacement = isolationPlacement{tenantRoot: false, encryptor: EncryptorNode, raftHost: RaftHostSystem}
 
+// isolationPlacements is the tenant isolation x backend composition table of
+// docs/databases/architecture.md, one row per isolation mode.
 var isolationPlacements = map[tenant.IsolationType]isolationPlacement{
 	tenant.IsolationBarrier: {tenantRoot: false, encryptor: EncryptorTenant, raftHost: RaftHostSystem},
 	tenant.IsolationVolume:  {tenantRoot: true, encryptor: EncryptorTenant, raftHost: RaftHostTenant},

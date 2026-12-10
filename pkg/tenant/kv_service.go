@@ -50,7 +50,7 @@ type kvTenantService struct {
 
 	// teardownSeams carries DeleteTenant's optional dependencies. The no-seal
 	// service needs them for the same reason the barrier-backed one does:
-	// every tenant it serves is prefix-isolated, and a prefix tenant's data
+	// every tenant it serves has no barrier, and such a tenant's data
 	// is the case that stays READABLE after a delete (go-qrdb#413).
 	teardownSeams
 
@@ -95,8 +95,8 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 
 // CreateTenant creates a new tenant and persists its metadata to the KV store.
 // When isolationType is empty, IsolationBarrier is used (every tenant is
-// isolated, ruling 1897). This service runs without a seal barrier, so every tenant is
-// effectively prefix-isolated; barrier operations return ErrBarrierNotEnabled.
+// isolated, ruling 1897). This service runs without a seal barrier, so
+// barrier operations return ErrBarrierNotEnabled.
 //
 // An explicit IsolationBarrier request is rejected with
 // ErrBarrierIsolationUnavailable: the no-seal service has no barrier registry

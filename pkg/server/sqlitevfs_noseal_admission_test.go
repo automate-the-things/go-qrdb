@@ -50,9 +50,10 @@ func newNoSealTenantService(t *testing.T, isolation tenant.IsolationType) tenant
 // max_sqlite_databases on its record holds a second database.
 func TestSQLiteVFSAdmission_NoSealTenantServiceGatesCreate(t *testing.T) {
 	for name, scene := range lockScenesWith {
-		if scene.isolation == tenant.IsolationRaft {
-			// A seal-disabled node refuses a raft-isolated tenant at
-			// CreateTenant (barrier isolation needs the seal subsystem).
+		if scene.isolation == tenant.IsolationRaft || scene.isolation == tenant.IsolationBarrier {
+			// A seal-disabled node refuses a raft- or barrier-isolated
+			// tenant at CreateTenant (both need the seal subsystem); it
+			// hosts volume tenants only (owner question Q2 of plan 1729).
 			continue
 		}
 		t.Run(name, func(t *testing.T) {

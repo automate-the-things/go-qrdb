@@ -3532,7 +3532,7 @@ let authFactorSetVersion = 0;
             const info: Record<string, unknown> = {
               id: req.id,
               name: req.name,
-              isolation_type: req.isolation_type ?? "prefix",
+              isolation_type: req.isolation_type ?? "barrier",
               quotas: null,
               created_at: now,
               updated_at: now,

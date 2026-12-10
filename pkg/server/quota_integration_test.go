@@ -217,7 +217,7 @@ func TestQuotaPhase3_EndToEnd(t *testing.T) {
 	// Prefix tenant with a tight 100-byte storage limit for write enforcement.
 	store.add(&tenant.TenantInfo{
 		ID:            "acme",
-		IsolationType: tenant.IsolationPrefix,
+		IsolationType: tenant.IsolationBarrier,
 		Quotas:        &quota.Quotas{MaxStorageBytes: 100},
 	})
 	reg, acct, rec := buildQuotaStack(t, store)

@@ -36,10 +36,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -536,7 +536,7 @@ func TestNode_Unseal_CompletesBootAndServesRequests(t *testing.T) {
 // TestNewStandaloneNode_SealedBoot_RefusesOtherBackendStoreAtUnseal pins S1
 // on a sealed boot: the node store opens at unseal, so a node whose
 // storage.backend names file over a directory holding a pebble store comes
-// up sealed and its Unseal is refused with *lifecycle.StoreBackendMismatchError
+// up sealed and its Unseal is refused with *localengine.StoreBackendMismatchError
 // before a file store is created; the pebble node still unseals after.
 func TestNewStandaloneNode_SealedBoot_RefusesOtherBackendStoreAtUnseal(t *testing.T) {
 	ctx := context.Background()
@@ -557,8 +557,8 @@ func TestNewStandaloneNode_SealedBoot_RefusesOtherBackendStoreAtUnseal(t *testin
 	// success with no data plane.
 	for attempt := 1; attempt <= 2; attempt++ {
 		err = n2.Unseal(ctx, seal.MustCredentials(ctx, []byte("s1-passphrase")))
-		var mm *lifecycle.StoreBackendMismatchError
-		require.True(t, errors.As(err, &mm), "Unseal %d err = %v (%T), want *lifecycle.StoreBackendMismatchError", attempt, err, err)
+		var mm *localengine.StoreBackendMismatchError
+		require.True(t, errors.As(err, &mm), "Unseal %d err = %v (%T), want *localengine.StoreBackendMismatchError", attempt, err, err)
 		require.Equal(t, dataDir, mm.DataDir)
 		require.Equal(t, database.BackendPebble, mm.Found)
 		require.Equal(t, database.BackendFile, mm.Configured)

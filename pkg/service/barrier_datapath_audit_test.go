@@ -57,7 +57,7 @@ func TestWarnBarriersOffDataPath_WarnsForIsolatedTenantBarriers(t *testing.T) {
 	tenants := isolationLookup{
 		"vol":    tenant.IsolationVolume,
 		"raftt":  tenant.IsolationRaft,
-		"prefix": tenant.IsolationPrefix,
+		"prefix": tenant.IsolationBarrier,
 	}
 
 	WarnBarriersOffDataPath(context.Background(), dbs, tenants, logger)

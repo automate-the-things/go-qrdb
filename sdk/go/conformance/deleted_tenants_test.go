@@ -38,7 +38,7 @@ func retireThroughNode(t *testing.T, c userClients, ids ...string) time.Time {
 	ctx := boundedCtx(t)
 	before := time.Now().UTC().Truncate(time.Second)
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {
@@ -66,7 +66,7 @@ func TestListDeletedTenants_OnEveryTransport(t *testing.T) {
 				t.Fatalf("%s: a first page of two out of three carried no next page token", tk)
 			}
 			got := first.Tenants[0]
-			if got.Name != "Tenant alpha" || got.IsolationType != transport.TenantIsolationPrefix {
+			if got.Name != "Tenant alpha" || got.IsolationType != transport.TenantIsolationBarrier {
 				t.Fatalf("%s: record = %+v; want the deleted tenant's name and isolation", tk, got)
 			}
 			if got.DeletedAt.Before(before) {

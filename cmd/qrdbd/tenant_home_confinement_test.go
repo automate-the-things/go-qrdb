@@ -120,7 +120,7 @@ func newHomeFixture(t *testing.T, tc homedTenant) *homeFixture {
 	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, reattachTestLogger(),
 		tenant.WithDefaultEntitlements(&quota.Entitlements{
 			AllowedIsolationModes: []string{
-				quota.IsolationModePrefix, quota.IsolationModeBarrier,
+				quota.IsolationModeBarrier,
 				quota.IsolationModeVolume, quota.IsolationModeRaft,
 			},
 			AllowDedicatedRaft: true,

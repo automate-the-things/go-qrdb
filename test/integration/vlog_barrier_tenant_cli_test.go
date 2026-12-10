@@ -80,7 +80,6 @@ func standaloneBarrierTenantYAML(volumePoolDir string) string {
 tenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
       - barrier
     allow_volume_storage: true
     allow_system_managed_barrier: true

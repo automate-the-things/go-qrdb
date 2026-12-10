@@ -111,7 +111,7 @@ func (f *freshRegistryFixture) rebuildRegistry(t *testing.T) *seal.BarrierRegist
 // tenant credential-free, and re-attach its Host.
 func TestReattachVolumeTenants_FreshRegistryReRegisters(t *testing.T) {
 	fx, reg1, perTenantReg1 := newFreshRegistryFixture(t, &quota.Entitlements{
-		AllowedIsolationModes:     []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes:     []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
 		AllowedVolumePools:        []string{"default"},
@@ -170,7 +170,7 @@ func TestReattachVolumeTenants_FreshRegistryReRegisters(t *testing.T) {
 // database shard on the shared host.
 func TestReattachRaftTenants_FreshRegistryReRegisters(t *testing.T) {
 	fx, reg1, perTenantReg1 := newFreshRegistryFixture(t, &quota.Entitlements{
-		AllowedIsolationModes:     []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+		AllowedIsolationModes:     []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 		AllowDedicatedRaft:        true,
 		AllowSystemManagedBarrier: true,
 		AllowedVolumePools:        []string{"default"},

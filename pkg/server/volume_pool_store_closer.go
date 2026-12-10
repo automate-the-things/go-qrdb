@@ -99,6 +99,12 @@ func CloseTenantStoresForPool(ctx context.Context, allocator volume.Allocator, h
 		if cerr := hosts.CloseFenced(a.TenantID); cerr != nil {
 			errs = append(errs, cerr)
 		}
+		// The tenant's home engine and vector store are on the same pool.
+		if hosts.homes != nil {
+			if cerr := hosts.homes.FenceTenantHome(a.TenantID); cerr != nil {
+				errs = append(errs, cerr)
+			}
+		}
 	}
 	return errors.Join(errs...)
 }

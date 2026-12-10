@@ -41,7 +41,7 @@ func TestBuildSealServicesOnly_DefaultQuotasAndEntitlements(t *testing.T) {
 			MaxKeys:      1000,
 		},
 		DefaultTenantEntitlements: &quota.Entitlements{
-			AllowedIsolationModes: []string{"barrier", "prefix"},
+			AllowedIsolationModes: []string{"barrier", "volume"},
 			AllowDedicatedRaft:    true,
 			AllowVolumeStorage:    true,
 		},

@@ -61,7 +61,7 @@ func newRaftReattachFixture(t *testing.T) (*tenant.TenantService, *seal.BarrierR
 
 	raftSvc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, reattachTestLogger(),
 		tenant.WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes:     []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+			AllowedIsolationModes:     []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 			AllowDedicatedRaft:        true,
 			AllowSystemManagedBarrier: true,
 			AllowedVolumePools:        []string{"default"},

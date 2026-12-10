@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -83,7 +84,7 @@ func (e *StandaloneRaftBackendError) Error() string {
 // mode when the data directory holds a node store of a backend other than
 // storage.backend; the process exits non-zero and the store is untouched.
 // Set storage.backend to the backend the directory holds to serve it.
-type StoreBackendMismatchError = lifecycle.StoreBackendMismatchError
+type StoreBackendMismatchError = localengine.StoreBackendMismatchError
 
 // StandaloneMigrationError is returned when an in-process system
 // encryption migration is requested under mode "standalone". The

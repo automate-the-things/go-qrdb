@@ -107,7 +107,7 @@ func TestServer_DatabaseCreateChecksProvisioningPermissions(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			rec := &provisioningRecorder{}
 			tenants := &isolatedTenants{isolation: map[string]tenant.IsolationType{
-				"acme": tenant.IsolationPrefix, "vol": tenant.IsolationVolume, "rft": tenant.IsolationRaft,
+				"acme": tenant.IsolationBarrier, "vol": tenant.IsolationVolume, "rft": tenant.IsolationRaft,
 			}}
 			srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{},
 				WithDatabaseService(rec),
@@ -143,7 +143,7 @@ func TestServer_DatabaseCreateOrdinaryNeedsNoProvisioningPermission(t *testing.T
 	rec := &provisioningRecorder{}
 	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{},
 		WithDatabaseService(rec),
-		WithTenantService(&isolatedTenants{isolation: map[string]tenant.IsolationType{"acme": tenant.IsolationPrefix}}),
+		WithTenantService(&isolatedTenants{isolation: map[string]tenant.IsolationType{"acme": tenant.IsolationBarrier}}),
 		WithAuthMiddleware(authmw.New(withoutPermissions{
 			permission.DatabasesCreateRaft: true, permission.DatabasesCreateVolume: true,
 		}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))))

@@ -24,7 +24,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 )
 
 // TestCreateNodeStorage_PebbleTakesTheStorageTuning pins that the storage
@@ -75,7 +75,7 @@ func unsealedStandaloneConfig(dataDir, backend string) *qrdbconfig.Config {
 // dataDir, the way a node configured with storage.backend "file" does.
 func writeFileNodeStore(t *testing.T, dataDir string) {
 	t.Helper()
-	stg, err := lifecycle.NewLocalStorage(database.BackendFile, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendFile, dataDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(file): %v", err)
 	}
@@ -101,9 +101,9 @@ func TestNewStandaloneNode_UnrecognisedBackend_RefusesOtherBackendStore(t *testi
 	if n != nil {
 		_ = n.Close()
 	}
-	var mm *lifecycle.StoreBackendMismatchError
+	var mm *localengine.StoreBackendMismatchError
 	if !errors.As(err, &mm) {
-		t.Fatalf("err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+		t.Fatalf("err = %v (%T), want *localengine.StoreBackendMismatchError", err, err)
 	}
 	if mm.DataDir != dataDir || mm.Found != database.BackendFile || mm.Configured != database.BackendPebble {
 		t.Fatalf("mismatch = %+v, want {DataDir:%s Found:file Configured:pebble}", mm, dataDir)

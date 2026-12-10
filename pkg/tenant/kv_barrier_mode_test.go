@@ -77,7 +77,7 @@ func TestCheckBarrierModeGatesTheSystemBarrierOnQuota(t *testing.T) {
 		CheckBarrierMode(context.Context, string, seal.StrategyID) error
 	})
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -104,7 +104,7 @@ func TestCheckBarrierModeAllowsTheSystemBarrierWhenQuotaIsGranted(t *testing.T) 
 		CheckBarrierMode(context.Context, string, seal.StrategyID) error
 	})
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{SystemBarrierQuota: -1}); err != nil {
@@ -142,7 +142,7 @@ func TestCheckBarrierModeGatesDedicatedModesOnEntitlements(t *testing.T) {
 		CheckBarrierMode(context.Context, string, seal.StrategyID) error
 	})
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{

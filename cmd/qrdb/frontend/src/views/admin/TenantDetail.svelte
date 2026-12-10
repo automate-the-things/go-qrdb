@@ -26,7 +26,7 @@
     UpdateTenantQuotasRequest,
     UpdateTenantRequest,
   } from "@qrdb/sdk";
-  import { TransportError } from "@qrdb/sdk";
+  import { DEFAULT_TENANT_ISOLATION_TYPE, TransportError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { ChevronLeft, Trash2 } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -62,14 +62,9 @@
     description: string;
   }[] = [
     {
-      id: "prefix",
-      label: "prefix",
-      description: "Shared-store namespace key prefix only. No extra crypto layer.",
-    },
-    {
       id: "barrier",
       label: "barrier",
-      description: "Namespace prefix plus a per-tenant encryption barrier for IAM data.",
+      description: "The tenant's own isolated store under its own encryption barrier. The default.",
     },
     {
       id: "volume",
@@ -85,7 +80,7 @@
 
   /** Tenant info edit fields. */
   let editName: string = $state("");
-  let editIsolationType: TenantIsolationType = $state("prefix");
+  let editIsolationType: TenantIsolationType = $state(DEFAULT_TENANT_ISOLATION_TYPE);
 
   /** One row of the metadata editor. */
   interface MetadataRow {
@@ -192,7 +187,7 @@
       const response = await client.tenants.get(tenantId);
       tenant = response.tenant;
       editName = response.tenant.name;
-      editIsolationType = response.tenant.isolationType ?? "prefix";
+      editIsolationType = response.tenant.isolationType ?? DEFAULT_TENANT_ISOLATION_TYPE;
       populateQuotas(response.tenant.quotas);
       populateEntitlements(response.tenant.entitlements);
       populateDescriptive(response.tenant);
@@ -226,7 +221,7 @@
       const response = await client.tenants.update(tenantId, req);
       tenant = response.tenant;
       editName = response.tenant.name;
-      editIsolationType = response.tenant.isolationType ?? "prefix";
+      editIsolationType = response.tenant.isolationType ?? DEFAULT_TENANT_ISOLATION_TYPE;
       populateDescriptive(response.tenant);
       showToast("success", `Tenant "${tenantId}" updated.`);
     } catch (err: unknown) {
@@ -460,9 +455,7 @@
           <div>
             <span class="text-base-content/60 font-semibold">Isolation</span>
             <p>
-              {#if (tenant.isolationType ?? "prefix") === "prefix"}
-                <span class="badge badge-info badge-sm">prefix</span>
-              {:else if (tenant.isolationType ?? "prefix") === "barrier"}
+              {#if (tenant.isolationType ?? DEFAULT_TENANT_ISOLATION_TYPE) === "barrier"}
                 <span class="badge badge-secondary badge-sm">barrier</span>
               {:else if tenant.isolationType === "volume"}
                 <span class="badge badge-accent badge-sm">volume</span>
@@ -553,7 +546,7 @@
                 </span>
               </div>
             {/if}
-            {#if editIsolationType !== (tenant.isolationType ?? "prefix")}
+            {#if editIsolationType !== (tenant.isolationType ?? DEFAULT_TENANT_ISOLATION_TYPE)}
               <div class="label">
                 <span class="label-text-alt text-warning">
                   Warning: changing isolation type on a tenant with existing data will return 409 Conflict.

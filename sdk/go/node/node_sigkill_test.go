@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 )
 
 // nodeSigkillHelperEnvVar gates TestHelperProcess_StandaloneNodeBoot1Kill so
@@ -162,7 +162,7 @@ func TestNewStandaloneNode_SurvivesSIGKILLRestart(t *testing.T) {
 // TestNewStandaloneNode_RefusesOtherBackendStoreAfterSIGKILL proves S1 on
 // the state a crash leaves: a helper subprocess boots a sealed pebble node,
 // acknowledges writes and dies by SIGKILL. A restart whose storage.backend
-// names file is refused with *lifecycle.StoreBackendMismatchError before a
+// names file is refused with *localengine.StoreBackendMismatchError before a
 // file store is created, and a restart on pebble still reads every
 // acknowledged key.
 func TestNewStandaloneNode_RefusesOtherBackendStoreAfterSIGKILL(t *testing.T) {
@@ -201,8 +201,8 @@ func TestNewStandaloneNode_RefusesOtherBackendStoreAfterSIGKILL(t *testing.T) {
 			if n != nil {
 				_ = n.Close()
 			}
-			var mm *lifecycle.StoreBackendMismatchError
-			require.True(t, errors.As(err, &mm), "restart on %s: err = %v (%T), want *lifecycle.StoreBackendMismatchError", c.other, err, err)
+			var mm *localengine.StoreBackendMismatchError
+			require.True(t, errors.As(err, &mm), "restart on %s: err = %v (%T), want *localengine.StoreBackendMismatchError", c.other, err, err)
 			require.Equal(t, dataDir, mm.DataDir)
 			require.Equal(t, c.stored, mm.Found)
 			require.Equal(t, c.other, mm.Configured)

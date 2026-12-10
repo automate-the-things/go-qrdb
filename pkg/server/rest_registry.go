@@ -53,8 +53,8 @@ var errNotDedicatedDatabaseBarrier = errors.New("server: database has no dedicat
 //     pair — receives a namespace-prefixed service set so that each database's
 //     keys are physically separated under the shared Raft state machine.
 //
-// Both IsolationBarrier and IsolationPrefix modes use namespace prefixing for
-// keyspace separation. The difference is that IsolationBarrier additionally
+// IsolationBarrier uses namespace prefixing for keyspace separation, like the
+// system tenant's untyped record. IsolationBarrier additionally
 // validates the per-tenant cryptographic barrier (when the seal subsystem is
 // configured). The IsolationType name reflects what the admin is configuring
 // from their perspective.

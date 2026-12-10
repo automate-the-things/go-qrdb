@@ -83,10 +83,14 @@ type tenantCrypto struct {
 // and seals a payload for tenantID under it.
 func newTenantCrypto(t *testing.T, ctx context.Context, svc *TenantService, reg *seal.BarrierRegistry, tenantID string) *tenantCrypto {
 	t.Helper()
-	resolver, err := NewStoreResolver(kvstore.NewMemoryKVStore(), reg, svc)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
+	// Self-managed is the default: the tenant admin initializes the barrier
+	// before the tenant has data to encrypt.
+	if err := reg.InitializeTenant(ctx, tenantID, seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant(%s): %v", tenantID, err)
 	}
+	// The resolver a node builds: an isolated tenant's keyring lives in its
+	// home store, reached through the local home-store source.
+	resolver := newLocalHomedResolver(t, kvstore.NewMemoryKVStore(), reg, svc)
 	keyring, err := dek.NewKeyring(resolver, dek.WithKeyWrapRegistry(testDEKKeyWrapRegistry()))
 	if err != nil {
 		t.Fatalf("NewKeyring: %v", err)
@@ -122,7 +126,7 @@ func TestDeleteTenant_FailedTombstoneLeavesTheDEKAbleToDecrypt(t *testing.T) {
 	backend := &failingBackend{inner: seal.NewMemoryBackend()}
 	svc, reg := newTestServiceWithStore(t, backend)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	crypto := newTenantCrypto(t, ctx, svc, reg, "acme")
@@ -159,7 +163,7 @@ func TestDeleteTenant_HappyPathStillFullyRetires(t *testing.T) {
 	reclaim := &recordingReclaimer{}
 	svc.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	crypto := newTenantCrypto(t, ctx, svc, reg, "acme")
@@ -178,7 +182,7 @@ func TestDeleteTenant_HappyPathStillFullyRetires(t *testing.T) {
 		t.Error("a successful delete must retire the id")
 	}
 	var deleted *TenantDeletedError
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationBarrier, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Errorf("the retired id must be refused, got %v", err)
 	}
 	if len(reclaim.calls) != 1 {
@@ -199,7 +203,7 @@ func TestDeleteTenant_ResumeAfterAMidTeardownFailureCompletes(t *testing.T) {
 	reclaim := &recordingReclaimer{err: errStoreFault}
 	svc.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	crypto := newTenantCrypto(t, ctx, svc, reg, "acme")
@@ -241,7 +245,7 @@ func TestDeleteTenant_ErrorsSayWhatIsAlreadyIrreversible(t *testing.T) {
 	t.Run("before the fence the message claims nothing", func(t *testing.T) {
 		backend := &failingBackend{inner: seal.NewMemoryBackend()}
 		svc, _ := newTestServiceWithStore(t, backend)
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 		backend.failPut = true
@@ -262,7 +266,7 @@ func TestDeleteTenant_ErrorsSayWhatIsAlreadyIrreversible(t *testing.T) {
 	t.Run("past the fence the message names the retirement and the remedy", func(t *testing.T) {
 		svc, _ := newTestService(t)
 		svc.SetKeyspaceReclaimer(&recordingReclaimer{err: errStoreFault})
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 

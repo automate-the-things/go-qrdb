@@ -30,9 +30,8 @@ func TestTenantService_CreateTenant_RegistryDuplicateError(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a barrier tenant once successfully so the registry has it.
-	// (Barrier isolation registers a per-tenant barrier; prefix isolation
-	// would not, so the duplicate-registry branch is only reachable for
-	// barrier tenants.)
+	// (Barrier isolation registers a per-tenant barrier, so the
+	// duplicate-registry branch is reachable here.)
 	_, err := svc.CreateTenant(ctx, "reg-dup", "Reg Dup", IsolationBarrier, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("first CreateTenant: %v", err)

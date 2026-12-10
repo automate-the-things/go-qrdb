@@ -2707,7 +2707,7 @@ storage:
 tenant:
 %s  default_entitlements:
     allowed_isolation_modes:
-      - prefix
+      - barrier
       - raft
     allow_dedicated_raft: true
     allow_system_managed_barrier: true

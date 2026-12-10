@@ -132,7 +132,7 @@ func TestTenantIsolation_TenantAdminCannotChangeItsOwnPlan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("acme after a refused %s: %v", tc.name, err)
 			}
-			if got.Quotas != nil || got.Entitlements != nil || got.IsolationType != tenant.IsolationPrefix {
+			if got.Quotas != nil || got.Entitlements != nil || got.IsolationType != tenant.IsolationBarrier {
 				t.Fatalf("a refused %s changed acme's plan: %+v", tc.name, got)
 			}
 		})

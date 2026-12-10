@@ -137,7 +137,7 @@ func pgTenantServer(t *testing.T) (tenant.TenantServicer, func() (*pgx.Conn, con
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	serverTLS, clientTLS := pgMTLS(t)

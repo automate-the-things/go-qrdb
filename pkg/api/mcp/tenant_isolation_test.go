@@ -174,7 +174,7 @@ func (f *isolationFixture) unchanged(t *testing.T, id string) {
 	if err != nil {
 		t.Fatalf("%s after a refused call: %v", id, err)
 	}
-	if got.Name != id || got.Quotas != nil || got.Entitlements != nil || got.IsolationType != tenant.IsolationPrefix {
+	if got.Name != id || got.Quotas != nil || got.Entitlements != nil || got.IsolationType != tenant.IsolationBarrier {
 		t.Fatalf("a refused call changed %s: %+v", id, got)
 	}
 }

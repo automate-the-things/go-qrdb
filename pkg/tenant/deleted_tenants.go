@@ -686,7 +686,7 @@ func (s *kvTenantService) ReconcileDeletedTenants(ctx context.Context) (*Reconci
 		return nil, &ResidueReconcileError{Op: "list-tombstones", Err: err}
 	}
 	report := &ReconcileReport{Inspected: len(ids)}
-	// Nothing of a prefix tenant outlives its teardown here, so each undone
+	// Nothing of a tenant without a barrier outlives its teardown here, so each undone
 	// id is acknowledged as it is found.
 	var failed []*ResidueReconcileError
 	for _, id := range ids {

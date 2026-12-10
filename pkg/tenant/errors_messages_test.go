@@ -53,9 +53,9 @@ func TestRefusalMessagesCarryTheOffendingValue(t *testing.T) {
 			name: "isolation-type mismatch names the tenant and the type",
 			err: &DataRootIsolationTypeError{
 				TenantID:      "acme",
-				IsolationType: IsolationPrefix,
+				IsolationType: IsolationBarrier,
 			},
-			contains: []string{"acme", string(IsolationPrefix), "volume or raft"},
+			contains: []string{"acme", string(IsolationBarrier), "volume or raft"},
 		},
 	}
 

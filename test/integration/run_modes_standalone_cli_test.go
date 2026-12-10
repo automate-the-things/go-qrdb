@@ -61,7 +61,7 @@ func withStorageBackend(backend, yaml string) string {
 
 func writeStandaloneModeConfig(t *testing.T, backend, extraYAML string) string {
 	t.Helper()
-	yaml := withStorageBackend(backend, fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\ndatabases:\n  - name: \"default\"\n    backend: %q\n", backend)+extraYAML)
+	yaml := withStorageBackend(backend, fmt.Sprintf("seal:\n  enabled: true\n  strategy: passphrase\ndatabases:\n  - name: \"default\"\n    backend: %q\n", backend)+withHarnessVolumePool(t, extraYAML))
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "qrdbd.yaml")
 	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {

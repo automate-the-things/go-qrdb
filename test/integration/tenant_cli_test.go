@@ -125,13 +125,13 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 
 	tenantID := fmt.Sprintf("tlc-%s-%d", proto.name, time.Now().UnixNano())
 
-	// --- create ("prefix" isolation: always permitted, no volume pool
-	// or special entitlement needed) --------------------------------------
+	// --- create (barrier isolation, auto-unsealed: the default type, on
+	// the harness's pool and entitlement) ---------------------------------
 	adminArgs := adminCSRArgsForTenant(t, node, proto, tenantID+"-admin")
 	out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "create",
 		"--id", tenantID,
 		"--name", "Lifecycle Tenant",
-		"--isolation-type", "prefix",
+		"--isolation-type", "barrier",
 	}, adminArgs...)...)
 	if err != nil {
 		t.Fatalf("[%s] tenant create: %v\noutput: %s", proto.name, err, out)
@@ -141,7 +141,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 		t.Fatalf("[%s] decode tenant create JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
 	created := createResp.Tenant
-	if created.ID != tenantID || created.Name != "Lifecycle Tenant" || created.IsolationType != "prefix" {
+	if created.ID != tenantID || created.Name != "Lifecycle Tenant" || created.IsolationType != "barrier" {
 		t.Fatalf("[%s] tenant create result = %+v, want id=%s name=%q isolation=prefix", proto.name, created, tenantID, "Lifecycle Tenant")
 	}
 
@@ -177,7 +177,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	// CreateTenant's barrier/volume-pool provisioning side effects) -------
 	out, err = runCLIProto(t, node, proto, "--output", "json", "tenant", "update", tenantID,
 		"--name", "Renamed Tenant",
-		"--isolation-type", "prefix",
+		"--isolation-type", "barrier",
 	)
 	if err != nil {
 		t.Fatalf("[%s] tenant update: %v\noutput: %s", proto.name, err, out)
@@ -186,7 +186,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 	if jerr := json.Unmarshal([]byte(out), &updated); jerr != nil {
 		t.Fatalf("[%s] decode tenant update JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
-	if updated.Name != "Renamed Tenant" || updated.IsolationType != "prefix" {
+	if updated.Name != "Renamed Tenant" || updated.IsolationType != "barrier" {
 		t.Fatalf("[%s] tenant update = %+v, want name=%q isolation=prefix", proto.name, updated, "Renamed Tenant")
 	}
 
@@ -217,7 +217,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 
 	// --- set-entitlement -------------------------------------------------
 	out, err = runCLIProto(t, node, proto, "--output", "json", "tenant", "set-entitlement", tenantID,
-		"--isolation-modes", "prefix,barrier",
+		"--isolation-modes", "barrier,volume",
 		"--allow-dedicated-raft",
 		"--allow-volume-storage",
 		"--allow-system-managed-barrier",
@@ -231,7 +231,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 		t.Fatalf("[%s] decode tenant set-entitlement JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
 	if entUpdated.Entitlements == nil ||
-		!stringSliceEqualUnordered(entUpdated.Entitlements.AllowedIsolationModes, []string{"prefix", "barrier"}) ||
+		!stringSliceEqualUnordered(entUpdated.Entitlements.AllowedIsolationModes, []string{"barrier", "volume"}) ||
 		!entUpdated.Entitlements.AllowDedicatedRaft ||
 		!entUpdated.Entitlements.AllowVolumeStorage ||
 		!entUpdated.Entitlements.AllowSystemManagedBarrier ||
@@ -273,7 +273,10 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 // entitlements.
 func TestTenant_CLI_IsolationTypeGating_PerProtocol(t *testing.T) {
 	t.Parallel()
-	node := startMultiProtocolNode(t)
+	// No volume pool (an empty list opts out of the harness pool): the
+	// barrier refusal below is the pool-less node's behaviour until the
+	// built-in node pool lands (plan 1729, slice 0a).
+	node := startMultiProtocolNodeWithConfig(t, "mvcc", "storage:\n  volume_pools: []\n")
 
 	for _, proto := range multiProtocols {
 		proto := proto
@@ -288,14 +291,9 @@ func testTenantIsolationTypeGatingOverProtocol(t *testing.T, node *multiProtoNod
 
 	base := fmt.Sprintf("tig-%s-%d", proto.name, time.Now().UnixNano())
 
-	// prefix: always permitted (the default entitlement).
-	prefixID := base + "-prefix"
-	prefixAdminArgs := adminCSRArgsForTenant(t, node, proto, prefixID+"-admin")
-	out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "create",
-		"--id", prefixID, "--name", "Prefix Tenant", "--isolation-type", "prefix"}, prefixAdminArgs...)...)
-	if err != nil {
-		t.Fatalf("[%s] tenant create (prefix) should succeed on any node, got: %v\noutput: %s", proto.name, err, out)
-	}
+	// prefix: refused -- the type no longer exists (row #1729), whatever
+	// the node's pools and entitlements.
+	assertPrefixTenantCreateRefused(t, node, proto, base+"-prefix")
 
 	// barrier, self-managed (no --barrier-auto-unseal): denied -- NOT for an
 	// entitlement reason (registerDedicatedBarrier's self-managed path is
@@ -310,7 +308,7 @@ func testTenantIsolationTypeGatingOverProtocol(t *testing.T, node *multiProtoNod
 	// configured volume pool at the infrastructure level.
 	barrierID := base + "-barrier"
 	barrierAdminArgs, _ := adminBYOCArgsForTenant(t, barrierID, barrierID+"-admin")
-	out, err = runCLIProto(t, node, proto, append([]string{"tenant", "create",
+	out, err := runCLIProto(t, node, proto, append([]string{"tenant", "create",
 		"--id", barrierID, "--name", "Barrier Tenant", "--isolation-type", "barrier"}, barrierAdminArgs...)...)
 	if err == nil {
 		t.Fatalf("[%s] tenant create (barrier, self-managed) should be denied without a configured volume pool, got: %s", proto.name, out)
@@ -334,7 +332,7 @@ func testTenantIsolationTypeGatingOverProtocol(t *testing.T, node *multiProtoNod
 		t.Fatalf("[%s] tenant create (barrier, auto-unseal) error should mention entitlement, got: %s", proto.name, out)
 	}
 
-	// volume: denied -- AllowedIsolationModes defaults to [prefix] only,
+	// volume: denied -- AllowedIsolationModes defaults to [barrier] only,
 	// and this node has no configured volume pool either.
 	volumeID := base + "-volume"
 	volumeAdminArgs, _ := adminBYOCArgsForTenant(t, volumeID, volumeID+"-admin")
@@ -458,7 +456,6 @@ storage:
 tenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
       - barrier
       - volume
       - raft
@@ -736,7 +733,7 @@ func testTenantDescriptiveFieldsOverProtocol(t *testing.T, node *multiProtoNode,
 	tenantID := fmt.Sprintf("tdf-%s-%d", proto.name, time.Now().UnixNano())
 	adminArgs := adminCSRArgsForTenant(t, node, proto, tenantID+"-admin")
 	if out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "create",
-		"--id", tenantID, "--name", "Descriptive Tenant", "--isolation-type", "prefix",
+		"--id", tenantID, "--name", "Descriptive Tenant", "--isolation-type", "barrier",
 	}, adminArgs...)...); err != nil {
 		t.Fatalf("[%s] tenant create: %v\noutput: %s", proto.name, err, out)
 	}
@@ -820,8 +817,8 @@ func TestTenant_CLI_DescriptiveFieldsConfined_PerProtocol(t *testing.T) {
 	const tenantID = "tdc-acme"
 	const foreignTenantID = "tdc-globex"
 	const foreignDesc = "Globex production"
-	createTenant(t, node, multiProtocols[0], tenantID, "Descriptive Confined Tenant", "prefix", false)
-	createTenant(t, node, multiProtocols[0], foreignTenantID, "Foreign Descriptive Tenant", "prefix", false)
+	createTenant(t, node, multiProtocols[0], tenantID, "Descriptive Confined Tenant", "barrier", true)
+	createTenant(t, node, multiProtocols[0], foreignTenantID, "Foreign Descriptive Tenant", "barrier", true)
 	if out, err := runCLIProto(t, node, multiProtocols[0], "tenant", "update", foreignTenantID,
 		"--description", foreignDesc, "--metadata", "owner=globex"); err != nil {
 		t.Fatalf("seeding the foreign tenant's descriptive fields: %v\noutput: %s", err, out)

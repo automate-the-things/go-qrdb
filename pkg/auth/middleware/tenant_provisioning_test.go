@@ -3,11 +3,10 @@ package middleware
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // TestTenantStatus_ProvisioningRefusedByAuth: a tenant whose create has
@@ -21,10 +20,9 @@ func TestTenantStatus_ProvisioningRefusedByAuth(t *testing.T) {
 	for _, c := range statusCredentials() {
 		t.Run(c.name, func(t *testing.T) {
 			// The credentials name acme; acme is the tenant created here.
-			tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
-			if err != nil {
-				t.Fatalf("NewKVTenantService: %v", err)
-			}
+			// Every tenant is isolated (ruling 1897): acme is a barrier
+			// tenant on the seal-backed tenant service.
+			tenants, _ := tenanttest.Service(t)
 			m := c.m(tenants)
 			acmeCtx := c.ctx(t, "acme")
 
@@ -39,7 +37,7 @@ func TestTenantStatus_ProvisioningRefusedByAuth(t *testing.T) {
 				_, _, inWindow = m.Authenticate(acmeCtx)
 				return nil
 			})
-			info, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenant.WithFirstAdmin(binder))
+			info, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationBarrier, tenant.WithFirstAdmin(binder))
 			if err != nil {
 				t.Fatalf("CreateTenant(acme): %v", err)
 			}

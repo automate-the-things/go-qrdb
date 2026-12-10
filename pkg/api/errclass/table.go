@@ -47,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -167,6 +168,12 @@ var dominantRules = []rule{
 	// The node holding a single-node database did not serve a request
 	// forwarded to it: retryable once the owner is back.
 	as(&database.BindingOwnerUnavailableError{}, Unavailable),
+	// Every open tenant home engine on the node is busy at
+	// storage.tenant_homes.max_open: back off and retry once one goes idle.
+	// Dominant, because the open is met inside whatever data-plane call
+	// resolved the tenant's home, and that wrapper would otherwise claim it
+	// as a server fault.
+	as(&localengine.HomeEnginesExhaustedError{MaxOpen: 1}, ResourceExhausted),
 	// A placement record names a path for a replica: refused, never opened;
 	// the database must be dropped and re-created.
 	as(&placement.ReplicaDataRootError{}, FailedPrecondition),

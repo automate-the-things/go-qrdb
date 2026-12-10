@@ -17,8 +17,8 @@
  * TenantManager barrier-form guards.
  *
  * Regression guards for the per-tenant barrier UI:
- *   - Create Tenant defaults the isolation type to "prefix" (works without a
- *     configured volume pool; barrier isolation requires storage.volume_pools).
+ *   - Create Tenant offers exactly barrier, volume and raft (there is no
+ *     shared-store "prefix" type) and defaults to barrier, as the server does.
  *   - The Initialize Barrier form offers a strategy selector (none/passphrase/
  *     shamir) per the platform architecture, defaulting to passphrase. The
  *     passphrase strategy collects + confirms a passphrase (the form previously
@@ -45,7 +45,7 @@ async function navigateToTenants(page: Page): Promise<void> {
 test.describe("Admin - Tenant barrier form", () => {
   test.use({ mockState: secondLaunchEmbeddedState });
 
-  test("Create Tenant defaults isolation type to prefix", async ({ page }) => {
+  test("Create Tenant offers barrier, volume and raft, barrier by default", async ({ page }) => {
     await navigateToTenants(page);
     const main = page.locator("main");
 
@@ -54,8 +54,14 @@ test.describe("Admin - Tenant barrier form", () => {
       timeout: LOAD_TIMEOUT,
     });
 
-    // The isolation <select> must default to the pool-free "prefix" strategy.
-    await expect(main.locator("select")).toHaveValue("prefix");
+    // The isolation <select> offers the three isolated types and no other,
+    // and defaults to barrier.
+    const select = main.locator("#tenant-isolation");
+    await expect(select).toHaveValue("barrier");
+    const values = await select
+      .locator("option")
+      .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+    expect(values).toEqual(["barrier", "volume", "raft"]);
   });
 
   test("Initialize Barrier form offers a strategy selector; fields adapt per strategy", async ({

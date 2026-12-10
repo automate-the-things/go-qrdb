@@ -110,7 +110,7 @@ const (
 
 // resolvedIdentityCounter counts a tenant's user and role records in the
 // store a StoreResolver gives its IAM data: the confined "{tenant}/" view
-// for a prefix tenant, the home store for an isolated one.
+// for a tenant without a barrier, the home store for an isolated one.
 type resolvedIdentityCounter struct {
 	resolver StoreResolver
 }

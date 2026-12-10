@@ -147,7 +147,7 @@ func (c *Config) EffectiveCapabilities() capabilities.Capabilities {
 		// daemon's gated registry serve it would make the capability report
 		// the lie instead of the gate.
 		//
-		// Every local backend composes the MVCC engine (lifecycle.NewLocalEngine).
+		// Every local backend composes the MVCC engine (localengine.NewEngine).
 		Transaction: true,
 
 		// The coordination families are served in EVERY mode too

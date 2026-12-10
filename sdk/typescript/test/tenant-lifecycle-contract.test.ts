@@ -67,7 +67,7 @@ function installTenantBinding(binding: Record<string, BindingFn>): void {
 const wireTenant = {
     id: 'acme',
     name: 'Acme',
-    isolation_type: 'prefix',
+    isolation_type: 'barrier',
     status: 'suspended',
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-05T00:00:00Z',

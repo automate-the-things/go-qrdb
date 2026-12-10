@@ -24,7 +24,7 @@ describe('WailsClient tenants.update', () => {
         installTenantBinding({ Update });
 
         await new WailsClient().tenants.update('t1', {
-            isolationType: 'prefix',
+            isolationType: 'barrier',
             description: 'Billing tenant',
             metadata: { costCenter: 'cc-1', cost_center: 'cc-2' },
         });
@@ -32,7 +32,7 @@ describe('WailsClient tenants.update', () => {
         expect(Update).toHaveBeenCalledTimes(1);
         expect(Update.mock.calls[0][0]).toBe('t1');
         expect(Update.mock.calls[0][1]).toEqual({
-            isolation_type: 'prefix',
+            isolation_type: 'barrier',
             description: 'Billing tenant',
             metadata: { costCenter: 'cc-1', cost_center: 'cc-2' },
         });
@@ -54,7 +54,7 @@ describe('WailsClient tenants.update', () => {
         const Update = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({
             tenant: {
                 id: 't1',
-                isolation_type: 'prefix',
+                isolation_type: 'barrier',
                 description: 'd',
                 metadata: { cost_center: 'cc-2', costCenter: 'cc-1' },
             },
@@ -63,7 +63,7 @@ describe('WailsClient tenants.update', () => {
 
         const resp = await new WailsClient().tenants.update('t1', { description: 'd' });
 
-        expect(resp.tenant.isolationType).toBe('prefix');
+        expect(resp.tenant.isolationType).toBe('barrier');
         expect(resp.tenant.description).toBe('d');
         expect(resp.tenant.metadata).toEqual({ cost_center: 'cc-2', costCenter: 'cc-1' });
     });

@@ -87,7 +87,7 @@ type HomeRetirer interface {
 //
 // It is embedded in BOTH tenant services so a node behaves identically
 // whether or not the seal subsystem is enabled. Keyspace isolation is not a
-// property of encryption -- a node with seal off still has prefix tenants,
+// property of encryption -- a node with seal off still has tenants without a barrier,
 // and they are exactly the tenants whose data stays READABLE after a delete
 // -- so a teardown that only worked on the encrypted service would miss the
 // case go-qrdb#413 is about.

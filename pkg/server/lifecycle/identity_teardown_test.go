@@ -90,7 +90,7 @@ func TestWireIdentityTeardown_TenantDeletedReachesThePlatformTrail(t *testing.T)
 	}
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin-7", TenantID: tenantid.System})
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	home, err := resolver.Resolve(ctx, "acme")

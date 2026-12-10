@@ -29,7 +29,7 @@ import (
 // raftEntitlements permits raft isolation and the dedicated-raft feature.
 func raftEntitlements() *quota.Entitlements {
 	return &quota.Entitlements{
-		AllowedIsolationModes: []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+		AllowedIsolationModes: []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 		AllowDedicatedRaft:    true,
 		AllowedVolumePools:    []string{"default"},
 	}
@@ -183,7 +183,7 @@ func TestCreateTenant_Raft_SystemManaged_AutoUnsealed(t *testing.T) {
 	// authority for the wrapped tenant DEK).
 	svc, err := NewTenantService(store, reg, testLogger(),
 		WithDefaultEntitlements(&quota.Entitlements{
-			AllowedIsolationModes:     []string{quota.IsolationModePrefix, quota.IsolationModeRaft},
+			AllowedIsolationModes:     []string{quota.IsolationModeBarrier, quota.IsolationModeRaft},
 			AllowDedicatedRaft:        true,
 			AllowSystemManagedBarrier: true,
 			AllowedVolumePools:        []string{"default"},

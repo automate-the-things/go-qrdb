@@ -78,7 +78,7 @@ func createPostureTenant(t *testing.T, n *multiProtoNode, proto multiProtocol, p
 	}
 	outDir := t.TempDir()
 	if out, err := runCLIProto(t, n, proto, "tenant", "create",
-		"--id", id, "--name", id, "--isolation-type", "prefix",
+		"--id", id, "--name", id, "--isolation-type", "barrier",
 		"--admin-username", id+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
 		"--so-username", soName, "--so-csr", filepath.Join(soCSR, "csr.pem"), "--so-pin-file", pinFile(t, "so-pin-1234"),
 		"--out", outDir,
@@ -111,7 +111,7 @@ func createPostureTenantWithoutSO(t *testing.T, n *multiProtoNode, proto multiPr
 	adminCSR := tenantSOCSR(t, n, proto, id+"-admin")
 	outDir := t.TempDir()
 	if out, err := runCLIProto(t, n, proto, "tenant", "create",
-		"--id", id, "--name", id, "--isolation-type", "prefix",
+		"--id", id, "--name", id, "--isolation-type", "barrier",
 		"--admin-username", id+"-admin", "--admin-csr", filepath.Join(adminCSR, "csr.pem"),
 		"--out", outDir,
 	); err != nil {

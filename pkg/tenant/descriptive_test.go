@@ -39,7 +39,7 @@ func TestUpdateTenant_DescriptiveSetReplaceClear(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, _ := fx.new(t)
 			ctx := context.Background()
-			if _, err := svc.CreateTenant(ctx, "t-desc", "Desc", "", testFirstAdmin()); err != nil {
+			if _, err := svc.CreateTenant(ctx, "t-desc", "Desc", isolationFor(svc), testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 
@@ -98,7 +98,7 @@ func TestUpdateTenant_DescriptiveRecordWithoutFieldsDecodes(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, put := fx.new(t)
 			ctx := context.Background()
-			old := []byte(`{"id":"t-old","name":"Old","isolation_type":"prefix","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}`)
+			old := []byte(`{"id":"t-old","name":"Old","isolation_type":"barrier","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}`)
 			if err := put(ctx, metadataPrefix+"t-old", old); err != nil {
 				t.Fatalf("put old record: %v", err)
 			}
@@ -148,7 +148,7 @@ func TestUpdateTenant_DescriptiveLimitsRefused(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, _ := fx.new(t)
 			ctx := context.Background()
-			if _, err := svc.CreateTenant(ctx, "t-lim", "Lim", "", testFirstAdmin()); err != nil {
+			if _, err := svc.CreateTenant(ctx, "t-lim", "Lim", isolationFor(svc), testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			for _, tc := range cases {

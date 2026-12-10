@@ -31,7 +31,7 @@ import (
 func restartedAutoUnsealVolumeTenant(t *testing.T, id string) (*freshRegistryFixture, TenantInfraConfig) {
 	t.Helper()
 	fx, _, perTenantReg1 := newFreshRegistryFixture(t, &quota.Entitlements{
-		AllowedIsolationModes:     []string{quota.IsolationModePrefix, quota.IsolationModeVolume},
+		AllowedIsolationModes:     []string{quota.IsolationModeBarrier, quota.IsolationModeVolume},
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
 		AllowedVolumePools:        []string{"default"},

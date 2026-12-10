@@ -53,7 +53,7 @@ func TestTenantDescriptiveFields_RoundTripOnEveryTransport(t *testing.T) {
 			// the shape a platform composer's tenant management takes.
 			c := bootCell(t, tk, permission.TenantsRead, permission.TenantsUpdate,
 				permission.TenantsReadCross, permission.TenantsUpdateCross)
-			if _, err := c.node.Services().Tenant.CreateTenant(boundedCtx(t), id, "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+			if _, err := c.node.Services().Tenant.CreateTenant(boundedCtx(t), id, "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant(%s): %v", id, err)
 			}
 			ctx := c.callerCtx(t, tk)

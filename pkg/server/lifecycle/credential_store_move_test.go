@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -70,7 +71,7 @@ func TestBuildServices_FallbackCredentialsMoveToTheDataPlane(t *testing.T) {
 
 	dataDir := t.TempDir()
 	enc := atrest.New(barrier)
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendPebble, dataDir, enc, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}

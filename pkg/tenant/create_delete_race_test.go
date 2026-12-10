@@ -90,7 +90,7 @@ func TestCreateTenant_RefusedWhenADeleteRetiresTheIdMidCreate(t *testing.T) {
 	store := &interleaveOnCommit{MemoryBackend: seal.NewMemoryBackend(), before: retire(t, "acme")}
 	svc, _ := newTestServiceWithStore(t, store)
 
-	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin())
 	var deleted *TenantDeletedError
 	if !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant = %v; want *TenantDeletedError", err)
@@ -105,7 +105,7 @@ func TestCreateTenant_RefusedWhenADeleteRetiresTheIdMidCreate(t *testing.T) {
 // half: two creates of one id, the second committing after the first. The
 // loser is refused and the winner's record is untouched.
 func TestCreateTenant_RefusedWhenAnotherCreateWinsTheIdMidCreate(t *testing.T) {
-	winner := []byte(`{"id":"acme","name":"Winner","isolation_type":"prefix"}`)
+	winner := []byte(`{"id":"acme","name":"Winner","isolation_type":"barrier"}`)
 	store := &interleaveOnCommit{
 		MemoryBackend: seal.NewMemoryBackend(),
 		before: func(ctx context.Context, s *seal.MemoryBackend) {
@@ -116,7 +116,7 @@ func TestCreateTenant_RefusedWhenAnotherCreateWinsTheIdMidCreate(t *testing.T) {
 	}
 	svc, _ := newTestServiceWithStore(t, store)
 
-	_, err := svc.CreateTenant(context.Background(), "acme", "Loser", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(context.Background(), "acme", "Loser", IsolationBarrier, testFirstAdmin())
 	if !errors.Is(err, ErrTenantAlreadyExists) {
 		t.Fatalf("CreateTenant = %v; want ErrTenantAlreadyExists", err)
 	}
@@ -179,7 +179,7 @@ func TestCreateTenant_ConcurrentCreatesHaveOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
+			_, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin())
 			switch {
 			case err == nil:
 				mu.Lock()
@@ -209,7 +209,7 @@ func TestCreateTenant_ConcurrentCreateAndDeleteNeverResurrect(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		store := seal.NewMemoryBackend()
 		svc, _ := newTestServiceWithStore(t, store)
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 			t.Fatalf("seed CreateTenant: %v", err)
 		}
 		var (
@@ -221,7 +221,7 @@ func TestCreateTenant_ConcurrentCreateAndDeleteNeverResurrect(t *testing.T) {
 		go func() { defer wg.Done(); deleteErr = svc.DeleteTenant(ctx, "acme") }()
 		go func() {
 			defer wg.Done()
-			_, createErr = svc.CreateTenant(ctx, "acme", "Acme again", IsolationPrefix, testFirstAdmin())
+			_, createErr = svc.CreateTenant(ctx, "acme", "Acme again", IsolationBarrier, testFirstAdmin())
 		}()
 		wg.Wait()
 
@@ -267,7 +267,7 @@ func TestKVCreateTenant_RefusedWhenADeleteRetiresTheIdMidCreate(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 
-	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err = svc.CreateTenant(context.Background(), "acme", "Acme", IsolationVolume, testFirstAdmin())
 	var deleted *TenantDeletedError
 	if !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant = %v; want *TenantDeletedError", err)
@@ -317,7 +317,7 @@ func TestKVCreateTenant_RefusesAStoreThatCannotCommitAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); !errors.Is(err, ErrTenantStoreNotAtomic) {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationBarrier, testFirstAdmin()); !errors.Is(err, ErrTenantStoreNotAtomic) {
 		t.Fatalf("CreateTenant = %v; want ErrTenantStoreNotAtomic", err)
 	}
 }

@@ -71,7 +71,7 @@ func seedJoinTokenFixtures(t *testing.T, n *node.Node, callerTenant, roleName st
 	svc := n.Services()
 	ctx := boundedCtx(t)
 	if callerTenant != tenantid.System {
-		if _, err := svc.Tenant.CreateTenant(ctx, callerTenant, "Tenant "+callerTenant, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := svc.Tenant.CreateTenant(ctx, callerTenant, "Tenant "+callerTenant, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", callerTenant, err)
 		}
 	}
@@ -256,7 +256,7 @@ func bootJoinTokenCellWithExplicitGrant(t *testing.T, tk transportKind, callerTe
 	return bootCellAs(t, tk, callerTenant, nil, func(n *node.Node) {
 		svc := n.Services()
 		ctx := boundedCtx(t)
-		if _, err := svc.Tenant.CreateTenant(ctx, callerTenant, "Tenant "+callerTenant, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := svc.Tenant.CreateTenant(ctx, callerTenant, "Tenant "+callerTenant, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", callerTenant, err)
 		}
 		ctx = tenant.WithTenantID(ctx, callerTenant)

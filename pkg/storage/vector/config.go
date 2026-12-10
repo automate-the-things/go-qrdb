@@ -32,6 +32,17 @@ type Config struct {
 	// CacheSize is the size of the block cache (default: 512MB)
 	CacheSize int64
 
+	// Cache, when set, is a block cache shared with other stores (the
+	// node-wide cache tenant homes read through); CacheSize is then ignored.
+	// The store takes its own reference at open and drops it at close; the
+	// owner releases its reference (Unref) after every store over it closed.
+	Cache *pebble.Cache `json:"-" yaml:"-"`
+
+	// MaxOpenFiles caps the table files the store keeps open; zero means
+	// 1000. A tenant's vector store runs with a small cap so a node's open
+	// homes stay within its file limit.
+	MaxOpenFiles int `json:"-" yaml:"-"`
+
 	// MaxConcurrentCompactions limits compaction parallelism (default: 2)
 	MaxConcurrentCompactions int
 
@@ -141,7 +152,14 @@ func (c *Config) WithDefaults() *Config {
 
 // ToPebbleOptions converts the config to PebbleDB options.
 func (c *Config) ToPebbleOptions() *pebble.Options {
-	cache := pebble.NewCache(c.CacheSize)
+	cache := c.Cache
+	if cache == nil {
+		cache = pebble.NewCache(c.CacheSize)
+	}
+	maxOpenFiles := c.MaxOpenFiles
+	if maxOpenFiles <= 0 {
+		maxOpenFiles = 1000
+	}
 	opts := &pebble.Options{
 		Cache:                  cache,
 		MemTableSize:           uint64(c.MemTableSize), //nolint:gosec // G115: Safe conversion - memtable size from config
@@ -149,7 +167,7 @@ func (c *Config) ToPebbleOptions() *pebble.Options {
 		DisableWAL:             false,
 		ErrorIfExists:          false,
 		BytesPerSync:           512 << 10, // 512KB
-		MaxOpenFiles:           1000,
+		MaxOpenFiles:           maxOpenFiles,
 		L0CompactionThreshold:  4,
 		L0StopWritesThreshold:  12,
 		LBaseMaxBytes:          64 << 20,  // 64MB

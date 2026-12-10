@@ -17,8 +17,8 @@
 // a data directory and the backend each one means, the read-only scan of
 // those roots, the check that a configured path stays out of another
 // backend's root, and the snapshot that undoes what a refused open created.
-// It is internal: the public contract is lifecycle.CheckNodeStoreBackend and
-// lifecycle.StoreBackendMismatchError (row 923, group 1).
+// It is internal: the public contract is localengine.CheckNodeStoreBackend and
+// localengine.StoreBackendMismatchError (row 923, group 1).
 package nodestore
 
 import (

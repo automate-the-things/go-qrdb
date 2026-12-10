@@ -16,7 +16,10 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"time"
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
@@ -213,4 +216,111 @@ func BuildNodeReport(ctx context.Context, nodeID string, rows []OpenedVolumePool
 		pools[row.Name] = volume.PoolOnNode{Mapped: true, Usage: usage, Health: health}
 	}
 	return volume.NodeReport{NodeID: nodeID, Pools: pools}
+}
+
+// NodePoolName is the name of the built-in volume pool a node serves when
+// storage.volume_pools names none. Every tenant's data root is placed in a
+// pool, so a node with no configured pool still has one: this.
+const NodePoolName = "node"
+
+// NodePoolDir is the directory, under the node's data_dir, the built-in
+// pool maps to.
+const NodePoolDir = "tenants"
+
+// nodePoolProvider is the provider the built-in pool is opened with and
+// recorded under in the replicated catalog.
+const nodePoolProvider = "dir"
+
+// NodePoolDirError reports that the built-in pool's directory could not be
+// resolved or created.
+type NodePoolDirError struct {
+	Path string
+	Err  error
+}
+
+func (e *NodePoolDirError) Error() string {
+	return "volume pool " + NodePoolName + ": directory " + e.Path + ": " + e.Err.Error()
+}
+
+func (e *NodePoolDirError) Unwrap() error { return e.Err }
+
+// NodeVolumePools returns the pools this node serves: the configured pools,
+// unchanged, when storage.volume_pools names any; otherwise the built-in
+// pool NodePoolName (provider "dir") at <dataDir>/NodePoolDir, created with
+// mode 0700 if absent. A node with no data directory (a memory node without
+// one) has nowhere to put a pool and gets the configured list (empty).
+func NodeVolumePools(dataDir string, configured []qrdbconfig.VolumePoolConfig) ([]qrdbconfig.VolumePoolConfig, error) {
+	if len(configured) > 0 || dataDir == "" {
+		return configured, nil
+	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, &NodePoolDirError{Path: dataDir, Err: err}
+	}
+	root := filepath.Join(abs, NodePoolDir)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, &NodePoolDirError{Path: root, Err: err}
+	}
+	// The "dir" provider refuses a path that is not canonical; resolve any
+	// symlink in the data directory's own path (e.g. a /tmp alias) here.
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, &NodePoolDirError{Path: root, Err: err}
+	}
+	return []qrdbconfig.VolumePoolConfig{{Name: NodePoolName, Provider: nodePoolProvider, Path: resolved}}, nil
+}
+
+// NodePoolCatalog is the part of the replicated volume catalog
+// EnsureNodePool writes through; *volume.Catalog satisfies it.
+type NodePoolCatalog interface {
+	CreatePool(ctx context.Context, req volume.CreatePoolRequest) (*volume.Pool, error)
+}
+
+// EnsureNodePool records the built-in pool in the replicated catalog, once:
+// an existing record (written by this node at an earlier boot, or by another
+// node of the cluster) is kept as it is. Call it only on a node serving the
+// built-in pool (NodeVolumePools returned it), after the catalog is attached.
+func EnsureNodePool(ctx context.Context, catalog NodePoolCatalog) error {
+	_, err := catalog.CreatePool(ctx, volume.CreatePoolRequest{
+		Name:        NodePoolName,
+		Provider:    nodePoolProvider,
+		Description: "built-in pool: <data_dir>/" + NodePoolDir + " on every node",
+	})
+	var exists *volume.PoolAlreadyExistsError
+	if err != nil && !errors.As(err, &exists) {
+		return err
+	}
+	return nil
+}
+
+// RecordNodePool runs EnsureNodePool until it succeeds or ctx ends. The
+// catalog is attached before the system shard is sure to have a leader, so
+// the first writes can fail; it retries with a backoff capped at 5s. It
+// returns ctx's error when ctx ends first.
+func RecordNodePool(ctx context.Context, catalog NodePoolCatalog, logger *slog.Logger) error {
+	wait := 100 * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		err := EnsureNodePool(ctx, catalog)
+		if err == nil {
+			return nil
+		}
+		if logger != nil {
+			level := slog.LevelDebug
+			if attempt == 1 {
+				level = slog.LevelWarn
+			}
+			logger.Log(ctx, level, "volume pool: built-in pool not yet recorded in the catalog; retrying",
+				slog.String("pool", NodePoolName), slog.Int("attempt", attempt), slog.Any("error", err))
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if wait < 5*time.Second {
+			wait *= 2
+		}
+	}
 }

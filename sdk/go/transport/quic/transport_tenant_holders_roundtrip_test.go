@@ -469,7 +469,7 @@ func TestQUICRoundTrip_UpdateTenantEntitlements_ForwardsEveryField(t *testing.T)
 	ctx := context.Background()
 
 	want := transport.TenantEntitlements{
-		AllowedIsolationModes: []string{"prefix", "volume"}, AllowDedicatedRaft: true, AllowVolumeStorage: true,
+		AllowedIsolationModes: []string{"barrier", "volume"}, AllowDedicatedRaft: true, AllowVolumeStorage: true,
 		AllowSystemManagedBarrier: true, AllowedBarrierModes: []string{"shamir"},
 		AllowSQLiteVFS: true, AllowedVolumePools: []string{"fast", "bulk"},
 	}

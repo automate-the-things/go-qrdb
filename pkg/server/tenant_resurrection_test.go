@@ -77,6 +77,7 @@ type tenantFixture struct {
 	root     service.KVServicer
 	index    service.IndexServicer
 	tenants  *tenant.TenantService
+	barriers *seal.BarrierRegistry
 	registry restKVResolver
 }
 
@@ -98,7 +99,7 @@ func newTenantFixture(t *testing.T, wireTeardown bool) *tenantFixture {
 	root := service.NewKVService(host, shard.ShardKV)
 	idx := service.NewIndexService(host, shard.ShardKV)
 
-	svc, _ := newAllIsolationTenantService(t)
+	svc, barriers := newAllIsolationTenantService(t)
 	if wireTeardown {
 		svc.SetKeyspaceReclaimer(service.NewKeyspaceReclaimService(
 			service.ReclaimTarget{KV: root, Index: idx}))
@@ -108,7 +109,7 @@ func newTenantFixture(t *testing.T, wireTeardown bool) *tenantFixture {
 	dbReg.Register("system", &DatabaseServices{Name: "system", KV: root, Index: idx})
 	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(svc))
 
-	return &tenantFixture{root: root, index: idx, tenants: svc, registry: reg}
+	return &tenantFixture{root: root, index: idx, tenants: svc, barriers: barriers, registry: reg}
 }
 
 // newAllIsolationTenantService builds a TenantService over a pooled barrier
@@ -135,7 +136,7 @@ func newAllIsolationTenantService(t *testing.T) (*tenant.TenantService, *seal.Ba
 	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, reattachTestLogger(),
 		tenant.WithDefaultEntitlements(&quota.Entitlements{
 			AllowedIsolationModes: []string{
-				quota.IsolationModePrefix,
+				quota.IsolationModeBarrier,
 				quota.IsolationModeVolume,
 				quota.IsolationModeRaft,
 			},
@@ -229,7 +230,7 @@ func TestTenantDelete_PrefixIdIsRetired(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	written := f.populate(ctx, t, "acme")
@@ -247,7 +248,7 @@ func TestTenantDelete_PrefixIdIsRetired(t *testing.T) {
 	}
 
 	var deleted *tenant.TenantDeletedError
-	_, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+	_, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationBarrier, tenanttest.FirstAdmin())
 	if !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted tenant id must be refused, got %v", err)
 	}
@@ -268,7 +269,7 @@ func TestTenantDelete_UnreclaimedKeyspaceIsStillUnreachable(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, false)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	f.populate(ctx, t, "acme")
@@ -281,7 +282,7 @@ func TestTenantDelete_UnreclaimedKeyspaceIsStillUnreachable(t *testing.T) {
 			"this test is measuring the tombstone, not the reclamation")
 	}
 	var deleted *tenant.TenantDeletedError
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationPrefix, tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme Two", tenant.IsolationBarrier, tenanttest.FirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("the id must be refused even when the bytes remain, got %v", err)
 	}
 }
@@ -296,7 +297,7 @@ func TestTenantDelete_ReclamationIsScopedToTheTenant(t *testing.T) {
 
 	var globexKeys int
 	for _, id := range []string{"acme", "globex"} {
-		if _, err := f.tenants.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		if _, err := f.tenants.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		globexKeys = len(f.populate(ctx, t, id))
@@ -349,7 +350,7 @@ func TestTenantDelete_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	f.populate(ctx, t, "acme")
@@ -385,10 +386,7 @@ func TestTenantDelete_DeletedIdDoesNotResolveToAKeyspace(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	resolver, err := tenant.NewStoreResolver(kvstore.NewMemoryKVStore(), nil, f.tenants)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
+	resolver := tenanttest.Resolver(t, kvstore.NewMemoryKVStore(), f.barriers, f.tenants)
 
 	// An id that was never registered still resolves: that fall-through is
 	// deliberate and must survive this change.
@@ -396,8 +394,11 @@ func TestTenantDelete_DeletedIdDoesNotResolveToAKeyspace(t *testing.T) {
 		t.Fatalf("an unknown tenant must still resolve to the shared store: %v", err)
 	}
 
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := f.barriers.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
 	}
 	if _, err := resolver.Resolve(ctx, "acme"); err != nil {
 		t.Fatalf("Resolve before delete: %v", err)
@@ -603,7 +604,7 @@ func TestTenantDelete_RaftPlacementRecordsAreReclaimed(t *testing.T) {
 
 	// End to end: the same key, in the store the reclamation runs against.
 	f := newTenantFixture(t, true)
-	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := f.root.Put(ctx, placementKeys[0], []byte("{}")); err != nil {

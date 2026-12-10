@@ -61,7 +61,7 @@ func testTenantOwnerDemotionOverProtocol(t *testing.T, node *multiProtoNode, pro
 	tenantID := "towner-" + suffix
 	const ownerName = "towner-admin"
 
-	firstCert, firstKey := createTenantWithAdminCert(t, node, proto, tenantID, "Tenant Owner", "prefix", false, tenantID+"-admin")
+	firstCert, firstKey := createTenantWithAdminCert(t, node, proto, tenantID, "Tenant Owner", "barrier", true, tenantID+"-admin")
 	firstClient := mtlsHTTPClientFromFiles(t, node.ca, firstCert, firstKey, 15*time.Second)
 	// The tenant's first admin holds users:read, so under the grant rule it
 	// may create the reader role itself, once its account is completed.

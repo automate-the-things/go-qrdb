@@ -62,8 +62,8 @@ func testRolesReconcileAllOverProtocol(t *testing.T, node *multiProtoNode, proto
 	suffix := fmt.Sprintf("%s-%d", proto.name, time.Now().UnixNano())
 	ownTenant := "rra-" + suffix
 	otherTenant := "rro-" + suffix
-	createTenant(t, node, proto, ownTenant, "Reconcile All Tenant", "prefix", false)
-	createTenant(t, node, proto, otherTenant, "Reconcile All Other", "prefix", false)
+	createTenant(t, node, proto, ownTenant, "Reconcile All Tenant", "barrier", true)
+	createTenant(t, node, proto, otherTenant, "Reconcile All Other", "barrier", true)
 
 	ownCred, ok := lookupTenantAdminCred(ownTenant)
 	if !ok {

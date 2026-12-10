@@ -59,7 +59,7 @@ func TestEmbedded_CreateDatabaseChecksProvisioning(t *testing.T) {
 	createDefaultPool(t, n)
 	_, err = n.Services().Tenant.CreateTenant(ctx, "vol", "vol", tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
-	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
+	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 
 	// An identity in each target tenant holding ONLY the generic

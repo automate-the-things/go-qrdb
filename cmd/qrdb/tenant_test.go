@@ -670,12 +670,12 @@ func TestTenantUpdateCmd_IsolationTypeFlag(t *testing.T) {
 			return &tenant.TenantInfo{ID: "tenant-001", Name: "Alpha", IsolationType: patch.IsolationType, CreatedAt: now, UpdatedAt: now}, nil
 		},
 	}
-	_, err := executeTenantCmd(t, svc, "update", "tenant-001", "--isolation-type", "prefix")
+	_, err := executeTenantCmd(t, svc, "update", "tenant-001", "--isolation-type", "barrier")
 	if err != nil {
 		t.Fatalf("tenant update --isolation-type: %v", err)
 	}
-	if capturedPatch.IsolationType != tenant.IsolationPrefix {
-		t.Fatalf("expected IsolationType=prefix, got %q", capturedPatch.IsolationType)
+	if capturedPatch.IsolationType != tenant.IsolationBarrier {
+		t.Fatalf("expected IsolationType=barrier, got %q", capturedPatch.IsolationType)
 	}
 }
 

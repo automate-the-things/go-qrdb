@@ -110,7 +110,7 @@ func TestClusteredNode_KeyBCacheEvictionPropagatesToEveryNode(t *testing.T) {
 	if _, err := leaderNode.Client().Tenants().CreateTenant(ctx, &transport.CreateTenantRequest{
 		ID:            tenantID,
 		Name:          "Acme Corp",
-		IsolationType: transport.TenantIsolationPrefix,
+		IsolationType: transport.TenantIsolationBarrier,
 		AdminUsername: "admin",
 		AdminCSRPEM:   string(adminCSRPEM),
 		SOUsername:    "acme-so",

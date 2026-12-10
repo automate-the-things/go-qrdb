@@ -123,7 +123,7 @@ func TestRolesOwnPermissions_CLI_Unprivileged_PerProtocol(t *testing.T) {
 	node := startMultiProtocolNode(t)
 
 	tenantID := fmt.Sprintf("ownperm-%d", time.Now().UnixNano())
-	createTenant(t, node, multiProtocols[0], tenantID, "Own Permissions", "prefix", false)
+	createTenant(t, node, multiProtocols[0], tenantID, "Own Permissions", "barrier", true)
 	certPath, keyPath := provisionTenantIdentity(t, node, tenantID, "kv-reader", ownPermissionsUnprivilegedGrants)
 
 	for _, proto := range multiProtocols {

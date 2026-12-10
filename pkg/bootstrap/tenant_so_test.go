@@ -85,7 +85,7 @@ func provisionWithSO(t *testing.T, so *firstboot.SOConfig, users firstboot.UserC
 	deps.Logger = discardLogger()
 	return ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		SO:          so,
 	}, deps)
@@ -153,7 +153,7 @@ func TestProvisionTenant_SO_UsesTheInjectedBYOCVerification(t *testing.T) {
 	signer := &fakeSigner{cert: realCertPEM(t)}
 	users := &fakeCertBindingUsers{}
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-		TenantID: "acme", Isolation: tenant.IsolationPrefix,
+		TenantID: "acme", Isolation: tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t), TrustAnchorsPEM: onboardingPEM(root.cert), SO: so,
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{}, Signer: signer,
@@ -209,7 +209,7 @@ func TestProvisionTenant_SO_RefusedBeforeTheTenantIsCreated(t *testing.T) {
 			tc.deps.Signer = &fakeSigner{cert: realCertPEM(t)}
 			tc.deps.TrustDomain, tc.deps.Logger = onboardingTrustDomain, discardLogger()
 			_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-				TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: admin, SO: so,
+				TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: admin, SO: so,
 			}, tc.deps)
 			if !tc.check(err) {
 				t.Fatalf("err = %v (%T), want the %s refusal", err, err, tc.name)
@@ -333,7 +333,7 @@ func TestProvisionTenant_SO_ExclusivePINFailureUndoesEverything(t *testing.T) {
 	tenants := &fakeTenants{}
 	pinErr := errors.New("pin store down")
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-		TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
+		TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
 		TrustDomain: onboardingTrustDomain, SOPINs: &fakeSOPINs{err: pinErr}, Logger: discardLogger(),
@@ -350,7 +350,7 @@ func TestProvisionTenant_SO_ExclusivePINFailureUndoesEverything(t *testing.T) {
 
 func TestProvisionTenant_SO_ExclusiveRefusesACommittedPIN(t *testing.T) {
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-		TenantID: "acme", Isolation: tenant.IsolationPrefix, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
+		TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: validAdminCSR(t), SO: soConfig(t), Exclusive: true,
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{}, Signer: &fakeSigner{cert: realCertPEM(t)},
 		TrustDomain: onboardingTrustDomain, SOPINs: &fakeSOPINs{err: auth.ErrSOPINAlreadySet}, Logger: discardLogger(),

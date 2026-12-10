@@ -43,7 +43,7 @@ func TestTenantDelete_CLI_RefusesCredentials_PerProtocol(t *testing.T) {
 			n := start(t)
 			admin := multiProtocols[0]
 			base := fmt.Sprintf("tdc-%s-%d", mode, time.Now().UnixNano())
-			createTenant(t, n, admin, base, "Credential Teardown "+base, "prefix", false)
+			createTenant(t, n, admin, base, "Credential Teardown "+base, "barrier", true)
 			certPath, keyPath := provisionTenantIdentity(t, n, base, base+"-reader", iamPermissions)
 
 			call := func(conn []string) (string, error) {
@@ -150,7 +150,7 @@ func testEmbeddedDeleteRefusesCredentials(t *testing.T, n *node.Node) {
 	client := n.Client()
 
 	const tenantID = "tdc-embedded"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, "Credential Teardown Embedded", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, "Credential Teardown Embedded", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	tenantCtx := tenant.WithTenantID(context.Background(), tenantID)

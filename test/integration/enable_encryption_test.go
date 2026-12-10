@@ -65,7 +65,7 @@ storage:
 tenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
+      - barrier
       - volume
     allow_volume_storage: true
     allow_dedicated_wal: true

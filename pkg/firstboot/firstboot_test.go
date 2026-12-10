@@ -491,8 +491,8 @@ func TestInitialize_FreshBootCreatesEverything(t *testing.T) {
 	if tc.id != tenantid.System {
 		t.Errorf("CreateTenant id = %q, want %q", tc.id, tenantid.System)
 	}
-	if tc.isolationType != tenant.IsolationPrefix {
-		t.Errorf("CreateTenant isolation = %v, want IsolationPrefix (system tenant must be prefix)", tc.isolationType)
+	if tc.isolationType != "" {
+		t.Errorf("CreateTenant isolation = %q, want \"\" (the system tenant takes no isolation type)", tc.isolationType)
 	}
 
 	// Standard posture (default): the six canonical roles plus the Owner
@@ -1447,7 +1447,7 @@ func TestFirstboot_SystemTenantStillCreated(t *testing.T) {
 		t.Fatalf("GetTenant(%q): %v", tenantid.System, err)
 	}
 
-	_, err = tenantSvc.CreateTenant(tenant.WithInternalCall(context.Background()), "acme", "acme", tenant.IsolationPrefix)
+	_, err = tenantSvc.CreateTenant(tenant.WithInternalCall(context.Background()), "acme", "acme", tenant.IsolationBarrier)
 	var required *tenant.FirstAdminRequiredError
 	if !errors.As(err, &required) {
 		t.Fatalf("create of a non-reserved tenant without a first admin = %v, want *tenant.FirstAdminRequiredError", err)

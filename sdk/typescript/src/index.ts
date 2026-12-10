@@ -527,6 +527,7 @@ export type {
 
 // Audit event retrieval (Phase 6 compliance)
 export { isABACPolicyEnabled } from './types.js';
+export { TENANT_ISOLATION_TYPES, DEFAULT_TENANT_ISOLATION_TYPE } from './types.js';
 export type {
     ABACPolicy,
     ABACPolicyMetadata,

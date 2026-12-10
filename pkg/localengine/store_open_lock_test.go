@@ -1,4 +1,4 @@
-package lifecycle_test
+package localengine_test
 
 import (
 	"errors"
@@ -11,7 +11,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/internal/nodestore"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
 
@@ -40,7 +40,7 @@ func TestNewLocalStorage_ConcurrentFirstOpens_OneBackendWins(t *testing.T) {
 					go func() {
 						defer wg.Done()
 						<-start
-						stgs[i], errs[i] = lifecycle.NewLocalStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
+						stgs[i], errs[i] = localengine.NewStorage(backend, dataDir, nil, qrdbconfig.StorageConfig{})
 					}()
 				}
 				close(start)
@@ -75,13 +75,13 @@ func TestNewLocalStorage_EmptyDataDir_RefusesPersistentBackends(t *testing.T) {
 	wd := t.TempDir()
 	t.Chdir(wd)
 	for _, backend := range []database.BackendType{database.BackendFile, database.BackendPebble, database.BackendObjstore} {
-		stg, err := lifecycle.NewLocalStorage(backend, "", nil, qrdbconfig.StorageConfig{})
+		stg, err := localengine.NewStorage(backend, "", nil, qrdbconfig.StorageConfig{})
 		if stg != nil {
 			_ = stg.Close()
 		}
 		var de *nodestore.NoDataDirError
 		if !errors.As(err, &de) || de.Backend != backend {
-			t.Fatalf("NewLocalStorage(%s, \"\") err = %v (%T), want *nodestore.NoDataDirError{%s}", backend, err, err, backend)
+			t.Fatalf("NewStorage(%s, \"\") err = %v (%T), want *nodestore.NoDataDirError{%s}", backend, err, err, backend)
 		}
 	}
 	entries, err := os.ReadDir(wd)
@@ -91,9 +91,9 @@ func TestNewLocalStorage_EmptyDataDir_RefusesPersistentBackends(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("working directory holds %d entries after the refusals, want none", len(entries))
 	}
-	stg, err := lifecycle.NewLocalStorage(database.BackendMemory, "", nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendMemory, "", nil, qrdbconfig.StorageConfig{})
 	if err != nil {
-		t.Fatalf("NewLocalStorage(memory, \"\") = %v, want nil", err)
+		t.Fatalf("NewStorage(memory, \"\") = %v, want nil", err)
 	}
 	_ = stg.Close()
 }
@@ -185,7 +185,7 @@ func TestNewLocalStorage_StorePathInOtherBackendRoot_Refused(t *testing.T) {
 			}
 			before := dirEntries(t, dataDir)
 			cfg, path := c.cfg(dataDir)
-			stg, err := lifecycle.NewLocalStorage(c.backend, dataDir, nil, cfg)
+			stg, err := localengine.NewStorage(c.backend, dataDir, nil, cfg)
 			if stg != nil {
 				_ = stg.Close()
 			}
@@ -207,7 +207,7 @@ func TestNewLocalStorage_StorePathInOtherBackendRoot_Refused(t *testing.T) {
 				cfg.Objstore = qrdbconfig.ObjstoreConfig{Provider: "local", Settings: map[string]string{"path": filepath.Join(dataDir, "bucket")}}
 			}
 			for i := 0; i < 2; i++ {
-				stg, err := lifecycle.NewLocalStorage(backend, dataDir, nil, cfg)
+				stg, err := localengine.NewStorage(backend, dataDir, nil, cfg)
 				if err != nil {
 					t.Fatalf("open %d with paths outside the other roots: %v", i, err)
 				}
@@ -251,7 +251,7 @@ func TestNewLocalStorage_MismatchRefusalCreatesNothing(t *testing.T) {
 	}
 	before := dirEntries(t, dataDir)
 
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	if stg != nil {
 		_ = stg.Close()
 	}
@@ -264,7 +264,7 @@ func TestNewLocalStorage_MismatchRefusalCreatesNothing(t *testing.T) {
 		return // root writes through the mode bits
 	}
 	chmodDirHeld(t, dataDir, 0o500)
-	stg, err = lifecycle.NewLocalStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err = localengine.NewStorage(database.BackendPebble, dataDir, nil, qrdbconfig.StorageConfig{})
 	if stg != nil {
 		_ = stg.Close()
 	}

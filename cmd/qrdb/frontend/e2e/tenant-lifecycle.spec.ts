@@ -40,7 +40,7 @@ function tombstone(i: number): MockDeletedTenant {
   return {
     id: `gone-${String(i).padStart(3, "0")}`,
     name: `Gone ${i}`,
-    isolation_type: "prefix",
+    isolation_type: "barrier",
     deleted_at: "2026-02-01T00:00:00Z",
   };
 }

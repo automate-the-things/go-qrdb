@@ -285,9 +285,9 @@ describe('deepCamelToSnake', () => {
 
 describe('TestJsonBody_TransformsCamelToSnake', () => {
     it('converts isolationType to isolation_type for tenant create', () => {
-        const input = { id: 't1', name: 'Test', isolationType: 'prefix' };
+        const input = { id: 't1', name: 'Test', isolationType: 'barrier' };
         const out = deepCamelToSnake(input) as Record<string, unknown>;
-        expect(out['isolation_type']).toBe('prefix');
+        expect(out['isolation_type']).toBe('barrier');
         expect(out['id']).toBe('t1');
         expect(out['name']).toBe('Test');
         expect(out['isolationType']).toBeUndefined();
@@ -368,12 +368,12 @@ describe('TestJsonBody_PreservesExistingSnakeKeys', () => {
 
 describe('TestJsonBody_RoundTrip camel→snake→camel', () => {
     it('round-trips a CreateTenantRequest shape', () => {
-        const original = { id: 't1', name: 'Test Tenant', isolationType: 'prefix' };
+        const original = { id: 't1', name: 'Test Tenant', isolationType: 'barrier' };
         const snake = deepCamelToSnake(original);
         const backToCamel = deepSnakeToCamel(snake) as Record<string, unknown>;
         expect(backToCamel['id']).toBe('t1');
         expect(backToCamel['name']).toBe('Test Tenant');
-        expect(backToCamel['isolationType']).toBe('prefix');
+        expect(backToCamel['isolationType']).toBe('barrier');
     });
 
     it('round-trips a transaction Op shape', () => {

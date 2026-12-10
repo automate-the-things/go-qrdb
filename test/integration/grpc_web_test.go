@@ -105,9 +105,9 @@ func TestGRPCWeb_SameAnswerAsNativeGRPC(t *testing.T) {
 	tenant, other, readers := "gwa-"+suffix, "gwb-"+suffix, "gwc-"+suffix
 	db := "gwdb-" + suffix
 	writer := []string{"databases:create", "databases:read", "kv:put"}
-	createTenant(t, node, rest, tenant, "gRPC-Web A", "prefix", false)
-	createTenant(t, node, rest, other, "gRPC-Web B", "prefix", false)
-	createTenant(t, node, rest, readers, "gRPC-Web C", "prefix", false)
+	createTenant(t, node, rest, tenant, "gRPC-Web A", "barrier", true)
+	createTenant(t, node, rest, other, "gRPC-Web B", "barrier", true)
+	createTenant(t, node, rest, readers, "gRPC-Web C", "barrier", true)
 	writerCert, writerKey := provisionTenantIdentity(t, node, tenant, "gw-writer", writer)
 	otherCert, otherKey := provisionTenantIdentity(t, node, other, "gw-writer", writer)
 	readerCert, readerKey := provisionTenantIdentity(t, node, readers, "gw-reader", []string{"kv:get"})

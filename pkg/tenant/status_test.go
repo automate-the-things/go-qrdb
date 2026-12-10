@@ -17,7 +17,7 @@ func putStatusRecord(t *testing.T, put func(context.Context, string, []byte) err
 	if status != "" {
 		field = `,"status":"` + string(status) + `"`
 	}
-	rec := []byte(`{"id":"` + id + `","name":"N","isolation_type":"prefix","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"` + field + `}`)
+	rec := []byte(`{"id":"` + id + `","name":"N","isolation_type":"barrier","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"` + field + `}`)
 	if err := put(context.Background(), metadataPrefix+id, rec); err != nil {
 		t.Fatalf("put record: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestCreateTenant_StoresActive(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, _ := fx.new(t)
 			ctx := context.Background()
-			created, err := svc.CreateTenant(ctx, "t-new", "New", IsolationPrefix, testFirstAdmin())
+			created, err := svc.CreateTenant(ctx, "t-new", "New", isolationFor(svc), testFirstAdmin())
 			if err != nil || created.Status != StatusActive {
 				t.Fatalf("CreateTenant = %+v, %v; want status active", created, err)
 			}

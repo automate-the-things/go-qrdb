@@ -69,7 +69,7 @@ func TestUndoCreateTenant_AcknowledgesThisNodesCleanup(t *testing.T) {
 	svc := undoneService(t, store, "node-a")
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 
@@ -86,7 +86,7 @@ func TestReconcileDeletedTenants_AcknowledgesUndoneIDsOnly(t *testing.T) {
 	ctx := context.Background()
 
 	for _, id := range []string{"acme", "gone"} {
-		_, err := svc.CreateTenant(ctx, id, id, IsolationPrefix, testFirstAdmin())
+		_, err := svc.CreateTenant(ctx, id, id, isolationFor(svc), testFirstAdmin())
 		require.NoError(t, err)
 	}
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
@@ -110,7 +110,7 @@ func TestReconcileDeletedTenants_UnnamedNodeReportsTheAck(t *testing.T) {
 	svc := undoneService(t, store, "")
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"), "the undo itself committed")
 
@@ -131,7 +131,7 @@ func TestKVTenantService_AcknowledgesUndoneIDs(t *testing.T) {
 	svc := undoneKVService(t, store, "node-a", nil)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.(CreateUndoer).UndoCreateTenant(ctx, "acme"))
 	mustReadAck(t, store.Get, "acme", "node-a")
@@ -153,7 +153,7 @@ func TestKVTenantService_UnnamedNodeReportsTheAck(t *testing.T) {
 	svc := undoneKVService(t, store, "", nil)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.(CreateUndoer).UndoCreateTenant(ctx, "acme"))
 
@@ -172,7 +172,7 @@ func TestReconcileUndone_AcknowledgesTheUndoneID(t *testing.T) {
 	svc := undoneService(t, store, "node-a")
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.UndoCreateTenant(ctx, "acme"))
 	nonce := mustReadTombstone(t, store.Get, "acme").Undo
@@ -188,7 +188,7 @@ func TestReconcileUndone_LeavesRetiredAndUnknownIDsAlone(t *testing.T) {
 	svc := undoneService(t, store, "node-a")
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "gone", "Gone", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "gone", "Gone", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.DeleteTenant(ctx, "gone"))
 
@@ -204,7 +204,7 @@ func TestKVTenantService_ReconcileUndone(t *testing.T) {
 	svc := undoneKVService(t, store, "node-a", nil)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", isolationFor(svc), testFirstAdmin())
 	require.NoError(t, err)
 	require.NoError(t, svc.(CreateUndoer).UndoCreateTenant(ctx, "acme"))
 	nonce := mustReadTombstone(t, store.Get, "acme").Undo

@@ -43,7 +43,7 @@ func TestProvisionTenant_EnsuresHomeBeforeFirstRecord(t *testing.T) {
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: &fakeRoles{},
@@ -72,7 +72,7 @@ func TestProvisionTenant_HomeFailureStopsProvisioning(t *testing.T) {
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationPrefix,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: &fakeTenants{}, Users: users, Roles: roles,

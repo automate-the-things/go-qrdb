@@ -370,7 +370,7 @@ func (k *knownTenantServicer) GetTenant(_ context.Context, tenantID string) (*te
 	return &tenant.TenantInfo{
 		ID:            tenantID,
 		Name:          tenantID,
-		IsolationType: tenant.IsolationPrefix,
+		IsolationType: tenant.IsolationBarrier,
 	}, nil
 }
 

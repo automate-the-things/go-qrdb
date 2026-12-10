@@ -29,6 +29,9 @@ import (
 type tenantRuntimeCloser struct {
 	hosts *TenantHostRegistry
 	raft  *RaftBackendFactory
+	// homes closes the tenant's home engine and vector store; nil closes
+	// none.
+	homes tenantHomeCloser
 	// next is a closer the composition wired before this one (the log
 	// service's tenant eviction, wired as the services are built); it runs
 	// after the runtimes close. nil runs none.
@@ -55,6 +58,13 @@ func (c *tenantRuntimeCloser) CloseTenantRuntime(ctx context.Context, tenantID s
 			return err
 		}
 	}
+	if c.homes != nil {
+		// Fenced like the host: a request must not reopen the home of a
+		// tenant whose data root is about to be removed.
+		if err := c.homes.FenceTenantHome(tenantID); err != nil {
+			return err
+		}
+	}
 	if c.raft != nil {
 		for _, s := range c.raft.ListOnHost() {
 			if s.TenantID != tenantID {
@@ -71,17 +81,42 @@ func (c *tenantRuntimeCloser) CloseTenantRuntime(ctx context.Context, tenantID s
 	return nil
 }
 
+// tenantHomeCloser closes one tenant's home engine and vector store
+// (TenantInfra): CloseTenantHome for a seal, FenceTenantHome where no
+// request may reopen them.
+type tenantHomeCloser interface {
+	CloseTenantHome(tenantID string) error
+	FenceTenantHome(tenantID string) error
+}
+
+// TenantRuntimeCloserOption configures the closer WireTenantRuntimeCloser
+// wires.
+type TenantRuntimeCloserOption func(*tenantRuntimeCloser)
+
+// WithTenantHomeCloser makes the closer close the tenant's home engine and
+// vector store (ti.FenceTenantHome) after its host. A nil ti closes none.
+func WithTenantHomeCloser(ti *TenantInfra) TenantRuntimeCloserOption {
+	return func(c *tenantRuntimeCloser) {
+		if ti != nil && (ti.Homes != nil || ti.Vectors != nil) {
+			c.homes = ti
+		}
+	}
+}
+
 // WireTenantRuntimeCloser gives svc the runtime closer over hosts and raft, so
 // its ReconcileDeletedTenants stops a retired tenant's runtimes before
 // removing their directories. A service without the wiring surface is left
 // alone. A composition that rebuilds its tenant service in place calls it
 // again for each new service.
-func WireTenantRuntimeCloser(svc tenant.TenantServicer, hosts *TenantHostRegistry, raft *RaftBackendFactory) {
+func WireTenantRuntimeCloser(svc tenant.TenantServicer, hosts *TenantHostRegistry, raft *RaftBackendFactory, opts ...TenantRuntimeCloserOption) {
 	w, ok := svc.(tenant.ResidueWiring)
 	if !ok {
 		return
 	}
 	c := &tenantRuntimeCloser{hosts: hosts, raft: raft}
+	for _, opt := range opts {
+		opt(c)
+	}
 	// A closer wired before this one (the log service's eviction) keeps
 	// running after the runtimes close; a runtime closer wired before is
 	// replaced, not stacked.
@@ -91,6 +126,11 @@ func WireTenantRuntimeCloser(svc tenant.TenantServicer, hosts *TenantHostRegistr
 		prior := g.TenantRuntimeCloser()
 		if rc, ok := prior.(*tenantRuntimeCloser); ok {
 			prior = rc.next
+			// A rewiring that names no home closer keeps the one wired
+			// before: the homes outlive a rebuilt tenant service.
+			if c.homes == nil {
+				c.homes = rc.homes
+			}
 		}
 		c.next = prior
 	}

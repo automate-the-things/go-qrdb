@@ -56,15 +56,33 @@ func TestOnboardTenant_SO_EnrolledAndAnswered(t *testing.T) {
 		t.Fatalf("OnboardTenant: %v", err)
 	}
 	so := result.SO
-	if so == nil || so.Username != "officer" || so.UserID == 0 || len(so.CertPEM) == 0 || so.Serial == "" || so.Thumbprint == "" {
+	if so == nil || so.Username != "officer" || len(so.CertPEM) == 0 || so.Serial == "" || so.Thumbprint == "" {
 		t.Fatalf("SO = %+v, want the officer's credential", so)
 	}
-	if so.Thumbprint == result.Admin.Thumbprint || so.UserID == result.Admin.UserID {
+	if so.Thumbprint == result.Admin.Thumbprint {
 		t.Fatalf("SO = %+v, admin = %+v; want two principals", so, result.Admin)
 	}
-	account, err := deps.Users.GetUser(ctx, so.UserID)
+	// Every tenant is isolated (ruling 1897): the SO's account is created
+	// beside the admin's once the tenant's barrier is up.
+	if !so.AwaitsBarrierInit || so.UserID != 0 {
+		t.Fatalf("SO = %+v, want it awaiting the barrier's init", so)
+	}
+	if _, err := bootstrap.CompletePendingTenantAdmin(ctx, "acme", bootstrap.Dependencies{
+		PendingAdmins: deps.Pending, PendingSOs: deps.PendingSOs,
+		Users: deps.Users, Roles: deps.Roles, Logger: deps.Logger,
+	}); err != nil {
+		t.Fatalf("CompletePendingTenantAdmin: %v", err)
+	}
+	account, err := deps.Users.GetUserByUsername(ctx, "acme", "officer")
 	if err != nil {
-		t.Fatalf("GetUser(SO): %v", err)
+		t.Fatalf("GetUserByUsername(SO): %v", err)
+	}
+	admin, err := deps.Users.GetUserByUsername(ctx, "acme", "admin")
+	if err != nil {
+		t.Fatalf("GetUserByUsername(admin): %v", err)
+	}
+	if account.ID == 0 || account.ID == admin.ID {
+		t.Fatalf("SO account %d, admin account %d; want two principals", account.ID, admin.ID)
 	}
 	if want := []string{role.SystemRoleID("acme", role.RoleNameSO)}; !slices.Equal(account.RoleIDs, want) {
 		t.Fatalf("SO RoleIDs = %v, want %v", account.RoleIDs, want)

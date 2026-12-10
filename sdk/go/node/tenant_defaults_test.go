@@ -26,7 +26,7 @@ import (
 // reads them, unless the embedder set them explicitly.
 func TestTenantEntitlements(t *testing.T) {
 	cfg := qrdbconfig.DefaultConfig()
-	cfg.Tenant.DefaultEntitlements.AllowedIsolationModes = []string{quota.IsolationModePrefix, quota.IsolationModeRaft}
+	cfg.Tenant.DefaultEntitlements.AllowedIsolationModes = []string{quota.IsolationModeBarrier, quota.IsolationModeRaft}
 	cfg.Tenant.DefaultEntitlements.AllowDedicatedRaft = true
 
 	got := (&Node{}).tenantEntitlements(cfg)
@@ -34,7 +34,7 @@ func TestTenantEntitlements(t *testing.T) {
 		t.Fatalf("tenantEntitlements = %+v; want the configuration's", got)
 	}
 
-	explicit := &quota.Entitlements{AllowedIsolationModes: []string{quota.IsolationModePrefix}}
+	explicit := &quota.Entitlements{AllowedIsolationModes: []string{quota.IsolationModeBarrier}}
 	if got := (&Node{defaultTenantEntitlements: explicit}).tenantEntitlements(cfg); got != explicit {
 		t.Fatalf("tenantEntitlements = %+v; want WithDefaultTenantEntitlements's", got)
 	}

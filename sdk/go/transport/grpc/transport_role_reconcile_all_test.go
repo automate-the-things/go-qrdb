@@ -40,7 +40,7 @@ func startReconcileAllServer(t *testing.T, reconcileErr error) (string, func()) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "t1", "Tenant t1", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	svc := &fakeRoleServicerWithPerms{permissions: []permission.Permission{"kv:read"}, reconcileErr: reconcileErr}

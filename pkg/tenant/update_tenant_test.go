@@ -85,12 +85,23 @@ func TestUpdateTenant_IsolationTypePatch(t *testing.T) {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
-	updated, err := svc.UpdateTenant(ctx, "t-iso", TenantPatch{IsolationType: "row"})
+	// An isolation type outside barrier, volume and raft is refused and
+	// leaves the record as it was (ruling 1897: every tenant is isolated).
+	_, err = svc.UpdateTenant(ctx, "t-iso", TenantPatch{IsolationType: "row"})
+	var invalid *InvalidIsolationTypeError
+	if !errors.As(err, &invalid) || invalid.Value != "row" {
+		t.Fatalf("UpdateTenant(row) = %v, want *InvalidIsolationTypeError for \"row\"", err)
+	}
+	if got, err := svc.GetTenant(ctx, "t-iso"); err != nil || got.IsolationType != IsolationBarrier {
+		t.Fatalf("after the refused patch: tenant = %+v, %v; want isolation %q", got, err, IsolationBarrier)
+	}
+
+	updated, err := svc.UpdateTenant(ctx, "t-iso", TenantPatch{IsolationType: IsolationVolume})
 	if err != nil {
 		t.Fatalf("UpdateTenant: %v", err)
 	}
-	if updated.IsolationType != "row" {
-		t.Errorf("expected IsolationType %q, got %q", "row", updated.IsolationType)
+	if updated.IsolationType != IsolationVolume {
+		t.Errorf("expected IsolationType %q, got %q", IsolationVolume, updated.IsolationType)
 	}
 }
 

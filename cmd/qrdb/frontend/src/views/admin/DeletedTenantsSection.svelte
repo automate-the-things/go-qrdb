@@ -10,7 +10,7 @@
 -->
 <script lang="ts">
   import type { Client, DeletedTenant, ReconcileDeletedTenantsResponse } from "@qrdb/sdk";
-  import { TransportError } from "@qrdb/sdk";
+  import { DEFAULT_TENANT_ISOLATION_TYPE, TransportError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { ChevronRight, RefreshCw, Trash2 } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
@@ -40,7 +40,7 @@
   const columns: Column<DeletedTenant>[] = [
     { id: "id", label: "Tenant", mono: true, sortable: true },
     { id: "name", label: "Name", sortable: true, value: (d) => d.name ?? "" },
-    { id: "isolationType", label: "Isolation", value: (d) => d.isolationType ?? "prefix" },
+    { id: "isolationType", label: "Isolation", value: (d) => d.isolationType ?? DEFAULT_TENANT_ISOLATION_TYPE },
     { id: "volumePool", label: "Volume pool", mono: true, value: (d) => d.volumePool ?? "" },
     { id: "deletedAt", label: "Deleted", sortable: true },
   ];

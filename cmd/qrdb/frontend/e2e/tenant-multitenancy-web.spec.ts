@@ -26,8 +26,8 @@
  *       max_total_replicas) to POST /v1/tenants/{id}/quotas;
  *   (b) the entitlements section PATCHes /v1/tenants/{id}/entitlements with
  *       snake_case entitlement fields;
- *   (c) the isolation-type selector offers all four modes
- *       (prefix / barrier / volume / raft).
+ *   (c) the isolation-type selector offers the three isolated modes
+ *       (barrier / volume / raft); there is no shared-store prefix mode.
  */
 
 import { webTest as test, expect } from "./fixtures/web-mode-mock.ts";
@@ -59,7 +59,7 @@ const tenantRecord = {
     max_ts_metrics: 0,
   },
   entitlements: {
-    allowed_isolation_modes: ["prefix", "barrier"],
+    allowed_isolation_modes: ["barrier", "volume"],
     allow_dedicated_raft: false,
     allow_volume_storage: false,
     allow_system_managed_barrier: false,
@@ -232,7 +232,7 @@ test.describe("Multi-tenancy admin (web mode / REST payloads)", () => {
     expect(body["allowDedicatedRaft"]).toBeUndefined();
   });
 
-  test("(c) isolation selector offers all four modes", async ({ page }) => {
+  test("(c) isolation selector offers barrier, volume and raft", async ({ page }) => {
     await installTenantRoutes(page);
 
     await openTenantDetail(page);
@@ -242,6 +242,11 @@ test.describe("Multi-tenancy admin (web mode / REST payloads)", () => {
     const values = await select.locator("option").evaluateAll((opts) =>
       opts.map((o) => (o as HTMLOptionElement).value),
     );
-    expect(values).toEqual(["prefix", "barrier", "volume", "raft"]);
+    expect(values).toEqual(["barrier", "volume", "raft"]);
+    // Allowed-mode checkboxes match: no prefix entitlement can be granted.
+    await expect(page.locator("main").getByTestId("allowed-mode-prefix")).toHaveCount(0);
+    for (const mode of ["barrier", "volume", "raft"]) {
+      await expect(page.locator("main").getByTestId(`allowed-mode-${mode}`)).toHaveCount(1);
+    }
   });
 });
