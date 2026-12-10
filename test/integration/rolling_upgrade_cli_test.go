@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -478,4 +479,97 @@ func TestRollingUpgrade_RollBackBeforeActivation_CLI(t *testing.T) {
 		t.Fatalf("%s activated on nodes %v after the rollback to N", upgradeProbeFeature, on)
 	}
 	requireNoProbeApplied(t, c, "after the rollback to N")
+}
+
+// TestRollingUpgrade_StandaloneBack is plan 1628's B4 test (ruling 1350,
+// Q6 (a)): a standalone node on the synthetic N+1 commits every feature it
+// supports to its data directory's ledger before its shard starts
+// (checkFeatureLedger), so the N build, which lacks upgradeProbeFeature,
+// refuses that data directory at start with an error naming the feature,
+// and the N+1 build still starts on it afterwards.
+func TestRollingUpgrade_StandaloneBack(t *testing.T) {
+	bins := buildUpgradeBinaries(t)
+	ca := generateTestCA(t)
+	ports := allocatePorts(t, 1)
+	adminPorts := allocateTCPPorts(t, 1)
+	grpcPorts := allocateTCPPorts(t, 1)
+	dataDir := t.TempDir()
+	cfgPath := writeNoneSealConfig(t)
+
+	args := []string{
+		"start",
+		"--config", cfgPath,
+		"--listen", fmt.Sprintf("0.0.0.0:%d", ports[0]),
+		"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[0]),
+		"--data-dir", dataDir,
+		"--sm", "pebble",
+		"--discovery", "static",
+		"--peers", fmt.Sprintf("1=127.0.0.1:%d", ports[0]),
+		"--shard-id", "1",
+		"--replica-id", "1",
+		"--admin-port", fmt.Sprintf("%d", adminPorts[0]),
+		"--grpc-port", fmt.Sprintf("%d", grpcPorts[0]),
+	}
+	args = append(args, ca.tlsFlags(t)...)
+
+	// The N+1 build brings the standalone node up and commits the probe
+	// feature to the ledger.
+	next := startNode(t, bins.next, args, "[next] ")
+	waitForBarrierStatusReachable(t, ca, adminPorts[0], 90*time.Second)
+	initAndUnsealBarrier(t, ca, adminPorts[0], "")
+	waitForHealthy(t, dataDir, 60*time.Second)
+	waitForAdmin(t, ca.Pool, adminPorts[0], 90*time.Second)
+	waitForLeaderViaAdmin(t, ca, []int{adminPorts[0]}, 60*time.Second)
+	warmupWrite(t, ca, adminPorts[0], 15*time.Second)
+	stopNode(t, next, 10*time.Second)
+
+	raw, err := os.ReadFile(filepath.Join(dataDir, "feature-activations.json"))
+	if err != nil {
+		t.Fatalf("read the feature ledger the N+1 standalone node wrote: %v", err)
+	}
+	var ledger struct {
+		Activated []string `json:"activated"`
+	}
+	if err := json.Unmarshal(raw, &ledger); err != nil {
+		t.Fatalf("feature ledger %q: %v", raw, err)
+	}
+	if !slices.Contains(ledger.Activated, string(upgradeProbeFeature)) {
+		t.Fatalf("feature ledger activated = %q, want it to hold %q", ledger.Activated, upgradeProbeFeature)
+	}
+
+	// The N build on the same data directory is refused at start.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	back := exec.CommandContext(ctx, bins.n, args...)
+	back.WaitDelay = 5 * time.Second
+	out, err := back.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("N build on the N+1 standalone data directory still running after 90s, want a refused start; output tail:\n%s", standaloneBackTail(out))
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("N build on the N+1 standalone data directory: err = %v, want a non-zero exit; output tail:\n%s", err, standaloneBackTail(out))
+	}
+	want := "the cluster has activated feature " + string(upgradeProbeFeature) + ", which this binary does not implement"
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("N build exited %d without naming the feature: want %q in output tail:\n%s", exitErr.ExitCode(), want, standaloneBackTail(out))
+	}
+
+	// The refusal leaves the data directory to the build that implements
+	// the feature: N+1 starts on it again.
+	startNode(t, bins.next, args, "[next-again] ")
+	waitForNodesSelfUnsealed(t, ca, adminPorts[0])
+	waitForHealthy(t, dataDir, 60*time.Second)
+	waitForAdmin(t, ca.Pool, adminPorts[0], 90*time.Second)
+	waitForLeaderViaAdmin(t, ca, []int{adminPorts[0]}, 60*time.Second)
+}
+
+// standaloneBackTail returns the last 4 KiB of a daemon's output, for a
+// failure message.
+func standaloneBackTail(out []byte) []byte {
+	const limit = 4096
+	if len(out) > limit {
+		return out[len(out)-limit:]
+	}
+	return out
 }
