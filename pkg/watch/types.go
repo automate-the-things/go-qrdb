@@ -107,6 +107,11 @@ type WatchResponse struct {
 	// absence during a bounded collection window is itself the truncation
 	// signal a caller acts on.
 	Progress bool
+
+	// Fragment is true on every response of a split revision but the last
+	// (WithFragment): the consumer joins the events of consecutive Fragment
+	// responses with the next response that is not one.
+	Fragment bool
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +186,17 @@ type WatchOptions struct {
 	PrevKV         bool
 	ProgressNotify bool
 	Filters        []WatchFilter
+
+	// RangeStart and RangeEnd narrow a prefix watch to a key range (see
+	// WithRange). Both are relative to the watch's prefix. HasRange marks
+	// the option as given, since an empty RangeStart is a valid range start.
+	RangeStart []byte
+	RangeEnd   []byte
+	HasRange   bool
+
+	// FragmentBytes, when positive, splits a multi-event response whose
+	// events exceed it into several responses (see WithFragment).
+	FragmentBytes int
 }
 
 // WatchOption configures a watch request.
@@ -215,6 +231,30 @@ func WithProgressNotify() WatchOption {
 func WithFilters(filters ...WatchFilter) WatchOption {
 	return func(o *WatchOptions) {
 		o.Filters = append(o.Filters, filters...)
+	}
+}
+
+// WithRange narrows a prefix watch (WatchPrefix) to the keys k with
+// prefix+start <= k < prefix+end. start and end are relative to the watch's
+// prefix, so a wrapper that rewrites the prefix (a database namespace) keeps
+// the range, and every key the range covers stays under the prefix, so a
+// wrapper confining a prefix watch confines the range too. An empty end
+// means up to the end of the prefix. Watch (a single key) ignores it.
+func WithRange(start, end []byte) WatchOption {
+	return func(o *WatchOptions) {
+		o.RangeStart = append([]byte(nil), start...)
+		o.RangeEnd = append([]byte(nil), end...)
+		o.HasRange = true
+	}
+}
+
+// WithFragment splits a response carrying several events (a replayed
+// revision) whose events exceed maxBytes into consecutive responses, each
+// marked Fragment except the last; a single event is never split. Event
+// size is the length of the keys and values of its Kv and PrevKv.
+func WithFragment(maxBytes int) WatchOption {
+	return func(o *WatchOptions) {
+		o.FragmentBytes = maxBytes
 	}
 }
 

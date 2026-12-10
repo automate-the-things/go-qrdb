@@ -17,6 +17,8 @@
 package etcd
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -99,19 +101,14 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 				watchID = nextID.Add(1) - 1
 			}
 
-			var watchOpts []watch.WatchOption
-			if cr.StartRevision > 0 {
-				watchOpts = append(watchOpts, watch.WithStartRevision(cr.StartRevision))
+			if len(cr.RangeEnd) > 0 && !bytes.Equal(cr.RangeEnd, rangeEndAll) && bytes.Compare(cr.Key, cr.RangeEnd) >= 0 {
+				if sendErr := s.failCreate(stream, "range_end must be greater than key"); sendErr != nil {
+					return sendErr
+				}
+				continue
 			}
 
-			var w watch.Watcher
-			var watchErr error
-			if len(cr.RangeEnd) > 0 {
-				// Prefix/range watch.
-				w, watchErr = s.watchSvc.WatchPrefix(ctx, string(cr.Key), watchOpts...)
-			} else {
-				w, watchErr = s.watchSvc.Watch(ctx, string(cr.Key), watchOpts...)
-			}
+			w, watchErr := s.openWatch(ctx, cr)
 			if watchErr != nil {
 				if sendErr := s.refuseCreate(stream, watchID, watchErr); sendErr != nil {
 					return sendErr
@@ -162,6 +159,84 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 // ErrCompacted. Any other refusal is etcd's failed create: Created and
 // Canceled with the reason and no watch ID, which an etcd client reports as
 // the watch's error.
+// rangeEndAll is etcd's range_end for every key at or after key.
+var rangeEndAll = []byte{0}
+
+// watchFragmentBytes is the size past which a watch that asked for fragment
+// gets a revision's events split over several responses: etcd's default
+// request size limit, which bounds its own unfragmented responses.
+const watchFragmentBytes = 1536 * 1024
+
+// openWatch opens the watch cr asks for. The key range is the hub's to
+// match, never filtered here: no range_end is the single key; range_end
+// "\x00" every key at or after key; the end of key's prefix a prefix watch;
+// any other range_end a prefix watch on the longest prefix key and
+// range_end share, narrowed to [key, range_end) with watch.WithRange. Every
+// key of the range is under that prefix, so a database namespace and a
+// confinement that wrap prefix watches wrap the range alike. cr's
+// range_end is above key (Watch refuses the rest).
+func (s *watchServer) openWatch(ctx context.Context, cr *pb.WatchCreateRequest) (watch.Watcher, error) {
+	opts := watchOptions(cr)
+	switch {
+	case len(cr.RangeEnd) == 0:
+		return s.watchSvc.Watch(ctx, string(cr.Key), opts...)
+	case bytes.Equal(cr.RangeEnd, rangeEndAll):
+		return s.watchSvc.WatchPrefix(ctx, "", append(opts, watch.WithRange(cr.Key, nil))...)
+	case bytes.Equal(cr.RangeEnd, keyPrefixEnd(cr.Key)):
+		return s.watchSvc.WatchPrefix(ctx, string(cr.Key), opts...)
+	}
+	n := commonPrefixLen(cr.Key, cr.RangeEnd)
+	return s.watchSvc.WatchPrefix(ctx, string(cr.Key[:n]),
+		append(opts, watch.WithRange(cr.Key[n:], cr.RangeEnd[n:]))...)
+}
+
+// watchOptions maps cr's start revision, prev_kv, filters and fragment to
+// the hub's watch options.
+func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
+	var opts []watch.WatchOption
+	if cr.StartRevision > 0 {
+		opts = append(opts, watch.WithStartRevision(cr.StartRevision))
+	}
+	if cr.PrevKv {
+		opts = append(opts, watch.WithPrevKV())
+	}
+	for _, f := range cr.Filters {
+		switch f {
+		case pb.WatchCreateRequest_NOPUT:
+			opts = append(opts, watch.WithFilters(watch.WatchFilterNoPut))
+		case pb.WatchCreateRequest_NODELETE:
+			opts = append(opts, watch.WithFilters(watch.WatchFilterNoDelete))
+		}
+	}
+	if cr.Fragment {
+		opts = append(opts, watch.WithFragment(watchFragmentBytes))
+	}
+	return opts
+}
+
+// keyPrefixEnd is the range_end etcd's clients send for a prefix watch on
+// prefix: prefix with its last byte below 0xff incremented and the rest
+// dropped, or "\x00" (every key) when there is none.
+func keyPrefixEnd(prefix []byte) []byte {
+	end := append([]byte(nil), prefix...)
+	for i := len(end) - 1; i >= 0; i-- {
+		if end[i] < 0xff {
+			end[i]++
+			return end[:i+1]
+		}
+	}
+	return rangeEndAll
+}
+
+// commonPrefixLen is the length of the longest prefix a and b share.
+func commonPrefixLen(a, b []byte) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	return n
+}
+
 func (s *watchServer) refuseCreate(stream pb.Watch_WatchServer, watchID int64, watchErr error) error {
 	if compacted, ok := compactedResponse(s.clusterID, s.memberID, watchID, watchErr); ok {
 		if err := stream.Send(&pb.WatchResponse{
@@ -231,6 +306,12 @@ func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watch
 	}()
 
 	for resp := range watcher.Events() {
+		// The hub's Created response opens a replay; etcd's created
+		// response was already sent when the watch was opened, and a
+		// second, eventless one reads to a client as a progress notify.
+		if resp.Created {
+			continue
+		}
 		etcdEvents := make([]*mvccpb.Event, 0, len(resp.Events))
 		for _, evt := range resp.Events {
 			if evt == nil {
@@ -251,9 +332,10 @@ func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watch
 		}
 
 		if sendErr := stream.Send(&pb.WatchResponse{
-			Header:  responseHeader(s.clusterID, s.memberID, resp.Revision, 0),
-			WatchId: id,
-			Events:  etcdEvents,
+			Header:   responseHeader(s.clusterID, s.memberID, resp.Revision, 0),
+			WatchId:  id,
+			Events:   etcdEvents,
+			Fragment: resp.Fragment,
 		}); sendErr != nil {
 			return
 		}
