@@ -83,6 +83,12 @@ const DEFAULT_DURATION_MS = 5000;
  * @param duration - Time in milliseconds before auto-dismiss (defaults to 5000).
  */
 export function showToast(type: ToastType, message: string, duration?: number): void {
+    // A repeat of a toast still on screen (the same write twice, say)
+    // replaces it with a fresh timer instead of stacking an identical copy.
+    for (const t of toastStore.toasts) {
+        if (t.type === type && t.message === message) dismissToast(t.id);
+    }
+
     const id = nextId++;
     const resolvedDuration = duration ?? DEFAULT_DURATION_MS;
 
