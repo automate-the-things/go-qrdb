@@ -92,7 +92,7 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			defer cancel()
 			dir := t.TempDir()
 			logPath := filepath.Join(dir, "qrdbd.log")
-			log, err := os.Create(logPath) // #nosec G304 -- the test's own temp dir
+			log, err := os.Create(logPath)
 			if err != nil {
 				t.Fatalf("log: %v", err)
 			}
@@ -374,7 +374,7 @@ func TestProvisionSQLStepFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cli := filepath.Join(t.TempDir(), "qrdb")
 			script := "#!/bin/sh\ncase \"$*\" in *\"" + tc.refuse + "\"*) echo refused; exit 3;; esac\nexit 0\n"
-			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil { // #nosec G306 -- the test's own CLI stand-in must be executable
+			if err := os.WriteFile(cli, []byte(script), 0o700); err != nil {
 				t.Fatalf("write CLI: %v", err)
 			}
 			d.cfg.Qrdb = cli

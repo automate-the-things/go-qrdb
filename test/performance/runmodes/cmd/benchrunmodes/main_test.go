@@ -295,7 +295,7 @@ func TestRunWritesReport(t *testing.T) {
 	if strings.Join(order, " ") != want {
 		t.Fatalf("node order = %v, want %s", order, want)
 	}
-	b, err := os.ReadFile(out) // #nosec G304 -- the test's own temp file
+	b, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatalf("read results: %v", err)
 	}

@@ -191,7 +191,7 @@ func run(args []string, stdout, stderr io.Writer, start startFunc) error {
 	if out == "" {
 		out = filepath.Join(dir, "runmodes.json")
 	}
-	f, err := os.Create(out) // #nosec G304 -- the operator's own -out flag
+	f, err := os.Create(out)
 	if err != nil {
 		return err
 	}
@@ -251,7 +251,7 @@ func createLog(dir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return os.Create(filepath.Join(dir, "qrdbd.log")) // #nosec G304 -- under the operator's work dir
+	return os.Create(filepath.Join(dir, "qrdbd.log"))
 }
 
 func reverse(s []string) []string {
