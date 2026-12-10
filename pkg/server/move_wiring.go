@@ -134,6 +134,14 @@ func WireTenantMoves(cfg TenantMoveConfig) (*TenantMoveWorker, error) {
 	if cfg.Infra != nil && cfg.Infra.Hosts != nil {
 		cfg.Infra.Hosts.SetMoveHold(stores)
 	}
+	if cfg.Infra != nil && cfg.Infra.Homes != nil {
+		// A home request while a move holds the tenant is refused, not
+		// served from the root the move is copying.
+		cfg.Infra.Homes.SetMoveHold(stores)
+	}
+	if cfg.Infra != nil && cfg.Infra.Vectors != nil {
+		cfg.Infra.Vectors.SetMoveHold(stores)
+	}
 	runner, err := seal.NewMoveStepRunner(cfg.BarrierReg, cfg.NodeID, stores)
 	if err != nil {
 		return nil, err
@@ -192,6 +200,9 @@ func newMoveStores(cfg TenantMoveConfig) (*MoveStoreCloser, error) {
 	if cfg.Infra != nil && cfg.Infra.Hosts != nil {
 		opts = append(opts, WithMoveTenantHosts(cfg.Infra.Hosts))
 		opts = append(opts, WithMoveSnapshotShards(cfg.Infra.Hosts))
+	}
+	if cfg.Infra != nil && (cfg.Infra.Homes != nil || cfg.Infra.Vectors != nil) {
+		opts = append(opts, WithMoveTenantHomes(cfg.Infra))
 	}
 	if cfg.DataDirs != nil {
 		opts = append(opts, WithMoveDataDirRelocator(cfg.DataDirs))

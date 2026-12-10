@@ -213,6 +213,17 @@ func (e *LocalHomeEngines) OpenCount() int {
 }
 
 func (e *LocalHomeEngines) acquire(ctx context.Context, tenantID string, honourHolds bool) (*DatabaseServices, func(), error) {
+	if honourHolds {
+		// A move releases the tenant's barrier while it holds the tenant:
+		// the request is refused as retryable before the barrier lookup
+		// would report the tenant absent.
+		e.mu.Lock()
+		held := e.moveHold != nil && e.moveHold.HoldsTenant(tenantID)
+		e.mu.Unlock()
+		if held {
+			return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantMoveInProgress}
+		}
+	}
 	tb, err := tenantHomeBarrier(e.cfg.Barriers, tenantID)
 	if err != nil {
 		if errors.Is(err, seal.ErrSealed) {
