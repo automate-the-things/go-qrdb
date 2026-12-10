@@ -1,0 +1,93 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package lifecycle
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+)
+
+type lcPolicies map[string]*placement.ServingPolicy
+
+func (p lcPolicies) ServingPolicy(_ context.Context, tenantID string) (*placement.ServingPolicy, bool, error) {
+	pol, ok := p[tenantID]
+	return pol, ok, nil
+}
+
+type lcAdmission struct{ refuse string }
+
+func (a lcAdmission) AdmitNode(_ context.Context, _, nodeID string) error {
+	if nodeID == a.refuse {
+		return errors.New("appraisal failed")
+	}
+	return nil
+}
+
+// TestServingSetReplicaFilter_FromInfra proves the scheduler filter is built
+// from Infra's injected policy source and seams: absent without a source,
+// admitting only the policy's admitted nodes, refusing an address with no
+// known node, and unaffected by a later change to the address map.
+func TestServingSetReplicaFilter_FromInfra(t *testing.T) {
+	if _, ok := servingSetReplicaFilter(Infra{}); ok {
+		t.Fatal("a filter was built with no ServingPolicies source")
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := placement.SignServingPolicy(key, placement.ServingPolicySchemeEd25519, placement.ServingPolicy{
+		TenantID: "acme", Version: 1, Kind: placement.ServingPolicyNodeSet, Nodes: []string{"1", "2"},
+	})
+	if err != nil {
+		t.Fatalf("SignServingPolicy: %v", err)
+	}
+	addrs := map[string]string{"a:1": "1", "b:1": "2", "c:1": "3"}
+	infra := Infra{
+		RaftAddrToNodeID: addrs,
+		ServingPolicies:  lcPolicies{"acme": &policy},
+		NodeAdmission:    lcAdmission{refuse: "2"},
+	}
+	filter, ok := servingSetReplicaFilter(infra)
+	if !ok {
+		t.Fatal("no filter built with a ServingPolicies source")
+	}
+	addrs["c:1"] = "1"
+
+	if err := filter("acme", 7, "a:1"); err != nil {
+		t.Fatalf("node 1 is in acme's set and admitted: %v", err)
+	}
+	if err := filter("other", 7, "c:1"); err != nil {
+		t.Fatalf("a tenant with no policy is refused: %v", err)
+	}
+	for addr, want := range map[string]placement.NodeRefusal{
+		"b:1":     placement.NodeRefusalNotAdmitted,
+		"c:1":     placement.NodeRefusalNotInSet,
+		"ghost:1": placement.NodeRefusalNotInSet,
+	} {
+		var refused *placement.NodeRefusedError
+		if err := filter("acme", 7, addr); !errors.As(err, &refused) || refused.Reason != want {
+			t.Fatalf("filter(%s) = %v, want reason %q", addr, err, want)
+		}
+	}
+	var unknown *placement.UnknownNodeAddressError
+	if err := filter("acme", 7, "ghost:1"); !errors.As(err, &unknown) {
+		t.Fatalf("filter(ghost) = %v, want *UnknownNodeAddressError", err)
+	}
+}

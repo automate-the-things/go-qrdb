@@ -399,6 +399,20 @@ func TestServingSetFilter_SchedulerPlacesOnlyOnAdmittedNodes(t *testing.T) {
 	if more, err := s.PlaceAdditional(context.Background(), p, 1); !errors.As(err, &short) {
 		t.Fatalf("scale past the set: %+v %v, want *InsufficientNodesError", more, err)
 	}
+	// Create and scale refuse the nodes outside the set with the typed
+	// refusal, not only a count.
+	for name, err := range map[string]error{
+		"create": func() error { _, err := s.Place(context.Background(), baseRequest(3)); return err }(),
+		"scale":  func() error { _, err := s.PlaceAdditional(context.Background(), p, 1); return err }(),
+	} {
+		var refused *NodeRefusedError
+		if !errors.Is(err, ErrInsufficientNodes) || !errors.As(err, &refused) || refused.Reason != NodeRefusalNotInSet {
+			t.Fatalf("%s: %v, want ErrInsufficientNodes carrying a *NodeRefusedError", name, err)
+		}
+		if refused.TenantID != "acme" || (refused.NodeID != "n1" && refused.NodeID != "n2") {
+			t.Fatalf("%s refused %+v, want n1 or n2 of acme", name, refused)
+		}
+	}
 
 	if got := refusedReason(t, filter("acme", 1, "n1:1")); got != NodeRefusalNotInSet {
 		t.Fatalf("filter(n1) reason = %q", got)
