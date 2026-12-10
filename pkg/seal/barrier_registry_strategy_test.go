@@ -17,6 +17,7 @@ package seal
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -52,6 +53,37 @@ func TestRegisterTenantPooledWithStrategy_DurableBackend(t *testing.T) {
 	// The Pebble directory must exist on disk at the picked pool root.
 	expected := filepath.Join(roots[0], "alpha", "barrier")
 	assertPebbleAtPath(t, expected)
+}
+
+// TestRegisterTenantPooledWithStrategy_DataRootIsOwnerOnly proves the pooled
+// registration creates the tenant's data root mode 0700 before its barrier
+// store opens, and refuses with *TenantDataRootCreateError a root it cannot
+// create as a directory.
+func TestRegisterTenantPooledWithStrategy_DataRootIsOwnerOnly(t *testing.T) {
+	reg, roots, _ := newPooledRegistry(t)
+	ctx := context.Background()
+
+	if _, err := reg.RegisterTenantPooledWithStrategy(ctx, "private", NewNoneStrategy()); err != nil {
+		t.Fatalf("RegisterTenantPooledWithStrategy(private): %v", err)
+	}
+	root := filepath.Join(roots[0], "private")
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatalf("stat data root: %v", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("data root %s: dir=%v mode=%v, want a 0700 directory", root, info.IsDir(), info.Mode().Perm())
+	}
+
+	blocker := filepath.Join(roots[0], "blocked")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reg.RegisterTenantPooledWithStrategy(ctx, "blocked", NewNoneStrategy())
+	var createErr *TenantDataRootCreateError
+	if !errors.As(err, &createErr) || createErr.TenantID != "blocked" {
+		t.Fatalf("RegisterTenantPooledWithStrategy over a file = %T (%v), want *TenantDataRootCreateError for blocked", err, err)
+	}
 }
 
 // TestRegisterTenantPooledWithStrategy_AppliesGivenStrategy verifies that

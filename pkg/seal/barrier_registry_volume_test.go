@@ -111,6 +111,48 @@ func TestRegisterVolumeTenant_AllocatesDataRootAndBarrier(t *testing.T) {
 	}
 }
 
+// TestRegisterVolumeTenant_DataRootIsOwnerOnly proves the tenant's data root
+// is created mode 0700 before its barrier store opens: Pebble alone would
+// create the missing root 0755.
+func TestRegisterVolumeTenant_DataRootIsOwnerOnly(t *testing.T) {
+	reg, _, _ := newPooledRegistryUnsealed(t)
+	reserveVolumeTenant(t, reg, "vol-private")
+	dataRoot, _, err := reg.RegisterVolumeTenant(context.Background(), "vol-private", false)
+	if err != nil {
+		t.Fatalf("RegisterVolumeTenant: %v", err)
+	}
+	info, err := os.Stat(dataRoot)
+	if err != nil {
+		t.Fatalf("stat data root: %v", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("data root %s: dir=%v mode=%v, want a 0700 directory", dataRoot, info.IsDir(), info.Mode().Perm())
+	}
+}
+
+// TestRegisterVolumeTenant_DataRootUncreatableIsTyped proves a data root that
+// cannot be created as a directory fails the registration with
+// *TenantDataRootCreateError, before any barrier store opens.
+func TestRegisterVolumeTenant_DataRootUncreatableIsTyped(t *testing.T) {
+	reg, roots, _ := newPooledRegistryUnsealed(t)
+	reserveVolumeTenant(t, reg, "vol-blocked")
+	blocker := filepath.Join(roots[0], "vol-blocked")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := reg.RegisterVolumeTenant(context.Background(), "vol-blocked", false)
+	var createErr *TenantDataRootCreateError
+	if !errors.As(err, &createErr) {
+		t.Fatalf("RegisterVolumeTenant over a file = %T (%v), want *TenantDataRootCreateError", err, err)
+	}
+	if createErr.TenantID != "vol-blocked" || createErr.DataRoot != blocker || createErr.Unwrap() == nil {
+		t.Fatalf("TenantDataRootCreateError = %+v, want tenant vol-blocked at %s with a cause", createErr, blocker)
+	}
+	if createErr.Error() == "" {
+		t.Fatal("TenantDataRootCreateError.Error() is empty")
+	}
+}
+
 // TestReattachVolumeTenant_PresentStoreSucceeds verifies the boot re-attach
 // path succeeds when the tenant's persisted barrier store is present on
 // disk: reg1 creates it, a fresh reg2 (same system barrier + catalog)

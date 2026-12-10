@@ -572,6 +572,22 @@ func (e *TenantDataRootRemoveError) Error() string {
 // Unwrap returns the underlying error.
 func (e *TenantDataRootRemoveError) Unwrap() error { return e.Err }
 
+// TenantDataRootCreateError is returned when a tenant's data root could not
+// be created owner-only (mode 0700) before its barrier store opened.
+type TenantDataRootCreateError struct {
+	TenantID string
+	DataRoot string
+	Err      error
+}
+
+// Error returns a human-readable description of the creation failure.
+func (e *TenantDataRootCreateError) Error() string {
+	return "qrdb/seal: create data root " + e.DataRoot + " for tenant " + e.TenantID + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *TenantDataRootCreateError) Unwrap() error { return e.Err }
+
 // UnprotectedDecryptError is returned when an AEAD opened the wrapped root key
 // into memory it allocated itself rather than into the protected buffer it was
 // handed. The plaintext is wiped and refused: accepting it would put the
