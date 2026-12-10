@@ -125,8 +125,8 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 
 	tenantID := fmt.Sprintf("tlc-%s-%d", proto.name, time.Now().UnixNano())
 
-	// --- create ("prefix" isolation: always permitted, no volume pool
-	// or special entitlement needed) --------------------------------------
+	// --- create (barrier isolation, auto-unsealed: the default type, on
+	// the harness's pool and entitlement) ---------------------------------
 	adminArgs := adminCSRArgsForTenant(t, node, proto, tenantID+"-admin")
 	out, err := runCLIProto(t, node, proto, append([]string{"--output", "json", "tenant", "create",
 		"--id", tenantID,
@@ -217,7 +217,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 
 	// --- set-entitlement -------------------------------------------------
 	out, err = runCLIProto(t, node, proto, "--output", "json", "tenant", "set-entitlement", tenantID,
-		"--isolation-modes", "prefix,barrier",
+		"--isolation-modes", "barrier,volume",
 		"--allow-dedicated-raft",
 		"--allow-volume-storage",
 		"--allow-system-managed-barrier",
@@ -231,7 +231,7 @@ func testTenantLifecycleOverProtocol(t *testing.T, node *multiProtoNode, proto m
 		t.Fatalf("[%s] decode tenant set-entitlement JSON: %v\noutput: %s", proto.name, jerr, out)
 	}
 	if entUpdated.Entitlements == nil ||
-		!stringSliceEqualUnordered(entUpdated.Entitlements.AllowedIsolationModes, []string{"prefix", "barrier"}) ||
+		!stringSliceEqualUnordered(entUpdated.Entitlements.AllowedIsolationModes, []string{"barrier", "volume"}) ||
 		!entUpdated.Entitlements.AllowDedicatedRaft ||
 		!entUpdated.Entitlements.AllowVolumeStorage ||
 		!entUpdated.Entitlements.AllowSystemManagedBarrier ||

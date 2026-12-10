@@ -142,7 +142,7 @@ func testSQLiteTenantQuota(t *testing.T, node *multiProtoNode, proto multiProtoc
 	tenantID := "sqlq-" + proto.name
 	createTenant(t, node, proto, tenantID, tenantID, "barrier", true)
 	for _, args := range [][]string{
-		{"tenant", "set-entitlement", tenantID, "--isolation-modes", "prefix", "--allow-sqlite-vfs"},
+		{"tenant", "set-entitlement", tenantID, "--isolation-modes", "barrier", "--allow-sqlite-vfs"},
 		{"tenant", "update-quotas", tenantID, "--max-sqlite-databases", "1", "--max-storage-bytes", strconv.Itoa(sqliteQuotaBytes)},
 	} {
 		if out, err := runCLIProto(t, node, proto, args...); err != nil {
