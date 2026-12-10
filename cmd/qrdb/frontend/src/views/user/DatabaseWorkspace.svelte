@@ -137,8 +137,34 @@
     };
   });
 
+  // Whether the server advertises RAG in its capabilities (ruling 1888
+  // QR-12b): false hides the RAG tab. Every transport carries the flag, so
+  // the web client (REST) and the desktop binding (the Go SDK's
+  // CapabilitiesResponse) read the same value. null while the request runs,
+  // when it fails, or when an older server sends no rag flag; then the RAG
+  // view's own error reading decides.
+  let ragAdvertised = $state<boolean | null>(null);
+  $effect(() => {
+    const admin = client.admin;
+    let current = true;
+    ragAdvertised = null;
+    admin
+      .capabilities()
+      .then((caps) => {
+        if (current) ragAdvertised = caps.rag ?? null;
+      })
+      .catch(() => {
+        if (current) ragAdvertised = null;
+      });
+    return () => {
+      current = false;
+    };
+  });
+
   const visibleTabs = $derived.by((): readonly TabDef[] => {
-    const base: TabDef[] = DB_TABS.filter((tab) => tab.id !== 'vlog' || logService === true);
+    const base: TabDef[] = DB_TABS.filter(
+      (tab) => (tab.id !== 'vlog' || logService === true) && (tab.id !== 'rag' || ragAdvertised !== false),
+    );
     if (hasSql) base.push(SQL_TAB);
     base.push(SETTINGS_TAB);
     return base;
@@ -171,7 +197,11 @@
       {:else if tool === 'vector'}
         <VectorView client={dbClient} />
       {:else if tool === 'rag'}
-        <RAGView client={dbClient} />
+        {#if ragAdvertised === false}
+          <p class="text-sm text-lichen" data-testid="rag-absent">This server has no RAG service.</p>
+        {:else}
+          <RAGView client={dbClient} />
+        {/if}
       {:else if tool === 'vlog'}
         {#if logService === true}
           <VlogView client={dbClient} />
