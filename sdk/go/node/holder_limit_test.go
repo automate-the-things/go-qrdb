@@ -30,7 +30,7 @@ import (
 // service (no holder is enrolled), and past the burst by the throttle.
 func TestNode_AnonymousClaimsAreThrottled(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	var limited *embedded.HolderActRateLimitedError
 	for i := 0; i < 40; i++ {
 		_, err := n.Client().Barrier().ShareClaimBegin(ctx, &transport.ShareClaimBeginRequest{Username: "nobody"})

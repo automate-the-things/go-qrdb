@@ -41,6 +41,8 @@ func retireThroughNode(t *testing.T, c userClients, ids ...string) time.Time {
 		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
+		// Deleting a barrier tenant reads its catalog behind the barrier.
+		unsealTenantBarrier(ctx, t, svc, id)
 		if err := svc.DeleteTenant(ctx, id); err != nil {
 			t.Fatalf("DeleteTenant(%s): %v", id, err)
 		}

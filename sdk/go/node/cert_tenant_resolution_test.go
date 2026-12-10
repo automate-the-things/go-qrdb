@@ -82,7 +82,7 @@ func resolve(ctx context.Context, n *Node, c *x509.Certificate) (*transport.User
 
 func TestTenantFromClientCert_ResolvesProviderCertWithinItsTenant(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	c, id := mintBoundUser(ctx, t, n, "acme", "alice")
 
 	tenantID, err := sdk.TenantFromClientCert(c, testTrustDomain)
@@ -107,7 +107,7 @@ func TestTenantFromClientCert_ResolvesProviderCertWithinItsTenant(t *testing.T) 
 
 func TestTenantFromClientCert_SystemTenantCertStillResolves(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	c, id := mintBoundUser(ctx, t, n, tenantid.System, "operator")
 
 	u, err := resolve(ctx, n, c)
@@ -117,7 +117,7 @@ func TestTenantFromClientCert_SystemTenantCertStillResolves(t *testing.T) {
 
 func TestTenantFromClientCert_UnboundOrRemovedCertDoesNotResolve(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	c, id := mintBoundUser(ctx, t, n, "acme", "bob")
 
 	_, err := n.Client().Users().RemoveCertBinding(sdk.ContextWithTenant(ctx, "acme"), id, sdk.ComputeSPKIThumbprint(c))

@@ -41,7 +41,7 @@ func createDatabase(ctx context.Context, t *testing.T, n *Node, name string) {
 // so no named database resolved at all and every scoped call was refused.
 func TestStandaloneNode_NamedDatabasesResolve(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	createDatabase(ctx, t, n, "ledger")
 	createDatabase(ctx, t, n, "archive")
 
@@ -75,7 +75,7 @@ func TestStandaloneNode_NamedDatabasesResolve(t *testing.T) {
 // server's registry on every call.
 func TestEmbedded_SealedDatabaseRefused(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	createDatabase(ctx, t, n, "ledger")
 	scoped, err := n.Client().DatabaseScoped("ledger")
 	require.NoError(t, err)

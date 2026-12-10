@@ -130,7 +130,7 @@ func bootOnboardingCell(t *testing.T, tk transportKind, opts ...func(*qrdbconfig
 	}
 	n, err := node.NewStandaloneNode(context.Background(), cfg, []server.ServerOption{
 		server.WithTLS(tlsCfg), server.WithSOAuthenticator(soPINs),
-	})
+	}, node.WithTenantIsolation()) // every tenant is served from its own home (ruling 1897)
 	if err != nil {
 		t.Fatalf("boot %s: %v", tk, err)
 	}
@@ -271,8 +271,11 @@ func (c *onboardingCell) onboardWithCSR(t *testing.T, tenantID, admin string) (c
 	if resp.Admin.Username != admin || resp.Admin.CertPEM == "" || resp.Admin.Thumbprint == "" {
 		t.Fatalf("%s: admin credential incomplete: %+v", c.tk, resp.Admin)
 	}
-	if resp.Admin.AwaitsBarrierInit {
-		t.Fatalf("%s: a prefix tenant's admin must be created at once, not await a barrier", c.tk)
+	// Every tenant is barrier-isolated (ruling 1897): the admin's
+	// certificate is issued now, and its account is created when the admin
+	// initializes the tenant's barrier.
+	if !resp.Admin.AwaitsBarrierInit {
+		t.Fatalf("%s: an isolated tenant's admin must be issued now and created at barrier init: %+v", c.tk, resp.Admin)
 	}
 	leaf := parseLeaf(t, []byte(resp.Admin.CertPEM))
 	if got := user.ComputeSPKIThumbprint(leaf); got != resp.Admin.Thumbprint {
@@ -281,7 +284,25 @@ func (c *onboardingCell) onboardWithCSR(t *testing.T, tenantID, admin string) (c
 	if _, err := tls.X509KeyPair([]byte(resp.Admin.CertPEM), keyPEM); err != nil {
 		t.Fatalf("%s: the issued certificate does not carry the CSR's key: %v", c.tk, err)
 	}
+	c.initBarrierAsAdmin(t, tenantID, []byte(resp.Admin.CertPEM), keyPEM)
 	return []byte(resp.Admin.CertPEM), keyPEM
+}
+
+// initBarrierAsAdmin initializes tenantID's barrier as its onboarded first
+// admin, proving possession of the admin certificate's key over the admin's
+// own connection -- the only path that creates the admin's account on an
+// isolated tenant (see TestTenantOnboarding_DedicatedTenantAdminInitializesItsBarrier).
+func (c *onboardingCell) initBarrierAsAdmin(t *testing.T, tenantID string, certPEM, keyPEM []byte) {
+	t.Helper()
+	admin := c.mustLogin(t, certPEM, keyPEM)
+	if _, err := admin.Tenants().TenantBarrierInit(boundedCtx(t), &transport.TenantBarrierInitRequest{
+		TenantID:   tenantID,
+		Strategy:   "passphrase",
+		Passphrase: []byte("conformance-" + tenantID + "-barrier-passphrase"),
+		Signer:     pemSigner(t, certPEM, keyPEM),
+	}); err != nil {
+		t.Fatalf("%s: tenant %s's admin could not initialize its barrier: %v", c.tk, tenantID, err)
+	}
 }
 
 // withTenantSO names a security officer, ciso, with a CSR of their own and a
@@ -412,6 +433,9 @@ func TestTenantOnboarding_BYOCAdminUnderRegisteredAnchor(t *testing.T) {
 			if resp.Admin.Thumbprint != user.ComputeSPKIThumbprint(parseLeaf(t, adminKP.CertPEM)) {
 				t.Fatalf("%s: the bound key is not the presented certificate's", tk)
 			}
+			// globex is barrier-isolated (ruling 1897): gina's account and
+			// globex's anchors are readable once she initializes its barrier.
+			c.initBarrierAsAdmin(t, "globex", adminKP.CertPEM, adminKP.KeyPEM)
 
 			gina := c.mustLogin(t, adminKP.CertPEM, adminKP.KeyPEM)
 			assertAdminOf(t, tk, gina, "globex")

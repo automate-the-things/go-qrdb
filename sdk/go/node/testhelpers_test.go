@@ -98,23 +98,79 @@ func sealedStandaloneConfig(t *testing.T, dataDir string) *qrdbconfig.Config {
 	return cfg
 }
 
-// newSharedTenantNode boots a standalone node and creates two SHARED-PREFIX
-// tenants, which is the default isolation and the consumer's primary path:
-// per the tenancy architecture a tenant is not isolated unless it asks to be,
-// and a prefix tenant lives in the system store separated by keyspace.
-func newSharedTenantNode(ctx context.Context, t *testing.T) *Node {
+// newBarrierTenantNode boots a standalone node and creates two barrier
+// tenants, the default isolation (ruling 1897): each tenant's barrier is
+// registered on the node's "default" volume pool, unsealed by the system
+// (auto-unseal), and its home store is opened, so every tenant's data lives
+// in its own store and not in the system store.
+func newBarrierTenantNode(ctx context.Context, t *testing.T) *Node {
 	t.Helper()
 	cfg := newTenantIsolationConfig(t)
-	n, err := NewStandaloneNode(ctx, cfg, nil, WithTenantIsolation())
+	n, err := NewStandaloneNode(ctx, cfg, nil,
+		WithTenantIsolation(),
+		WithDefaultTenantEntitlements(barrierEntitlements()),
+	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
 	require.False(t, n.IsSealed(), "none-strategy node must boot unsealed")
+	createDefaultPool(t, n)
 
 	for _, id := range []string{"acme", "globex"} {
-		_, err := n.Services().Tenant.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenanttest.FirstAdmin())
-		require.NoErrorf(t, err, "CreateTenant(%s, IsolationBarrier)", id)
+		createBarrierTenant(ctx, t, n, id)
 	}
 	return n
+}
+
+// barrierEntitlements returns the entitlement set that permits creating
+// IsolationBarrier tenants with system-managed auto-unseal barriers on the
+// "default" volume pool. Production operators configure entitlements via the
+// operator config.
+func barrierEntitlements() *quota.Entitlements {
+	return &quota.Entitlements{
+		AllowedIsolationModes:     []string{quota.IsolationModeBarrier},
+		AllowSystemManagedBarrier: true,
+		AllowVolumeStorage:        true,
+		AllowedVolumePools:        []string{"default"},
+	}
+}
+
+// volumeAndBarrierEntitlements permits both IsolationVolume and
+// IsolationBarrier tenants with system-managed auto-unseal barriers on the
+// "default" volume pool, for tests that hold one tenant of each type.
+func volumeAndBarrierEntitlements() *quota.Entitlements {
+	ent := barrierEntitlements()
+	ent.AllowedIsolationModes = []string{quota.IsolationModeBarrier, quota.IsolationModeVolume}
+	return ent
+}
+
+// createBarrierTenant creates the barrier tenant id on n with a
+// system-managed, auto-unsealed barrier and opens its home store, the way a
+// node serves a freshly created tenant. The node must have been booted with
+// barrierEntitlements and its "default" pool created (createDefaultPool).
+func createBarrierTenant(ctx context.Context, t *testing.T, n *Node, id string) {
+	t.Helper()
+	_, err := n.Services().Tenant.CreateTenant(ctx, id, id,
+		tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
+	require.NoErrorf(t, err, "CreateTenant(%s, IsolationBarrier)", id)
+	router, ok := n.Services().StoreResolver.(tenant.HomeRouter)
+	require.True(t, ok, "the node's StoreResolver must route tenant homes")
+	require.NoErrorf(t, router.EnsureHome(ctx, id), "EnsureHome(%s)", id)
+}
+
+// unsealTenantBarrier initializes tenantID's barrier with a passphrase and,
+// if the init left it sealed, unseals it with the same passphrase: the
+// tenant-managed path a tenant owner takes on a node whose entitlements give
+// no system-managed barrier, before the tenant's records are reachable.
+func unsealTenantBarrier(ctx context.Context, t *testing.T, tenants tenant.TenantServicer, tenantID string) {
+	t.Helper()
+	passphrase := []byte("node-test-" + tenantID + "-passphrase")
+	_, err := tenants.TenantBarrierInit(ctx, tenantID, passphrase, 0, 0)
+	require.NoErrorf(t, err, "TenantBarrierInit(%s)", tenantID)
+	st, err := tenants.TenantBarrierStatus(ctx, tenantID)
+	require.NoErrorf(t, err, "TenantBarrierStatus(%s)", tenantID)
+	if st.Sealed {
+		require.NoErrorf(t, tenants.TenantBarrierUnseal(ctx, tenantID, passphrase), "TenantBarrierUnseal(%s)", tenantID)
+	}
 }
 
 // newTenantIsolationConfig builds a minimal standalone-node Config with a
