@@ -172,6 +172,17 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [docs/etcd-status/](docs/etcd-status/) — open
 - **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — open
 - **etcd-kubernetes-conformance** — a scheduled job runs the upstream API server storage and integration tests, etcd's robustness tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open
+- **core-profile** — `make build-core` builds `qrdbd` with the minimal tag set; every optional engine and API absent with a typed error naming its tag — [docs/core-profile/](docs/core-profile/) — open
+- **ci-tag-scope** — a tag test pass runs on a pull request only when a file built under its tag changed; the merge group runs every pass — [docs/ci-tag-scope/](docs/ci-tag-scope/) — open
+- **store-protection-report** — how each store and pool is protected, as data — [docs/store-protection-report/](docs/store-protection-report/) — open
+- **credential-store-backends** — the credential store's backend registry, custody class and exported conformance suite; cloud backends are go-xkms's — [docs/credential-store-backends/](docs/credential-store-backends/) — open
+- **module-runtime-surface** — a surface added and removed under the reserved plugin namespace while the node serves, each method with a permission — [docs/module-runtime-surface/](docs/module-runtime-surface/) — open
+- **permission-namespaces** — permissions registered and removed under an owner's prefix at run time, replicated to every node — [docs/permission-namespaces/](docs/permission-namespaces/) — open
+- **namespace-scoped-grants** — a grant confined to named databases or key prefixes, refused everywhere else — [docs/namespace-scoped-grants/](docs/namespace-scoped-grants/) — open
+- **delegation-principals** — delegations accepted for each principal on a stored list; a scope may name a permission set by reference — [docs/delegation-principals/](docs/delegation-principals/) — open
+- **pq-key-delivery** — node and tenant key delivery over ML-KEM and hybrid HPKE suites from the stack's one suite registry — [docs/pq-key-delivery/](docs/pq-key-delivery/) — open
+- **pq-cluster-pki** — every cluster key and certificate in the configured class, ML-DSA and hybrid included — [docs/pq-cluster-pki/](docs/pq-cluster-pki/) — open
+- **at-rest-algorithm-parameters** — every stored-data construction records its algorithm and parameters — [docs/at-rest-algorithm-parameters/](docs/at-rest-algorithm-parameters/) — open
 
 ## Future
 
