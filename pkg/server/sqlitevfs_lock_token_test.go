@@ -104,12 +104,47 @@ func storedTokenField(t *testing.T, stg storage.Storage) bool {
 // record keeps fencing_token, which older replicas read (go-qrdb#1088);
 // once active the field is retired.
 func TestSQLiteAdmission_LockKeepsTokenFieldWhileGateInactive(t *testing.T) {
+	// A gated host is the system store's: a barrier tenant is served from
+	// its home, whose host gates nothing, so its lock records never carry
+	// the field (checked below on a real home).
 	for _, active := range []bool{false, true} {
 		stg, svcs := tokenGateDataPlane(t, active)
 		dbReg := NewDatabaseServiceRegistry(lockTestDB)
 		dbReg.Register(lockTestDB, svcs)
 		reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System,
 			WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}))
+		rr, ok := reg.(*restServiceRegistry)
+		if !ok {
+			t.Fatalf("registry is %T, want *restServiceRegistry", reg)
+		}
+		rr.sqliteAdm = (&admitFakes{allowed: true}).admission()
+
+		txn, err := rr.TransactionService(tenantid.System, lockTestDB)
+		if err != nil {
+			t.Fatalf("TransactionService: %v", err)
+		}
+		if _, gated := txn.(*sqliteAdmitTxn); !gated {
+			t.Fatalf("transaction servicer %T is not SQLite-admitted", txn)
+		}
+		locks, err := rr.LockService(tenantid.System, lockTestDB)
+		if err != nil {
+			t.Fatalf("LockService: %v", err)
+		}
+		if _, err := locks.TryLock(t.Context(), "k", "holder", 30*time.Second, false); err != nil {
+			t.Fatalf("TryLock (gate active %v): %v", active, err)
+		}
+		if got := storedTokenField(t, stg); got == active {
+			t.Fatalf("gate active %v: lock record carries fencing_token = %v, want %v", active, got, !active)
+		}
+	}
+
+	t.Run("barrier tenant home", func(t *testing.T) {
+		_, svcs := tokenGateDataPlane(t, false)
+		dbReg := NewDatabaseServiceRegistry(lockTestDB)
+		dbReg.Register(lockTestDB, svcs)
+		homeOpts, homes := testHomeOptions(t, lockTenantA)
+		reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, append(homeOpts,
+			WithTenantServicer(&isolationTenantServicer{isolation: tenant.IsolationBarrier}))...)
 		rr, ok := reg.(*restServiceRegistry)
 		if !ok {
 			t.Fatalf("registry is %T, want *restServiceRegistry", reg)
@@ -127,11 +162,31 @@ func TestSQLiteAdmission_LockKeepsTokenFieldWhileGateInactive(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LockService: %v", err)
 		}
-		if _, err := locks.TryLock(t.Context(), "k", "holder", 30*time.Second, false); err != nil {
-			t.Fatalf("TryLock (gate active %v): %v", active, err)
+		if _, err := locks.TryLock(tenantCtx(lockTenantA), "k", "holder", 30*time.Second, false); err != nil {
+			t.Fatalf("TryLock: %v", err)
 		}
-		if got := storedTokenField(t, stg); got == active {
-			t.Fatalf("gate active %v: lock record carries fencing_token = %v, want %v", active, got, !active)
+		mustServices(t, homes, lockTenantA)
+		homes.mu.Lock()
+		h := homes.homes[lockTenantA]
+		homes.mu.Unlock()
+		if h == nil || h.stg == nil {
+			t.Fatalf("home of %s is not open", lockTenantA)
 		}
-	}
+		keys, err := h.stg.List(nil)
+		if err != nil {
+			t.Fatalf("home storage List: %v", err)
+		}
+		readable := false
+		for _, k := range keys {
+			if v, gerr := h.stg.Get(k); gerr == nil && bytes.Contains(v, []byte(`"holder"`)) {
+				readable = true
+			}
+		}
+		if !readable {
+			t.Fatal("no readable lock record of holder in the tenant's home")
+		}
+		if storedTokenField(t, h.stg) {
+			t.Fatal("a home lock record carries fencing_token; its host gates nothing")
+		}
+	})
 }
