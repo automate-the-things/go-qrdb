@@ -54,7 +54,7 @@ func TestSecret_PrintsRedacted(t *testing.T) {
 			}
 		}
 	}
-	printAll := func(t *testing.T, name string, v any) {
+	checkAllVerbs := func(t *testing.T, name string, v any) {
 		t.Helper()
 		for _, verb := range verbs {
 			check(t, name+" "+verb, fmt.Sprintf(verb, v))
@@ -72,8 +72,8 @@ func TestSecret_PrintsRedacted(t *testing.T) {
 	}{{"non-empty", pin}, {"empty", empty}, {"nil", nilSecret}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := tc.s
-			printAll(t, "value", s)
-			printAll(t, "pointer", &s)
+			checkAllVerbs(t, "value", s)
+			checkAllVerbs(t, "pointer", &s)
 			// Length is not disclosed: every Secret prints exactly the marker.
 			for _, verb := range verbs {
 				if got := fmt.Sprintf(verb, s); got != secretRedacted {
@@ -93,8 +93,8 @@ func TestSecret_PrintsRedacted(t *testing.T) {
 			Threshold:  1,
 			SOUsername: "so",
 		}
-		printAll(t, "value", req)
-		printAll(t, "pointer", &req)
+		checkAllVerbs(t, "value", req)
+		checkAllVerbs(t, "pointer", &req)
 
 		// The wire form is unchanged: JSON still carries both PINs.
 		body, err := json.Marshal(req)
