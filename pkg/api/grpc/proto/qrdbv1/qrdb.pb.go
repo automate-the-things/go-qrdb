@@ -7640,7 +7640,10 @@ type CapabilitiesResponse struct {
 	// wire_version is the wire protocol revision the node speaks
 	// (capabilities.WireVersion): a monotonic integer bumped only on a
 	// breaking wire-schema change. It is not the release version.
-	WireVersion   uint32 `protobuf:"varint,21,opt,name=wire_version,json=wireVersion,proto3" json:"wire_version,omitempty"`
+	WireVersion uint32 `protobuf:"varint,21,opt,name=wire_version,json=wireVersion,proto3" json:"wire_version,omitempty"`
+	// rag reports the RAG pipeline (docs/rag/api.md): a build with vector
+	// support whose configuration names at least one embedding provider.
+	Rag           bool `protobuf:"varint,22,opt,name=rag,proto3" json:"rag,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7820,6 +7823,13 @@ func (x *CapabilitiesResponse) GetWireVersion() uint32 {
 		return x.WireVersion
 	}
 	return 0
+}
+
+func (x *CapabilitiesResponse) GetRag() bool {
+	if x != nil {
+		return x.Rag
+	}
+	return false
 }
 
 // StartShardRequest is the request payload for StartShard.
@@ -37407,7 +37417,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x19RetireJoinIdentityRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"\x15\n" +
-	"\x13CapabilitiesRequest\"\xa6\x04\n" +
+	"\x13CapabilitiesRequest\"\xb8\x04\n" +
 	"\x14CapabilitiesResponse\x12\x0e\n" +
 	"\x02kv\x18\x01 \x01(\bR\x02kv\x12\x12\n" +
 	"\x04mvcc\x18\x02 \x01(\bR\x04mvcc\x12 \n" +
@@ -37433,7 +37443,8 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x04etcd\x18\x12 \x01(\bR\x04etcd\x12\x10\n" +
 	"\x03fts\x18\x13 \x01(\bR\x03fts\x12.\n" +
 	"\x13unencrypted_at_rest\x18\x14 \x03(\tR\x11unencryptedAtRest\x12!\n" +
-	"\fwire_version\x18\x15 \x01(\rR\vwireVersion\"\xe0\x01\n" +
+	"\fwire_version\x18\x15 \x01(\rR\vwireVersion\x12\x10\n" +
+	"\x03rag\x18\x16 \x01(\bR\x03rag\"\xe0\x01\n" +
 	"\x11StartShardRequest\x12\x19\n" +
 	"\bshard_id\x18\x01 \x01(\x04R\ashardId\x12\x1d\n" +
 	"\n" +
