@@ -264,7 +264,9 @@ func (e *LocalHomeEngines) acquire(ctx context.Context, tenantID string, honourH
 				// home is the old tenant's. Close it and open afresh.
 				delete(e.homes, tenantID)
 				e.mu.Unlock()
-				e.closeHome(tenantID, h)
+				if cerr := e.closeHome(tenantID, h); cerr != nil {
+					e.log.Warn("tenant home close on re-register", "tenant_id", tenantID, "error", cerr)
+				}
 				continue
 			}
 			h.pins++
@@ -296,7 +298,11 @@ func (e *LocalHomeEngines) acquire(ctx context.Context, tenantID string, honourH
 		e.mu.Unlock()
 
 		if victim != nil {
-			e.closeHome(victimID, victim)
+			// The evicted home is already out of the registry: a failed
+			// close is the idle sweep's failure, not this tenant's open.
+			if cerr := e.closeHome(victimID, victim); cerr != nil {
+				e.log.Warn("tenant home evict close", "tenant_id", victimID, "error", cerr)
+			}
 		}
 		h.err = e.openHome(ctx, tenantID, h)
 		if h.err != nil {
