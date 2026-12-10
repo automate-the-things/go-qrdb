@@ -668,6 +668,7 @@ func TestServer_ToolRegistration(t *testing.T) {
 		"qrdb_compare_and_delete",
 		"qrdb_compare_and_swap",
 		"qrdb_health",
+		"qrdb_register",
 		"qrdb_status",
 		"qrdb_peers",
 		"qrdb_add_member",
@@ -1537,6 +1538,30 @@ func TestHandleCapabilities_Success(t *testing.T) {
 	}
 	if caps.Vector {
 		t.Error("expected vector=false")
+	}
+}
+
+// TestHandleCapabilities_RAG: the tool result carries "rag" as the node
+// reports it, both ways, so a client hides its RAG view on a node without it.
+func TestHandleCapabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		adminSvc := newMockAdminService()
+		adminSvc.capabilitiesFn = func(_ context.Context) (*capabilities.Capabilities, error) {
+			return &capabilities.Capabilities{KV: true, Vector: want, RAG: want}, nil
+		}
+		handler := handleCapabilities(adminSvc)
+
+		result, err := handler(context.Background(), buildCallToolRequest(t, "qrdb_capabilities", nil))
+		if err != nil {
+			t.Fatalf("handleCapabilities (rag=%v): %v", want, err)
+		}
+		var raw map[string]any
+		if jsonErr := json.Unmarshal([]byte(resultText(t, result)), &raw); jsonErr != nil {
+			t.Fatalf("unmarshal raw: %v", jsonErr)
+		}
+		if got, ok := raw["rag"].(bool); !ok || got != want {
+			t.Fatalf("rag = %v, want %v", raw["rag"], want)
+		}
 	}
 }
 

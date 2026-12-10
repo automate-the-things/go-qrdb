@@ -147,9 +147,13 @@ const (
 	codeTierIf        = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
 
 	// webTierIf is the `if:` of every web-tier job (test-typescript): every
-	// event but a docs-only pull request, a web-only one included. It tests
-	// codeTierImageJob's toolchain_image, set on every run (v1.29.2).
-	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs." + codeTierImageJob + ".outputs.toolchain_image != ''"
+	// event but a docs-only pull request, a web-only one included. It tested
+	// codeTierImageJob's toolchain_image, set on every run (v1.29.2), until
+	// ci-template v1.85.0: a web-tier job reads no image, so it needs
+	// changesJob alone and tests preflight's verdict `run`, where
+	// codeTierImageJob ran (it waited 13 minutes for an
+	// image it never loaded).
+	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run'"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
@@ -256,9 +260,13 @@ var outsideGate = map[string]string{
 // forbid host cron and timers, which stay banned, not this trigger.
 // nightly.yml runs on its own 04:45 UTC schedule by owner order
 // (go-qrdb#1683), which supersedes the 2026-10-11 rule for Nightly only.
+// codeql.yml runs its weekly scan on schedule by the handbook's
+// codeql-template (v1.1 under ci-template v1.81; v1.2 under ruling 1878),
+// whose failure-issue job runs on that schedule alone.
 var scheduleAllowed = map[string]bool{
 	ciWorkflowName: true,
 	"nightly.yml":  true,
+	"codeql.yml":   true,
 }
 
 // prTierJobs, codeTierJobs, fullTierJobs, nightlyTierJobs and fullTierJob pin
@@ -724,9 +732,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 				problems = append(problems, "web-tier job "+name+" does not need "+changesJob+
 					": its `if:` would read no docs_only output")
 			}
-			if !slices.Contains(needsList(job.Needs), codeTierImageJob) {
-				problems = append(problems, "web-tier job "+name+" does not need "+codeTierImageJob+
-					": its `if:` would read no toolchain_image output")
+			if slices.Contains(needsList(job.Needs), codeTierImageJob) {
+				problems = append(problems, "web-tier job "+name+" needs "+codeTierImageJob+
+					": it reads no image, so it would wait for the image build for nothing (ci-template v1.85.0)")
 			}
 			if slices.Contains(prTierJobs, name) || fullTierJob(name) {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged web: it would "+
@@ -896,7 +904,7 @@ jobs:
       - run: make test-tags
   test-typescript:
     if: ` + webTierIf + `
-    needs: [preflight, docker-build]
+    needs: [preflight]
     steps:
       - run: make test-typescript
   integration-x:
@@ -1084,16 +1092,16 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"job test-typescript is a web-tier job tagged code"},
 		"web job tagged pr": {replace(`"$RESULT_TEST_TYPESCRIPT" web`, `"$RESULT_TEST_TYPESCRIPT" pr`),
 			"job test-typescript is a web-tier job tagged pr"},
-		"web job without docker-build in needs": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
-			"    if: "+webTierIf+"\n    needs: [preflight]\n"),
-			"web-tier job test-typescript does not need docker-build"},
+		"web job waits for docker-build": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+			"    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n"),
+			"web-tier job test-typescript needs docker-build"},
 		"pr job needs a web job": {replace("  build:\n    steps:", "  build:\n    needs: [test-typescript]\n    steps:"),
 			"pr-tier job build needs web-tier job test-typescript"},
 		"integration job needs a web job": {replace("  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]\n",
 			"  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build, test-typescript]\n"),
 			"integration job integration-x needs web-tier job test-typescript"},
-		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
-			"    if: "+webTierIf+"\n    needs: [preflight, docker-build, test-tags]\n"),
+		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+			"    if: "+webTierIf+"\n    needs: [preflight, test-tags]\n"),
 			"web-tier job test-typescript needs code-tier job test-tags"},
 	}
 	// ci-template v1.80's pr-proven skip: fast tier only, and excused by
@@ -1547,7 +1555,7 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	var problems []string
 	triggers := onTriggers(wf.On)
 	if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
-		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly and nightly.yml (#1683) are schedulers (rulings "+
+		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
 			"135, 216(1) and 633; host cron and timers stay banned); keep workflow_dispatch and dispatch it by hand")
 	}
 	if !slices.Contains(triggers, "pull_request") {
@@ -1738,6 +1746,10 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	// Owner order #1683: nightly.yml runs on its own schedule.
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
+	}
+	// codeql-template v1.1+: codeql.yml runs its weekly scan on schedule.
+	if p := workflowTriggerProblems("codeql.yml", parse("on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '41 5 * * 1'\n  workflow_dispatch:\n")); len(p) != 0 {
+		t.Fatalf("codeql.yml may run on schedule (codeql-template v1.1), got %v", p)
 	}
 	// automerge v13.7 removed v13.6's 30-minute sweep: it runs on events
 	// only, so automerge.yml, like every workflow but ci.yml and

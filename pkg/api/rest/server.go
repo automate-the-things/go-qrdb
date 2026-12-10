@@ -156,6 +156,7 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnrollment    service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
+	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
@@ -164,7 +165,10 @@ type Server struct {
 	webTransportPath  string
 	webTransportFunc  WebTransportHandler
 	webTransportErr   error
-	webTransport      *webTransportServer
+	// http3Disabled, set by WithHTTP3(false), makes Start bind the TCP
+	// listener alone: no UDP socket, no HTTP/3 server and no Alt-Svc.
+	http3Disabled bool
+	webTransport  *webTransportServer
 	// webTransportSettingsDeadline, when set, replaces the
 	// webTransportHandshakeTimeout timer of the client-SETTINGS wait.
 	webTransportSettingsDeadline <-chan time.Time
@@ -468,6 +472,15 @@ func WithListener(ln net.Listener) ServerOption {
 // The server owns pc from Start on and closes it in Stop.
 func WithPacketConn(pc net.PacketConn) ServerOption {
 	return func(s *Server) { s.preboundPacketConn = pc }
+}
+
+// WithHTTP3 turns the HTTP/3 listener on or off; it is on by default. With
+// it off, Start binds the TCP listener only: no UDP socket is opened on the
+// REST port, no HTTP/3 server runs and no response carries Alt-Svc. A
+// WithPacketConn socket or a WebTransport handler (WebTransport is served
+// over HTTP/3) then fails Start with *HTTP3DisabledError.
+func WithHTTP3(enabled bool) ServerOption {
+	return func(s *Server) { s.http3Disabled = !enabled }
 }
 
 // WithTLS configures the server with TLS for HTTP/2 (via ALPN "h2")
@@ -820,6 +833,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // POST /users/invite and the PUBLIC POST /invitations/redeem.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
 }
 
 // WithTenantOnboarding attaches the service behind POST /v1/tenants: a tenant
@@ -1398,6 +1418,14 @@ func (s *Server) Start() error {
 		s.closePrebound()
 		return s.webTransportErr
 	}
+	if s.http3Disabled && s.webTransportFunc != nil {
+		s.closePrebound()
+		return &HTTP3DisabledError{WebTransportPath: s.webTransportPath}
+	}
+	if s.http3Disabled && s.preboundPacketConn != nil {
+		s.closePrebound()
+		return &HTTP3DisabledError{PacketConn: true}
+	}
 	if s.caBootstrapSources > 1 {
 		s.closePrebound()
 		return &CABootstrapConflictError{}
@@ -1429,14 +1457,17 @@ func (s *Server) Start() error {
 	// accepted, which is exactly the #165 exposure and is invisible from
 	// configuration. Refuse to serve it. A pre-bound socket is held to the
 	// same rule, and to the same port, which is the one Alt-Svc advertises.
-	mismatch := sameBindHost(ln.Addr(), h3Conn.LocalAddr())
-	if mismatch == nil && portOfAddr(h3Conn.LocalAddr()) != portOfAddr(ln.Addr()) {
-		mismatch = &ListenerPortMismatchError{TCPPort: portOfAddr(ln.Addr()), UDPPort: portOfAddr(h3Conn.LocalAddr())}
-	}
-	if mismatch != nil {
-		_ = h3Conn.Close()
-		_ = ln.Close()
-		return mismatch
+	// With HTTP/3 off there is no UDP socket to hold to the rule.
+	if h3Conn != nil {
+		mismatch := sameBindHost(ln.Addr(), h3Conn.LocalAddr())
+		if mismatch == nil && portOfAddr(h3Conn.LocalAddr()) != portOfAddr(ln.Addr()) {
+			mismatch = &ListenerPortMismatchError{TCPPort: portOfAddr(ln.Addr()), UDPPort: portOfAddr(h3Conn.LocalAddr())}
+		}
+		if mismatch != nil {
+			_ = h3Conn.Close()
+			_ = ln.Close()
+			return mismatch
+		}
 	}
 
 	// Per-peer connection cap: without it, a single remote IP can open
@@ -1457,14 +1488,17 @@ func (s *Server) Start() error {
 	ln = tls.NewListener(ln, s.tlsConfig)
 	s.listener = ln
 
-	// Add Alt-Svc header middleware to advertise HTTP/3 availability.
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	altSvc := fmt.Sprintf(`h3=":%s"; ma=86400`, port)
-	origHandler := s.server.Handler
-	s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Alt-Svc", altSvc)
-		origHandler.ServeHTTP(w, r)
-	})
+	// Add Alt-Svc header middleware to advertise HTTP/3 availability, only
+	// when an HTTP/3 listener will serve what it advertises.
+	if h3Conn != nil {
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		altSvc := fmt.Sprintf(`h3=":%s"; ma=86400`, port)
+		origHandler := s.server.Handler
+		s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Alt-Svc", altSvc)
+			origHandler.ServeHTTP(w, r)
+		})
+	}
 
 	proto := "HTTP"
 	if s.tlsConfig != nil {
@@ -1592,6 +1626,17 @@ func http3QUICConfig(webTransport bool) *quicgo.Config {
 // ListenPair then redraws the pair rather than failing Start (go-qrdb#824).
 // On failure every socket this server was given or bound is closed.
 func (s *Server) bindSockets() (net.Listener, net.PacketConn, error) {
+	if s.http3Disabled {
+		// TCP only. Start has already refused a pre-bound packet conn.
+		if ln := s.preboundListener; ln != nil {
+			return ln, nil, nil
+		}
+		ln, err := net.Listen("tcp", s.addr)
+		if err != nil {
+			return nil, nil, &StartError{Addr: s.addr, Err: err}
+		}
+		return ln, nil, nil
+	}
 	if ln := s.preboundListener; ln != nil {
 		if s.preboundPacketConn != nil {
 			return ln, s.preboundPacketConn, nil
@@ -2404,20 +2449,21 @@ func (s *Server) registerRoutes() {
 	// Volume pool management routes (docs/volume-pools/api.md). Tier 1:
 	// every capability here is also served on gRPC, Unix, QUIC, MCP and the
 	// embedded transport. Every permission is ScopeCross (system tenant
-	// only). Attached unconditionally so the router always returns a
-	// meaningful status (200/501) rather than 404; handlers return 501 when
-	// volumeSvc is nil.
-	s.route(http.MethodGet, "/v1/volume-pools/list", permission.VolumePoolList, s.handleListVolumePools)
-	s.route(http.MethodPost, "/v1/volume-pools", permission.VolumePoolCreate, s.handleCreateVolumePool)
-	s.route(http.MethodGet, "/v1/volume-pools/{pool}", permission.VolumePoolRead, s.handleVolumePoolByName)
-	s.route(http.MethodPut, "/v1/volume-pools/{pool}", permission.VolumePoolUpdate, s.handleVolumePoolByName)
-	s.route(http.MethodDelete, "/v1/volume-pools/{pool}", permission.VolumePoolDelete, s.handleVolumePoolByName)
-	s.route(http.MethodGet, "/v1/volume-pools/{pool}/tenants", permission.VolumePoolRead, s.handleVolumePoolByName)
+	// only). Registered only when a volume service is wired (a node
+	// without a volume-pool allocator has none), so an unconfigured volume
+	// service answers 404 like every other absent service.
+	volOn := s.volumeSvc != nil
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/list", permission.VolumePoolList, s.handleListVolumePools)
+	s.routeIf(volOn, http.MethodPost, "/v1/volume-pools", permission.VolumePoolCreate, s.handleCreateVolumePool)
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}", permission.VolumePoolRead, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodPut, "/v1/volume-pools/{pool}", permission.VolumePoolUpdate, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodDelete, "/v1/volume-pools/{pool}", permission.VolumePoolDelete, s.handleVolumePoolByName)
+	s.routeIf(volOn, http.MethodGet, "/v1/volume-pools/{pool}/tenants", permission.VolumePoolRead, s.handleVolumePoolByName)
 	// Tenant moves between pools (docs/decisions/volume-pool-tenant-moves.md):
 	// {pool} is the destination pool.
-	s.route(http.MethodPost, "/v1/volume-pools/{pool}/tenants/{tenant}/move", permission.VolumePoolMove, s.handleVolumePoolMoveTenant)
-	s.route(http.MethodGet, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolRead, s.handleVolumeMove)
-	s.route(http.MethodDelete, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolMove, s.handleVolumeMove)
+	s.routeIf(volOn, http.MethodPost, "/v1/volume-pools/{pool}/tenants/{tenant}/move", permission.VolumePoolMove, s.handleVolumePoolMoveTenant)
+	s.routeIf(volOn, http.MethodGet, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolRead, s.handleVolumeMove)
+	s.routeIf(volOn, http.MethodDelete, "/v1/tenants/{tenant}/volume-move", permission.VolumePoolMove, s.handleVolumeMove)
 
 	// Tenant path-param routes, including the per-tenant barrier plane. The
 	// barrier sub-routes carry tenant-scoped (ScopeTenantOnly) permissions;
@@ -2439,6 +2485,10 @@ func (s *Server) registerRoutes() {
 	// permissions (ScopeCross), so a tenant Admin cannot raise its own limits.
 	s.route(http.MethodPost, "/v1/tenants/{id}/quotas", permission.TenantsSetQuotas, s.handleTenantByID)
 	s.route(http.MethodPatch, "/v1/tenants/{id}/entitlements", permission.TenantsSetEntitlements, s.handleTenantByID)
+	// A tenant's registration mode: a tenant Admin sets its own
+	// (tenants:set_registration is self-scoped); reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
 	// barrier/status, like barrier/init/{begin,complete} and barrier/unseal below, is
 	// IdentityGated at the ROUTE level: a self-managed dedicated-isolation
 	// tenant's IAM is encrypted behind its own barrier, so on a node where
@@ -2539,6 +2589,9 @@ func (s *Server) registerRoutes() {
 	invitationsOn := s.invitations != nil
 	s.routeIf(invitationsOn, http.MethodPost, "/users/invite", permission.UsersInvite, s.handleInviteUser)
 	s.publicVerb(invitationsOn, publicverbs.VerbInvitationRedeem, s.handleRedeemInvitation)
+	// Register is served on every node: one without a registration
+	// service is invite_only and refuses it like an invite_only tenant.
+	s.publicVerb(true, publicverbs.VerbRegister, s.handleRegister)
 
 	// CA bootstrap endpoint (public, no auth required: joining nodes fetch
 	// the trust anchor before they hold credentials).

@@ -42,7 +42,7 @@ func shamirRosterOfficer(h *tenantHolder) ceremony.OfficerConfig {
 func TestTenantBarrierInitShamir_AlreadyInitialized_RefusesAndLeavesStateUnchanged(t *testing.T) {
 	svc := newHolderTenantService(t)
 	ctx := tenantAdminCtx("acme")
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -113,7 +113,7 @@ func TestTenantBarrierInitShamir_AlreadyInitialized_RefusesAndLeavesStateUnchang
 func TestTenantBarrierInitWithStrategy_RosterRequiresShamir(t *testing.T) {
 	svc := newHolderTenantService(t)
 	ctx := tenantAdminCtx("acme")
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 

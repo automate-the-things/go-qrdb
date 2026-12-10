@@ -379,6 +379,16 @@ type Infra struct {
 	// compliance profiles that must never issue a bearer-only token.
 	InvitationRequireKeyPin bool
 
+	// RegistrationMode is auth.registration_mode, the raw configured node
+	// default account registration mode of every tenant without its own
+	// (config.ParseRegistrationMode; empty is invite_only).
+	RegistrationMode string
+
+	// RegistrationGate is the composer's RegistrationGate the public
+	// Register verb consults before it creates an account; nil admits
+	// every request an open tenant allows.
+	RegistrationGate service.RegistrationGate
+
 	// Logger is used for service-level structured logging. When nil,
 	// slog.Default() is used.
 	Logger *slog.Logger
@@ -723,6 +733,11 @@ type Node struct {
 	// exactly when CertEnrollment is: both require CertProv, and redemption
 	// issues through the same Key B CA SignCertificate does.
 	Invitations service.InvitationServicer
+
+	// Registration is the public Register verb and the node default
+	// registration mode GetTenantRegistrationMode resolves against. Nil
+	// exactly when Invitations is: it shares its credential path.
+	Registration *service.RegistrationService
 
 	// StoreResolver maps a tenant ID to the KVStore backing its IAM data.
 	// It is non-nil only when a BarrierRegistry was supplied: barrier-mode
@@ -1117,7 +1132,16 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if dbDefaults.RunMode == "" {
 			dbDefaults.RunMode = database.RunModeForBackend(infra.Backend)
 		}
-		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults))
+		// Infra carries no storage.objstore section: an "objstore" database
+		// is served from the "local" provider under DataDir, sealed under the
+		// node encryptor (or one over SealBarrier when only that is given).
+		dbObjstoreEnc := infra.Encryptor
+		if dbObjstoreEnc == nil && infra.SealBarrier != nil {
+			dbObjstoreEnc = atrest.New(infra.SealBarrier)
+		}
+		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
+			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
+				func() *atrest.Encryptor { return dbObjstoreEnc })))
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 
@@ -1909,8 +1933,11 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // can hold the credential records: it must keep them encrypted at rest and
 // across a restart. Only a caller that names a persistent engine (pebble,
 // file or raft) and passes an enabled at-rest Encryptor (one bound to a
-// barrier) for those engines to write through proves both. An objstore backend writes the bytes it is given to its bucket
-// unencrypted, a memory backend keeps nothing across a restart, and a caller
+// barrier) for those engines to write through proves both. An objstore backend
+// is not admitted: its store seals what it writes under the node encryptor
+// (newObjstoreLSMStorage), but the credential records are not placed in a
+// bucket, so they stay under the system seal barrier. A memory backend keeps
+// nothing across a restart, and a caller
 // that names no backend or passes no Encryptor (the desktop embedded binding
 // opens plaintext Pebble or file storage and an unencrypted Raft node) proves
 // neither, so binding any of them would lose a credential's confidentiality
@@ -2042,7 +2069,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		//
 		// The records are written to the data plane as they are, so the
 		// data plane must encrypt at rest and survive a restart. A
-		// standalone objstore backend does not encrypt, a memory backend
+		// standalone objstore backend is not admitted (its records would
+		// sit in a bucket), a memory backend
 		// does not persist, and a caller that names no backend or passes no
 		// Encryptor proves neither (credentialStoreOnDataPlane), so on any
 		// of them the system seal barrier, which
@@ -2462,7 +2490,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 				n.addCloser(bucket.Close)
 				limiter = bucket
 			}
-			n.Invitations = service.NewInvitationService(service.InvitationDeps{
+			invitations := service.NewInvitationService(service.InvitationDeps{
 				RedeemLimiter:   limiter,
 				RedeemPerSource: ratelimit.Policy{RatePerSecond: perSource.RatePerSecond, Burst: perSource.Burst},
 				RedeemPerTenant: ratelimit.Policy{RatePerSecond: perTenant.RatePerSecond, Burst: perTenant.Burst},
@@ -2477,6 +2505,15 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 				AuditLogger:     infra.AuditLogger,
 				AuditPolicy:     infra.AuditFailurePolicy,
 				RequireKeyPin:   infra.InvitationRequireKeyPin,
+			})
+			n.Invitations = invitations
+			// Config.Validate already refused any other value; a mode that
+			// still fails to parse is invite_only, the closed default.
+			mode, _ := qrdbconfig.ParseRegistrationMode(infra.RegistrationMode)
+			n.Registration = service.NewRegistrationService(service.RegistrationDeps{
+				Invitations: invitations,
+				NodeDefault: tenant.RegistrationMode(mode),
+				Gate:        infra.RegistrationGate,
 			})
 		}
 	}

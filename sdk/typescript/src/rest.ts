@@ -97,6 +97,15 @@ import type {
     TransactionClient,
     UserClient,
     VectorClient,
+    RAGClient,
+    RAGIngestRequest,
+    RAGIngestResponse,
+    RAGQueryRequest,
+    RAGQueryResponse,
+    RAGListDocumentsRequest,
+    RAGListDocumentsResponse,
+    RAGDeleteDocumentRequest,
+    RAGDeleteDocumentResponse,
     VolumePoolClient,
     ABACPolicyClient,
     VolumePoolMove,
@@ -122,6 +131,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -205,6 +216,7 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -336,6 +348,11 @@ import {
     ConfigError,
     DesktopOnlyError,
     KeyNotFoundError,
+    NamespaceNotFoundError,
+    NotImplementedError,
+    RAGDocumentNotFoundError,
+    RAGIngestError,
+    DocumentTooLargeError,
     NotConnectedError,
     ShamirSplitMismatchError,
     ShamirSplitMissingError,
@@ -2052,6 +2069,99 @@ export class RestClient implements Client {
         };
     }
 
+    get rag(): RAGClient | null {
+        // The status mapping is docs/rag/api.md "Status and error mapping".
+        // A 501 is a server built without a RAG service; a 404 on list is an
+        // unregistered route, since list never answers 404 otherwise.
+        const reason = (err: TransportError): string => err.cause?.message ?? err.message;
+        return {
+            ingestDocument: async (req: RAGIngestRequest): Promise<RAGIngestResponse> => {
+                this.ensureConnected();
+                try {
+                    return await this.fetchJSON<RAGIngestResponse>('/v1/rag/ingest',
+                        { method: 'POST', ...jsonBody(req) },
+                    );
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        switch (err.statusCode) {
+                            case 400:
+                            case 404:
+                                throw new RAGIngestError(req.documentId, reason(err));
+                            case 413:
+                                throw new DocumentTooLargeError(req.documentId, reason(err));
+                            case 501:
+                                throw new NotImplementedError('rag.ingestDocument');
+                        }
+                    }
+                    throw err;
+                }
+            },
+            query: async (req: RAGQueryRequest): Promise<RAGQueryResponse> => {
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{ results?: RAGQueryResponse['results'] | null }>(
+                        '/v1/rag/query', { method: 'POST', ...jsonBody(req) },
+                    );
+                    return { results: resp.results ?? [] };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        if (err.statusCode === 404) {
+                            throw new NamespaceNotFoundError(req.namespace);
+                        }
+                        if (err.statusCode === 501) {
+                            throw new NotImplementedError('rag.query');
+                        }
+                    }
+                    throw err;
+                }
+            },
+            listDocuments: async (req: RAGListDocumentsRequest): Promise<RAGListDocumentsResponse> => {
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{
+                        documents?: RAGListDocumentsResponse['documents'] | null;
+                        total?: number;
+                    }>(`/v1/rag/documents${buildQuery({
+                        namespace: req.namespace,
+                        limit: req.limit,
+                        offset: req.offset,
+                    })}`);
+                    return { documents: resp.documents ?? [], total: resp.total ?? 0 };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError && (err.statusCode === 404 || err.statusCode === 501)) {
+                        throw new NotImplementedError('rag.listDocuments');
+                    }
+                    throw err;
+                }
+            },
+            deleteDocument: async (req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
+                // docs/rag/api.md: POST /v1/rag/documents/delete with the JSON
+                // body {"document_id", "namespace"} (ruling 1888, QR-12a (a)).
+                this.ensureConnected();
+                try {
+                    const resp = await this.fetchJSON<{ documentId?: string; chunksRemoved?: number }>(
+                        '/v1/rag/documents/delete',
+                        { method: 'POST', ...jsonBody({ documentId: req.documentId, namespace: req.namespace }) },
+                    );
+                    return {
+                        documentId: resp.documentId ?? req.documentId,
+                        chunksRemoved: resp.chunksRemoved ?? 0,
+                    };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        if (err.statusCode === 404) {
+                            throw new RAGDocumentNotFoundError(req.documentId);
+                        }
+                        if (err.statusCode === 501) {
+                            throw new NotImplementedError('rag.deleteDocument');
+                        }
+                    }
+                    throw err;
+                }
+            },
+        };
+    }
+
     // -----------------------------------------------------------------------
     // Users
     // -----------------------------------------------------------------------
@@ -2392,6 +2502,13 @@ export class RestClient implements Client {
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
             },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                this.ensureConnected();
+                const resp = await this.fetchJSON<{ permissions?: PermissionInfo[] | null }>(
+                    '/permissions/own',
+                );
+                return resp.permissions ?? [];
+            },
         };
     }
 
@@ -2448,6 +2565,27 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListCertsResponse>(`/certs/list${buildQuery({ tenantID: tenantId })}`,
                 );
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                this.ensureConnected();
+                // Literal wire tags (principal, scope, ttl; tenantID on the
+                // answer), sent verbatim like issueCert above.
+                return this.fetchJSON<DelegationPolicy>('/certs/delegate/policies', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }),
+                });
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                this.ensureConnected();
+                const out = await this.fetchJSON<{ policies?: DelegationPolicy[] | null }>('/certs/delegate/policies');
+                return out.policies ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/certs/delegate/policies/${encodeURIComponent(principal)}`, {
+                    method: 'DELETE',
+                });
             },
         };
     }
