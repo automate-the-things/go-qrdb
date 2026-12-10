@@ -100,6 +100,10 @@ const (
 
 	// CompareValue compares the key's value bytes.
 	CompareValue
+
+	// CompareLease compares the key's lease ID (0 for no lease or an
+	// absent key) with Compare.Lease.
+	CompareLease
 )
 
 // CompareResult specifies the comparison operator for a transaction
@@ -146,6 +150,14 @@ type Compare struct {
 	// ModRevision is the comparison operand when Target is
 	// CompareModRevision.
 	ModRevision int64
+
+	// Lease is the comparison operand when Target is CompareLease.
+	Lease int64
+
+	// RangeEnd, when set, makes the compare cover every key in
+	// [Key, RangeEnd): it holds when each of them satisfies it, and an empty
+	// range compares as one absent key.
+	RangeEnd []byte
 }
 
 // OpType identifies the type of operation in a transaction or batch.
@@ -163,6 +175,10 @@ const (
 
 	// OpRange retrieves a range of key-value pairs.
 	OpRange
+
+	// OpTxn is a nested transaction (Op.Txn), evaluated and applied in its
+	// parent's revision.
+	OpTxn
 
 	// OpUnknown stands for an op type a transport could not map. Nothing
 	// maps it, so a transaction or batch carrying it is refused rather than
@@ -187,6 +203,21 @@ type Op struct {
 
 	// LeaseID attaches a lease to the key for put operations.
 	LeaseID int64
+
+	// PrevKV asks a put or delete to answer with the key-values it
+	// replaced or removed (OpResponse.PrevKvs).
+	PrevKV bool
+
+	// Txn is the nested transaction of an OpTxn.
+	Txn *TxnOp
+}
+
+// TxnOp is a nested transaction: its compares and the branch each outcome
+// runs.
+type TxnOp struct {
+	Compares []Compare
+	Success  []Op
+	Failure  []Op
 }
 
 // OpResponse is the result of a single operation within a transaction
@@ -201,6 +232,16 @@ type OpResponse struct {
 
 	// Succeeded indicates whether the operation completed successfully.
 	Succeeded bool
+
+	// Deleted is the number of keys a delete removed.
+	Deleted int64
+
+	// PrevKvs are the key-values a put or delete with PrevKV replaced or
+	// removed.
+	PrevKvs []*kv.KeyValue
+
+	// Txn is a nested transaction's response.
+	Txn *TransactionResponse
 }
 
 // TransactionResponse is the result of a compare-and-swap transaction.
