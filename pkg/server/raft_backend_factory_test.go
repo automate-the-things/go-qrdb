@@ -51,22 +51,14 @@ const (
 // the daemon's shared system Host. Dedicated per-database raft shards are started
 // on it via the RaftBackendFactory; its NodeHostDir/WALDir live under a temp dir
 // so tests can assert that shard state-machine data does NOT land there.
-func newSharedTestHost(t *testing.T) (*quicraft.Host, string) {
+func newSharedTestHost(t *testing.T) (*quicraft.Host, string, *database.MultiplexLogDB) {
 	t.Helper()
+	// Every tenant Raft group logs to a WAL under its tenant's key (row
+	// 1729), so the shared host is built on the multiplex qrdbd builds and
+	// the factory is handed it with WithMultiplexLogDB.
 	hostDir := t.TempDir()
-	cfg := quicraftconfig.HostConfig{
-		WALDir:        filepath.Join(hostDir, "wal"),
-		NodeHostDir:   filepath.Join(hostDir, "nodehost"),
-		RaftAddress:   sharedHostRaftAddr,
-		ListenAddress: sharedHostRaftAddr,
-		DeploymentID:  1,
-	}
-	host, err := quicraft.NewHost(cfg, quicraft.WithoutTransport(), quicraft.WithoutEncryption())
-	if err != nil {
-		t.Fatalf("NewHost: %v", err)
-	}
-	t.Cleanup(func() { _ = host.Close() })
-	return host, hostDir
+	host, mux := newSharedTestHostAt(t, hostDir, newTestSystemBarrier(t))
+	return host, hostDir, mux
 }
 
 // fakeRaftInfoSource implements raftDatabaseInfoSource from an in-memory map so
@@ -135,10 +127,10 @@ func (s *fakeRaftInfoSource) recordedIncarnation(_ context.Context, tenantID, db
 // volume-pooled barrier registry shared with the Phase-2 fixtures.
 func newRaftFactory(t *testing.T) (*RaftBackendFactory, *seal.BarrierRegistry, *fakeRaftInfoSource) {
 	t.Helper()
-	host, _ := newSharedTestHost(t)
+	host, _, mux := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
-	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger())
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 	return f, reg, src
 }
@@ -148,10 +140,10 @@ func newRaftFactory(t *testing.T) (*RaftBackendFactory, *seal.BarrierRegistry, *
 // shared host NodeHostDir), is reachable across the full engines, and is
 // encrypted at rest under the tenant DEK.
 func TestRaftBackendFactory_DataDirUnderTenantRoot(t *testing.T) {
-	host, hostDir := newSharedTestHost(t)
+	host, hostDir, mux := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
-	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger())
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
@@ -186,8 +178,8 @@ func TestRaftBackendFactory_DataDirUnderTenantRoot(t *testing.T) {
 		t.Fatalf("expected SM data dir %q to exist: %v", shardDir, err)
 	}
 	// The shared host NodeHostDir must NOT hold this shard's SM snapshot data
-	// (DataDir override roots it on the tenant volume; only the Raft log stays
-	// in the shared host LogDB).
+	// (DataDir override roots it on the tenant volume; the Raft log is in the
+	// tenant-key WAL under the same data root).
 	hostShardSnap := filepath.Join(hostDir, "nodehost", "snapshots", "shard-1000")
 	if _, err := os.Stat(hostShardSnap); !os.IsNotExist(err) {
 		t.Fatalf("SM snapshot dir %q must NOT exist under the shared host NodeHostDir (err=%v)", hostShardSnap, err)
@@ -321,11 +313,11 @@ func writeAndAwaitLogRange(ctx context.Context, t *testing.T, host *quicraft.Hos
 // its first index rises above one. A replica that falls behind that index can
 // only catch up by snapshot install.
 func TestRaftBackendFactory_WithSnapshotSettings_CompactsLog(t *testing.T) {
-	host, _ := newSharedTestHost(t)
+	host, _, mux := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(20, 5))
+		WithSnapshotSettings(20, 5), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
@@ -347,11 +339,11 @@ func TestRaftBackendFactory_WithSnapshotSettings_CompactsLog(t *testing.T) {
 // value takes go-quicraft's default cadence, as it does for the system shard:
 // a hundred entries is far below that default, so nothing is compacted.
 func TestRaftBackendFactory_DefaultSnapshotSettings_KeepsLog(t *testing.T) {
-	host, _ := newSharedTestHost(t)
+	host, _, mux := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(),
-		WithSnapshotSettings(0, 0))
+		WithSnapshotSettings(0, 0), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 	if f.snapshotEntries != 0 || f.compactionOverhead != 0 {
 		t.Fatalf("snapshot settings = (%d, %d), want the zero defaults", f.snapshotEntries, f.compactionOverhead)
@@ -449,10 +441,10 @@ func (f *fakeRaftTenantSvc) GetTenant(_ context.Context, id string) (*tenant.Ten
 // resolver routes an IsolationRaft tenant's database to its dedicated shard via
 // the RaftBackendFactory (and not the shared system service set).
 func TestResolver_RoutesRaftTenantToDedicatedShard(t *testing.T) {
-	host, _ := newSharedTestHost(t)
+	host, _, mux := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	src := newFakeRaftInfoSource()
-	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger())
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	ctx := context.Background()
@@ -1529,7 +1521,7 @@ func (g staticGroups) GroupMembership(shardID uint64) (featuregate.GroupMembersh
 // dedicated shard placed with a node that does not advertise guarded writes
 // is never sent one.
 func TestRaftBackendFactory_ShardsAnswerTheFeatureGate(t *testing.T) {
-	host, addr := newSharedTestHost(t)
+	host, addr, _ := newSharedTestHost(t)
 	gate, err := featuregate.New(featuregate.Config{
 		Self:          featuregate.Self{ReplicaID: 1},
 		SystemShardID: 1,

@@ -172,8 +172,8 @@ func TestRaftBackendFactory_ColdDedicatedDatabaseIsDroppable(t *testing.T) {
 	}
 	mgr := claimingManager(t, volTestLogger(), t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
-	host, _ := newSharedTestHost(t)
-	raftReg := NewRaftBackendFactoryFromManager(host, sharedHostReplicaID, sharedHostRaftAddr, reg, mgr, volTestLogger())
+	host, _, mux := newSharedTestHost(t)
+	raftReg := NewRaftBackendFactoryFromManager(host, sharedHostReplicaID, sharedHostRaftAddr, reg, mgr, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = raftReg.CloseAll() })
 
 	reclaim := service.NewKeyspaceReclaimService(service.ReclaimTarget{KV: newMockKVService()})

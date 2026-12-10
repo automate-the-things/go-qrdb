@@ -409,7 +409,7 @@ func TestPlacementInfoSource_PlacementInfoDelegatesToDatabaseAndPlacement(t *tes
 // itself leader, and serves a KV round-trip — exercising the membership branch
 // that all dedicated replicas (leader and followers) now take.
 func TestServices_PlacementMemberStart(t *testing.T) {
-	host, _ := newSharedTestHost(t)
+	host, _, mux := newSharedTestHost(t)
 	reg := newVolumePooledRegistry(t)
 	ctx := context.Background()
 
@@ -431,7 +431,7 @@ func TestServices_PlacementMemberStart(t *testing.T) {
 
 	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg,
 		newFakeRaftInfoSource(), volTestLogger(),
-		WithPlacementInfoSource(store, sharedHostRaftAddr, reg.LocalTenantDataRoot))
+		WithPlacementInfoSource(store, sharedHostRaftAddr, reg.LocalTenantDataRoot), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 
 	svcs, err := f.Services(ctx, "pm", "db")
@@ -486,7 +486,7 @@ func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			host, _ := newSharedTestHost(t)
+			host, _, mux := newSharedTestHost(t)
 			reg := newVolumePooledRegistry(t)
 			ctx := context.Background()
 
@@ -511,7 +511,7 @@ func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 
 			f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg,
 				newFakeRaftInfoSource(), volTestLogger(),
-				WithPlacementInfoSource(store, sharedHostRaftAddr, reg.LocalTenantDataRoot))
+				WithPlacementInfoSource(store, sharedHostRaftAddr, reg.LocalTenantDataRoot), WithMultiplexLogDB(mux))
 			t.Cleanup(func() { _ = f.CloseAll() })
 
 			if _, err := f.Services(ctx, tenantID, "db"); err != nil {
@@ -586,7 +586,7 @@ func TestPlacementInfoSource_DedicatedWAL(t *testing.T) {
 // source resolves from store for the given local node identity.
 func newPlacementRaftFactory(t *testing.T, store *placement.Store, localNodeID string, reg *seal.BarrierRegistry) *RaftBackendFactory {
 	t.Helper()
-	host, _ := newSharedTestHost(t)
+	host, _, mux := newSharedTestHost(t)
 	src := &placementRaftInfoSource{
 		store:             store,
 		localNodeID:       localNodeID,
@@ -594,7 +594,7 @@ func newPlacementRaftFactory(t *testing.T, store *placement.Store, localNodeID s
 		timeout:           placementResolveTimeout,
 		localRootResolver: reg.LocalTenantDataRoot,
 	}
-	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger())
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger(), WithMultiplexLogDB(mux))
 	t.Cleanup(func() { _ = f.CloseAll() })
 	return f
 }

@@ -343,7 +343,7 @@ func TestShardPauser_SetTenantsStoresOnlyThePartsGiven(t *testing.T) {
 }
 
 func TestTenantHostRegistry_ShardHostsListsOnlyBuiltHosts(t *testing.T) {
-	host, _ := newSharedTestHost(t)
+	host, _, _ := newSharedTestHost(t)
 	r := &TenantHostRegistry{hosts: map[string]*tenantHost{"acme": {host: host}, "globex": {}}}
 
 	got := r.shardHosts()
