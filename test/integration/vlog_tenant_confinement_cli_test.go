@@ -60,8 +60,8 @@ func TestVlog_CLI_TenantConfinement_PerProtocol(t *testing.T) {
 
 	const acme = "vlog-acme"
 	const globex = "vlog-globex"
-	createTenant(t, node, multiProtocols[0], acme, "Vlog Acme", "prefix", false)
-	createTenant(t, node, multiProtocols[0], globex, "Vlog Globex", "prefix", false)
+	createTenant(t, node, multiProtocols[0], acme, "Vlog Acme", "barrier", true)
+	createTenant(t, node, multiProtocols[0], globex, "Vlog Globex", "barrier", true)
 	acmeCert, acmeKey := provisionTenantIdentity(t, node, acme, "vlog-writer", vlogTenantPermissions)
 	globexCert, globexKey := provisionTenantIdentity(t, node, globex, "vlog-writer", vlogTenantPermissions)
 

@@ -42,7 +42,7 @@ func newTenantAdmission(t *testing.T) (Admission, tenant.TenantServicer) {
 	t.Helper()
 	tenants, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.Default())
 	require.NoError(t, err)
-	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
+	_, err = tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationVolume, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	return TenantAdmission(authmw.New(allowAll{}, authmw.WithTenantStatusReader(tenants))), tenants
 }

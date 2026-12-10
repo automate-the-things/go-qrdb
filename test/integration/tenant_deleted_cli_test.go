@@ -116,8 +116,8 @@ func testTenantDeletedOverProtocol(t *testing.T, node *multiProtoNode, proto mul
 
 	id1 := fmt.Sprintf("tdel-%s-1-%d", proto.name, time.Now().UnixNano())
 	id2 := fmt.Sprintf("tdel-%s-2-%d", proto.name, time.Now().UnixNano())
-	createTenant(t, node, proto, id1, "Deleted Tenant One", "prefix", false)
-	createTenant(t, node, proto, id2, "Deleted Tenant Two", "prefix", false)
+	createTenant(t, node, proto, id1, "Deleted Tenant One", "barrier", true)
+	createTenant(t, node, proto, id2, "Deleted Tenant Two", "barrier", true)
 
 	if out, err := runCLIProto(t, node, proto, "tenant", "delete", id1); err != nil {
 		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, id1, err, out)

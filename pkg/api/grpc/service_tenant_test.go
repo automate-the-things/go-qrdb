@@ -570,7 +570,7 @@ func TestGRPC_TenantUpdate_HasData(t *testing.T) {
 
 	_, err := client.TenantUpdate(context.Background(), &pb.TenantUpdateRequest{
 		Id:            "acme",
-		IsolationType: "prefix",
+		IsolationType: "volume",
 	})
 	if err == nil {
 		t.Fatal("expected error")
@@ -877,8 +877,13 @@ func TestTenantToProto_DefaultIsolationType(t *testing.T) {
 		UpdatedAt: time.Now(),
 	}
 	got := tenantToProto(info)
-	if got.GetIsolationType() != "prefix" {
-		t.Errorf("expected default isolation_type 'prefix', got %q", got.GetIsolationType())
+	if got.GetIsolationType() != "barrier" {
+		t.Errorf("expected default isolation_type 'barrier', got %q", got.GetIsolationType())
+	}
+	// The system tenant alone takes no isolation type.
+	sys := tenantToProto(&tenant.TenantInfo{ID: "system", Name: "System", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	if sys.GetIsolationType() != "" {
+		t.Errorf("expected the system tenant's isolation_type to be empty, got %q", sys.GetIsolationType())
 	}
 }
 

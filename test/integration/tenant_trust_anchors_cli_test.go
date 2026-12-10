@@ -257,8 +257,8 @@ func TestTrustAnchors_CLI_CrossTenantDenied_PerProtocol(t *testing.T) {
 
 	const tenantID = "ta-acme"
 	const foreignTenantID = "ta-globex"
-	createTenant(t, node, multiProtocols[0], tenantID, "Trust Anchor Tenant", "prefix", false)
-	createTenant(t, node, multiProtocols[0], foreignTenantID, "Foreign Trust Anchor Tenant", "prefix", false)
+	createTenant(t, node, multiProtocols[0], tenantID, "Trust Anchor Tenant", "barrier", true)
+	createTenant(t, node, multiProtocols[0], foreignTenantID, "Foreign Trust Anchor Tenant", "barrier", true)
 
 	certPath, keyPath := provisionTenantIdentity(t, node, tenantID, "ta-manager",
 		[]string{"trust_anchors:add", "trust_anchors:list", "trust_anchors:remove"})

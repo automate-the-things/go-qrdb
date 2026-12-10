@@ -107,25 +107,23 @@ var credentialGrants = []string{
 
 // credentialTenants is a node's tenant fixture for the tenant-scoped
 // named-credential store: two barrier tenants whose principals hold every
-// credentials:* verb, a barrier tenant whose principal holds none, and a
-// prefix tenant, on the shared system barrier, whose principal holds them all.
+// credentials:* verb and a barrier tenant whose principal holds none.
 type credentialTenants struct {
-	acme, globex, ungranted, shared string
-	conns                           map[string][2]string // tenant -> cert, key
+	acme, globex, ungranted string
+	conns                   map[string][2]string // tenant -> cert, key
 }
 
 func newCredentialTenants(t *testing.T, node *multiProtoNode) *credentialTenants {
 	t.Helper()
 	ct := &credentialTenants{
-		acme: "cred-acme", globex: "cred-globex", ungranted: "cred-initech", shared: "cred-shared",
+		acme: "cred-acme", globex: "cred-globex", ungranted: "cred-initech",
 		conns: make(map[string][2]string),
 	}
 	creator := multiProtocols[0]
 	for _, id := range []string{ct.acme, ct.globex, ct.ungranted} {
 		createTenant(t, node, creator, id, "Credential Tenant "+id, "barrier", true)
 	}
-	createTenant(t, node, creator, ct.shared, "Credential Tenant "+ct.shared, "prefix", false)
-	for _, id := range []string{ct.acme, ct.globex, ct.shared} {
+	for _, id := range []string{ct.acme, ct.globex} {
 		cert, key := provisionTenantIdentity(t, node, id, "credential-keeper", credentialGrants)
 		ct.conns[id] = [2]string{cert, key}
 	}
@@ -143,9 +141,9 @@ func (ct *credentialTenants) conn(node *multiProtoNode, proto multiProtocol, ten
 // named-credential store end to end over every network transport: a tenant
 // principal holding credentials:* reads and writes its own tenant's store,
 // which no other tenant (and not the system tenant) can see; a principal
-// without the grants is refused; and a tenant on the shared system barrier,
-// which has no barrier of its own to keep a store under, is refused rather
-// than handed the node-wide store.
+// without the grants is refused; and a tenant on the shared system barrier
+// (the removed prefix type) cannot be created, so none is handed the
+// node-wide store.
 func TestCredential_CLI_TenantStores_PerProtocol(t *testing.T) {
 	t.Parallel()
 	node := startTenantEntitlementNode(t)
@@ -265,18 +263,10 @@ func testCredentialTenantStoresOverProtocol(t *testing.T, node *multiProtoNode, 
 	assertCrossTenantIAMForbidden(t, node, proto, ct.conn(node, proto, ct.ungranted), "",
 		"credential", "list")
 
-	// A tenant on the shared system barrier is refused, not served the
-	// node-wide store.
-	out, err = runQRDB(t, node.cli, ct.conn(node, proto, ct.shared), "credential", "store", shared, "--value", "leak")
-	if err == nil {
-		t.Fatalf("[%s] a shared-barrier tenant must be refused a credential store, got success: %s", proto.name, out)
-	}
-	if !strings.Contains(strings.ToLower(out), "dedicated barrier") {
-		t.Fatalf("[%s] a shared-barrier tenant's refusal must name the missing dedicated barrier, got: %s", proto.name, out)
-	}
-	if strings.Contains(run(acme, "credential", "retrieve", shared), "leak") {
-		t.Fatalf("[%s] the shared-barrier tenant's write reached acme's store", proto.name)
-	}
+	// A tenant on the shared system barrier cannot be made: the prefix type
+	// that put one there is refused at create, so no tenant is ever served
+	// the node-wide store.
+	assertPrefixTenantCreateRefused(t, node, proto, "cred-shared-"+proto.name)
 }
 
 // TestCredential_Embedded_TenantStores is TestCredential_CLI_TenantStores_PerProtocol
@@ -304,10 +294,11 @@ func TestCredential_Embedded_TenantStores(t *testing.T) {
 	}
 
 	const acme, globex, initech, shared = "ecred-acme", "ecred-globex", "ecred-initech", "ecred-shared"
-	onboardCredentialTenant(t, n, acme, tenant.IsolationBarrier)
-	onboardCredentialTenant(t, n, globex, tenant.IsolationBarrier)
-	onboardCredentialTenant(t, n, initech, tenant.IsolationBarrier)
-	onboardCredentialTenant(t, n, shared, tenant.IsolationBarrier)
+	for _, id := range []string{acme, globex, initech} {
+		if err := onboardCredentialTenant(t, n, id, tenant.IsolationBarrier); err != nil {
+			t.Fatalf("OnboardTenant(%s): %v", id, err)
+		}
+	}
 	grants := make([]permission.Permission, 0, len(credentialGrants))
 	for _, g := range credentialGrants {
 		grants = append(grants, permission.Permission(g))
@@ -315,7 +306,6 @@ func TestCredential_Embedded_TenantStores(t *testing.T) {
 	acmeCtx := embeddedCredentialPrincipal(t, n, acme, grants)
 	globexCtx := embeddedCredentialPrincipal(t, n, globex, grants)
 	initechCtx := embeddedCredentialPrincipal(t, n, initech, []permission.Permission{permission.AdminHealth})
-	sharedCtx := embeddedCredentialPrincipal(t, n, shared, grants)
 	creds := n.Client().Credentials()
 
 	retrieve := func(ctx context.Context, name string) (string, error) {
@@ -404,33 +394,37 @@ func TestCredential_Embedded_TenantStores(t *testing.T) {
 		t.Fatalf("a principal without credentials:list must be refused a permission, got %v", err)
 	}
 
-	// A tenant on the shared system barrier is refused, not served the
-	// node-wide store.
-	err = creds.CredentialStore(sharedCtx, sharedName, []byte("leak"))
-	if err == nil || !strings.Contains(err.Error(), "dedicated barrier") {
-		t.Fatalf("a shared-barrier tenant must be refused for want of a dedicated barrier, got %v", err)
+	// No tenant can be onboarded onto the shared system barrier: the
+	// prefix isolation type is gone, so there is no node-wide store to
+	// leak into.
+	err = onboardCredentialTenant(t, n, shared, tenant.IsolationType("prefix"))
+	if err == nil || !strings.Contains(err.Error(), `invalid isolation type "prefix"`) {
+		t.Fatalf("onboarding a prefix tenant must be refused as an invalid isolation type, got %v", err)
+	}
+	if _, gerr := n.Services().Tenant.GetTenant(context.Background(), shared); gerr == nil {
+		t.Fatalf("a refused prefix onboarding left tenant %s behind", shared)
 	}
 	mustRetrieve(acmeCtx, sharedName, "acme-value-2")
 }
 
-// onboardCredentialTenant onboards tenantID with the given isolation; a
-// dedicated barrier is auto-unsealed so its store is reachable at once.
-func onboardCredentialTenant(t *testing.T, n *qrdbnode.Node, tenantID string, isolation tenant.IsolationType) {
+// onboardCredentialTenant onboards tenantID with the given isolation and
+// returns the onboarding error; a barrier is auto-unsealed so its store is
+// reachable at once.
+func onboardCredentialTenant(t *testing.T, n *qrdbnode.Node, tenantID string, isolation tenant.IsolationType) error {
 	t.Helper()
 	_, csrPEM, err := certtest.NewCSR(tenantID + "-admin")
 	if err != nil {
 		t.Fatalf("NewCSR: %v", err)
 	}
-	if _, err := n.Services().TenantOnboarding.OnboardTenant(context.Background(), &service.OnboardTenantRequest{
+	_, err = n.Services().TenantOnboarding.OnboardTenant(context.Background(), &service.OnboardTenantRequest{
 		ID:                tenantID,
 		Name:              tenantID,
 		IsolationType:     isolation,
-		BarrierAutoUnseal: isolation != tenant.IsolationBarrier,
+		BarrierAutoUnseal: true,
 		AdminUsername:     "admin",
 		AdminCSRPEM:       csrPEM,
-	}); err != nil {
-		t.Fatalf("OnboardTenant(%s, %s): %v", tenantID, isolation, err)
-	}
+	})
+	return err
 }
 
 // embeddedCredentialPrincipal creates a role holding grants and a user

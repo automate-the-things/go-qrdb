@@ -37,7 +37,7 @@ func liveQUICTenants(t *testing.T, ids ...string) tenant.TenantServicer {
 		t.Fatal(err)
 	}
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(context.Background(), id, "Tenant "+id, tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(context.Background(), id, "Tenant "+id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 			t.Fatal(err)
 		}
 	}

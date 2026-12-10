@@ -64,8 +64,8 @@ func TestTenantStatus_CLI_ListStatusFilter_PerProtocol(t *testing.T) {
 			suffix := fmt.Sprintf("%s-%d", proto.name, time.Now().UnixNano())
 			active := "list-active-" + suffix
 			suspended := "list-suspended-" + suffix
-			createTenant(t, node, proto, active, "List Active", "prefix", false)
-			createTenant(t, node, proto, suspended, "List Suspended", "prefix", false)
+			createTenant(t, node, proto, active, "List Active", "barrier", true)
+			createTenant(t, node, proto, suspended, "List Suspended", "barrier", true)
 			if got := setTenantStatus(t, node, proto, suspended, "suspended"); got != "suspended" {
 				t.Fatalf("[%s] tenant update --status suspended answered status %q", proto.name, got)
 			}
@@ -119,7 +119,7 @@ func TestTenantStatus_CLI_SuspendRefusesOpenSessions_PerProtocol(t *testing.T) {
 	admin := multiProtocols[0]
 	suffix := fmt.Sprintf("open-%d", time.Now().UnixNano())
 	tenant := "status-open-" + suffix
-	createTenant(t, node, admin, tenant, "Open Session Tenant", "prefix", false)
+	createTenant(t, node, admin, tenant, "Open Session Tenant", "barrier", true)
 	cert, key := provisionTenantIdentity(t, node, tenant, "status-open-reader-"+suffix, iamPermissions)
 
 	call := func(conn []string) (string, error) {
@@ -195,8 +195,8 @@ func testTenantStatusOverProtocol(t *testing.T, node *multiProtoNode, proto mult
 	suffix := fmt.Sprintf("%s-%d", proto.name, time.Now().UnixNano())
 	tenantA := "status-a-" + suffix
 	tenantB := "status-b-" + suffix
-	createTenant(t, node, proto, tenantA, "Status Tenant A", "prefix", false)
-	createTenant(t, node, proto, tenantB, "Status Tenant B", "prefix", false)
+	createTenant(t, node, proto, tenantA, "Status Tenant A", "barrier", true)
+	createTenant(t, node, proto, tenantB, "Status Tenant B", "barrier", true)
 	certA, keyA := provisionTenantIdentity(t, node, tenantA, "status-reader-"+suffix, iamPermissions)
 	certB, keyB := provisionTenantIdentity(t, node, tenantB, "status-reader-"+suffix, iamPermissions)
 	connA := tenantCLIArgsForProto(node, proto, certA, keyA)

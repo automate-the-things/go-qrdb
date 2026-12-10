@@ -76,7 +76,7 @@ func TestTenantStatus_DeletedTenantRefusesAuthenticatedIdentity(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "acme", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	cache := NewTenantStatusCache(svc, time.Hour)

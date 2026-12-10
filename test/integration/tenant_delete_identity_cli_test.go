@@ -71,7 +71,7 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	t.Helper()
 	base := fmt.Sprintf("tdi-%s-%d", proto.name, time.Now().UnixNano())
 	name := "Identity Teardown " + base
-	certPath, keyPath := createTenantWithAdminCert(t, n, proto, base, name, "prefix", false, base+"-admin")
+	certPath, keyPath := createTenantWithAdminCert(t, n, proto, base, name, "barrier", true, base+"-admin")
 	own := tenantCLIArgsForProto(n, proto, certPath, keyPath)
 
 	// The tenant's own admin creates its roles and users.
@@ -113,7 +113,7 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	// A deleted id is never reused; a new tenant of the same name inherits
 	// none of the deleted tenant's users or roles.
 	again := base + "-again"
-	againCert, againKey := createTenantWithAdminCert(t, n, proto, again, name, "prefix", false, again+"-admin")
+	againCert, againKey := createTenantWithAdminCert(t, n, proto, again, name, "barrier", true, again+"-admin")
 	assertTenantSees(t, n, proto, tenantCLIArgsForProto(n, proto, againCert, againKey), again, seeded, false)
 	assertTenantIdentitiesGone(t, n, proto, again, seeded)
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", again); err != nil {

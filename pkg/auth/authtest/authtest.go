@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // tenantIAMSealedMetadataKey is the identity metadata key
@@ -170,7 +171,12 @@ func NewTenants(t testing.TB, ids ...string) *Tenants {
 	for _, id := range ids {
 		// The no-seal service refuses barrier (and so the default); volume is
 		// the one isolated type it records (plan 1729 owner question Q2).
-		if _, err := svc.CreateTenant(ctx, id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
+		// The system tenant takes no isolation type.
+		isolation := tenant.IsolationVolume
+		if id == tenantid.System {
+			isolation = ""
+		}
+		if _, err := svc.CreateTenant(ctx, id, id, isolation, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("authtest: create tenant %q: %v", id, err)
 		}
 	}

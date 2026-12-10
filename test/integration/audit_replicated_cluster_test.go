@@ -67,7 +67,7 @@ func writeReplicatedAuditSealConfig(t *testing.T) string {
 tenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
+      - barrier
     allow_replicated_audit: true
 `
 	dir := t.TempDir()
