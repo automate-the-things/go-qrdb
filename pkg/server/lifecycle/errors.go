@@ -56,22 +56,6 @@ func (e *NilCredentialCoreError) Error() string {
 	return "lifecycle: infra.CredentialCoreSvc must not be nil"
 }
 
-// LockServiceError is returned when the distributed lock service fails
-// to initialize.
-type LockServiceError struct {
-	Err error
-}
-
-// Error returns a human-readable description.
-func (e *LockServiceError) Error() string {
-	return "lifecycle: lock service initialization failed: " + e.Err.Error()
-}
-
-// Unwrap returns the underlying error.
-func (e *LockServiceError) Unwrap() error {
-	return e.Err
-}
-
 // EmptyVectorDataDirError is returned by BuildServices when infra.Backend
 // is a persistent engine (anything other than database.BackendMemory) and
 // infra.DataDir is empty.

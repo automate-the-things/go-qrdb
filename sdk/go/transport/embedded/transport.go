@@ -479,6 +479,13 @@ func New(kvSvc service.KVServicer, adminSvc service.AdminServicer, opts ...Optio
 			return nil, &NilServiceError{Service: "service registry (WithRegistryDefaultDatabase needs WithServiceRegistry)"}
 		}
 		t.scopeDataPlane(t, transport.DefaultDatabaseScope)
+	} else if t.registry != nil {
+		// With a registry, the default database's leases, locks and
+		// collections are resolved per (tenant, database) through it as
+		// well, as every network transport resolves them: a tenant's leases,
+		// locks, sequences and documents live in its own home, never in the
+		// node store a process-wide servicer would write to.
+		t.scopeCoordination(t, transport.DefaultDatabaseScope)
 	}
 	return t, nil
 }

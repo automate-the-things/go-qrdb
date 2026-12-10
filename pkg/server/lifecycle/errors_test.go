@@ -37,17 +37,6 @@ func TestNilWatchHubError_Error(t *testing.T) {
 	}
 }
 
-func TestLockServiceError_ErrorAndUnwrap(t *testing.T) {
-	inner := errors.New("lock init failed")
-	err := &lifecycle.LockServiceError{Err: inner}
-	if !strings.Contains(err.Error(), "lock service") {
-		t.Errorf("unexpected message: %q", err.Error())
-	}
-	if !errors.Is(err, inner) {
-		t.Error("Unwrap did not return inner error")
-	}
-}
-
 func TestVectorStorageError_ErrorAndUnwrap(t *testing.T) {
 	inner := errors.New("pebble open")
 	err := &lifecycle.VectorStorageError{Err: inner}

@@ -2421,8 +2421,6 @@ func runStart(f *startFlags) (err error) {
 			tsSvc := svcNode.TimeSeries
 			indexSvc := svcNode.Index
 			watchSvc := svcNode.Watch
-			lockSvc := svcNode.Lock
-			collectionSvc := svcNode.Collection
 			dbSvc := svcNode.Database
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier
@@ -2991,7 +2989,6 @@ func runStart(f *startFlags) (err error) {
 				server.WithDefaultRetention(f.timeSeriesConfig.DefaultRetentionDuration()),
 				server.WithIndex(indexSvc),
 				server.WithVector(vectorSvc),
-				server.WithCollectionService(collectionSvc),
 				server.WithDatabaseService(dbSvc),
 				server.WithDatabaseManager(dbManager),
 				// The seam that routes a volume-isolated tenant's DROP
@@ -3020,8 +3017,12 @@ func runStart(f *startFlags) (err error) {
 			serverOpts = append(serverOpts,
 				server.WithTransaction(txSvc),
 				server.WithMVCC(mvccSvc),
+				// The node store's lease servicer backs the cluster-join
+				// advertiser only: the server resolves every tenant's
+				// leases, locks, sequences and collections per (tenant,
+				// database) through the registry, which is always
+				// configured here (server.WithDatabaseServiceRegistry).
 				server.WithLease(leaseSvc),
-				server.WithLockService(lockSvc),
 				server.WithWatch(watchSvc),
 			)
 			if standalone {

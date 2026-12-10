@@ -5085,11 +5085,12 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	// MVCC, lease, watch and lock are served in both modes too
 	// (go-qrdb#582): a standalone node composes them over the same engine,
 	// lessor and watch hub as raft mode's MVCC state machine.
+	// Leases and locks are not handed over: the transport resolves them per
+	// (tenant, database) through nodeServiceRegistry, so each tenant's live
+	// in its own home store.
 	opts = append(opts,
 		embedded.WithMVCCService(svcNode.MVCC),
-		embedded.WithLeaseService(svcNode.Lease),
 		embedded.WithWatchService(svcNode.Watch),
-		embedded.WithLockService(svcNode.Lock),
 	)
 	if svcNode.DEK != nil {
 		opts = append(opts, embedded.WithDEKService(svcNode.DEK))
@@ -5379,7 +5380,6 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 		server.WithBatch(svcNode.Batch),
 		server.WithIndex(svcNode.Index),
 		server.WithTimeSeries(svcNode.TimeSeries),
-		server.WithCollectionService(svcNode.Collection),
 		server.WithDatabaseService(svcNode.Database),
 		server.WithVector(svcNode.Vector),
 		server.WithLogService(svcNode.Log),
@@ -5410,7 +5410,6 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 		server.WithMVCC(svcNode.MVCC),
 		server.WithLease(svcNode.Lease),
 		server.WithWatch(svcNode.Watch),
-		server.WithLockService(svcNode.Lock),
 	)
 	if standalone {
 		opts = append(opts, server.WithStandaloneMode())

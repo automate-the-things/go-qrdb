@@ -160,7 +160,6 @@ func TestBuildServices_CoreServicesNonNil(t *testing.T) {
 		{"Index", node.Index},
 		{"TimeSeries", node.TimeSeries},
 		{"Watch", node.Watch},
-		{"Lock", node.Lock},
 		{"Collection", node.Collection},
 		{"Database", node.Database},
 		{"Vector", node.Vector},

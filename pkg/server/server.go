@@ -2365,10 +2365,10 @@ func (s *Server) startREST() error {
 	if s.opts.mvccSvc != nil {
 		restOpts = append(restOpts, rest.WithMVCC(s.opts.mvccSvc))
 	}
-	if s.opts.leaseSvc != nil {
+	if s.opts.leaseSvc != nil && s.registryless() {
 		restOpts = append(restOpts, rest.WithLease(s.opts.leaseSvc))
 	}
-	if s.opts.lockSvc != nil {
+	if s.opts.lockSvc != nil && s.registryless() {
 		restOpts = append(restOpts, rest.WithLock(s.opts.lockSvc))
 	}
 	if s.opts.tsSvc != nil {
@@ -2422,7 +2422,7 @@ func (s *Server) startREST() error {
 	if s.opts.ceremonyCA != nil {
 		restOpts = append(restOpts, rest.WithCeremonyCA(s.opts.ceremonyCA))
 	}
-	if s.opts.collectionSvc != nil {
+	if s.opts.collectionSvc != nil && s.registryless() {
 		restOpts = append(restOpts, rest.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.tenantSvc != nil {
@@ -2563,6 +2563,17 @@ func (s *Server) buildServiceRegistry() service.Registry {
 		return nil
 	}
 	return NewRESTServiceRegistry(s.opts.dbRegistry, s.opts.barrierRegistry, tenantid.System, s.restRegistryOptions()...)
+}
+
+// registryless reports whether this server has no (tenant, database) service
+// registry. Only then are the process-wide lease, lock and collection
+// servicers handed to the transports. With a registry every request resolves
+// them per (tenant, database), so a tenant's leases, locks, sequences and
+// collections are served from the tenant's own home; a process-wide servicer
+// over the node store would put them in the store that holds cluster
+// metadata, so the transports never get one.
+func (s *Server) registryless() bool {
+	return s.opts.dbRegistry == nil
 }
 
 // restRegistryOptions is the one option list every restServiceRegistry this
@@ -2726,7 +2737,7 @@ func (s *Server) startGRPC() error {
 	if s.opts.replicatedAudit != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithReplicatedAuditLogger(s.opts.replicatedAudit))
 	}
-	if s.opts.collectionSvc != nil {
+	if s.opts.collectionSvc != nil && s.registryless() {
 		grpcOpts = append(grpcOpts, grpcapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.mvccSvc != nil {
@@ -2741,10 +2752,10 @@ func (s *Server) startGRPC() error {
 	if s.opts.watchSvc != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithWatch(s.listenerWatch()))
 	}
-	if s.opts.leaseSvc != nil {
+	if s.opts.leaseSvc != nil && s.registryless() {
 		grpcOpts = append(grpcOpts, grpcapi.WithLease(s.opts.leaseSvc))
 	}
-	if s.opts.lockSvc != nil {
+	if s.opts.lockSvc != nil && s.registryless() {
 		grpcOpts = append(grpcOpts, grpcapi.WithLock(s.opts.lockSvc))
 	}
 	if s.opts.indexSvc != nil {
@@ -2874,7 +2885,7 @@ func (s *Server) startQUIC() error {
 	if s.opts.awaitingAdminCredentialProbe != nil {
 		quicOpts = append(quicOpts, quicapi.WithAwaitingAdminCredentialProbe(s.opts.awaitingAdminCredentialProbe))
 	}
-	if s.opts.collectionSvc != nil {
+	if s.opts.collectionSvc != nil && s.registryless() {
 		quicOpts = append(quicOpts, quicapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.batchSvc != nil {
@@ -2886,10 +2897,10 @@ func (s *Server) startQUIC() error {
 	if s.opts.mvccSvc != nil {
 		quicOpts = append(quicOpts, quicapi.WithMVCC(s.opts.mvccSvc))
 	}
-	if s.opts.leaseSvc != nil {
+	if s.opts.leaseSvc != nil && s.registryless() {
 		quicOpts = append(quicOpts, quicapi.WithLease(s.opts.leaseSvc))
 	}
-	if s.opts.lockSvc != nil {
+	if s.opts.lockSvc != nil && s.registryless() {
 		quicOpts = append(quicOpts, quicapi.WithLock(s.opts.lockSvc))
 	}
 	if s.opts.tsSvc != nil {
@@ -3068,7 +3079,7 @@ func (s *Server) startUnix() error {
 	if s.opts.policySvc != nil {
 		unixOpts = append(unixOpts, unixapi.WithPolicyService(s.opts.policySvc))
 	}
-	if s.opts.collectionSvc != nil {
+	if s.opts.collectionSvc != nil && s.registryless() {
 		unixOpts = append(unixOpts, unixapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.mvccSvc != nil {
@@ -3083,10 +3094,10 @@ func (s *Server) startUnix() error {
 	if s.opts.watchSvc != nil {
 		unixOpts = append(unixOpts, unixapi.WithWatch(s.listenerWatch()))
 	}
-	if s.opts.leaseSvc != nil {
+	if s.opts.leaseSvc != nil && s.registryless() {
 		unixOpts = append(unixOpts, unixapi.WithLease(s.opts.leaseSvc))
 	}
-	if s.opts.lockSvc != nil {
+	if s.opts.lockSvc != nil && s.registryless() {
 		unixOpts = append(unixOpts, unixapi.WithLock(s.opts.lockSvc))
 	}
 	if s.opts.indexSvc != nil {
@@ -3256,7 +3267,7 @@ func (s *Server) startMCP() error {
 	if s.opts.ceremonyCA != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithCeremonyCA(s.opts.ceremonyCA))
 	}
-	if s.opts.collectionSvc != nil {
+	if s.opts.collectionSvc != nil && s.registryless() {
 		mcpOpts = append(mcpOpts, mcpapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.batchSvc != nil {
@@ -3268,10 +3279,10 @@ func (s *Server) startMCP() error {
 	if s.opts.mvccSvc != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithMVCC(s.opts.mvccSvc))
 	}
-	if s.opts.leaseSvc != nil {
+	if s.opts.leaseSvc != nil && s.registryless() {
 		mcpOpts = append(mcpOpts, mcpapi.WithLease(s.opts.leaseSvc))
 	}
-	if s.opts.lockSvc != nil {
+	if s.opts.lockSvc != nil && s.registryless() {
 		mcpOpts = append(mcpOpts, mcpapi.WithLock(s.opts.lockSvc))
 	}
 	if s.opts.tsSvc != nil {

@@ -605,17 +605,6 @@ type Node struct {
 	TimeSeries  service.TimeSeriesServicer
 	Watch       service.WatchServicer
 
-	// Lock is the node's lock servicer over the node's RAW, pre-namespace
-	// engines. It is the registry-LESS composition's servicer -- the embedded
-	// transport, and single-database servers -- where the whole store and the
-	// caller's own keyspace are the same set. A multi-tenant server must NOT
-	// serve locks from it: a lock key carries no tenant segment, so every
-	// tenant would take the same lock (go-qrdb#455). Those servers resolve
-	// through service.Registry.LockService instead, which builds a lock
-	// service over the (tenant, database)-namespaced engines, and the
-	// transports prefer the registry whenever one is configured.
-	Lock service.LockServicer
-
 	Collection service.CollectionServicer
 	Database   service.DatabaseServicer
 	Vector     service.VectorServicer
@@ -997,12 +986,6 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	n.Index = service.NewIndexService(infra.Host, shard.ShardKV, service.WithMaxIndexes(infra.Index.MaxIndexes))
 	n.TimeSeries = service.NewTimeSeriesService(infra.Host, shard.ShardKV, service.WithMaxMetrics(infra.TimeSeries.MaxMetrics))
 	n.Watch = service.NewWatchService(infra.WatchHub)
-
-	lockSvc, err := service.NewLockService(n.Transaction, n.Lease, n.Watch, n.MVCC, log)
-	if err != nil {
-		return nil, &LockServiceError{Err: err}
-	}
-	n.Lock = lockSvc
 
 	// SequenceServicer backs Collection's IDStrategyIncrement document IDs
 	// with a Raft-replicated compare-and-swap counter (see

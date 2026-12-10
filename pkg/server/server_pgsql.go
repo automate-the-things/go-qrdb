@@ -66,7 +66,7 @@ func startPgSQL(s *Server) error {
 			pgsqlapi.WithDatabaseName(s.config.SQL.DefaultDatabase),
 			pgsqlapi.WithSharedDefaultDatabase(s.config.SQL.DefaultDatabase))
 	}
-	if s.opts.collectionSvc != nil {
+	if s.opts.collectionSvc != nil && s.registryless() {
 		pgsqlOpts = append(pgsqlOpts, pgsqlapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.indexSvc != nil {

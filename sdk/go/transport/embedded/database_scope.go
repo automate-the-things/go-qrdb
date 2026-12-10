@@ -148,12 +148,22 @@ func (t *Transport) scopeDataPlane(c *Transport, db string) {
 	// registry for the scoped (tenant, database); guarding again here would
 	// subscribe every scoped watch twice.
 	c.sealStreams = nil
-	c.leaseSvc = scopedIfServed[service.LeaseServicer](t.leaseSvc, &scopedLease{scope: scope})
 	c.indexSvc = scopedIfServed[service.IndexServicer](t.indexSvc, &scopedIndex{scope: scope})
 	c.tsSvc = scopedIfServed[service.TimeSeriesServicer](t.tsSvc, &scopedTimeSeries{scope: scope})
 	c.vectorSvc = scopedIfServed[service.VectorServicer](t.vectorSvc, &scopedVector{scope: scope})
-	c.collectionSvc = scopedIfServed[service.CollectionServicer](t.collectionSvc, &scopedCollection{scope: scope})
-	c.lockSvc = scopedIfServed[service.LockServicer](t.lockSvc, &scopedLock{scope: scope})
+	t.scopeCoordination(c, db)
+}
+
+// scopeCoordination points c's lease, lock and collection services at db's
+// services in t's registry, resolved per call for the caller's tenant. They
+// have no process-wide servicer to scope: with a registry they are always
+// resolved per (tenant, database) through it, so a tenant's leases, locks,
+// sequences and documents live in its own home and never in the node store.
+func (t *Transport) scopeCoordination(c *Transport, db string) {
+	scope := &databaseScope{registry: t.registry, database: db}
+	c.leaseSvc = &scopedLease{scope: scope}
+	c.collectionSvc = &scopedCollection{scope: scope}
+	c.lockSvc = &scopedLock{scope: scope}
 }
 
 // scopedIfServed returns scoped when the receiver serves the family (served

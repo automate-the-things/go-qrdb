@@ -362,8 +362,6 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		embedded.WithTransactionService(svcNode.Transaction),
 		embedded.WithBatchService(svcNode.Batch),
 		embedded.WithWatchService(svcNode.Watch),
-		embedded.WithLeaseService(svcNode.Lease),
-		embedded.WithLockService(svcNode.Lock),
 		embedded.WithIndexService(svcNode.Index),
 		embedded.WithTimeSeriesService(svcNode.TimeSeries),
 		// The desktop's watches are a client's: each holds a
@@ -423,10 +421,10 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// well, so it sees only its own keyspace: without this its data plane
 	// was the node's raw store, where a Scan, Get or Delete reached every
 	// named database's physical keys.
+	// Its leases, locks and collections too: they are resolved per (tenant,
+	// database) through the registry, so each tenant's live in its own home
+	// store, and no process-wide servicer is handed over for them.
 	opts = append(opts, embedded.WithRegistryDefaultDatabase())
-
-	// Collection service uses KV + index from the node.
-	opts = append(opts, embedded.WithCollectionService(svcNode.Collection))
 	if trail != nil {
 		opts = append(opts, embedded.WithAuditLogger(trail))
 	}

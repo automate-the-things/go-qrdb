@@ -105,7 +105,6 @@ func TestBuildEmbeddedOpts_NoUser_SkipsLoginWiring(t *testing.T) {
 		Index:            svcNode.Index,
 		TimeSeries:       svcNode.TimeSeries,
 		Watch:            svcNode.Watch,
-		Lock:             svcNode.Lock,
 		Database:         svcNode.Database,
 		Vector:           svcNode.Vector,
 		Backup:           svcNode.Backup,

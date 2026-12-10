@@ -84,7 +84,7 @@ func startMySQL(s *Server) error {
 			mysqlapi.WithDatabaseName(s.config.SQL.DefaultDatabase),
 			mysqlapi.WithSharedDefaultDatabase(s.config.SQL.DefaultDatabase))
 	}
-	if s.opts.collectionSvc != nil {
+	if s.opts.collectionSvc != nil && s.registryless() {
 		mysqlOpts = append(mysqlOpts, mysqlapi.WithCollectionService(s.opts.collectionSvc))
 	}
 	if s.opts.indexSvc != nil {
