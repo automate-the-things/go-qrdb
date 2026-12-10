@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/joinadvertise"
@@ -77,6 +78,35 @@ func newFormationReplicas(t *testing.T, n int) (*qrdbdharness.CA, []formationRep
 	if err != nil {
 		t.Fatalf("NewCA: %v", err)
 	}
+	return ca, issueFormationReplicas(t, ca, pki, n)
+}
+
+// newFormationReplicasWithClusterCA is newFormationReplicas under a cluster
+// CA whose key the test holds, returned as PEM so every node can be handed
+// Key A through WithClusterCAMaterial, as qrdbd holds its self-generated one.
+func newFormationReplicasWithClusterCA(t *testing.T, n int) (*qrdbdharness.CA, []formationReplica, *clustertls.Material) {
+	t.Helper()
+	pki := t.TempDir()
+	bundle, err := clustertls.GenerateCABundle()
+	if err != nil {
+		t.Fatalf("GenerateCABundle: %v", err)
+	}
+	certPath, keyPath := filepath.Join(pki, "cluster-ca.pem"), filepath.Join(pki, "cluster-ca-key.pem")
+	if err := os.WriteFile(certPath, bundle.CACertPEM, 0o600); err != nil {
+		t.Fatalf("write cluster CA cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, bundle.CAKeyPEM, 0o600); err != nil {
+		t.Fatalf("write cluster CA key: %v", err)
+	}
+	ca, err := qrdbdharness.LoadCA(certPath, keyPath)
+	if err != nil {
+		t.Fatalf("LoadCA: %v", err)
+	}
+	return ca, issueFormationReplicas(t, ca, pki, n), bundle
+}
+
+func issueFormationReplicas(t *testing.T, ca *qrdbdharness.CA, pki string, n int) []formationReplica {
+	t.Helper()
 	ports, err := qrdbdharness.ReserveUDPPorts(n)
 	if err != nil {
 		t.Fatalf("ReserveUDPPorts: %v", err)
@@ -92,7 +122,7 @@ func newFormationReplicas(t *testing.T, n int) (*qrdbdharness.CA, []formationRep
 		}
 		replicas[i] = formationReplica{id: id, addr: fmt.Sprintf("127.0.0.1:%d", ports[i]), cert: kp}
 	}
-	return ca, replicas
+	return replicas
 }
 
 // formationConfig is a seal-disabled, network-protocol-free clustered config:
