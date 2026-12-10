@@ -218,6 +218,10 @@ func (s *CredentialService) BindStore(ctx context.Context, st Store) error {
 // admitted after it see the new store together with its pending move. A
 // ctx that ends while it waits leaves the binding unchanged.
 func (s *CredentialService) publishStore(ctx context.Context, st, from Store) error {
+	st, err := s.openStore(st)
+	if err != nil {
+		return err
+	}
 	if err := s.admitMu.LockContext(ctx); err != nil {
 		return err
 	}

@@ -87,6 +87,10 @@ type CredentialVersion struct {
 	// version becomes unreachable. Zero when IsCurrent==true or
 	// when the version was written without a grace period.
 	GraceUntil time.Time `json:"grace_until,omitempty"`
+
+	// Custody is the custody class of the backend that holds the
+	// version: platform, provider-envelope or provider-plaintext.
+	Custody CustodyClass `json:"custody,omitempty"`
 }
 
 // RotateOptions controls a single RotateCredential call.
@@ -203,12 +207,17 @@ type credentialMeta struct {
 	// is resumed; every write of the current value clears it, so a value
 	// staged before a replacement is never replayed over it.
 	Staged uint64 `json:"staged,omitempty"`
+
+	// Custody is the custody class the current version was written with;
+	// empty reads as CustodyPlatform (backend.go).
+	Custody CustodyClass `json:"custody,omitempty"`
 }
 
 type credentialMetaEntry struct {
-	Version    uint64    `json:"version"`
-	CreatedAt  time.Time `json:"created_at"`
-	GraceUntil time.Time `json:"grace_until,omitempty"`
+	Version    uint64       `json:"version"`
+	CreatedAt  time.Time    `json:"created_at"`
+	GraceUntil time.Time    `json:"grace_until,omitempty"`
+	Custody    CustodyClass `json:"custody,omitempty"`
 }
 
 // =============================================================================
@@ -539,6 +548,7 @@ func (s *CredentialService) listVersionsManual(name string) ([]CredentialVersion
 			Name:      name,
 			Version:   1,
 			IsCurrent: true,
+			Custody:   meta.custodyOf(0),
 		}}, nil
 	}
 	out := make([]CredentialVersion, 0, 1+len(meta.History))
@@ -546,6 +556,7 @@ func (s *CredentialService) listVersionsManual(name string) ([]CredentialVersion
 		Name:      name,
 		Version:   meta.CurrentVersion,
 		IsCurrent: true,
+		Custody:   meta.custodyOf(0),
 	})
 	now := time.Now().UTC()
 	for _, h := range meta.History {
@@ -557,6 +568,7 @@ func (s *CredentialService) listVersionsManual(name string) ([]CredentialVersion
 			Version:    h.Version,
 			CreatedAt:  h.CreatedAt,
 			GraceUntil: h.GraceUntil,
+			Custody:    h.Custody.orPlatform(),
 		})
 	}
 	return out, nil
@@ -664,8 +676,10 @@ func (s *CredentialService) rotateBarrier(ctx context.Context, name string, opts
 				Version:    prevVersion,
 				CreatedAt:  now,
 				GraceUntil: graceUntil,
+				Custody:    meta.Custody,
 			})
 		}
+		s.recordCustody(meta)
 		// The version fields are applied to the record as it stands at
 		// the read the batch is guarded on, so a policy change or claim
 		// made before it survives. A scheduled rotation settles its claim
@@ -797,7 +811,7 @@ func (s *CredentialService) storeBarrier(ctx context.Context, name string, value
 			return err
 		}
 		writes := []kvstore.KV{{Key: credentialPrefix + name, Value: value}}
-		if staged := meta.Staged; staged != 0 || meta.RotationOp != "" {
+		if staged, stamped := meta.Staged, s.recordCustody(meta); staged != 0 || meta.RotationOp != "" || stamped {
 			meta.Staged = 0
 			meta.RotationOp = ""
 			nextMeta, err := json.Marshal(meta)
@@ -934,6 +948,7 @@ func (s *CredentialService) listVersionsBarrier(ctx context.Context, name string
 			Name:      name,
 			Version:   1,
 			IsCurrent: true,
+			Custody:   meta.custodyOf(0),
 		}}, nil
 	}
 	out := make([]CredentialVersion, 0, 1+len(meta.History))
@@ -941,6 +956,7 @@ func (s *CredentialService) listVersionsBarrier(ctx context.Context, name string
 		Name:      name,
 		Version:   meta.CurrentVersion,
 		IsCurrent: true,
+		Custody:   meta.custodyOf(0),
 	})
 	now := time.Now().UTC()
 	for _, h := range meta.History {
@@ -952,6 +968,7 @@ func (s *CredentialService) listVersionsBarrier(ctx context.Context, name string
 			Version:    h.Version,
 			CreatedAt:  h.CreatedAt,
 			GraceUntil: h.GraceUntil,
+			Custody:    h.Custody.orPlatform(),
 		})
 	}
 	return out, nil

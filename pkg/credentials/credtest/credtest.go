@@ -1,0 +1,274 @@
+// Copyright (c) 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+
+// Package credtest is the conformance suite every credential backend
+// passes: versions, rotation and the rotation claim behave on it as they do
+// on the built-in local backend, and every version records and returns the
+// backend's custody class. A backend's own tests call Run with a Target
+// that builds credential services over the backend.
+package credtest
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
+)
+
+// Target is the backend under test.
+type Target struct {
+	// Backend is the descriptor the backend declares; every service Open
+	// returns must report it.
+	Backend credentials.BackendDescriptor
+
+	// Open returns at least two barrier-strategy credential services that
+	// keep their records in one deployment of the backend, as the nodes of
+	// one cluster see it, each with source as its rotation value source.
+	// Run calls it once, and every subtest uses its own credential names.
+	Open func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService
+}
+
+// Run runs the conformance suite against target.
+func Run(t *testing.T, target Target) {
+	t.Helper()
+	if target.Open == nil {
+		t.Fatal("credtest: Target.Open is nil")
+	}
+	var drawn sync.Map // name -> *atomic.Int32
+	source := func(_ context.Context, name, _ string) (*secure.Buffer, error) {
+		n, _ := drawn.LoadOrStore(name, new(atomic.Int32))
+		n.(*atomic.Int32).Add(1)
+		return secure.NewBufferFromBytes([]byte(name + "-rotated"))
+	}
+	nodes := target.Open(t, source)
+	if len(nodes) < 2 {
+		t.Fatalf("credtest: Open returned %d services, want at least 2", len(nodes))
+	}
+	draws := func(name string) int32 {
+		n, ok := drawn.Load(name)
+		if !ok {
+			return 0
+		}
+		return n.(*atomic.Int32).Load()
+	}
+
+	t.Run("descriptor", func(t *testing.T) { testDescriptor(t, target.Backend, nodes) })
+	t.Run("versions", func(t *testing.T) { testVersions(t, target.Backend, nodes) })
+	t.Run("rotation without grace", func(t *testing.T) { testRotationNoGrace(t, target.Backend, nodes) })
+	t.Run("delete removes every version", func(t *testing.T) { testDelete(t, nodes) })
+	t.Run("rotation claim", func(t *testing.T) { testRotationClaim(t, target.Backend, nodes, draws) })
+}
+
+func testDescriptor(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {
+	if !want.Custody.Valid() {
+		t.Fatalf("declared custody class %q is not one of the three", want.Custody)
+	}
+	for i, n := range nodes {
+		if got := n.Backend(); got != want {
+			t.Errorf("node %d reports backend %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func testVersions(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {
+	ctx := context.Background()
+	const name = "credtest-versions"
+	mustStore(t, nodes[0], name, "v1")
+	expectRead(t, nodes[1], name, 0, "v1", 1, want)
+
+	res, err := nodes[1].RotateCredential(ctx, name, credentials.RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour})
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if res.PreviousVersion != 1 || res.NewVersion != 2 {
+		t.Fatalf("rotate reported %d -> %d, want 1 -> 2", res.PreviousVersion, res.NewVersion)
+	}
+	for i, n := range nodes {
+		expectRead(t, n, name, 0, "v2", 2, want)
+		expectRead(t, n, name, 2, "v2", 2, want)
+		expectRead(t, n, name, 1, "v1", 1, want)
+		versions, err := n.ListCredentialVersions(ctx, name)
+		if err != nil {
+			t.Fatalf("node %d list versions: %v", i, err)
+		}
+		if len(versions) != 2 {
+			t.Fatalf("node %d lists %d versions, want 2: %+v", i, len(versions), versions)
+		}
+		for _, v := range versions {
+			if v.Custody != want.Custody {
+				t.Errorf("node %d version %d custody %q, want %q", i, v.Version, v.Custody, want.Custody)
+			}
+			if v.IsCurrent != (v.Version == 2) {
+				t.Errorf("node %d version %d current=%v", i, v.Version, v.IsCurrent)
+			}
+		}
+	}
+	_, err = nodes[0].ReadCredential(ctx, name, 3)
+	if !errors.Is(err, credentials.ErrVersionNotFound) {
+		t.Errorf("read of a version never written: %v, want ErrVersionNotFound", err)
+	}
+	names, err := nodes[1].ListCredentials(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if !slices.Contains(names, name) {
+		t.Errorf("list %v does not name %q", names, name)
+	}
+}
+
+func testRotationNoGrace(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {
+	ctx := context.Background()
+	const name = "credtest-nograce"
+	mustStore(t, nodes[0], name, "v1")
+	if _, err := nodes[0].RotateCredential(ctx, name, credentials.RotateOptions{NewValue: []byte("v2")}); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	expectRead(t, nodes[1], name, 0, "v2", 2, want)
+	if _, err := nodes[1].ReadCredential(ctx, name, 1); err == nil {
+		t.Error("a version rotated out with no grace period is still readable")
+	}
+	versions, err := nodes[1].ListCredentialVersions(ctx, name)
+	if err != nil {
+		t.Fatalf("list versions: %v", err)
+	}
+	if len(versions) != 1 || versions[0].Version != 2 {
+		t.Errorf("versions after a rotation with no grace: %+v, want only 2", versions)
+	}
+}
+
+func testDelete(t *testing.T, nodes []*credentials.CredentialService) {
+	ctx := context.Background()
+	const name = "credtest-delete"
+	mustStore(t, nodes[0], name, "v1")
+	if _, err := nodes[0].RotateCredential(ctx, name, credentials.RotateOptions{NewValue: []byte("v2"), GracePeriod: time.Hour}); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if err := nodes[1].DeleteCredential(ctx, name); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	for i, n := range nodes {
+		for _, v := range []uint64{0, 1, 2} {
+			_, err := n.ReadCredential(ctx, name, v)
+			switch {
+			case v == 0 && !errors.Is(err, credentials.ErrCredentialNotFound):
+				t.Errorf("node %d read of the current version after delete: %v, want ErrCredentialNotFound", i, err)
+			case v != 0 && !errors.Is(err, credentials.ErrCredentialNotFound) && !errors.Is(err, credentials.ErrVersionNotFound):
+				t.Errorf("node %d read of version %d after delete: %v, want ErrCredentialNotFound or ErrVersionNotFound", i, v, err)
+			}
+		}
+		names, err := n.ListCredentials(ctx)
+		if err != nil {
+			t.Fatalf("node %d list: %v", i, err)
+		}
+		if slices.Contains(names, name) {
+			t.Errorf("node %d still lists %q", i, name)
+		}
+	}
+}
+
+func testRotationClaim(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService, draws func(string) int32) {
+	ctx := context.Background()
+	const name = "credtest-due"
+	mustStore(t, nodes[0], name, "v1")
+	policy := credentials.RotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 2}
+	if err := nodes[0].SetRotationPolicy(ctx, name, policy); err != nil {
+		t.Fatalf("set policy: %v", err)
+	}
+	got, err := nodes[1].RotationPolicy(ctx, name)
+	if err != nil {
+		t.Fatalf("read policy on a peer: %v", err)
+	}
+	if got != policy {
+		t.Fatalf("peer reads policy %+v, want %+v", got, policy)
+	}
+
+	due := time.Now().Add(2 * time.Hour)
+	var rotated atomic.Int32
+	var wg sync.WaitGroup
+	for i, n := range nodes {
+		wg.Go(func() {
+			k, err := n.RotateDue(ctx, due)
+			if err != nil {
+				t.Errorf("node %d RotateDue: %v", i, err)
+			}
+			rotated.Add(int32(k))
+		})
+	}
+	wg.Wait()
+	if r := rotated.Load(); r != 1 {
+		t.Errorf("%d nodes rotated the due credential, want exactly 1", r)
+	}
+	if d := draws(name); d != 1 {
+		t.Errorf("the rotation value was drawn %d times, want once", d)
+	}
+	for _, n := range nodes {
+		expectRead(t, n, name, 0, name+"-rotated", 2, want)
+	}
+
+	// A second due pass rotates again and trims the history to the
+	// policy's RetainVersions.
+	later := due.Add(2 * time.Hour)
+	if _, err := nodes[1].RotateDue(ctx, later); err != nil {
+		t.Fatalf("second RotateDue: %v", err)
+	}
+	versions, err := nodes[0].ListCredentialVersions(ctx, name)
+	if err != nil {
+		t.Fatalf("list versions: %v", err)
+	}
+	if len(versions) != policy.RetainVersions {
+		t.Errorf("versions after two scheduled rotations: %+v, want %d retained", versions, policy.RetainVersions)
+	}
+	for _, v := range versions {
+		if v.Custody != want.Custody {
+			t.Errorf("version %d custody %q, want %q", v.Version, v.Custody, want.Custody)
+		}
+	}
+}
+
+func mustStore(t *testing.T, svc *credentials.CredentialService, name, value string) {
+	t.Helper()
+	if err := svc.StoreCredential(context.Background(), name, []byte(value)); err != nil {
+		t.Fatalf("store %q: %v", name, err)
+	}
+}
+
+// expectRead reads version (0 is current) of name on svc and checks its
+// value, the version reported, the backend and the custody class.
+func expectRead(t *testing.T, svc *credentials.CredentialService, name string, version uint64, value string, wantVersion uint64, want credentials.BackendDescriptor) {
+	t.Helper()
+	read, err := svc.ReadCredential(context.Background(), name, version)
+	if err != nil {
+		t.Fatalf("read %q version %d: %v", name, version, err)
+	}
+	defer read.Value.Destroy()
+	var got string
+	if err := read.Value.WithBytes(func(b []byte) error {
+		got = string(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("open read %q version %d: %v", name, version, err)
+	}
+	if got != value {
+		t.Errorf("read %q version %d = %q, want %q", name, version, got, value)
+	}
+	if read.Version != wantVersion {
+		t.Errorf("read %q version %d reports version %d, want %d", name, version, read.Version, wantVersion)
+	}
+	if read.Backend != want {
+		t.Errorf("read %q reports backend %+v, want %+v", name, read.Backend, want)
+	}
+	if read.Custody != want.Custody {
+		t.Errorf("read %q version %d custody %q, want %q", name, version, read.Custody, want.Custody)
+	}
+}
