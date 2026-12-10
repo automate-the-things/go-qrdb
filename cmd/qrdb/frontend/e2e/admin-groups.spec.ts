@@ -81,9 +81,14 @@ async function seedRole(page: Page, name: string): Promise<string> {
 }
 
 /** Seeds a group via the mock GroupBinding, in wire form, and returns its id. */
-async function seedGroup(page: Page, name: string, roleIDs: string[] = []): Promise<string> {
+async function seedGroup(
+  page: Page,
+  name: string,
+  roleIDs: string[] = [],
+  tenant = "default",
+): Promise<string> {
   return page.evaluate(
-    ({ n, r }: { n: string; r: string[] }) => {
+    ({ n, r, t }: { n: string; r: string[]; t: string }) => {
       const w = window as unknown as Record<string, unknown>;
       const go = w.go as {
         main: {
@@ -96,11 +101,11 @@ async function seedGroup(page: Page, name: string, roleIDs: string[] = []): Prom
           };
         };
       };
-      return go.main.GroupBinding.Create({ name: n, tenantID: "default", roleIDs: r }).then(
+      return go.main.GroupBinding.Create({ name: n, tenantID: t, roleIDs: r }).then(
         (g) => g.id,
       );
     },
-    { n: name, r: roleIDs },
+    { n: name, r: roleIDs, t: tenant },
   );
 }
 
@@ -120,18 +125,21 @@ async function getGroupByName(page: Page, name: string): Promise<GroupWire | nul
 }
 
 /** Seeds a user of the default tenant via the mock UserBinding and returns its id. */
-async function seedUser(page: Page, username: string): Promise<string> {
-  return page.evaluate((u: string) => {
-    const w = window as unknown as Record<string, unknown>;
-    const go = w.go as {
-      main: {
-        UserBinding: {
-          Create: (req: { username: string; tenant?: string }) => Promise<{ id: string }>;
+async function seedUser(page: Page, username: string, tenant = "default"): Promise<string> {
+  return page.evaluate(
+    ({ u, t }: { u: string; t: string }) => {
+      const w = window as unknown as Record<string, unknown>;
+      const go = w.go as {
+        main: {
+          UserBinding: {
+            Create: (req: { username: string; tenant_id?: string }) => Promise<{ id: string }>;
+          };
         };
       };
-    };
-    return go.main.UserBinding.Create({ username: u, tenant: "default" }).then((r) => String(r.id));
-  }, username);
+      return go.main.UserBinding.Create({ username: u, tenant_id: t }).then((r) => String(r.id));
+    },
+    { u: username, t: tenant },
+  );
 }
 
 /** Opens the detail sheet of a listed group. */
@@ -212,6 +220,9 @@ test.describe("Admin - Group Management", () => {
           ...secondLaunchEmbeddedState.tenants,
           { ...secondLaunchEmbeddedState.tenants[0], id: "acme", name: "Acme Tenant" },
         ],
+        // The admin signed in belongs to default, so a user list with no
+        // tenant lists default only.
+        callerTenant: "default",
       },
     });
 
@@ -278,6 +289,28 @@ test.describe("Admin - Group Management", () => {
       await expect(
         page.getByTestId("groups-table").getByRole("cell", { name: "compliance", exact: true }),
       ).toBeVisible();
+    });
+
+    test("adds a member to a group of another tenant from that tenant's users", async ({ page }) => {
+      await waitForShell(page);
+      await seedGroup(page, "acme-ops", [], "acme");
+      await seedUser(page, "dave", "default");
+      const erinID = await seedUser(page, "erin", "acme");
+      await openGroupsView(page);
+      await page.getByTestId("groups-tenant").selectOption("acme");
+      await openGroup(page, "acme-ops");
+
+      const members = page.getByTestId("group-members");
+      await expect(members.getByTestId("group-members-empty")).toBeVisible();
+      // The picker offers the group's tenant's users, not the caller's.
+      const picker = page.getByTestId("group-member-user");
+      await expect(picker.locator("option", { hasText: "erin" })).toHaveCount(1);
+      await expect(picker.locator("option", { hasText: "dave" })).toHaveCount(0);
+      await picker.selectOption({ label: "erin" });
+      await expect(picker).toHaveValue(erinID);
+      await page.getByTestId("group-member-add").click();
+      await expect(members.getByRole("cell", { name: "erin", exact: true })).toBeVisible();
+      await expect(members.getByRole("cell", { name: erinID, exact: true })).toBeVisible();
     });
   });
 
