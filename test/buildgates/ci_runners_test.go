@@ -733,8 +733,18 @@ func TestCIServerURLAbsentFromCI(t *testing.T) {
 	// (templateHarnessRunsOn, exact), which template-harness-tests.py pins.
 	// ci-template v1.81 names it in the failure-issue job's `if:`
 	// (failureIssueIf, exact), which keeps the issue filing on github.com.
-	// Those six are stripped; any other server_url fails.
+	// ci-template v1.86.0's go-qrdb CUSTOMIZE notes on the queue-sweep and
+	// affected-audit jobs name it in two YAML comment lines that record this
+	// very rule (no job `if:` splits on it); those two lines, exact, are
+	// stripped too. They are comments, so ci.yml does not depend on the host.
+	// Those eight are stripped; any other server_url fails.
+	const (
+		queueSweepNote    = "\n    # on github.server_url (test/buildgates/ci_runners_test.go).\n"
+		affectedAuditNote = "\n    # CUSTOMIZE (go-qrdb): no github.server_url split, as queue-sweep.\n"
+	)
 	body := readCIBody(t)
+	body = strings.Replace(body, queueSweepNote, "\n", 1)
+	body = strings.Replace(body, affectedAuditNote, "\n", 1)
 	if i := strings.Index(body, runnerLabelsStep); i >= 0 {
 		if end := strings.Index(body[i:], "\n          PY\n"); end >= 0 {
 			body = body[:i] + body[i+end:]
