@@ -27,7 +27,11 @@ const DATABASE = "userviews";
 let daemon: DomDaemon | null = null;
 
 test.beforeEach(async () => {
-  daemon = await startDaemon({ seal: "none-committed", tenantAdmin: { tenant: TENANT } });
+  // A tenant keeps its credential store under its own barrier (SPEC row
+  // credentials: a store per tenant), and the connect-time view probe reads
+  // /v1/credentials, so the tenant has one. A prefix tenant has none and the
+  // server answers that read 501 (ruling 1897 retires prefix isolation).
+  daemon = await startDaemon({ seal: "none-committed", tenantAdmin: { tenant: TENANT, isolationType: "barrier" } });
 });
 
 test.afterEach(async () => {
