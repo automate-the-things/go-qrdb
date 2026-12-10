@@ -337,14 +337,14 @@ func assertIsolation(t *testing.T, svc tenant.TenantServicer, want tenant.Isolat
 	}
 }
 
-// isolationChange drives PUT /v1/tenants/acme from volume to raft isolation
-// against a real tenant service probing reg, and returns the recorder and the
-// service.
+// isolationChange drives PUT /v1/tenants/acme from barrier (the default) to
+// volume isolation against a real seal-backed tenant service probing reg, and
+// returns the recorder and the service.
 func isolationChange(t *testing.T, reg *mockServiceRegistry) (*httptest.ResponseRecorder, *authtest.Tenants) {
 	t.Helper()
 	svc := probedTenantSvc(t, reg)
 	srv := newTenantServerWithRegistry(svc, reg)
-	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"raft"}`))
+	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"volume"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 	return rec, svc
@@ -358,7 +358,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnResolveError(t *testing
 	reg := &mockServiceRegistry{kvErr: errors.New("leader unavailable")}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_FailsClosedOnListError proves the change
@@ -369,7 +369,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnListError(t *testing.T)
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasOnlyRelationalData
@@ -393,7 +393,7 @@ func TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasOnlyRelationalD
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_FailsClosedOnRangeError proves an
@@ -413,7 +413,7 @@ func TestHandleUpdateTenant_IsolationChange_FailsClosedOnRangeError(t *testing.T
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_NonMVCCShardUsesKVList proves that a
@@ -434,7 +434,7 @@ func TestHandleUpdateTenant_IsolationChange_NonMVCCShardUsesKVList(t *testing.T)
 	}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasData proves the
@@ -445,7 +445,7 @@ func TestHandleUpdateTenant_IsolationChange_ConflictWhenTenantHasData(t *testing
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusConflict)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // TestHandleUpdateTenant_IsolationChange_AllowedWhenNoData proves the change
@@ -456,7 +456,7 @@ func TestHandleUpdateTenant_IsolationChange_AllowedWhenNoData(t *testing.T) {
 	}}
 	rec, svc := isolationChange(t, reg)
 	assertStatus(t, rec, http.StatusOK)
-	assertIsolation(t, svc, tenant.IsolationRaft)
+	assertIsolation(t, svc, tenant.IsolationVolume)
 }
 
 // A patch naming the tenant's CURRENT isolation type changes nothing, so it
@@ -465,7 +465,7 @@ func TestHandleUpdateTenant_SameIsolationIsANoOp(t *testing.T) {
 	reg := &mockServiceRegistry{kvErr: errors.New("leader unavailable")}
 	svc := probedTenantSvc(t, reg)
 	srv := newTenantServerWithRegistry(svc, reg)
-	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"volume"}`))
+	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"barrier"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 	assertStatus(t, rec, http.StatusOK)
@@ -475,12 +475,12 @@ func TestHandleUpdateTenant_IsolationChangedNoRegistry(t *testing.T) {
 	svc := authtest.NewTenants(t, "acme")
 	srv := newTenantServer(svc)
 
-	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"raft"}`))
+	req := httptest.NewRequest(http.MethodPut, "/v1/tenants/acme", strings.NewReader(`{"isolation_type":"volume"}`))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
 
 	assertStatus(t, rec, http.StatusServiceUnavailable)
-	assertIsolation(t, svc, tenant.IsolationVolume)
+	assertIsolation(t, svc, tenant.IsolationBarrier)
 }
 
 // ---------------------------------------------------------------------------

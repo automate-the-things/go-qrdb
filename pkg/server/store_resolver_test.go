@@ -369,7 +369,7 @@ func TestStoreResolver_LogFenceTargetBarrierTenantUsesItsHomeGroup(t *testing.T)
 	})
 
 	t.Run("other isolations: no log marker", func(t *testing.T) {
-		for _, iso := range []tenant.IsolationType{tenant.IsolationBarrier, tenant.IsolationRaft, tenant.IsolationVolume} {
+		for _, iso := range []tenant.IsolationType{tenant.IsolationRaft, tenant.IsolationVolume} {
 			r := &storeResolver{barrier: &stubBarrierFence{kv: homeKV}, tenantSvc: &isolatedTenantServicer{isolation: iso}, systemTenant: tenantid.System}
 			_, ok, err := r.LogFenceTarget(context.Background(), "acme", "orders", "inc-1")
 			if err != nil || ok {

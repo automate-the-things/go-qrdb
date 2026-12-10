@@ -77,6 +77,7 @@ type tenantFixture struct {
 	root     service.KVServicer
 	index    service.IndexServicer
 	tenants  *tenant.TenantService
+	barriers *seal.BarrierRegistry
 	registry restKVResolver
 }
 
@@ -98,7 +99,7 @@ func newTenantFixture(t *testing.T, wireTeardown bool) *tenantFixture {
 	root := service.NewKVService(host, shard.ShardKV)
 	idx := service.NewIndexService(host, shard.ShardKV)
 
-	svc, _ := newAllIsolationTenantService(t)
+	svc, barriers := newAllIsolationTenantService(t)
 	if wireTeardown {
 		svc.SetKeyspaceReclaimer(service.NewKeyspaceReclaimService(
 			service.ReclaimTarget{KV: root, Index: idx}))
@@ -108,7 +109,7 @@ func newTenantFixture(t *testing.T, wireTeardown bool) *tenantFixture {
 	dbReg.Register("system", &DatabaseServices{Name: "system", KV: root, Index: idx})
 	reg := NewRESTServiceRegistry(dbReg, nil, tenantid.System, WithTenantServicer(svc))
 
-	return &tenantFixture{root: root, index: idx, tenants: svc, registry: reg}
+	return &tenantFixture{root: root, index: idx, tenants: svc, barriers: barriers, registry: reg}
 }
 
 // newAllIsolationTenantService builds a TenantService over a pooled barrier
@@ -385,10 +386,7 @@ func TestTenantDelete_DeletedIdDoesNotResolveToAKeyspace(t *testing.T) {
 	ctx := context.Background()
 	f := newTenantFixture(t, true)
 
-	resolver, err := tenant.NewStoreResolver(kvstore.NewMemoryKVStore(), nil, f.tenants)
-	if err != nil {
-		t.Fatalf("NewStoreResolver: %v", err)
-	}
+	resolver := tenanttest.Resolver(t, kvstore.NewMemoryKVStore(), f.barriers, f.tenants)
 
 	// An id that was never registered still resolves: that fall-through is
 	// deliberate and must survive this change.
@@ -398,6 +396,9 @@ func TestTenantDelete_DeletedIdDoesNotResolveToAKeyspace(t *testing.T) {
 
 	if _, err := f.tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := f.barriers.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenant: %v", err)
 	}
 	if _, err := resolver.Resolve(ctx, "acme"); err != nil {
 		t.Fatalf("Resolve before delete: %v", err)

@@ -62,10 +62,7 @@ import (
 // which every test here creates.
 func newOnboardingTenantService(t *testing.T) tenant.TenantServicer {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("tenant.NewKVTenantService: %v", err)
-	}
+	svc, _ := entitledTenantService(t)
 	return svc
 }
 
@@ -87,12 +84,15 @@ func newOnboardingRoleStore(t *testing.T) role.RoleServicer {
 func newOnboardingDeps(t *testing.T) TenantOnboardingDeps {
 	t.Helper()
 	certs := newCertEnrollmentProvider(t)
+	pending := kvstore.NewMemoryKVStore()
 	return TenantOnboardingDeps{
 		Tenants:            newOnboardingTenantService(t),
 		Users:              newCertEnrollmentUserStore(t),
 		Roles:              newOnboardingRoleStore(t),
 		Certs:              certs,
 		Anchors:            trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore()),
+		Pending:            tenantadmin.NewKVStore(pending),
+		PendingSOs:         tenantadmin.NewSOKVStore(pending),
 		TrustDomain:        enrollmentTrustDomain,
 		Logger:             slog.New(slog.DiscardHandler),
 		PendingAdminSigner: &bootstrap.KeyBSigner{Certs: certs},
@@ -255,7 +255,8 @@ func TestOnboardTenant_RefusesAnIDThatCannotBeATrustDomain(t *testing.T) {
 // an admin CSR, no isolation specified (defaults to prefix), no volume pool.
 func TestOnboardTenant_CSRSuccess_CreatesTenantAndAdmin(t *testing.T) {
 	ctx := context.Background()
-	svc := NewTenantOnboardingService(newOnboardingDeps(t))
+	deps := newOnboardingDeps(t)
+	svc := NewTenantOnboardingService(deps)
 
 	_, csrPEM, err := certtest.NewCSR("irrelevant-csr-subject")
 	if err != nil {
@@ -272,16 +273,26 @@ func TestOnboardTenant_CSRSuccess_CreatesTenantAndAdmin(t *testing.T) {
 		t.Fatalf("OnboardTenant: %v", err)
 	}
 	if result.Tenant == nil || result.Tenant.ID != "acme" || result.Tenant.IsolationType != tenant.IsolationBarrier {
-		t.Fatalf("Tenant = %+v, want acme/prefix", result.Tenant)
+		t.Fatalf("Tenant = %+v, want acme/barrier", result.Tenant)
 	}
-	if result.Admin.Username != "admin" || result.Admin.UserID == 0 {
-		t.Fatalf("Admin = %+v, want admin with a non-zero UserID", result.Admin)
+	// Every tenant is isolated (ruling 1897): the first admin's identity
+	// records live behind the tenant's own barrier, so the admin is pending
+	// until that barrier is initialized and has no user id yet.
+	if result.Admin.Username != "admin" || result.Admin.UserID != 0 {
+		t.Fatalf("Admin = %+v, want the pending admin with no UserID yet", result.Admin)
 	}
 	if len(result.Admin.CertPEM) == 0 || result.Admin.Serial == "" || result.Admin.Thumbprint == "" {
 		t.Fatalf("Admin credential missing cert material: %+v", result.Admin)
 	}
-	if result.Admin.AwaitsBarrierInit {
-		t.Fatal("AwaitsBarrierInit = true for a prefix-isolated tenant, want false")
+	if !result.Admin.AwaitsBarrierInit {
+		t.Fatal("AwaitsBarrierInit = false for a barrier tenant, want true")
+	}
+	pending, err := deps.Pending.Get(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Pending.Get(acme): %v", err)
+	}
+	if pending.Username != "admin" {
+		t.Fatalf("pending admin = %+v, want admin", pending)
 	}
 }
 
@@ -303,13 +314,17 @@ func TestOnboardTenant_VolumePoolOptionPlumbedThrough(t *testing.T) {
 		ID:            "acme",
 		AdminUsername: "admin",
 		AdminCSRPEM:   csrPEM,
-		VolumePool:    "pool-1",
+		IsolationType: tenant.IsolationVolume,
+		VolumePool:    "default",
 	})
 	if err != nil {
 		t.Fatalf("OnboardTenant with VolumePool set: %v", err)
 	}
 	if result.Tenant.ID != "acme" {
 		t.Fatalf("Tenant.ID = %q, want acme", result.Tenant.ID)
+	}
+	if result.Tenant.VolumePool != "default" {
+		t.Fatalf("Tenant.VolumePool = %q, want the requested pool default", result.Tenant.VolumePool)
 	}
 }
 
@@ -803,8 +818,8 @@ func (p *recordingPinner) PinFirstAdmin(_ context.Context, b clusterseal.Barrier
 // TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor proves the
 // TenantOnboardingDeps.BarrierAnchors seam reaches bootstrap: the pending
 // first admin of a tenant behind its own barrier is pinned as that barrier's
-// epoch-1 anchor, and a prefix tenant, which has no barrier of its own, pins
-// nothing.
+// epoch-1 anchor, for a volume and a barrier tenant alike (every tenant is
+// isolated, ruling 1897).
 func TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor(t *testing.T) {
 	ctx := context.Background()
 	deps := newOnboardingDeps(t)
@@ -823,13 +838,17 @@ func TestOnboardTenant_PinsABehindBarrierAdminAsTheBarrierAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OnboardTenant(isolated): %v", err)
 	}
-	if _, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
-		ID: "shared", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationBarrier,
-	}); err != nil {
-		t.Fatalf("OnboardTenant(shared): %v", err)
+	barrier, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
+		ID: "barrier", AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tenant.IsolationBarrier,
+	})
+	if err != nil {
+		t.Fatalf("OnboardTenant(barrier): %v", err)
 	}
-	want := map[clusterseal.Barrier]string{clusterseal.TenantBarrier("isolated"): isolated.Admin.Thumbprint}
-	if isolated.Admin.Thumbprint == "" || !maps.Equal(pins.pins, want) {
+	want := map[clusterseal.Barrier]string{
+		clusterseal.TenantBarrier("isolated"): isolated.Admin.Thumbprint,
+		clusterseal.TenantBarrier("barrier"):  barrier.Admin.Thumbprint,
+	}
+	if isolated.Admin.Thumbprint == "" || barrier.Admin.Thumbprint == "" || !maps.Equal(pins.pins, want) {
 		t.Fatalf("pinned anchors = %v, want %v", pins.pins, want)
 	}
 }
@@ -849,8 +868,8 @@ func (s *countingSigner) SignAdminCSR(ctx context.Context, tenantID, subject str
 
 // TestOnboardTenant_PendingAdminSignerSignsBehindBarrierAdmins proves the
 // TenantOnboardingDeps.PendingAdminSigner seam reaches bootstrap: an admin
-// whose tenant keeps its IAM behind its own barrier is signed by it, and a
-// prefix tenant's admin is not.
+// whose tenant keeps its IAM behind its own barrier is signed by it, for a
+// volume and a barrier tenant alike (every tenant is isolated, ruling 1897).
 func TestOnboardTenant_PendingAdminSignerSignsBehindBarrierAdmins(t *testing.T) {
 	ctx := context.Background()
 	deps := newOnboardingDeps(t)
@@ -868,7 +887,7 @@ func TestOnboardTenant_PendingAdminSignerSignsBehindBarrierAdmins(t *testing.T) 
 		isolation tenant.IsolationType
 	}{
 		{"isolated", tenant.IsolationVolume},
-		{"shared", tenant.IsolationBarrier},
+		{"barrier", tenant.IsolationBarrier},
 	} {
 		result, err := svc.OnboardTenant(ctx, &OnboardTenantRequest{
 			ID: tc.id, AdminUsername: "admin", AdminCSRPEM: csrPEM, IsolationType: tc.isolation,
@@ -880,8 +899,8 @@ func TestOnboardTenant_PendingAdminSignerSignsBehindBarrierAdmins(t *testing.T) 
 			t.Fatalf("OnboardTenant(%s) returned no admin certificate", tc.id)
 		}
 	}
-	if !slices.Equal(pending.tenants, []string{"isolated"}) {
-		t.Fatalf("PendingAdminSigner signed for tenants %v, want only [isolated]", pending.tenants)
+	if !slices.Equal(pending.tenants, []string{"isolated", "barrier"}) {
+		t.Fatalf("PendingAdminSigner signed for tenants %v, want [isolated barrier]", pending.tenants)
 	}
 }
 
