@@ -5616,7 +5616,7 @@ func createNodeStorage(factory server.StorageFactory, backendType database.Backe
 // localengine.NewEngine for the engine-boundary, watch-hub and lessor
 // contracts).
 func createNodeEngine(backendType database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
-	return localengine.NewEngine(backendType, stg, hub, lr)
+	return localengine.NewEngine(backendType, stg, hub, lr, server.TimeSeriesOption)
 }
 
 // buildClusteredHost creates the quicraft.Host, starts the KV shard and waits

@@ -44,7 +44,7 @@ func newTestServices(t *testing.T) (service.LeaseServicer, service.MVCCKVService
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 	lr := lease.NewLessor()
-	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr, nil)
 	if err != nil {
 		t.Fatalf("NewLocalEngine: %v", err)
 	}

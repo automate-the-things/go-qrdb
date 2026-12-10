@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package localengine_test
+package objstorelsm_test
 
 import (
 	"bufio"
@@ -38,6 +38,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
+	_ "github.com/jeremyhahn/go-qrdb/pkg/localengine/objstorelsm"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 

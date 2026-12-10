@@ -156,7 +156,7 @@ func wantObjstoreSealed(t *testing.T, err error) {
 // A sealed objstore open through the public entry point refuses before it
 // creates the data directory or the node-store lock.
 func TestNewLocalStorage_SealedObjstore_FreshPathCreatesNothing(t *testing.T) {
-	enc := atrest.New(newObjstoreLSMBarrier(t, true))
+	enc := atrest.New(newTestBarrier(t, true))
 	dataDir := filepath.Join(t.TempDir(), "fresh", "data")
 
 	stg, err := NewStorage(database.BackendObjstore, dataDir, enc, qrdbconfig.StorageConfig{})
@@ -193,7 +193,7 @@ func TestNewLocalStorage_SealedObjstore_ReadOnlyPathReportsSealed(t *testing.T) 
 	if os.Geteuid() == 0 {
 		t.Skip("root writes through the mode bits")
 	}
-	enc := atrest.New(newObjstoreLSMBarrier(t, true))
+	enc := atrest.New(newTestBarrier(t, true))
 	dataDir := t.TempDir()
 	chmodDirHeld(t, dataDir, 0o500)
 

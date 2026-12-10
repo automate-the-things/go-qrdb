@@ -33,7 +33,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
-	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/filelock"
 	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -99,13 +98,37 @@ func NewStorage(backendType database.BackendType, dataDir string, enc *atrest.En
 	// A sealed objstore open is refused before anything is created: the
 	// refusal leaves a fresh path absent and reports the sealed barrier,
 	// not a lock-creation error, on a read-only path.
-	if backendType == database.BackendObjstore && enc.Enabled() && enc.Barrier().IsSealed() {
-		return nil, &LocalStorageError{Backend: backendType, Err: &ObjstoreBarrierSealedError{}}
+	if backendType == database.BackendObjstore {
+		if objstoreOpener == nil {
+			return nil, &LocalStorageError{Backend: backendType, Err: &ObjstoreNotLinkedError{}}
+		}
+		if enc.Enabled() && enc.Barrier().IsSealed() {
+			return nil, &LocalStorageError{Backend: backendType, Err: &ObjstoreBarrierSealedError{}}
+		}
 	}
-	if err := mkdirAllDurable(dataDir); err != nil {
+	return OpenLocked(backendType, dataDir, func() (storage.Storage, error) {
+		return openLocalBackend(backendType, dataDir, enc, storageCfg)
+	})
+}
+
+// OpenLocked runs open under dir's node store lock: it refuses an empty dir
+// and a dir already holding another backend's store (CheckNodeStoreBackend),
+// creates dir durably, takes the lock, checks the store roots again under
+// it, and opens. The lock is released once open returns: the opened store
+// holds its own engine lock. A failure of any step but the backend check,
+// open's included, is returned as *LocalStorageError. NewStorage and the
+// tenant home store (pkg/localengine/homestore) open through it.
+func OpenLocked(backendType database.BackendType, dir string, open func() (storage.Storage, error)) (storage.Storage, error) {
+	if dir == "" {
+		return nil, &LocalStorageError{Backend: backendType, Err: &nodestore.NoDataDirError{Backend: backendType}}
+	}
+	if err := CheckNodeStoreBackend(dir, backendType); err != nil {
+		return nil, err
+	}
+	if err := mkdirAllDurable(dir); err != nil {
 		return nil, &LocalStorageError{Backend: backendType, Err: err}
 	}
-	lock, err := filelock.Open(filepath.Join(dataDir, nodestore.LockName))
+	lock, err := filelock.Open(filepath.Join(dir, nodestore.LockName))
 	if err != nil {
 		return nil, &LocalStorageError{Backend: backendType, Err: err}
 	}
@@ -113,11 +136,35 @@ func NewStorage(backendType database.BackendType, dataDir string, enc *atrest.En
 	if err := lock.Lock(); err != nil {
 		return nil, &LocalStorageError{Backend: backendType, Err: err}
 	}
-	if err := CheckNodeStoreBackend(dataDir, backendType); err != nil {
+	if err := CheckNodeStoreBackend(dir, backendType); err != nil {
 		return nil, err
 	}
-	return openLocalBackend(backendType, dataDir, enc, storageCfg)
+	stg, err := open()
+	if err != nil {
+		return nil, &LocalStorageError{Backend: backendType, Err: err}
+	}
+	return stg, nil
 }
+
+// ObjstoreOpener opens the objstore node store in dataDir after NewStorage's
+// checks, under its lock.
+type ObjstoreOpener func(dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error)
+
+// objstoreOpener is the registered ObjstoreOpener; nil until
+// pkg/localengine/objstorelsm is linked.
+var objstoreOpener ObjstoreOpener
+
+// RegisterObjstoreOpener installs the objstore node store's opener. Package
+// pkg/localengine/objstorelsm calls it from its init, so NewStorage serves
+// database.BackendObjstore exactly in the binaries that link it and an
+// embedder that does not compiles no object-store client.
+func RegisterObjstoreOpener(open ObjstoreOpener) {
+	objstoreOpener = open
+}
+
+// TimeSeriesFunc builds the time-series option of an engine over its storage
+// (NewEngine).
+type TimeSeriesFunc func(stg storage.Storage) (engine.MVCCOption, error)
 
 // mkdirAllDurable creates dir and every missing parent with mode 0o700 and
 // fsyncs the parent of each component it creates, so a data path created
@@ -170,7 +217,7 @@ func localStorePaths(backendType database.BackendType, dataDir string, storageCf
 		return []localStorePath{{setting: "storage.wal_dir", path: storageCfg.WALDir}}
 	case database.BackendObjstore:
 		paths := []localStorePath{{setting: "storage.wal_dir", path: storageCfg.WALDir}}
-		if provider, settings := resolveObjstoreSettings(storageCfg.Objstore, dataDir); provider == "local" {
+		if provider, settings := ObjstoreSettings(storageCfg.Objstore, dataDir); provider == "local" {
 			paths = append(paths, localStorePath{setting: "storage.objstore.settings.path", path: settings["path"]})
 		}
 		return paths
@@ -180,43 +227,18 @@ func localStorePaths(backendType database.BackendType, dataDir string, storageCf
 }
 
 // openLocalBackend opens backendType's node store under dataDir. Only
-// NewStorage calls it, after its checks.
+// NewStorage calls it, after its checks; OpenLocked wraps its error.
 func openLocalBackend(backendType database.BackendType, dataDir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) (storage.Storage, error) {
 	switch backendType {
 	case database.BackendMemory:
 		return memory.NewStorage(), nil
-
 	case database.BackendFile:
-		stg, err := file.New(filepath.Join(dataDir, "file"), file.WithEncryptor(enc))
-		if err != nil {
-			return nil, &LocalStorageError{Backend: backendType, Err: err}
-		}
-		return stg, nil
-
+		return file.New(filepath.Join(dataDir, "file"), file.WithEncryptor(enc))
 	case database.BackendObjstore:
-		stg, err := newObjstoreLSMStorage(dataDir, enc, storageCfg)
-		if err != nil {
-			return nil, &LocalStorageError{Backend: backendType, Err: err}
-		}
-		return stg, nil
-
-	case database.BackendPebble:
-		cfg := localPebbleConfig(filepath.Join(dataDir, "pebble"), enc, storageCfg)
-		stg, err := pebbleStorage.New(cfg)
-		if err != nil {
-			return nil, &LocalStorageError{Backend: backendType, Err: err}
-		}
-		return stg, nil
-
-	default:
-		return nil, &UnsupportedLocalBackendError{Backend: backendType}
+		return objstoreOpener(dataDir, enc, storageCfg)
+	default: // database.BackendPebble: NewStorage refused every other type
+		return pebbleStorage.New(PebbleConfig(filepath.Join(dataDir, "pebble"), enc, storageCfg))
 	}
-}
-
-// NodeStoreBackend names the objstore node store's backend, which its type
-// (a Pebble store over a bucket) does not (nodestore.BackendOf).
-func (s *ObjstoreLSMStorage) NodeStoreBackend() database.BackendType {
-	return database.BackendObjstore
 }
 
 // CheckNodeStoreBackend refuses to serve the configured backend's node store
@@ -241,11 +263,11 @@ func CheckNodeStoreBackend(dataDir string, configured database.BackendType) erro
 	return nil
 }
 
-// localPebbleConfig is the Pebble configuration of a node-local Pebble store
+// PebbleConfig is the Pebble configuration of a node-local Pebble store
 // in dir: the storage section's cache size, open-file limit and WAL directory,
 // and the at-rest encrypting VFS when the barrier is on. The pebble backend
 // and the objstore LSM opener (its local WAL and MANIFEST) share it.
-func localPebbleConfig(dir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) *pebbleStorage.Config {
+func PebbleConfig(dir string, enc *atrest.Encryptor, storageCfg qrdbconfig.StorageConfig) *pebbleStorage.Config {
 	cfg := pebbleStorage.DefaultConfig(dir)
 	if storageCfg.CacheSize > 0 {
 		cfg.CacheSize = storageCfg.CacheSize
@@ -260,11 +282,11 @@ func localPebbleConfig(dir string, enc *atrest.Encryptor, storageCfg qrdbconfig.
 	return cfg
 }
 
-// resolveObjstoreSettings derives the go-objstore provider and settings for
+// ObjstoreSettings derives the go-objstore provider and settings for
 // an objstore-backed node. An empty provider defaults to "local"; for the
 // local provider an empty "path" is rooted at <dataDir>/objstore so the
 // backend works out of the box. The caller's settings map is never mutated.
-func resolveObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (string, map[string]string) {
+func ObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (string, map[string]string) {
 	provider := objCfg.Provider
 	if provider == "" {
 		provider = "local"
@@ -317,7 +339,13 @@ func EngineKeepsLeases(_ database.BackendType) bool {
 // handler itself has no notion of "standalone" and would otherwise refuse
 // every protocol.OpAuditAppend this composition root receives with
 // *statemachine.ServiceNotConfiguredError.
-func NewEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor) (backend.SMAdapter, error) {
+//
+// ts builds the engine's time-series option over stg; pkg/server's
+// TimeSeriesOption is the stock one. It is passed in rather than built here
+// so pkg/localengine links no time-series code of its own. A nil ts, or one
+// that fails, leaves the engine without time series: a time-series request
+// is then refused as not configured.
+func NewEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, ts TimeSeriesFunc) (backend.SMAdapter, error) {
 	mvccOpts := []engine.MVCCOption{engine.WithMVCCLogs(vlog.NewChain())}
 	if lr != nil {
 		mvccOpts = append(mvccOpts, engine.WithMVCCLessor(lr))
@@ -329,8 +357,10 @@ func NewEngine(_ database.BackendType, stg storage.Storage, hub *watch.Hub, lr *
 	// Time series rides the same storage.Storage the engine itself is built
 	// over, on every backend -- not only pebble -- so its writes land in the
 	// same apply batch as everything else the entry does.
-	if tsStorage, err := timeseries.New(stg); err == nil {
-		mvccOpts = append(mvccOpts, engine.WithMVCCTimeSeries(tsStorage))
+	if ts != nil {
+		if opt, err := ts(stg); err == nil {
+			mvccOpts = append(mvccOpts, opt)
+		}
 	}
 
 	eng, err := engine.NewMVCCEngine(stg, mvccOpts...)

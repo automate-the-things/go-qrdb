@@ -17,15 +17,8 @@ package server
 import (
 	"strconv"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
-
-// HomeEnginesExhaustedError is returned by LocalHomeEngines and TenantVectors
-// when a tenant's home must open but all storage.tenant_homes.max_open homes
-// are busy. Retryable. The type is declared in pkg/localengine so the
-// transports' error classifier, which this package imports, can name it.
-type HomeEnginesExhaustedError = localengine.HomeEnginesExhaustedError
 
 // HomeTenantNotFoundError is returned by LocalHomeEngines and TenantVectors
 // for a tenant the node's barrier registry does not hold: no home is opened
