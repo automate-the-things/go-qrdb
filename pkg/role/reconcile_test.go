@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // retiredPermission is a permission string that is deliberately NOT registered
@@ -643,6 +644,51 @@ func TestReconcileBuiltInRoles_RefusesBuiltInNameUnderAnotherID(t *testing.T) {
 			}
 			assertSquatterUntouched(t, svc, tenantID, squatter)
 		})
+	}
+}
+
+// TestReconcileBuiltInRoles_SquattingTenantAgentHolderGainsNothing: a user
+// holds a custom role named tenant-agent under another id. The reconcile
+// returns the conflict and the holder's grants are exactly what they were:
+// still the custom role, which still grants only its own set, and none of
+// the built-in tenant-agent's (row #1877, Tenant review on #2107).
+func TestReconcileBuiltInRoles_SquattingTenantAgentHolderGainsNothing(t *testing.T) {
+	const tenantID = "acme"
+	kv := newMemKVStore()
+	roles, users := newCascadeStores(t, kv)
+	ctx := tenant.WithTenantID(context.Background(), tenantID)
+
+	squatter := seedSquattingRole(t, kv, tenantID, RoleNameTenantAgent)
+	seedHolders(t, users, tenantID, 1, squatter.ID)
+
+	_, err := roles.ReconcileBuiltInRoles(ctx, tenantID)
+	var conflict *BuiltInRoleIDConflictError
+	if !errors.As(err, &conflict) || conflict.StoredID != squatter.ID {
+		t.Fatalf("ReconcileBuiltInRoles error = %v, want the conflict on %s", err, squatter.ID)
+	}
+
+	resp, err := users.ListUsers(ctx, &user.ListUsersRequest{TenantID: tenantID, Page: 1})
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	if len(resp.Users) != 1 {
+		t.Fatalf("listed %d users, want the one holder", len(resp.Users))
+	}
+	holder := resp.Users[0]
+	if len(holder.RoleIDs) != 1 || holder.RoleIDs[0] != squatter.ID {
+		t.Fatalf("holder roles = %v, want only %s", holder.RoleIDs, squatter.ID)
+	}
+	held, err := roles.ResolvePermissions(ctx, holder.RoleIDs)
+	if err != nil {
+		t.Fatalf("ResolvePermissions(holder): %v", err)
+	}
+	if !permissionSetsEqual(held, squatter.Permissions) {
+		t.Errorf("holder grants = %v, want unchanged %v", held, squatter.Permissions)
+	}
+	for _, p := range canonicalPermissions(t, tenantID, RoleNameTenantAgent) {
+		if !containsPermission(squatter.Permissions, p) && containsPermission(held, p) {
+			t.Errorf("holder gained the built-in tenant-agent's %s", p)
+		}
 	}
 }
 
