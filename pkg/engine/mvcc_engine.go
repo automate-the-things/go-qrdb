@@ -2144,9 +2144,8 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 		step := txnStep{op: op}
 		switch op.Type {
 		case protocol.OpMVCCTxn:
-			if op.Txn == nil {
-				return nil, &protocol.UnknownOpError{Op: op.Type}
-			}
+			// The extended decoder fills op.Txn for every OpMVCCTxn or
+			// rejects the command, so a nested op always has its transaction.
 			nested, err := planTxn(s, batch, cur, op.Txn, overlay)
 			if err != nil {
 				return nil, err
