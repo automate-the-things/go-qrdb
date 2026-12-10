@@ -1029,7 +1029,7 @@ func TestHandleSetTenantEntitlements_SQLiteVFS(t *testing.T) {
 	svc := &entitlementsRecorder{mockTenantService: &mockTenantService{}}
 	srv := newTenantServer(svc)
 
-	body := `{"allow_dedicated_wal":true,"allow_sqlite_vfs":true}`
+	body := `{"allow_sqlite_vfs":true}`
 	req := httptest.NewRequest(http.MethodPatch, "/v1/tenants/acme/entitlements", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	srv.dispatch(rec, req)
@@ -1043,9 +1043,6 @@ func TestHandleSetTenantEntitlements_SQLiteVFS(t *testing.T) {
 	}
 	if !svc.got.AllowSQLiteVFS {
 		t.Fatal("AllowSQLiteVFS = false, want true")
-	}
-	if !svc.got.AllowDedicatedWAL {
-		t.Fatal("AllowDedicatedWAL = false, want true")
 	}
 }
 
@@ -1160,7 +1157,7 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		{"empty id", tenant.ErrEmptyTenantID, http.StatusBadRequest},
 		{"empty name", tenant.ErrEmptyTenantName, http.StatusBadRequest},
 		{"empty share", tenant.ErrEmptyShare, http.StatusBadRequest},
-		{"system tenant prefix", tenant.ErrSystemTenantMustBePrefix, http.StatusBadRequest},
+		{"system tenant isolation type", tenant.ErrSystemTenantIsolationType, http.StatusBadRequest},
 		{"invalid strategy", &tenant.InvalidStrategyError{Strategy: "bogus"}, http.StatusBadRequest},
 		{"tenant scope denied", &tenant.TenantScopeError{CallerTenantID: "a", TargetTenantID: "b", Op: "seal"}, http.StatusForbidden},
 		{"nil quotas", tenant.ErrNilQuotas, http.StatusBadRequest},

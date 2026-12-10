@@ -63,7 +63,7 @@ type collectionSweepTarget struct {
 	Tenant   string
 	Database string
 	work     []collectionWorkItem
-	workKV   service.KVServicer
+	workKV   collectionWorkStore
 }
 
 // journaled reports whether the target was found through the work journal.
@@ -267,7 +267,7 @@ func (s *collectionSweeper) settleWork(ctx context.Context, t collectionSweepTar
 // A journal entry whose tenant no longer exists, and that is older than the
 // staleness threshold, is removed: the tenant's data went with it.
 func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepTarget, error) {
-	isolation := map[string]tenant.IsolationType{tenantid.System: tenant.IsolationPrefix}
+	isolation := map[string]tenant.IsolationType{tenantid.System: ""}
 	var known map[string]bool
 	if s.opts.tenantSvc != nil {
 		infos, err := s.opts.tenantSvc.ListTenants(ctx)
@@ -290,6 +290,14 @@ func (s *Server) collectionSweepTargets(ctx context.Context) ([]collectionSweepT
 			}
 			out = append(out, targets...)
 		}
+		// A barrier tenant's journal is in its home (row 1729 slice 3).
+		// Its databases are served from the shared bundle the system
+		// shard's leader sweeps, so the same leader sweeps its home.
+		targets, err := s.homeJournaledTargets(ctx, isolation, known)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, targets...)
 	}
 	if s.opts.tenantHosts != nil {
 		for _, svcs := range s.opts.tenantHosts.startedServices() {
@@ -347,7 +355,7 @@ func (s *Server) sharedStoreKVs() []service.KVServicer {
 // per (tenant, database). known, when non-nil, is the replicated tenant list:
 // an entry of a tenant not in it, older than the staleness threshold, is
 // removed rather than swept.
-func (s *Server) journaledTargets(ctx context.Context, kv service.KVServicer, known map[string]bool) ([]collectionSweepTarget, error) {
+func (s *Server) journaledTargets(ctx context.Context, kv collectionWorkStore, known map[string]bool) ([]collectionSweepTarget, error) {
 	items, err := scanCollectionWork(ctx, kv)
 	if err != nil {
 		return nil, err
@@ -401,6 +409,56 @@ func WithCollectionSweepLeader(leads func() bool) ServerOption {
 	return func(o *serverOptions) {
 		o.collectionSweepLeader = leads
 	}
+}
+
+// WithCollectionWorkHomes sets the resolver of the tenant home stores a
+// barrier tenant's collection work journal is written to and swept from
+// (row 1729 slice 3). Without it the server falls back to
+// WithTenantStoreResolver's resolver; with neither, a barrier tenant's
+// collection create or drop fails closed rather than journal in the shared
+// store.
+func WithCollectionWorkHomes(homes tenant.StoreResolver) ServerOption {
+	return func(o *serverOptions) {
+		o.collectionWorkHomes = homes
+	}
+}
+
+// collectionWorkHomes is the resolver of the stores barrier tenants'
+// collection work journals live in: WithCollectionWorkHomes, else
+// WithTenantStoreResolver. Both route a barrier tenant to its home.
+func (s *Server) collectionWorkHomes() tenant.StoreResolver {
+	if s.opts.collectionWorkHomes != nil {
+		return s.opts.collectionWorkHomes
+	}
+	return s.opts.tenantStoreRes
+}
+
+// homeJournaledTargets returns the journaled sweep targets in the home store
+// of every barrier tenant in isolation. A tenant whose home cannot be
+// resolved now (sealed, not attached, catching up) is skipped this pass; its
+// entries wait in its home.
+func (s *Server) homeJournaledTargets(ctx context.Context, isolation map[string]tenant.IsolationType, known map[string]bool) ([]collectionSweepTarget, error) {
+	homes := s.collectionWorkHomes()
+	if homes == nil {
+		return nil, nil
+	}
+	var out []collectionSweepTarget
+	for id, iso := range isolation {
+		if iso != tenant.IsolationBarrier {
+			continue
+		}
+		store, err := homes.Resolve(ctx, id)
+		if err != nil {
+			s.logger.Debug("collection sweeper: tenant home not resolvable", slog.String("tenant_id", id), slog.Any("error", err))
+			continue
+		}
+		targets, err := s.journaledTargets(ctx, homeWorkStore{store: store}, known)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, targets...)
+	}
+	return out, nil
 }
 
 // startCollectionSweeper starts the sweeper when the server resolves

@@ -185,7 +185,6 @@ func keepUsage(limits, stored *quota.Quotas) *quota.Quotas {
 	next.CurrentBackups = stored.CurrentBackups
 	next.CurrentVectorDims = stored.CurrentVectorDims
 	next.CurrentTSMetrics = stored.CurrentTSMetrics
-	next.CurrentDedicatedWALGroups = stored.CurrentDedicatedWALGroups
 	next.CurrentSQLiteDatabases = stored.CurrentSQLiteDatabases
 	next.CurrentSystemBarrierBytes = stored.CurrentSystemBarrierBytes
 	return &next

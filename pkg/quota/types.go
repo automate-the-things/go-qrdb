@@ -48,18 +48,11 @@ type Quotas struct {
 	MaxBackups           int64 `json:"max_backups"`
 	MaxVectorDims        int64 `json:"max_vector_dims"`
 	MaxTSMetrics         int64 `json:"max_ts_metrics"`
-	// MaxDedicatedWALGroups caps the number of dedicated-raft groups a tenant
-	// may run with a per-tenant-KEY WAL (the tenant's Raft log barrier-encrypted
-	// under its own barrier instead of the shared system-barrier WAL). It is the
-	// capacity lever for the 4d Option C per-tenant WAL feature. -1 means
-	// unlimited; 0 means use the system default (which is 0 — opt-in only).
-	MaxDedicatedWALGroups int64 `json:"max_dedicated_wal_groups"`
 	// MaxSQLiteDatabases caps the number of SQLite databases a tenant may
 	// keep in its sqlite-vfs page store (docs/sqlite-vfs/architecture.md, Q5
 	// A). It is a soft bound on growth: two concurrent creators can both pass
 	// at the limit minus one, and the storage quota is the hard bound. -1
-	// means unlimited; 0 means use the system default (as for
-	// MaxDedicatedWALGroups).
+	// means unlimited; 0 means use the system default.
 	MaxSQLiteDatabases int64 `json:"max_sqlite_databases"`
 
 	// SystemBarrierQuota governs whether an ISOLATED tenant may opt to use the
@@ -74,21 +67,20 @@ type Quotas struct {
 	SystemBarrierQuota int64 `json:"system_barrier_quota"`
 
 	// Current usage counters (persisted with the tenant record).
-	CurrentDatabases          int64 `json:"current_databases,omitempty"`
-	CurrentRaftGroups         int64 `json:"current_raft_groups,omitempty"`
-	CurrentTotalReplicas      int64 `json:"current_total_replicas,omitempty"`
-	CurrentCollections        int64 `json:"current_collections,omitempty"`
-	CurrentKeys               int64 `json:"current_keys,omitempty"`
-	CurrentStorageBytes       int64 `json:"current_storage_bytes,omitempty"`
-	CurrentDatabaseSizeBytes  int64 `json:"current_database_size_bytes,omitempty"`
-	CurrentUsers              int64 `json:"current_users,omitempty"`
-	CurrentRoles              int64 `json:"current_roles,omitempty"`
-	CurrentCertificates       int64 `json:"current_certificates,omitempty"`
-	CurrentBackups            int64 `json:"current_backups,omitempty"`
-	CurrentVectorDims         int64 `json:"current_vector_dims,omitempty"`
-	CurrentTSMetrics          int64 `json:"current_ts_metrics,omitempty"`
-	CurrentDedicatedWALGroups int64 `json:"current_dedicated_wal_groups,omitempty"`
-	CurrentSQLiteDatabases    int64 `json:"current_sqlite_databases,omitempty"`
+	CurrentDatabases         int64 `json:"current_databases,omitempty"`
+	CurrentRaftGroups        int64 `json:"current_raft_groups,omitempty"`
+	CurrentTotalReplicas     int64 `json:"current_total_replicas,omitempty"`
+	CurrentCollections       int64 `json:"current_collections,omitempty"`
+	CurrentKeys              int64 `json:"current_keys,omitempty"`
+	CurrentStorageBytes      int64 `json:"current_storage_bytes,omitempty"`
+	CurrentDatabaseSizeBytes int64 `json:"current_database_size_bytes,omitempty"`
+	CurrentUsers             int64 `json:"current_users,omitempty"`
+	CurrentRoles             int64 `json:"current_roles,omitempty"`
+	CurrentCertificates      int64 `json:"current_certificates,omitempty"`
+	CurrentBackups           int64 `json:"current_backups,omitempty"`
+	CurrentVectorDims        int64 `json:"current_vector_dims,omitempty"`
+	CurrentTSMetrics         int64 `json:"current_ts_metrics,omitempty"`
+	CurrentSQLiteDatabases   int64 `json:"current_sqlite_databases,omitempty"`
 	// CurrentSystemBarrierBytes tracks how much system-tenant storage this tenant
 	// is consuming via the "use the system barrier" option, checked against
 	// SystemBarrierQuota.
@@ -123,9 +115,7 @@ func (q *Quotas) SystemBarrierBytesRemaining() int64 {
 // package (the lower layer) carries no import dependency on pkg/tenant. Any
 // tenant.IsolationType value MUST equal one of these strings.
 const (
-	// IsolationModePrefix is shared-store logical key-prefix isolation (default).
-	IsolationModePrefix = "prefix"
-	// IsolationModeBarrier is a per-tenant cryptographic barrier for IAM data.
+	// IsolationModeBarrier is a per-tenant cryptographic barrier (default).
 	IsolationModeBarrier = "barrier"
 	// IsolationModeVolume is a dedicated storage volume per database (Phase 2).
 	IsolationModeVolume = "volume"
@@ -146,12 +136,6 @@ const (
 	// (IsolationBarrier / IsolationVolume). When denied, the tenant must
 	// self-manage its barrier keys (the secure default).
 	FeatureSystemManagedBarrier = "system_managed_barrier"
-	// FeatureDedicatedWAL gates a tenant's ability to provision dedicated-raft
-	// databases with a per-tenant-KEY WAL (4d Option C). It is orthogonal to
-	// FeatureDedicatedRaft: a tenant may run dedicated-raft groups on the shared
-	// system-barrier WAL (the default) without this feature; the feature only
-	// permits opting an individual group into its own barrier-encrypted WAL.
-	FeatureDedicatedWAL = "dedicated_wal"
 	// FeatureSQLiteVFS gates a tenant's ability to create a SQLite database
 	// in the sqlite-vfs page store (docs/sqlite-vfs/architecture.md, Q5 A).
 	// Opening a database that already exists needs no entitlement.
@@ -164,7 +148,7 @@ const (
 // Entitlements value means the tenant inherits the configured system defaults.
 type Entitlements struct {
 	// AllowedIsolationModes lists the isolation modes the tenant may use, e.g.
-	// "prefix", "barrier", "volume", "raft". It is a []string (rather than a
+	// "barrier", "volume", "raft". It is a []string (rather than a
 	// tenant.IsolationType slice) to avoid an import cycle with pkg/tenant.
 	AllowedIsolationModes []string `json:"allowed_isolation_modes,omitempty"`
 	// AllowDedicatedRaft permits provisioning dedicated Raft-backed databases.
@@ -176,12 +160,6 @@ type Entitlements struct {
 	// (the secure default), the tenant must self-manage its barrier keys: a
 	// request for system-managed auto-unseal is denied with an EntitlementError.
 	AllowSystemManagedBarrier bool `json:"allow_system_managed_barrier,omitempty"`
-	// AllowDedicatedWAL permits a tenant to opt a dedicated-raft database into a
-	// per-tenant-KEY WAL (4d Option C). When false (the secure default), a
-	// DedicatedWAL create request is denied with an EntitlementError and the
-	// group falls back to the shared system-barrier WAL.
-	AllowDedicatedWAL bool `json:"allow_dedicated_wal,omitempty"`
-
 	// AllowedBarrierModes lists the dedicated-barrier sealing strategies an
 	// isolated tenant may select for its own barrier (e.g. "none", "passphrase",
 	// "shamir", or an xkms-registered hardware strategy id like "tpm2"/"pkcs11").
@@ -292,8 +270,6 @@ func (e *Entitlements) AllowsFeature(feature string) bool {
 		return e.AllowVolumeStorage
 	case FeatureSystemManagedBarrier:
 		return e.AllowSystemManagedBarrier
-	case FeatureDedicatedWAL:
-		return e.AllowDedicatedWAL
 	case FeatureSQLiteVFS:
 		return e.AllowSQLiteVFS
 	default:
@@ -303,11 +279,11 @@ func (e *Entitlements) AllowsFeature(feature string) bool {
 
 // DefaultEntitlements returns the conservative built-in entitlement defaults
 // used when neither the tenant nor the operator configures entitlements: only
-// shared prefix isolation is permitted, and dedicated raft/volume tiers are
+// barrier isolation is permitted, and dedicated raft/volume tiers are
 // denied. Each call returns a fresh value so callers may mutate it safely.
 func DefaultEntitlements() *Entitlements {
 	return &Entitlements{
-		AllowedIsolationModes: []string{IsolationModePrefix},
+		AllowedIsolationModes: []string{IsolationModeBarrier},
 	}
 }
 
@@ -348,9 +324,6 @@ const (
 	ResourceVectorDims
 	// ResourceTSMetrics limits the number of time-series metrics a tenant may track.
 	ResourceTSMetrics
-	// ResourceDedicatedWALGroups limits the number of dedicated-raft groups a
-	// tenant may run with a per-tenant-KEY WAL (4d Option C).
-	ResourceDedicatedWALGroups
 	// ResourceSQLiteDatabases limits the number of SQLite databases a tenant
 	// may keep in its sqlite-vfs page store (a soft bound, see
 	// Quotas.MaxSQLiteDatabases).
@@ -359,22 +332,21 @@ const (
 
 // resourceNames maps each Resource to its human-readable string name.
 var resourceNames = map[Resource]string{
-	ResourceDatabases:          "databases",
-	ResourceRaftGroups:         "raft_groups",
-	ResourceReplicasPerGroup:   "replicas_per_group",
-	ResourceTotalReplicas:      "total_replicas",
-	ResourceCollections:        "collections",
-	ResourceKeys:               "keys",
-	ResourceStorageBytes:       "storage_bytes",
-	ResourceDatabaseSizeBytes:  "database_size_bytes",
-	ResourceUsers:              "users",
-	ResourceRoles:              "roles",
-	ResourceCertificates:       "certificates",
-	ResourceBackups:            "backups",
-	ResourceVectorDims:         "vector_dims",
-	ResourceTSMetrics:          "ts_metrics",
-	ResourceDedicatedWALGroups: "dedicated_wal_groups",
-	ResourceSQLiteDatabases:    "sqlite_databases",
+	ResourceDatabases:         "databases",
+	ResourceRaftGroups:        "raft_groups",
+	ResourceReplicasPerGroup:  "replicas_per_group",
+	ResourceTotalReplicas:     "total_replicas",
+	ResourceCollections:       "collections",
+	ResourceKeys:              "keys",
+	ResourceStorageBytes:      "storage_bytes",
+	ResourceDatabaseSizeBytes: "database_size_bytes",
+	ResourceUsers:             "users",
+	ResourceRoles:             "roles",
+	ResourceCertificates:      "certificates",
+	ResourceBackups:           "backups",
+	ResourceVectorDims:        "vector_dims",
+	ResourceTSMetrics:         "ts_metrics",
+	ResourceSQLiteDatabases:   "sqlite_databases",
 }
 
 // String returns the string representation of the resource type.
@@ -387,22 +359,21 @@ func (r Resource) String() string {
 
 // resourceLimits maps each Resource to the corresponding limit accessor.
 var resourceLimits = map[Resource]func(*Quotas) int64{
-	ResourceDatabases:          func(q *Quotas) int64 { return q.MaxDatabases },
-	ResourceRaftGroups:         func(q *Quotas) int64 { return q.MaxRaftGroups },
-	ResourceReplicasPerGroup:   func(q *Quotas) int64 { return q.MaxReplicasPerGroup },
-	ResourceTotalReplicas:      func(q *Quotas) int64 { return q.MaxTotalReplicas },
-	ResourceCollections:        func(q *Quotas) int64 { return q.MaxCollections },
-	ResourceKeys:               func(q *Quotas) int64 { return q.MaxKeys },
-	ResourceStorageBytes:       func(q *Quotas) int64 { return q.MaxStorageBytes },
-	ResourceDatabaseSizeBytes:  func(q *Quotas) int64 { return q.MaxDatabaseSizeBytes },
-	ResourceUsers:              func(q *Quotas) int64 { return q.MaxUsers },
-	ResourceRoles:              func(q *Quotas) int64 { return q.MaxRoles },
-	ResourceCertificates:       func(q *Quotas) int64 { return q.MaxCertificates },
-	ResourceBackups:            func(q *Quotas) int64 { return q.MaxBackups },
-	ResourceVectorDims:         func(q *Quotas) int64 { return q.MaxVectorDims },
-	ResourceTSMetrics:          func(q *Quotas) int64 { return q.MaxTSMetrics },
-	ResourceDedicatedWALGroups: func(q *Quotas) int64 { return q.MaxDedicatedWALGroups },
-	ResourceSQLiteDatabases:    func(q *Quotas) int64 { return q.MaxSQLiteDatabases },
+	ResourceDatabases:         func(q *Quotas) int64 { return q.MaxDatabases },
+	ResourceRaftGroups:        func(q *Quotas) int64 { return q.MaxRaftGroups },
+	ResourceReplicasPerGroup:  func(q *Quotas) int64 { return q.MaxReplicasPerGroup },
+	ResourceTotalReplicas:     func(q *Quotas) int64 { return q.MaxTotalReplicas },
+	ResourceCollections:       func(q *Quotas) int64 { return q.MaxCollections },
+	ResourceKeys:              func(q *Quotas) int64 { return q.MaxKeys },
+	ResourceStorageBytes:      func(q *Quotas) int64 { return q.MaxStorageBytes },
+	ResourceDatabaseSizeBytes: func(q *Quotas) int64 { return q.MaxDatabaseSizeBytes },
+	ResourceUsers:             func(q *Quotas) int64 { return q.MaxUsers },
+	ResourceRoles:             func(q *Quotas) int64 { return q.MaxRoles },
+	ResourceCertificates:      func(q *Quotas) int64 { return q.MaxCertificates },
+	ResourceBackups:           func(q *Quotas) int64 { return q.MaxBackups },
+	ResourceVectorDims:        func(q *Quotas) int64 { return q.MaxVectorDims },
+	ResourceTSMetrics:         func(q *Quotas) int64 { return q.MaxTSMetrics },
+	ResourceSQLiteDatabases:   func(q *Quotas) int64 { return q.MaxSQLiteDatabases },
 }
 
 // resourceCurrentUsage maps each Resource to its current-usage accessor.
@@ -411,20 +382,19 @@ var resourceCurrentUsage = map[Resource]func(*Quotas) int64{
 	ResourceRaftGroups: func(q *Quotas) int64 { return q.CurrentRaftGroups },
 	// ResourceReplicasPerGroup is a per-group cap with no cumulative usage; its
 	// current usage is always zero so a CheckN reduces to "requested <= cap".
-	ResourceReplicasPerGroup:   func(q *Quotas) int64 { return 0 },
-	ResourceTotalReplicas:      func(q *Quotas) int64 { return q.CurrentTotalReplicas },
-	ResourceCollections:        func(q *Quotas) int64 { return q.CurrentCollections },
-	ResourceKeys:               func(q *Quotas) int64 { return q.CurrentKeys },
-	ResourceStorageBytes:       func(q *Quotas) int64 { return q.CurrentStorageBytes },
-	ResourceDatabaseSizeBytes:  func(q *Quotas) int64 { return q.CurrentDatabaseSizeBytes },
-	ResourceUsers:              func(q *Quotas) int64 { return q.CurrentUsers },
-	ResourceRoles:              func(q *Quotas) int64 { return q.CurrentRoles },
-	ResourceCertificates:       func(q *Quotas) int64 { return q.CurrentCertificates },
-	ResourceBackups:            func(q *Quotas) int64 { return q.CurrentBackups },
-	ResourceVectorDims:         func(q *Quotas) int64 { return q.CurrentVectorDims },
-	ResourceTSMetrics:          func(q *Quotas) int64 { return q.CurrentTSMetrics },
-	ResourceDedicatedWALGroups: func(q *Quotas) int64 { return q.CurrentDedicatedWALGroups },
-	ResourceSQLiteDatabases:    func(q *Quotas) int64 { return q.CurrentSQLiteDatabases },
+	ResourceReplicasPerGroup:  func(q *Quotas) int64 { return 0 },
+	ResourceTotalReplicas:     func(q *Quotas) int64 { return q.CurrentTotalReplicas },
+	ResourceCollections:       func(q *Quotas) int64 { return q.CurrentCollections },
+	ResourceKeys:              func(q *Quotas) int64 { return q.CurrentKeys },
+	ResourceStorageBytes:      func(q *Quotas) int64 { return q.CurrentStorageBytes },
+	ResourceDatabaseSizeBytes: func(q *Quotas) int64 { return q.CurrentDatabaseSizeBytes },
+	ResourceUsers:             func(q *Quotas) int64 { return q.CurrentUsers },
+	ResourceRoles:             func(q *Quotas) int64 { return q.CurrentRoles },
+	ResourceCertificates:      func(q *Quotas) int64 { return q.CurrentCertificates },
+	ResourceBackups:           func(q *Quotas) int64 { return q.CurrentBackups },
+	ResourceVectorDims:        func(q *Quotas) int64 { return q.CurrentVectorDims },
+	ResourceTSMetrics:         func(q *Quotas) int64 { return q.CurrentTSMetrics },
+	ResourceSQLiteDatabases:   func(q *Quotas) int64 { return q.CurrentSQLiteDatabases },
 }
 
 // resourceSetCurrent maps each Resource to a setter that mutates the
@@ -433,20 +403,19 @@ var resourceSetCurrent = map[Resource]func(*Quotas, int64){
 	ResourceDatabases:  func(q *Quotas, v int64) { q.CurrentDatabases = v },
 	ResourceRaftGroups: func(q *Quotas, v int64) { q.CurrentRaftGroups = v },
 	// ResourceReplicasPerGroup carries no cumulative usage; the setter is a no-op.
-	ResourceReplicasPerGroup:   func(q *Quotas, v int64) {},
-	ResourceTotalReplicas:      func(q *Quotas, v int64) { q.CurrentTotalReplicas = v },
-	ResourceCollections:        func(q *Quotas, v int64) { q.CurrentCollections = v },
-	ResourceKeys:               func(q *Quotas, v int64) { q.CurrentKeys = v },
-	ResourceStorageBytes:       func(q *Quotas, v int64) { q.CurrentStorageBytes = v },
-	ResourceDatabaseSizeBytes:  func(q *Quotas, v int64) { q.CurrentDatabaseSizeBytes = v },
-	ResourceUsers:              func(q *Quotas, v int64) { q.CurrentUsers = v },
-	ResourceRoles:              func(q *Quotas, v int64) { q.CurrentRoles = v },
-	ResourceCertificates:       func(q *Quotas, v int64) { q.CurrentCertificates = v },
-	ResourceBackups:            func(q *Quotas, v int64) { q.CurrentBackups = v },
-	ResourceVectorDims:         func(q *Quotas, v int64) { q.CurrentVectorDims = v },
-	ResourceTSMetrics:          func(q *Quotas, v int64) { q.CurrentTSMetrics = v },
-	ResourceDedicatedWALGroups: func(q *Quotas, v int64) { q.CurrentDedicatedWALGroups = v },
-	ResourceSQLiteDatabases:    func(q *Quotas, v int64) { q.CurrentSQLiteDatabases = v },
+	ResourceReplicasPerGroup:  func(q *Quotas, v int64) {},
+	ResourceTotalReplicas:     func(q *Quotas, v int64) { q.CurrentTotalReplicas = v },
+	ResourceCollections:       func(q *Quotas, v int64) { q.CurrentCollections = v },
+	ResourceKeys:              func(q *Quotas, v int64) { q.CurrentKeys = v },
+	ResourceStorageBytes:      func(q *Quotas, v int64) { q.CurrentStorageBytes = v },
+	ResourceDatabaseSizeBytes: func(q *Quotas, v int64) { q.CurrentDatabaseSizeBytes = v },
+	ResourceUsers:             func(q *Quotas, v int64) { q.CurrentUsers = v },
+	ResourceRoles:             func(q *Quotas, v int64) { q.CurrentRoles = v },
+	ResourceCertificates:      func(q *Quotas, v int64) { q.CurrentCertificates = v },
+	ResourceBackups:           func(q *Quotas, v int64) { q.CurrentBackups = v },
+	ResourceVectorDims:        func(q *Quotas, v int64) { q.CurrentVectorDims = v },
+	ResourceTSMetrics:         func(q *Quotas, v int64) { q.CurrentTSMetrics = v },
+	ResourceSQLiteDatabases:   func(q *Quotas, v int64) { q.CurrentSQLiteDatabases = v },
 }
 
 // Limit returns the configured limit for the given resource. Returns

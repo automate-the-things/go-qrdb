@@ -447,7 +447,6 @@ func TestRaftBackendFactory_ConcurrentColdServicesRegisterSealObserversSafely(t 
 	for _, tn := range tenants {
 		root, _ := registerVolumeTenant(t, reg, tn.id)
 		src.add(tn.id, "app", tn.shard, root)
-		src.setDedicated(tn.id, "app")
 	}
 
 	const callersPerTenant = 4
@@ -551,7 +550,6 @@ func TestRaftBackendFactory_StartSucceedsAgainAfterUnseal(t *testing.T) {
 	root, tb := registerVolumeTenant(t, reg, "su")
 	const shardID = uint64(2402)
 	src.add("su", "app", shardID, root)
-	src.setDedicated("su", "app")
 	if _, err := f.Services(ctx, "su", "app"); err != nil {
 		t.Fatalf("Services: %v", err)
 	}

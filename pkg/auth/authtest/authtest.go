@@ -168,7 +168,9 @@ func NewTenants(t testing.TB, ids ...string) *Tenants {
 	}
 	ctx := tenant.WithInternalCall(context.Background())
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		// The no-seal service refuses barrier (and so the default); volume is
+		// the one isolated type it records (plan 1729 owner question Q2).
+		if _, err := svc.CreateTenant(ctx, id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("authtest: create tenant %q: %v", id, err)
 		}
 	}

@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -366,7 +367,7 @@ func TestRunStart_Standalone_RefusesOtherBackendStore(t *testing.T) {
 					t.Fatalf("draw ports: %v", err)
 				}
 				f := standaloneStartFlags(t.TempDir(), p, string(configured))
-				stg, err := lifecycle.NewLocalStorage(held, f.dataDir, nil, qrdbconfig.StorageConfig{})
+				stg, err := localengine.NewStorage(held, f.dataDir, nil, qrdbconfig.StorageConfig{})
 				if err != nil {
 					t.Fatalf("NewLocalStorage(%s): %v", held, err)
 				}
@@ -407,7 +408,7 @@ func TestRunStart_Standalone_SealedRefusesOtherBackendStoreBeforeBootState(t *te
 	}
 	f := standaloneStartFlags(t.TempDir(), p, string(database.BackendFile))
 	f.sealConfig = qrdbconfig.SealConfig{Enabled: true, RootKeyPath: "__sys:seal/root_key"}
-	stg, err := lifecycle.NewLocalStorage(database.BackendPebble, f.dataDir, nil, qrdbconfig.StorageConfig{})
+	stg, err := localengine.NewStorage(database.BackendPebble, f.dataDir, nil, qrdbconfig.StorageConfig{})
 	if err != nil {
 		t.Fatalf("NewLocalStorage(pebble): %v", err)
 	}

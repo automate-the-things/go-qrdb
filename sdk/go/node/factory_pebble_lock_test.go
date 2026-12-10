@@ -31,9 +31,9 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/filesys"
+	"github.com/jeremyhahn/go-qrdb/pkg/localengine"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
-	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -101,8 +101,8 @@ func TestNewStandaloneNode_StorageFactory_RefusesOtherBackendStore(t *testing.T)
 	if n != nil {
 		_ = n.Close()
 	}
-	var mm *lifecycle.StoreBackendMismatchError
-	require.True(t, errors.As(err, &mm), "err = %v (%T), want *lifecycle.StoreBackendMismatchError", err, err)
+	var mm *localengine.StoreBackendMismatchError
+	require.True(t, errors.As(err, &mm), "err = %v (%T), want *localengine.StoreBackendMismatchError", err, err)
 	require.Equal(t, dataDir, mm.DataDir)
 	require.Equal(t, database.BackendFile, mm.Found)
 	require.Equal(t, database.BackendPebble, mm.Configured)

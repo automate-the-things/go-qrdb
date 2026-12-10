@@ -1029,7 +1029,7 @@ describe('Outbound transform — tenants.create sends isolation_type', () => {
         const calls = installMockFetch({
             id: 't1',
             name: 'T',
-            isolation_type: 'prefix',
+            isolation_type: 'barrier',
             admin: { username: 'admin', cert_pem: 'CERT', thumbprint: 'THUMB' },
             so: { username: 'officer', cert_pem: 'SO_CERT', thumbprint: 'SO_THUMB' },
         });
@@ -1080,14 +1080,14 @@ describe('Outbound transform — tenants.create sends isolation_type', () => {
         const calls = installMockFetch({
             id: 't1',
             name: 'T',
-            isolation_type: 'prefix',
+            isolation_type: 'barrier',
             admin: { username: 'admin', cert_pem: 'CERT', thumbprint: 'THUMB' },
         });
 
         await client.tenants.create({
             id: 't1',
             name: 'T',
-            isolationType: 'prefix',
+            isolationType: 'barrier',
             adminUsername: 'admin',
             adminCsrPem: 'CSR',
         });
@@ -1095,7 +1095,7 @@ describe('Outbound transform — tenants.create sends isolation_type', () => {
         expect(calls).toHaveLength(1);
         const body = calls[0].body as Record<string, unknown>;
         // Must arrive as snake_case — Go struct tag is json:"isolation_type".
-        expect(body['isolation_type']).toBe('prefix');
+        expect(body['isolation_type']).toBe('barrier');
         // camelCase key must NOT be present.
         expect(body['isolationType']).toBeUndefined();
         expect(body['id']).toBe('t1');
@@ -1106,13 +1106,13 @@ describe('Outbound transform — tenants.create sends isolation_type', () => {
 
     it('tenants.update sends isolation_type in PUT body', async () => {
         const client = await connectedClient();
-        const calls = installMockFetch({ tenant: { id: 't1', name: 'T', isolation_type: 'prefix' } });
+        const calls = installMockFetch({ tenant: { id: 't1', name: 'T', isolation_type: 'barrier' } });
 
-        await client.tenants.update('t1', { isolationType: 'prefix' });
+        await client.tenants.update('t1', { isolationType: 'barrier' });
 
         expect(calls).toHaveLength(1);
         const body = calls[0].body as Record<string, unknown>;
-        expect(body['isolation_type']).toBe('prefix');
+        expect(body['isolation_type']).toBe('barrier');
         expect(body['isolationType']).toBeUndefined();
     });
 
@@ -1255,7 +1255,7 @@ describe('Outbound transform — tenants.updateEntitlements PATCHes snake_case f
         const resp = await client.tenants.updateEntitlements({
             tenantId: 'e1',
             entitlements: {
-                allowedIsolationModes: ['prefix', 'volume'],
+                allowedIsolationModes: ['barrier', 'volume'],
                 allowDedicatedRaft: true,
                 allowVolumeStorage: false,
             },
@@ -1265,7 +1265,7 @@ describe('Outbound transform — tenants.updateEntitlements PATCHes snake_case f
         expect(calls[0].method).toBe('PATCH');
         expect(calls[0].url).toContain('/v1/tenants/e1/entitlements');
         const body = calls[0].body as Record<string, unknown>;
-        expect(body['allowed_isolation_modes']).toEqual(['prefix', 'volume']);
+        expect(body['allowed_isolation_modes']).toEqual(['barrier', 'volume']);
         expect(body['allow_dedicated_raft']).toBe(true);
         expect(body['allow_volume_storage']).toBe(false);
         // camelCase originals must not appear.
@@ -1901,7 +1901,7 @@ describe('Tenants — create() splits the flattened admin-onboarding response', 
         installMockFetch({
             id: 't1',
             name: 'Acme',
-            isolation_type: 'prefix',
+            isolation_type: 'barrier',
             created_at: '2026-01-01T00:00:00Z',
             updated_at: '2026-01-01T00:00:00Z',
             admin: {
@@ -1917,7 +1917,7 @@ describe('Tenants — create() splits the flattened admin-onboarding response', 
         const result = await client.tenants.create({
             id: 't1',
             name: 'Acme',
-            isolationType: 'prefix',
+            isolationType: 'barrier',
             adminUsername: 'admin',
             adminCsrPem: 'CSR',
         });

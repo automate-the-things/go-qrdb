@@ -17,6 +17,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -33,64 +34,92 @@ type AuditShardResolver interface {
 }
 
 // AuditIsolationLookup is the minimal tenant-metadata lookup
-// SystemShardAuditResolver needs: whether a tenant's audit trail belongs on
-// the system shard or on a dedicated per-tenant host this resolver does not
-// yet reach. *tenant.TenantService satisfies it directly.
+// SystemShardAuditResolver needs: whether a tenant is registered and of an
+// isolated type, whose audit trail belongs in its home group. *tenant.TenantService satisfies it directly.
 type AuditIsolationLookup interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 }
 
-// SystemShardAuditResolver resolves every prefix/barrier/system tenant's
-// replicated audit chain to one fixed (Host, shardID): the system shard,
-// where ruling 2 of docs/audit/architecture.md#cluster-wide-replicated-trail
-// already puts the system tenant's own platform events, and where every
-// prefix/barrier tenant's resolved IAM store already lives
-// (tenant.StoreResolver's sharedFor). An unregistered tenant id -- no
-// metadata at all -- resolves here too, mirroring tenant.StoreResolver's own
-// fall-through for the same case. The verifiable-log service reads a
-// tenant's audit instance (system/audit) through this same resolver, so the
-// instance is written and read in the same group.
+// SystemShardAuditResolver resolves the group that serves a tenant's audit
+// chain and its verifiable logs (row #1729, ruling 1897: every tenant is
+// isolated, the system tenant included). Each tenant's chain lives in its
+// own home store, never in a store another tenant shares:
 //
-// The resolver NewSystemShardLogResolver returns routes a barrier tenant's
-// own logs to its home group through groups instead: their entries and
-// sealed head-signing keys are applied into, and read from, the log registry
-// of the tenant's barrier-sealed store, never the system shard's, and a
-// sealed tenant barrier refuses them with the error its other reads return.
-// Snapshot and restore of that group carry the logs with it.
+//   - the system tenant's cluster events stay on the system shard, the one
+//     route to it this resolver keeps;
+//   - a registered tenant of an isolated type (barrier, volume, raft)
+//     resolves to its home group through groups, under its own barrier: a
+//     sealed tenant barrier refuses its appends and reads with the error its
+//     other reads return, and snapshot and restore of that group carry the
+//     chain with it;
+//   - every other tenant gets a typed error and never the system shard: an
+//     unregistered tenant (or any tenant when no tenant metadata is wired)
+//     *AuditTenantUnregisteredError, a tenant of a type with no isolated
+//     store *AuditSharedStoreRefusedError, and an isolated tenant on a node
+//     with no home group source *BarrierStoreUnavailableError.
 //
-// A dedicated-isolation tenant (volume or raft) runs its own separate Raft
-// host, built lazily after its barrier unseals. Routing ITS audit trail to
-// that host instead is follow-on work: this resolver refuses such a tenant
-// explicitly (*DedicatedTenantAuditNotSupportedError) rather than silently
-// writing its events to the system shard's chain under its own tenant
-// segment, which would be a correctness defect -- the wrong replica set and
-// the wrong barrier -- not merely an absent feature.
+// The verifiable-log service reads a tenant's audit instance (system/audit)
+// through this same resolver, so the instance is written and read in the
+// same group.
 type SystemShardAuditResolver struct {
 	host      Host
 	shardID   uint64
 	isolation AuditIsolationLookup
-	// barrierHome routes a barrier tenant to its home group through groups;
-	// see NewSystemShardLogResolver.
-	barrierHome bool
-	groups      LogGroupSource
+	groups    LogGroupSource
+	// databaseLogs marks the log service's resolver: a non-audit log of an
+	// unregistered or non-isolated tenant follows that tenant's database,
+	// which still lives on the system shard until slice 5 of
+	// docs/plans/1729.md moves databases home. The audit chain never uses it.
+	databaseLogs bool
 }
 
-// NewSystemShardAuditResolver returns a resolver that names (host, shardID)
-// for every tenant isolation does not identify as dedicated. isolation may
-// be nil, in which case every tenant is routed to the system shard without a
-// dedicated-isolation check -- the correct behavior for a daemon
-// composition that has not wired tenant metadata (standalone, or a node
-// before firstboot).
-func NewSystemShardAuditResolver(host Host, shardID uint64, isolation AuditIsolationLookup) *SystemShardAuditResolver {
-	return &SystemShardAuditResolver{host: host, shardID: shardID, isolation: isolation}
+// NewSystemShardAuditResolver returns the resolver the replicated audit
+// chain routes through: (host, shardID) for the system tenant's cluster
+// events, and each registered isolated tenant's home group through groups.
+// A nil isolation refuses every tenant but the system tenant with
+// *AuditTenantUnregisteredError; a nil groups refuses every isolated tenant
+// with *BarrierStoreUnavailableError.
+func NewSystemShardAuditResolver(host Host, shardID uint64, isolation AuditIsolationLookup, groups LogGroupSource) *SystemShardAuditResolver {
+	return &SystemShardAuditResolver{host: host, shardID: shardID, isolation: isolation, groups: groups}
 }
 
 // NewSystemShardLogResolver returns the resolver the verifiable-log service
-// routes a tenant's own logs through: NewSystemShardAuditResolver's, except
-// that a barrier tenant resolves to its home group through groups. A nil
-// groups fails a barrier tenant closed with *BarrierStoreUnavailableError.
+// routes a tenant's own logs through. It routes as NewSystemShardAuditResolver
+// does; groups is also consulted, when it is a LogBarrierStoreSource, for a
+// standalone node's barrier log store.
 func NewSystemShardLogResolver(host Host, shardID uint64, isolation AuditIsolationLookup, groups LogGroupSource) *SystemShardAuditResolver {
-	return &SystemShardAuditResolver{host: host, shardID: shardID, isolation: isolation, barrierHome: true, groups: groups}
+	r := NewSystemShardAuditResolver(host, shardID, isolation, groups)
+	r.databaseLogs = true
+	return r
+}
+
+// AuditTenantUnregisteredError refuses an audit route for a tenant with no
+// tenant record (or any tenant but the system tenant on a node with no
+// tenant metadata wired): it has no home store, and its records are never
+// written to the system shard (row #1729). It matches
+// tenant.ErrTenantNotFound under errors.Is.
+type AuditTenantUnregisteredError struct {
+	TenantID string
+}
+
+func (e *AuditTenantUnregisteredError) Error() string {
+	return "service: tenant " + strconv.Quote(e.TenantID) + " is not registered; it has no home store for its audit chain"
+}
+
+// Unwrap returns tenant.ErrTenantNotFound.
+func (e *AuditTenantUnregisteredError) Unwrap() error { return tenant.ErrTenantNotFound }
+
+// AuditSharedStoreRefusedError refuses an audit route for a tenant whose
+// isolation type gives it no isolated home store: its chain would land in a
+// store another tenant shares, which row #1729 forbids.
+type AuditSharedStoreRefusedError struct {
+	TenantID      string
+	IsolationType string
+}
+
+func (e *AuditSharedStoreRefusedError) Error() string {
+	return "service: tenant " + strconv.Quote(e.TenantID) + " of isolation type " + strconv.Quote(e.IsolationType) +
+		" has no isolated home store; its audit chain is not written to a shared store"
 }
 
 // LogGroupSource resolves the Raft group of a barrier tenant's home store: its
@@ -147,39 +176,36 @@ var ErrLogStoreReplaced = errors.New("verifiable log: the tenant barrier was rep
 func (r *SystemShardAuditResolver) ResolveAuditShard(ctx context.Context, tenantID string) (Host, uint64, error) {
 	routed := tenantid.Normalize(tenantID)
 	if tenantid.IsSystem(routed) {
+		// The system tenant's cluster events: the one system-shard route.
 		return r.host, r.shardID, nil
 	}
 	if r.isolation == nil {
-		// No tenant lookup: no customer tenant can be told apart from an
-		// unknown id, and none is routed to the system shard (row 1729,
-		// ruling 1897).
-		return nil, 0, &tenant.TenantNotRegisteredError{TenantID: routed}
+		if r.databaseLogs {
+			return r.host, r.shardID, nil
+		}
+		return nil, 0, &AuditTenantUnregisteredError{TenantID: routed}
 	}
 	info, err := r.isolation.GetTenant(ctx, routed)
 	if err != nil {
 		if errors.Is(err, tenant.ErrTenantNotFound) {
-			// No metadata: the id resolves to no shard, never the system
-			// shard, the same refusal tenant.StoreResolver.Resolve makes.
-			return nil, 0, &tenant.TenantNotRegisteredError{TenantID: routed}
+			if r.databaseLogs {
+				return r.host, r.shardID, nil
+			}
+			return nil, 0, &AuditTenantUnregisteredError{TenantID: routed}
 		}
 		return nil, 0, err
 	}
-	switch info.EffectiveIsolationType() {
-	case tenant.IsolationVolume, tenant.IsolationRaft:
-		return nil, 0, &DedicatedTenantAuditNotSupportedError{
-			TenantID:      routed,
-			IsolationType: string(info.EffectiveIsolationType()),
-		}
-	case tenant.IsolationBarrier:
-		if !r.barrierHome {
-			return r.host, r.shardID, nil
-		}
+	switch isolation := info.EffectiveIsolationType(); isolation {
+	case tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft:
 		if r.groups == nil {
 			return nil, 0, &BarrierStoreUnavailableError{TenantID: routed}
 		}
 		return r.groups.TenantHomeGroup(ctx, routed)
 	default:
-		return r.host, r.shardID, nil
+		if r.databaseLogs {
+			return r.host, r.shardID, nil
+		}
+		return nil, 0, &AuditSharedStoreRefusedError{TenantID: routed, IsolationType: string(isolation)}
 	}
 }
 

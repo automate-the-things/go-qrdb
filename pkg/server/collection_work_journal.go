@@ -19,8 +19,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -52,9 +54,75 @@ func collectionWorkKey(tenantID, database, name string) string {
 // collectionWorkJournal writes one tenant's journal entries into the raw
 // (un-namespaced) KV of the store its collections live in.
 type collectionWorkJournal struct {
-	kv     service.KVServicer
+	kv     collectionWorkStore
 	tenant string
 	now    func() time.Time
+}
+
+// collectionWorkStore is the store a collection work journal lives in: the
+// raw KV of a tenant host or of the system tenant's shared bundle (a
+// service.KVServicer), or an isolated tenant's home store (homeWorkStore).
+type collectionWorkStore interface {
+	Put(ctx context.Context, key string, value []byte) error
+	Scan(ctx context.Context, prefix string) (map[string][]byte, error)
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// homeWorkStore is a tenant's home store (tenant.StoreResolver.Resolve) seen
+// as a collectionWorkStore. Row 1729 slice 3: a barrier tenant's work
+// journal lives in its home, never in the system shard.
+type homeWorkStore struct{ store kvstore.KVStore }
+
+func (h homeWorkStore) Put(ctx context.Context, key string, value []byte) error {
+	return h.store.Put(ctx, key, value)
+}
+
+func (h homeWorkStore) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	out := make(map[string][]byte)
+	err := h.store.Scan(ctx, prefix, func(key string, value []byte) error {
+		out[key] = append([]byte(nil), value...)
+		return nil
+	})
+	return out, err
+}
+
+func (h homeWorkStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	atomic, ok := h.store.(kvstore.AtomicKVStore)
+	if !ok {
+		return false, ErrCollectionWorkHomeNotAtomic
+	}
+	return atomic.CompareAndDelete(ctx, key, expected)
+}
+
+// ErrCollectionWorkHomeNotAtomic is returned when a tenant's home store
+// cannot compare-and-delete, so a settled work entry cannot be removed
+// without racing a newer one.
+var ErrCollectionWorkHomeNotAtomic = errors.New("server: tenant home store has no compare-and-delete for collection work")
+
+// ErrCollectionWorkHomesNotWired is returned by a barrier tenant's work
+// journal when the server resolves no tenant home stores
+// (WithCollectionWorkHomes). It fails closed: the entry is never written to
+// the shared store instead.
+var ErrCollectionWorkHomesNotWired = errors.New("server: no tenant home stores are wired for collection work")
+
+// homeCollectionWorkJournal records a barrier tenant's collection work in the
+// tenant's home store, resolved on every Record so a home attached after the
+// registry was built, or a sealed tenant, is seen as it is now.
+type homeCollectionWorkJournal struct {
+	homes  tenant.StoreResolver
+	tenant string
+}
+
+// Record implements service.CollectionWorkJournal.
+func (j *homeCollectionWorkJournal) Record(ctx context.Context, database, name string) error {
+	if j.homes == nil {
+		return ErrCollectionWorkHomesNotWired
+	}
+	store, err := j.homes.Resolve(ctx, j.tenant)
+	if err != nil {
+		return err
+	}
+	return (&collectionWorkJournal{kv: homeWorkStore{store: store}, tenant: j.tenant}).Record(ctx, database, name)
 }
 
 // Compile-time interface check.
@@ -92,7 +160,7 @@ type collectionWorkItem struct {
 // that does not decode, or whose key is not the one its own fields derive, is
 // skipped: nothing is torn down on the word of a record that does not agree
 // with itself.
-func scanCollectionWork(ctx context.Context, kv service.KVServicer) ([]collectionWorkItem, error) {
+func scanCollectionWork(ctx context.Context, kv collectionWorkStore) ([]collectionWorkItem, error) {
 	raw, err := kv.Scan(ctx, collectionWorkPrefix)
 	if err != nil {
 		return nil, err
@@ -159,6 +227,22 @@ func (r *restServiceRegistry) journaledCollectionService(tenantID, db string) (s
 		if base = r.dbReg.GetOrDefault(db); base == nil {
 			base = r.dbReg.Default()
 		}
+		if base == nil {
+			return nil, &CollectionWorkNotServedError{TenantID: tenantID, Database: db}
+		}
+		managed, err := r.managedDatabase(tenantID, db)
+		if err != nil {
+			return nil, err
+		}
+		fence, err := r.sharedStoreFence(tenantID, db, managed)
+		if err != nil {
+			return nil, err
+		}
+		svcs := r.applyQuota(r.applyCompositeJournal(base, tenantID, db, fence, r.sharedStoreJournal(base, tenantID, info)), tenantID, info)
+		if svcs.Collection == nil {
+			return nil, notImplemented("collection", "")
+		}
+		return svcs.Collection, nil
 	}
 	if base == nil {
 		return nil, &CollectionWorkNotServedError{TenantID: tenantID, Database: db}

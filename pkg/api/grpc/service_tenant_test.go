@@ -750,16 +750,13 @@ func TestGRPC_TenantUpdateEntitlements_SQLiteVFS(t *testing.T) {
 
 	resp, err := client.TenantUpdateEntitlements(context.Background(), &pb.TenantUpdateEntitlementsRequest{
 		Id:           "acme",
-		Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true, AllowDedicatedWal: true},
+		Entitlements: &pb.TenantEntitlements{AllowSqliteVfs: true},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !resp.GetEntitlements().GetAllowSqliteVfs() {
 		t.Errorf("expected AllowSqliteVfs true, got %+v", resp.GetEntitlements())
-	}
-	if !resp.GetEntitlements().GetAllowDedicatedWal() {
-		t.Errorf("expected AllowDedicatedWal true, got %+v", resp.GetEntitlements())
 	}
 }
 
@@ -798,7 +795,7 @@ func TestMapTenantError_SentinelErrors(t *testing.T) {
 		{"empty id", tenant.ErrEmptyTenantID, codes.InvalidArgument},
 		{"empty name", tenant.ErrEmptyTenantName, codes.InvalidArgument},
 		{"empty share", tenant.ErrEmptyShare, codes.InvalidArgument},
-		{"system tenant prefix", tenant.ErrSystemTenantMustBePrefix, codes.InvalidArgument},
+		{"system tenant isolation type", tenant.ErrSystemTenantIsolationType, codes.InvalidArgument},
 		{"invalid strategy", &tenant.InvalidStrategyError{Strategy: "bogus"}, codes.InvalidArgument},
 		{"tenant scope denied", &tenant.TenantScopeError{CallerTenantID: "a", TargetTenantID: "b", Op: "seal"}, codes.PermissionDenied},
 		{"nil quotas", tenant.ErrNilQuotas, codes.InvalidArgument},

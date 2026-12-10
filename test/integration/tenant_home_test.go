@@ -217,7 +217,6 @@ func homeNodeOptions() []qrdbnode.NodeOption {
 				quota.IsolationModeVolume, quota.IsolationModeRaft,
 			},
 			AllowDedicatedRaft:        true,
-			AllowDedicatedWAL:         true,
 			AllowVolumeStorage:        true,
 			AllowSystemManagedBarrier: true,
 			AllowedVolumePools:        []string{"default"},
