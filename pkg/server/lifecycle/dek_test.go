@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -96,7 +97,7 @@ func TestBuildServices_DEKRidesThePrefixTenantsNamespace(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	acme := tenant.WithTenantID(ctx, "acme")
@@ -129,7 +130,7 @@ func TestBuildServices_DEKIsWrappedByTheTenantsBarrier(t *testing.T) {
 	}
 	ctx := context.Background()
 	const id = "vault-tenant"
-	if _, err := node.Tenant.CreateTenant(ctx, id, "Vault Tenant", tenant.IsolationBarrier); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, id, "Vault Tenant", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {

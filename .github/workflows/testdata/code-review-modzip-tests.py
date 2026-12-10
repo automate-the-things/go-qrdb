@@ -176,6 +176,26 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 GTP_1580 = os.path.join(HERE, "gtp-1580-gosum.diff")
 YML = os.environ.get("CODE_REVIEW_TEST_YML") or os.path.join(HERE, "..", "code-review.yml")
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(open(YML).read())
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 REAL_ZIP = os.path.join(HERE, "modzip", "josharian-intern-v1.0.0.zip")
 REAL_MV = "github.com/josharian/intern@v1.0.0"
 # cmd/go's .ziphash for that zip, and the go.sum line every consumer carries.
@@ -490,7 +510,7 @@ def part_d(tmp):
             again=$AGAIN
             labels=$LABELS
             """) + hold + relab + getdiff
-        env = dict(os.environ, WORK=w, GITHUB_OUTPUT=gho, DFILE=dfile, R=json.dumps(reviews), FORGE=forge,
+        env = dict(os.environ, **HEAD_ENV, WORK=w, GITHUB_OUTPUT=gho, DFILE=dfile, R=json.dumps(reviews), FORGE=forge,
                    REVIEWER="bot", EVENT_SHA=C, PR_NUM="7", AGAIN=again, LABELS=json.dumps(list(labels)),
                    EVENT_ACTION=action, EVENT_LABEL=label,
                    LIVE=live or C, LIVE_STATE=live_state, LIVE_BASE=live_base, BASE_REF="main",
@@ -818,7 +838,7 @@ def part_d(tmp):
 
     def hold8(name, snip, seq, rc, out=None, absent=(), gets=None, say=None, relabels=None, live=C8, **env8):
         w = tempfile.mkdtemp(prefix="d8-", dir=tmp)
-        env = dict(os.environ, WORK=w, GITHUB_OUTPUT=os.path.join(w, "out"), FORGE="github", PR_NUM="7",
+        env = dict(os.environ, **HEAD_ENV, WORK=w, GITHUB_OUTPUT=os.path.join(w, "out"), FORGE="github", PR_NUM="7",
                    EVENT_SHA=C8, LIVE=live, BASE_REF="main", REVIEWER="bot", LIVE_SEQ=json.dumps(seq),
                    MINE=app, LABELS=json.dumps(seq[0]), twin_waited="30", agent="codex",
                    EVENT_ACTION="synchronize", EVENT_LABEL="", event="APPROVED", REVIEW_ID="", STOP="needs-coordinator")
