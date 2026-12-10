@@ -1804,7 +1804,7 @@ func (s *Server) wireTenantHostShards() {
 // attach it to, and without either registry, because then every database's
 // data is in the system store the reclaim service already targets.
 func (s *Server) wireStoreResolver() {
-	if s.opts.keyspaceReclaim == nil || (s.opts.tenantHosts == nil && s.opts.raftBackend == nil) {
+	if s.opts.keyspaceReclaim == nil || (s.opts.tenantHosts == nil && s.opts.raftBackend == nil && s.opts.homeEngines == nil) {
 		return
 	}
 	resolver := &storeResolver{
@@ -1817,6 +1817,12 @@ func (s *Server) wireStoreResolver() {
 	if s.opts.raftBackend != nil {
 		resolver.raft = s.opts.raftBackend
 		resolver.barrier = s.opts.raftBackend
+	}
+	if s.opts.homeEngines != nil {
+		resolver.homes = s.opts.homeEngines
+	}
+	if s.opts.tenantVectors != nil {
+		resolver.vectors = s.opts.tenantVectors
 	}
 	s.opts.keyspaceReclaim.SetStoreResolver(resolver)
 }

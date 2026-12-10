@@ -277,8 +277,15 @@ func TestStoreResolver_FenceTargetRoutesEachIsolationMode(t *testing.T) {
 			wantPerDatabase: true,
 		},
 		{
-			name:     "barrier isolation: the system store, where its data is served",
-			resolver: &storeResolver{hosts: hosts, raft: raft, barrier: barrier, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System},
+			name:          "barrier isolation: the tenant's home group, where its data is served",
+			resolver:      &storeResolver{hosts: hosts, raft: raft, barrier: barrier, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System},
+			tenantID:      "acme",
+			wantKV:        barrierKV,
+			wantDedicated: true,
+		},
+		{
+			name:     "barrier isolation without a home source: the system store",
+			resolver: &storeResolver{hosts: hosts, raft: raft, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System},
 			tenantID: "acme",
 		},
 		{
@@ -391,15 +398,15 @@ func TestStoreResolver_LogFenceTargetBarrierTenantUsesItsHomeGroup(t *testing.T)
 // tenant's database data is served from the system store and guarded there
 // (restServiceRegistry.resolveShared, sharedStoreFence), so its data marker
 // stays in the system store even when the tenant has a home group.
-func TestStoreResolver_FenceTargetBarrierTenantUsesTheSystemStore(t *testing.T) {
+func TestStoreResolver_FenceTargetBarrierTenantUsesItsHomeGroup(t *testing.T) {
 	home := &stubBarrierFence{kv: newMockKVService()}
 	r := &storeResolver{barrier: home, tenantSvc: &isolatedTenantServicer{isolation: tenant.IsolationBarrier}, systemTenant: tenantid.System}
-	_, dedicated, err := r.FenceTarget(context.Background(), "acme", "orders", "inc-1")
-	if err != nil || dedicated {
-		t.Fatalf("(dedicated, err) = (%v, %v), want the system store", dedicated, err)
+	store, dedicated, err := r.FenceTarget(context.Background(), "acme", "orders", "inc-1")
+	if err != nil || !dedicated || store.KV != home.kv || store.PerDatabase {
+		t.Fatalf("(dedicated, perDatabase, err) = (%v, %v, %v), want the home group's store", dedicated, store.PerDatabase, err)
 	}
-	if len(home.asks) != 0 {
-		t.Fatalf("resolved %v, want no home-group lookup for the data marker", home.asks)
+	if len(home.asks) != 1 {
+		t.Fatalf("resolved %v, want one home-group lookup for the data marker", home.asks)
 	}
 }
 

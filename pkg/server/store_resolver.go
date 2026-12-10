@@ -46,8 +46,21 @@ type storeResolver struct {
 	hosts        tenantServicesSource
 	raft         raftFenceSource
 	barrier      homeFenceSource
+	homes        barrierHomeSource
+	vectors      tenantVectorSource
 	tenantSvc    tenant.TenantServicer
 	systemTenant string
+}
+
+// barrierHomeSource resolves a barrier tenant's node-local data home
+// (LocalHomeEngines).
+type barrierHomeSource interface {
+	Services(ctx context.Context, tenantID string) (*DatabaseServices, error)
+}
+
+// tenantVectorSource is a barrier tenant's own vector store (TenantVectors).
+type tenantVectorSource interface {
+	Service(tenantID string) service.VectorService
 }
 
 // raftFenceSource is the one method the resolver needs from
@@ -95,7 +108,10 @@ var _ service.StoreResolver = (*storeResolver)(nil)
 // because a tenant that was never provisioned was never given a Host. Any
 // other lookup failure is returned.
 func (r *storeResolver) ReclaimTarget(ctx context.Context, tenantID string) (service.ReclaimTarget, bool, error) {
-	if isNilTenantServices(r.hosts) || r.tenantSvc == nil || tenantID == "" || tenantID == r.systemTenant {
+	if r.tenantSvc == nil || tenantID == "" || tenantID == r.systemTenant {
+		return service.ReclaimTarget{}, false, nil
+	}
+	if isNilTenantServices(r.hosts) && r.homes == nil && r.barrier == nil {
 		return service.ReclaimTarget{}, false, nil
 	}
 	info, err := r.tenantSvc.GetTenant(ctx, tenantID)
@@ -108,7 +124,10 @@ func (r *storeResolver) ReclaimTarget(ctx context.Context, tenantID string) (ser
 		// for its keys would report a drop over data still on its Host.
 		return service.ReclaimTarget{}, true, err
 	}
-	if info == nil || info.EffectiveIsolationType() != tenant.IsolationVolume {
+	if info != nil && info.EffectiveIsolationType() == tenant.IsolationBarrier {
+		return r.barrierReclaimTarget(ctx, tenantID)
+	}
+	if isNilTenantServices(r.hosts) || info == nil || info.EffectiveIsolationType() != tenant.IsolationVolume {
 		return service.ReclaimTarget{}, false, nil
 	}
 	svcs, err := r.hosts.Services(ctx, tenantID)
@@ -127,6 +146,41 @@ func (r *storeResolver) ReclaimTarget(ctx context.Context, tenantID string) (ser
 		Vector:     svcs.Vector,
 		Compaction: hostCompaction,
 	}, true, nil
+}
+
+// barrierReclaimTarget is the store a barrier tenant's dropped database is
+// reclaimed from (row 1729 slice 5): the tenant's data home -- node-local
+// LocalHomeEngines, else its home group -- which holds the database's keys
+// and indexes, and the tenant's own vector store (TenantVectors) where the
+// home serves none, never the node's. A node with neither home source keeps
+// main's behaviour: the system store. A home that cannot be resolved is
+// surfaced, as for a volume tenant's Host, so the drop is retried rather
+// than reported over data still in the home.
+func (r *storeResolver) barrierReclaimTarget(ctx context.Context, tenantID string) (service.ReclaimTarget, bool, error) {
+	var (
+		svcs *DatabaseServices
+		err  error
+	)
+	switch {
+	case r.homes != nil:
+		svcs, err = r.homes.Services(tenant.WithTenantID(ctx, tenantID), tenantID)
+	case r.barrier != nil:
+		svcs, err = r.barrier.Services(ctx, tenantID, database.TenantHomeName)
+	default:
+		return service.ReclaimTarget{}, false, nil
+	}
+	if err != nil {
+		return service.ReclaimTarget{}, true, err
+	}
+	target := service.ReclaimTarget{KV: svcs.KV, Index: svcs.Index}
+	target.Compaction, _ = svcs.MVCC.(service.CompactionStateStore)
+	switch {
+	case svcs.Vector != nil:
+		target.Vector = svcs.Vector
+	case r.vectors != nil:
+		target.Vector = r.vectors.Service(tenantID)
+	}
+	return target, true, nil
 }
 
 // FenceTarget returns the store holding the (tenantID, db) database's data,
@@ -190,11 +244,29 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 			return service.FenceStore{}, true, err
 		}
 		return service.FenceStore{KV: svcs.KV, PerDatabase: true}, true, nil
+	case tenant.IsolationBarrier:
+		// Row 1729 slice 5: a barrier tenant's database data is served
+		// from its data home (restServiceRegistry.resolveHome), so its
+		// marker is there too: the reclaim's guarded deletes in the home
+		// read it from the store they write. A node with no home source
+		// keeps main's behaviour, the system store.
+		var svcs *DatabaseServices
+		switch {
+		case r.homes != nil:
+			svcs, err = r.homes.Services(tenant.WithTenantID(ctx, tenantID), tenantID)
+		case r.barrier != nil:
+			svcs, err = r.barrier.Services(ctx, tenantID, database.TenantHomeName)
+			if errors.Is(err, ErrRaftDatabaseUnknown) {
+				return service.FenceStore{}, false, nil
+			}
+		default:
+			return service.FenceStore{}, false, nil
+		}
+		if err != nil {
+			return service.FenceStore{}, true, err
+		}
+		return service.FenceStore{KV: svcs.KV}, true, nil
 	default:
-		// Prefix and barrier isolation: a barrier tenant's database data
-		// is served from the system store (restServiceRegistry.resolveShared)
-		// and guarded there by the system-store marker. Its logs are fenced
-		// in its home group, by LogFenceTarget.
 		return service.FenceStore{}, false, nil
 	}
 }
