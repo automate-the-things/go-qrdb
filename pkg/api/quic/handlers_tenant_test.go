@@ -596,7 +596,7 @@ func TestHandleTenantUpdateQuotas_Success(t *testing.T) {
 }
 
 // TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip is a regression test
-// for the QUIC quota decode gap: SystemBarrierQuota, MaxDedicatedWALGroups,
+// for the QUIC quota decode gap: SystemBarrierQuota
 // and MaxDatabaseSizeBytes were silently dropped when decoding
 // pb.TenantQuotas into quota.Quotas, even though the gRPC/REST equivalents
 // carried the full field set.
@@ -613,10 +613,9 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 	payload, _ := proto.Marshal(&pb.TenantUpdateQuotasRequest{
 		Id: "acme",
 		Quotas: &pb.TenantQuotas{
-			MaxDatabaseSizeBytes:  1 << 30,
-			SystemBarrierQuota:    2048,
-			MaxDedicatedWalGroups: 4,
-			MaxSqliteDatabases:    3,
+			MaxDatabaseSizeBytes: 1 << 30,
+			SystemBarrierQuota:   2048,
+			MaxSqliteDatabases:   3,
 		},
 	})
 	resp, err := srv.handleTenantUpdateQuotas(context.Background(), payload)
@@ -633,9 +632,6 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 	if captured.SystemBarrierQuota != 2048 {
 		t.Errorf("expected SystemBarrierQuota 2048, got %d", captured.SystemBarrierQuota)
 	}
-	if captured.MaxDedicatedWALGroups != 4 {
-		t.Errorf("expected MaxDedicatedWALGroups 4, got %d", captured.MaxDedicatedWALGroups)
-	}
 	if captured.MaxSQLiteDatabases != 3 {
 		t.Errorf("expected MaxSQLiteDatabases 3, got %d", captured.MaxSQLiteDatabases)
 	}
@@ -646,9 +642,6 @@ func TestHandleTenantUpdateQuotas_ExtendedFieldsRoundTrip(t *testing.T) {
 	}
 	if tenantResp.GetQuotas().GetSystemBarrierQuota() != 2048 {
 		t.Errorf("expected response SystemBarrierQuota 2048, got %d", tenantResp.GetQuotas().GetSystemBarrierQuota())
-	}
-	if tenantResp.GetQuotas().GetMaxDedicatedWalGroups() != 4 {
-		t.Errorf("expected response MaxDedicatedWalGroups 4, got %d", tenantResp.GetQuotas().GetMaxDedicatedWalGroups())
 	}
 	if tenantResp.GetQuotas().GetMaxSqliteDatabases() != 3 {
 		t.Errorf("expected response MaxSqliteDatabases 3, got %d", tenantResp.GetQuotas().GetMaxSqliteDatabases())
@@ -739,7 +732,6 @@ func TestHandleTenantUpdateEntitlements_EveryFieldRoundTrips(t *testing.T) {
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
 		AllowedBarrierModes:       []string{"none", "passphrase", "shamir"},
-		AllowDedicatedWal:         true,
 		AllowedVolumePools:        []string{"fast", "bulk"},
 		AllowSqliteVfs:            true,
 	}
@@ -819,8 +811,7 @@ func TestTenantInfoToProto_WithQuotas(t *testing.T) {
 
 // TestTenantInfoToProto_WithEntitlementsAndExtendedQuotas is a regression
 // test for the QUIC tenant response encoder dropping
-// Entitlements.AllowedBarrierModes, Entitlements.AllowDedicatedWal,
-// Quotas.SystemBarrierQuota, and Quotas.MaxDedicatedWalGroups. These fields
+// Entitlements.AllowedBarrierModes and Quotas.SystemBarrierQuota. These fields
 // are part of the gRPC/REST canon (see grpc.entitlementsToProto /
 // grpc.quotaToProto) and must round-trip identically on QUIC.
 func TestTenantInfoToProto_WithEntitlementsAndExtendedQuotas(t *testing.T) {
@@ -830,16 +821,14 @@ func TestTenantInfoToProto_WithEntitlementsAndExtendedQuotas(t *testing.T) {
 		Name:          "Test Corp",
 		IsolationType: tenant.IsolationBarrier,
 		Quotas: &quota.Quotas{
-			MaxDatabases:          3,
-			SystemBarrierQuota:    4096,
-			MaxDedicatedWALGroups: 2,
-			MaxSQLiteDatabases:    5,
+			MaxDatabases:       3,
+			SystemBarrierQuota: 4096,
+			MaxSQLiteDatabases: 5,
 		},
 		Entitlements: &quota.Entitlements{
 			AllowedIsolationModes: []string{"barrier"},
 			AllowDedicatedRaft:    true,
 			AllowedBarrierModes:   []string{"none", "passphrase", "shamir"},
-			AllowDedicatedWAL:     true,
 			AllowSQLiteVFS:        true,
 		},
 		CreatedAt: now,
@@ -851,9 +840,6 @@ func TestTenantInfoToProto_WithEntitlementsAndExtendedQuotas(t *testing.T) {
 	}
 	if got.GetQuotas().GetSystemBarrierQuota() != 4096 {
 		t.Errorf("expected SystemBarrierQuota 4096, got %d", got.GetQuotas().GetSystemBarrierQuota())
-	}
-	if got.GetQuotas().GetMaxDedicatedWalGroups() != 2 {
-		t.Errorf("expected MaxDedicatedWalGroups 2, got %d", got.GetQuotas().GetMaxDedicatedWalGroups())
 	}
 	if got.GetEntitlements() == nil {
 		t.Fatal("expected non-nil entitlements")
@@ -867,9 +853,6 @@ func TestTenantInfoToProto_WithEntitlementsAndExtendedQuotas(t *testing.T) {
 		if gotModes[i] != wantModes[i] {
 			t.Fatalf("expected AllowedBarrierModes %v, got %v", wantModes, gotModes)
 		}
-	}
-	if !got.GetEntitlements().GetAllowDedicatedWal() {
-		t.Error("expected AllowDedicatedWal true")
 	}
 	if !got.GetEntitlements().GetAllowSqliteVfs() {
 		t.Error("expected AllowSqliteVfs true")

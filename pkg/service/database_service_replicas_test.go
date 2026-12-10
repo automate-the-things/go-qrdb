@@ -36,8 +36,6 @@ type fakeReplicaQuota struct {
 	decRaft  int64
 	incTotal int64
 	decTotal int64
-	incWAL   int64
-	decWAL   int64
 }
 
 func (f *fakeReplicaQuota) Quotas(_ context.Context, _ string) (*quota.Quotas, error) {
@@ -50,8 +48,6 @@ func (f *fakeReplicaQuota) IncrementQuotaUsage(_ context.Context, _ string, res 
 		f.incRaft += delta
 	case quota.ResourceTotalReplicas:
 		f.incTotal += delta
-	case quota.ResourceDedicatedWALGroups:
-		f.incWAL += delta
 	}
 	cur, _ := f.q.CurrentUsage(res)
 	_ = f.q.SetCurrentUsage(res, cur+delta)
@@ -64,8 +60,6 @@ func (f *fakeReplicaQuota) DecrementQuotaUsage(_ context.Context, _ string, res 
 		f.decRaft += delta
 	case quota.ResourceTotalReplicas:
 		f.decTotal += delta
-	case quota.ResourceDedicatedWALGroups:
-		f.decWAL += delta
 	}
 	cur, _ := f.q.CurrentUsage(res)
 	next := cur - delta
@@ -94,7 +88,6 @@ func newReplicaQuotaChecker(t *testing.T, f *fakeReplicaQuota) quota.Checker {
 	qs.RegisterCounter(quota.ResourceDatabases, read(quota.ResourceDatabases))
 	qs.RegisterCounter(quota.ResourceRaftGroups, read(quota.ResourceRaftGroups))
 	qs.RegisterCounter(quota.ResourceTotalReplicas, read(quota.ResourceTotalReplicas))
-	qs.RegisterCounter(quota.ResourceDedicatedWALGroups, read(quota.ResourceDedicatedWALGroups))
 	qs.RegisterCounter(quota.ResourceReplicasPerGroup, func(_ context.Context, _ string) (int64, error) {
 		return 0, nil
 	})

@@ -376,7 +376,6 @@ func TestUpdateTenantEntitlements_BarrierModesAndWALRoundTrip(t *testing.T) {
 		TenantID: "acme",
 		Entitlements: transport.TenantEntitlements{
 			AllowedBarrierModes: []string{"none", "passphrase", "shamir"},
-			AllowDedicatedWAL:   true,
 			AllowSQLiteVFS:      true,
 		},
 	})
@@ -395,9 +394,6 @@ func TestUpdateTenantEntitlements_BarrierModesAndWALRoundTrip(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("AllowedBarrierModes: got %v, want %v", got, want)
 		}
-	}
-	if !resp.Tenant.Entitlements.AllowDedicatedWAL {
-		t.Error("expected AllowDedicatedWAL true in response")
 	}
 	if !resp.Tenant.Entitlements.AllowSQLiteVFS {
 		t.Error("expected AllowSQLiteVFS true in response")

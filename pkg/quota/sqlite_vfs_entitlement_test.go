@@ -48,9 +48,9 @@ func TestSQLiteDatabasesResource(t *testing.T) {
 	if got := ResourceSQLiteDatabases.String(); got != "sqlite_databases" {
 		t.Errorf("ResourceSQLiteDatabases.String() = %q, want %q", got, "sqlite_databases")
 	}
-	if ResourceSQLiteDatabases <= ResourceDedicatedWALGroups {
-		t.Errorf("ResourceSQLiteDatabases = %d, want it appended after ResourceDedicatedWALGroups (%d)",
-			ResourceSQLiteDatabases, ResourceDedicatedWALGroups)
+	if ResourceSQLiteDatabases <= ResourceTSMetrics {
+		t.Errorf("ResourceSQLiteDatabases = %d, want it appended after ResourceTSMetrics (%d)",
+			ResourceSQLiteDatabases, ResourceTSMetrics)
 	}
 	q := &Quotas{MaxSQLiteDatabases: 7}
 	limit, err := q.Limit(ResourceSQLiteDatabases)

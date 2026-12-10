@@ -54,91 +54,83 @@ func TestSystemShardAuditResolver_RoutesSystemTenantToTheSystemShard(t *testing.
 	}
 }
 
-func TestSystemShardAuditResolver_NilIsolationRoutesEveryTenantToTheSystemShard(t *testing.T) {
-	host := &mockHost{}
-	r := NewSystemShardLogResolver(host, 1, nil, nil)
-	_, shardID, err := r.ResolveAuditShard(context.Background(), "acme")
-	if err != nil {
-		t.Fatalf("ResolveAuditShard: %v", err)
-	}
-	if shardID != 1 {
-		t.Fatalf("shardID = %d, want 1", shardID)
-	}
-}
-
-func TestSystemShardAuditResolver_RoutesUnregisteredTenantToTheSystemShard(t *testing.T) {
-	host := &mockHost{}
-	r := NewSystemShardLogResolver(host, 1, &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{}}, nil)
-	_, shardID, err := r.ResolveAuditShard(context.Background(), "ghost")
-	if err != nil {
-		t.Fatalf("ResolveAuditShard: %v", err)
-	}
-	if shardID != 1 {
-		t.Fatalf("shardID = %d, want 1", shardID)
-	}
-}
-
-func TestSystemShardAuditResolver_RoutesPrefixTenantsToTheSystemShard(t *testing.T) {
-	host := &mockHost{}
-	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
-		"acme": {ID: "acme", IsolationType: tenant.IsolationBarrier},
-	}}
-	r := NewSystemShardLogResolver(host, 1, lookup, &fakeLogGroups{})
-	gotHost, shardID, err := r.ResolveAuditShard(context.Background(), "acme")
-	if err != nil {
-		t.Fatalf("ResolveAuditShard(acme): %v", err)
-	}
-	if gotHost != host || shardID != 1 {
-		t.Fatalf("tenant acme resolved (%v, %d), want the system shard 1", gotHost, shardID)
-	}
-}
-
-// TestSystemShardAuditResolver_RoutesBarrierTenantsToTheirHomeGroup: a barrier
-// tenant's audit instance and its other logs live in its home group, under the
-// tenant's key, for the audit trail and the log service alike.
-// TestSystemShardAuditResolver_RoutesBarrierTenantsToTheSystemShard pins
-// main's audit routing: the audit logger writes a barrier tenant's events
-// to the system shard, even when a group source is wired, and a sealed
-// barrier tenant is not consulted.
-func TestSystemShardAuditResolver_RoutesBarrierTenantsToTheSystemShard(t *testing.T) {
-	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
-		"widgets": {ID: "widgets", IsolationType: tenant.IsolationBarrier},
-		"vault":   {ID: "vault", IsolationType: tenant.IsolationBarrier},
-	}}
-	system := &mockHost{}
-	r := NewSystemShardAuditResolver(system, 1, lookup)
-	for _, id := range []string{"widgets", "vault"} {
-		host, shardID, err := r.ResolveAuditShard(context.Background(), id)
-		if err != nil || shardID != 1 || host != system {
-			t.Fatalf("ResolveAuditShard(%q) = %v, %d, %v; want the system shard 1", id, host, shardID, err)
+// TestSystemShardAuditResolver_RefusesUnregisteredTenants (row #1729): a
+// tenant with no record, or any tenant but the system tenant when no tenant
+// metadata is wired, gets a typed error and never the system shard.
+func TestSystemShardAuditResolver_RefusesUnregisteredTenants(t *testing.T) {
+	groups := &fakeLogGroups{host: &mockHost{}, homes: map[string]uint64{"ghost": 9}}
+	for name, r := range map[string]*SystemShardAuditResolver{
+		"nil lookup": NewSystemShardAuditResolver(&mockHost{}, 1, nil, groups),
+		"no record":  NewSystemShardAuditResolver(&mockHost{}, 1, &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{}}, groups),
+	} {
+		host, shardID, err := r.ResolveAuditShard(context.Background(), "ghost")
+		var unregistered *AuditTenantUnregisteredError
+		if !errors.As(err, &unregistered) || unregistered.TenantID != "ghost" || host != nil || shardID != 0 {
+			t.Fatalf("%s: ResolveAuditShard(ghost) = %v, %d, %v; want *AuditTenantUnregisteredError", name, host, shardID, err)
+		}
+		if !errors.Is(err, tenant.ErrTenantNotFound) {
+			t.Fatalf("%s: %v does not match tenant.ErrTenantNotFound", name, err)
 		}
 	}
 }
 
-// TestSystemShardLogResolver_RoutesBarrierTenantsToTheirHomeGroup pins the
-// log resolver: a barrier tenant's own logs live in its home group.
-func TestSystemShardLogResolver_RoutesBarrierTenantsToTheirHomeGroup(t *testing.T) {
+// TestSystemShardAuditResolver_RefusesTenantsWithoutAnIsolatedStore (row
+// #1729): a tenant whose type gives it no isolated home store (the removed
+// shared-store type, or an unset type) is refused, never sent to the system
+// shard.
+func TestSystemShardAuditResolver_RefusesTenantsWithoutAnIsolatedStore(t *testing.T) {
+	shared := tenant.IsolationType("prefix")
+	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
+		"acme": {ID: "acme", IsolationType: shared},
+	}}
+	groups := &fakeLogGroups{host: &mockHost{}, homes: map[string]uint64{"acme": 9}}
+	r := NewSystemShardAuditResolver(&mockHost{}, 1, lookup, groups)
+	_, _, err := r.ResolveAuditShard(context.Background(), "acme")
+	var refused *AuditSharedStoreRefusedError
+	if !errors.As(err, &refused) || refused.TenantID != "acme" {
+		t.Fatalf("ResolveAuditShard(acme) = %v, want *AuditSharedStoreRefusedError", err)
+	}
+	if refused.Error() == "" {
+		t.Fatal("AuditSharedStoreRefusedError.Error() is empty")
+	}
+}
+
+// TestSystemShardAuditResolver_RoutesEveryIsolatedTenantHome (row #1729):
+// the audit chain of a barrier, volume or raft tenant resolves to its home
+// group, for the audit logger and the log service alike; a sealed tenant
+// barrier refuses with the error its other reads return, and with no group
+// source an isolated tenant fails closed.
+func TestSystemShardAuditResolver_RoutesEveryIsolatedTenantHome(t *testing.T) {
 	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
 		"widgets": {ID: "widgets", IsolationType: tenant.IsolationBarrier},
+		"vol":     {ID: "vol", IsolationType: tenant.IsolationVolume},
+		"grp":     {ID: "grp", IsolationType: tenant.IsolationRaft},
 		"vault":   {ID: "vault", IsolationType: tenant.IsolationBarrier},
 	}}
 	home := &mockHost{}
-	groups := &fakeLogGroups{host: home, homes: map[string]uint64{"widgets": 9}, sealed: map[string]bool{"vault": true}}
-	r := NewSystemShardLogResolver(&mockHost{}, 1, lookup, groups)
-
-	host, shardID, err := r.ResolveAuditShard(context.Background(), "widgets")
-	if err != nil || shardID != 9 || host != home {
-		t.Fatalf("ResolveAuditShard(widgets) = %v, %d, %v; want the home group 9", host, shardID, err)
+	system := &mockHost{}
+	groups := &fakeLogGroups{host: home, homes: map[string]uint64{"widgets": 9, "vol": 10, "grp": 11}, sealed: map[string]bool{"vault": true}}
+	for name, r := range map[string]*SystemShardAuditResolver{
+		"audit": NewSystemShardAuditResolver(system, 1, lookup, groups),
+		"log":   NewSystemShardLogResolver(system, 1, lookup, groups),
+	} {
+		for id, want := range map[string]uint64{"widgets": 9, "vol": 10, "grp": 11} {
+			host, shardID, err := r.ResolveAuditShard(context.Background(), id)
+			if err != nil || shardID != want || host != home {
+				t.Fatalf("%s: ResolveAuditShard(%q) = %v, %d, %v; want the home group %d", name, id, host, shardID, err, want)
+			}
+		}
+		if _, _, err := r.ResolveAuditShard(context.Background(), "vault"); !errors.Is(err, tenant.ErrTenantSealed) {
+			t.Fatalf("%s: ResolveAuditShard(vault) = %v, want tenant.ErrTenantSealed", name, err)
+		}
 	}
-	if _, _, err := r.ResolveAuditShard(context.Background(), "vault"); !errors.Is(err, tenant.ErrTenantSealed) {
-		t.Fatalf("ResolveAuditShard(vault) = %v, want tenant.ErrTenantSealed", err)
-	}
 
-	// Without a group source a barrier tenant fails closed.
-	bare := NewSystemShardLogResolver(&mockHost{}, 1, lookup, nil)
-	var unavailable *BarrierStoreUnavailableError
-	if _, _, err := bare.ResolveAuditShard(context.Background(), "widgets"); !errors.As(err, &unavailable) || unavailable.TenantID != "widgets" {
-		t.Fatalf("no groups: ResolveAuditShard(widgets) = %v, want *BarrierStoreUnavailableError", err)
+	bare := NewSystemShardAuditResolver(system, 1, lookup, nil)
+	for _, id := range []string{"widgets", "vol", "grp"} {
+		var unavailable *BarrierStoreUnavailableError
+		if _, _, err := bare.ResolveAuditShard(context.Background(), id); !errors.As(err, &unavailable) || unavailable.TenantID != id {
+			t.Fatalf("no groups: ResolveAuditShard(%q) = %v, want *BarrierStoreUnavailableError", id, err)
+		}
 	}
 }
 
@@ -156,48 +148,6 @@ func (g *fakeLogGroups) TenantHomeGroup(_ context.Context, tenantID string) (Hos
 		return nil, 0, tenant.ErrTenantSealed
 	}
 	return g.host, g.homes[tenantID], nil
-}
-
-// TestSystemShardAuditResolver_RoutesNonBarrierTenantsAsWithoutGroups: only
-// a barrier tenant uses the group source; every other tenant routes as it
-// does with none.
-func TestSystemShardAuditResolver_RoutesNonBarrierTenantsAsWithoutGroups(t *testing.T) {
-	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
-		"acme":  {ID: "acme", IsolationType: tenant.IsolationBarrier},
-		"vault": {ID: "vault", IsolationType: tenant.IsolationVolume},
-	}}
-	r := NewSystemShardLogResolver(&mockHost{}, 1, lookup, &fakeLogGroups{})
-	for _, id := range []string{tenantid.System, "acme", "ghost"} {
-		if _, shardID, err := r.ResolveAuditShard(context.Background(), id); err != nil || shardID != 1 {
-			t.Fatalf("ResolveAuditShard(%q) = %d, %v; want shard 1", id, shardID, err)
-		}
-	}
-	var dedicated *DedicatedTenantAuditNotSupportedError
-	if _, _, err := r.ResolveAuditShard(context.Background(), "vault"); !errors.As(err, &dedicated) {
-		t.Fatalf("ResolveAuditShard(vault) = %v, want *DedicatedTenantAuditNotSupportedError", err)
-	}
-}
-
-// TestSystemShardAuditResolver_RefusesDedicatedIsolationTenants is the
-// explicit-refusal property: a volume or raft tenant must never silently
-// get the system shard's chain under its own segment.
-func TestSystemShardAuditResolver_RefusesDedicatedIsolationTenants(t *testing.T) {
-	host := &mockHost{}
-	lookup := &fakeIsolationLookup{tenants: map[string]*tenant.TenantInfo{
-		"vault":  {ID: "vault", IsolationType: tenant.IsolationVolume},
-		"shard1": {ID: "shard1", IsolationType: tenant.IsolationRaft},
-	}}
-	r := NewSystemShardLogResolver(host, 1, lookup, nil)
-	for _, id := range []string{"vault", "shard1"} {
-		_, _, err := r.ResolveAuditShard(context.Background(), id)
-		var refused *DedicatedTenantAuditNotSupportedError
-		if !errors.As(err, &refused) {
-			t.Fatalf("tenant %q: err = %v, want *DedicatedTenantAuditNotSupportedError", id, err)
-		}
-		if refused.TenantID != id {
-			t.Fatalf("refused.TenantID = %q, want %q", refused.TenantID, id)
-		}
-	}
 }
 
 func TestSystemShardAuditResolver_PropagatesLookupError(t *testing.T) {

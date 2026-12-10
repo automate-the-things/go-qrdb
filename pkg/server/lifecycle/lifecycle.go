@@ -939,11 +939,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// resolver, so a barrier tenant's audit instance (system/audit) is
 	// written and read in its home group, under its barrier (n.logGroups,
 	// attached with the home groups): a sealed tenant barrier refuses its
-	// audit appends and reads as it refuses its other writes. Prefix,
-	// system and unregistered tenants keep the system shard.
+	// audit appends and reads as it refuses its other writes. Only the
+	// system tenant's cluster events stay on the system shard; every other
+	// tenant's chain goes to its home group or is refused (row #1729).
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
-	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n})
+	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
 	n.ReplicatedAudit = service.NewOptInAuditLogger(
 		service.NewReplicatedLogger(auditResolver),
 		&nodeAuditEntitlementLookup{node: n},
@@ -1920,7 +1921,7 @@ func credentialServiceOptions(infra Infra) []service.CredentialServiceOption {
 // file or raft) and passes an enabled at-rest Encryptor (one bound to a
 // barrier) for those engines to write through proves both. An objstore backend
 // is not admitted: its store seals what it writes under the node encryptor
-// (newObjstoreLSMStorage), but the credential records are not placed in a
+// (localengine.NewStorage), but the credential records are not placed in a
 // bucket, so they stay under the system seal barrier. A memory backend keeps
 // nothing across a restart, and a caller
 // that names no backend or passes no Encryptor (the desktop embedded binding
