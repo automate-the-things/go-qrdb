@@ -211,6 +211,14 @@ func (e *LocalHomeEngines) OpenCount() int {
 func (e *LocalHomeEngines) acquire(ctx context.Context, tenantID string, honourHolds bool) (*DatabaseServices, func(), error) {
 	tb, err := tenantHomeBarrier(e.cfg.Barriers, tenantID)
 	if err != nil {
+		if errors.Is(err, seal.ErrSealed) {
+			// A seal path that did not close the home (a tenant sealed
+			// by its own barrier call) leaves it open under a sealed
+			// key: close it now that a request found it so.
+			if cerr := e.Close(tenantID); cerr != nil {
+				e.log.Warn("tenant home close on seal", "tenant_id", tenantID, "error", cerr)
+			}
+		}
 		return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: err}
 	}
 	for {
