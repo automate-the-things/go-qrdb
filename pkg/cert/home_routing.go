@@ -131,6 +131,9 @@ func (p *DefaultCertProvider) route(ctx context.Context, tenantID string) (*perT
 	if fresh && !home {
 		return cached, nil
 	}
+	if home {
+		p.watchHome(tenantID)
+	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()

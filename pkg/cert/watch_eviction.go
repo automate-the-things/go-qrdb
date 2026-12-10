@@ -108,6 +108,9 @@ func (p *DefaultCertProvider) WatchForDeletions(ctx context.Context) (done <-cha
 	if p.watchSvc == nil {
 		return nil, nil
 	}
+	p.mu.Lock()
+	p.watchCtx = ctx
+	p.mu.Unlock()
 	certCAWatcher, err := p.watchSvc.WatchPrefix(ctx, prefixCertCA, watch.WithFilters(watch.WatchFilterNoPut))
 	if err != nil {
 		return nil, &StoreError{Op: "watch", Detail: prefixCertCA, Err: err}
@@ -287,6 +290,72 @@ func (p *DefaultCertProvider) consumeCertCADeletes(ctx context.Context, w watch.
 			}
 		}
 	}
+}
+
+// homeWatchResolver is the part of a tenant.StoreResolver that hands out a
+// tenant home group's watch service.
+type homeWatchResolver interface {
+	HomeWatch(ctx context.Context, tenantID string) (tenant.HomeWatcher, error)
+}
+
+// watchHome makes sure a deletion watch on tenantID's Key B records in its
+// home store is running. Those records are written to and deleted from the
+// tenant's home group, whose watch hub is not the system one
+// WatchForDeletions watches, so without this a deleted home CA stayed cached
+// on every node until perTenantRevalidateTTL. route calls it before it
+// builds a home entry, so a delete that lands after the entry loads its
+// material is always seen. A watch that ends before the provider's context
+// does drops the tenant's cached entry, and the next resolution opens a new
+// one.
+func (p *DefaultCertProvider) watchHome(tenantID string) {
+	rt := p.routing.Load()
+	if rt == nil {
+		return
+	}
+	src, ok := rt.resolver.(homeWatchResolver)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	ctx := p.watchCtx
+	_, running := p.homeWatches[tenantID]
+	if ctx == nil || ctx.Err() != nil || running {
+		p.mu.Unlock()
+		return
+	}
+	if p.homeWatches == nil {
+		p.homeWatches = make(map[string]struct{})
+	}
+	p.homeWatches[tenantID] = struct{}{}
+	p.mu.Unlock()
+
+	stop := func() {
+		p.mu.Lock()
+		delete(p.homeWatches, tenantID)
+		p.mu.Unlock()
+	}
+	svc, err := src.HomeWatch(ctx, tenantID)
+	if err != nil {
+		stop()
+		return
+	}
+	w, err := svc.WatchPrefix(ctx, prefixCertCA+tenantID+"/", watch.WithFilters(watch.WatchFilterNoPut))
+	if err != nil {
+		stop()
+		return
+	}
+	go func() {
+		p.consumeCertCADeletes(ctx, w)
+		p.mu.Lock()
+		delete(p.homeWatches, tenantID)
+		if ctx.Err() == nil {
+			// Unwatched, the cached entry could outlive a delete: drop
+			// it so the next resolution re-reads the store and watches
+			// again. No invalidate hooks: nothing was deleted.
+			delete(p.perTenant, tenantID)
+		}
+		p.mu.Unlock()
+	}()
 }
 
 // consumeTombstonePuts evicts tenantID, and notifies every OnInvalidate

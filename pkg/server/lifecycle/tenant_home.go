@@ -282,6 +282,23 @@ func (h *TenantHomes) HomeStore(ctx context.Context, tenantID string) (kvstore.K
 	return store, nil
 }
 
+// HomeWatch returns the watch service of tenantID's home group: a record
+// written to or deleted from the home store is announced on that group's own
+// hub, not the system store's.
+func (h *TenantHomes) HomeWatch(ctx context.Context, tenantID string) (tenant.HomeWatcher, error) {
+	svcs, err := h.services.Services(ctx, tenantID, database.TenantHomeName)
+	if err != nil {
+		return nil, err
+	}
+	if h.services.IsShardJoining(svcs.ShardID) {
+		return nil, &TenantHomeCatchingUpError{TenantID: tenantID}
+	}
+	if svcs.Watch == nil {
+		return nil, tenant.ErrHomeWatchUnsupported
+	}
+	return svcs.Watch, nil
+}
+
 // EnsureHome implements tenant.HomeStoreSource. It places the home group
 // and, where the tenant's barrier is unsealed on this node, starts the local
 // replica and waits until the group serves a read. A sealed barrier is not a
