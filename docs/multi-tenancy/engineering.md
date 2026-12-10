@@ -1654,7 +1654,6 @@ These conditions are required and have no error type yet:
 | Credential does not match this node's verifier | 403 | `PERMISSION_DENIED` | no |
 | Bootstrap record does not match the home store after unseal; the tenant is re-sealed on the node | 503 | `UNAVAILABLE` | after operator action |
 | Database replica outside the serving set | 409 | `FAILED_PRECONDITION` | no |
-| A strict tenant's database requested without a dedicated WAL | 409 | `FAILED_PRECONDITION` | no |
 
 Every row goes into `pkg/api/errclass` once. No transport maps them itself.
 
