@@ -132,7 +132,7 @@ assert "one bad fragment among good ones fails the check" 1 "BADNAME  changelog.
 
 # --- the [Unreleased] check against BASE ---
 
-CHANGELOG_BASE='# Changelog
+BASE_CHANGELOG='# Changelog
 
 Header text.
 
@@ -148,7 +148,7 @@ Header text.
 
 - released entry'
 
-# repo NAME: a git repository at BASE (tagged `base`) holding CHANGELOG_BASE.
+# repo NAME: a git repository at BASE (tagged `base`) holding BASE_CHANGELOG.
 repo() {
 	DIR=$(tree "$1")
 	git init -q "${DIR}"
@@ -156,7 +156,7 @@ repo() {
 	git -C "${DIR}" config user.email changelog-fragments-test@example.invalid
 	git -C "${DIR}" config commit.gpgsign false
 	git -C "${DIR}" config tag.gpgsign false
-	printf '%s\n' "${CHANGELOG_BASE}" > "${DIR}/CHANGELOG.md"
+	printf '%s\n' "${BASE_CHANGELOG}" > "${DIR}/CHANGELOG.md"
 	printf 'Added:\n- pending entry\n' > "${DIR}/changelog.d/10-pending.md"
 	git -C "${DIR}" add -A
 	git -C "${DIR}" commit -q -m base
@@ -176,68 +176,68 @@ commit "${D}"
 assert "a change that adds a fragment passes" 0 "2 fragment(s) well formed" "${D}" base
 
 D=$(repo add-unreleased)
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
 commit "${D}"
 assert "a change that adds to [Unreleased] is refused" 1 "add a changelog.d fragment instead" "${D}" base
 assert "the refusal names the added line" 1 "adds line(s) 10 to CHANGELOG.md's [Unreleased] section" "${D}" base
 
 D=$(repo add-unreleased-heading)
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^## \[0.2.0-alpha\]/### Security\n\n- sneaky\n\n&/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^## \[0.2.0-alpha\]/### Security\n\n- sneaky\n\n&/' > "${D}/CHANGELOG.md"
 commit "${D}"
 assert "a new subsection at the end of [Unreleased] is refused" 1 "UNRELEASED" "${D}" base
 
 D=$(repo edit-header)
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^Header text\.$/Header text.\nFragments live in changelog.d\//' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^Header text\.$/Header text.\nFragments live in changelog.d\//' > "${D}/CHANGELOG.md"
 commit "${D}"
 assert "a change to the header passes" 0 "1 fragment(s) well formed" "${D}" base
 
 D=$(repo edit-released)
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- released entry$/- released entry\n- a late correction/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- released entry$/- released entry\n- a late correction/' > "${D}/CHANGELOG.md"
 commit "${D}"
 assert "a change to a released section passes" 0 "1 fragment(s) well formed" "${D}" base
 
 D=$(repo delete-unreleased-line)
-printf '%s\n' "${CHANGELOG_BASE}" | sed '/^- an old entry$/d' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed '/^- an old entry$/d' > "${D}/CHANGELOG.md"
 commit "${D}"
 assert "a change that only deletes from [Unreleased] passes" 0 "1 fragment(s) well formed" "${D}" base
 
 D=$(repo release-cut)
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^## \[Unreleased\]$/## [Unreleased]\n\n## [0.3.0-alpha] - 2026-02-03\n\n### Added\n\n- pending entry/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^## \[Unreleased\]$/## [Unreleased]\n\n## [0.3.0-alpha] - 2026-02-03\n\n### Added\n\n- pending entry/' > "${D}/CHANGELOG.md"
 rm "${D}/changelog.d/10-pending.md"
 commit "${D}"
-assert "a release cut that deletes fragments is exempt" 0 "ok       base...HEAD adds no line to CHANGELOG.md's [Unreleased] section" "${D}" base
+assert "a release cut adds no line to [Unreleased], so it passes" 0 "ok       base...HEAD adds no line to CHANGELOG.md's [Unreleased] section" "${D}" base
 
-D=$(repo delete-is-no-cut)
+D=$(repo delete-and-add-unreleased)
 git -C "${D}" rm -q changelog.d/10-pending.md
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
 commit "${D}"
-assert "deleting a fragment does not exempt an [Unreleased] edit" 1 "UNRELEASED" "${D}" base
+assert "a change that deletes a fragment and adds to [Unreleased] is refused" 1 "UNRELEASED" "${D}" base
 
 D=$(repo blank-line-only)
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- an old entry$/- an old entry\n/' > "${D}/CHANGELOG.md"
 commit "${D}"
 assert "a blank line added to [Unreleased] passes" 0 "adds no line to CHANGELOG.md's [Unreleased] section" "${D}" base
 
-D=$(repo rename-is-no-cut)
+D=$(repo rename-and-add-unreleased)
 git -C "${D}" mv changelog.d/10-pending.md changelog.d/10-pending-renamed.md
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
 commit "${D}"
-assert "renaming a fragment does not exempt an [Unreleased] edit" 1 "UNRELEASED" "${D}" base
+assert "a change that renames a fragment and adds to [Unreleased] is refused" 1 "UNRELEASED" "${D}" base
 
-D=$(repo readme-delete-is-no-cut)
+D=$(repo readme-delete-and-add-unreleased)
 rm "${D}/changelog.d/README.md"
 mkdir -p "${D}/changelog.d"
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- an old entry$/- an old entry\n- a new entry/' > "${D}/CHANGELOG.md"
 git -C "${D}" rm -q --cached changelog.d/README.md
 commit "${D}"
-assert "deleting README.md does not exempt an [Unreleased] edit" 1 "UNRELEASED" "${D}" base
+assert "a change that deletes README.md and adds to [Unreleased] is refused" 1 "UNRELEASED" "${D}" base
 
 D=$(repo merged-main)
 git -C "${D}" checkout -q -b feature
 printf 'Fixed:\n- feature entry\n' > "${D}/changelog.d/11-feature.md"
 commit "${D}"
 git -C "${D}" checkout -q -
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- landed on main before fragments/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- an old entry$/- an old entry\n- landed on main before fragments/' > "${D}/CHANGELOG.md"
 commit "${D}"
 MAIN=$(git -C "${D}" rev-parse HEAD)
 git -C "${D}" checkout -q feature
@@ -246,7 +246,7 @@ assert "main's [Unreleased] lines merged into a branch are not the branch's" 0 "
 
 D=$(repo merge-commit)
 git -C "${D}" checkout -q -b feature
-printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^- an old entry$/- an old entry\n- a direct entry/' > "${D}/CHANGELOG.md"
+printf '%s\n' "${BASE_CHANGELOG}" | sed 's/^- an old entry$/- an old entry\n- a direct entry/' > "${D}/CHANGELOG.md"
 commit "${D}"
 git -C "${D}" checkout -q -
 git -C "${D}" merge -q --no-ff --no-edit feature >/dev/null

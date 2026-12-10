@@ -388,6 +388,46 @@ snapshot "${D}"
 assert "a release with no entry is refused" 1 "NOTHING" "${D}" 0.3.0-alpha
 untouched "an empty release leaves the tree untouched" "${D}"
 
+# --- an interrupted cut exits and leaves the tree untouched ---
+
+# A sort on PATH that holds the cut, after its temp directory exists, until the
+# test has sent the signal. A background job ignores SIGINT in a shell without
+# job control, so the case sends SIGTERM, which the same trap handles.
+REAL_SORT=$(command -v sort)
+mkdir -p "${WORK}/bin" "${WORK}/tmp"
+printf '#!/bin/sh\n: > "%s/held"\nwhile [ ! -e "%s/release" ]; do sleep 0.1; done\nexec "%s" "$@"\n' \
+	"${WORK}" "${WORK}" "${REAL_SORT}" > "${WORK}/bin/sort"
+chmod +x "${WORK}/bin/sort"
+D=$(tree interrupted "${CHANGELOG}")
+fragment "${D}" 3-three.md 'Fixed:
+- fragment three'
+snapshot "${D}"
+env PATH="${WORK}/bin:${PATH}" TMPDIR="${WORK}/tmp" "${ASSEMBLE}" "${D}" 0.3.0-alpha > "${WORK}/interrupted.out" 2>&1 &
+PID=$!
+N=0
+while [ ! -e "${WORK}/held" ] && [ "${N}" -lt 300 ]; do
+	sleep 0.1
+	N=$((N + 1))
+done
+kill -TERM "${PID}"
+: > "${WORK}/release"
+set +e
+wait "${PID}"
+GOT_STATUS=$?
+set -e
+if [ "${GOT_STATUS}" -eq 130 ]; then
+	echo "ok   a SIGTERM during the cut exits 130"
+else
+	fail "a SIGTERM during the cut: exit ${GOT_STATUS}, want 130"
+	sed 's/^/     /' "${WORK}/interrupted.out"
+fi
+untouched "an interrupted cut leaves the tree untouched" "${D}"
+if [ -z "$(ls -A "${WORK}/tmp")" ]; then
+	echo "ok   an interrupted cut removes its temp directory"
+else
+	fail "an interrupted cut left $(ls -A "${WORK}/tmp") in its temp directory"
+fi
+
 if [ "${FAILURES}" -ne 0 ]; then
 	echo "${FAILURES} case(s) failed"
 	exit 1

@@ -98,8 +98,8 @@ conflict.
 
 `make check-changelog-fragments` fails on a malformed fragment and on a
 change that adds a line to the `[Unreleased]` section; `make lint-gates` runs
-it. `BASE` defaults to `HEAD^1`, `BASE=<ref>` checks another range and
-`BASE=` skips the `[Unreleased]` check.
+it. `CHANGELOG_BASE` defaults to `HEAD^1`, `CHANGELOG_BASE=<ref>` checks
+another range and `CHANGELOG_BASE=` skips the `[Unreleased]` check.
 
 ## Cutting a release
 

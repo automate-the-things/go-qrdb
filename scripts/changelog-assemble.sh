@@ -102,7 +102,10 @@ if [ -z "${U}" ]; then
 fi
 
 WORK=$(mktemp -d)
-trap 'rm -rf "${WORK}"' EXIT INT TERM
+# An interrupt exits (and the EXIT trap cleans up): a trap that only cleaned
+# up would let the run go on to truncate CHANGELOG.md from the removed WORK.
+trap 'rm -rf "${WORK}"' EXIT
+trap 'exit 130' INT TERM
 
 head -n "${U}" CHANGELOG.md > "${WORK}/pre"
 if [ -n "${E}" ]; then
