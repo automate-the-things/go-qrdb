@@ -385,7 +385,7 @@ func TestKVTenantService_DeletedIdIsRetired(t *testing.T) {
 	reclaim := &recordingReclaimer{}
 	wiring.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationVolume /* seal-less: Q2 */, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svcI.DeleteTenant(ctx, "acme"); err != nil {
@@ -396,7 +396,7 @@ func TestKVTenantService_DeletedIdIsRetired(t *testing.T) {
 	}
 
 	var deleted *TenantDeletedError
-	if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationBarrier, testFirstAdmin()); !errors.As(err, &deleted) {
+	if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationVolume /* seal-less: Q2 */, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted id must be refused, got %v", err)
 	}
 
@@ -419,7 +419,7 @@ func TestKVTenantService_RefusesWhileDatabasesRemain(t *testing.T) {
 	}
 	svcI.(TeardownWiring).SetDatabaseLister(&listingLister{names: []string{"ledger"}}) //nolint:errcheck // asserted in the sibling test
 
-	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationVolume /* seal-less: Q2 */, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var has *TenantHasDatabasesError
@@ -713,7 +713,7 @@ func TestKVTenantService_DeleteFailureModes(t *testing.T) {
 			t.Fatalf("DeleteTenant: %v", err)
 		}
 		var deleted *TenantDeletedError
-		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); !errors.As(err, &deleted) {
+		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationVolume /* seal-less: Q2 */, testFirstAdmin()); !errors.As(err, &deleted) {
 			t.Fatalf("the id must be retired, got %v", err)
 		}
 	})
@@ -726,7 +726,7 @@ func TestKVTenantService_DeleteFailureModes(t *testing.T) {
 		}
 		reclaim := &recordingReclaimer{err: errStoreFault}
 		svcI.(TeardownWiring).SetKeyspaceReclaimer(reclaim) //nolint:errcheck // asserted in TestKVTenantService_DeletedIdIsRetired
-		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
+		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationVolume /* seal-less: Q2 */, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 		var ke *KeyspaceReclaimError
@@ -734,7 +734,7 @@ func TestKVTenantService_DeleteFailureModes(t *testing.T) {
 			t.Fatalf("DeleteTenant = %v, want a KeyspaceReclaimError", err)
 		}
 		var deleted *TenantDeletedError
-		if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationBarrier, testFirstAdmin()); !errors.As(err, &deleted) {
+		if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationVolume /* seal-less: Q2 */, testFirstAdmin()); !errors.As(err, &deleted) {
 			t.Fatalf("the id must be retired despite the reclaim failure, got %v", err)
 		}
 		// Re-issuing resumes it.

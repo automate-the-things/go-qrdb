@@ -221,21 +221,31 @@ func TestUpdateQuotas_Volume_AdjustsCatalogReservation(t *testing.T) {
 // TestUpdateQuotas_Prefix_NeverTouchesTheCatalog proves the new wiring is
 // scoped to volume/raft tenants: a prefix-isolation tenant has no catalog
 // Assignment at all, and UpdateQuotas must not try to adjust one.
-func TestUpdateQuotas_Prefix_NeverTouchesTheCatalog(t *testing.T) {
+func TestUpdateQuotas_Barrier_LeavesTheCatalogReservation(t *testing.T) {
 	svc, reg := newVolumeService(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme-prefix", "Acme Prefix", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme-barrier", "Acme Barrier", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.UpdateQuotas(ctx, "acme-prefix", &quota.Quotas{MaxStorageBytes: 999}); err != nil {
+
+	// A barrier tenant is placed on a pool by the catalog at create, but its
+	// storage quota is not a pool reservation: UpdateQuotas keeps the
+	// Assignment exactly as the placement left it.
+	allocator := volumeAllocatorFor(t, reg)
+	before, err := allocator.Resolve(ctx, "acme-barrier")
+	if err != nil {
+		t.Fatalf("Resolve (before): %v", err)
+	}
+	if _, err := svc.UpdateQuotas(ctx, "acme-barrier", &quota.Quotas{MaxStorageBytes: 999}); err != nil {
 		t.Fatalf("UpdateQuotas: %v", err)
 	}
-
-	allocator := volumeAllocatorFor(t, reg)
-	var notFound *volume.AssignmentNotFoundError
-	if _, err := allocator.Resolve(ctx, "acme-prefix"); !errors.As(err, &notFound) {
-		t.Fatalf("Resolve(prefix tenant) error = %v, want *volume.AssignmentNotFoundError (no catalog Assignment at all)", err)
+	after, err := allocator.Resolve(ctx, "acme-barrier")
+	if err != nil {
+		t.Fatalf("Resolve (after): %v", err)
+	}
+	if after.ReservedBytes != before.ReservedBytes {
+		t.Fatalf("catalog Assignment.ReservedBytes after UpdateQuotas = %d, want %d (untouched)", after.ReservedBytes, before.ReservedBytes)
 	}
 }
 

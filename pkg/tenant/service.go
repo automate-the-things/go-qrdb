@@ -1949,8 +1949,9 @@ func (s *TenantService) UpdateQuotas(ctx context.Context, tenantID string, quota
 	// Adjusted BEFORE the metadata write below, so a capacity refusal
 	// (the new quota would not fit the pool) refuses the whole update
 	// rather than recording a quota the catalog cannot back; a tenant
-	// with no catalog Assignment at all (prefix/barrier isolation, or
-	// pool-unavailable on this node) is a no-op, not an error.
+	// with no reservation to keep in step (barrier isolation, whose
+	// storage quota is not a pool reservation, or pool-unavailable on this
+	// node) is a no-op, not an error.
 	if s.volumeAllocator != nil {
 		switch info.EffectiveIsolationType() {
 		case IsolationVolume, IsolationRaft:
