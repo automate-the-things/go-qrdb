@@ -2762,6 +2762,7 @@ func runStart(f *startFlags) (err error) {
 				if shells, ok := svcNode.Tenant.(server.ShellRegistrar); ok {
 					ti.Reconciler.SetShellRegistrar(shells)
 				}
+				ti.Reconciler.SetServingSetFilter(svcNode.ServingSetFilter)
 				go ti.Reconciler.Run(bootCtx)
 			}
 			// Tenant moves between volume pools: every node runs its own
