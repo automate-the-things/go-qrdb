@@ -23,8 +23,6 @@ import (
 	"slices"
 	"time"
 
-	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
 	"github.com/jeremyhahn/go-qrdb/pkg/certenroll"
@@ -556,9 +554,14 @@ func CompletePendingTenantAdminWithin(ctx context.Context, tenantID string, deps
 	var done bool
 	var prev error // the last attempt's error, for an attempt the budget cuts off
 	err := retry.Do(ctx, &retry.Config{
-		MaxAttempts:   math.MaxInt,
-		Backoff:       &retry.ExponentialBackoff{InitialDelay: b.Delay, MaxDelay: b.MaxDelay, Multiplier: 2},
-		RetryableFunc: adminCompletionRetryable,
+		MaxAttempts: math.MaxInt,
+		Backoff:     &retry.ExponentialBackoff{InitialDelay: b.Delay, MaxDelay: b.MaxDelay, Multiplier: 2},
+		RetryableFunc: func(err error) bool {
+			if deps.HostClosed != nil && deps.HostClosed(err) {
+				return false
+			}
+			return adminCompletionRetryable(err)
+		},
 		OnRetry: func(attempt int, err error, wait time.Duration) {
 			deps.Logger.Warn("bootstrap: tenant admin completion failed; retrying",
 				slog.String("tenant", tenantID), slog.Int("attempt", attempt+1),
@@ -599,14 +602,14 @@ func CompletePendingTenantAdminOnce(ctx context.Context, tenantID string, deps D
 
 // adminCompletionRetryable reports whether a failed
 // CompletePendingTenantAdmin attempt is worth repeating: everything but a
-// sealed tenant, an error no retry can change, and a closed Raft host: a
-// closed host means the node is stopping, and it never reopens, so a retry
-// would only spin until the budget ran out and hold the shutdown up. The
-// record left pending is completed when the tenant's barrier next unseals.
+// sealed tenant and an error no retry can change. A closed Raft host is
+// the other such error; CompletePendingTenantAdminWithin stops on it
+// through Dependencies.HostClosed, so a stopping node is not held
+// up for the whole budget.
 func adminCompletionRetryable(err error) bool {
 	var conflict *PendingAdminAccountConflictError
 	var seam *MissingProvisioningSeamError
-	return !errors.Is(err, tenant.ErrTenantSealed) && !errors.Is(err, quicraft.ErrClosed) &&
+	return !errors.Is(err, tenant.ErrTenantSealed) &&
 		!errors.As(err, &conflict) && !errors.As(err, &seam)
 }
 
