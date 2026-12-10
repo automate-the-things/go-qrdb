@@ -56,7 +56,7 @@ func (r *recordingAuditor) AuditTenantDeleted(_ context.Context, d TenantDeletio
 }
 
 // homeResolver gives each tenant its own IAM store, as the real resolver
-// gives a prefix tenant its confined view and an isolated tenant its home
+// gives a seal-less tenant its confined view and an isolated tenant its home
 // store. When isolated, a tenant whose record is gone no longer resolves:
 // its home store is destroyed with it.
 type homeResolver struct {
@@ -180,7 +180,7 @@ func newTeardownFixture(t *testing.T, ctx context.Context, svc identityTeardownS
 	svc.SetTeardownAuditor(f.auditor)
 
 	seed := func(tenantID string, ids []seededIdentity, claim bool) {
-		if _, err := svc.CreateTenant(ctx, tenantID, tenantID, IsolationBarrier, testFirstAdmin()); err != nil {
+		if _, err := svc.CreateTenant(ctx, tenantID, tenantID, isolationFor(svc), testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant %s: %v", tenantID, err)
 		}
 		home, err := f.resolver.Resolve(ctx, tenantID)
@@ -292,7 +292,7 @@ func TestDeleteTenant_RemovesTheTenantsIdentities(t *testing.T) {
 
 			// A deleted id is never reused; a new tenant of the same name
 			// inherits none of them.
-			if _, err := f.svc.CreateTenant(ctx, "acme-x", "acme", IsolationBarrier, testFirstAdmin()); err != nil {
+			if _, err := f.svc.CreateTenant(ctx, "acme-x", "acme", isolationFor(f.svc), testFirstAdmin()); err != nil {
 				t.Fatalf("re-CreateTenant: %v", err)
 			}
 			f.assertNoIdentityOfAcme(t, ctx)
@@ -615,7 +615,7 @@ func TestDeleteTenant_CountFailureOtherThanSealedFailsClosed(t *testing.T) {
 	}
 	wired := svc.(identityTeardownService)
 	ctx := adminCtx()
-	if _, err := wired.CreateTenant(ctx, "acme", "acme", IsolationBarrier, testFirstAdmin()); err != nil {
+	if _, err := wired.CreateTenant(ctx, "acme", "acme", isolationFor(wired), testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	wired.SetIdentityCounter(failingCounter{})

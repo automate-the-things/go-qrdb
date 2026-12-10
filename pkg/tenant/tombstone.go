@@ -89,7 +89,7 @@ type Tombstone struct {
 	IsolationType IsolationType `json:"isolation_type,omitempty"`
 
 	// VolumePool is the named volume pool the deleted tenant was placed on,
-	// empty for prefix isolation. It is recorded for the same
+	// empty when the tenant had no placement. It is recorded for the same
 	// reason IsolationType is: an operator inspecting a leaked directory can
 	// map it back to the deletion that abandoned it. It is also the placement
 	// a node's reconcile reclaims once the catalog Assignment is gone, so a

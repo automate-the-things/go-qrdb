@@ -66,7 +66,7 @@ func TestTenantService_CreateTenant_IsolatedBeforePerNodeBarrierKeysActivation(t
 	}
 }
 
-// A prefix tenant cannot be changed into an isolated one before activation
+// A barrier tenant cannot be changed to raft isolation before activation
 // either: the change is the same new barrier a create would make.
 func TestTenantService_UpdateTenant_ToIsolatedBeforePerNodeBarrierKeysActivation(t *testing.T) {
 	ctx := context.Background()

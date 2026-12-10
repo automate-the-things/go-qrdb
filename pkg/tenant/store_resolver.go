@@ -35,7 +35,7 @@ import (
 //     confinement is a
 //     property of the returned store, not of the caller: a dao.GenericDAO
 //     keys entities "{entityType}/{id}" and has no tenant concept, so
-//     returning the bare shared store gave every prefix tenant one
+//     returning the bare shared store gave every tenant one
 //     undifferentiated keyspace (#41).
 //
 //     NO prefix is exempt, the reserved "__sys:" keyspace included. An
@@ -169,7 +169,7 @@ func NewStoreResolver(shared kvstore.KVStore, registry *seal.BarrierRegistry, te
 	//
 	// It used to be required, and the consequence was that a deployment with
 	// the seal subsystem disabled got no resolver at all — its IAM stayed on
-	// the raw shared store and every prefix tenant shared one keyspace, which
+	// the raw shared store and every tenant shared one keyspace, which
 	// is the exact exposure #41 exists to close. A node that has not turned on
 	// encryption still has tenants, and they are still entitled to be separate.
 	//
@@ -193,7 +193,7 @@ func NewStoreResolver(shared kvstore.KVStore, registry *seal.BarrierRegistry, te
 // the fail-closed contract.
 func (r *defaultStoreResolver) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
 	// The system tenant and an empty/unset tenant always use the shared
-	// store. The system tenant is structurally a prefix tenant so the IAM
+	// store. The system tenant has no barrier (ruling 1897) so the IAM
 	// stores work during bootstrap while tenant barriers are still sealed.
 	if tenantid.IsSystem(tenantID) {
 		return r.sharedFor(ctx, tenantID)
@@ -209,7 +209,7 @@ func (r *defaultStoreResolver) Resolve(ctx context.Context, tenantID string) (kv
 		if errors.Is(err, ErrTenantNotFound) {
 			// "No metadata" has two meanings, and only one of them may fall
 			// through to the shared store. A tenant that was never
-			// registered is served as a logical-prefix tenant, which is what
+			// registered is served a confined shared-store view, which is what
 			// keeps lookups by global id working for callers that have not
 			// registered metadata. A tenant that was DELETED must not be:
 			// its id is retired, and resolving it would hand a caller the
@@ -308,7 +308,7 @@ func IdentityNamespace(tenantID string) string {
 // has — the transport registries and the SQL provider apply ComposeNamespace
 // when they key into the shared store.
 //
-// Returning r.shared itself gave every prefix tenant the same handle over one
+// Returning r.shared itself gave every tenant the same handle over one
 // undifferentiated keyspace: a dao.GenericDAO keys entities "{entityType}/{id}"
 // and has no tenant concept, so one tenant's DAO read another's rows and one
 // tenant's index answered another's query. The confinement is a property of
