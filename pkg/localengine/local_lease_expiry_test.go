@@ -41,7 +41,7 @@ func TestStartLocalLeaseExpiry_DeletesAnExpiredLeasesKeys(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stg.Close() })
 	lr := lease.NewLessor()
-	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestStartLocalLeaseExpiry_StopWaitsAndStaysStopped(t *testing.T) {
 	// time past the lease's TTL without a wall-clock wait.
 	fake := clocktest.New()
 	lr := lease.NewLessor(lease.WithClock(fake))
-	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr)
+	eng, err := localengine.NewEngine(database.BackendMemory, stg, nil, lr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

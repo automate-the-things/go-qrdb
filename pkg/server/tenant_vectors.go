@@ -70,7 +70,7 @@ type TenantVectorsConfig struct {
 // opens on the tenant's first vector call, closes after IdleClose without a
 // call, and at the MaxOpen cap the least recently used store with no call in
 // flight closes to admit another; when every open store has a call in flight
-// the call fails with the retryable *HomeEnginesExhaustedError. Seal, tenant
+// the call fails with the retryable *localengine.HomeEnginesExhaustedError. Seal, tenant
 // delete and shutdown close stores through Close and CloseAll.
 type TenantVectors struct {
 	cfg TenantVectorsConfig
@@ -183,7 +183,7 @@ func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.V
 			id, s := v.lruIdleLocked()
 			if s == nil {
 				v.mu.Unlock()
-				return nil, nil, &HomeEnginesExhaustedError{MaxOpen: v.cfg.MaxOpen}
+				return nil, nil, &localengine.HomeEnginesExhaustedError{MaxOpen: v.cfg.MaxOpen}
 			}
 			delete(v.stores, id)
 			victim = s

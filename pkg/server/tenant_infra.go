@@ -290,7 +290,7 @@ type TenantInfraConfig struct {
 
 	// NodeBackend is the node's own store backend. A memory node gets
 	// memory homes and memory vector stores; every persistent backend gets
-	// Pebble ones (localengine.HomeBackend). Empty is Pebble.
+	// Pebble ones (homestore.Backend). Empty is Pebble.
 	NodeBackend database.BackendType
 }
 

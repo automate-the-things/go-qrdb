@@ -1968,7 +1968,7 @@ func runStart(f *startFlags) (err error) {
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := localengine.NewEngine(localBackend, stg, watchHub, lr)
+				eng, lerr := localengine.NewEngine(localBackend, stg, watchHub, lr, server.TimeSeriesOption)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
