@@ -11,7 +11,6 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -48,11 +47,11 @@ func authDisabledCeremonyNode(t *testing.T, prefix string, raft bool) *Node {
 		return n
 	}
 	n, err := NewStandaloneNode(ctx, newTenantIsolationConfig(t), nil,
-		WithTenantIsolation(), WithServicePrincipal(principal))
+		WithTenantIsolation(), WithDefaultTenantEntitlements(barrierEntitlements()), WithServicePrincipal(principal))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
-	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
-	require.NoError(t, err)
+	createDefaultPool(t, n)
+	createBarrierTenant(ctx, t, n, "acme")
 	return n
 }
 

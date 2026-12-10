@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -54,9 +55,16 @@ func awaitFeatureActive(t *testing.T, nodes []*Node, feature feature.Feature) {
 // followers' undone-tenant watches have acknowledged it.
 func TestClusteredNode_FollowersAcknowledgeAnUndoWhileServing(t *testing.T) {
 	ca, replicas := newFormationReplicas(t, 3)
-	nodes, err := bootFormationCluster(t, ca, replicas, func(self uint64) string {
+	// acme is a barrier tenant (ruling 1897): the seal subsystem is on (the
+	// simplest strategy boots each replica unsealed), and tenant isolation
+	// over a real volume pool gives acme the home its catalog lives in.
+	nodes, err := bootFormationClusterNodes(t, ca, replicas, func(self uint64) string {
 		return peerIdentitySpecs(t, self, replicas)
-	})
+	}, func(cfg *qrdbconfig.Config) {
+		cfg.Seal.Enabled = true
+		cfg.Seal.Strategy = "none"
+		cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+	}, nil, []NodeOption{WithTenantIsolation(), WithDefaultTenantEntitlements(barrierEntitlements())})
 	if err != nil {
 		t.Fatalf("NewClusteredNode: %v", err)
 	}
@@ -76,9 +84,8 @@ func TestClusteredNode_FollowersAcknowledgeAnUndoWhileServing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), clusterFormationBudget)
 	defer cancel()
 	tenants := leader.Services().Tenant
-	if _, err := tenants.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
-	}
+	createDefaultPool(t, leader)
+	createBarrierTenant(ctx, t, leader, "acme")
 	undoer, ok := tenants.(tenant.CreateUndoer)
 	if !ok {
 		t.Fatalf("tenant service %T cannot undo a create", tenants)

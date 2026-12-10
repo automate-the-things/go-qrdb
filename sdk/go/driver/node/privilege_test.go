@@ -108,10 +108,15 @@ func newPrivilegeFixture(t *testing.T, database string) *privilegeFixture {
 	if n == nil {
 		t.Fatal("connector started no node")
 	}
-	if _, err := n.Services().Tenant.CreateTenant(context.Background(),
+	// The tenant is a barrier tenant (the default isolation, ruling 1897):
+	// its data lives behind its own barrier, which the tenant initializes
+	// and unseals with its passphrase before any statement reaches it.
+	tenants := n.Services().Tenant
+	if _, err := tenants.CreateTenant(context.Background(),
 		privilegeTenant, "Privilege Test", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
+	unsealTenantBarrier(t, tenants, privilegeTenant)
 
 	f := &privilegeFixture{
 		admin: openTenantDB(t, n, database, privilegeAdmin),
@@ -127,6 +132,27 @@ func newPrivilegeFixture(t *testing.T, database string) *privilegeFixture {
 	}
 
 	return f
+}
+
+// unsealTenantBarrier initializes tenantID's barrier with a passphrase and,
+// if the init left it sealed, unseals it with the same passphrase: the
+// tenant-managed path a tenant owner takes before its data is reachable.
+func unsealTenantBarrier(t *testing.T, tenants tenant.TenantServicer, tenantID string) {
+	t.Helper()
+	ctx := context.Background()
+	passphrase := []byte("privilege-test-" + tenantID + "-passphrase")
+	if _, err := tenants.TenantBarrierInit(ctx, tenantID, passphrase, 0, 0); err != nil {
+		t.Fatalf("TenantBarrierInit(%s): %v", tenantID, err)
+	}
+	st, err := tenants.TenantBarrierStatus(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("TenantBarrierStatus(%s): %v", tenantID, err)
+	}
+	if st.Sealed {
+		if err := tenants.TenantBarrierUnseal(ctx, tenantID, passphrase); err != nil {
+			t.Fatalf("TenantBarrierUnseal(%s): %v", tenantID, err)
+		}
+	}
 }
 
 // openTenantDB opens a database/sql handle for one subject in the test

@@ -29,7 +29,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -52,7 +51,19 @@ func asIdentity(id *auth.Identity) context.Context {
 // AuthorizeTenantTarget, under the identical RBAC ScopeCross/ScopeSelf
 // rules go-qrdb's own tenant routes enforce.
 func TestNode_AuthMiddlewareAndAuthorizer_ModuleTargetAuth(t *testing.T) {
-	n := newMemoryNodeWithUser(t)
+	// acme is a barrier tenant (ruling 1897): its roles live in its own
+	// home, so the node runs tenant isolation over a real volume pool and
+	// the tenant is unsealed and given its home before any role resolves.
+	ctx := context.Background()
+	cfg := newTenantIsolationConfig(t)
+	cfg.Auth.Enabled = qrdbconfig.BoolPtr(true)
+	n, err := NewStandaloneNode(ctx, cfg, nil,
+		WithTenantIsolation(),
+		WithDefaultTenantEntitlements(barrierEntitlements()),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	createDefaultPool(t, n)
 
 	mw := n.AuthMiddleware()
 	require.NotNil(t, mw, "AuthMiddleware() must be non-nil on a node with auth enabled")
@@ -62,14 +73,15 @@ func TestNode_AuthMiddlewareAndAuthorizer_ModuleTargetAuth(t *testing.T) {
 		"Authorizer() must be the SAME instance AuthMiddleware() authorizes every transport against")
 
 	svcNode := n.Services()
-	ctx := context.Background()
-	_, err := svcNode.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationBarrier, tenanttest.FirstAdmin())
-	require.NoError(t, err)
+	createBarrierTenant(ctx, t, n, "acme")
 
-	// CreateTenant already seeds acme's canonical built-in Admin role under
-	// its deterministic id; seedAdminRole would try to create it a second
-	// time and fail with "already exists". The system tenant has no such
-	// auto-seed on this helper's node, so its Admin role is created here.
+	// CreateTenant seeds built-in roles only for the system tenant; a
+	// barrier tenant's roles live in its home and are seeded by the
+	// operator's `roles reconcile`, run here through the node's routed role
+	// service. The system tenant has no auto-seed on this helper's node, so
+	// its Admin role is created here.
+	_, err = svcNode.Role.ReconcileBuiltInRoles(tenant.WithTenantID(ctx, "acme"), "acme")
+	require.NoError(t, err)
 	acmeAdminRoleID := role.SystemRoleID("acme", role.RoleNameAdmin)
 	systemAdminRoleID := seedAdminRole(t, svcNode.Role, tenantid.System)
 
