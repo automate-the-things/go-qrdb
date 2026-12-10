@@ -412,7 +412,11 @@
 #   - the unit suites are code-tier jobs, not image steps (ruling 211); the
 #     coverage profile is measured in matrix legs and gated by coverage-merge
 #   - release-cross linux/arm64 runs on the full tier only (ruling 211)
-#   - integration is integration-standalone and integration-features (#674)
+#   - integration is integration-standalone and integration-features (#674);
+#     with integration-cluster they run on ubuntu-latest on every event, not
+#     on runner_docker (#2228): their merge_group shards had starved the
+#     shared self-hosted queue units. Each loads docker-build's it-image
+#     artifact and skips the LAN registry pull on a hosted runner
 #   - a fips job runs both unit suites under FIPS 140-3 mode, full tier
 #   - test-typescript is a job of its own
 #   - no revert-red-main.yml beside this file
@@ -4066,7 +4070,7 @@ jobs:
   # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
     name: Integration (${{ matrix.feature }})
-    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from docker-build
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [docker-build, preflight]
     timeout-minutes: 120
@@ -4150,9 +4154,12 @@ jobs:
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
+      # #2228: a GitHub-hosted runner cannot reach the LAN registry, so it
+      # skips the pull (no timeout spent per shard) and loads the artifact
+      # docker-build uploads whenever it builds the image.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
         env:
           TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
           IMAGE: ${{ needs.docker-build.outputs.it_image }}
@@ -4218,7 +4225,7 @@ jobs:
   # image hand-off, teardown and project-name rules.
   integration-cluster:
     name: Integration (cluster)
-    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from docker-build
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [docker-build, preflight]
     timeout-minutes: 120
@@ -4257,9 +4264,12 @@ jobs:
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
+      # #2228: a GitHub-hosted runner cannot reach the LAN registry, so it
+      # skips the pull (no timeout spent per shard) and loads the artifact
+      # docker-build uploads whenever it builds the image.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
         env:
           TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
           IMAGE: ${{ needs.docker-build.outputs.it_image }}
@@ -4324,7 +4334,7 @@ jobs:
   # teardown, and `make integration-down` removes the run's image.
   integration-standalone:
     name: Integration (standalone stack)
-    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from docker-build
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [docker-build, preflight]
     timeout-minutes: 120
