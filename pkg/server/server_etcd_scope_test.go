@@ -129,6 +129,7 @@ func (a *etcdPeerIdentity) Name() string { return "test-etcd-peer" }
 type etcdScopeFixture struct {
 	srv       *Server
 	shared    *sharedMVCC
+	homes     *LocalHomeEngines
 	mgr       *database.Manager
 	clientTLS *tls.Config
 }
@@ -136,8 +137,19 @@ type etcdScopeFixture struct {
 func newEtcdScopeFixture(t *testing.T, withAuth bool, extra ...ServerOption) *etcdScopeFixture {
 	t.Helper()
 	shared := newSharedMVCC()
-	for _, k := range []string{"acme/app/visible", "acme/other/hidden", "globex/app/hidden", "system/system/hidden", "__sys:roles/hidden"} {
+	for _, k := range []string{"system/system/hidden", "__sys:roles/hidden"} {
 		shared.put(k, []byte("v"))
+	}
+	// acme and globex are barrier tenants: their databases live in their
+	// own homes.
+	homes, vectors := newTestHomes(t, homeTestRegistry(t, "acme", "globex"), t.TempDir(), 8)
+	for id, keys := range map[string][]string{"acme": {"acme/app/visible", "acme/other/hidden"}, "globex": {"globex/app/hidden"}} {
+		kv := mustServices(t, homes, id).KV
+		for _, k := range keys {
+			if err := kv.Put(context.Background(), k, []byte("v")); err != nil {
+				t.Fatalf("seed %s: %v", k, err)
+			}
+		}
 	}
 
 	mgr := databasetest.NewManager(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir())
@@ -157,13 +169,24 @@ func newEtcdScopeFixture(t *testing.T, withAuth bool, extra ...ServerOption) *et
 		WithMVCC(shared),
 		WithDatabaseServiceRegistry(reg),
 		WithDatabaseManager(mgr),
+		WithTenantHomes(homes, vectors),
 	}
 	if withAuth {
 		opts = append(opts, WithAuthMiddleware(authmw.New(allowAll{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
 			authmw.WithAuthenticator(&etcdPeerIdentity{identity: &auth.Identity{Subject: "alice", TenantID: "acme"}}))))
 	}
 	srv := New(testConfig(t, false, false), newMockKVService(), &mockAdminService{}, append(opts, extra...)...)
-	return &etcdScopeFixture{srv: srv, shared: shared, mgr: mgr, clientTLS: clientTLS}
+	return &etcdScopeFixture{srv: srv, shared: shared, homes: homes, mgr: mgr, clientTLS: clientTLS}
+}
+
+// stored reports whether key is in tenant id's home or in the shared store.
+func (f *etcdScopeFixture) stored(t *testing.T, id, key string) (home, shared bool) {
+	t.Helper()
+	_, err := mustServices(t, f.homes, id).KV.Get(context.Background(), key)
+	f.shared.mu.Lock()
+	_, shared = f.shared.data[key]
+	f.shared.mu.Unlock()
+	return err == nil, shared
 }
 
 // kv dials the listener with cfg and returns its KV client.
@@ -208,12 +231,10 @@ func TestEtcdListener_ScopedToItsDatabase(t *testing.T) {
 	if _, err := kv.Put(ctx, &pb.PutRequest{Key: []byte("written"), Value: []byte("x")}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	f.shared.mu.Lock()
-	_, landed := f.shared.data["acme/app/written"]
-	_, raw := f.shared.data["written"]
-	f.shared.mu.Unlock()
-	if !landed || raw {
-		t.Fatalf("Put landed in the wrong keyspace (acme/app/written: %v, bare written: %v)", landed, raw)
+	landed, inShared := f.stored(t, "acme", "acme/app/written")
+	rawHome, rawShared := f.stored(t, "acme", "written")
+	if !landed || inShared || rawHome || rawShared {
+		t.Fatalf("Put landed in the wrong keyspace (acme/app/written in acme's home: %v, in the shared store: %v; bare written: %v/%v)", landed, inShared, rawHome, rawShared)
 	}
 }
 

@@ -65,18 +65,17 @@ func TestNamespacedMVCC_AttachesOnlyOwnedLeases(t *testing.T) {
 	reg := leaseRegistry(t, lessor)
 	ctx := context.Background()
 
-	acmeLeases, err := reg.LeaseService("acme", "acmeapp")
-	if err != nil {
-		t.Fatalf("LeaseService(acme): %v", err)
+	// The composite wrapper resolveHome lays over a tenant's home, here over
+	// one recording lessor so a foreign lease ID is in reach.
+	scope := func(owner string) *DatabaseServices {
+		return reg.applyComposite(reg.dbReg.GetOrDefault("default"), owner, owner+"app", databaseFence{})
 	}
+	acmeLeases := scope("acme").Lease
 	granted, err := acmeLeases.Grant(ctx, 30)
 	if err != nil {
 		t.Fatalf("Grant: %v", err)
 	}
-	globexMVCC, err := reg.MVCCService("globex", "globexapp")
-	if err != nil {
-		t.Fatalf("MVCCService(globex): %v", err)
-	}
+	globexMVCC := scope("globex").MVCC
 
 	var notFound *service.LeaseNotFoundError
 	if _, err := globexMVCC.PutWithLease(ctx, "k", []byte("v"), granted.ID); !errors.As(err, &notFound) {
@@ -90,10 +89,7 @@ func TestNamespacedMVCC_AttachesOnlyOwnedLeases(t *testing.T) {
 	}
 
 	// The owner attaches, and no lease (0) needs no ownership.
-	acmeMVCC, err := reg.MVCCService("acme", "acmeapp")
-	if err != nil {
-		t.Fatalf("MVCCService(acme): %v", err)
-	}
+	acmeMVCC := scope("acme").MVCC
 	if _, err := acmeMVCC.PutWithLease(ctx, "k", []byte("v"), granted.ID); err != nil {
 		t.Fatalf("owner PutWithLease: %v", err)
 	}

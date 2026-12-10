@@ -416,10 +416,7 @@ func TestEtcdListener_RefusesWithoutPermission(t *testing.T) {
 	if _, err := kv.Put(ctx, &pb.PutRequest{Key: []byte("k"), Value: []byte("v")}); err == nil {
 		t.Fatal("Put succeeded without kv:put")
 	}
-	f.shared.mu.Lock()
-	_, written := f.shared.data["acme/app/k"]
-	f.shared.mu.Unlock()
-	if written {
+	if inHome, inShared := f.stored(t, "acme", "acme/app/k"); inHome || inShared {
 		t.Fatal("a refused Put reached the store")
 	}
 }

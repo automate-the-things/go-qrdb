@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,6 +142,10 @@ func TestKVIsolation_NamedDB_IsolatedFromBootstrap(t *testing.T) {
 
 func TestKVIsolation_CrossTenant_SameDBName(t *testing.T) {
 	r, store := kvRegistry(t)
+	homeOpts, homes := testHomeOptions(t, "acme")
+	for _, opt := range homeOpts {
+		opt(r)
+	}
 	ctx := context.Background()
 
 	sysRep, _ := r.KVService("system", "reports")
@@ -156,8 +161,15 @@ func TestKVIsolation_CrossTenant_SameDBName(t *testing.T) {
 	if string(store.store["system/reports/k"]) != "sys" {
 		t.Errorf("system reports physical key wrong: %v", store.store)
 	}
-	if string(store.store["acme/reports/k"]) != "acme" {
-		t.Errorf("acme reports physical key wrong: %v", store.store)
+	// acme is a barrier tenant: its "reports" lives in acme's own home,
+	// and nothing of it reaches the store the system tenant uses.
+	if v, err := mustServices(t, homes, "acme").KV.Get(ctx, "acme/reports/k"); err != nil || string(v) != "acme" {
+		t.Errorf("acme reports home key = %q, %v", v, err)
+	}
+	for k := range store.store {
+		if strings.HasPrefix(k, "acme/") {
+			t.Errorf("acme key %q in the system tenant's store", k)
+		}
 	}
 	// Each tenant reads only its own value.
 	if v, _ := sysRep.Get(ctx, "k"); string(v) != "sys" {
