@@ -257,6 +257,11 @@ type TransactionResponse struct {
 	// Responses contains the results of the executed operations
 	// (success ops when Succeeded is true, failure ops otherwise).
 	Responses []OpResponse
+
+	// DeletedCounted is true when every delete's response reports in
+	// Deleted the keys it removed (an etcd-txn entry). A delete answering
+	// 0 then removed nothing and did not advance the revision.
+	DeletedCounted bool
 }
 
 // ---------------------------------------------------------------------------
