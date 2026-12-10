@@ -116,6 +116,56 @@ func (ti *TenantInfra) closeTenantHome(tenantID string, fence bool) error {
 	return nil
 }
 
+// FenceTenantStores closes tenantID's home engine and vector store and keeps
+// both closed under the tenant's current barrier while a store-level
+// operation -- the tenant-scope encryption migration -- rewrites their files.
+// A committed migration replaces the barrier, which drops the fences; a failed
+// one lifts them with UnfenceTenantStores.
+func (ti *TenantInfra) FenceTenantStores(tenantID string) error {
+	if ti == nil {
+		return nil
+	}
+	if ti.Homes != nil {
+		// Homes.CloseFenced fences the vector store too.
+		return ti.Homes.CloseFenced(tenantID)
+	}
+	if ti.Vectors != nil {
+		return ti.Vectors.CloseFenced(tenantID)
+	}
+	return nil
+}
+
+// UnfenceTenantStores lifts FenceTenantStores: the next request reopens the
+// stores.
+func (ti *TenantInfra) UnfenceTenantStores(tenantID string) {
+	if ti == nil {
+		return
+	}
+	if ti.Homes != nil {
+		ti.Homes.Unfence(tenantID)
+		return
+	}
+	if ti.Vectors != nil {
+		ti.Vectors.Unfence(tenantID)
+	}
+}
+
+// ReopenTenantHome opens tenantID's standalone home engine under its current
+// barrier, lifting any fence; the vector store reopens on its next request.
+// In Raft mode the home is the tenant's shards, reopened by their own owner.
+func (ti *TenantInfra) ReopenTenantHome(ctx context.Context, tenantID string) error {
+	if ti == nil {
+		return nil
+	}
+	if ti.Homes != nil {
+		return ti.Homes.Attach(ctx, tenantID)
+	}
+	if ti.Vectors != nil {
+		ti.Vectors.Unfence(tenantID)
+	}
+	return nil
+}
+
 // CloseOpenHomes closes every open home engine and vector store and keeps
 // both registries serving: the node seal calls it, and a request after the
 // unseal reopens its home.

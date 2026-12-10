@@ -79,6 +79,15 @@ type TenantVectors struct {
 	mu     sync.Mutex
 	stores map[string]*tenantVectorStore
 	closed bool
+	// fenced holds tenants whose store was closed for a store-level
+	// operation (encryption migration, pool move) against the barrier
+	// they were fenced under: an open under that barrier is refused until
+	// Unfence, and a different barrier instance (the migrated one) drops
+	// the fence.
+	fenced map[string]*seal.TenantBarrier
+	// moveHold names the tenants a volume-pool move holds; nil when the
+	// node runs no moves.
+	moveHold MoveHold
 
 	stopSweep chan struct{}
 	sweepDone chan struct{}
@@ -108,6 +117,7 @@ func NewTenantVectors(cfg TenantVectorsConfig) *TenantVectors {
 		cfg:    cfg,
 		log:    log.With("component", "tenant_vectors"),
 		stores: make(map[string]*tenantVectorStore),
+		fenced: make(map[string]*seal.TenantBarrier),
 	}
 	if cfg.IdleClose > 0 && !cfg.Memory {
 		v.stopSweep = make(chan struct{})
@@ -152,6 +162,12 @@ func (v *TenantVectors) Busy(tenantID string) bool {
 // a release the caller runs when its call returns. While held the store is
 // neither idle-closed nor evicted.
 func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.VectorService, func(), error) {
+	if v.heldByMove(tenantID) {
+		// A move releases the tenant's barrier while it holds the tenant:
+		// the request is refused as retryable before the barrier lookup
+		// would report the tenant absent.
+		return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantMoveInProgress}
+	}
 	tb, err := v.barrier(tenantID)
 	if err != nil {
 		return nil, nil, err
@@ -161,6 +177,15 @@ func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.V
 		if v.closed {
 			v.mu.Unlock()
 			return nil, nil, service.ErrNodeClosed
+		}
+		if fb, ok := v.fenced[tenantID]; ok {
+			if fb == tb {
+				v.mu.Unlock()
+				return nil, nil, &TenantHostError{TenantID: tenantID, Op: "resolve", Err: ErrTenantFenced}
+			}
+			// The barrier was replaced (a committed migration): the fence
+			// was against the old instance's store.
+			delete(v.fenced, tenantID)
 		}
 		if s, ok := v.stores[tenantID]; ok {
 			s.pins++
@@ -208,6 +233,23 @@ func (v *TenantVectors) acquire(ctx context.Context, tenantID string) (service.V
 		close(s.ready)
 		return s.svc, func() { v.release(tenantID, s) }, nil
 	}
+}
+
+// SetMoveHold has the stores refuse a tenant while h holds it: a volume-pool
+// move closes the tenant's vector store and copies its files, and a request
+// meanwhile must not reopen it on the source root. nil clears the hold.
+func (v *TenantVectors) SetMoveHold(h MoveHold) {
+	v.mu.Lock()
+	v.moveHold = h
+	v.mu.Unlock()
+}
+
+// heldByMove reports whether a move holds tenantID.
+func (v *TenantVectors) heldByMove(tenantID string) bool {
+	v.mu.Lock()
+	h := v.moveHold
+	v.mu.Unlock()
+	return h != nil && h.HoldsTenant(tenantID)
 }
 
 func (v *TenantVectors) release(_ string, s *tenantVectorStore) {
@@ -309,6 +351,26 @@ func (v *TenantVectors) Close(tenantID string) error {
 		return nil
 	}
 	return v.closeStore(s)
+}
+
+// CloseFenced closes tenantID's vector store and refuses to reopen it under
+// the tenant's current barrier until Unfence: a store-level operation
+// (encryption migration, pool move) owns the store's files meanwhile. A
+// tenant whose barrier does not resolve has no store to fence.
+func (v *TenantVectors) CloseFenced(tenantID string) error {
+	if tb, err := v.barrier(tenantID); err == nil {
+		v.mu.Lock()
+		v.fenced[tenantID] = tb
+		v.mu.Unlock()
+	}
+	return v.Close(tenantID)
+}
+
+// Unfence lifts a CloseFenced fence: the next call reopens the store.
+func (v *TenantVectors) Unfence(tenantID string) {
+	v.mu.Lock()
+	delete(v.fenced, tenantID)
+	v.mu.Unlock()
 }
 
 // CloseIdle closes every store with no call in flight and no call since
