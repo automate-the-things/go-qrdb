@@ -262,6 +262,7 @@ var hardcodedParallelism = regexp.MustCompile(`GOMAXPROCS\s*[=:]\s*['"]?[0-9]|(^
 
 // runnerStep and runnerJob are the slices of a workflow this gate reads.
 type runnerStep struct {
+	Name string            `yaml:"name"`
 	If   string            `yaml:"if"`
 	Uses string            `yaml:"uses"`
 	Run  string            `yaml:"run"`
@@ -287,6 +288,14 @@ type runnerWorkflow struct {
 	On   yaml.Node            `yaml:"on"`
 	Env  map[string]string    `yaml:"env"`
 	Jobs map[string]runnerJob `yaml:"jobs"`
+}
+
+// parseRunnerWorkflow parses a workflow body into the parts these gates
+// rule on (ci_cache_classes_test.go reads its cache steps through it).
+func parseRunnerWorkflow(body []byte) (runnerWorkflow, error) {
+	var wf runnerWorkflow
+	err := yaml.Unmarshal(body, &wf)
+	return wf, err
 }
 
 // workflowFiles reads every workflow under .github/workflows, keyed by name.

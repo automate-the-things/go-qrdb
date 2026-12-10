@@ -407,7 +407,13 @@
 #     they are actions/cache entries under $RUNNER_TEMP/ci-cache: a job
 #     restores main's newest entry, and only the nightly schedule on main
 #     saves one (CI_CACHE_SAVE), so a pull
-#     request never writes main's cache. On a
+#     request never writes main's cache. Three classes, each saved by one
+#     job and trimmed first to the files that job wrote or read
+#     (scripts/ci-cache-trim.sh), so one nightly fits the repository's
+#     10 GB (#2182): go-lint (lint saves, lint-gates restores), go-build
+#     (test-tags saves, image restores) and go-coverage (the coverage leg
+#     rest saves, every leg restores); test/buildgates/ci_cache_classes_test.go
+#     holds the set. On a
 #     self-hosted pool host, whose runners are containers sharing only the
 #     Docker daemon (so a runner's $RUNNER_TEMP is never a cache root): with
 #     CI_CACHE_ROOT (runner host env file) set they are a generation directory
@@ -2767,7 +2773,9 @@ jobs:
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
       # CUSTOMIZE (go-qrdb, DS-7377): the build and golangci-lint caches,
-      # restored from main's newest entry and saved on a push to main alone.
+      # restored from main's newest entry and saved by the nightly schedule
+      # on main alone. Class go-lint (#2182): this job saves it, lint-gates
+      # restores it.
       - name: Restore the Go caches
         if: ${{ runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2818,6 +2826,12 @@ jobs:
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | tr -s ' ' ',')
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
+
+      # #2182: lint-gates restores this class too; the saved entry is only
+      # what this job wrote or read (scripts/ci-cache-trim.sh).
+      - name: Trim the Go caches to what this job used (main)
+        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        run: bash scripts/ci-cache-trim.sh "$RUNNER_TEMP/ci-cache" go-lint
 
       - name: Save the Go caches (main)
         if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
@@ -2945,15 +2959,16 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
+      # #2182: the go-lint class the lint job saves; this job saves none.
       - name: Restore the Go caches
         if: ${{ steps.probe.outputs.has_target == 'true' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-lint-gates-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-lint-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-lint-gates-${{ hashFiles('**/go.sum') }}-
-            go-lint-gates-
+            go-lint-${{ hashFiles('**/go.sum') }}-
+            go-lint-
 
       - name: Point the stages at the Go caches
         if: ${{ steps.probe.outputs.has_target == 'true' }}
@@ -2964,13 +2979,6 @@ jobs:
         env:
           IN_IMAGE_NETWORK: bridge
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-gates GO_BUILD_TAGS='$GO_BUILD_TAGS'"
-
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: go-lint-gates-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3123,15 +3131,17 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
 
+      # #2182: the go-build class test-tags saves (the same packages, built
+      # without -race); this job saves none.
       - name: Restore the Go caches
         if: ${{ runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-image-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-build-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-image-${{ hashFiles('**/go.sum') }}-
-            go-image-
+            go-build-${{ hashFiles('**/go.sum') }}-
+            go-build-
 
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
@@ -3158,13 +3168,6 @@ jobs:
       # database that changes with no change to the tree. scans.yml runs them
       # on dispatch on main and opens or updates ONE issue on a finding;
       # gosec runs in the lint job on every event.
-
-      - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: go-image-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3289,15 +3292,20 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
+      # #2182: one go-coverage class for every leg, saved by the rest leg
+      # alone: rest measures every root package no other leg takes, so its
+      # -race build of the module and its dependencies is the widest; a
+      # leg compiles only its own instrumented packages cold. One entry per
+      # leg outgrew the repository's 10 GB and the oldest legs missed.
       - name: Restore the Go caches
         if: ${{ runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-coverage-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-coverage-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-coverage-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-
-            go-coverage-${{ matrix.leg }}-
+            go-coverage-${{ hashFiles('**/go.sum') }}-
+            go-coverage-
 
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
@@ -3321,12 +3329,16 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Trim the Go caches to what this job used (main)
+        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && matrix.leg == 'rest' }}
+        run: bash scripts/ci-cache-trim.sh "$RUNNER_TEMP/ci-cache" go-coverage
+
       - name: Save the Go caches (main)
-        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && matrix.leg == 'rest' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-coverage-${{ matrix.leg }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-coverage-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3694,15 +3706,17 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
+      # #2182: class go-build, the build cache without -race; this job saves
+      # it, image restores it.
       - name: Restore the Go caches
         if: ${{ runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-build-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-test-tags-${{ hashFiles('**/go.sum') }}-
-            go-test-tags-
+            go-build-${{ hashFiles('**/go.sum') }}-
+            go-build-
 
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
@@ -3717,12 +3731,16 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
+      - name: Trim the Go caches to what this job used (main)
+        if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        run: bash scripts/ci-cache-trim.sh "$RUNNER_TEMP/ci-cache" go-build
+
       - name: Save the Go caches (main)
         if: ${{ !cancelled() && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
-          key: go-test-tags-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          key: go-build-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
