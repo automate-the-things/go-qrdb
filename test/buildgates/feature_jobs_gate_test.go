@@ -106,9 +106,11 @@ const (
 	// carries.
 	featureProjectPrefix = "qrdb-ci-"
 
-	// freeDiskStepName is the step every hosted job that runs a Docker stage
-	// opens with: it deletes the runner's preinstalled SDKs to make room for
-	// the images. Like the credential mask, it runs no make target.
+	// freeDiskStepName is the step a hosted job whose disk need is near the
+	// runner's free space opens with (ci_free_disk_test.go names the jobs):
+	// it deletes the runner's preinstalled SDKs when free space is under the
+	// job's need plus a margin. Like the credential mask, it runs no make
+	// target.
 	freeDiskStepName = "Free the runner's disk"
 
 	// lanMaskStepName and lanMaskRun are ci-template v1.53's LAN mask (ruling
