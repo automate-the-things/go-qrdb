@@ -46,15 +46,14 @@ func (w *workItem) SetEntityID(id uint64) { w.ID = id }
 // newWorkItem is the dao.New entity factory.
 func newWorkItem() *workItem { return &workItem{} }
 
-// TestSharedPrefixTenants_ResolveAndAreDistinguishable records what the
-// resolver actually hands a consumer for two shared-prefix tenants.
-//
-// This is a characterization test, written before any change: everything else
-// in this file depends on knowing whether the two tenants receive stores that
-// are separated in any way, or literally the same object.
-func TestSharedPrefixTenants_ResolveAndAreDistinguishable(t *testing.T) {
+// TestIsolatedTenants_ResolveAndAreDistinguishable records what the resolver
+// actually hands a consumer for two tenants. Every tenant is isolated (ruling
+// 1897): each has its own barrier and home store, so everything else in this
+// file depends on the two tenants receiving separate stores, never the same
+// object.
+func TestIsolatedTenants_ResolveAndAreDistinguishable(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	resolver := n.Services().StoreResolver
 	require.NotNil(t, resolver)
 
@@ -64,21 +63,21 @@ func TestSharedPrefixTenants_ResolveAndAreDistinguishable(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotSame(t, acme, globex,
-		"two shared-prefix tenants resolve to the SAME store object, so nothing "+
+		"two isolated tenants resolve to the SAME store object, so nothing "+
 			"about the handle carries which tenant it belongs to: any DAO built "+
 			"over it writes into one undifferentiated keyspace")
 }
 
-// TestSharedPrefixTenants_DataIsIsolated is the property that has to hold
+// TestIsolatedTenants_DataIsIsolated is the property that has to hold
 // before tenant-scoped INDEXES can mean anything: a DAO built for tenant A
 // must not see tenant B's rows at all.
 //
 // Asserting it through a full-scan query (Count, and an unindexed field) is
 // deliberate — this is about the KEYSPACE, not the index. If the data is
-// shared, a tenant-prefixed index would be a lock on a door with no wall.
-func TestSharedPrefixTenants_DataIsIsolated(t *testing.T) {
+// shared, a tenant-scoped index would be a lock on a door with no wall.
+func TestIsolatedTenants_DataIsIsolated(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	resolver := n.Services().StoreResolver
 
 	acmeStore, err := resolver.Resolve(ctx, "acme")
@@ -96,16 +95,16 @@ func TestSharedPrefixTenants_DataIsIsolated(t *testing.T) {
 	count, err := globexDAO.Count(ctx)
 	require.NoError(t, err)
 	require.Zero(t, count,
-		"tenant globex sees %d of tenant acme's work items; a shared-prefix "+
-			"tenant's records must be confined to its own keyspace", count)
+		"tenant globex sees %d of tenant acme's work items; an isolated "+
+			"tenant's records must be confined to its own store", count)
 
 	got, err := globexDAO.Find(ctx).Where("Title = ?", "acme-only").Execute()
 	require.NoError(t, err)
 	require.Empty(t, got, "a full scan for tenant globex returned tenant acme's row")
 }
 
-// TestSharedPrefixTenants_DirectIndexQueryIsTenantScoped is #40's priority 1:
-// a shared-prefix tenant's DIRECT index query is answered from a real,
+// TestIsolatedTenants_DirectIndexQueryIsTenantScoped is #40's priority 1:
+// a tenant's DIRECT index query is answered from a real,
 // engine-maintained, per-tenant index -- and that index never answers with
 // another tenant's rows.
 //
@@ -114,10 +113,11 @@ func TestSharedPrefixTenants_DataIsIsolated(t *testing.T) {
 // indexes a write maintains by the key's FIRST path segment, which a tenant
 // namespace displaces, so the adapter refused every namespace-qualified index.
 // The engine now selects by key scope on every path and the adapter declares
-// the scope the namespaced store's keys actually carry.
-func TestSharedPrefixTenants_DirectIndexQueryIsTenantScoped(t *testing.T) {
+// the scope the namespaced store's keys actually carry. Each tenant's index now
+// lives in its own isolated home store (ruling 1897).
+func TestIsolatedTenants_DirectIndexQueryIsTenantScoped(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	resolver := n.Services().StoreResolver
 
 	acmeStore, err := resolver.Resolve(ctx, "acme")
@@ -134,7 +134,7 @@ func TestSharedPrefixTenants_DirectIndexQueryIsTenantScoped(t *testing.T) {
 	require.NoError(t, globexDAO.Save(ctx, &workItem{Title: "globex-1", State: "ready"}))
 
 	got, err := acmeDAO.QueryByIndex(ctx, "State", "ready")
-	require.NoError(t, err, "a shared-prefix tenant's direct index query must be answered, not refused")
+	require.NoError(t, err, "an isolated tenant's direct index query must be answered, not refused")
 	require.Len(t, got, 1, "acme's index returned %d rows; want its own one", len(got))
 	require.Equal(t, "acme-1", got[0].Title)
 
@@ -157,13 +157,13 @@ func TestSharedPrefixTenants_DirectIndexQueryIsTenantScoped(t *testing.T) {
 	require.Empty(t, acmeDone, "acme's index answered with globex's updated row")
 }
 
-// TestSharedPrefixTenants_PlannedIndexQueryIsTenantScoped covers the planner
+// TestIsolatedTenants_PlannedIndexQueryIsTenantScoped covers the planner
 // entry point, which is how a consumer's dispatch loop actually queries. The
 // capability probe must not have downgraded this path to a full scan that
 // silently reads across tenants.
-func TestSharedPrefixTenants_PlannedIndexQueryIsTenantScoped(t *testing.T) {
+func TestIsolatedTenants_PlannedIndexQueryIsTenantScoped(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	resolver := n.Services().StoreResolver
 
 	acmeStore, err := resolver.Resolve(ctx, "acme")
@@ -185,10 +185,10 @@ func TestSharedPrefixTenants_PlannedIndexQueryIsTenantScoped(t *testing.T) {
 	require.Equal(t, "acme-1", got[0].Title)
 }
 
-// TestSharedPrefixTenants_IAMSurvivesNamespacing is the end-to-end guard on
+// TestIsolatedTenants_IAMSurvivesNamespacing is the end-to-end guard on
 // the #41 ruling's central risk: the fix must not relocate IAM.
 //
-// TestSharedPrefixTenants_ReservedKeysAreTenantConfined asserts the design
+// TestIsolatedTenants_ReservedKeysAreTenantConfined asserts the design
 // this landed on, end to end through the real resolver: there is NO exemption
 // for the reserved "__sys:" prefix, so IAM, permission-scope and every other
 // reserved record is confined to its tenant like anything else.
@@ -199,9 +199,9 @@ func TestSharedPrefixTenants_PlannedIndexQueryIsTenantScoped(t *testing.T) {
 // also the weaker design: it was a second tenancy mechanism keyed on a string
 // prefix, and it let a crafted tenant id, a crafted DAO entity type, and
 // pkg/permission's tenantless scope keys all reach across tenants.
-func TestSharedPrefixTenants_ReservedKeysAreTenantConfined(t *testing.T) {
+func TestIsolatedTenants_ReservedKeysAreTenantConfined(t *testing.T) {
 	ctx := context.Background()
-	n := newSharedTenantNode(ctx, t)
+	n := newBarrierTenantNode(ctx, t)
 	resolver := n.Services().StoreResolver
 
 	sys, err := resolver.Resolve(ctx, tenantid.System)
