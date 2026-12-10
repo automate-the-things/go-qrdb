@@ -461,7 +461,6 @@ tenant:
       - raft
     allow_volume_storage: true
     allow_dedicated_raft: true
-    allow_dedicated_wal: true
     allow_system_managed_barrier: true
     allowed_volume_pools:
       - default
@@ -470,7 +469,6 @@ tenant:
     max_raft_groups: -1
     max_replicas_per_group: -1
     max_total_replicas: -1
-    max_dedicated_wal_groups: -1
 `, sealStrategy, volumePoolDir)
 }
 

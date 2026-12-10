@@ -16,29 +16,26 @@
 
 package integration_test
 
-// TestIsolationRaftDedicatedWAL_EndToEnd proves the 4d Option C per-tenant-KEY
-// WAL feature end-to-end across a real 3-node cluster, alongside a shared-WAL
-// (Route A) database to prove the fallback is unaffected:
+// TestIsolationRaftDedicatedWAL_EndToEnd proves, across a real 3-node
+// cluster, that every tenant Raft group logs to a WAL under the tenant's key
+// (row 1729): there is no opt-in and no shared-WAL fallback for a tenant.
 //
-//   - A dedicated-raft database "wal1" created with dedicatedWal=true gets a
-//     per-tenant WAL store under the tenant DataRoot ({DataRoot}/databases/wal1/wal)
-//     on EVERY replica node (leader + followers materialized by the reconciler).
+//   - Two dedicated-raft databases are created: "wal1" with dedicatedWal=true
+//     and "shared1" with dedicatedWal=false. The REST input no longer decides
+//     anything, so BOTH report dedicatedWal=true and BOTH get a per-tenant WAL
+//     store under the tenant DataRoot ({DataRoot}/databases/<name>/wal) on
+//     EVERY replica node (leader + followers materialized by the reconciler).
 //
-//   - A dedicated-raft database "shared1" created with dedicatedWal=false keeps
-//     using the shared system-barrier WAL: no per-tenant WAL directory is created
-//     for it (Route A fallback, byte-identical to before).
+//   - Each tenant WAL's on-disk bytes are encrypted under the TENANT barrier:
+//     the plaintext values written never appear in the WAL files.
 //
-//   - The dedicated WAL's on-disk bytes are encrypted under the TENANT barrier:
-//     the plaintext values written to wal1 never appear in the dedicated WAL
-//     files (per-tenant-key isolation at rest).
-//
-//   - Data written to the dedicated-WAL group replicates to all nodes and
-//     survives a full-cluster SIGTERM + restart + barrier-unseal + reconciler
-//     re-attach (no data loss for the per-tenant-KEY WAL group).
+//   - Data written to both groups replicates to all nodes and survives a
+//     full-cluster SIGTERM + restart + barrier-unseal + reconciler re-attach.
 //
 // This test reuses the SPIFFE-SAN node cert / volume-pool / entitlement fixtures
-// from the Phase-4c IsolationRaft test (writeIsolationRaftConfig grants the
-// dedicated_wal entitlement and an unlimited MaxDedicatedWALGroups quota).
+// from the Phase-4c IsolationRaft test (writeIsolationRaftConfig). That the
+// node's own WAL holds no entry of these groups is
+// TestRaftTenant_NodeWALHoldsNoTenantEntry_Raft.
 
 import (
 	"bytes"
@@ -203,7 +200,8 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 		}, tenantCertPath)
 
 	// ---------------------------------------------------------------------------
-	// Phase 3: create wal1 (dedicatedWal=true) and shared1 (dedicatedWal=false).
+	// Phase 3: create wal1 (dedicatedWal=true) and shared1 (dedicatedWal=false);
+	// the input is ignored, both land on a tenant-key WAL.
 	// ---------------------------------------------------------------------------
 	tenantClient := mtlsHTTPClientFromFiles(t, ca, tenantCertPath, tenantKeyPath, 15*time.Second)
 
@@ -221,18 +219,21 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 	createDB("wal1", true)
 	createDB("shared1", false)
 
-	// Confirm wal1 reports DedicatedWAL=true via the API.
-	var wal1Info struct {
-		ShardID      uint64 `json:"shardId"`
-		DedicatedWAL bool   `json:"dedicatedWal"`
-	}
-	pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
-		data, st := iraftAPIGetTolerant(t, tenantClient,
-			fmt.Sprintf("https://127.0.0.1:%d/v1/databases/wal1", leaderPort))
-		return st == http.StatusOK && json.Unmarshal(data, &wal1Info) == nil && wal1Info.ShardID != 0
-	})
-	if !wal1Info.DedicatedWAL {
-		t.Fatalf("wal1 must report dedicatedWal=true (shardID=%d)", wal1Info.ShardID)
+	// Both report DedicatedWAL=true via the API: shared1's dedicatedWal=false
+	// asked for nothing a tenant Raft group can have.
+	for _, name := range []string{"wal1", "shared1"} {
+		var info struct {
+			ShardID      uint64 `json:"shardId"`
+			DedicatedWAL bool   `json:"dedicatedWal"`
+		}
+		pollUntil(30*time.Second, 200*time.Millisecond, func() bool {
+			data, st := iraftAPIGetTolerant(t, tenantClient,
+				fmt.Sprintf("https://127.0.0.1:%d/v1/databases/%s", leaderPort, name))
+			return st == http.StatusOK && json.Unmarshal(data, &info) == nil && info.ShardID != 0
+		})
+		if !info.DedicatedWAL {
+			t.Fatalf("%s must report dedicatedWal=true (shardID=%d)", name, info.ShardID)
+		}
 	}
 
 	// ---------------------------------------------------------------------------
@@ -294,63 +295,60 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 	readBackAll(tenantClient, leaderPort, "shared1", sharedValues)
 
 	// ---------------------------------------------------------------------------
-	// Assertion (a): the dedicated WAL directory exists on EVERY node under the
-	// tenant DataRoot for wal1, and NO such directory exists for shared1.
+	// Assertion (a): a tenant-key WAL directory exists on EVERY node under the
+	// tenant DataRoot for BOTH wal1 and shared1, and holds a WAL.
 	//
-	// A replica opens its dedicated WAL when it starts the wal1 shard, which a
+	// A replica opens its tenant WAL when it starts the shard, which a
 	// follower does on its own schedule after the create is applied; the
-	// shard_count wait above does not name wal1's shard, and readBackAll asked
-	// only the leader. So each node
-	// is polled until its wal1 WAL directory exists and holds a WAL, and the
-	// shared1 negative check runs only once wal1 is present on that node, so
-	// a replica that is merely behind cannot pass it.
+	// shard_count wait above does not name these shards, and readBackAll
+	// asked only the leader. So each node is polled until the directory
+	// exists and holds a WAL.
 	// ---------------------------------------------------------------------------
+	dbValues := map[string][]string{"wal1": walValues, "shared1": sharedValues}
 	for i := range 3 {
-		var (
-			walDir   string
-			empty    bool
-			emptyErr error
-		)
-		pollUntil(60*time.Second, 200*time.Millisecond, func() bool {
-			walDir = findDirEndingIn(t, volumePoolDirs[i],
-				filepath.Join("databases", "wal1", "wal"))
+		for _, name := range []string{"wal1", "shared1"} {
+			var (
+				walDir   string
+				empty    bool
+				emptyErr error
+			)
+			pollUntil(60*time.Second, 200*time.Millisecond, func() bool {
+				walDir = findDirEndingIn(t, volumePoolDirs[i],
+					filepath.Join("databases", name, "wal"))
+				if walDir == "" {
+					return false
+				}
+				empty, emptyErr = dirIsEmpty(walDir)
+				return emptyErr == nil && !empty
+			})
 			if walDir == "" {
-				return false
+				t.Fatalf("assertion (a): node %d: tenant WAL dir for %s not found under %s",
+					i+1, name, volumePoolDirs[i])
 			}
-			empty, emptyErr = dirIsEmpty(walDir)
-			return emptyErr == nil && !empty
-		})
-		if walDir == "" {
-			t.Fatalf("assertion (a): node %d: dedicated WAL dir for wal1 not found under %s",
-				i+1, volumePoolDirs[i])
+			if emptyErr != nil {
+				t.Fatalf("assertion (a): node %d: dirIsEmpty(%q): %v -- the directory read failed, so this never established that a WAL was written",
+					i+1, walDir, emptyErr)
+			}
+			if empty {
+				t.Fatalf("assertion (a): node %d: tenant WAL dir %q is empty (no WAL written)", i+1, walDir)
+			}
+			t.Logf("assertion (a) node %d PASS: %s tenant WAL at %q", i+1, name, walDir)
 		}
-		if emptyErr != nil {
-			t.Fatalf("assertion (a): node %d: dirIsEmpty(%q): %v -- the directory read failed, so this never established that a WAL was written",
-				i+1, walDir, emptyErr)
-		}
-		if empty {
-			t.Fatalf("assertion (a): node %d: dedicated WAL dir %q is empty (no WAL written)", i+1, walDir)
-		}
-		// shared1 must NOT have a per-tenant WAL directory (it uses the shared WAL).
-		if sharedWALDir := findDirEndingIn(t, volumePoolDirs[i],
-			filepath.Join("databases", "shared1", "wal")); sharedWALDir != "" {
-			t.Fatalf("assertion (a): node %d: shared1 must NOT have a dedicated WAL dir, found %q",
-				i+1, sharedWALDir)
-		}
-		t.Logf("assertion (a) node %d PASS: wal1 dedicated WAL at %q; shared1 uses shared WAL", i+1, walDir)
 	}
 
 	// ---------------------------------------------------------------------------
 	// Assertion (b): per-tenant-key isolation at rest — the plaintext values
-	// written to wal1 must NOT appear anywhere in the dedicated WAL files (they
-	// are encrypted under the tenant barrier, not the system barrier).
+	// written to each database must NOT appear anywhere in its tenant WAL
+	// files (they are encrypted under the tenant barrier).
 	// ---------------------------------------------------------------------------
 	for i := range 3 {
-		walDir := findDirEndingIn(t, volumePoolDirs[i], filepath.Join("databases", "wal1", "wal"))
-		for _, v := range walValues {
-			assertPlaintextAbsentInDir(t, walDir, []byte(v))
+		for name, vals := range dbValues {
+			walDir := findDirEndingIn(t, volumePoolDirs[i], filepath.Join("databases", name, "wal"))
+			for _, v := range vals {
+				assertPlaintextAbsentInDir(t, walDir, []byte(v))
+			}
+			t.Logf("assertion (b) node %d PASS: %s plaintext absent from its tenant WAL bytes", i+1, name)
 		}
-		t.Logf("assertion (b) node %d PASS: wal1 plaintext absent from dedicated WAL bytes", i+1)
 	}
 
 	// ---------------------------------------------------------------------------
@@ -383,8 +381,8 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 	}
 
 	// ---------------------------------------------------------------------------
-	// Assertion (c): NO-DATA-LOSS — both the dedicated-WAL group and the shared
-	// group survive the restart with all values intact.
+	// Assertion (c): NO-DATA-LOSS — both tenant-key-WAL groups survive the
+	// restart with all values intact.
 	// ---------------------------------------------------------------------------
 	restartTenantClient := mtlsHTTPClientFromFiles(t, ca, tenantCertPath, tenantKeyPath, 15*time.Second)
 	readBackAll(restartTenantClient, leaderPort2, "wal1", walValues)

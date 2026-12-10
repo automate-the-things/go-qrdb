@@ -90,7 +90,6 @@ tenant:
     max_raft_groups: -1
     max_replicas_per_group: -1
     max_total_replicas: -1
-    max_dedicated_wal_groups: -1
 `, volumePoolDir)
 }
 
