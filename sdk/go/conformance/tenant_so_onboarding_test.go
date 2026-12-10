@@ -58,8 +58,11 @@ func TestTenantOnboarding_SOFromTenantCreate(t *testing.T) {
 				t.Fatalf("%s: create tenant with an SO: %v", tk, err)
 			}
 			so := resp.SO
-			if so == nil || so.Username != "sam" || so.UserID == 0 || so.CertPEM == "" || so.AwaitsBarrierInit {
-				t.Fatalf("%s: SO credential = %+v, want sam's, created at once", tk, so)
+			// acme is barrier-isolated (ruling 1897): the SO's certificate is
+			// issued now and its account is created, with the admin's, when
+			// the admin initializes acme's barrier.
+			if so == nil || so.Username != "sam" || so.CertPEM == "" || !so.AwaitsBarrierInit {
+				t.Fatalf("%s: SO credential = %+v, want sam's, issued now and created at barrier init", tk, so)
 			}
 			if got := user.ComputeSPKIThumbprint(parseLeaf(t, []byte(so.CertPEM))); got != so.Thumbprint || got == resp.Admin.Thumbprint {
 				t.Fatalf("%s: SO thumbprint %s, leaf %s, admin %s; want the SO's own key", tk, so.Thumbprint, got, resp.Admin.Thumbprint)
@@ -67,9 +70,13 @@ func TestTenantOnboarding_SOFromTenantCreate(t *testing.T) {
 			if _, err := tls.X509KeyPair([]byte(so.CertPEM), soKey); err != nil {
 				t.Fatalf("%s: the SO's certificate does not carry the SO's CSR key: %v", tk, err)
 			}
+			c.initBarrierAsAdmin(t, "acme", []byte(resp.Admin.CertPEM), adminKey)
 
 			ctx := tenant.WithTenantID(boundedCtx(t), "acme")
 			svc := c.n.Services()
+			if acct, err := svc.User.UserByCertThumbprint(ctx, so.Thumbprint); err != nil || acct.Username != "sam" || acct.ID == 0 {
+				t.Fatalf("%s: after barrier init the SO's key resolves to %+v, %v; want sam's created account", tk, acct, err)
+			}
 			userRole, err := svc.Role.GetRoleByName(ctx, "acme", role.RoleNameUser)
 			if err != nil {
 				t.Fatalf("role %s: %v", role.RoleNameUser, err)
@@ -156,6 +163,9 @@ func TestTenantOnboarding_StandardPostureTheAdminIsTheSO(t *testing.T) {
 			if so := resp.SO; so == nil || so.UserID != resp.Admin.UserID || so.Thumbprint != resp.Admin.Thumbprint {
 				t.Fatalf("%s: SO = %+v, want the admin's account %+v", tk, so, resp.Admin)
 			}
+			// acme is barrier-isolated (ruling 1897): its roles and accounts
+			// exist once the admin initializes its barrier.
+			c.initBarrierAsAdmin(t, "acme", []byte(resp.Admin.CertPEM), key)
 
 			ctx := tenant.WithTenantID(boundedCtx(t), "acme")
 			svc := c.n.Services()
