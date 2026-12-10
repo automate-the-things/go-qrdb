@@ -68,7 +68,10 @@ func sealedPIN(t *testing.T, pin string) *secure.Secret {
 	return s
 }
 
-// provisionWithSO provisions tenant acme, prefix isolation, with so.
+// provisionWithSO provisions barrier tenant acme with so, its admin and SO
+// recorded as pending, and then completes them as the tenant's barrier-ready
+// hook does, so a test sees the accounts and bindings both steps make. The
+// result is the provisioning's: the accounts' IDs are the user store's.
 func provisionWithSO(t *testing.T, so *firstboot.SOConfig, users firstboot.UserCreator, deps Dependencies) (*TenantProvisionResult, error) {
 	t.Helper()
 	deps.Users = users
@@ -83,12 +86,12 @@ func provisionWithSO(t *testing.T, so *firstboot.SOConfig, users firstboot.UserC
 	}
 	deps.TrustDomain = onboardingTrustDomain
 	deps.Logger = discardLogger()
-	return ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	return provisionAndComplete(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		SO:          so,
-	}, deps)
+	}, withPendingAdmins(deps))
 }
 
 func TestProvisionTenant_SO_EnrolledWithTheSORoleAlone(t *testing.T) {
@@ -109,11 +112,14 @@ func TestProvisionTenant_SO_EnrolledWithTheSORoleAlone(t *testing.T) {
 	if !so.WithoutEmailLoginKey || so.Pending {
 		t.Fatalf("SO account = %+v, want a certificate-only active account", so)
 	}
-	if result.SOUserID == 0 || result.SOUsername != "officer" || len(result.SOCertPEM) == 0 || result.SOCertThumbprint == "" {
-		t.Fatalf("result SO = %d %q %d bytes %q, want the SO's credential", result.SOUserID, result.SOUsername, len(result.SOCertPEM), result.SOCertThumbprint)
+	// The SO's account is made by the completion, so its ID is the one the
+	// user store gave the last account it created.
+	soID := users.nextID
+	if soID == 0 || !result.SOAwaitsBarrierInit || result.SOUsername != "officer" || len(result.SOCertPEM) == 0 || result.SOCertThumbprint == "" {
+		t.Fatalf("result SO = %d %v %q %d bytes %q, want the SO's credential", soID, result.SOAwaitsBarrierInit, result.SOUsername, len(result.SOCertPEM), result.SOCertThumbprint)
 	}
-	if len(users.bindCalls) != 2 || users.bindCalls[1] != result.SOUserID {
-		t.Fatalf("bindCalls = %v, want the SO's key bound to %d", users.bindCalls, result.SOUserID)
+	if len(users.bindCalls) != 2 || users.bindCalls[1] != soID {
+		t.Fatalf("bindCalls = %v, want the SO's key bound to %d", users.bindCalls, soID)
 	}
 	if len(pins.tenants) != 1 || pins.tenants[0] != "acme" || string(pins.pins[0]) != "so-pin-1234" {
 		t.Fatalf("SetSOPIN calls = %v, want one for acme with the SO's PIN", pins.tenants)
@@ -135,14 +141,15 @@ func TestProvisionTenant_SO_UsesTheInjectedSignerAndBinder(t *testing.T) {
 	signer := &fakeSigner{cert: realCertPEM(t)}
 	binder := &fakeBinder{}
 	so := soConfig(t)
-	result, err := provisionWithSO(t, so, &fakeUsers{}, Dependencies{Signer: signer, Binder: binder, SOPINs: &fakeSOPINs{}})
-	if err != nil {
+	users := &fakeUsers{}
+	if _, err := provisionWithSO(t, so, users, Dependencies{Signer: signer, Binder: binder, SOPINs: &fakeSOPINs{}}); err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
 	if signer.called.Load() != 2 || !bytes.Equal(signer.lastCSR, so.CSRPEM) {
 		t.Fatalf("signer calls = %d, last CSR is the SO's = %v; want the SO's CSR signed by the injected signer", signer.called.Load(), bytes.Equal(signer.lastCSR, so.CSRPEM))
 	}
-	if binder.calls != 2 || binder.userID != result.SOUserID || binder.tenantID != "acme" {
+	// The SO is the last account the user store created.
+	if binder.calls != 2 || binder.userID != users.nextID || users.nextID == 0 || binder.tenantID != "acme" {
 		t.Fatalf("binder = %+v, want the SO bound last through the injected binder", binder)
 	}
 }
@@ -210,7 +217,7 @@ func TestProvisionTenant_SO_RefusedBeforeTheTenantIsCreated(t *testing.T) {
 			tc.deps.TrustDomain, tc.deps.Logger = onboardingTrustDomain, discardLogger()
 			_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
 				TenantID: "acme", Isolation: tenant.IsolationBarrier, AdminCSRPEM: admin, SO: so,
-			}, tc.deps)
+			}, withPendingAdmins(tc.deps))
 			if !tc.check(err) {
 				t.Fatalf("err = %v (%T), want the %s refusal", err, err, tc.name)
 			}

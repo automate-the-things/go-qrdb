@@ -313,12 +313,12 @@ func TestProvisionTenant_RefusesACSRThatDoesNotParse(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: []byte("not a csr"),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	var want *AdminCredentialRejectedError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *AdminCredentialRejectedError", err)
@@ -514,11 +514,11 @@ func TestProvisionTenant_BYOCPath_VerifiesAgainstRequestAnchorsAndRegistersThem(
 		Isolation:       tenant.IsolationBarrier,
 		AdminCertPEM:    onboardingPEM(leaf),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		TrustDomain:  onboardingTrustDomain,
 		TrustAnchors: anchors, Binder: &fakeBinder{}, Logger: discardLogger(),
-	})
+	}))
 	if err != nil {
 		t.Fatalf("ProvisionTenant: %v", err)
 	}
@@ -546,12 +546,12 @@ func TestProvisionTenant_BYOCPath_NotChainingRefusedBeforeCreatingTheTenant(t *t
 		TenantID:        "acme",
 		AdminCertPEM:    onboardingPEM(leaf),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		TrustDomain:  onboardingTrustDomain,
 		TrustAnchors: trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore()),
 		Binder:       &fakeBinder{}, Logger: discardLogger(),
-	})
+	}))
 	var rejected *AdminCredentialRejectedError
 	if !errors.As(err, &rejected) || rejected.Unwrap() == nil {
 		t.Fatalf("a non-chaining BYOC cert = %v, want *AdminCredentialRejectedError", err)
@@ -572,12 +572,12 @@ func TestProvisionTenant_BYOCPath_WrongIdentityRefusedBeforeCreatingTheTenant(t 
 		TenantID:        "acme",
 		AdminCertPEM:    onboardingPEM(leaf),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		TrustDomain:  onboardingTrustDomain,
 		TrustAnchors: trustanchor.NewKVRegistry(kvstore.NewMemoryKVStore()),
 		Binder:       &fakeBinder{}, Logger: discardLogger(),
-	})
+	}))
 	var rejected *AdminCredentialRejectedError
 	var mismatch *certenroll.IdentityMismatchError
 	if !errors.As(err, &rejected) || !errors.As(err, &mismatch) {
@@ -591,22 +591,6 @@ func TestProvisionTenant_BYOCPath_WrongIdentityRefusedBeforeCreatingTheTenant(t 
 // ---------------------------------------------------------------------------
 // Seam validation
 // ---------------------------------------------------------------------------
-
-func TestProvisionTenant_MissingSignerForCSRRejected(t *testing.T) {
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-		TenantID:    "acme",
-		Isolation:   tenant.IsolationBarrier,
-		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
-		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
-		TrustDomain: onboardingTrustDomain,
-		Logger:      discardLogger(),
-	})
-	var want *MissingProvisioningSeamError
-	if !errors.As(err, &want) || !strings.Contains(want.Seam, "Signer") {
-		t.Fatalf("err = %v, want *MissingProvisioningSeamError naming Signer", err)
-	}
-}
 
 // A certificate-enrolled admin is named by a SPIFFE ID under the node's trust
 // domain, so provisioning one without a trust domain is a missing seam, refused
@@ -659,12 +643,12 @@ func TestProvisionTenant_MissingBinderRejected(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer:      &fakeSigner{cert: realCertPEM(t)},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	var want *MissingProvisioningSeamError
 	if !errors.As(err, &want) || !strings.Contains(want.Seam, "binder") {
 		t.Fatalf("err = %v, want *MissingProvisioningSeamError naming a certificate binder", err)
@@ -694,12 +678,12 @@ func TestProvisionTenant_ExclusiveWithoutUndoCreateTenantSeamRejected(t *testing
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &tenantCreatorOnly{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	var want *MissingProvisioningSeamError
 	if !errors.As(err, &want) || !strings.Contains(want.Seam, "UndoCreateTenant") {
 		t.Fatalf("err = %v, want *MissingProvisioningSeamError naming UndoCreateTenant", err)
@@ -712,12 +696,12 @@ func TestProvisionTenant_ExclusiveWithoutDeleteUserSeamRejected(t *testing.T) {
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: &fakeTenants{}, Users: &userCreatorOnly{}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	var want *MissingProvisioningSeamError
 	if !errors.As(err, &want) || !strings.Contains(want.Seam, "DeleteUser") {
 		t.Fatalf("err = %v, want *MissingProvisioningSeamError naming DeleteUser", err)
@@ -735,12 +719,12 @@ func TestProvisionTenant_ExclusiveRefusesAnExistingTenantWithNothingUndone(t *te
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		TrustDomain: onboardingTrustDomain,
 		Logger:      discardLogger(),
-	})
+	}))
 	// Nothing was created yet, so fail() returns the bare cause -- not a
 	// ProvisioningUndoneError -- and TenantRecordCreationError unwraps to
 	// tenant.ErrTenantAlreadyExists.
@@ -754,10 +738,14 @@ func TestProvisionTenant_ExclusiveRefusesAnExistingTenantWithNothingUndone(t *te
 	}
 }
 
-func TestProvisionTenant_ExclusiveCompensatesOnBindingFailure(t *testing.T) {
+// TestProvisionTenant_ExclusiveCompensatesOnPendingRecordFailure: an
+// exclusive create whose pending admin record cannot be written undoes the
+// tenant it created, and creates and binds no account (the admin waits for
+// the tenant's barrier).
+func TestProvisionTenant_ExclusiveCompensatesOnPendingRecordFailure(t *testing.T) {
 	tenants := &fakeTenants{}
-	bindErr := errors.New("binding store down")
-	users := &fakeCertBindingUsers{bindErr: bindErr}
+	putErr := errors.New("pending store down")
+	users := &fakeCertBindingUsers{}
 	signer := &fakeSigner{cert: realCertPEM(t)} // does not implement certRevoker.
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
@@ -765,14 +753,18 @@ func TestProvisionTenant_ExclusiveCompensatesOnBindingFailure(t *testing.T) {
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
 		Signer: signer, Logger: discardLogger(),
 		TrustDomain: onboardingTrustDomain,
-	})
+		PendingAdmins: &pendingAdminsFaulting{
+			inner:  tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()),
+			putErr: putErr,
+		},
+	}))
 	var undone *ProvisioningUndoneError
-	if !errors.As(err, &undone) || !errors.Is(undone, bindErr) {
-		t.Fatalf("err = %v, want *ProvisioningUndoneError wrapping the binding failure", err)
+	if !errors.As(err, &undone) || !errors.Is(undone, putErr) {
+		t.Fatalf("err = %v, want *ProvisioningUndoneError wrapping the pending record failure", err)
 	}
 	if len(undone.UndoFailures) != 0 {
 		t.Fatalf("UndoFailures = %v, want none (every undo step succeeded)", undone.UndoFailures)
@@ -780,79 +772,60 @@ func TestProvisionTenant_ExclusiveCompensatesOnBindingFailure(t *testing.T) {
 	if len(tenants.undoCalls) != 1 || tenants.undoCalls[0] != "acme" {
 		t.Errorf("tenant deleteCalls = %v, want [acme]", tenants.undoCalls)
 	}
-	if len(users.deleteCalls) != 1 {
-		t.Errorf("user deleteCalls = %v, want the one created admin undone", users.deleteCalls)
+	if len(users.createCalls) != 0 || len(users.bindCalls) != 0 {
+		t.Errorf("user creates = %v, binds = %v; want none before the barrier is up", users.createCalls, users.bindCalls)
 	}
 	if undone.Error() == "" {
 		t.Fatal("ProvisioningUndoneError has empty text")
 	}
 }
 
-func TestProvisionTenant_ExclusiveCompensatesOnSignerFailureAfterUserCreation(t *testing.T) {
+// TestProvisionTenant_ExclusiveCompensatesOnSignerFailure: an exclusive
+// create whose admin CSR the cluster CA cannot sign undoes the tenant and
+// leaves no pending record behind.
+func TestProvisionTenant_ExclusiveCompensatesOnSignerFailure(t *testing.T) {
+	ctx := context.Background()
 	tenants := &fakeTenants{}
-	users := &fakeCertBindingUsers{} // binding would succeed; never reached.
-	signerErr := errors.New("key b ca unavailable")
-	signer := &fakeSignerErr{err: signerErr}
+	signerErr := errors.New("cluster ca unavailable")
+	users := &fakeCertBindingUsers{}
+	pending := tenantadmin.NewKVStore(kvstore.NewMemoryKVStore())
 
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
+	_, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
-		Signer: signer, Logger: discardLogger(),
-		TrustDomain: onboardingTrustDomain,
-	})
+		Signer: &fakeSignerErr{err: signerErr}, Logger: discardLogger(),
+		TrustDomain:   onboardingTrustDomain,
+		PendingAdmins: pending,
+	}))
 	var undone *ProvisioningUndoneError
 	if !errors.As(err, &undone) || !errors.Is(undone, signerErr) {
 		t.Fatalf("err = %v, want *ProvisioningUndoneError wrapping the signer failure", err)
 	}
-	if len(tenants.undoCalls) != 1 {
-		t.Errorf("tenant deleteCalls = %v, want the tenant undone", tenants.undoCalls)
-	}
-	if len(users.deleteCalls) != 1 {
-		t.Errorf("user deleteCalls = %v, want the admin undone", users.deleteCalls)
-	}
-	if len(users.bindCalls) != 0 {
-		t.Error("AddCertBinding was called despite the signer failing first")
-	}
-}
-
-func TestProvisionTenant_ExclusiveRevokesASignedCertificateOnBindingFailure(t *testing.T) {
-	tenants := &fakeTenants{}
-	bindErr := errors.New("binding store down")
-	users := &fakeCertBindingUsers{bindErr: bindErr}
-	signer := &fakeRevokingSigner{fakeSigner: fakeSigner{cert: realCertPEM(t)}}
-
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-		TenantID:    "acme",
-		Isolation:   tenant.IsolationBarrier,
-		AdminCSRPEM: validAdminCSR(t),
-		Exclusive:   true,
-	}, Dependencies{
-		Tenants: tenants, Users: users, Roles: &fakeRoles{},
-		Signer: signer, Logger: discardLogger(),
-		TrustDomain: onboardingTrustDomain,
-	})
-	var undone *ProvisioningUndoneError
-	if !errors.As(err, &undone) {
-		t.Fatalf("err = %v, want *ProvisioningUndoneError", err)
-	}
-	if len(signer.revokeCalls) != 1 {
-		t.Fatalf("revokeCalls = %v, want the signed certificate revoked", signer.revokeCalls)
-	}
 	if len(undone.UndoFailures) != 0 {
 		t.Fatalf("UndoFailures = %v, want none", undone.UndoFailures)
 	}
+	if len(tenants.undoCalls) != 1 || tenants.undoCalls[0] != "acme" {
+		t.Errorf("tenant deleteCalls = %v, want [acme]", tenants.undoCalls)
+	}
+	if rec, err := pending.Get(ctx, "acme"); err != nil || rec != nil {
+		t.Errorf("pending.Get(acme) = %v, %v; want no record", rec, err)
+	}
+	if len(users.createCalls) != 0 || len(users.bindCalls) != 0 {
+		t.Errorf("user creates = %v, binds = %v; want none", users.createCalls, users.bindCalls)
+	}
 }
 
+// TestProvisionTenant_ExclusiveReportsAFailedUndoStep: when an undo step
+// itself fails, the error names it, and the remaining steps (the tenant
+// delete) still run.
 func TestProvisionTenant_ExclusiveReportsAFailedUndoStep(t *testing.T) {
 	tenants := &fakeTenants{}
-	bindErr := errors.New("binding store down")
-	undeleteErr := errors.New("user store also down")
-	users := &fakeCertBindingUsers{bindErr: bindErr}
-	users.deleteErr = undeleteErr
+	pinErr := errors.New("anchor store down")
+	undeleteErr := errors.New("pending store also down")
 	signer := &fakeSigner{cert: realCertPEM(t)}
 
 	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
@@ -860,11 +833,16 @@ func TestProvisionTenant_ExclusiveReportsAFailedUndoStep(t *testing.T) {
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 		Exclusive:   true,
-	}, Dependencies{
-		Tenants: tenants, Users: users, Roles: &fakeRoles{},
+	}, withPendingAdmins(Dependencies{
+		Tenants: tenants, Users: &fakeCertBindingUsers{}, Roles: &fakeRoles{},
 		Signer: signer, Logger: discardLogger(),
-		TrustDomain: onboardingTrustDomain,
-	})
+		TrustDomain:    onboardingTrustDomain,
+		BarrierAnchors: &pinDouble{err: pinErr},
+		PendingAdmins: &hookedPending{
+			KVStore:   tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()),
+			deleteErr: undeleteErr,
+		},
+	}))
 	var undone *ProvisioningUndoneError
 	if !errors.As(err, &undone) {
 		t.Fatalf("err = %v, want *ProvisioningUndoneError", err)
@@ -876,10 +854,10 @@ func TestProvisionTenant_ExclusiveReportsAFailedUndoStep(t *testing.T) {
 	if !errors.As(undone.UndoFailures[0], &stepErr) || !errors.Is(stepErr, undeleteErr) {
 		t.Fatalf("UndoFailures[0] = %v, want *UndoStepError wrapping the delete failure", undone.UndoFailures[0])
 	}
-	if !strings.Contains(stepErr.Error(), "delete tenant admin") {
+	if !strings.Contains(stepErr.Error(), "delete pending admin") {
 		t.Errorf("UndoStepError.Error() = %q, want it to name the failed step", stepErr.Error())
 	}
-	// The tenant delete still ran and succeeded despite the user delete failing.
+	// The tenant delete still ran and succeeded despite the record delete failing.
 	if len(tenants.undoCalls) != 1 {
 		t.Errorf("tenant deleteCalls = %v, want the tenant still undone", tenants.undoCalls)
 	}
@@ -910,12 +888,12 @@ func TestProvisionTenant_ExclusiveCompensatesOnAnchorRegistrationFailure(t *test
 		AdminCSRPEM:     validAdminCSR(t),
 		TrustAnchorsPEM: onboardingPEM(oneMore.cert),
 		Exclusive:       true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		TrustDomain:  onboardingTrustDomain,
 		TrustAnchors: anchors, Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		Logger: discardLogger(),
-	})
+	}))
 	var undone *ProvisioningUndoneError
 	var tooMany *trustanchor.TooManyAnchorsError
 	if !errors.As(err, &undone) || !errors.As(err, &tooMany) {
@@ -939,12 +917,12 @@ func TestProvisionTenant_ExclusiveUndoesRegisteredAnchorsOnALaterFailure(t *test
 		AdminCSRPEM:     validAdminCSR(t),
 		TrustAnchorsPEM: onboardingPEM(root.cert),
 		Exclusive:       true,
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		TrustDomain:  onboardingTrustDomain,
 		TrustAnchors: anchors, Signer: &fakeSignerErr{err: signerErr}, Binder: &fakeBinder{},
 		Logger: discardLogger(),
-	})
+	}))
 	var undone *ProvisioningUndoneError
 	if !errors.As(err, &undone) {
 		t.Fatalf("err = %v, want *ProvisioningUndoneError", err)
@@ -1030,34 +1008,6 @@ func TestProvisionTenant_BarrierIsolation_SignsWithThePendingAdminSigner(t *test
 	}
 	if !bytes.Equal(result.AdminCertPEM, cluster.cert) {
 		t.Error("result.AdminCertPEM is not the certificate PendingAdminSigner issued")
-	}
-}
-
-// TestProvisionTenant_PrefixIsolation_SignsWithSigner: a tenant whose
-// identity records are not behind its own barrier creates its admin at once,
-// and its CSR goes to Signer even when a PendingAdminSigner is composed.
-func TestProvisionTenant_PrefixIsolation_SignsWithSigner(t *testing.T) {
-	keyB := &fakeSigner{cert: realCertPEM(t)}
-	cluster := &fakeSigner{cert: realCertPEM(t)}
-
-	_, err := ProvisionTenant(context.Background(), TenantProvisionConfig{AdminUsername: "admin",
-		TenantID:    "acme",
-		Isolation:   tenant.IsolationBarrier,
-		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
-		Tenants: &fakeTenants{}, Users: &fakeUsers{}, Roles: &fakeRoles{},
-		Signer: keyB, PendingAdminSigner: cluster, Binder: &fakeBinder{},
-		TrustDomain: onboardingTrustDomain,
-		Logger:      discardLogger(),
-	})
-	if err != nil {
-		t.Fatalf("ProvisionTenant: %v", err)
-	}
-	if n := keyB.called.Load(); n != 1 {
-		t.Errorf("Signer called %d times, want 1", n)
-	}
-	if n := cluster.called.Load(); n != 0 {
-		t.Errorf("PendingAdminSigner called %d times, want 0", n)
 	}
 }
 

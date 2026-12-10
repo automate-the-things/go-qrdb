@@ -11,7 +11,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
-	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // watchedTenants is a real tenant service (it runs a first-admin binder and
@@ -24,10 +23,9 @@ type watchedTenants struct {
 
 func newWatchedTenants(t *testing.T) *watchedTenants {
 	t.Helper()
-	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), discardLogger())
-	if err != nil {
-		t.Fatalf("NewKVTenantService: %v", err)
-	}
+	// A barrier tenant (the default type) needs the seal subsystem: the
+	// service is a real one over a real, initialized system barrier.
+	svc, _ := tenanttest.Service(t)
 	return &watchedTenants{TenantServicer: svc}
 }
 
@@ -42,27 +40,6 @@ func (w *watchedTenants) UndoCreateTenant(ctx context.Context, id string) error 
 	return w.TenantServicer.(interface {
 		UndoCreateTenant(context.Context, string) error
 	}).UndoCreateTenant(ctx, id)
-}
-
-// hookedUsers is fakeUsers with a hook on each create and delete.
-type hookedUsers struct {
-	*fakeUsers
-	onCreate func(ctx context.Context)
-	onDelete func(ctx context.Context)
-}
-
-func (h *hookedUsers) CreateUser(ctx context.Context, req *user.CreateUserRequest) (*user.User, error) {
-	if h.onCreate != nil {
-		h.onCreate(ctx)
-	}
-	return h.fakeUsers.CreateUser(ctx, req)
-}
-
-func (h *hookedUsers) DeleteUser(ctx context.Context, id uint64) error {
-	if h.onDelete != nil {
-		h.onDelete(ctx)
-	}
-	return h.fakeUsers.DeleteUser(ctx, id)
 }
 
 // hookedPins is pinDouble with a hook on each pin.
@@ -102,12 +79,30 @@ func TestProvisionTenant_RefusesEmptyAdminUsername(t *testing.T) {
 	}
 }
 
+// hookedPending is a real pending-admin store with a hook on each delete,
+// and a delete that fails with deleteErr when it is set.
+type hookedPending struct {
+	*tenantadmin.KVStore
+	onDelete  func(ctx context.Context)
+	deleteErr error
+}
+
+func (h *hookedPending) Delete(ctx context.Context, tenantID string, read *tenantadmin.Pending) (bool, error) {
+	if h.onDelete != nil {
+		h.onDelete(ctx)
+	}
+	if h.deleteErr != nil {
+		return false, h.deleteErr
+	}
+	return h.KVStore.Delete(ctx, tenantID, read)
+}
+
 func TestProvisionTenant_NonExclusiveFreshCreateUndoneOnAdminFailure(t *testing.T) {
 	ctx := context.Background()
 	tenants := newWatchedTenants(t)
-	bindRefused := errors.New("binding refused")
+	pinRefused := errors.New("pin refused")
 	var deletes, recordAtDelete int
-	users := &hookedUsers{fakeUsers: &fakeUsers{}, onDelete: func(ctx context.Context) {
+	pending := &hookedPending{KVStore: tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()), onDelete: func(ctx context.Context) {
 		deletes++
 		if _, err := tenants.GetTenant(ctx, "acme"); err == nil {
 			recordAtDelete++
@@ -118,49 +113,53 @@ func TestProvisionTenant_NonExclusiveFreshCreateUndoneOnAdminFailure(t *testing.
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
-		Tenants: tenants, Users: users, Roles: &fakeRoles{},
-		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{err: bindRefused},
+	}, withPendingAdmins(Dependencies{
+		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		PendingAdmins: pending, BarrierAnchors: &pinDouble{err: pinRefused},
 		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var undone *ProvisioningUndoneError
 	if !errors.As(err, &undone) {
 		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError", err)
 	}
-	if !errors.Is(err, bindRefused) {
-		t.Errorf("ProvisionTenant = %v, want it to wrap the binding failure", err)
+	if !errors.Is(err, pinRefused) {
+		t.Errorf("ProvisionTenant = %v, want it to wrap the pin failure", err)
 	}
 	if len(undone.UndoFailures) != 0 {
 		t.Errorf("UndoFailures = %v, want none", undone.UndoFailures)
 	}
 	if deletes != 1 || recordAtDelete != 1 {
-		t.Errorf("admin deletes = %d (record present at %d); want 1, before the record is undone", deletes, recordAtDelete)
+		t.Errorf("pending admin deletes = %d (record present at %d); want 1, before the record is undone", deletes, recordAtDelete)
+	}
+	if rec, _ := pending.Get(ctx, "acme"); rec != nil {
+		t.Error("the pending admin outlived the failed provisioning")
 	}
 	if _, err := tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
 		t.Errorf("GetTenant after the failed provisioning = %v, want ErrTenantNotFound", err)
 	}
 }
 
-// cancellingBinder cancels the caller's request and then refuses the
-// binding: the binder fails after the request is gone.
-type cancellingBinder struct {
+// cancellingPins cancels the caller's request and then refuses the pin:
+// the admin step fails after the request is gone.
+type cancellingPins struct {
 	cancel context.CancelFunc
 	err    error
 }
 
-func (b *cancellingBinder) BindAdminCert(context.Context, string, uint64, string) error {
-	b.cancel()
-	return b.err
+func (p *cancellingPins) PinFirstAdmin(context.Context, clusterseal.Barrier, string) error {
+	p.cancel()
+	return p.err
 }
 
 func TestProvisionTenant_CancelledRequestUndoesCredentialsAndRecord(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	tenants := newWatchedTenants(t)
-	bindRefused := errors.New("binding refused")
+	pinRefused := errors.New("pin refused")
 	var deletes int
 	var deleteCtxErr error
-	users := &hookedUsers{fakeUsers: &fakeUsers{}, onDelete: func(ctx context.Context) {
+	pending := &hookedPending{KVStore: tenantadmin.NewKVStore(kvstore.NewMemoryKVStore()), onDelete: func(ctx context.Context) {
 		deletes++
 		deleteCtxErr = ctx.Err()
 	}}
@@ -169,13 +168,14 @@ func TestProvisionTenant_CancelledRequestUndoesCredentialsAndRecord(t *testing.T
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
-		Tenants: tenants, Users: users, Roles: &fakeRoles{},
-		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &cancellingBinder{cancel: cancel, err: bindRefused},
+	}, withPendingAdmins(Dependencies{
+		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
+		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
+		PendingAdmins: pending, BarrierAnchors: &cancellingPins{cancel: cancel, err: pinRefused},
 		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	if ctx.Err() == nil {
-		t.Fatal("the caller's context is live after the binder failed; the test does not exercise a cancelled request")
+		t.Fatal("the caller's context is live after the pin failed; the test does not exercise a cancelled request")
 	}
 	var undone *ProvisioningUndoneError
 	if !errors.As(err, &undone) {
@@ -185,52 +185,10 @@ func TestProvisionTenant_CancelledRequestUndoesCredentialsAndRecord(t *testing.T
 		t.Errorf("UndoFailures = %v, want none", undone.UndoFailures)
 	}
 	if deletes != 1 || deleteCtxErr != nil {
-		t.Errorf("admin deletes = %d on a context with err %v; want 1 on a live context", deletes, deleteCtxErr)
+		t.Errorf("pending admin deletes = %d on a context with err %v; want 1 on a live context", deletes, deleteCtxErr)
 	}
 	if _, err := tenants.GetTenant(context.Background(), "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
 		t.Errorf("GetTenant after the cancelled provisioning = %v, want ErrTenantNotFound", err)
-	}
-}
-
-func TestProvisionTenant_PrefixAdminBoundBeforeReturn(t *testing.T) {
-	// The caller is in the system tenant and holds no grant in the new one.
-	ctx := tenant.WithTenantID(context.Background(), "system")
-	tenants := newWatchedTenants(t)
-	var createdIn string
-	createdInsideCreate := false
-	users := &hookedUsers{fakeUsers: &fakeUsers{}, onCreate: func(ctx context.Context) {
-		createdIn = tenant.FromContext(ctx)
-		createdInsideCreate = !tenants.returned
-	}}
-	binder := &fakeBinder{}
-
-	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
-		TenantID:    "acme",
-		Isolation:   tenant.IsolationBarrier,
-		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
-		Tenants: tenants, Users: users, Roles: &fakeRoles{},
-		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: binder,
-		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
-	})
-	if err != nil {
-		t.Fatalf("ProvisionTenant: %v", err)
-	}
-	if !createdInsideCreate {
-		t.Error("the admin was created after CreateTenant returned, want inside the create")
-	}
-	if createdIn != "acme" {
-		t.Errorf("admin created in tenant %q, want acme", createdIn)
-	}
-	if binder.calls != 1 || result.AdminCertThumbprint == "" || binder.thumbprint != result.AdminCertThumbprint {
-		t.Errorf("certificate binds = %d (thumbprint %q, result %q), want the admin's bound once",
-			binder.calls, binder.thumbprint, result.AdminCertThumbprint)
-	}
-	if result.AdminUserID == 0 {
-		t.Error("AdminUserID = 0, want the bound admin")
-	}
-	if got := tenant.FromContext(ctx); got != "system" {
-		t.Errorf("caller's context now in tenant %q", got)
 	}
 }
 
@@ -249,7 +207,7 @@ func TestProvisionTenant_BehindBarrierRecordsPendingAndPinAtCreate(t *testing.T)
 
 	result, err := ProvisionTenant(ctx, TenantProvisionConfig{AdminUsername: "admin",
 		TenantID:    "acme",
-		Isolation:   tenant.IsolationVolume,
+		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}, Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
@@ -280,10 +238,11 @@ func TestProvisionTenant_BehindBarrierRecordsPendingAndPinAtCreate(t *testing.T)
 func TestProvisionTenant_ExistingTenantConverges(t *testing.T) {
 	ctx := context.Background()
 	tenants := newWatchedTenants(t)
-	createdInsideCreate := false
-	users := &hookedUsers{fakeUsers: &fakeUsers{}, onCreate: func(context.Context) {
-		createdInsideCreate = !tenants.returned
+	pinnedInsideCreate := false
+	pins := &hookedPins{pinDouble: &pinDouble{}, onPin: func(context.Context) {
+		pinnedInsideCreate = !tenants.returned
 	}}
+	users := &fakeUsers{}
 	roles := &fakeRoles{}
 	signer := &fakeSigner{cert: realCertPEM(t)}
 	cfg := TenantProvisionConfig{AdminUsername: "admin",
@@ -291,17 +250,17 @@ func TestProvisionTenant_ExistingTenantConverges(t *testing.T) {
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
 	}
-	deps := Dependencies{
+	deps := withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: roles,
-		Signer: signer, Binder: &fakeBinder{},
+		Signer: signer, Binder: &fakeBinder{}, BarrierAnchors: pins,
 		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
-	}
+	})
 
 	if _, err := ProvisionTenant(ctx, cfg, deps); err != nil {
 		t.Fatalf("first ProvisionTenant: %v", err)
 	}
-	if !createdInsideCreate {
-		t.Fatal("the fresh create did not bind its admin inside the create")
+	if !pinnedInsideCreate {
+		t.Fatal("the fresh create did not pin its admin inside the create")
 	}
 
 	// The re-run finds the tenant and its admin, and converges.
@@ -360,11 +319,11 @@ func TestProvisionTenant_TenantsIgnoringBinderRefusedAndUndone(t *testing.T) {
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: users, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	var undone *ProvisioningUndoneError
 	if !errors.As(err, &undone) {
 		t.Fatalf("ProvisionTenant = %v, want *ProvisioningUndoneError", err)
@@ -422,11 +381,11 @@ func TestProvisionTenant_CancelledRequestUndoesUnboundRecordOnLiveContext(t *tes
 		TenantID:    "acme",
 		Isolation:   tenant.IsolationBarrier,
 		AdminCSRPEM: validAdminCSR(t),
-	}, Dependencies{
+	}, withPendingAdmins(Dependencies{
 		Tenants: tenants, Users: &fakeUsers{}, Roles: &fakeRoles{},
 		Signer: &fakeSigner{cert: realCertPEM(t)}, Binder: &fakeBinder{},
 		Logger: discardLogger(), TrustDomain: onboardingTrustDomain,
-	})
+	}))
 	if ctx.Err() == nil {
 		t.Fatal("the caller's context is live after the create; the test does not exercise a cancelled request")
 	}
