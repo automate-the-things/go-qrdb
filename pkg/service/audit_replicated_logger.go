@@ -19,9 +19,11 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -52,6 +54,66 @@ var ungatedHostAppliesAuditInstance = false
 
 type ReplicatedLogger struct {
 	resolver AuditShardResolver
+	// homes serves a tenant's audit instance where no group does
+	// (SetAuditHomeStores); nil leaves such a tenant refused.
+	homes atomic.Pointer[auditHomeStoresRef]
+}
+
+// AuditHomeStores serves a tenant's audit instance from the tenant's own
+// store on a node where no home group serves the tenant: a standalone
+// node, whose isolated tenant keeps its audit chain in its barrier log store
+// (row #1729: no tenant's audit chain lives on the system shard). The
+// qrdb_vlog log service implements it over the one store it reads the
+// tenant's audit log from, so the logger and the log service write and read
+// a single chain.
+type AuditHomeStores interface {
+	// ProposeAudit applies cmd, an encoded verifiable-log audit append, to
+	// tenantID's audit instance in its home store.
+	ProposeAudit(ctx context.Context, tenantID string, cmd []byte) (sm.Result, error)
+	// ReadAudit answers an audit.QueryRequest or audit.VerifyRequest from
+	// tenantID's audit instance in its home store.
+	ReadAudit(ctx context.Context, tenantID string, req interface{}) (interface{}, error)
+}
+
+type auditHomeStoresRef struct{ stores AuditHomeStores }
+
+// SetAuditHomeStores attaches the home stores that serve a tenant's audit
+// instance when the resolver finds no home group for it (it answers
+// *BarrierStoreUnavailableError). A nil homes detaches them.
+func (l *ReplicatedLogger) SetAuditHomeStores(homes AuditHomeStores) {
+	if homes == nil {
+		l.homes.Store(nil)
+		return
+	}
+	l.homes.Store(&auditHomeStoresRef{stores: homes})
+}
+
+// homeStores turns a resolver error into the attached home stores when the
+// error says no group serves the tenant on this node and stores are attached;
+// otherwise it returns err. A nil err returns nil, nil: a group serves the
+// tenant.
+func (l *ReplicatedLogger) homeStores(err error) (AuditHomeStores, error) {
+	if err == nil {
+		return nil, nil
+	}
+	var unavailable *BarrierStoreUnavailableError
+	if ref := l.homes.Load(); ref != nil && errors.As(err, &unavailable) {
+		return ref.stores, nil
+	}
+	return nil, err
+}
+
+// proposeAudit applies cmd to target's audit instance: in its home store when
+// home is set, otherwise as a proposal to shardID on host.
+func proposeAudit(ctx context.Context, home AuditHomeStores, target string, host Host, shardID uint64, cmd []byte) (sm.Result, error) {
+	if home != nil {
+		return home.ProposeAudit(ctx, target, cmd)
+	}
+	result, err := propose(ctx, host, shardID, cmd)
+	if err != nil {
+		return sm.Result{}, translateProposeError(err)
+	}
+	return result, nil
 }
 
 // Compile-time interface check.
@@ -87,10 +149,15 @@ func routingTenant(tenantID string) string {
 func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error {
 	target := routingTenant(ev.TenantID)
 	host, shardID, err := l.resolver.ResolveAuditShard(ctx, target)
+	home, err := l.homeStores(err)
 	if err != nil {
 		return err
 	}
 	gated, isGated := host.(FeatureGatedHost)
+	if home != nil {
+		// A tenant's home store is this process's own: it gates nothing.
+		isGated = false
+	}
 	if isGated && !gated.FeatureEnabled(shardID, featuregate.AuditAppend) {
 		return &AuditFeatureNotActiveError{TenantID: target, ShardID: shardID}
 	}
@@ -108,7 +175,9 @@ func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error 
 	// carries the verifiable-log feature (ungatedHostAppliesAuditInstance);
 	// a build without it keeps OpAuditAppend.
 	var cmd []byte
-	instance := ungatedHostAppliesAuditInstance
+	// A home store holds only the audit instance (it applies verifiable-log
+	// commands alone), so its trail is always the instance.
+	instance := ungatedHostAppliesAuditInstance || home != nil
 	if isGated {
 		instance = gated.FeatureEnabled(shardID, featuregate.VerifiableLogAudit)
 	}
@@ -124,9 +193,9 @@ func (l *ReplicatedLogger) Emit(ctx context.Context, ev audit.AuditEvent) error 
 	if err != nil {
 		return &EncodeRequestError{Err: err}
 	}
-	result, err := propose(ctx, host, shardID, cmd)
+	result, err := proposeAudit(ctx, home, target, host, shardID, cmd)
 	if err != nil {
-		return translateProposeError(err)
+		return err
 	}
 	if _, _, msg, refused := protocol.DecodeLogRefusal(result.Data); refused {
 		return &ProposeError{Err: &AuditInstanceRefusedError{TenantID: target, Reason: msg}}
@@ -154,17 +223,23 @@ func (l *ReplicatedLogger) EmitOnce(ctx context.Context, ev audit.AuditEvent, at
 	}
 	target := routingTenant(ev.TenantID)
 	host, shardID, err := l.resolver.ResolveAuditShard(ctx, target)
+	home, err := l.homeStores(err)
 	if err != nil {
 		return false, err
 	}
 	gated, isGated := host.(FeatureGatedHost)
+	if home != nil {
+		// A home store holds only the audit instance, which applies the
+		// keyed append itself: no single-writer emulation, no gate.
+		isGated = false
+	}
 	if isGated {
 		for _, f := range []feature.Feature{featuregate.AuditAppend, featuregate.VerifiableLogAudit, featuregate.VerifiableLogAuditOnce} {
 			if !gated.FeatureEnabled(shardID, f) {
 				return false, &AuditFeatureNotActiveError{TenantID: target, ShardID: shardID}
 			}
 		}
-	} else if !ungatedHostAppliesAuditInstance {
+	} else if home == nil && !ungatedHostAppliesAuditInstance {
 		return l.emitOnceSingleWriter(ctx, ev, attr)
 	}
 	if ev.Timestamp.IsZero() {
@@ -178,9 +253,9 @@ func (l *ReplicatedLogger) EmitOnce(ctx context.Context, ev audit.AuditEvent, at
 	if err != nil {
 		return false, &EncodeRequestError{Err: err}
 	}
-	result, err := propose(ctx, host, shardID, cmd)
+	result, err := proposeAudit(ctx, home, target, host, shardID, cmd)
 	if err != nil {
-		return false, translateProposeError(err)
+		return false, err
 	}
 	if _, _, msg, refused := protocol.DecodeLogRefusal(result.Data); refused {
 		return false, &ProposeError{Err: &AuditInstanceRefusedError{TenantID: target, Reason: msg}}
@@ -229,13 +304,9 @@ func (l *ReplicatedLogger) emitOnceSingleWriter(ctx context.Context, ev audit.Au
 // resolves and reads exactly the tenant f names.
 func (l *ReplicatedLogger) Query(ctx context.Context, f audit.Filter) (*audit.Page, error) {
 	target := routingTenant(f.TenantID)
-	host, shardID, err := l.resolver.ResolveAuditShard(ctx, target)
+	result, err := l.readAudit(ctx, target, audit.QueryRequest{TenantID: target, Filter: f})
 	if err != nil {
 		return nil, err
-	}
-	result, err := host.SyncRead(ctx, shardID, audit.QueryRequest{TenantID: target, Filter: f})
-	if err != nil {
-		return nil, l.translateReadError(err)
 	}
 	page, ok := result.(*audit.Page)
 	if !ok {
@@ -250,19 +321,33 @@ func (l *ReplicatedLogger) Query(ctx context.Context, f audit.Filter) (*audit.Pa
 // check, exposed to auditors on the same transports as Query.
 func (l *ReplicatedLogger) VerifyTenantChain(ctx context.Context, tenantID string) (*audit.ChainContinuityReport, error) {
 	target := routingTenant(tenantID)
-	host, shardID, err := l.resolver.ResolveAuditShard(ctx, target)
+	result, err := l.readAudit(ctx, target, audit.VerifyRequest{TenantID: target})
 	if err != nil {
 		return nil, err
-	}
-	result, err := host.SyncRead(ctx, shardID, audit.VerifyRequest{TenantID: target})
-	if err != nil {
-		return nil, l.translateReadError(err)
 	}
 	report, ok := result.(*audit.ChainContinuityReport)
 	if !ok {
 		return nil, &unexpectedResultTypeError{}
 	}
 	return report, nil
+}
+
+// readAudit answers req for target from the group the resolver names, or
+// from target's home store when no group serves it on this node.
+func (l *ReplicatedLogger) readAudit(ctx context.Context, target string, req interface{}) (interface{}, error) {
+	host, shardID, err := l.resolver.ResolveAuditShard(ctx, target)
+	home, err := l.homeStores(err)
+	if err != nil {
+		return nil, err
+	}
+	if home != nil {
+		return home.ReadAudit(ctx, target, req)
+	}
+	result, err := host.SyncRead(ctx, shardID, req)
+	if err != nil {
+		return nil, l.translateReadError(err)
+	}
+	return result, nil
 }
 
 // Close implements audit.AuditLogger. ReplicatedLogger owns no resource of

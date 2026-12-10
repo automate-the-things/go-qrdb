@@ -945,8 +945,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
 	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
+	replicatedAudit := service.NewReplicatedLogger(auditResolver)
 	n.ReplicatedAudit = service.NewOptInAuditLogger(
-		service.NewReplicatedLogger(auditResolver),
+		replicatedAudit,
 		&nodeAuditEntitlementLookup{node: n},
 		infra.ReplicatedAuditPlatformEnabled,
 	)
@@ -1171,6 +1172,13 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		return nil, err
 	}
 	n.Log = logSvc
+	// On a node no home group serves an isolated tenant on (standalone),
+	// the tenant's audit chain lives in its barrier log store: the
+	// replicated audit logger writes and reads it through the log service,
+	// the one owner of that store, so both see a single chain.
+	if homes, ok := logSvc.(service.AuditHomeStores); ok {
+		replicatedAudit.SetAuditHomeStores(homes)
+	}
 
 	// Replicated placement table (Phase 4c) over the shared system KV, plus the
 	// load-aware scheduler over the live cluster topology (host roster +

@@ -142,13 +142,18 @@ func (r *logRoute) barrierDatabase(id vlog.LogID) bool {
 	return err == nil && db.BarrierEnabled()
 }
 
-// auditGroup returns the group the replicated audit logger writes tenantID's
+// auditGroup returns the target the replicated audit logger writes tenantID's
 // audit trail to. The reserved system database, the audit instance's home,
 // is read and written there, so the audit reader and writer always use one
-// group: for a barrier tenant that is the system shard, as on main.
+// target: an isolated tenant's home group, or, on a node no home group
+// serves it on (a standalone node), its barrier log store (auditHome).
 func (r *logRoute) auditGroup(ctx context.Context, tenantID string) (logTarget, error) {
 	host, shardID, err := r.audit.ResolveAuditShard(ctx, tenantID)
 	if err != nil {
+		var unavailable *BarrierStoreUnavailableError
+		if src, ok := r.audit.(LogBarrierStoreSource); ok && errors.As(err, &unavailable) {
+			return r.barrierStore(ctx, src, tenantID)
+		}
 		return nil, err
 	}
 	return raftTarget{host: host, shardID: shardID}, nil
@@ -198,6 +203,48 @@ func (r *logRoute) barrierStore(ctx context.Context, src LogBarrierStoreSource, 
 	}
 	r.barriers[tenantID] = s
 	return s, nil
+}
+
+// auditHome returns the barrier log store holding tenantID's audit instance
+// on a node no home group serves it on: the store auditGroup routes the
+// audit log to, so the replicated audit logger (AuditHomeStores) and the log
+// service share one chain and one writer lock.
+func (r *logRoute) auditHome(ctx context.Context, tenantID string) (*barrierLogStore, error) {
+	src, ok := r.audit.(LogBarrierStoreSource)
+	if !ok {
+		return nil, &BarrierStoreUnavailableError{TenantID: tenantID}
+	}
+	target, err := r.barrierStore(ctx, src, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	store, ok := target.(*barrierLogStore)
+	if !ok {
+		return nil, &BarrierStoreUnavailableError{TenantID: tenantID}
+	}
+	return store, nil
+}
+
+var _ AuditHomeStores = (*logService)(nil)
+
+// ProposeAudit implements AuditHomeStores: cmd is applied to tenantID's
+// audit instance in its barrier log store.
+func (s *logService) ProposeAudit(ctx context.Context, tenantID string, cmd []byte) (sm.Result, error) {
+	store, err := s.route.auditHome(ctx, tenantID)
+	if err != nil {
+		return sm.Result{}, err
+	}
+	return store.propose(ctx, cmd)
+}
+
+// ReadAudit implements AuditHomeStores: req is answered from tenantID's
+// audit instance in its barrier log store.
+func (s *logService) ReadAudit(ctx context.Context, tenantID string, req interface{}) (interface{}, error) {
+	store, err := s.route.auditHome(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return store.auditRead(ctx, req)
 }
 
 // logRoute resolves where a log in tenantID's database is applied and read:
