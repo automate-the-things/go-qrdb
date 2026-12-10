@@ -158,8 +158,8 @@ type Placement struct {
 	// Replicas lists the placed voting replicas, one per distinct node.
 	Replicas []Replica `json:"replicas"`
 
-	// DedicatedWAL records that the database opted into a per-tenant-KEY WAL
-	// (4d Option C): every replica must write this shard's Raft log to a
+	// DedicatedWAL records that the database is on a per-tenant-KEY WAL, as
+	// every raft-backend database is (row 1729): every replica must write this shard's Raft log to a
 	// dedicated WAL store barrier-encrypted under the owning tenant's barrier,
 	// rather than the shared system-barrier WAL. It is carried in the replicated
 	// placement table so follower replicas materialized by the reconciler honor

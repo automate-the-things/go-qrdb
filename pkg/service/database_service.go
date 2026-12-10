@@ -2215,7 +2215,7 @@ func (s *DatabaseService) persistPlacement(ctx context.Context, tenantID string,
 	if err != nil {
 		return nil, err
 	}
-	// Propagate the per-tenant-KEY WAL opt-in to every replica via the
+	// Record the per-tenant-KEY WAL for every replica in the
 	// replicated placement table so followers materialized by the reconciler
 	// route this shard's Raft log to a tenant-barrier-encrypted dedicated WAL.
 	plan.DedicatedWAL = info.DedicatedWAL

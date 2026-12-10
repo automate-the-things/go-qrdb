@@ -525,9 +525,8 @@ func TestServices_PlacementMemberStart_JoinFlagFromReplicaState(t *testing.T) {
 	}
 }
 
-// TestPlacementInfoSource_DedicatedWAL verifies the per-tenant-KEY WAL opt-in is
-// read from the replicated placement entry, and falls back to the meta source
-// when no placement entry exists.
+// TestPlacementInfoSource_DedicatedWAL verifies a shard whose placement entry
+// was written without the DedicatedWAL flag still starts on its tenant-key WAL.
 func TestPlacementInfoSource_DedicatedWAL(t *testing.T) {
 	store := newPlacementStore(t)
 	ctx := context.Background()
