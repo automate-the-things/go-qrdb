@@ -12,6 +12,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
@@ -212,6 +213,31 @@ func TestNode_ApplyFirstBootSeed(t *testing.T) {
 			after, err = ledger.Get(ctx, seed.LedgerKey)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
+		})
+	}
+}
+
+// A cluster initialised without a seed, which already serves a tenant,
+// refuses a seed with a typed error and no write, standalone and raft.
+func TestNode_ApplyFirstBootSeed_RefusedOnClusterInitialisedWithoutOne(t *testing.T) {
+	for _, mode := range seedTestNodes() {
+		t.Run(mode.name, func(t *testing.T) {
+			ctx := context.Background()
+			n := mode.boot(ctx, t)
+			t.Cleanup(func() { _ = n.Close() })
+			_, csrPEM, err := certtest.NewCSR("carol")
+			require.NoError(t, err)
+			_, err = n.Services().TenantOnboarding.OnboardTenant(ctx, &service.OnboardTenantRequest{
+				ID: "initech", Name: "Initech", AdminUsername: "carol", AdminCSRPEM: csrPEM,
+			})
+			require.NoError(t, err)
+
+			s := newSeedSigner(t)
+			_, err = n.ApplyFirstBootSeed(ctx, s.seal(t, nodeSeedDoc(t)), SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy})
+			var initialised *seed.ClusterInitialisedError
+			require.ErrorAs(t, err, &initialised)
+			require.Equal(t, []string{"initech"}, initialised.Tenants)
+			requireNoSeedWrite(ctx, t, n, "acme", "globex")
 		})
 	}
 }

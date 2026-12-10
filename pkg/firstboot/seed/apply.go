@@ -3,6 +3,7 @@ package seed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -18,6 +19,16 @@ type Ledger interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Put(ctx context.Context, key string, value []byte) error
 	Delete(ctx context.Context, key string) error
+}
+
+// Initialised is implemented by a Target that can tell whether the cluster
+// was initialised without a seed. Apply asks it only when it takes a fresh
+// claim, and refuses the seed with ClusterInitialisedError when it names
+// any tenant.
+type Initialised interface {
+	// InitialisedTenants returns the tenants the cluster already serves,
+	// other than the system tenant.
+	InitialisedTenants(ctx context.Context) ([]string, error)
 }
 
 // ItemKind names what a seed item creates.
@@ -140,6 +151,17 @@ func Apply(ctx context.Context, s *Seed, ledger Ledger, target Target, holder st
 			return nil, &SeedInProgressError{Digest: s.Digest, Holder: existing.Holder}
 		}
 		rec = existing
+	} else if init, ok := target.(Initialised); ok {
+		tenants, err := init.InitialisedTenants(ctx)
+		if err == nil && len(tenants) > 0 {
+			err = &ClusterInitialisedError{Tenants: tenants}
+		}
+		if err != nil {
+			if derr := ledger.Delete(ctx, LedgerKey); derr != nil {
+				return nil, &LedgerError{Op: "release", Cause: errors.Join(err, derr)}
+			}
+			return nil, err
+		}
 	}
 	a := &applier{ledger: ledger, target: target, rec: rec, prior: map[Item]string{}}
 	for _, e := range rec.Journal {
