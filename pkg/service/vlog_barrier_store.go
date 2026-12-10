@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -192,6 +193,48 @@ func (s *barrierLogStore) read(ctx context.Context, req vlog.Request) (interface
 	v, err := readLog(barrierKVReader{ctx: ctx, kv: s.kv}, req, isSealedError)
 	if err != nil {
 		return nil, s.translateStoreError(err)
+	}
+	return v, nil
+}
+
+// auditRead answers an audit.QueryRequest or audit.VerifyRequest from the
+// tenant's audit instance in this store, as a group's state machine answers
+// them from its own (pkg/audit Chain over the store's reader).
+func (s *barrierLogStore) auditRead(ctx context.Context, req interface{}) (interface{}, error) {
+	release, err := s.admitOp()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sealed() {
+		return nil, tenant.ErrTenantSealed
+	}
+	if err := s.replaced(ctx); err != nil {
+		return nil, err
+	}
+	r := barrierKVReader{ctx: ctx, kv: s.kv}
+	if s.logs.chain == nil {
+		if err := s.logs.restore(r); err != nil {
+			return nil, s.translateStoreError(err)
+		}
+	}
+	chain := audit.ChainOn(s.logs.chain)
+	var v interface{}
+	switch q := req.(type) {
+	case audit.QueryRequest:
+		v, err = chain.Query(r, q.TenantID, q.Filter)
+	case audit.VerifyRequest:
+		v, err = chain.Verify(r, q.TenantID)
+	default:
+		return nil, &unexpectedResultTypeError{}
+	}
+	if err != nil {
+		if isSealedError(err) {
+			return nil, s.translateStoreError(err)
+		}
+		return nil, &ReadError{Err: err}
 	}
 	return v, nil
 }
