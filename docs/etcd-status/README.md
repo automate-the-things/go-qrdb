@@ -9,4 +9,4 @@ The etcd listener's `Status` RPC reports real values, so a client that detects e
 
 ## Acceptance
 
-The etcd `Status` RPC reports the implemented etcd API version, the database size, and the Raft term and index of the group serving the database.
+The etcd `Status` RPC reports an etcd server version at or above the minimum the supported Kubernetes minors require (one named constant), the database size, the serving group's Raft term and applied index, and the group's actual leader; `MemberList` reports the serving group's members. Proved with the upstream etcd client in the integration suite.

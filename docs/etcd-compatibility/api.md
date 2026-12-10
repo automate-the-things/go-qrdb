@@ -33,7 +33,7 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 | `KV` | `Range` | `MVCCKVService.Range` / `GetRevision` | `kv:range` |
 | `KV` | `Put` | `MVCCKVService.PutWithLease` | `kv:put` |
 | `KV` | `DeleteRange` | `MVCCKVService.Delete` | `kv:delete` |
-| `KV` | `Txn` | compares through `MVCCKVService.GetRevision`, then the chosen branch's ops as above; `Unimplemented` when the database has no `TransactionService` | `transaction:execute` |
+| `KV` | `Txn` | compares through `MVCCKVService.GetRevision`, then the chosen branch's ops as above, as separate operations, with an absent key failing every compare, until the SPEC row etcd-txn makes the `Txn` one atomic entry; `Unimplemented` when the database has no `TransactionService` | `transaction:execute` |
 | `KV` | `Compact` | `MVCCKVService.Compact` (this database only) | `mvcc:compact` |
 | `Watch` | `Watch` | `WatchService.Watch` / `WatchPrefix` | `watch:watch_prefix` |
 | `Lease` | `LeaseGrant` | `LeaseService.Grant` | `lease:grant` |
@@ -46,8 +46,9 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 | `Maintenance` | `Alarm` | — | `admin:status`; returns no alarms |
 | every other RPC — `KV.RangeStream`, `Auth.*`, member changes, `Defragment`, `Snapshot`, `Hash`, `HashKV`, `MoveLeader`, `Downgrade` | | — | **refused** with `PERMISSION_DENIED` (`etcd.MethodNotAllowedError`) before any handler runs |
 
-A long range read uses `Range` with `RangeRequest.limit` and the returned
-`more` flag.
+A long range read pages with `Range` and `RangeRequest.limit`, continuing from
+the last key returned. The `more` flag is served by the SPEC row
+etcd-range-delete.
 
 ## Key namespacing
 

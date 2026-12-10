@@ -9,4 +9,4 @@ The read and write RPCs of the etcd listener ([etcd-compatibility/](../etcd-comp
 
 ## Acceptance
 
-Through the etcd listener, `Range` answers at the revision it read, honours `revision`, `limit` with `more` and `count`, and `serializable`; `DeleteRange` is one entry at one revision; `Put` returns `prev_kv` from the same entry.
+Through the etcd listener, `Range` answers header, keys, `count` and `more` from one read at one revision; honours `revision` on the single-key path, `limit`, `sort_order`, `sort_target` and the minimum and maximum mod-revision and create-revision bounds; serves `serializable` from the local replica; answers a compacted revision with etcd's compacted error and a revision ahead of the store with etcd's future-revision error. `RangeStream` answers `Unimplemented`, so a client falls back to paging. `DeleteRange` is one entry at one revision and reports the keys actually deleted (0 for an absent key). `Put` returns `prev_kv` from its own entry and honours `ignore_value` and `ignore_lease`. Proved with the upstream etcd client in the integration suite.

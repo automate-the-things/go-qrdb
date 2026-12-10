@@ -9,4 +9,4 @@ The etcd listener's `Watch` serves the options a watch-cache client depends on: 
 
 ## Acceptance
 
-An etcd watch honours `range_end`, `prev_kv`, filters, progress requests and `start_revision` replay, with all events of one revision in one response; a lease expiry emits delete events.
+An etcd watch from a revision honours `range_end` as a range, require-leader, `prev_kv`, `filters`, `fragment` and `progress_notify`, and replays from `start_revision` in revision order with every event of a revision in one response. A `ProgressRequest` is answered with the current revision, and no progress notification carries a revision ahead of the events already delivered on that watch. `Created` and `Canceled` carry the current revision. A watch on a compacted revision is cancelled with the compact revision. A lease expiry reaches an etcd watch as delete events with `prev_kv`. Proved with the upstream etcd client in the integration suite.
