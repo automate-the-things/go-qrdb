@@ -1586,6 +1586,10 @@ let authFactorSetVersion = 0;
               rebalance: raft,
               timeSeries: false,
               vector: false,
+              fts: false,
+              // The stateless RAGBinding below answers, so the mocked
+              // server advertises RAG; rag.spec.ts overrides it to false.
+              rag: true,
             };
           },
           // NodeCompaction and SetNodeCompaction mirror AdminBinding: the Go
