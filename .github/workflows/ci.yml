@@ -3355,7 +3355,7 @@ jobs:
     name: Devcontainer image [build]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
-    needs: [preflight, toolchain, integration-image]   # mf2192a: the full tier's trivy scans the integration image
+    needs: [preflight, toolchain, integration-image]   # mf2192a: the full tier also loads the integration image
     timeout-minutes: 90
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3436,8 +3436,9 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      # The full tier's trivy step scans the integration image
-      # integration-image built, so the full tier loads it too.
+      # The full tier's trivy step scans the integration image docker-build
+      # built, so the full tier loads it too.
+      # (mf2192a: that is now the integration-image job's image.)
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
         if: ${{ env.CI_FULL_TIER == 'true' && needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
