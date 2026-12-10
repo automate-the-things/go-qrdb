@@ -804,8 +804,8 @@ func testKVRestoreTenantIsolationOverProtocol(t *testing.T, node *multiProtoNode
 	dbB := "restoredb-b-" + suffix
 	const key = "shared-key"
 
-	createTenant(t, node, proto, tenantA, "Restore Tenant A", "prefix", false)
-	createTenant(t, node, proto, tenantB, "Restore Tenant B", "prefix", false)
+	createTenant(t, node, proto, tenantA, "Restore Tenant A", "barrier", true)
+	createTenant(t, node, proto, tenantB, "Restore Tenant B", "barrier", true)
 
 	certA, keyA := provisionTenantIdentity(t, node, tenantA, "restore-admin", kvRestoreTenantPermissions)
 	certB, keyB := provisionTenantIdentity(t, node, tenantB, "restore-admin", kvRestoreTenantPermissions)

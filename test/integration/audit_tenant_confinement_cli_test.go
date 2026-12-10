@@ -35,7 +35,7 @@ func TestAudit_CLI_TenantConfinement_PerProtocol(t *testing.T) {
 
 	const tenantID = "audit-acme"
 	const foreignTenantID = "audit-globex"
-	createTenant(t, node, multiProtocols[0], tenantID, "Audit Tenant", "prefix", false)
+	createTenant(t, node, multiProtocols[0], tenantID, "Audit Tenant", "barrier", true)
 
 	certPath, keyPath := provisionTenantIdentity(t, node, tenantID, "audit-auditor",
 		[]string{"audit:query", "admin:health"})

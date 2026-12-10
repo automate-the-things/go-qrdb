@@ -623,7 +623,7 @@ func TestHandleTenantUpdate_HasData(t *testing.T) {
 
 	req := buildCallToolRequest(t, "qrdb_tenant_update", map[string]any{
 		"id":             "acme",
-		"isolation_type": "prefix",
+		"isolation_type": "volume",
 	})
 	_, err := handler(context.Background(), req)
 	if err == nil {

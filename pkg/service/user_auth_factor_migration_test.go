@@ -1138,7 +1138,7 @@ func TestRoutedDelete_reachesTheCallersTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	res, err := tenant.NewStoreResolver(shared, nil, tenants)

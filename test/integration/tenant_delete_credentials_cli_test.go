@@ -43,7 +43,7 @@ func TestTenantDelete_CLI_RefusesCredentials_PerProtocol(t *testing.T) {
 			n := start(t)
 			admin := multiProtocols[0]
 			base := fmt.Sprintf("tdc-%s-%d", mode, time.Now().UnixNano())
-			createTenant(t, n, admin, base, "Credential Teardown "+base, "prefix", false)
+			createTenant(t, n, admin, base, "Credential Teardown "+base, "barrier", true)
 			certPath, keyPath := provisionTenantIdentity(t, n, base, base+"-reader", iamPermissions)
 
 			call := func(conn []string) (string, error) {

@@ -417,7 +417,7 @@ func TestHandleTenantUpdate_HasData(t *testing.T) {
 		},
 	}
 	srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithTenantService(svc))
-	payload, _ := proto.Marshal(&pb.TenantUpdateRequest{Id: "acme", IsolationType: "prefix"})
+	payload, _ := proto.Marshal(&pb.TenantUpdateRequest{Id: "acme", IsolationType: "volume"})
 
 	_, err := srv.handleTenantUpdate(context.Background(), payload)
 	if err == nil {
@@ -734,7 +734,7 @@ func TestHandleTenantUpdateEntitlements_NilEntitlements(t *testing.T) {
 func TestHandleTenantUpdateEntitlements_EveryFieldRoundTrips(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{}, WithTenantService(&mockTenantService{}))
 	want := &pb.TenantEntitlements{
-		AllowedIsolationModes:     []string{"barrier", "prefix"},
+		AllowedIsolationModes:     []string{"barrier", "volume"},
 		AllowDedicatedRaft:        true,
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
@@ -887,8 +887,13 @@ func TestTenantInfoToProto_DefaultIsolationType(t *testing.T) {
 		UpdatedAt: time.Now(),
 	}
 	got := tenantInfoToProto(info)
-	if got.GetIsolationType() != "prefix" {
-		t.Errorf("expected default isolation_type 'prefix', got %q", got.GetIsolationType())
+	if got.GetIsolationType() != "barrier" {
+		t.Errorf("expected default isolation_type 'barrier', got %q", got.GetIsolationType())
+	}
+	// The system tenant alone takes no isolation type.
+	sys := tenantInfoToProto(&tenant.TenantInfo{ID: "system", Name: "System", CreatedAt: time.Now(), UpdatedAt: time.Now()})
+	if sys.GetIsolationType() != "" {
+		t.Errorf("expected the system tenant's isolation_type to be empty, got %q", sys.GetIsolationType())
 	}
 }
 

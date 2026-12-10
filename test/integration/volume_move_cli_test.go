@@ -666,7 +666,7 @@ storage:
 tenant:
   default_entitlements:
     allowed_isolation_modes:
-      - prefix
+      - barrier
       - volume
       - raft
     allow_volume_storage: true

@@ -448,7 +448,7 @@ func testRolesReconcileOverProtocol(t *testing.T, node *multiProtoNode, proto mu
 	// FIRST `roles reconcile` call -- which used to be the only thing that
 	// created them -- is now already a no-op.
 	tenantID := fmt.Sprintf("rr-%s-%d", proto.name, time.Now().UnixNano())
-	createTenant(t, node, proto, tenantID, "Reconcile Tenant", "prefix", false)
+	createTenant(t, node, proto, tenantID, "Reconcile Tenant", "barrier", true)
 
 	// The system tenant's admin may not act on another tenant's roles, so
 	// the new tenant's own administrator drives every call that names it.
@@ -538,7 +538,7 @@ func TestRolesTenantAdmin_CLI_PerProtocol(t *testing.T) {
 // arguments of its own built-in Admin, once that account is accepted.
 func tenantAdminConn(t *testing.T, node *multiProtoNode, proto multiProtocol, tenantID string) []string {
 	t.Helper()
-	createTenant(t, node, proto, tenantID, "Role Admin "+tenantID, "prefix", false)
+	createTenant(t, node, proto, tenantID, "Role Admin "+tenantID, "barrier", true)
 	cred, ok := lookupTenantAdminCred(tenantID)
 	if !ok {
 		t.Fatalf("[%s] no registered admin credential for tenant %s", proto.name, tenantID)

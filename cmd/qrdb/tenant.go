@@ -360,7 +360,7 @@ tenant is not active every principal of it is refused.`,
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "New human-readable tenant name")
-	cmd.Flags().StringVar(&isolationType, "isolation-type", "", "Isolation type (barrier|prefix)")
+	cmd.Flags().StringVar(&isolationType, "isolation-type", "", "Isolation type (barrier|volume|raft)")
 	cmd.Flags().StringVar(&description, "description", "", "New tenant description (\"\" clears it)")
 	cmd.Flags().StringArrayVar(&metadata, "metadata", nil, "Metadata entry key=value; repeatable, replaces the whole map")
 	cmd.Flags().BoolVar(&clearMetadata, "clear-metadata", false, "Remove every metadata entry")

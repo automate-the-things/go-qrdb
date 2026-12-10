@@ -140,7 +140,7 @@ const sqliteQuotaBytes = 131072
 func testSQLiteTenantQuota(t *testing.T, node *multiProtoNode, proto multiProtocol, db string) {
 	t.Helper()
 	tenantID := "sqlq-" + proto.name
-	createTenant(t, node, proto, tenantID, tenantID, "prefix", false)
+	createTenant(t, node, proto, tenantID, tenantID, "barrier", true)
 	for _, args := range [][]string{
 		{"tenant", "set-entitlement", tenantID, "--isolation-modes", "prefix", "--allow-sqlite-vfs"},
 		{"tenant", "update-quotas", tenantID, "--max-sqlite-databases", "1", "--max-storage-bytes", strconv.Itoa(sqliteQuotaBytes)},
