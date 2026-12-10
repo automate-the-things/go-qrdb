@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // ---------------------------------------------------------------------------
@@ -181,4 +182,43 @@ func (r *defaultStoreResolver) resolveHome(ctx context.Context, tenantID string)
 		return nil, &TenantHomeUnavailableError{TenantID: tenantID, Err: err}
 	}
 	return store, nil
+}
+
+// HomeWatcher opens watches on one tenant home group's store. A home group
+// is its own Raft group with its own watch hub, so a change to a record in a
+// home store is visible only through that group's watcher, never through the
+// system store's.
+type HomeWatcher interface {
+	WatchPrefix(ctx context.Context, prefix string, opts ...watch.WatchOption) (watch.Watcher, error)
+}
+
+// HomeWatchSource is implemented by a HomeStoreSource that can also hand
+// out the watch service of a tenant's home group.
+type HomeWatchSource interface {
+	HomeWatch(ctx context.Context, tenantID string) (HomeWatcher, error)
+}
+
+// ErrHomeWatchUnsupported is the cause HomeWatch carries when the attached
+// home-store source has no watch service to hand out.
+var ErrHomeWatchUnsupported = errors.New("tenant: home-store source has no watch service")
+
+// HomeWatch returns the watch service of tenantID's home group, under the
+// same seal and attachment rules as its home store.
+func (r *defaultStoreResolver) HomeWatch(ctx context.Context, tenantID string) (HomeWatcher, error) {
+	if err := r.requireUnsealed(tenantID); err != nil {
+		return nil, err
+	}
+	ref := r.home.Load()
+	if ref == nil {
+		return nil, &TenantHomeUnavailableError{TenantID: tenantID, Err: ErrTenantHomeNotAttached}
+	}
+	src, ok := ref.HomeStoreSource.(HomeWatchSource)
+	if !ok {
+		return nil, &TenantHomeUnavailableError{TenantID: tenantID, Err: ErrHomeWatchUnsupported}
+	}
+	w, err := src.HomeWatch(ctx, tenantID)
+	if err != nil {
+		return nil, &TenantHomeUnavailableError{TenantID: tenantID, Err: err}
+	}
+	return w, nil
 }

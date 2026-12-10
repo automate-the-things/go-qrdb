@@ -279,6 +279,17 @@ type DefaultCertProvider struct {
 	// watches __sys:cert_ca/ and the tenant tombstone prefix through.
 	watchSvc WatchPrefixer
 
+	// watchCtx is the context WatchForDeletions was started under, or nil
+	// before it runs. An isolated tenant's Key B records live in its home
+	// group, whose watch hub is not watchSvc's, so route opens a watch on
+	// each home tenant's records under this context (watchHome). Guarded
+	// by mu.
+	watchCtx context.Context
+
+	// homeWatches is the set of tenants whose home-store watch watchHome
+	// has running. Guarded by mu.
+	homeWatches map[string]struct{}
+
 	// invalidateHooks are called, in order, whenever a watched deletion
 	// evicts a tenant's cached state (evictTenant's callers). Registered
 	// by OnInvalidate -- pkg/clienttrust.Pool subscribes one from
