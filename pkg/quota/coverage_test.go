@@ -45,9 +45,8 @@ func TestEntitlements_AllowsFeature(t *testing.T) {
 		AllowDedicatedRaft:        true,
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
-		AllowDedicatedWAL:         true,
 	}
-	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier, FeatureDedicatedWAL} {
+	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier} {
 		if !e.AllowsFeature(f) {
 			t.Errorf("AllowsFeature(%q) = false, want true", f)
 		}
@@ -57,7 +56,7 @@ func TestEntitlements_AllowsFeature(t *testing.T) {
 	}
 
 	denied := &Entitlements{}
-	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier, FeatureDedicatedWAL} {
+	for _, f := range []string{FeatureDedicatedRaft, FeatureVolumeStorage, FeatureSystemManagedBarrier} {
 		if denied.AllowsFeature(f) {
 			t.Errorf("AllowsFeature(%q) on zero-value = true, want false", f)
 		}

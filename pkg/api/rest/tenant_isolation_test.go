@@ -78,7 +78,7 @@ func TestTenantIsolation_TenantAdminCannotActOnAnotherTenant(t *testing.T) {
 		{"get", http.MethodGet, "/v1/tenants/globex", ""},
 		{"update", http.MethodPut, "/v1/tenants/globex", `{"name":"pwned"}`},
 		{"quotas", http.MethodPost, "/v1/tenants/globex/quotas", `{"max_databases":1}`},
-		{"entitlements", http.MethodPatch, "/v1/tenants/globex/entitlements", `{"allow_dedicated_wal":true}`},
+		{"entitlements", http.MethodPatch, "/v1/tenants/globex/entitlements", `{"allow_sqlite_vfs":true}`},
 		{"delete", http.MethodDelete, "/v1/tenants/globex", ""},
 	}
 	for _, tc := range tests {
@@ -118,7 +118,7 @@ func TestTenantIsolation_OwnTenantAndSystemAdminStillServed(t *testing.T) {
 func TestTenantIsolation_TenantAdminCannotChangeItsOwnPlan(t *testing.T) {
 	tests := []struct{ name, method, path, body string }{
 		{"quotas", http.MethodPost, "/v1/tenants/acme/quotas", `{"max_databases":1000}`},
-		{"entitlements", http.MethodPatch, "/v1/tenants/acme/entitlements", `{"allow_dedicated_wal":true}`},
+		{"entitlements", http.MethodPatch, "/v1/tenants/acme/entitlements", `{"allow_sqlite_vfs":true}`},
 		{"isolation", http.MethodPut, "/v1/tenants/acme", `{"isolation_type":"barrier"}`},
 	}
 	for _, tc := range tests {
@@ -153,14 +153,14 @@ func TestTenantIsolation_PlatformOperatorSetsAPlan(t *testing.T) {
 	if rec := f.do(http.MethodPost, "/v1/tenants/acme/quotas", `{"max_databases":1000}`); rec.Code != http.StatusOK {
 		t.Fatalf("operator setting acme's quotas = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
-	if rec := f.do(http.MethodPatch, "/v1/tenants/acme/entitlements", `{"allow_dedicated_wal":true}`); rec.Code != http.StatusOK {
+	if rec := f.do(http.MethodPatch, "/v1/tenants/acme/entitlements", `{"allow_sqlite_vfs":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("operator granting acme entitlements = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
 	got, err := f.tenants.GetTenant(t.Context(), "acme")
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)
 	}
-	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowDedicatedWAL {
+	if got.Quotas == nil || got.Quotas.MaxDatabases != 1000 || got.Entitlements == nil || !got.Entitlements.AllowSQLiteVFS {
 		t.Fatalf("the operator's plan did not reach acme: %+v", got)
 	}
 }
@@ -225,7 +225,7 @@ func TestTenantIsolation_IllegalTenantIDIsBadRequest(t *testing.T) {
 		{http.MethodPut, "/v1/tenants/acme%01", `{"name":"x"}`},
 		{http.MethodDelete, "/v1/tenants/acme%01", ""},
 		{http.MethodPost, "/v1/tenants/acme%01/quotas", `{"max_databases":1}`},
-		{http.MethodPatch, "/v1/tenants/acme%01/entitlements", `{"allow_dedicated_wal":true}`},
+		{http.MethodPatch, "/v1/tenants/acme%01/entitlements", `{"allow_sqlite_vfs":true}`},
 	} {
 		if rec := f.do(tc.method, tc.path, tc.body); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s %s = %d, want 400 (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
