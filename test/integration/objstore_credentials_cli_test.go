@@ -293,9 +293,7 @@ func (n *standaloneBackendSwitchNode) restartOnBackend(t *testing.T, backend str
 // A second restart on Pebble serves them again, so they live on the data
 // plane rather than in the barrier the move emptied. The source node runs
 // the memory backend: it binds the seal barrier exactly as an objstore node
-// does (no at-rest Encryptor), and a standalone node declaring an objstore
-// database does not boot in this tree (the database factory opens no
-// objstore storage).
+// does (no at-rest Encryptor), and needs no object-storage root.
 func TestCredential_CLI_StoreMoveToDataPlane_PerProtocol(t *testing.T) {
 	node := startStandaloneBackendSwitchNode(t, "memory", "")
 
