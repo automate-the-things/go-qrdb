@@ -152,6 +152,21 @@ export interface TenantAdminOptions {
   username?: string;
   /** Tenant isolation type. Default "prefix". */
   isolationType?: "prefix" | "barrier" | "volume";
+  /**
+   * Volume pool the fixture creates (POST /v1/volume-pools, as the system
+   * admin) before the tenant. A barrier or volume tenant needs one: the
+   * barrier registry keeps tenant barriers on a pool. A volume tenant is also
+   * placed on it (volume_pool); the server refuses that field for any other
+   * isolation type. Name the pool in volumePools too.
+   */
+  volumePool?: string;
+  /**
+   * Creates the tenant in the system-managed auto-unseal mode
+   * (barrier_auto_unseal), so its own barrier is open without share holders.
+   * Default false, the self-managed mode, whose barrier stays sealed until
+   * its holders unseal it.
+   */
+  barrierAutoUnseal?: boolean;
 }
 
 /** A client certificate and its private key, both PEM. */
@@ -282,6 +297,13 @@ async function provisionTenantAdmin(
   };
   await waitForHealthy(daemon);
 
+  if (opts.volumePool) {
+    const pool = await daemonRequest(daemon.adminUrl, "POST", "/v1/volume-pools", { name: opts.volumePool }, systemAdmin);
+    if (pool.status >= 300) {
+      throw new Error(`create volume pool ${opts.volumePool} returned ${pool.status}: ${pool.text.slice(0, 300)}`);
+    }
+  }
+
   const username = opts.username ?? `${opts.tenant}-admin`;
   const { keyPem, csrPem } = freshKeyAndCSR(username);
   const created = await daemonRequest(
@@ -292,6 +314,8 @@ async function provisionTenantAdmin(
       id: opts.tenant,
       name: opts.tenant,
       isolation_type: opts.isolationType ?? "prefix",
+      ...(opts.volumePool && opts.isolationType === "volume" ? { volume_pool: opts.volumePool } : {}),
+      ...(opts.barrierAutoUnseal ? { barrier_auto_unseal: true } : {}),
       admin_username: username,
       admin_csr_pem: csrPem,
     },
@@ -404,6 +428,8 @@ function writeConfig(path: string, opts: StartDaemonOptions): void {
       "    allow_volume_storage: true",
       `    allowed_volume_pools: [${opts.volumePools.map((n) => `"${n}"`).join(", ")}]`,
     );
+    // A tenant created in the system-managed mode needs the entitlement too.
+    if (opts.tenantAdmin?.barrierAutoUnseal) lines.push("    allow_system_managed_barrier: true");
   }
   if (opts.corsOrigins !== undefined && opts.corsOrigins.length > 0) {
     lines.push("cors:", "  allowed_origins:");
