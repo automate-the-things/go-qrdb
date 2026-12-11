@@ -221,24 +221,9 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, e
 	for range rotationMetaRetries {
 		raw, err := ss.inner.Get(ctx, keyringDataKey)
 		if err == nil {
-			var rec keyringRecord
-			err := json.Unmarshal(raw, &rec)
-			secure.Wipe(raw)
+			aead, err := openDataKey(ctx, wrapper, raw)
 			if err != nil {
-				return nil, &OperationError{Op: "decode data key", Cause: err}
-			}
-			defer secure.Wipe(rec.Wrapped)
-			if rec.Strategy != wrapper.Name() {
-				return nil, fmt.Errorf("%w: stored %q, configured %q", ErrKeyWrapStrategyMismatch, rec.Strategy, wrapper.Name())
-			}
-			key, err := wrapper.UnwrapKey(ctx, rec.Wrapped)
-			if err != nil {
-				return nil, &OperationError{Op: "unwrap data key", Cause: err}
-			}
-			aead, err := newAEAD(key)
-			secure.Wipe(key)
-			if err != nil {
-				return nil, &OperationError{Op: "unwrap data key", Cause: err}
+				return nil, err
 			}
 			ss.aead = aead
 			return aead, nil
@@ -268,6 +253,31 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, e
 		}
 	}
 	return nil, &OperationError{Op: "load data key", Cause: ErrRotationMetaContended}
+}
+
+// openDataKey decodes a stored keyring record and unwraps its data key with
+// wrapper. raw and the record's wrapped key are wiped on every return.
+func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) (cipher.AEAD, error) {
+	var rec keyringRecord
+	err := json.Unmarshal(raw, &rec)
+	secure.Wipe(raw)
+	if err != nil {
+		return nil, &OperationError{Op: "decode data key", Cause: err}
+	}
+	defer secure.Wipe(rec.Wrapped)
+	if rec.Strategy != wrapper.Name() {
+		return nil, fmt.Errorf("%w: stored %q, configured %q", ErrKeyWrapStrategyMismatch, rec.Strategy, wrapper.Name())
+	}
+	key, err := wrapper.UnwrapKey(ctx, rec.Wrapped)
+	if err != nil {
+		return nil, &OperationError{Op: "unwrap data key", Cause: err}
+	}
+	aead, err := newAEAD(key)
+	secure.Wipe(key)
+	if err != nil {
+		return nil, &OperationError{Op: "unwrap data key", Cause: err}
+	}
+	return aead, nil
 }
 
 // keyWrapper returns the configured strategy, or the default software
