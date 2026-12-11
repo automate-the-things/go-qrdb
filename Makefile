@@ -913,6 +913,26 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
 
+# update-public-surface regenerates the public-surface golden files (SPEC row
+# public-surface-stability): the sdk/go exported API and the REST route table.
+# Their tests (in the sdk and api-keys unit legs) fail on any change until the
+# golden files are regenerated and committed.
+.PHONY: update-public-surface
+update-public-surface:
+	cd $(SDK_DIR) && QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 -run TestExportedAPI_MatchesGolden ./internal/apisurface/
+	QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 $(TAG_FLAG) -run TestRouteTable_MatchesGolden ./pkg/api/rest/
+
+# format-fixtures writes the golden fixture of a versioned on-disk or
+# replicated record format at its new version (SPEC row
+# public-surface-stability). It only creates fixtures that do not exist yet;
+# an existing fixture is never overwritten, so every old version stays
+# checked in and its decode test keeps proving an upgrade reads it.
+# Narrow it with FORMAT_PKGS=./pkg/<pkg>/.
+FORMAT_PKGS ?= ./pkg/...
+.PHONY: format-fixtures
+format-fixtures:
+	QRDB_WRITE_FORMAT_FIXTURES=1 $(GO) test -count=1 $(TAG_FLAG) -run 'Golden_Current' $(FORMAT_PKGS)
+
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
@@ -1186,11 +1206,20 @@ integration-test-feature:
 integration-test-%:
 	@$(MAKE) -s -C $(CURDIR) integration-test-feature FEATURE=$*
 
-# integration-test-features runs every feature in IT_FEATURES and fails if any failed.
+# integration-test-features runs every feature in IT_FEATURES, each to its
+# end whatever an earlier one did, and fails naming every feature that failed.
+# In the integration image (IT_FEATURES_IN=image) each feature runs under a
+# compose project of its own, $(IT_PROJECT)-<feature>, torn down by
+# docker-down-it as soon as the feature ends, so the features of one CI job
+# share no stack, volume or teardown, as if each had a job of its own (#2180).
+# On GitHub Actions each feature's output is a log group named for it.
 IT_FEATURES    ?=
 IT_FEATURES_IN ?= host
 it_features_goal.host  = integration-test-feature FEATURE
 it_features_goal.image = integration-test IT_FEATURE
+it_features_args.image = IT_PROJECT='$(IT_PROJECT)-'$$f
+it_features_down.host  = :
+it_features_down.image = $(MAKE) -s -C $(CURDIR) docker-down-it IT_PROJECT='$(IT_PROJECT)-'$$f IT_FEATURES=
 
 .PHONY: integration-test-features
 integration-test-features:
@@ -1199,11 +1228,14 @@ integration-test-features:
 	@summary=''; failed=''; \
 	for f in $(IT_FEATURES); do \
 		start=$$(date +%s); \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::group::integration-test-features: $$f"; \
 		case ' $(INT_FEATURES) ' in \
-		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$f || rc=$$?;; \
+		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$f $(it_features_args.$(IT_FEATURES_IN)) || rc=$$?; \
+			$(it_features_down.$(IT_FEATURES_IN));; \
 		*) echo "==> integration-test-features: $$f is not a feature with integration tests (make -s print-integration-features)"; rc=2;; \
 		esac; \
 		secs=$$(( $$(date +%s) - start )); \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::endgroup::"; \
 		if [ $$rc -eq 0 ]; then res=PASS; else res=FAIL; failed="$$failed $$f"; fi; \
 		echo "==> integration-test-features: $$res $$f $${secs}s"; \
 		summary="$$summary  $$res $$f $${secs}s\n"; \
@@ -1212,6 +1244,7 @@ integration-test-features:
 	printf '%b' "$$summary"; \
 	if [ -n "$$failed" ]; then \
 		echo "==> integration-test-features: FAILED:$$failed"; \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::error title=integration-test-features::FAILED:$$failed"; \
 		exit 1; \
 	fi; \
 	echo "==> integration-test-features: all $(words $(IT_FEATURES)) passed"
@@ -2324,6 +2357,16 @@ IT_IIDFILE ?=
 ci-image-shared-lock = lock=$$(scripts/ci-image.sh lock-file 2>/dev/null) || lock=; \
 	if [ -n "$$lock" ] && command -v flock >/dev/null 2>&1 && (: >>"$$lock") 2>/dev/null; then exec 9>>"$$lock" && flock -s 9; fi;
 
+# ci-image-found <image>,<iidfile> is the reuse test of a docker-build-* target.
+# Without an ID file it is the lookup of the shared content-hash tag. With one
+# (CI, #1856), the image is held by the run's own tag before its ID is
+# recorded, so another job retagging the shared tag and removing the image it
+# named cannot take it from this job before its pin: the image this run
+# already holds (the registry-cache pull step held it), else the one the
+# shared tag names at the moment of the tag. scripts/ci-image.sh hold tags it
+# and writes the ID file. It leaves the run's tag in $$rtag for the build.
+ci-image-found = $(if $(2),{ rtag=$$(scripts/ci-image.sh run-tag '$(1)') || exit 1; ref='$(1)'; ! docker image inspect "$$rtag" >/dev/null 2>&1 || ref=$$rtag; docker image inspect "$$ref" >/dev/null 2>&1 && scripts/ci-image.sh hold '$(1)' "$$ref" '$(2)' >/dev/null; },id=$$(docker image inspect -f '{{.Id}}' '$(1)' 2>/dev/null))
+
 docker-build-toolchain:
 	$(REQUIRE_BUILDX)
 	@# ci-template v1.30: the tag is the content hash, so an image already on
@@ -2336,17 +2379,17 @@ docker-build-toolchain:
 	@# --unrecorded); no push ever fails the target. Unset, every ci-image.sh
 	@# call does nothing.
 	@$(ci-image-shared-lock) $(if $(TOOLCHAIN_IIDFILE),rm -f '$(TOOLCHAIN_IIDFILE)';) \
-	if id=$$(docker image inspect -f '{{.Id}}' '$(TOOLCHAIN_IMAGE)' 2>/dev/null); then \
+	if $(call ci-image-found,$(TOOLCHAIN_IMAGE),$(TOOLCHAIN_IIDFILE)); then \
 		echo "==> $(TOOLCHAIN_IMAGE) is already built on this daemon"; \
 		docker tag '$(TOOLCHAIN_IMAGE)' '$(TOOLCHAIN_IMAGE)' >/dev/null 2>&1 || :; \
-		$(if $(TOOLCHAIN_IIDFILE),printf '%s\n' "$$id" > '$(TOOLCHAIN_IIDFILE)';) \
 		scripts/ci-image.sh registry-push --unrecorded '$(TOOLCHAIN_IMAGE)' || :; \
-	elif scripts/ci-image.sh registry-pull '$(TOOLCHAIN_IMAGE)'; then \
-		:; $(if $(TOOLCHAIN_IIDFILE),docker image inspect -f '{{.Id}}' '$(TOOLCHAIN_IMAGE)' > '$(TOOLCHAIN_IIDFILE)';) \
+	elif scripts/ci-image.sh registry-pull $(if $(TOOLCHAIN_IIDFILE),--hold '$(TOOLCHAIN_IIDFILE)') '$(TOOLCHAIN_IMAGE)'; then \
+		:; \
 	else \
 		$(stage-gomodauth) \
-		$(DEVCONTAINER_BUILD) $(if $(TOOLCHAIN_IIDFILE),--iidfile '$(TOOLCHAIN_IIDFILE)') \
+		$(DEVCONTAINER_BUILD) $(if $(TOOLCHAIN_IIDFILE),--iidfile '$(TOOLCHAIN_IIDFILE)' -t "$$rtag") \
 			--target toolchain -t $(TOOLCHAIN_IMAGE) . $(call concurrent-load,$(TOOLCHAIN_IMAGE),$(TOOLCHAIN_IIDFILE)); \
+		$(if $(TOOLCHAIN_IIDFILE),scripts/ci-image.sh pin '$(TOOLCHAIN_IMAGE)' '$(TOOLCHAIN_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(TOOLCHAIN_IMAGE)'; \
 	fi
 
@@ -2356,30 +2399,41 @@ docker-build-it:
 	@# CUSTOMIZE (go-qrdb): a digest reference names a pushed image; building one would mint a different image under its name (DS-3516)
 	@case '$(IT_IMAGE)' in *@sha256:*) echo "ERROR: docker-build-it builds a tag, not $(IT_IMAGE): a digest reference names a pushed image" >&2; exit 1 ;; sha256:*) echo "ERROR: docker-build-it builds a tag, not $(IT_IMAGE): an image ID names a loaded image" >&2; exit 1 ;; esac
 	@$(ci-image-shared-lock) $(if $(IT_IIDFILE),rm -f '$(IT_IIDFILE)';) \
-	if id=$$(docker image inspect -f '{{.Id}}' '$(IT_IMAGE)' 2>/dev/null); then \
+	if $(call ci-image-found,$(IT_IMAGE),$(IT_IIDFILE)); then \
 		echo "==> $(IT_IMAGE) is already built on this daemon"; \
 		docker tag '$(IT_IMAGE)' '$(IT_IMAGE)' >/dev/null 2>&1 || :; \
-		$(if $(IT_IIDFILE),printf '%s\n' "$$id" > '$(IT_IIDFILE)';) \
 		scripts/ci-image.sh registry-push --unrecorded '$(IT_IMAGE)' || :; \
-	elif scripts/ci-image.sh registry-pull '$(IT_IMAGE)'; then \
-		:; $(if $(IT_IIDFILE),docker image inspect -f '{{.Id}}' '$(IT_IMAGE)' > '$(IT_IIDFILE)';) \
+	elif scripts/ci-image.sh registry-pull $(if $(IT_IIDFILE),--hold '$(IT_IIDFILE)') '$(IT_IMAGE)'; then \
+		:; \
 	else \
 		$(stage-gomodauth) \
-		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)') \
+		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)' -t "$$rtag") \
 			--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
 			--target integration -t $(IT_IMAGE) . $(call concurrent-load,$(IT_IMAGE),$(IT_IIDFILE)); \
+		$(if $(IT_IIDFILE),scripts/ci-image.sh pin '$(IT_IMAGE)' '$(IT_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(IT_IMAGE)'; \
 	fi
 
 # docker-down-it removes a run's compose project but keeps its image, then
 # sweeps the project's leftover volumes and the stale CI volumes of runs
 # whose runner died before their own teardown (scripts/ci-sweep-volumes.sh).
+# With IT_FEATURES set (the integration jobs set it in their env) it also
+# removes each feature's own project, $(IT_PROJECT)-<feature>, which
+# integration-test-features ran it under: a job cancelled mid-feature leaves
+# that project, not $(IT_PROJECT), on the runner.
 .PHONY: docker-down-it
 docker-down-it:
 	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
 	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
+	@for f in $(IT_FEATURES); do \
+		p='$(IT_PROJECT)'-$$f; \
+		out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
+			down --volumes --remove-orphans 2>&1) \
+			|| { echo "docker-down-it: compose down of $$p failed:"; echo "$$out"; } || true; \
+		IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own; \
+	done
 
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
@@ -2387,6 +2441,14 @@ toolchain-image:
 .PHONY: it-image
 it-image:
 	@echo $(IT_IMAGE)
+
+# it-hash prints the integration image's content hash, IT_TAG, alone (#2177):
+# scripts/ci-image-cache.sh keys the image's ghcr.io tag `<hash>-main` by it,
+# so a step that names the image by another tag (IT_IMAGE=<a tag of its own>)
+# still publishes and looks up the tag of this content.
+.PHONY: it-hash
+it-hash:
+	@echo $(IT_TAG)
 
 # docker-run runs CMD in the toolchain compose service.
 CMD ?= make build
@@ -2803,6 +2865,7 @@ help:
 	@echo "  trivy-image                  Scan the integration image (IT_IMAGE) with trivy"
 	@echo "  docker-down-it               Remove an integration-test run's stack, keeping its image (IT_PROJECT)"
 	@echo "  it-image                     Print the integration image's content-addressed name (IT_IMAGE)"
+	@echo "  it-hash                      Print the integration image's content hash (IT_TAG)"
 	@echo "  docker-build-release         Build production image"
 	@echo "  docker-run-release           Run production container"
 	@echo "  docker-run-devcontainer      Run devcontainer shell"
