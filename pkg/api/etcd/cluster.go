@@ -33,40 +33,21 @@ type clusterServer struct {
 	adminSvc  service.AdminServicer
 	clusterID uint64
 	memberID  uint64
+	// shardID is the Raft group that serves the listener's database;
+	// MemberList lists that group's members and no other group's.
+	shardID uint64
 }
 
 // MemberList returns the cluster membership. Peers from all loaded
 // shards are flattened into a single etcd-compatible member list.
 func (s *clusterServer) MemberList(ctx context.Context, _ *pb.MemberListRequest) (*pb.MemberListResponse, error) {
-	if s.adminSvc == nil {
-		return nil, status.Error(codes.Unavailable, "admin service not configured")
-	}
-	peersInfo, err := s.adminSvc.Peers(ctx)
+	si, err := servingShard(ctx, s.adminSvc, s.shardID)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "member list: %v", err)
-	}
-
-	// Flatten all shard peers into a deduplicated member list keyed
-	// by ReplicaID to avoid duplicates across shards.
-	seen := make(map[uint64]struct{})
-	var members []*pb.Member
-	for _, sp := range peersInfo.Shards {
-		for _, p := range sp.Peers {
-			if _, ok := seen[p.ReplicaID]; ok {
-				continue
-			}
-			seen[p.ReplicaID] = struct{}{}
-			members = append(members, &pb.Member{
-				ID:         p.ReplicaID,
-				Name:       p.Address,
-				PeerURLs:   []string{p.Address},
-				ClientURLs: []string{p.Address},
-			})
-		}
+		return nil, err
 	}
 	return &pb.MemberListResponse{
-		Header:  responseHeader(s.clusterID, s.memberID, 0, 0),
-		Members: members,
+		Header:  responseHeader(s.clusterID, si.ReplicaID, 0, 0),
+		Members: groupMembers(si),
 	}, nil
 }
 
