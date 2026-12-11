@@ -662,7 +662,10 @@ type Node struct {
 	// asks whether a tenant requires attestation (go-qrdb#2210). Nil when
 	// none is injected.
 	ServingPolicies placement.ServingPolicySource
-	Backup          service.BackupServicer
+	// servingSetCandidates are the cluster's Raft addresses, sorted, that
+	// ApplyServingSetPolicy moves a tenant's groups onto.
+	servingSetCandidates []string
+	Backup               service.BackupServicer
 
 	// AI/ML services. Both are nil when no embedding providers are configured
 	// (EmbeddingConfig.Providers is empty) or when the qrdb_vector build tag
@@ -1074,6 +1077,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		rebalanceOpts = append(rebalanceOpts, service.WithRebalanceReplicaFilter(servingSetFilter))
 		n.ServingSetFilter = servingSetFilter
 		n.ServingPolicies = infra.ServingPolicies
+		n.servingSetCandidates = servingSetCandidates(infra)
 	}
 	n.Rebalance = service.NewRebalanceService(infra.Host, rebalanceOpts...)
 	var backupOpts []service.BackupServiceOption

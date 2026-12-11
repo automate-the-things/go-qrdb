@@ -357,6 +357,21 @@ func WithServingSetPlacement(policies placement.ServingPolicySource, attributes 
 	}
 }
 
+// ApplyServingSetPolicy moves every Raft group of tenantID onto the nodes its
+// current serving policy admits (go-qrdb#2210): call it after changing the
+// tenant's policy in the ServingPolicySource given to WithServingSetPlacement.
+// Each refused member is replaced one at a time, the admitted node joining as
+// an observer before the refused one leaves, so the group never drops below
+// quorum. It runs on the node leading the tenant's groups and moves nothing
+// on a node without serving-set placement or before boot completes.
+func (n *Node) ApplyServingSetPolicy(ctx context.Context, tenantID string) (*service.ServingSetPolicyResult, error) {
+	svcNode := n.svcNode.Load()
+	if svcNode == nil {
+		return &service.ServingSetPolicyResult{}, nil
+	}
+	return svcNode.ApplyServingSetPolicy(ctx, tenantID)
+}
+
 // WithInvitationRedeemLimiter replaces the built-in token bucket that
 // throttles invitation redemption. Equivalent to
 // server.WithInvitationRedeemLimiter; the caller closes it.

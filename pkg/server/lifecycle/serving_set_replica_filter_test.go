@@ -19,6 +19,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -89,6 +90,19 @@ func TestServingSetReplicaFilter_FromInfra(t *testing.T) {
 	var unknown *placement.UnknownNodeAddressError
 	if err := filter("acme", 7, "ghost:1"); !errors.As(err, &unknown) {
 		t.Fatalf("filter(ghost) = %v, want *UnknownNodeAddressError", err)
+	}
+}
+
+// Without serving-set placement a policy change moves nothing; the
+// candidates are the cluster's Raft addresses in a stable order.
+func TestNode_ApplyServingSetPolicy_NoServingSetMovesNothing(t *testing.T) {
+	res, err := (&Node{}).ApplyServingSetPolicy(context.Background(), "acme")
+	if err != nil || res == nil || res.MovesCompleted != 0 {
+		t.Fatalf("ApplyServingSetPolicy = %+v, %v; want nothing moved", res, err)
+	}
+	got := servingSetCandidates(Infra{RaftAddrToNodeID: map[string]string{"c:1": "3", "a:1": "1", "b:1": "2"}})
+	if !slices.Equal(got, []string{"a:1", "b:1", "c:1"}) {
+		t.Fatalf("servingSetCandidates = %v", got)
 	}
 }
 

@@ -17,8 +17,10 @@ package lifecycle
 import (
 	"context"
 	"maps"
+	"slices"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // servingSetPlacement builds the serving-set replica filter and the spread
@@ -39,6 +41,26 @@ func servingSetPlacement(infra Infra) (placement.ReplicaFilter, placement.Replic
 	set := placement.ServingSet{Attributes: infra.NodeAttributes, Admission: infra.NodeAdmission}
 	return placement.ServingSetFilter(infra.ServingPolicies, set, nodeOf),
 		placement.ServingSetSpread(infra.ServingPolicies, set, nodeOf), true
+}
+
+// servingSetCandidates returns the cluster's Raft addresses, sorted.
+func servingSetCandidates(infra Infra) []string {
+	return slices.Sorted(maps.Keys(infra.RaftAddrToNodeID))
+}
+
+// ApplyServingSetPolicy moves every Raft group of tenantID onto the nodes
+// its current serving policy admits, one member at a time with the group
+// never below quorum (go-qrdb#2210). The composer calls it after it changes
+// a tenant's policy in its ServingPolicySource; it runs on the node leading
+// the tenant's groups (a group led elsewhere answers *service.NotLeaderError
+// inside a *service.RebalanceMoveError). Without serving-set placement it
+// moves nothing.
+func (n *Node) ApplyServingSetPolicy(ctx context.Context, tenantID string) (*service.ServingSetPolicyResult, error) {
+	rs, ok := n.Rebalance.(*service.RebalanceService)
+	if !ok || n.ServingSetFilter == nil {
+		return &service.ServingSetPolicyResult{}, nil
+	}
+	return rs.ApplyServingSetPolicy(ctx, tenantID, n.servingSetCandidates)
 }
 
 // servingSetGate is the clusterkeys.ServingSetGate over the node's
