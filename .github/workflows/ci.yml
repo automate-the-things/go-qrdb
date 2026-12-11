@@ -2527,7 +2527,26 @@ jobs:
           CI_IMAGE_DIGEST_DIR: ${{ runner.environment != 'github-hosted' && format('{0}/ci-image-digests', runner.temp) || '' }}
           TOOLCHAIN_RECORD: ${{ steps.names.outputs.toolchain_record }}
           IT_RECORD: ${{ steps.names.outputs.it_record }}
+          # CUSTOMIZE (go-qrdb): read-only here, the ghcr.io login of the base
+          # cache below; only toolchain-image.yml, on main, writes that cache.
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # CUSTOMIZE (go-qrdb): the modules and base stages do not depend on
+          # the tree, so the builds read their BuildKit cache from ghcr.io,
+          # keyed on those stages' own inputs (scripts/ci-base-cache.sh, which
+          # toolchain-image.yml publishes on every push to main). The login is
+          # this step's alone, in a config the step deletes, and the token
+          # leaves the environment before make runs. A miss, or a lookup or
+          # login that fails, builds the stages as before.
+          base_cfg=$(mktemp -d "$RUNNER_TEMP/base-cache.XXXXXX")
+          trap 'rm -f "$base_cfg/config.json"; find "$base_cfg" -mindepth 1 -maxdepth 1 -type l -delete; rmdir "$base_cfg" 2>/dev/null || true' EXIT
+          if [ -n "${APK_INDEX_SUM:-}" ] && base_ref=$(scripts/ci-base-cache.sh ref) && scripts/ci-base-cache.sh login "$base_cfg"; then
+            export BASE_CACHE_REF="$base_ref" BASE_CACHE_CONFIG="$base_cfg"
+            echo "base cache: $base_ref"
+          else
+            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules and base stages"
+          fi
+          unset GHCR_TOKEN
           # The digest each record holds before the build; a record the build's
           # push changed is saved to the cache below.
           record() { [ -n "$CI_IMAGE_DIGEST_DIR" ] && [ -n "$1" ] && cat "$CI_IMAGE_DIGEST_DIR/$1" 2>/dev/null || true; }
