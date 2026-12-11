@@ -168,9 +168,10 @@ var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-ft
 const releaseLabel = "release"
 
 // hostWipeStep matches a step that frees a hosted runner's disk: a sudo rm
-// of the preinstalled SDKs, or a docker prune that would delete the images
+// of the preinstalled SDKs, scripts/ci-free-disk.sh (ci-template v1.86.0,
+// which deletes them), or a docker prune that would delete the images
 // other jobs on a shared self-hosted runner hold.
-var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bdocker\s+(image\s+|system\s+|container\s+|builder\s+)?prune\b`)
+var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bci-free-disk\.sh\s+start\b|\bdocker\s+(image\s+|system\s+|container\s+|builder\s+)?prune\b`)
 
 // giteaOnlyJobs speak the Gitea API (its issue queue, its merge endpoint) and
 // so do not run on github.com: the server_url guard is what keeps them off.
@@ -939,8 +940,8 @@ func TestCIOverflowJobGuardsCanFail(t *testing.T) {
 	cases := map[string]struct {
 		old, new, job, want string
 	}{
-		"docker-build's disk wipe": {"        if: runner.environment == 'github-hosted'\n", "        if: always()\n", "docker-build", rules[0]},
-		"lint's cache restore":     {"        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}\n        uses: actions/cache/restore@", "        if: ${{ steps.gocache.outputs.prefix != '' }}\n        uses: actions/cache/restore@", "lint", rules[1]},
+		"toolchain's disk wipe": {"        if: runner.environment == 'github-hosted'\n", "        if: always()\n", "toolchain", rules[0]},
+		"lint's cache restore":  {"        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}\n        uses: actions/cache/restore@", "        if: ${{ steps.gocache.outputs.prefix != '' }}\n        uses: actions/cache/restore@", "lint", rules[1]},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
