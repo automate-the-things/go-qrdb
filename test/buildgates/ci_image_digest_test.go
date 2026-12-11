@@ -506,11 +506,43 @@ func toolchainLookup(name string, s digestStep) bool {
 	case "preflight":
 		return strings.Contains(s.Run, toolchainResolveRun) && !strings.Contains(s.Run, toolchainPullRun)
 	case imageFamilies["toolchain"].producer:
-		return strings.Contains(s.Run, toolchainPullRun) && strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr && !strings.Contains(s.Run, itPullRun)
+		return baseCacheLookup(s) || strings.Contains(s.Run, toolchainPullRun) && strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr && !strings.Contains(s.Run, itPullRun)
 	case imageFamilies["it"].producer:
-		return itLookup(s)
+		return baseCacheLookup(s) || itLookup(s)
 	}
 	return false
+}
+
+// The integration-image job's build step reads the ghcr.io BuildKit cache of the
+// devcontainer's tree-independent stages (scripts/ci-base-cache.sh), which
+// only toolchain-image.yml writes, on main. The step logs in to a docker
+// config of its own and unsets the token before any make target runs, so the
+// build reads the cache and never holds the credential.
+const (
+	baseCacheLoginRun   = "scripts/ci-base-cache.sh login"
+	baseCachePublishRun = "scripts/ci-base-cache.sh publish"
+	baseCacheUnset      = "unset GHCR_TOKEN"
+	baseCacheMake       = "make docker-build"
+)
+
+// baseCacheLookup reports whether s is a build job's build step reading the
+// base stages' cache: GHCR_TOKEN is the run's token and its only credential,
+// the step logs in through ci-base-cache.sh login, never publishes, and
+// unsets the token after the login and before its first make docker-build.
+func baseCacheLookup(s digestStep) bool {
+	if s.Uses != "" || strings.Contains(s.Run, baseCachePublishRun) || imagePush.MatchString(s.Run) ||
+		strings.TrimSpace(s.Env["GHCR_TOKEN"]) != registryTokenExpr {
+		return false
+	}
+	for k, v := range s.Env {
+		if k != "GHCR_TOKEN" && strings.Contains(v, "secrets.") {
+			return false
+		}
+	}
+	login := strings.Index(s.Run, baseCacheLoginRun)
+	unset := strings.Index(s.Run, baseCacheUnset)
+	build := strings.Index(s.Run, baseCacheMake)
+	return login >= 0 && unset > login && build > unset
 }
 
 // itLookup reports whether s is the integration-image job's lookup of the integration
@@ -1677,6 +1709,38 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 				t.Fatalf("%s passed the gate", tc.name)
 			}
 			t.Logf("%s: %s", tc.name, strings.Join(problems, "; "))
+		})
+	}
+}
+
+// TestCIImageDigest_BaseCacheLookup pins the base cache read: the canonical
+// build step is a lookup, and a step that keeps the token for make, unsets it
+// before the login, publishes, pushes or holds another secret is not.
+func TestCIImageDigest_BaseCacheLookup(t *testing.T) {
+	const run = "base_cfg=$(mktemp -d)\n" +
+		"if base_ref=$(scripts/ci-base-cache.sh ref) && scripts/ci-base-cache.sh login \"$base_cfg\"; then :; fi\n" +
+		"unset GHCR_TOKEN\n" +
+		"make docker-build MODULE_ENV_FILE=x\n"
+	env := map[string]string{"GHCR_TOKEN": registryTokenExpr, "DOCS_ONLY": "${{ needs.preflight.outputs.docs_only }}"}
+	if !baseCacheLookup(digestStep{Run: run, Env: env}) {
+		t.Fatal("the canonical build step is not a base cache lookup")
+	}
+	for _, tc := range []struct {
+		name string
+		run  string
+		env  map[string]string
+	}{
+		{"the token reaches make", strings.Replace(run, "unset GHCR_TOKEN\n", "", 1), env},
+		{"unset before the login", "unset GHCR_TOKEN\n" + strings.Replace(run, "unset GHCR_TOKEN\n", "", 1), env},
+		{"a publish", run + "scripts/ci-base-cache.sh publish\n", env},
+		{"an image push", run + "scripts/ci-image.sh push x y z\n", env},
+		{"another token", run, map[string]string{"GHCR_TOKEN": "${{ secrets.GHCR_PAT }}"}},
+		{"a second secret", run, map[string]string{"GHCR_TOKEN": registryTokenExpr, "X": "${{ secrets.OTHER }}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if baseCacheLookup(digestStep{Run: tc.run, Env: tc.env}) {
+				t.Fatalf("%s passed as a base cache lookup", tc.name)
+			}
 		})
 	}
 }
