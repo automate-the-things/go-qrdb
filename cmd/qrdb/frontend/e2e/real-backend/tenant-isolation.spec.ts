@@ -39,9 +39,15 @@
  *   Track as: e2e/real-backend/TODO: per-tenant-identity-isolation.spec.ts
  */
 
-import { test, expect } from "./fixtures/daemon.ts";
+import { mergeTests } from "@playwright/test";
+import { test as daemonTest } from "./fixtures/daemon.ts";
+import { test as sealedTest } from "./fixtures/sealed-daemon.ts";
+import { tenantAdmin } from "./fixtures/officer-bootstrap.ts";
 import { ApiClient } from "./fixtures/api.ts";
 import type { TenantInfo } from "./fixtures/api.ts";
+
+const test = mergeTests(daemonTest, sealedTest);
+const { expect } = test;
 
 function uid(label: string): string {
   return `iso-${label}-${Date.now()}`;
@@ -98,7 +104,10 @@ test.describe("Per-tenant isolation (real backend)", () => {
    */
   test(
     "sending X-QRDB-Tenant with a registered tenant ID does not change the effective tenant",
-    async ({ request, daemon }) => {
+    async ({ request, initializedDaemon }) => {
+      // Tenant onboarding needs a node with a barrier (see
+      // fixtures/sealed-daemon.ts initializedDaemon).
+      const daemon = initializedDaemon;
       const api = new ApiClient(request, daemon.adminUrl);
       const tenantId = uid("real");
 
@@ -107,6 +116,7 @@ test.describe("Per-tenant isolation (real backend)", () => {
         id: tenantId,
         name: "Real Tenant",
         isolation_type: "prefix",
+        ...tenantAdmin(tenantId),
       });
 
       const k = `iso-real-tenant-${Date.now()}`;
@@ -193,33 +203,36 @@ test.describe("Per-tenant isolation (real backend)", () => {
    * the isolation_type change and expects 409.
    */
   test(
-    "PUT isolation_type to barrier on empty tenant fails closed (422) without seal",
+    "PUT isolation_type to barrier fails closed (422) without seal",
     async ({ request, daemon }) => {
       const api = new ApiClient(request, daemon.adminUrl);
-      const id = uid("empty");
 
-      await api.post<TenantInfo>("/v1/tenants", {
-        id,
-        name: "Empty Tenant",
-        isolation_type: "prefix",
+      // The no-seal daemon onboards no tenant: with no barrier registry it
+      // builds no certificate provider and so no tenant onboarding
+      // (pkg/server/lifecycle/lifecycle.go buildEnrollmentServices), and
+      // POST /v1/tenants is 501. The tenant it holds is the system tenant.
+      const create = await request.post(`${daemon.adminUrl}/v1/tenants`, {
+        data: { id: uid("empty"), name: "Empty Tenant", isolation_type: "prefix" },
+        headers: { "Content-Type": "application/json" },
       });
+      expect(create.status()).toBe(501);
+      const before = await api.get<TenantInfo>("/v1/tenants/system");
 
-      // Barrier isolation requires the seal subsystem. The shared
-      // real-backend daemon runs without it, and barrier isolation is
-      // fail-closed: the change is rejected with 422
-      // (ErrBarrierIsolationUnavailable) even on an empty tenant.
-      const resp = await request.put(`${daemon.adminUrl}/v1/tenants/${id}`, {
+      // Barrier isolation requires the seal subsystem and is fail-closed:
+      // the change is rejected with 422 (pkg/tenant/kv_service.go
+      // ErrBarrierIsolationUnavailable).
+      const resp = await request.put(`${daemon.adminUrl}/v1/tenants/system`, {
         data: { isolation_type: "barrier" },
         headers: { "Content-Type": "application/json" },
       });
-      expect(resp.status()).toBe(422);
+      const text = await resp.text();
+      expect(resp.status(), text).toBe(422);
+      expect(text).toContain("requires the seal subsystem");
 
       // The tenant must be unchanged.
-      const fetched = await api.get<TenantInfo>(`/v1/tenants/${id}`);
-      expect(fetched.isolation_type).toBe("prefix");
-
-      // Cleanup
-      await api.delete(`/v1/tenants/${id}`);
+      const fetched = await api.get<TenantInfo>("/v1/tenants/system");
+      expect(fetched.isolation_type).toBe(before.isolation_type);
+      expect(fetched.isolation_type).not.toBe("barrier");
     },
   );
 

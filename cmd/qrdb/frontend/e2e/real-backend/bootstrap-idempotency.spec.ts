@@ -26,7 +26,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { b64, findFreePort, waitForSealedWindow } from "./fixtures/daemon-helpers.ts";
+import { findFreePort, waitForSealedWindow } from "./fixtures/daemon-helpers.ts";
 import { initSystem } from "./fixtures/officer-bootstrap.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -217,16 +217,8 @@ test.beforeAll(async () => {
   // Clean shutdown, then second boot against the same data dir + ports.
   await stopDaemon(proc);
   proc = startDaemon();
-  // An initialized passphrase barrier comes back sealed; the restart is
-  // complete once it is unsealed with the same secret.
-  await waitForSealedWindow(adminUrl, 60_000);
-  const unseal = await adminHttps(
-    "POST",
-    "/v1/barrier/unseal",
-    JSON.stringify({ secret: b64(SYSTEM_PASSPHRASE) }),
-    "application/json",
-  );
-  expect(unseal.status, unseal.text).toBe(204);
+  // This node runs with no barrier configured (strategy "none"), so once
+  // initialized it comes back serving with no unseal step.
   await waitHealth(60_000);
 });
 
