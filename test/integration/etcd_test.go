@@ -830,6 +830,112 @@ func TestEtcd_WatchCompacted(t *testing.T) {
 	}
 }
 
+// TestEtcd_WatchCreatedAndProgress: Created carries the current revision,
+// and a ProgressRequest is answered with an eventless progress notification
+// at the current revision, never ahead of the events delivered before it.
+func TestEtcd_WatchCreatedAndProgress(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	put, err := cli.Put(ctx, "/progress/k", "v0")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	watchCh := cli.Watch(ctx, "/progress/", clientv3.WithPrefix(), clientv3.WithCreatedNotify(), clientv3.WithProgressNotify())
+	created := nextWatchResponse(t, watchCh)
+	if !created.Created || created.Header.Revision != put.Header.Revision {
+		t.Fatalf("created response = created %v at revision %d, want created at the current revision %d", created.Created, created.Header.Revision, put.Header.Revision)
+	}
+
+	put, err = cli.Put(ctx, "/progress/k", "v1")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := cli.RequestProgress(ctx); err != nil {
+		t.Fatalf("RequestProgress: %v", err)
+	}
+	var delivered int64
+	for {
+		resp := nextWatchResponse(t, watchCh)
+		if resp.IsProgressNotify() {
+			if delivered != put.Header.Revision {
+				t.Fatalf("progress notification at revision %d before the event at revision %d was delivered", resp.Header.Revision, put.Header.Revision)
+			}
+			if resp.Header.Revision != put.Header.Revision {
+				t.Fatalf("progress revision = %d, want the current revision %d", resp.Header.Revision, put.Header.Revision)
+			}
+			return
+		}
+		for _, ev := range resp.Events {
+			delivered = ev.Kv.ModRevision
+		}
+	}
+}
+
+// TestEtcd_WatchRequireLeader serves a watch opened with require-leader
+// while the database's group has a leader.
+func TestEtcd_WatchRequireLeader(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	watchCh := cli.Watch(clientv3.WithRequireLeader(ctx), "/leader/k", clientv3.WithCreatedNotify())
+	if resp := nextWatchResponse(t, watchCh); !resp.Created {
+		t.Fatalf("first response not created: %+v", resp)
+	}
+	if _, err := cli.Put(ctx, "/leader/k", "v"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if got := watchEventKeys(nextWatchResponse(t, watchCh).Events); fmt.Sprint(got) != fmt.Sprint([]string{"PUT /leader/k"}) {
+		t.Fatalf("require-leader watch delivered %v, want PUT /leader/k", got)
+	}
+}
+
+// TestEtcd_WatchLeaseExpiry: a lease left to expire reaches a prev_kv watch
+// as a delete event of its key carrying the key's last value.
+func TestEtcd_WatchLeaseExpiry(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	watchCh := cli.Watch(ctx, "/expiry/", clientv3.WithPrefix(), clientv3.WithPrevKV(), clientv3.WithCreatedNotify())
+	if resp := nextWatchResponse(t, watchCh); !resp.Created {
+		t.Fatalf("first response not created: %+v", resp)
+	}
+	grant, err := cli.Grant(ctx, 2)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := cli.Put(ctx, "/expiry/k", "leased", clientv3.WithLease(grant.ID)); err != nil {
+		t.Fatalf("Put with lease: %v", err)
+	}
+
+	deadline := time.After(40 * time.Second)
+	for {
+		select {
+		case resp, ok := <-watchCh:
+			if !ok || resp.Err() != nil {
+				t.Fatalf("watch ended before the expiry: ok=%v err=%v", ok, resp.Err())
+			}
+			for _, ev := range resp.Events {
+				if ev.Type != clientv3.EventTypeDelete {
+					continue
+				}
+				if string(ev.Kv.Key) != "/expiry/k" || ev.PrevKv == nil || string(ev.PrevKv.Value) != "leased" || ev.PrevKv.Lease != int64(grant.ID) {
+					t.Fatalf("expiry delete = %s prev_kv %v, want /expiry/k with its leased value", ev.Kv.Key, ev.PrevKv)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for the lease expiry's delete event")
+		}
+	}
+}
+
 func TestEtcd_MemberList(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
