@@ -2401,6 +2401,14 @@ toolchain-image:
 it-image:
 	@echo $(IT_IMAGE)
 
+# it-hash prints the integration image's content hash, IT_TAG, alone (#2177):
+# scripts/ci-image-cache.sh keys the image's ghcr.io tag `<hash>-main` by it,
+# so a step that names the image by another tag (IT_IMAGE=<a tag of its own>)
+# still publishes and looks up the tag of this content.
+.PHONY: it-hash
+it-hash:
+	@echo $(IT_TAG)
+
 # docker-run runs CMD in the toolchain compose service.
 CMD ?= make build
 docker-run: docker-build-toolchain
@@ -2816,6 +2824,7 @@ help:
 	@echo "  trivy-image                  Scan the integration image (IT_IMAGE) with trivy"
 	@echo "  docker-down-it               Remove an integration-test run's stack, keeping its image (IT_PROJECT)"
 	@echo "  it-image                     Print the integration image's content-addressed name (IT_IMAGE)"
+	@echo "  it-hash                      Print the integration image's content hash (IT_TAG)"
 	@echo "  docker-build-release         Build production image"
 	@echo "  docker-run-release           Run production container"
 	@echo "  docker-run-devcontainer      Run devcontainer shell"
