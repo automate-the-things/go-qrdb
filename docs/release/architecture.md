@@ -200,7 +200,7 @@ and the nightly tier carries the soak:
 
 | Tier | When | Jobs |
 |---|---|---|
-| PR | every run | `preflight` (the changed-file diff, then the architecture gates), `docker-build` (the devcontainer images), `lint` (`make lint`, then `make deps-check`), `lint-gates` (`make lint-gates`), `ci-gate` |
+| PR | every run | `preflight` (the changed-file diff, then the architecture gates), `docker-build` (the devcontainer images), `lint` (`make lint`, then `make deps-check`), `lint-gates` (`make lint-gates`), `code-review-tests` (code-review.yml's template tests, beside `docker-build`), `ci-gate` |
 | Web | every run but a docs-only pull request | `test-typescript` (the TypeScript SDK and the desktop frontend) |
 | Code | every run but a docs-only or a web-only pull request | `image` (the build), the unit-suite jobs `coverage` (`make coverage-leg`, a matrix over `COVER_LEGS`) and `coverage-merge` (`make coverage-merge`, the repo-wide gate), `test-clusterproof`, `coverage-fts`, `test-tags`, `integration-cluster` (the multi-node suites `clustering` and `cluster-verification`, three self-spawned nodes forming a Raft cluster, #1749) |
 | Full | every event but a `workflow_dispatch` off main: a push to `main`, the schedule, and every non-draft pull request that is neither docs-only nor web-only (ci-template v1.41, ruling 742 (2)) | the PR, web and code tiers, plus the linux/arm64 release cross-build (plain and FIPS), security and the trivy image scan in `image`, `integration-standalone`, `integration-features` (six shards of the features `integration-cluster` does not run) and `fips` (the whole unit suite under FIPS 140-3, as six parallel shards) |
@@ -275,7 +275,7 @@ the longest rather than on their sum.
 `make coverage` stays one repo-wide gate, run as legs and a merge. Measured
 at 84.8 minutes on the fleet, it would plan at about 340 on a hosted runner,
 so the `coverage` job is a matrix over the Makefile's `COVER_LEGS`, the same
-fourteen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
+sixteen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
 COVER_LEG=<leg>` under a 180-minute limit and uploads its profile as the
 artifact `coverage-leg-<leg>`. `coverage-merge` needs every leg, downloads
 the profiles into `coverage/` and runs `make coverage-merge`, which merges
@@ -369,7 +369,7 @@ needs `preflight` and `docker-build`, and is skipped; the web tier's
 `if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''`
 and is skipped too. The gates that read `docs/` --
 `check-publication-bound`, `check-integration-feature-coverage` and
-`check-no-alias-language` -- are in `make lint-gates`, so a docs-only pull
+`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so a docs-only pull
 request runs every one of them in the `lint-gates` job. `preflight` decides nothing off a pull request
 or under `ci:full`: those runs are never docs-only.
 
