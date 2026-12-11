@@ -171,6 +171,35 @@ fi
 rm -rf "$d"
 
 # ---------------------------------------------------------------------------
+# S4. The real list: test/integration/api/docker-compose.yml is listed alone
+#     exactly when it builds an image. Since #2181 its services run the
+#     prebuilt integration image and it has no `build:`, so alone it names no
+#     target and would only trip the discovery floor; the entry went. If it
+#     builds again, its targets must be checked again, so the entry must come
+#     back. The GPU overlay set, whose `target: gpu` joins that file, stays.
+# ---------------------------------------------------------------------------
+int_base=test/integration/api/docker-compose.yml
+real_sets=$(awk '/^COMPOSE_SETS="$/ { inblock = 1; next } inblock && /^"$/ { inblock = 0 } inblock' "$SCANNER")
+if grep -q '^[[:space:]]*build:' "$ROOT/$int_base"; then
+    if printf '%s\n' "$real_sets" | grep -qx "$int_base"; then
+        ok "$int_base builds an image and is listed alone"
+    else
+        bad "$int_base builds an image again but is not listed alone in $SCANNER"
+    fi
+else
+    if printf '%s\n' "$real_sets" | grep -qx "$int_base"; then
+        bad "$int_base builds nothing (#2181) but is still listed alone in $SCANNER"
+    else
+        ok "$int_base builds nothing (#2181) and is not listed alone"
+    fi
+fi
+if printf '%s\n' "$real_sets" | grep -qx "$int_base:test/integration/api/docker-compose.gpu.yml"; then
+    ok "the GPU overlay set over $int_base is still checked"
+else
+    bad "the GPU overlay set over $int_base is missing from $SCANNER"
+fi
+
+# ---------------------------------------------------------------------------
 # The cases below ask real `docker compose` to resolve the merge, which is the
 # point of them, so they need a usable docker compose. Without one they are
 # skipped on a workstation and FAIL under CI (CI is set), where the scanner
