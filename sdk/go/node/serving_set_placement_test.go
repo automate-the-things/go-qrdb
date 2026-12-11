@@ -62,3 +62,11 @@ func TestWithServingSetPlacement_ReachesBuildServices(t *testing.T) {
 	require.Nil(t, infra.NodeAttributes)
 	require.Nil(t, infra.NodeAdmission)
 }
+
+// A node whose boot has not completed moves nothing on a policy change.
+func TestNode_ApplyServingSetPolicy_BeforeBootMovesNothing(t *testing.T) {
+	res, err := (&Node{}).ApplyServingSetPolicy(context.Background(), "acme")
+	if err != nil || res == nil || res.MovesCompleted != 0 {
+		t.Fatalf("ApplyServingSetPolicy = %+v, %v; want nothing moved", res, err)
+	}
+}
