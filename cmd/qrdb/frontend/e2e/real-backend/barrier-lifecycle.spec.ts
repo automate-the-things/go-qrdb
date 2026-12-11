@@ -9,20 +9,22 @@
  * The daemon is started with seal.enabled=true and an uninitialized barrier.
  * It enters a sealed-window mode: the /v1/barrier/* routes are available and
  * /health returns 503 {"error":"barrier sealed","code":"SEALED"} until the
- * operator calls POST /v1/barrier/initialize. After initialization the daemon
+ * operator runs `qrdb init` (go-qrdb#548: the only system bootstrap; POST
+ * /v1/barrier/initialize refuses the system barrier). After it the daemon
  * resumes full bootstrap (system tenant, roles, admin user) and /health
  * returns 200.
  *
  * Covered flows:
  *   - /health returns 503 while sealed, 200 after init
  *   - GET /v1/barrier/status reflects initialization and seal state
- *   - POST /v1/barrier/initialize -> 204
+ *   - qrdb init --barrier-strategy passphrase brings the barrier up
  *   - POST /v1/barrier/seal -> 204
  *   - POST /v1/barrier/unseal with wrong secret -> 403 (bad credential, not 500)
  *   - POST /v1/barrier/unseal with correct secret -> 204
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
+import { initSystem, DEFAULT_SO_PIN } from "./fixtures/officer-bootstrap.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 
 test.describe("Barrier lifecycle (passphrase strategy)", () => {
@@ -55,14 +57,7 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
     expect(sealedBody["code"]).toBe("SEALED");
 
     // 2) Initialize the barrier.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("lifecycle-e2e-secret") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: "lifecycle-e2e-secret" });
 
     // 3) After init the daemon resumes bootstrap. /health eventually returns 200.
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
@@ -80,14 +75,7 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
     const secret = "cycle-e2e-secret";
 
     // 1) Initialize.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: secret });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
 
     // 2) Status: unsealed, strategy=passphrase, has initialized_at.
@@ -103,6 +91,8 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
     // 3) Seal.
     const sealResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/barrier/seal`,
+      // `qrdb init` set the SO PIN; seal requires it (pin.RequireSOPIN).
+      { data: { so_pin: DEFAULT_SO_PIN } },
     );
     expect(sealResp.status()).toBe(204);
 

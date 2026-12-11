@@ -23,6 +23,7 @@
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
+import { initSystem } from "./fixtures/officer-bootstrap.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 
 function tenantId(): string {
@@ -35,14 +36,7 @@ test.describe("Per-tenant barrier", () => {
     sealedDaemon,
   }) => {
     // Initialize the system barrier first.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: "sys-barrier-secret" });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
 
     const tid = tenantId();
@@ -99,13 +93,7 @@ test.describe("Per-tenant barrier", () => {
     sealedDaemon,
   }) => {
     // Initialize the system barrier to get a healthy daemon.
-    await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret-2") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: "sys-barrier-secret-2" });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
 
     // The route IS registered. A nonexistent tenant ID returns 404 {error:"tenant: not found"}.
@@ -124,13 +112,7 @@ test.describe("Per-tenant barrier", () => {
     sealedDaemon,
   }) => {
     // Initialize system barrier.
-    await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret-3") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: "sys-barrier-secret-3" });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
 
     const tid = tenantId();

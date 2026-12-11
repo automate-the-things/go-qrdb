@@ -28,8 +28,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { b64, findFreePort, waitForSealedWindow, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
-import { enrolHolders, mustClaim, newHolder, quorum, submitShare } from "./fixtures/officer-bootstrap.ts";
+import { b64, findFreePort, waitForSealedWindow } from "./fixtures/daemon-helpers.ts";
+import { enrolHolders, initSystem, mustClaim, newHolder, quorum, submitShare } from "./fixtures/officer-bootstrap.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -119,9 +119,7 @@ test.beforeAll(async () => {
   await new Promise((r) => setTimeout(r, 300));
   await waitForSealedWindow(adminUrl);
   // Initialize the system barrier, then wait for full bootstrap.
-  const init = await https("POST", `${adminUrl}/v1/barrier/initialize`, { secret: b64("system-secret") });
-  expect(init.status).toBe(204);
-  await waitForHealthExported(adminUrl, 30_000);
+  await initSystem(daemon, { strategy: "passphrase", passphrase: "system-secret" });
 });
 
 test.afterAll(async () => {
