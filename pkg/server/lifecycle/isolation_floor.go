@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -72,6 +73,34 @@ func (e *IsolationFloorUnconfirmedError) Unwrap() error { return e.Cause }
 // reads.
 func IsolationFloorFeatures() []feature.Feature {
 	return []feature.Feature{featuregate.GuardedWrites}
+}
+
+// isolationFloorRequired returns the activation check
+// tenant.WithIsolationFloorGate takes, in the shape of tenantUndoRequired: nil
+// (nothing gated) without a host or on a host that negotiates no features; a
+// check that always passes on a standalone host, the only member of its
+// cluster; otherwise a check that names the first feature of
+// IsolationFloorFeatures the cluster has not activated. FIPS mode is not
+// exempt.
+func isolationFloorRequired(host service.Host) func() error {
+	if host == nil {
+		return nil
+	}
+	if standaloneHost(host) {
+		return func() error { return nil }
+	}
+	gated, ok := host.(service.FeatureGatedHost)
+	if !ok {
+		return nil
+	}
+	return func() error {
+		for _, f := range IsolationFloorFeatures() {
+			if !gated.FeatureEnabled(0, f) {
+				return &feature.NotActiveError{Feature: f}
+			}
+		}
+		return nil
+	}
 }
 
 // ResolveIsolationFloor returns the floor a node wants: strict, forced,

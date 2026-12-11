@@ -2547,6 +2547,38 @@ jobs:
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
 
+      # #2177: the integration image from the same registry cache, keyed by
+      # its content hash (`make -s it-hash`, IT_TAG: the tree, GO_IMAGE, the
+      # feature tags and APK_INDEX_SUM). ci-image-cache.sh reads main's
+      # `<hash>-main` tag alone, which only the publish step below writes, on
+      # a push to main. It takes the trust class from the event: a
+      # merge_group or main run untags an image the daemon holds unless it is
+      # main's published build (distrust), so it never runs, nor publishes,
+      # one a pull request's job left there. A hit tags main's build as
+      # `make -s it-image`, and the build step finds it on the daemon and
+      # hands it on as a build (iidfile, pin, save, artifact, image-ID
+      # check); a miss builds, as before. A run that builds no integration
+      # image (docs-only, web-only, no code paths) looks none up.
+      - name: Pull the integration image from the registry cache
+        id: icache
+        if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if scripts/ci-image-cache.sh pull it; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::notice title=it-image::no cached integration image for this content hash; this job builds it"
+          # A miss leaves the build to make docker-build, which takes any
+          # image the daemon holds under the tag: outside a pull request's
+          # run that must be none (a held tag distrust could not untag).
+          image=$(make -s it-image)
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && docker image inspect "$image" >/dev/null 2>&1; then
+            echo "::error title=it-image::the daemon still holds $image, which is not main's published build; a $GITHUB_EVENT_NAME run does not build on it"
+            exit 1
+          fi
+
       - name: Build the devcontainer images
         id: build
         env:
@@ -2714,6 +2746,34 @@ jobs:
           fi
           echo "toolchain_ref=$toolchain_ref" >> "$GITHUB_OUTPUT"
           echo "it_ref=$it_ref" >> "$GITHUB_OUTPUT"
+
+      # #2177: on a push to main (CI_PUBLISH) alone, the integration image
+      # this job built goes to the registry cache under its content hash,
+      # `<it-hash>-main`, the tag the lookup above reads. No merge_group run
+      # writes it, so a queue group that is later dequeued leaves no tag
+      # behind. The image published is the one the save step recorded
+      # (IT_ID), under a tag of this run's own, never the shared
+      # content-hash tag another job can move on a shared daemon; the hash is
+      # the one the build named. ci-image-cache.sh publish runs its
+      # vulnerability scan and history check before the push, and does nothing when
+      # main's tag exists. A failed publish is a warning: the next push to
+      # main publishes.
+      - name: Publish the integration image to the registry cache
+        if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.it_image != '' && steps.icache.outputs.hit != 'true' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT_IMAGE: ${{ steps.build.outputs.it_image }}
+          IT_ID: ${{ steps.save.outputs.it_id }}
+        run: |
+          own="qrdb-ci-it:publish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if [ "$(make -s it-hash)" != "${BUILT_IMAGE##*:}" ]; then
+            echo "::warning title=it-image::the work tree no longer hashes to ${BUILT_IMAGE##*:}; the integration image is not published"
+          elif ! docker tag "$IT_ID" "$own" || [ "$(docker image inspect -f '{{.Id}}' "$own" 2>/dev/null)" != "$IT_ID" ]; then
+            echo "::warning title=it-image::cannot tag $IT_ID as $own; the integration image is not published"
+          elif ! IT_IMAGE=$own scripts/ci-image-cache.sh publish it; then
+            echo "::warning title=it-image::the integration image was not published to the registry cache; the next push to main publishes it"
+          fi
+          docker image rm "$own" >/dev/null 2>&1 || true
 
       - name: Tear down
         if: always()
