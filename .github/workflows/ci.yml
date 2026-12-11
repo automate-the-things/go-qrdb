@@ -2921,7 +2921,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -2938,7 +2938,7 @@ jobs:
         if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ci-cache
+          path: ${{ runner.temp }}/ci-cache/golangci
           key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
             ${{ steps.gocache.outputs.prefix }}
@@ -2995,9 +2995,10 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
         env:
-          CI_GO_CACHE_MAX_MB: 2048   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+          CI_GO_CACHE_MAX_MB: 1536   # CUSTOMIZE (go-qrdb, #2182): lint 1536 + build 2048 + cover 1024 = 4608 MB per go.sum (x 2 toolchain generations = 9216 MB), under GitHub's 10 GB
         run: |
-          d="$RUNNER_TEMP/ci-cache"
+          d="$RUNNER_TEMP/ci-cache/golangci"
+          mkdir -p "$d"
           sudo chown -R "$(id -u):$(id -g)" "$d"
           find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
           mb=$(du -sm "$d" | cut -f1)
@@ -3012,7 +3013,7 @@ jobs:
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ci-cache
+          path: ${{ runner.temp }}/ci-cache/golangci
           key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
@@ -3151,7 +3152,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -3168,7 +3169,7 @@ jobs:
         if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ci-cache
+          path: ${{ runner.temp }}/ci-cache/golangci
           key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
             ${{ steps.gocache.outputs.prefix }}
@@ -3184,7 +3185,9 @@ jobs:
           IN_IMAGE_NETWORK: bridge
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-gates GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      # v1.85.0: lint-gates restores the `lint` class and never saves.
+      # v1.85.0: lint-gates restores the `lint` class and never saves. #2182:
+      # the class is golangci-lint's analysis cache alone (ci-cache/golangci),
+      # not a copy of the Go build cache (the whole tree held 6.35 GB).
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3354,7 +3357,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: unit   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: build   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -3403,35 +3406,8 @@ jobs:
       # on dispatch on main and opens or updates ONE issue on a finding;
       # gosec runs in the lint job on every event.
 
-      # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
-      # go-qrdb #1597), on a hosted runner. The entry
-      # keeps only what this job used (files older than its start less two
-      # hours are dropped; Go refreshes an entry it uses once an hour), and an
-      # entry still over CI_GO_CACHE_MAX_MB is not saved, so the classes stay
-      # within the repository's 10 GB.
-      - name: Bound the hosted Go cache (v1.85.0)
-        id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
-        env:
-          CI_GO_CACHE_MAX_MB: 768   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
-        run: |
-          d="$RUNNER_TEMP/ci-cache"
-          sudo chown -R "$(id -u):$(id -g)" "$d"
-          find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
-          mb=$(du -sm "$d" | cut -f1)
-          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
-            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
-            exit 0
-          fi
-          echo "save=true" >> "$GITHUB_OUTPUT"
-          echo "Go cache: $mb MB"
-
-      - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+      # #2182: image restores the `build` class, which test-tags saves, and
+      # never saves: one entry for the plain (no -race) build of the module.
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3573,7 +3549,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: cover   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: cover   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -3618,6 +3594,10 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      # #2182: one `cover` entry for every leg: only the `rest` leg saves it
+      # (it measures every root package no other leg takes, so its -race
+      # build of the module and its dependencies is the widest); every leg
+      # restores it.
       # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
       # go-qrdb #1597), on a hosted runner. The entry
       # keeps only what this job used (files older than its start less two
@@ -3626,9 +3606,9 @@ jobs:
       # within the repository's 10 GB.
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && matrix.leg == 'rest' }}
         env:
-          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb, #2182): lint 1536 + build 2048 + cover 1024 = 4608 MB per go.sum (x 2 toolchain generations = 9216 MB), under GitHub's 10 GB
         run: |
           d="$RUNNER_TEMP/ci-cache"
           sudo chown -R "$(id -u):$(id -g)" "$d"
@@ -3642,7 +3622,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' && matrix.leg == 'rest' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
@@ -4034,7 +4014,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: tags   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: build   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -4070,6 +4050,8 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
+      # #2182: test-tags saves the `build` class (the plain, no -race build
+      # of the module under every tag set), which image restores.
       # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
       # go-qrdb #1597), on a hosted runner. The entry
       # keeps only what this job used (files older than its start less two
@@ -4080,7 +4062,7 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
         env:
-          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+          CI_GO_CACHE_MAX_MB: 2048   # CUSTOMIZE (go-qrdb, #2182): lint 1536 + build 2048 + cover 1024 = 4608 MB per go.sum (x 2 toolchain generations = 9216 MB), under GitHub's 10 GB
         run: |
           d="$RUNNER_TEMP/ci-cache"
           sudo chown -R "$(id -u):$(id -g)" "$d"
