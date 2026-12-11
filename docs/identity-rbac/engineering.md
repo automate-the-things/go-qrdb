@@ -1158,6 +1158,18 @@ and before the role service. It returns nil outside strict separation, where
 `AuthFailureUnauthorized` (403 / `PermissionDenied`); a role store that cannot
 answer `holdsAdmin` is `SORoleUnresolvedError` (503), never an admission.
 
+**First boot order.** First boot runs only after the cluster isolation floor
+is settled:
+
+| Entry | Order | Floor wanted | Refusal |
+|---|---|---|---|
+| `qrdbd start` | feature gate (`startFeatureGate`), `preBootOrder.run` (wait for `lifecycle.IsolationFloorFeatures()` with `Gate.WaitActivated`, then `lifecycle.EnsureIsolationFloor`), first boot, serve | `tenant.isolation_policy`; `strict` in FIPS mode (`lifecycle.ResolveIsolationFloor`) | FIPS: exits non-zero with `*lifecycle.IsolationFloorUnconfirmedError` past `lifecycle.IsolationFloorWait`, before it serves; otherwise the write goes on in the background |
+| `Node.FirstBoot`, `Node.FirstBootWithCeremony` (`sdk/go/node`) | `Node.ensureIsolationFloor` (the same wait and write, under the same bound), then first boot | `strict` in FIPS mode, none otherwise | returns `*lifecycle.IsolationFloorUnconfirmedError`; first boot does not run |
+
+An embedder calling neither FirstBoot entry runs no floor step. Joiners and
+restarts read the stored floor: a floor already at the wanted value ends the
+step at once, with no wait on the gate.
+
 The resolved posture is recorded and its changes are audited.
 `wiring.RecordSeparationPosture` compares the posture
 `ResolveStrictSeparation` gives with the replicated system record
