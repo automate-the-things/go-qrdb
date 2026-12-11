@@ -220,3 +220,45 @@ func ServingSetFilter(src ServingPolicySource, set ServingSet, nodeOf func(raftA
 		return set.Admit(ctx, p, nodeID)
 	}
 }
+
+// ServingSetSpread is the scheduler's ReplicaSpread built from the tenant's
+// verified policy and the attested attributes of the ServingSet's
+// NodeAttributeSource: the policy's SpreadKeys and each address's value of
+// them. A tenant without a policy, or whose policy names no spread key, has
+// no spread. An address the cluster does not know, or whose attested
+// attributes lack a spread key, is refused with a *NodeRefusedError.
+func ServingSetSpread(src ServingPolicySource, set ServingSet, nodeOf func(raftAddr string) (string, bool)) ReplicaSpread {
+	return func(tenantID string, raftAddrs []string) ([]string, map[string]map[string]string, error) {
+		ctx := context.Background()
+		p, ok, err := src.ServingPolicy(ctx, tenantID)
+		if err != nil {
+			return nil, nil, &NodeRefusedError{TenantID: tenantID, Reason: NodeRefusalNoPolicy, Err: err}
+		}
+		if !ok || len(p.SpreadKeys) == 0 {
+			return nil, nil, nil
+		}
+		values := make(map[string]map[string]string, len(raftAddrs))
+		for _, addr := range raftAddrs {
+			nodeID, known := nodeOf(addr)
+			if !known {
+				return nil, nil, &NodeRefusedError{TenantID: tenantID, NodeID: addr, Reason: NodeRefusalNotInSet,
+					Err: &UnknownNodeAddressError{RaftAddr: addr}}
+			}
+			attrs, err := set.attributes(ctx, nodeID)
+			if err != nil {
+				return nil, nil, &NodeRefusedError{TenantID: tenantID, NodeID: nodeID, Reason: NodeRefusalNoAttributes, Err: err}
+			}
+			row := make(map[string]string, len(p.SpreadKeys))
+			for _, key := range p.SpreadKeys {
+				v, ok := attrs.Values[key]
+				if !ok || v == "" {
+					return nil, nil, &NodeRefusedError{TenantID: tenantID, NodeID: nodeID, Reason: NodeRefusalNoAttributes,
+						Err: &SelectorMismatchError{Key: key}}
+				}
+				row[key] = v
+			}
+			values[addr] = row
+		}
+		return slices.Clone(p.SpreadKeys), values, nil
+	}
+}
