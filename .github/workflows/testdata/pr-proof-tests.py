@@ -74,8 +74,9 @@ head -1 "$f" | tr -d '\n'; tail -n +2 "$f" > "${out:-/dev/null}"
 FAST = ["Preflight", "Devcontainer images", "Devcontainer image [lint]", "Lint Gates [toolchain image]",
         "Devcontainer image [build]"] + [f"Unit [make coverage-leg {l}]" for l in ("tenant", "sdk")] + [
         "Unit [make coverage-merge]", "Unit [make test-clusterproof]", "Unit [make coverage-fts]",
-        "Unit [make test-tags]", "Test (TypeScript SDK + desktop frontend)", "Integration (cluster)",
-        "Template Harness [hosted, python3]", "Signatures", "CI Gate"]
+        "Test (TypeScript SDK + desktop frontend)", "Integration (cluster)",
+        "Template Harness [hosted, python3]", "Signatures", "CI Gate"] + [
+        f"Unit [make test-tags-leg {l}]" for l in ("lint", "cbor")]
 GREEN = [(n, "success") for n in FAST]
 
 
@@ -152,8 +153,8 @@ def main():
     v, p, _, _ = run(guard, runs=(200, [prun(7)]), jobs={7: (200, bad_gate)})
     check(v == "run" and p == "", f"R3 CI Gate not success: {v!r} {p!r}")
 
-    for missing in ("Unit [make test-tags]", "Lint Gates [toolchain image]", "Integration (cluster)"):
-        js = [(n, c) for n, c in GREEN if n != missing]
+    for missing in ("Unit [make test-tags-leg ", "Lint Gates [toolchain image]", "Integration (cluster)"):
+        js = [(n, c) for n, c in GREEN if not n.startswith(missing)]
         v, p, _, _ = run(guard, runs=(200, [prun(7)]), jobs={7: (200, js)})
         check(v == "run" and p == "", f"R4 {missing} missing: {v!r} {p!r}")
     js = [(n, c) for n, c in GREEN if not n.startswith("Unit [make coverage-leg")]
@@ -164,6 +165,9 @@ def main():
         js = [(n, concl if n == "Unit [make coverage-leg sdk]" else c) for n, c in GREEN]
         v, p, _, _ = run(guard, runs=(200, [prun(7)]), jobs={7: (200, js)})
         check(v == "run" and p == "", f"R5 a coverage leg {concl}: {v!r} {p!r}")
+        js = [(n, concl if n == "Unit [make test-tags-leg cbor]" else c) for n, c in GREEN]
+        v, p, _, _ = run(guard, runs=(200, [prun(7)]), jobs={7: (200, js)})
+        check(v == "run" and p == "", f"R5 a test-tags leg {concl}: {v!r} {p!r}")
 
     v, p, _, _ = run(guard, runs=(200, [prun(5), prun(9), prun(8)]),
                      jobs={9: (200, bad_gate), 8: (200, GREEN), 5: (200, GREEN)})
