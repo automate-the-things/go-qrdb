@@ -3972,7 +3972,7 @@ jobs:
     timeout-minutes: 90
     # CUSTOMIZE (go-qrdb): the tag sets run in the Makefile's legs
     # (`make -s print-test-tags-legs`), one job each, split by measured time
-    # (test/buildgates/test_tags_legs_test.go holds the matrix to the list).
+    # (test/buildgates/make_legs_test.go holds the matrix to the list).
     strategy:
       fail-fast: false
       matrix:
