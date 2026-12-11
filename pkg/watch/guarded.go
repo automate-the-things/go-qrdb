@@ -107,3 +107,6 @@ func (w *Guarded) Err() error {
 	}
 	return w.inner.Err()
 }
+
+// RequestProgress forwards a progress request to the inner watcher.
+func (w *Guarded) RequestProgress() { RequestProgress(w.inner) }

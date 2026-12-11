@@ -176,6 +176,25 @@ type Watcher interface {
 	Err() error
 }
 
+// ProgressRequester is a Watcher that answers a progress request: it queues
+// a response with Progress set and no events behind every event it has
+// already been handed, whose Revision runs ahead of none it has yet to
+// deliver. A hub's watchers are ProgressRequesters, and a wrapping watcher
+// forwards the request to the watcher it wraps.
+type ProgressRequester interface {
+	RequestProgress()
+}
+
+// RequestProgress asks w for a progress response and reports whether w
+// answers one (it is a ProgressRequester).
+func RequestProgress(w Watcher) bool {
+	p, ok := w.(ProgressRequester)
+	if ok {
+		p.RequestProgress()
+	}
+	return ok
+}
+
 // ---------------------------------------------------------------------------
 // Watch options
 // ---------------------------------------------------------------------------
