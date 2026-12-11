@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -114,6 +116,102 @@ func TestStandaloneTenantBackup_SelfManagedUnitCarriesItsSealedKeyring(t *testin
 	k, err := provider.TenantKey(ctx, "auto")
 	if err != nil || k == nil || len(k.Keyring) != 0 {
 		t.Fatalf("strict system-managed tenant key = %+v, %v; want its barrier and no keyring", k, err)
+	}
+}
+
+// recoveryHolders is a CeremonyDistributor that enrols r1..r3 as recovery
+// holders and discards the shares: the capture tests need the recovery
+// wrap on the barrier, not the shares.
+type recoveryHolders struct{}
+
+func (recoveryHolders) PrepareRoster(_ context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, _ []string) (*seal.HolderRoster, error) {
+	r := seal.NewHolderRoster(domain, policy, threshold)
+	r.Distribution = "prepared"
+	for i, h := range []string{"r1", "r2", "r3"} {
+		r.Holders = append(r.Holders, seal.RosterHolder{
+			Username: h, Role: seal.RoleCustodian, ShareIndex: i + 1,
+			CertThumbprint: "cert-" + h, Designated: "mtls",
+			Factors: []seal.RosterFactor{{Name: "mtls", EnrollmentID: "mtls:" + h, PublicKey: []byte("pk-" + h)}},
+		})
+	}
+	r.Total = len(r.Holders)
+	return r, nil
+}
+
+func (recoveryHolders) Distribute(_ context.Context, _ *secure.Buffer, roster *seal.HolderRoster, _ []byte) (int, error) {
+	return roster.Total, nil
+}
+
+func (recoveryHolders) Committed(context.Context, *seal.HolderRoster, []string) error { return nil }
+
+// TestStandaloneTenantBackup_SystemManagedWithRecoveryKeysCarriesTheRecoveryKeyring:
+// a system-managed tenant whose barrier has recovery keys is held under its
+// own barrier and carries the recovery keyring, which holds no wrap under
+// the system barrier and opens on no node by the node's key alone; without
+// recovery keys it keeps the operator's key and carries nothing (plan 1777
+// F18, option (b)).
+func TestStandaloneTenantBackup_SystemManagedWithRecoveryKeysCarriesTheRecoveryKeyring(t *testing.T) {
+	ctx := context.Background()
+	_, provider, _, reg := selfManagedSource(t)
+	if k, err := provider.TenantKey(ctx, "auto"); err != nil || k != nil {
+		t.Fatalf("system-managed tenant without recovery keys = %+v, %v; want the operator's key", k, err)
+	}
+	tb, err := reg.GetTenant("auto")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	tb.Barrier().SetCeremonyDistributor(recoveryHolders{})
+	if _, err := tb.Barrier().GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatalf("GenerateRecoveryKeys: %v", err)
+	}
+	key, err := provider.TenantKey(ctx, "auto")
+	if err != nil || key == nil || len(key.Keyring) == 0 {
+		t.Fatalf("system-managed tenant with recovery keys = %+v, %v; want its barrier and a keyring", key, err)
+	}
+	if !seal.IsRecoveryKeyring(key.Keyring) {
+		t.Fatal("the carried keyring is not a recovery keyring")
+	}
+	sealedBlob, err := tb.Barrier().ExportSealedBlob(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sealed seal.SealedRootKey
+	if err := json.Unmarshal(sealedBlob, &sealed); err != nil || len(sealed.Ciphertext) == 0 {
+		t.Fatalf("sealed record: %v", err)
+	}
+	enc, _ := json.Marshal(sealed.Ciphertext)
+	if bytes.Contains(key.Keyring, sealed.Ciphertext) || bytes.Contains(key.Keyring, enc[1:len(enc)-1]) {
+		t.Fatal("the keyring carries the system barrier's wrap of the root key")
+	}
+	dek := bytes.Repeat([]byte{7}, 32)
+	wrapped, err := key.Wrap(dek)
+	if err != nil || bytes.Contains(wrapped, dek) {
+		t.Fatalf("Wrap = %v; want the DEK sealed", err)
+	}
+
+	// A wiped node takes the keyring sealed: its own system key does not
+	// open it, so neither the barrier nor the DEK comes up without the
+	// recovery holders.
+	other, err := seal.NewSoftwareStrategy(ctx, []byte("another-node"))
+	if err != nil {
+		t.Fatalf("NewSoftwareStrategy: %v", err)
+	}
+	dst := newVolumePooledRegistryWith(t, other)
+	imported, err := dst.RegisterBarrierTenant(ctx, "auto", true)
+	if err != nil {
+		t.Fatalf("RegisterBarrierTenant on the wiped node: %v", err)
+	}
+	if err := imported.Barrier().ImportRecoveryKeyring(ctx, key.Keyring); err != nil {
+		t.Fatalf("ImportRecoveryKeyring: %v", err)
+	}
+	if !imported.IsSealed() {
+		t.Fatal("the imported recovery keyring came up unsealed")
+	}
+	if err := dst.UnsealTenant(ctx, "auto", seal.Credentials{}); err == nil {
+		t.Fatal("the recovery keyring unsealed under the wiped node's own key")
+	}
+	if _, err := imported.Barrier().Decrypt(wrapped); err == nil {
+		t.Fatal("the unit DEK opened on a sealed imported barrier")
 	}
 }
 

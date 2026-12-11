@@ -534,8 +534,17 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 			return nil, nil
 		}
 		tb, err := barriers.Tenant(tenantID)
-		if err != nil || tb.Status().Strategy == seal.StrategySystemBarrier {
+		if err != nil {
 			return nil, nil
+		}
+		if tb.Status().Strategy == seal.StrategySystemBarrier {
+			// A system-managed tenant whose holders hold recovery keys has
+			// key material of its own: its unit is held under its barrier
+			// and carries the root key sealed under the recovery domain
+			// (plan 1777 F18, option (b)).
+			if has, herr := tb.Barrier().HasRecoveryKeys(ctx); herr != nil || !has {
+				return nil, nil
+			}
 		}
 	}
 	if barriers == nil {
@@ -556,9 +565,18 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 	}
 	// Only a blob sealed by the tenant's own key material travels: a
 	// system-managed barrier's blob is sealed under the node's system
-	// barrier, which the operator unseals, so its unit carries no keyring.
+	// barrier, which the operator unseals, so that blob never travels. A
+	// system-managed barrier with recovery keys carries its recovery
+	// keyring instead (the root key under the recovery domain only); one
+	// without carries no keyring.
 	if tb.Status().Strategy != seal.StrategySystemBarrier {
 		if key.Keyring, err = b.ExportSealedBlob(ctx); err != nil {
+			return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
+		}
+	} else if has, err := b.HasRecoveryKeys(ctx); err != nil {
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
+	} else if has {
+		if key.Keyring, err = b.ExportRecoveryKeyring(ctx); err != nil {
 			return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: err}
 		}
 	}
