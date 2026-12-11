@@ -604,6 +604,10 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
+	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
+	hostRoleSeeder *BuiltInRoleSeeder
+
 	// Core data-plane services.
 	KV          service.KVServicer
 	Admin       service.AdminServicer
@@ -2282,6 +2286,9 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// tenant's own `roles list` can never see. See tenant.RoleSeeder's
 		// doc comment.
 		tenantOpts = append(tenantOpts, tenant.WithRoleSeeder(roleSeederAdapter{shared: authStore}))
+		// The in-process host's seeder (ruling 1957) writes through the
+		// same shared store, so its reconciles match first-boot seeding.
+		n.hostRoleSeeder = &BuiltInRoleSeeder{shared: authStore, audit: infra.AuditLogger}
 		// Every node serving an isolated tenant initializes its own key from
 		// the owner's signed epoch-1 init statement (startBarrierInitWatcher,
 		// startLocalBarrierInitWatcher), so an isolated tenant is admitted, and
