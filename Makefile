@@ -918,6 +918,26 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
 
+# update-public-surface regenerates the public-surface golden files (SPEC row
+# public-surface-stability): the sdk/go exported API and the REST route table.
+# Their tests (in the sdk and api-keys unit legs) fail on any change until the
+# golden files are regenerated and committed.
+.PHONY: update-public-surface
+update-public-surface:
+	cd $(SDK_DIR) && QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 -run TestExportedAPI_MatchesGolden ./internal/apisurface/
+	QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 $(TAG_FLAG) -run TestRouteTable_MatchesGolden ./pkg/api/rest/
+
+# format-fixtures writes the golden fixture of a versioned on-disk or
+# replicated record format at its new version (SPEC row
+# public-surface-stability). It only creates fixtures that do not exist yet;
+# an existing fixture is never overwritten, so every old version stays
+# checked in and its decode test keeps proving an upgrade reads it.
+# Narrow it with FORMAT_PKGS=./pkg/<pkg>/.
+FORMAT_PKGS ?= ./pkg/...
+.PHONY: format-fixtures
+format-fixtures:
+	QRDB_WRITE_FORMAT_FIXTURES=1 $(GO) test -count=1 $(TAG_FLAG) -run 'Golden_Current' $(FORMAT_PKGS)
+
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
@@ -2439,6 +2459,14 @@ toolchain-image:
 it-image:
 	@echo $(IT_IMAGE)
 
+# it-hash prints the integration image's content hash, IT_TAG, alone (#2177):
+# scripts/ci-image-cache.sh keys the image's ghcr.io tag `<hash>-main` by it,
+# so a step that names the image by another tag (IT_IMAGE=<a tag of its own>)
+# still publishes and looks up the tag of this content.
+.PHONY: it-hash
+it-hash:
+	@echo $(IT_TAG)
+
 # docker-run runs CMD in the toolchain compose service.
 CMD ?= make build
 docker-run: docker-build-toolchain
@@ -2854,6 +2882,7 @@ help:
 	@echo "  trivy-image                  Scan the integration image (IT_IMAGE) with trivy"
 	@echo "  docker-down-it               Remove an integration-test run's stack, keeping its image (IT_PROJECT)"
 	@echo "  it-image                     Print the integration image's content-addressed name (IT_IMAGE)"
+	@echo "  it-hash                      Print the integration image's content hash (IT_TAG)"
 	@echo "  docker-build-release         Build production image"
 	@echo "  docker-run-release           Run production container"
 	@echo "  docker-run-devcontainer      Run devcontainer shell"
