@@ -50,6 +50,9 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Seal | `generateRecoveryKeys` | components/RecoveryKeyPanel.svelte (Seal Manager, Recovery Holders card, unsealed only; share-free result, holders claim with the CLI or desktop app) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `recoveryStatus` | components/RecoveryKeyPanel.svelte (status line and refresh) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
 | Seal | `deleteRecoveryKeys` | components/RecoveryKeyPanel.svelte (behind a ConfirmModal naming the consequence) | dom/barrier-shamir.spec.ts sdk seal-contract.test.ts wails-seal-contract.test.ts | *verified* |
+| Cert | `putDelegationPolicy` | views/admin/TenantDetail.svelte (Delegation Policies card; only on a page proven to be the caller's own tenant, proven again before the write) | tenant-delegation-policies.spec.ts dom/tenant-delegation-roundtrip.spec.ts sdk rest-contract.test.ts wails-delegation-policy-contract.test.ts | *verified* |
+| Cert | `listDelegationPolicies` | views/admin/TenantDetail.svelte (Delegation Policies card; rows of the page's tenant only, a refusal is an alert, never an empty list) | tenant-delegation-policies.spec.ts dom/tenant-delegation-roundtrip.spec.ts sdk rest-contract.test.ts wails-delegation-policy-contract.test.ts | *verified* |
+| Cert | `deleteDelegationPolicy` | views/admin/TenantDetail.svelte (behind a ConfirmModal; only on a proven own-tenant page, proven again before the write) | tenant-delegation-policies.spec.ts dom/tenant-delegation-roundtrip.spec.ts sdk rest-contract.test.ts wails-delegation-policy-contract.test.ts | *verified* |
 | ABACPolicy | `create` | views/admin/PolicyManager.svelte (#/access/policies, ?sheet=create-policy) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | ABACPolicy | `get` | views/admin/PolicyManager.svelte (?sheet=policy-<name>) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
 | ABACPolicy | `list` | views/admin/PolicyManager.svelte stores/connection-manager.svelte.ts (admin view probe) | admin-policies.spec.ts sdk abac-policies-contract.test.ts wails-abac-policies-contract.test.ts | *verified* |
@@ -68,7 +71,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | Role | `listOwnPermissions` | views/user/MyPermissions.svelte (#/me/permissions, rail group "You", open to every authenticated user; REST `GET /permissions/own`, desktop `RoleBinding.ListOwnPermissions`) | my-permissions.spec.ts sdk own-permissions-contract.test.ts | *verified* |
 
-Rows: 59 operations, 48 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
+Rows: 62 operations, 51 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
 
 ## No API
 
