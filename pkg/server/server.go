@@ -273,6 +273,7 @@ type serverOptions struct {
 	certProv           cert.CertProvider
 	certEnroll         service.CertEnrollmentServicer
 	invitations        service.InvitationServicer
+	registration       service.RegistrationServicer
 	onboarding         service.TenantOnboardingServicer
 	authMW             *authmw.AuthMiddleware
 	caBootstrapCert    []byte
@@ -736,6 +737,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // (lifecycle.Node.Invitations) for the protocol servers that support it.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(o *serverOptions) { o.invitations = svc }
+}
+
+// WithRegistration configures the account registration service
+// (lifecycle.Node.Registration): the public Register verb and the node
+// default GetTenantRegistrationMode reports, for every protocol server.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(o *serverOptions) { o.registration = svc }
 }
 
 // WithTenantOnboarding configures the tenant-create service for every
@@ -1507,6 +1515,7 @@ type CryptoOptions struct {
 	DEKProvider             dek.Provider
 	HeadSignerProvider      vlog.HeadSignerProvider
 	InvitationRedeemLimiter ratelimit.Limiter
+	RegistrationGate        service.RegistrationGate
 	HolderActLimiter        ratelimit.Limiter
 	// BackupSinkSet is true when any WithBackupSink option was applied, nil included.
 	BackupSinkSet bool
@@ -1549,6 +1558,7 @@ func ResolveCryptoOptions(opts ...ServerOption) CryptoOptions {
 		DEKProvider:             o.dekProvider,
 		HeadSignerProvider:      o.headSignerProvider,
 		InvitationRedeemLimiter: o.invitationRedeemLimiter,
+		RegistrationGate:        o.registrationGate,
 		HolderActLimiter:        o.holderActLimiter,
 		BackupSinkSet:           o.backupSinkSet,
 	}
@@ -2339,6 +2349,9 @@ func (s *Server) startREST() error {
 	if s.opts.invitations != nil {
 		restOpts = append(restOpts, rest.WithInvitations(s.opts.invitations))
 	}
+	if s.opts.registration != nil {
+		restOpts = append(restOpts, rest.WithRegistration(s.opts.registration))
+	}
 	if s.opts.onboarding != nil {
 		restOpts = append(restOpts, rest.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -2664,6 +2677,9 @@ func (s *Server) startGRPC() error {
 	if s.opts.invitations != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithInvitations(s.opts.invitations))
 	}
+	if s.opts.registration != nil {
+		grpcOpts = append(grpcOpts, grpcapi.WithRegistration(s.opts.registration))
+	}
 	if s.opts.onboarding != nil {
 		grpcOpts = append(grpcOpts, grpcapi.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -2842,6 +2858,9 @@ func (s *Server) startQUIC() error {
 	if s.opts.invitations != nil {
 		quicOpts = append(quicOpts, quicapi.WithInvitations(s.opts.invitations))
 	}
+	if s.opts.registration != nil {
+		quicOpts = append(quicOpts, quicapi.WithRegistration(s.opts.registration))
+	}
 	if s.opts.onboarding != nil {
 		quicOpts = append(quicOpts, quicapi.WithTenantOnboarding(s.opts.onboarding))
 	}
@@ -3011,6 +3030,9 @@ func (s *Server) startUnix() error {
 	}
 	if s.opts.invitations != nil {
 		unixOpts = append(unixOpts, unixapi.WithInvitations(s.opts.invitations))
+	}
+	if s.opts.registration != nil {
+		unixOpts = append(unixOpts, unixapi.WithRegistration(s.opts.registration))
 	}
 	if s.opts.onboarding != nil {
 		unixOpts = append(unixOpts, unixapi.WithTenantOnboarding(s.opts.onboarding))
@@ -3208,6 +3230,9 @@ func (s *Server) startMCP() error {
 	}
 	if s.opts.invitations != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithInvitations(s.opts.invitations))
+	}
+	if s.opts.registration != nil {
+		mcpOpts = append(mcpOpts, mcpapi.WithRegistration(s.opts.registration))
 	}
 	if s.opts.onboarding != nil {
 		mcpOpts = append(mcpOpts, mcpapi.WithTenantOnboarding(s.opts.onboarding))

@@ -1835,6 +1835,83 @@ describe('Invitations — invite/redeem send literal camelCase fields', () => {
 // Tenants: trust anchors and the admin-onboarding create response.
 // ---------------------------------------------------------------------------
 
+describe('Certs — delegation policies', () => {
+    beforeEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('putDelegationPolicy posts exactly {principal, scope, ttl} verbatim', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read'], ttl: '2h0m0s' });
+
+        const p = await client.certs.putDelegationPolicy({ principal: 'svc-ci', scope: ['kv:read'], ttl: '2h' });
+
+        expect(calls).toHaveLength(1);
+        expect(new URL(calls[0].url).pathname).toBe('/certs/delegate/policies');
+        expect(calls[0].method).toBe('POST');
+        expect(calls[0].body).toEqual({ principal: 'svc-ci', scope: ['kv:read'], ttl: '2h' });
+        expect(p).toEqual({ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read'], ttl: '2h0m0s' });
+    });
+
+    it('listDelegationPolicies GETs and decodes policies keeping tenantID', async () => {
+        const client = await connectedClient();
+        const calls = installMockFetch({
+            policies: [{ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read', 'kv:write'], ttl: '1h0m0s' }],
+        });
+
+        const list = await client.certs.listDelegationPolicies();
+
+        expect(calls).toHaveLength(1);
+        expect(new URL(calls[0].url).pathname).toBe('/certs/delegate/policies');
+        expect(calls[0].method).toBe('GET');
+        expect(list).toEqual([{ tenantID: 'acme', principal: 'svc-ci', scope: ['kv:read', 'kv:write'], ttl: '1h0m0s' }]);
+    });
+
+    it('listDelegationPolicies returns [] for a tenant with no policies', async () => {
+        const client = await connectedClient();
+        installMockFetch({ policies: [] });
+
+        await expect(client.certs.listDelegationPolicies()).resolves.toEqual([]);
+    });
+
+    it('deleteDelegationPolicy path-escapes the principal and accepts 204', async () => {
+        const client = await connectedClient();
+        const calls: { url: string; method: string }[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            calls.push({ url: String(input), method: init?.method ?? 'GET' });
+            return new Response(null, { status: 204 });
+        }));
+
+        await client.certs.deleteDelegationPolicy('svc/ci bot');
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].method).toBe('DELETE');
+        expect(new URL(calls[0].url).pathname).toBe('/certs/delegate/policies/svc%2Fci%20bot');
+    });
+
+    it('a 403 on put throws an error carrying the server reason', async () => {
+        const client = await connectedClient();
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(
+            JSON.stringify({ error: 'service: delegation denied: system tenant cannot delegate' }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } },
+        )));
+
+        const err = await client.certs.putDelegationPolicy({ principal: 'svc', scope: ['kv:read'] }).catch((e: unknown) => e);
+        expect(err).toMatchObject({ statusCode: 403 });
+        expect(String((err as Error).message)).toContain('delegation denied');
+    });
+
+    it.each([403, 501])('a %i on list throws and is never resolved to an empty list', async (status) => {
+        const client = await connectedClient();
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(
+            JSON.stringify({ error: 'refused' }),
+            { status, headers: { 'Content-Type': 'application/json' } },
+        )));
+
+        await expect(client.certs.listDelegationPolicies()).rejects.toMatchObject({ statusCode: status });
+    });
+});
+
 describe('Tenants — trust anchors', () => {
     beforeEach(() => {
         vi.unstubAllGlobals();
