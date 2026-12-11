@@ -16,7 +16,7 @@ func TestTenantBarrierUnseal_AnOpenBarrierVerifiesTheCredential(t *testing.T) {
 	svc, reg := newTestService(t)
 	ctx := WithTenantID(context.Background(), "rerun")
 
-	if _, err := svc.CreateTenant(context.Background(), "rerun", "Rerun", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "rerun", "Rerun", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInit(context.Background(), "rerun", []byte("rerun-pw"), 0, 0); err != nil {
@@ -58,7 +58,7 @@ func TestTenantBarrierUnseal_AnOpenNoneBarrierRerunSucceeds(t *testing.T) {
 	svc, reg := newTestService(t)
 	ctx := WithTenantID(context.Background(), "plain")
 
-	if _, err := svc.CreateTenant(context.Background(), "plain", "Plain", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "plain", "Plain", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.TenantBarrierInitWithStrategy(ctx, "plain", nil, 0, 0, seal.StrategyNone, nil); err != nil {

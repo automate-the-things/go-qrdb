@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -58,7 +59,7 @@ func TestNode_OperatorIdentityAccess_ReachesNodeLocalTrail(t *testing.T) {
 	svcNode := n.Services()
 	ctx := context.Background()
 	// acme is created without the replicated-audit entitlement.
-	_, err = svcNode.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix)
+	_, err = svcNode.Tenant.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	systemAdminRoleID := seedAdminRole(t, svcNode.Role, tenantid.System)
 	operator := asIdentity(&auth.Identity{Subject: "root", TenantID: tenantid.System, Roles: []string{systemAdminRoleID}})

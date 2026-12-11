@@ -61,12 +61,12 @@ func newAuthDisabledKVService(t *testing.T) (*kvTenantService, *memKVStore) {
 func TestTenantService_AuthDisabled_StrictCreateRefused(t *testing.T) {
 	ctx := context.Background()
 	svc := newAuthDisabledService(t)
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict))
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
 	requireStrictAuthRefusal(t, err, "create", "acme")
 	if _, err := svc.GetTenant(ctx, "acme"); !errors.Is(err, ErrTenantNotFound) {
 		t.Fatalf("GetTenant after refused create = %v; want ErrTenantNotFound", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant without the strict opt-in: %v", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestTenantService_AuthEnabled_StrictCreateAdmitted(t *testing.T) {
 	if svc.AuthenticationDisabled() {
 		t.Fatal("a service built without WithAuthenticationDisabled reports authentication disabled")
 	}
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict)); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(strict) with authentication enabled: %v", err)
 	}
 }
@@ -94,7 +94,7 @@ func TestTenantServices_AuthDisabled_StrictUpdateRefused(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := tc.new(t)
-			if _, err := svc.CreateTenant(ctx, "acme", "Acme", tc.iso); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", tc.iso, testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			_, err := svc.UpdateTenant(ctx, "acme", TenantPatch{IsolationPolicy: TenantIsolationPolicyStrict})
@@ -136,10 +136,10 @@ func TestSetClusterIsolationPolicyVerb_AuthDisabled(t *testing.T) {
 func TestRefuseStrictTenantsWithoutAuth_TenantService(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "plain", "Plain", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "plain", "Plain", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "strictco", "Strict", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "strictco", "Strict", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(strict): %v", err)
 	}
 	if err := RefuseStrictTenantsWithoutAuth(ctx, svc); err != nil {
@@ -152,7 +152,7 @@ func TestRefuseStrictTenantsWithoutAuth_TenantService(t *testing.T) {
 func TestRefuseStrictTenantsWithoutAuth_KVService(t *testing.T) {
 	ctx := context.Background()
 	svc, store := newAuthDisabledKVService(t)
-	if _, err := svc.CreateTenant(ctx, "plain", "Plain", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "plain", "Plain", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := RefuseStrictTenantsWithoutAuth(ctx, svc); err != nil {

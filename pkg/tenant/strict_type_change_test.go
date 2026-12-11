@@ -31,7 +31,7 @@ func TestTenantTypeChange_StrictRunsTightening(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			svc, _ := newPlatformService(t, &bookDouble{}, nil)
-			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant(prefix): %v", err)
 			}
 			c.setup(t, svc)
@@ -70,7 +70,7 @@ func TestTenantTypeChange_StrictRunsTightening(t *testing.T) {
 func TestTenantTypeChange_InheritUnderOpenFloorNotTightened(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newPlatformService(t, &bookDouble{}, nil)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(prefix): %v", err)
 	}
 	svc.SetTenantDataProbe(&fakeDataProbe{})

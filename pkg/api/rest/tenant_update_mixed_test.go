@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -42,7 +43,7 @@ func TestTenantUpdate_MixedStatusAndIsolationPolicyRefusedWithoutTargetUpdate(t 
 		t.Fatal(err)
 	}
 	for _, id := range []string{"acme", "globex"} {
-		if _, err := tenants.CreateTenant(t.Context(), id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := tenants.CreateTenant(t.Context(), id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

@@ -238,7 +238,7 @@ func TestUndoCreateTenant_SealedCatalogDoesNotHoldTheUndo(t *testing.T) {
 
 	svc, _ := newTestService(t)
 	svc.SetDatabaseLister(&listingLister{err: ErrTenantSealed})
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var le *DatabaseListError
@@ -254,7 +254,7 @@ func TestUndoCreateTenant_SealedCatalogDoesNotHoldTheUndo(t *testing.T) {
 
 	faulty, _ := newTestService(t)
 	faulty.SetDatabaseLister(&listingLister{err: errStoreFault})
-	if _, err := faulty.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := faulty.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := faulty.UndoCreateTenant(ctx, "acme"); !errors.As(err, &le) {
