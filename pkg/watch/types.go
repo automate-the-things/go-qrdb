@@ -195,7 +195,7 @@ type WatchOptions struct {
 	HasRange   bool
 
 	// FragmentBytes, when positive, splits a multi-event response whose
-	// events exceed it into several responses (see WithFragment).
+	// encoded size exceeds it into several responses (see WithFragment).
 	FragmentBytes int
 }
 
@@ -250,8 +250,10 @@ func WithRange(start, end []byte) WatchOption {
 
 // WithFragment splits a response carrying several events (a replayed
 // revision) whose events exceed maxBytes into consecutive responses, each
-// marked Fragment except the last; a single event is never split. Event
-// size is the length of the keys and values of its Kv and PrevKv.
+// marked Fragment except the last; a single event is never split. The size
+// is what the response encodes to as an etcd watch response: every field of
+// each event (type, keys, values, revisions, version, lease, framing) and a
+// fixed bound for the header and flags.
 func WithFragment(maxBytes int) WatchOption {
 	return func(o *WatchOptions) {
 		o.FragmentBytes = maxBytes

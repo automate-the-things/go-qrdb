@@ -715,20 +715,79 @@ func watchRange(prefix []byte, wo WatchOptions) (start, end []byte) {
 	return start, append(append([]byte{}, prefix...), wo.RangeEnd...)
 }
 
-// eventSize is the size WithFragment counts for ev: the keys and values of
-// its Kv and PrevKv.
+// fragmentResponseOverhead bounds what an etcd watch response encodes to
+// besides its events: the header's four integers, the watch ID, the compact
+// revision and the created, canceled and fragment flags, each with its tag.
+// They need at most 74 bytes.
+const fragmentResponseOverhead = 128
+
+// eventSize is the size WithFragment counts for ev: what ev encodes to as an
+// event of an etcd watch response (protobuf), with the field's tag and
+// length -- the type, and the Kv and PrevKv with their keys, values,
+// revisions, version and lease. A revision of many short keys encodes to
+// several times its keys' length, so the keys alone do not bound it.
 func eventSize(ev *Event) int {
 	n := 0
-	for _, v := range []*kv.KeyValue{ev.Kv, ev.PrevKv} {
-		if v != nil {
-			n += len(v.Key) + len(v.Value)
-		}
+	if ev.Type == EventDelete {
+		n += pbIntField(int64(ev.Type))
+	}
+	n += pbLenField(pbKeyValueSize(ev.Kv)) // a nil Kv is sent empty
+	if ev.PrevKv != nil {
+		n += pbLenField(pbKeyValueSize(ev.PrevKv))
+	}
+	return pbLenField(n)
+}
+
+// pbKeyValueSize is the protobuf size of v as etcd's mvccpb.KeyValue.
+func pbKeyValueSize(v *kv.KeyValue) int {
+	if v == nil {
+		return 0
+	}
+	return pbBytesField(len(v.Key)) + pbIntField(v.CreateRevision) + pbIntField(v.ModRevision) +
+		pbIntField(v.Version) + pbBytesField(len(v.Value)) + pbIntField(v.LeaseID)
+}
+
+// pbIntField is the protobuf size of an int64 field below field 16 holding
+// x: nothing for zero, else a one-byte tag and the varint.
+func pbIntField(x int64) int {
+	if x == 0 {
+		return 0
+	}
+	return 1 + pbVarintLen(x)
+}
+
+// pbBytesField is the protobuf size of a bytes field below field 16 of n
+// bytes: nothing when empty.
+func pbBytesField(n int) int {
+	if n == 0 {
+		return 0
+	}
+	return pbLenField(n)
+}
+
+// pbLenField is the protobuf size of a length-delimited field below field
+// 16 whose content is n bytes.
+func pbLenField(n int) int {
+	return 1 + pbVarintLen(int64(n)) + n
+}
+
+// pbVarintLen is the length of x as a protobuf varint: a negative int64 is
+// encoded as its 64 bits, ten bytes.
+func pbVarintLen(x int64) int {
+	if x < 0 {
+		return 10
+	}
+	n := 1
+	for x >= 0x80 {
+		x >>= 7
+		n++
 	}
 	return n
 }
 
-// fragment splits resp into responses whose events stay within maxBytes,
-// each but the last marked Fragment. A response within maxBytes, or with a
+// fragment splits resp into responses whose encoded size -- the response
+// overhead and each event's eventSize -- stays within maxBytes, each but the
+// last marked Fragment. A response within maxBytes, or with a
 // single event, or with maxBytes not positive, is returned whole. A single
 // event larger than maxBytes travels alone, never split.
 func fragment(resp WatchResponse, maxBytes int) []WatchResponse {
@@ -738,7 +797,7 @@ func fragment(resp WatchResponse, maxBytes int) []WatchResponse {
 	var (
 		out  []WatchResponse
 		cur  []*Event
-		size int
+		size = fragmentResponseOverhead
 	)
 	for _, ev := range resp.Events {
 		n := eventSize(ev)
@@ -747,7 +806,7 @@ func fragment(resp WatchResponse, maxBytes int) []WatchResponse {
 			part.Events = cur
 			part.Fragment = true
 			out = append(out, part)
-			cur, size = nil, 0
+			cur, size = nil, fragmentResponseOverhead
 		}
 		cur = append(cur, ev)
 		size += n
