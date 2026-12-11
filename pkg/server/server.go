@@ -110,8 +110,9 @@ var (
 )
 
 // startEtcdFn is a function that creates and starts an etcd protocol server
-// for a specific tenant's database.
-type startEtcdFn func(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (EtcdProtocolServer, error)
+// for a specific tenant's database: db is that database when the caller has
+// already resolved it, or nil to have the function resolve it.
+type startEtcdFn func(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error)
 
 // etcdServerKey identifies a running etcd protocol server by the tenant
 // owning its database and the database's name: two tenants may each hold a
@@ -190,6 +191,12 @@ type Server struct {
 	mysqlSrv    SQLProtocolServer
 	pgsqlSrv    SQLProtocolServer
 	etcdServers sync.Map // etcdServerKey -> EtcdProtocolServer
+	// etcdMu orders applyEtcdConfig against stopAllEtcd: once etcdStopped
+	// is set under it, a notification that was already on its way (the
+	// manager loaded the observer before Stop unregistered it) starts no
+	// listener on the stopped server (go-qrdb#2015).
+	etcdMu      sync.Mutex
+	etcdStopped bool
 	wg          sync.WaitGroup
 	logger      *slog.Logger
 	opts        serverOptions
@@ -2105,6 +2112,18 @@ func (s *Server) start() error {
 		return err
 	}
 
+	// Every database's etcd listener follows the etcd setting the database
+	// applies on this node, on every path: the databases opened at boot are
+	// replayed now, and create, update through any transport, a setting
+	// adopted from another node, disable and drop reach it as they happen
+	// (go-qrdb#2015). The sealed-window listener serves no database.
+	if s.opts.dbManager != nil && !s.opts.sealedWindowListener {
+		s.etcdMu.Lock()
+		s.etcdStopped = false
+		s.etcdMu.Unlock()
+		s.opts.dbManager.SetEtcdObserver(s.applyEtcdConfig)
+	}
+
 	// Collections an interrupted create or drop left CREATING or DROPPING
 	// are finished in the background, so nobody has to re-issue them.
 	s.startCollectionSweeper()
@@ -2200,6 +2219,9 @@ func (s *Server) Stop() {
 	s.stopCredentialRotationScheduler()
 	s.stopPendingUserReaper()
 	s.stopCollectionSweeper()
+	if s.opts.dbManager != nil && !s.opts.sealedWindowListener {
+		s.opts.dbManager.SetEtcdObserver(nil)
+	}
 	s.stopAllEtcd()
 	s.stopPgSQL()
 	s.stopMySQL()
@@ -2459,7 +2481,6 @@ func (s *Server) startREST() error {
 	if len(s.opts.caBootstrapCert) > 0 {
 		restOpts = append(restOpts, rest.WithCABootstrap(s.opts.caBootstrapCert))
 	}
-	restOpts = append(restOpts, rest.WithOnEtcdUpdated(s.applyEtcdConfig))
 	if s.opts.webUI != nil {
 		restOpts = append(restOpts, rest.WithWebUI(s.opts.webUI))
 	}
@@ -3431,7 +3452,7 @@ func (s *Server) StartEtcd(tenantID, dbName string, cfg *database.EtcdConfig) er
 	if startEtcdServerFn == nil {
 		return notImplemented("etcd", "requires build tag qrdb_etcd")
 	}
-	_, err := startEtcdServerFn(s, tenantID, dbName, cfg)
+	_, err := startEtcdServerFn(s, tenantID, dbName, nil, cfg)
 	return err
 }
 
@@ -3457,19 +3478,70 @@ func (s *Server) EtcdAddr(tenantID, dbName string) string {
 	return val.(EtcdProtocolServer).Addr() //nolint:errcheck // type assertion on a value this container only ever holds
 }
 
+// errEtcdServerStopped is applyEtcdConfig's answer to a setting that enables
+// etcd once the server has stopped its etcd listeners.
+var errEtcdServerStopped = errors.New("server: etcd listeners stopped with the server")
+
 // applyEtcdConfig brings tenantID's database dbName's etcd listener in line
-// with cfg after its configuration was updated: a disabled (or absent)
-// configuration stops a running listener; an enabled one replaces any
-// running listener with one on cfg.ListenAddr, so an address change moves
-// the listener and never leaves two serving the one database.
+// with its etcd setting after cfg was applied: a disabled (or absent)
+// setting stops a running listener; an enabled one replaces any running
+// listener with one on its ListenAddr, so an address change moves the
+// listener and never leaves two serving the one database.
+//
+// It is the manager's EtcdObserver, and the manager calls it on paths that
+// are themselves reached from here: resolving the database (GetOwned)
+// reconciles it with its catalog record, and adopting another node's etcd
+// setting, or releasing a replaced incarnation and opening its successor,
+// notifies the observer again on this goroutine (go-qrdb#2015). So the
+// database is resolved before etcdMu is taken, never under it, and the
+// listener started under etcdMu is handed the resolved database.
+//
+// Notifications of one database can arrive out of order: a nested one runs
+// to completion inside the resolution above, and two updates on different
+// goroutines can reach etcdMu in either order. Under etcdMu, then, the
+// setting applied is the one the database holds on this node now, not the
+// one this notification carried; cfg decides only whether the database is
+// resolved first. A database no longer open on this node (dropped,
+// released, dropping) gets no listener.
 func (s *Server) applyEtcdConfig(tenantID, dbName string, cfg *database.EtcdConfig) error {
+	mgr := s.opts.dbManager
+	var resolveErr error
+	if mgr != nil && cfg != nil && cfg.Enabled {
+		_, resolveErr = mgr.GetOwned(dbName, tenantID)
+	}
+
+	s.etcdMu.Lock()
+	defer s.etcdMu.Unlock()
+	var db *database.Database
+	if mgr != nil {
+		cfg = nil
+		if cur, ok := mgr.Local(dbName, tenantID); ok && !cur.Dropping() {
+			db = cur
+			cfg = cur.ProtocolConfig().Etcd
+		}
+	}
+	if s.etcdStopped {
+		// Stop has stopped every listener: a disabled setting has nothing
+		// left to stop, and an enabled one is refused.
+		if cfg == nil || !cfg.Enabled {
+			return nil
+		}
+		return errEtcdServerStopped
+	}
 	// A running listener holds its address: it stops before the new one
 	// binds, whether the address changed or not.
 	s.StopEtcd(tenantID, dbName)
+	if resolveErr != nil {
+		return resolveErr
+	}
 	if cfg == nil || !cfg.Enabled {
 		return nil
 	}
-	return s.StartEtcd(tenantID, dbName, cfg)
+	if startEtcdServerFn == nil {
+		return notImplemented("etcd", "requires build tag qrdb_etcd")
+	}
+	_, err := startEtcdServerFn(s, tenantID, dbName, db, cfg)
+	return err
 }
 
 // stopMySQL stops the MySQL server if it was started.
@@ -3486,8 +3558,12 @@ func (s *Server) stopPgSQL() {
 	}
 }
 
-// stopAllEtcd stops all running etcd protocol servers.
+// stopAllEtcd stops all running etcd protocol servers, and marks the server
+// stopped for applyEtcdConfig so a notification still in flight starts none.
 func (s *Server) stopAllEtcd() {
+	s.etcdMu.Lock()
+	defer s.etcdMu.Unlock()
+	s.etcdStopped = true
 	if stopEtcdServerFn == nil {
 		return
 	}

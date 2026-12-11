@@ -142,6 +142,30 @@ prefix the root already uses: `ObjStoreOption`, `ObjStoreCredentialFiles`,
 `ErrInvalidObjStoreProviderRegistration` are the `objstore` names above, so an
 embedder never imports `pkg/storage/objstore`.
 
+Four more names make the provider seam a consumer can drive without opening
+anything first:
+
+- `ObjStoreProviders() []ObjStoreProviderInfo` lists the providers this binary
+  opens, sorted by name: the go-objstore backends its build tags compile in
+  (the archive tiers left out) and every `RegisterObjStoreProvider`
+  registration. `ObjStoreProviderInfo` carries `Name`, `Credentials` (the
+  `ObjStoreProviderCredentials` it reads) and `Registered`.
+- `CheckObjStoreProvider(provider, settings, opts...)` makes the refusals
+  `NewObjStoreStorage` makes before reading a credential file, in its order:
+  empty provider, archive tier, inline credential, unknown provider
+  (`ObjStoreUnsupportedProviderError`), a credential file the provider does
+  not read (`ObjStoreCredentialIgnoredError`), a key file without a secret
+  file. It reads no file and opens nothing; a nil answer does not say the
+  files exist or the backend accepts the settings.
+- `ObjStoreArchiveTierUnsupportedError` is the refusal of `glacier` and
+  `azurearchive`, which cannot hold a store.
+
+A consumer's sequence: list (`ObjStoreProviders`) and pick a provider; check
+its configuration (`CheckObjStoreProvider`); open it
+(`NewObjStoreStorage` with `WithObjStoreCredentialFiles`); read the provider
+back from the engine (`Provider()`). `sdk/go/storage` imports no go-objstore
+package, so these names are go-qrdb types only.
+
 Two optional in-process seams sit beside `Storage`: `storage.Syncer` (flush on
 demand) and `storage.Exclusive` (`Exclusive(fn func(storage.ReadWriter) error)
 error`), implemented by the `file` engine. `Exclusive` runs `fn` holding the

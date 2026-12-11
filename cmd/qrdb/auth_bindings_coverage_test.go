@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/fips140"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +180,7 @@ type mockRoleService struct {
 	deleteFn     func(ctx context.Context, id string) error
 	listFn       func(ctx context.Context, req *role.ListRolesRequest) (*role.ListRolesResponse, error)
 	resolvePerms func(ctx context.Context, roleIDs []string) ([]permission.Permission, error)
+	reconcileFn  func(ctx context.Context, tenantID string) (*role.ReconcileReport, error)
 }
 
 func (m *mockRoleService) CreateRole(ctx context.Context, req *role.CreateRoleRequest) (*role.Role, error) {
@@ -798,6 +800,107 @@ func TestRoleBinding_ListPermissions_Success(t *testing.T) {
 	}
 }
 
+// TestRoleBinding_Reconcile_Success drives the binding through the embedded
+// transport to the role service and checks the report survives the trip.
+func TestRoleBinding_Reconcile_Success(t *testing.T) {
+	var gotTenant string
+	svc := &mockRoleService{
+		reconcileFn: func(_ context.Context, tenantID string) (*role.ReconcileReport, error) {
+			gotTenant = tenantID
+			return &role.ReconcileReport{
+				TenantID: tenantID,
+				Roles: []role.RoleReconcileResult{
+					{RoleID: "role-admin", Name: "admin", Added: []permission.Permission{"certs:issue"}, Removed: []permission.Permission{"certs:generate"}},
+					{RoleID: "role-auditor", Name: "auditor", Created: true, Added: []permission.Permission{"audit:read"}},
+				},
+			}, nil
+		},
+	}
+	conn := newAuthTestConnectionBinding(t, nil, svc, nil)
+	b := NewRoleBinding(testLogger(t), conn)
+
+	resp, err := b.Reconcile(&transport.ReconcileRolesRequest{TenantID: "system"})
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if gotTenant != "system" {
+		t.Fatalf("service saw tenant %q, want system", gotTenant)
+	}
+	if resp.TenantID != "system" || len(resp.Roles) != 2 {
+		t.Fatalf("unexpected report: %+v", resp)
+	}
+	if r := resp.Roles[0]; r.RoleID != "role-admin" || r.Created || len(r.Added) != 1 || r.Removed[0] != "certs:generate" {
+		t.Fatalf("unexpected updated role: %+v", r)
+	}
+	if r := resp.Roles[1]; !r.Created || r.Added[0] != "audit:read" {
+		t.Fatalf("unexpected created role: %+v", r)
+	}
+}
+
+func TestRoleBinding_Reconcile_ServiceError(t *testing.T) {
+	svc := &mockRoleService{
+		reconcileFn: func(_ context.Context, _ string) (*role.ReconcileReport, error) {
+			return nil, errors.New("reconcile failed")
+		},
+	}
+	conn := newAuthTestConnectionBinding(t, nil, svc, nil)
+	b := NewRoleBinding(testLogger(t), conn)
+
+	_, err := b.Reconcile(&transport.ReconcileRolesRequest{TenantID: "system"})
+	if err == nil || !strings.Contains(err.Error(), "reconcile failed") {
+		t.Fatalf("expected the service error from Reconcile, got: %v", err)
+	}
+}
+
+// newReconcileAllConnectionBinding connects a binding to a client whose
+// all-tenant reconcile answers resp/rerr (roles_reconcile_all_cmd_test.go).
+func newReconcileAllConnectionBinding(t *testing.T, resp *transport.ReconcileAllTenantsRolesResponse, rerr error) *ConnectionBinding {
+	t.Helper()
+	base, err := newMockAuthTransport()
+	if err != nil {
+		t.Fatalf("newMockAuthTransport: %v", err)
+	}
+	cl, err := sdk.NewClient(&reconcileAllTransport{mockAuthTransport: base, resp: resp, err: rerr})
+	if err != nil {
+		t.Fatalf("sdk.NewClient: %v", err)
+	}
+	if err := cl.Connect(context.Background()); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	conn := NewConnectionBinding(testLogger(t))
+	conn.SetClient(cl)
+	return conn
+}
+
+func TestRoleBinding_ReconcileAllTenants_Success(t *testing.T) {
+	conn := newReconcileAllConnectionBinding(t, reconcileAllReport(true), nil)
+	b := NewRoleBinding(testLogger(t), conn)
+
+	resp, err := b.ReconcileAllTenants()
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if len(resp.Tenants) != 2 || resp.Tenants[1].TenantID != "acme" {
+		t.Fatalf("unexpected tenants: %+v", resp.Tenants)
+	}
+	if len(resp.Skipped) != 1 || resp.Skipped[0].Reason != "sealed" {
+		t.Fatalf("unexpected skipped: %+v", resp.Skipped)
+	}
+	if len(resp.Failed) != 1 || resp.Failed[0].TenantID != "broken" {
+		t.Fatalf("unexpected failed: %+v", resp.Failed)
+	}
+}
+
+func TestRoleBinding_ReconcileAllTenants_ServiceError(t *testing.T) {
+	conn := newReconcileAllConnectionBinding(t, nil, errors.New("permission denied: roles:reconcile_all"))
+	b := NewRoleBinding(testLogger(t), conn)
+
+	_, err := b.ReconcileAllTenants()
+	if err == nil || !strings.Contains(err.Error(), "roles:reconcile_all") {
+		t.Fatalf("expected the refusal from ReconcileAllTenants, got: %v", err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // CertBinding - connected success path tests
 // ---------------------------------------------------------------------------
@@ -971,8 +1074,12 @@ func TestCertBinding_List_ServiceError(t *testing.T) {
 	}
 }
 
-// ReconcileBuiltInRoles satisfies role.RoleServicer; this double never drifts.
-func (m *mockRoleService) ReconcileBuiltInRoles(_ context.Context, tenantID string) (*role.ReconcileReport, error) {
+// ReconcileBuiltInRoles satisfies role.RoleServicer; this double never
+// drifts unless reconcileFn says otherwise.
+func (m *mockRoleService) ReconcileBuiltInRoles(ctx context.Context, tenantID string) (*role.ReconcileReport, error) {
+	if m.reconcileFn != nil {
+		return m.reconcileFn(ctx, tenantID)
+	}
 	return &role.ReconcileReport{TenantID: tenantID}, nil
 }
 
