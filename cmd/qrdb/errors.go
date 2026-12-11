@@ -463,6 +463,32 @@ func (e *AuditPathOutsideDataDirError) Error() string {
 	return "embedded: audit trail path " + strconv.Quote(e.Path) + " must be relative to the data directory and stay inside it"
 }
 
+// DEKKeyDirOutsideDataDirError is returned by StartEmbedded when
+// EmbeddedConfig.DEKKeyDir is absolute or leaves the data directory.
+type DEKKeyDirOutsideDataDirError struct {
+	Path string
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyDirOutsideDataDirError) Error() string {
+	return "embedded: DEK key directory " + strconv.Quote(e.Path) + " must be relative to the data directory and stay inside it"
+}
+
+// DEKKeyDirError is returned by StartEmbedded when the tenant DEK key
+// directory cannot be created inside the data directory.
+type DEKKeyDirError struct {
+	Path string
+	Err  error
+}
+
+// Error returns a human-readable description.
+func (e *DEKKeyDirError) Error() string {
+	return "embedded: DEK key directory " + strconv.Quote(e.Path) + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *DEKKeyDirError) Unwrap() error { return e.Err }
+
 // ExportCertNilInputError is returned by CertBinding.Export when called
 // with a nil input. Export builds its PKCS#12 archive entirely locally, so
 // there is no connection to be unavailable here -- a nil input is simply a

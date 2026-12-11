@@ -3972,6 +3972,62 @@ export interface TrustAnchorList {
     readonly anchors: readonly TrustAnchor[];
 }
 
+/**
+ * One version of a tenant's DEK keyring (docs/tenant-dek/api.md). It never
+ * carries key material.
+ */
+export interface TenantDEKVersion {
+    /** Key version number, from 1. */
+    readonly version: number;
+    /** RFC 3339 time the version was created. */
+    readonly createdAt: string;
+    /** RFC 3339 time the version's key was destroyed; absent while it still decrypts. */
+    readonly retiredAt?: string;
+    /** The key-wrap provider ID that wrapped this version's key; absent once retired. */
+    readonly providerId?: string;
+    /** The tenant-scoped key reference the provider wrapped it under; absent once retired. */
+    readonly keyRef?: string;
+}
+
+/**
+ * A tenant's DEK keyring, as `GET /v1/dek/status`, rotate and retire answer
+ * it. `currentVersion` 0 with no versions means the tenant has no keyring
+ * yet; the first encrypt or rotate creates version 1.
+ */
+export interface TenantDEKStatus {
+    /** The tenant the keyring belongs to (always the caller's own). */
+    readonly tenantId: string;
+    /** The AEAD the keyring seals with, e.g. "AES-256-GCM". */
+    readonly algorithm: string;
+    /** The version new encryptions use; 0 when there is no keyring. */
+    readonly currentVersion: number;
+    /** Every version, oldest first, retired ones included. */
+    readonly versions: readonly TenantDEKVersion[];
+}
+
+/** Request for {@link DEKClient.rewrap}. Byte fields are base64 (RFC 4648). */
+export interface TenantDEKRewrapRequest {
+    /** The keyring ciphertext to move to the current version, base64. */
+    ciphertext: string;
+    /** The associated data given at encryption, base64; omit when none was given. */
+    aad?: string;
+    /** The caller's own tenant ID; omit for the caller's tenant. Any other is refused. */
+    tenantId?: string;
+}
+
+/**
+ * Result of {@link DEKClient.rewrap}. `fromVersion` equals `toVersion` when
+ * the input was already current, in which case the ciphertext is unchanged.
+ */
+export interface TenantDEKRewrapResult {
+    /** The re-sealed ciphertext, base64. */
+    readonly ciphertext: string;
+    /** The key version the input was sealed under. */
+    readonly fromVersion: number;
+    /** The key version the output is sealed under (the current one). */
+    readonly toVersion: number;
+}
+
 /** Response from fetching a single tenant. */
 export interface GetTenantResponse {
     /** The requested tenant. */

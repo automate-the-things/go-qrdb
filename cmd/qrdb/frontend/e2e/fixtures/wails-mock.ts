@@ -3901,6 +3901,25 @@ let authFactorSetVersion = 0;
             confineToCaller(tenantId, "list trust anchors");
             return { anchors: [...(s.trustAnchors?.[tenantId] ?? [])] };
           },
+          // DEK keyring: the mock serves an empty keyring; the real-daemon
+          // dom spec drives rotate/retire/rewrap end to end.
+          DEKStatus: async (_tenantId: string) => {
+            maybeReject("TenantBinding.DEKStatus");
+            return { tenant_id: "system", algorithm: "AES-256-GCM", current_version: 0, versions: [] };
+          },
+          DEKRotate: async (_tenantId: string) => {
+            maybeReject("TenantBinding.DEKRotate");
+            const now = new Date().toISOString();
+            return { tenant_id: "system", algorithm: "AES-256-GCM", current_version: 1, versions: [{ version: 1, created_at: now, provider_id: "software", key_ref: "system" }] };
+          },
+          DEKRetire: async (_tenantId: string, _version: number) => {
+            maybeReject("TenantBinding.DEKRetire");
+            throw new Error("dek: key version is current and cannot be retired; rotate first");
+          },
+          DEKRewrap: async (_tenantId: string, ciphertext: string, _aad: string) => {
+            maybeReject("TenantBinding.DEKRewrap");
+            return { ciphertext, from_version: 1, to_version: 1 };
+          },
           RemoveTrustAnchor: async (tenantId: string, fingerprint: string) => {
             maybeReject("TenantBinding.RemoveTrustAnchor");
             const s = getState();

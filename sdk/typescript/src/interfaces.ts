@@ -246,6 +246,9 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 
     // Volume pool
     VolumePool,
@@ -2916,6 +2919,47 @@ export interface RebalanceClient {
  * the wire (base64 or plain text, per the storing caller's convention);
  * this SDK never interprets or validates their contents.
  */
+/**
+ * DEKClient manages the caller tenant's data encryption keyring
+ * (docs/tenant-dek/api.md): its status, rotation, retirement of old versions
+ * and rewrapping of ciphertexts onto the current version. Every call acts on
+ * the caller's own tenant; naming another is refused (403). No call returns
+ * key material.
+ */
+export interface DEKClient {
+    /**
+     * Reads the keyring: its algorithm, current version and every version
+     * (`GET /v1/dek/status`, permission `dek:status`).
+     *
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    status(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Adds a key version and makes it current; earlier versions keep
+     * decrypting (`POST /v1/dek/rotate`, permission `dek:rotate`).
+     *
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    rotate(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Destroys an old version's key permanently. The current version is
+     * refused (409); rewrap every ciphertext under the version first
+     * (`POST /v1/dek/retire`, permission `dek:retire`).
+     *
+     * @param version - The key version to retire.
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    retire(version: number, tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Re-seals a ciphertext under the current version without revealing the
+     * plaintext (`POST /v1/dek/rewrap`, permission `dek:rewrap`).
+     */
+    rewrap(req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult>;
+}
+
 export interface CredentialClient {
     /**
      * Submits a credential value for the named credential, notifying any
@@ -3419,6 +3463,9 @@ export interface Client {
 
     /** Named-credential submission, storage, and versioned rotation. */
     readonly credentials: CredentialClient;
+
+    /** The caller tenant's data encryption keyring (docs/tenant-dek/api.md). */
+    readonly dek: DEKClient;
 
     /** Compliance-grade audit event querying. */
     readonly audit: AuditQueryClient;
