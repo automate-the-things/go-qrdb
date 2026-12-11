@@ -83,8 +83,23 @@ check(pull is not None and "GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in pull.gro
       "C4 toolchain's pull step takes preflight's digest, reports a hit, notices a miss, and passes GITHUB_TOKEN")
 check(pull is not None and db.index("- name: Pull the toolchain image from the registry cache") < db.index("- name: Build the toolchain image"),
       "C5 toolchain pulls the cached toolchain image before it builds, so a hit builds no toolchain image")
-for name in ("lint", "image", "lint-gates", "integration-image", "publish"):
+for name in ("lint", "image", "lint-gates"):
     check("ci-image-cache.sh" not in code(job(CI, name)), f"C5 {name} reaches no registry cache; it builds or loads its own job's image")
+# CUSTOMIZE (go-qrdb, #2177): the integration image's registry cache, keyed by
+# `make -s it-hash`. integration-image looks main's `<it-hash>-main` up before
+# it builds and reaches the cache no other way; publish writes that tag under
+# CI_PUBLISH alone and reaches the cache no other way. Neither touches the
+# toolchain family.
+itb = job(CI, "integration-image")
+pub = job(CI, "publish")
+check(re.findall(r"ci-image-cache\.sh[^\n]*", code(itb)) == ["ci-image-cache.sh pull it; then"]
+      and itb.index("scripts/ci-image-cache.sh pull it") < itb.index("- name: Build the integration image"),
+      "C5 integration-image reaches the registry cache by `pull it` alone, before it builds")
+ipub = re.search(r"- name: Publish the integration image to the registry cache\n        if: \$\{\{ (.*?) \}\}\n(.*?)(?=\n      - name: |\Z)", pub, re.S)
+check(re.findall(r"ci-image-cache\.sh[^\n]*", code(pub)) == ["ci-image-cache.sh publish it; then"]
+      and ipub is not None and ipub.group(1).startswith("env.CI_PUBLISH == 'true' && ")
+      and "||" not in ipub.group(1) and "ci-image-cache.sh publish it" in ipub.group(2),
+      "C5 publish reaches the registry cache by `publish it` alone, under CI_PUBLISH")
 check("ci-image-cache.sh pull || true" not in CI, "C6 no pull step swallows its own result")
 check(job(CI, "publish-images") == "", "C7 ci.yml has no publish-images job")
 
