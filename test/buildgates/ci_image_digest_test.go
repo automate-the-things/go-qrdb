@@ -353,7 +353,8 @@ func digestRecordProblems(job digestJob) []string {
 // registryProblems names every step of job that logs in, pushes or pulls, or
 // holds the registry token, anywhere but docker-build under the publish
 // condition: no consumer reaches a registry, and no event but a push to main
-// does at all.
+// pushes at all. The one read every event makes is the toolchain lookup
+// (toolchainLookup).
 func registryProblems(name string, job digestJob) []string {
 	var problems []string
 	if holdsRegistryToken(job.Env) {
@@ -368,6 +369,9 @@ func registryProblems(name string, job digestJob) []string {
 		if !registryAccess.MatchString(s.Run) && !registryAccess.MatchString(s.Uses) && !holdsRegistryToken(s.Env) {
 			continue
 		}
+		if toolchainLookup(name, s) {
+			continue
+		}
 		switch {
 		case name != digestProducer:
 			problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+" reaches a registry: a consumer takes "+
@@ -378,6 +382,36 @@ func registryProblems(name string, job digestJob) []string {
 		}
 	}
 	return problems
+}
+
+// Toolchain lookup steps (ci-template v1.85.0, rulings 1894 and 1901): main's
+// toolchain image for this CONTENT hash, `<hash>-main` on ghcr.io, is read in
+// every event class. preflight resolves its digest once and docker-build
+// pulls exactly that digest, so a pull request that changes no toolchain
+// input runs the image main built from the same inputs and one that changes
+// one names another hash and builds. Both steps only read: a step that also
+// pushes or logs in (registryAccess) is not a lookup, and every consumer
+// still loads docker-build's artifact.
+const (
+	toolchainResolveRun = "scripts/ci-image-cache.sh resolve toolchain"
+	toolchainPullRun    = "scripts/ci-image-cache.sh pull"
+	toolchainRefExpr    = "${{ needs.preflight.outputs.toolchain_ref }}"
+)
+
+// toolchainLookup reports whether step s of job name is one of the two
+// toolchain lookup steps: preflight's resolve, or docker-build's pull of the
+// digest preflight resolved.
+func toolchainLookup(name string, s digestStep) bool {
+	if registryAccess.MatchString(s.Run) || registryAccess.MatchString(s.Uses) || imagePush.MatchString(s.Run) {
+		return false
+	}
+	switch name {
+	case "preflight":
+		return strings.Contains(s.Run, toolchainResolveRun) && !strings.Contains(s.Run, toolchainPullRun)
+	case digestProducer:
+		return strings.Contains(s.Run, toolchainPullRun) && strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr
+	}
+	return false
 }
 
 // The LAN CI registry hand-off (#1593, rulings 682/687). On a self-hosted

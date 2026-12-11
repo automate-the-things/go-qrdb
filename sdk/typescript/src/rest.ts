@@ -131,6 +131,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -348,6 +350,7 @@ import {
     KeyNotFoundError,
     NamespaceNotFoundError,
     NotImplementedError,
+    RAGDocumentNotFoundError,
     RAGIngestError,
     DocumentTooLargeError,
     NotConnectedError,
@@ -2131,13 +2134,30 @@ export class RestClient implements Client {
                     throw err;
                 }
             },
-            deleteDocument: async (_req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
-                // The REST delete wire form is an open owner question on row
-                // rag (docs/plans/1885.md, Owner question 2): the normative
-                // doc sends a JSON body, the handler reads the query. No
-                // request is sent until the answer fixes the form.
+            deleteDocument: async (req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
+                // docs/rag/api.md: POST /v1/rag/documents/delete with the JSON
+                // body {"document_id", "namespace"} (ruling 1888, QR-12a (a)).
                 this.ensureConnected();
-                throw new NotImplementedError('rag.deleteDocument');
+                try {
+                    const resp = await this.fetchJSON<{ documentId?: string; chunksRemoved?: number }>(
+                        '/v1/rag/documents/delete',
+                        { method: 'POST', ...jsonBody({ documentId: req.documentId, namespace: req.namespace }) },
+                    );
+                    return {
+                        documentId: resp.documentId ?? req.documentId,
+                        chunksRemoved: resp.chunksRemoved ?? 0,
+                    };
+                } catch (err: unknown) {
+                    if (err instanceof TransportError) {
+                        if (err.statusCode === 404) {
+                            throw new RAGDocumentNotFoundError(req.documentId);
+                        }
+                        if (err.statusCode === 501) {
+                            throw new NotImplementedError('rag.deleteDocument');
+                        }
+                    }
+                    throw err;
+                }
             },
         };
     }
@@ -2545,6 +2565,27 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListCertsResponse>(`/certs/list${buildQuery({ tenantID: tenantId })}`,
                 );
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                this.ensureConnected();
+                // Literal wire tags (principal, scope, ttl; tenantID on the
+                // answer), sent verbatim like issueCert above.
+                return this.fetchJSON<DelegationPolicy>('/certs/delegate/policies', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }),
+                });
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                this.ensureConnected();
+                const out = await this.fetchJSON<{ policies?: DelegationPolicy[] | null }>('/certs/delegate/policies');
+                return out.policies ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/certs/delegate/policies/${encodeURIComponent(principal)}`, {
+                    method: 'DELETE',
+                });
             },
         };
     }
