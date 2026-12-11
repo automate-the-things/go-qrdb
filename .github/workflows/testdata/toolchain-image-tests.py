@@ -83,8 +83,21 @@ check(pull is not None and "GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in pull.gro
       "C4 toolchain's pull step takes preflight's digest, reports a hit, notices a miss, and passes GITHUB_TOKEN")
 check(pull is not None and db.index("- name: Pull the toolchain image from the registry cache") < db.index("- name: Build the toolchain image"),
       "C5 toolchain pulls the cached toolchain image before it builds, so a hit builds no toolchain image")
-for name in ("lint", "image", "lint-gates", "integration-image", "publish"):
+for name in ("lint", "image", "lint-gates"):
     check("ci-image-cache.sh" not in code(job(CI, name)), f"C5 {name} reaches no registry cache; it builds or loads its own job's image")
+# #2193: integration-image reaches the registry cache once, to pull main's
+# integration image (icache) before it builds; the publish job once, to
+# publish it on a push to main when integration-image missed.
+itj, pubj = code(job(CI, "integration-image")), code(job(CI, "publish"))
+check(itj.count("ci-image-cache.sh") == 1 and "scripts/ci-image-cache.sh pull it" in itj
+      and itj.index("- name: Pull the integration image from the registry cache\n        id: icache\n") < itj.index("- name: Build the integration image"),
+      "C5 integration-image reaches the registry cache only to pull main's integration image, before it builds")
+ipub = re.search(r"- name: Publish the integration image to the registry cache\n(.*?)(?:\n      - name: |\Z)", pubj, re.S)
+check(pubj.count("ci-image-cache.sh") == 1 and ipub is not None
+      and "scripts/ci-image-cache.sh publish it" in ipub.group(1)
+      and "if: ${{ env.CI_PUBLISH == 'true' && " in ipub.group(1)
+      and "needs.integration-image.outputs.it_cache_hit != 'true'" in ipub.group(1),
+      "C5 publish reaches the registry cache only to publish the integration image on a push to main after a miss")
 check("ci-image-cache.sh pull || true" not in CI, "C6 no pull step swallows its own result")
 check(job(CI, "publish-images") == "", "C7 ci.yml has no publish-images job")
 
