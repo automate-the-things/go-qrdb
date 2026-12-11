@@ -168,10 +168,45 @@ func (m *AuthMiddleware) AuthorizeRoleUnassignment(ctx context.Context, userSvc 
 	if err := m.AuthorizeTenant(ctx, target, permission.RolesUnassign); err != nil {
 		return err
 	}
+	if err := m.refuseTenantAgentBuiltInRemoval(ctx, target, roleID); err != nil {
+		return err
+	}
 	// UnassignRole removes the role from RoleIDs alone; a binding naming it
 	// still grants it afterwards.
 	afterIDs := slices.DeleteFunc(slices.Clone(existing.RoleIDs), func(id string) bool { return id == roleID })
 	return m.authorizeSORoleChange(ctx, target, heldRoleIDs(target, existing.RoleIDs, existing.RoleBindings), heldRoleIDs(target, afterIDs, existing.RoleBindings))
+}
+
+// refuseTenantAgentBuiltInRemoval refuses, with
+// *role.TenantAgentBuiltInRoleError, the removal of a built-in role of target
+// (any role under its canonical id: Admin, SO, Operator, User, Auditor, Owner,
+// tenant-agent) by a caller that holds tenant-agent and not Admin in target
+// (ruling 1876, item 436), from any account, the tenant's first admin and the
+// caller itself included. A caller holding Admin, and a context with no
+// principal, are unchanged.
+func (m *AuthMiddleware) refuseTenantAgentBuiltInRemoval(ctx context.Context, target, roleID string) error {
+	identity := auth.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil
+	}
+	builtIn := false
+	for _, id := range role.SystemRoleIDs(target) {
+		if id == roleID {
+			builtIn = true
+			break
+		}
+	}
+	if !builtIn {
+		return nil
+	}
+	agent, err := role.HoldsTenantAgentWithoutAdmin(ctx, m.roles, target, callerRoleIDs(identity, target))
+	if err != nil {
+		return err
+	}
+	if agent {
+		return &role.TenantAgentBuiltInRoleError{RoleID: roleID, TenantID: target, Op: "unassigned"}
+	}
+	return nil
 }
 
 // AuthorizeGroupRoles is the escalation guard for a group's role set: before
