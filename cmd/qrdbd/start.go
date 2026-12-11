@@ -1376,6 +1376,18 @@ func checkObjstoreSections(f *startFlags) error {
 			Err:    err,
 		}
 	}
+	// A database's own objstore block is checked here too, so a credential
+	// reference its provider ignores is refused before any data dir or
+	// store is created, not when the store opens.
+	for i, db := range f.databases {
+		if db.Objstore == nil {
+			continue
+		}
+		field := "databases[" + strconv.Itoa(i) + "].objstore"
+		if err := lifecycle.CheckObjstoreConfig(field, *db.Objstore, ""); err != nil {
+			return err
+		}
+	}
 	if d := f.backupDestination; d != nil {
 		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
 	}
