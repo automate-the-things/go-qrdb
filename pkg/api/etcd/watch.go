@@ -152,13 +152,6 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 	}
 }
 
-// refuseCreate answers a create request the watch service refused, in etcd's
-// shapes. A start revision at or below the compaction floor is etcd's
-// compacted watch: the watch is created, then cancelled by a response
-// carrying the floor as its CompactRevision, which an etcd client reports as
-// ErrCompacted. Any other refusal is etcd's failed create: Created and
-// Canceled with the reason and no watch ID, which an etcd client reports as
-// the watch's error.
 // rangeEndAll is etcd's range_end for every key at or after key.
 var rangeEndAll = []byte{0}
 
@@ -237,6 +230,13 @@ func commonPrefixLen(a, b []byte) int {
 	return n
 }
 
+// refuseCreate answers a create request the watch service refused, in etcd's
+// shapes. A start revision at or below the compaction floor is etcd's
+// compacted watch: the watch is created, then cancelled by a response
+// carrying the floor as its CompactRevision, which an etcd client reports as
+// ErrCompacted. Any other refusal is etcd's failed create: Created and
+// Canceled with the reason and no watch ID, which an etcd client reports as
+// the watch's error.
 func (s *watchServer) refuseCreate(stream pb.Watch_WatchServer, watchID int64, watchErr error) error {
 	if compacted, ok := compactedResponse(s.clusterID, s.memberID, watchID, watchErr); ok {
 		if err := stream.Send(&pb.WatchResponse{

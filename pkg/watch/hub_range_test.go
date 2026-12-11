@@ -16,6 +16,7 @@ package watch
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -184,8 +185,9 @@ func TestHub_Fragment(t *testing.T) {
 		h := NewHub()
 		defer h.Close()
 		h.SetHistory(&fakeHistory{current: 2, changes: changes})
-		// Each event is 103 bytes: two fit in 250, so 5 events go 2+2+1.
-		w, err := h.WatchPrefix(ctx, "f/", WithStartRevision(1), WithFragment(250))
+		// Each event encodes to 113 bytes (key 3, value 100, mod revision):
+		// two fit in 250 past the response overhead, so 5 events go 2+2+1.
+		w, err := h.WatchPrefix(ctx, "f/", WithStartRevision(1), WithFragment(fragmentResponseOverhead+250))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,6 +224,41 @@ func TestHub_Fragment(t *testing.T) {
 		got := collectN(t, w, 2)
 		if got[1].Fragment || len(got[1].Events) != 5 {
 			t.Fatalf("response = Fragment %v with %d events, want one whole response of 5", got[1].Fragment, len(got[1].Events))
+		}
+	})
+
+	t.Run("many short events split by their encoded size", func(t *testing.T) {
+		// 1000 deletes of 4-byte keys: 4000 bytes of keys, under the limit,
+		// but each event also carries its type, revisions and framing.
+		const limit = 8000
+		events := make([]*Event, 1000)
+		for i := range events {
+			events[i] = &Event{Type: EventDelete, Kv: &kv.KeyValue{
+				Key: []byte(fmt.Sprintf("%04d", i)), ModRevision: 1 << 40, CreateRevision: 1<<40 - 1,
+			}}
+		}
+		parts := fragment(WatchResponse{Revision: 1 << 40, Events: events}, limit)
+		if len(parts) < 2 {
+			t.Fatalf("1000 short events sent in %d response, want them split", len(parts))
+		}
+		joined := 0
+		for i, p := range parts {
+			size := fragmentResponseOverhead
+			for _, ev := range p.Events {
+				size += eventSize(ev)
+			}
+			if size > limit {
+				t.Fatalf("part %d counts %d bytes, over %d", i, size, limit)
+			}
+			joined += len(p.Events)
+		}
+		if joined != len(events) {
+			t.Fatalf("parts carry %d events, want %d", joined, len(events))
+		}
+		// Key 6, two 6-byte revisions 7 each: KeyValue 20; type 2 and Kv
+		// 22: Event 24; with its tag and length in the response, 26.
+		if got := eventSize(events[0]); got != 26 {
+			t.Fatalf("eventSize = %d, want 26", got)
 		}
 	})
 
