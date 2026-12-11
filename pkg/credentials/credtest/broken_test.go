@@ -185,6 +185,8 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 	wrongCustody.Custody = credentials.CustodyProviderEnvelope
 	badClass := localDescriptor
 	badClass.Custody = "vault-only"
+	plaintextLocal := localDescriptor
+	plaintextLocal.Custody = credentials.CustodyProviderPlaintext
 	platformNotEnvelope := fmt.Sprintf("custody %q, want %q", credentials.CustodyPlatform, credentials.CustodyProviderEnvelope)
 
 	cases := []struct {
@@ -290,6 +292,16 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 			name:   "policy cannot be written",
 			target: faultyLocal(faultStore{fail: failOn(opPutAllMeta, credentials.MetaKeyPrefix+"credtest-due")}),
 			want:   []string{"set policy: "},
+		},
+		{
+			name:   "plaintext custody declared but release-on-evidence accepted",
+			target: localServices(plaintextLocal, 2, true),
+			want:   []string{"of a release-on-evidence policy: <nil>, want *ReleaseOnEvidenceCustodyError"},
+		},
+		{
+			name:   "release policy cannot be written",
+			target: faultyLocal(faultStore{fail: failOn(opPutAllMeta, credentials.MetaKeyPrefix+"credtest-release-add")}),
+			want:   []string{"release-on-evidence policy on a platform backend: create <nil>, add "},
 		},
 		{
 			name:   "metadata unreadable after rotation",

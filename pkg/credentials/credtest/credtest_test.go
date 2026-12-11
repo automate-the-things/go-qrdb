@@ -33,6 +33,17 @@ var remoteDescriptor = credentials.BackendDescriptor{
 	Custody:  credentials.CustodyProviderEnvelope,
 }
 
+// plaintextName is a second remote backend, of provider-plaintext custody:
+// the provider holds the plaintext, as a secret manager without envelope
+// encryption does, so the service refuses it release-on-evidence policies.
+const plaintextName = "credtest-remote-plaintext"
+
+var plaintextDescriptor = credentials.BackendDescriptor{
+	Name:     plaintextName,
+	Provider: "credtest-cloud",
+	Custody:  credentials.CustodyProviderPlaintext,
+}
+
 var localDescriptor = credentials.BackendDescriptor{
 	Name:     credentials.LocalBackend,
 	Provider: "qrdb",
@@ -43,29 +54,35 @@ var localDescriptor = credentials.BackendDescriptor{
 var deployments sync.Map // string -> credentials.Store
 
 func init() {
-	if err := credentials.RegisterBackend(remoteName, newRemote); err != nil {
-		panic(err)
+	for _, desc := range []credentials.BackendDescriptor{remoteDescriptor, plaintextDescriptor} {
+		err := credentials.RegisterBackend(desc.Name, func(options map[string]string) (credentials.Backend, error) {
+			return newRemote(desc, options)
+		})
+		if err != nil {
+			panic(err)
+		}
 	}
 }
 
 type remote struct {
+	desc  credentials.BackendDescriptor
 	store credentials.Store
 }
 
-func newRemote(options map[string]string) (credentials.Backend, error) {
+func newRemote(desc credentials.BackendDescriptor, options map[string]string) (credentials.Backend, error) {
 	deployment := options["deployment"]
 	st, ok := deployments.Load(deployment)
 	if !ok {
-		return nil, errors.New("credtest-remote: unknown deployment " + deployment)
+		return nil, errors.New(desc.Name + ": unknown deployment " + deployment)
 	}
 	store, ok := st.(credentials.Store)
 	if !ok {
-		return nil, errors.New("credtest-remote: deployment " + deployment + " holds no store")
+		return nil, errors.New(desc.Name + ": deployment " + deployment + " holds no store")
 	}
-	return &remote{store: store}, nil
+	return &remote{desc: desc, store: store}, nil
 }
 
-func (*remote) Descriptor() credentials.BackendDescriptor { return remoteDescriptor }
+func (r *remote) Descriptor() credentials.BackendDescriptor { return r.desc }
 
 func (r *remote) Open(credentials.Store) (credentials.Store, error) { return r.store, nil }
 
@@ -108,21 +125,32 @@ func TestRun_Local(t *testing.T) {
 	})
 }
 
-// TestRun_Remote runs the suite on a remote backend: two services, each
-// bound to its own local store, keep their records in one remote
-// deployment.
-func TestRun_Remote(t *testing.T) {
-	credtest.Run(t, credtest.Target{
-		Backend: remoteDescriptor,
+// remoteTarget is a target on the remote backend desc names: two
+// services, each bound to its own local store, keep their records in one
+// remote deployment.
+func remoteTarget(desc credentials.BackendDescriptor) credtest.Target {
+	return credtest.Target{
+		Backend: desc,
 		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
 			deployment := t.Name()
 			deployments.Store(deployment, newMemoryStore(t))
 			t.Cleanup(func() { deployments.Delete(deployment) })
 			return openNodes(t, credentials.Config{
 				Strategy:       credentials.StrategyBarrier,
-				Backend:        remoteName,
+				Backend:        desc.Name,
 				BackendOptions: map[string]string{"deployment": deployment},
 			}, func() credentials.Store { return newMemoryStore(t) }, source)
 		},
-	})
+	}
+}
+
+// TestRun_Remote runs the suite on a provider-envelope remote backend.
+func TestRun_Remote(t *testing.T) {
+	credtest.Run(t, remoteTarget(remoteDescriptor))
+}
+
+// TestRun_RemotePlaintext runs the suite on a provider-plaintext remote
+// backend, which must refuse release-on-evidence policies.
+func TestRun_RemotePlaintext(t *testing.T) {
+	credtest.Run(t, remoteTarget(plaintextDescriptor))
 }
