@@ -3446,8 +3446,9 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      # The full tier's trivy step scans the integration image the
-      # integration-image job built, so the full tier loads it too.
+      # The full tier's trivy step scans the integration image docker-build
+      # built, so the full tier loads it too.
+      # (mf2192a: that is now the integration-image job's image.)
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
         if: ${{ env.CI_FULL_TIER == 'true' && needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
