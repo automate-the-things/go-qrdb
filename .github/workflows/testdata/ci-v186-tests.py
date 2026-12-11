@@ -689,6 +689,20 @@ def free_disk_case():
         log = open(os.path.join(d, "sudo.log")).read() if os.path.exists(os.path.join(d, "sudo.log")) else ""
         check(r.returncode == 0 and "rm -rf" in log and "/usr/share/dotnet" in log and "docker" not in log,
               f"F1 wait returns once the toolsets are deleted; Docker's data is never named: {log.strip()[:80]}")
+        # F2 (go-qrdb, ruling 1869: no shellcheck suppression): every word of
+        # FREE_DISK_PATHS is deleted and its glob expanded; a word that matches
+        # nothing is passed as it is, and a space-free list is one word each.
+        os.remove(os.path.join(d, "sudo.log"))
+        for n in ("tool-a", "tool-b", "plain dir"):
+            os.makedirs(os.path.join(d, "t", n))
+        t = os.path.join(d, "t")
+        paths = f"{t}/tool-*  {t}/plain?dir\n{t}/none-*"
+        r = subprocess.run(["bash", sh, "start"], env=dict(base, RUNNER_ENVIRONMENT="github-hosted", FREE="12", FREE_DISK_PATHS=paths), capture_output=True, text=True)
+        r2 = subprocess.run(["bash", sh, "wait"], env=dict(base, FREE="40"), capture_output=True, text=True)
+        log = open(os.path.join(d, "sudo.log")).read().strip() if os.path.exists(os.path.join(d, "sudo.log")) else ""
+        want = f"rm -rf -- {t}/tool-a {t}/tool-b {t}/plain dir {t}/none-*"
+        check(r.returncode == 0 and r2.returncode == 0 and log == want,
+              f"F2 each FREE_DISK_PATHS word is deleted with its glob expanded: {log[-160:]!r}")
     finally:
         shutil.rmtree(d)
 
