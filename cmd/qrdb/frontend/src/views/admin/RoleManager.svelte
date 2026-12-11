@@ -24,6 +24,8 @@
   import PageHeader from "../../components/PageHeader.svelte";
   import RoleDetail from "./RoleDetail.svelte";
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
+  import { ConfirmDialog } from "../../components/ui/index.ts";
+  import RoleReconcileReport, { type RoleReconcileReportData } from "./RoleReconcileReport.svelte";
 
   let { client }: { client: Client } = $props();
 
@@ -38,6 +40,17 @@
   let loading: boolean = $state(true);
   let showDetail: boolean = $state(false);
   let detailRoleId: string | null = $state(null);
+
+  /** Which reconcile the confirm step is open for, if any. */
+  let confirmScope: "tenant" | "all" | null = $state(null);
+  let confirmOpen: boolean = $state(false);
+  /** True while a reconcile call runs: one call at a time. */
+  let reconciling: boolean = $state(false);
+  /** The last successful reconcile's report, shown until closed. */
+  let reconcileReport: RoleReconcileReportData | null = $state(null);
+
+  /** The per-tenant reconcile's target, as the confirm step names it. */
+  const tenantScopeLabel = $derived(filterTenantId ? `tenant ${filterTenantId}` : "your tenant");
 
   // ---------------------------------------------------------------------------
   // Column Definitions
@@ -124,6 +137,44 @@
     void fetchRoles();
   }
 
+  /** Opens the confirm step for one of the two reconciles. */
+  function askReconcile(scope: "tenant" | "all"): void {
+    if (reconciling) return;
+    confirmScope = scope;
+    confirmOpen = true;
+  }
+
+  function cancelReconcile(): void {
+    confirmScope = null;
+  }
+
+  /**
+   * Runs the confirmed reconcile. The server decides who may run it; a
+   * refusal is shown with the server's message and nothing else changes.
+   */
+  async function runReconcile(): Promise<void> {
+    const scope = confirmScope;
+    if (scope === null || reconciling) return;
+    reconciling = true;
+    try {
+      if (scope === "tenant") {
+        const report = await client.roles.reconcileBuiltIn(filterTenantId || undefined);
+        reconcileReport = { kind: "tenant", report };
+      } else {
+        const report = await client.roles.reconcileBuiltInAllTenants();
+        reconcileReport = { kind: "all", report };
+      }
+      void fetchRoles();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Reconcile failed";
+      showToast("error", msg);
+    } finally {
+      reconciling = false;
+      confirmOpen = false;
+      confirmScope = null;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Lifecycle
   // ---------------------------------------------------------------------------
@@ -136,8 +187,37 @@
 {#if showDetail}
   <RoleDetail {client} roleId={detailRoleId} onBack={handleDetailBack} />
 {:else}
-  <PageHeader title="Roles" description="Manage roles and permission sets" />
+  <PageHeader title="Roles" description="Manage roles and permission sets">
+    {#snippet actions()}
+      <button
+        class="btn btn-outline btn-sm"
+        onclick={() => askReconcile("tenant")}
+        disabled={reconciling}
+        data-testid="role-reconcile-tenant-btn"
+      >
+        {#if reconciling && confirmScope === "tenant"}
+          <span class="loading loading-spinner loading-xs"></span>
+        {/if}
+        Reconcile built-in roles
+      </button>
+      <button
+        class="btn btn-outline btn-sm"
+        onclick={() => askReconcile("all")}
+        disabled={reconciling}
+        data-testid="role-reconcile-all-btn"
+      >
+        {#if reconciling && confirmScope === "all"}
+          <span class="loading loading-spinner loading-xs"></span>
+        {/if}
+        Reconcile in every tenant
+      </button>
+    {/snippet}
+  </PageHeader>
   <div class="flex flex-col gap-6">
+    {#if reconcileReport}
+      <RoleReconcileReport data={reconcileReport} onclose={() => (reconcileReport = null)} />
+    {/if}
+
     <!-- Tenant filter -->
     <div class="flex items-center gap-3">
       <label class="form-control w-64" for="role-filter-tenant">
@@ -168,4 +248,18 @@
       emptyMessage="No roles found."
     />
   </div>
+
+  <ConfirmDialog
+    bind:open={confirmOpen}
+    title={confirmScope === "all" ? "Reconcile in every tenant" : "Reconcile built-in roles"}
+    message={confirmScope === "all"
+      ? "Converge the built-in roles of every tenant with this server. Sealed and refusing tenants are skipped."
+      : `Converge the built-in roles of ${tenantScopeLabel} with this server.`}
+    confirmLabel="Reconcile"
+    danger={false}
+    busy={reconciling}
+    onconfirm={runReconcile}
+    oncancel={cancelReconcile}
+    data-testid="role-reconcile-confirm"
+  />
 {/if}
