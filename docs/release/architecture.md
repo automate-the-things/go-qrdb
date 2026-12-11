@@ -273,7 +273,7 @@ the longest rather than on their sum.
 `make coverage` stays one repo-wide gate, run as legs and a merge. Measured
 at 84.8 minutes on the fleet, it would plan at about 340 on a hosted runner,
 so the `coverage` job is a matrix over the Makefile's `COVER_LEGS`, the same
-fourteen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
+sixteen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
 COVER_LEG=<leg>` under a 180-minute limit and uploads its profile as the
 artifact `coverage-leg-<leg>`. `coverage-merge` needs every leg, downloads
 the profiles into `coverage/` and runs `make coverage-merge`, which merges
@@ -367,7 +367,7 @@ needs `preflight` and `docker-build`, and is skipped; the web tier's
 `if: needs.preflight.outputs.docs_only != 'true' && needs.docker-build.outputs.toolchain_image != ''`
 and is skipped too. The gates that read `docs/` --
 `check-publication-bound`, `check-integration-feature-coverage` and
-`check-no-alias-language` -- are in `make lint-gates`, so a docs-only pull
+`check-no-alias-language` -- run in `make lint-gates` (the last two through `check-action-pins`, which runs all of `test/buildgates`), so a docs-only pull
 request runs every one of them in the `lint-gates` job. `preflight` decides nothing off a pull request
 or under `ci:full`: those runs are never docs-only.
 

@@ -486,8 +486,14 @@ UNIT_LEG_vector        := ./pkg/vector/... ./pkg/storage/vector/...
 UNIT_LEG_storage       := ./pkg/util/fsync/... ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
                           ./pkg/secure/analyzer/... ./pkg/storage/objstore/... ./pkg/sqlitevfs/... ./pkg/rowlock/...
 UNIT_LEG_sdk-transport := ./transport/...
+# sdk/go/node, the slowest package `sdk` ran (523 s of its 673 s step in CI), is split by test name: sdk-cluster
+# takes the clustered-node tests (335 s), sdk-node the rest of the package (187 s); `sdk` keeps the remainder.
+UNIT_LEG_sdk-cluster   := ./node
+UNIT_RUN_sdk-cluster   := ^Test(Clustered|NewClustered|RunningCluster)
+UNIT_LEG_sdk-node      := ./node
+UNIT_SKIP_sdk-node      = $(call unit-skip,sdk-cluster)
 UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage
-UNIT_SDK_LEGS  := sdk-transport
+UNIT_SDK_LEGS  := sdk-transport sdk-cluster sdk-node
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
 # FIPS 140-3 shards (Tenant 12:55Z review of #1902): the FIPS legs test every package the unit legs
@@ -1760,12 +1766,16 @@ vet-sdk:
 
 # lint-gates is every repository gate CI's lint job runs beside `make lint`.
 # check-public-releasable is left out: it needs an untracked pattern file, and release-alpha runs it.
-LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
+# check-action-pins runs every test of ./test/buildgates under $(GOTEST); check-integration-feature-coverage,
+# check-no-deprecated-credential-retrieve, check-no-alias-language and check-lean-standalone each run
+# a subset of those tests under the same $(GOTEST), so lint-gates runs them through check-action-pins
+# alone and never twice. CI runs lint-gates in the legs LINT_GATES_LEGS, one job each (ci.yml's
+# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, `gates` the rest.
+LINT_GATES_LEGS       := gates buildgates
+LINT_GATES_buildgates := check-action-pins
+LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
 	test-cluster-cpus test-ci-image test-in-toolchain-image \
-	check-action-pins check-integration-feature-coverage \
-	check-no-deprecated-credential-retrieve check-no-alias-language \
-	check-lean-standalone \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
@@ -1773,10 +1783,29 @@ LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
 	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet test-secure-analyzer vet-sdk lint-sdk
+LINT_GATES  := $(foreach l,$(LINT_GATES_LEGS),$(LINT_GATES_$(l)))
 LINT_SWEEPS := vet-tags secure-analyzer
 
+# LINT_GATES_LEG names the one leg `make lint-gates` runs; unset, it runs every gate.
+LINT_GATES_LEG ?=
+ifneq ($(LINT_GATES_LEG),)
+ifneq ($(words $(LINT_GATES_LEG))$(filter-out $(LINT_GATES_LEGS),$(LINT_GATES_LEG)),1)
+$(error LINT_GATES_LEG='$(LINT_GATES_LEG)' is not one of the legs: $(LINT_GATES_LEGS))
+endif
+endif
+
 .PHONY: lint-gates
-lint-gates: $(LINT_GATES)
+lint-gates: $(if $(LINT_GATES_LEG),$(LINT_GATES_$(LINT_GATES_LEG)),$(LINT_GATES))
+
+# print-lint-gates-legs prints the legs of lint-gates, the names ci.yml's lint-gates matrix runs.
+.PHONY: print-lint-gates-legs
+print-lint-gates-legs:
+	@printf '%s\n' $(LINT_GATES_LEGS)
+
+# print-lint-gates prints the gates lint-gates runs (of leg LINT_GATES_LEG alone when set), one per line.
+.PHONY: print-lint-gates
+print-lint-gates:
+	@printf '%s\n' $(if $(LINT_GATES_LEG),$(LINT_GATES_$(LINT_GATES_LEG)),$(LINT_GATES))
 
 .PHONY: lint-sweeps
 lint-sweeps: $(LINT_SWEEPS)
@@ -2374,7 +2403,9 @@ REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx
 # under ci.slice; that driver keeps a result in its cache alone unless --load
 # is given. With BUILDX_BUILDER unset, the daemon's default builder builds.
 # `docker compose` builds follow BUILDX_BUILDER as well and always load.
-DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
+# Every devcontainer image carries its layer cache inline (--cache-to type=inline): its config records
+# which build step made each layer, so a later build can take those layers from it (IT_CACHE_FROM).
+DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load --cache-to type=inline \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
@@ -2433,6 +2464,14 @@ docker-build-toolchain:
 		scripts/ci-image.sh registry-push '$(TOOLCHAIN_IMAGE)'; \
 	fi
 
+# IT_CACHE_FROM: the integration stage is FROM base, the stage the toolchain image is built on, and
+# docker-build-toolchain runs first and leaves TOOLCHAIN_IMAGE on the daemon, built here or pulled from
+# the registry cache. Read as cache, its inline layer cache gives the default builder base's layers, so
+# only the integration layers build; a toolchain image without that cache, or none on the daemon, is a
+# cache miss and base builds as before. A docker-container BUILDX_BUILDER sees no daemon image and keeps
+# its own cache, so it is given none.
+IT_CACHE_FROM = $(if $(BUILDX_BUILDER),,$$(docker image inspect '$(TOOLCHAIN_IMAGE)' >/dev/null 2>&1 && printf -- '--cache-from=%s' '$(TOOLCHAIN_IMAGE)'))
+
 # docker-build-it builds the integration image only when the daemon does not already hold IT_IMAGE.
 docker-build-it:
 	$(REQUIRE_BUILDX)
@@ -2448,7 +2487,7 @@ docker-build-it:
 	else \
 		$(stage-gomodauth) \
 		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)' -t "$$rtag") \
-			--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
+			--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' $(IT_CACHE_FROM) \
 			--target integration -t $(IT_IMAGE) . $(call concurrent-load,$(IT_IMAGE),$(IT_IIDFILE)); \
 		$(if $(IT_IIDFILE),scripts/ci-image.sh pin '$(IT_IMAGE)' '$(IT_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(IT_IMAGE)'; \

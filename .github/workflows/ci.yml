@@ -190,7 +190,7 @@
 # packages: write, CUSTOMIZE). A repository adopts v1.77 in one CI-file PR
 # that also takes toolchain-image.yml v1 and ci-image-cache.sh v5.
 # CUSTOMIZE (go-qrdb, #1902; Tenant 12:55Z review of #1902): go-qrdb drops
-# test-sdk (the coverage legs sdk-transport + sdk run its packages under
+# test-sdk (the coverage legs sdk-transport, sdk-cluster, sdk-node and sdk run its packages under
 # -race, the fips shards every one of them) and runs fips as shards over the
 # whole unit suite, without -race: sharded, never narrowed.
 # v1.76 (2026-12-02, Tenant Agent order 17:34Z, item 412): (a) the ci:full
@@ -3071,10 +3071,19 @@ jobs:
   # v1.27.0 (ruling 211): `make lint-gates` beside `make lint`, on the PR tier.
   lint-gates:
     if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
-    name: Lint Gates [toolchain image]
+    name: Lint Gates [toolchain image] (${{ matrix.leg }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, docker-build]
     timeout-minutes: 90
+    # CUSTOMIZE (go-qrdb): the gates run in the Makefile's legs
+    # (`make -s print-lint-gates-legs`), one job each, split by measured time
+    # (test/buildgates/make_legs_test.go holds the matrix to the list).
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - gates
+          - buildgates
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3231,7 +3240,8 @@ jobs:
         if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' }}
         env:
           IN_IMAGE_NETWORK: bridge
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-gates GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          LINT_GATES_LEG: ${{ matrix.leg }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-gates LINT_GATES_LEG='$LINT_GATES_LEG' GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # v1.85.0: lint-gates restores the `lint` class and never saves. #2182:
       # the class is golangci-lint's analysis cache alone (ci-cache/golangci),
@@ -3528,6 +3538,8 @@ jobs:
           - storage
           - rest
           - sdk-transport
+          - sdk-cluster
+          - sdk-node
           - sdk
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3972,7 +3984,7 @@ jobs:
     timeout-minutes: 90
     # CUSTOMIZE (go-qrdb): the tag sets run in the Makefile's legs
     # (`make -s print-test-tags-legs`), one job each, split by measured time
-    # (test/buildgates/test_tags_legs_test.go holds the matrix to the list).
+    # (test/buildgates/make_legs_test.go holds the matrix to the list).
     strategy:
       fail-fast: false
       matrix:
