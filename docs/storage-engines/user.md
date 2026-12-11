@@ -217,8 +217,13 @@ directory, `<dataDir>/objstore`, when no provider is set):
 - Dropping the database deletes its objects, then its local files. If the
   provider is unreachable the drop fails and can be retried; nothing is
   orphaned.
-- Only a tenant with `prefix` isolation may create one; others are refused
-  with `BackendIsolationConflictError`.
+- Any isolated tenant, the system tenant included, may create one: a
+  barrier-isolated tenant's database keeps its objects in the same node
+  bucket, under a prefix of its own. A node has one object-storage provider,
+  the one its `storage.objstore` section names; a tenant cannot name another.
+- A volume- or raft-isolated tenant is refused one with
+  `BackendIsolationConflictError`: every database of such a tenant is served
+  from the tenant's own store, so the bucket would hold none of its data.
 - If the database's data directory is lost, the database opens empty under a
   new prefix; the old objects stay in the bucket, unreadable without the lost
   manifest, until you delete them.

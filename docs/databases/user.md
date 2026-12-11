@@ -64,8 +64,10 @@ is recorded but is not where the data goes: the tenant's isolation mode and the
 server's own settings decide that. Vector data from every database on a node
 goes to one node-local store. The design below fixes both. An `objstore`
 database keeps its store in the node's object-storage bucket
-([../storage-engines/user.md](../storage-engines/user.md)); only a tenant with
-`prefix` isolation may create one.
+([../storage-engines/user.md](../storage-engines/user.md)), the node's one
+object-storage provider. Any isolated tenant, the system tenant included, may
+create one, except a volume- or raft-isolated tenant, whose databases are all
+served from the tenant's own store.
 
 ### Coming change: every database is multi-model
 
