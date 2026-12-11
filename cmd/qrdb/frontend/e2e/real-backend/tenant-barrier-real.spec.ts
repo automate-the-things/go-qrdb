@@ -45,9 +45,21 @@ interface Daemon {
 
 let daemon: Daemon;
 
-// The decoded body of many response shapes, read field by field by the tests.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function https(method: string, url: string, body?: unknown): Promise<{ status: number; json: any }> {
+// The decoded body of many response shapes, read field by field by the tests:
+// the fields any of them reads, each as the server may or may not send it.
+interface Body {
+  error?: unknown;
+  initialized?: unknown;
+  officers?: { username: string }[];
+  remove?: unknown;
+  roster?: unknown;
+  sealed?: unknown;
+  shares?: unknown;
+  strategy?: unknown;
+  unseal_key_check?: unknown;
+}
+
+async function https(method: string, url: string, body?: unknown): Promise<{ status: number; json: Body | null }> {
   const mod = await import("https");
   const data = body !== undefined ? JSON.stringify(body) : undefined;
   return await new Promise((resolve, reject) => {
@@ -65,7 +77,7 @@ async function https(method: string, url: string, body?: unknown): Promise<{ sta
           } catch {
             parsed = text;
           }
-          resolve({ status: res.statusCode ?? 0, json: parsed });
+          resolve({ status: res.statusCode ?? 0, json: parsed as Body | null });
         });
       },
     );
@@ -157,9 +169,9 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
 
     const status = await https("GET", `${daemon.adminUrl}/v1/tenants/acme/barrier/status`);
     expect(status.status).toBe(200);
-    expect(status.json.initialized).toBe(true);
-    expect(status.json.sealed).toBe(false);
-    expect(status.json.strategy).toBe("passphrase");
+    expect(status.json?.initialized).toBe(true);
+    expect(status.json?.sealed).toBe(false);
+    expect(status.json?.strategy).toBe("passphrase");
   });
 
   test("init without a passphrase is rejected (400 empty passphrase)", async () => {
@@ -233,7 +245,7 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
       username: "t-c",
     });
     expect(revoke.status).toBe(200);
-    expect(revoke.json.remove).toEqual(["t-c"]);
+    expect(revoke.json?.remove).toEqual(["t-c"]);
     expect(submitShare(daemon, holders[2]!, "rekey", scope).status).not.toBe(0);
     expect(quorum(daemon, holders, 2, "rekey", scope)).toMatchObject({ complete: true, share_count: 2 });
   });
@@ -270,7 +282,7 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
     }
     const listed = await https("GET", `${daemon.adminUrl}/v1/databases/${database}/barrier/officers`);
     expect(listed.status).toBe(200);
-    expect(listed.json.officers.map((o: { username: string }) => o.username).sort()).toEqual(["d-a", "d-b"]);
+    expect((listed.json?.officers ?? []).map((o) => o.username).sort()).toEqual(["d-a", "d-b"]);
 
     const init = await https("POST", `${daemon.adminUrl}/v1/databases/${database}/barrier/shamir/initialize`, {});
     expect(init.status).toBe(200);
@@ -282,9 +294,9 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
     const single = await https("POST", `${daemon.adminUrl}/v1/databases/${database}/seal`, {});
     expect(single.status).toBe(422);
     expect(quorum(daemon, holders, 2, "seal", scope)).toMatchObject({ complete: true });
-    expect((await https("GET", `${daemon.adminUrl}/v1/databases/${database}/barrier/status`)).json.sealed).toBe(true);
+    expect((await https("GET", `${daemon.adminUrl}/v1/databases/${database}/barrier/status`)).json?.sealed).toBe(true);
     expect(quorum(daemon, holders, 2, "unseal", scope)).toMatchObject({ complete: true });
-    expect((await https("GET", `${daemon.adminUrl}/v1/databases/${database}/barrier/status`)).json.sealed).toBe(false);
+    expect((await https("GET", `${daemon.adminUrl}/v1/databases/${database}/barrier/status`)).json?.sealed).toBe(false);
 
     const rekey = await https("POST", `${daemon.adminUrl}/v1/databases/${database}/barrier/rekey/start`, { threshold: 2 });
     expect(rekey.status).toBe(200);
