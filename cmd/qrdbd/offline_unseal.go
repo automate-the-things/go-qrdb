@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
@@ -73,7 +74,7 @@ func readUnsealCredentials(path string) ([]byte, error) {
 	if path == unsealCredentialsStdin {
 		r = unsealStdin
 	} else {
-		fh, err := os.Open(path) //nolint:gosec // operator-named credentials file
+		fh, err := os.Open(filepath.Clean(path))
 		if err != nil {
 			return nil, err
 		}
@@ -303,7 +304,7 @@ func bootstrapRefusedFlag(err error) string {
 // readRestoreAdminCert reads the operator's admin certificate and refuses
 // a file that holds no parseable PEM certificate.
 func readRestoreAdminCert(path string) ([]byte, error) {
-	fh, err := os.Open(path) //nolint:gosec // operator-named certificate file
+	fh, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return nil, err
 	}
