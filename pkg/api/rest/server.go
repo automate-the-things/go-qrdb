@@ -156,6 +156,7 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnrollment    service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
+	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
@@ -832,6 +833,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // POST /users/invite and the PUBLIC POST /invitations/redeem.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
 }
 
 // WithTenantOnboarding attaches the service behind POST /v1/tenants: a tenant
@@ -2477,6 +2485,10 @@ func (s *Server) registerRoutes() {
 	// permissions (ScopeCross), so a tenant Admin cannot raise its own limits.
 	s.route(http.MethodPost, "/v1/tenants/{id}/quotas", permission.TenantsSetQuotas, s.handleTenantByID)
 	s.route(http.MethodPatch, "/v1/tenants/{id}/entitlements", permission.TenantsSetEntitlements, s.handleTenantByID)
+	// A tenant's registration mode: a tenant Admin sets its own
+	// (tenants:set_registration is self-scoped); reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
 	// barrier/status, like barrier/init/{begin,complete} and barrier/unseal below, is
 	// IdentityGated at the ROUTE level: a self-managed dedicated-isolation
 	// tenant's IAM is encrypted behind its own barrier, so on a node where
@@ -2577,6 +2589,9 @@ func (s *Server) registerRoutes() {
 	invitationsOn := s.invitations != nil
 	s.routeIf(invitationsOn, http.MethodPost, "/users/invite", permission.UsersInvite, s.handleInviteUser)
 	s.publicVerb(invitationsOn, publicverbs.VerbInvitationRedeem, s.handleRedeemInvitation)
+	// Register is served on every node: one without a registration
+	// service is invite_only and refuses it like an invite_only tenant.
+	s.publicVerb(true, publicverbs.VerbRegister, s.handleRegister)
 
 	// CA bootstrap endpoint (public, no auth required: joining nodes fetch
 	// the trust anchor before they hold credentials).
