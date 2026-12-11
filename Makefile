@@ -1186,11 +1186,20 @@ integration-test-feature:
 integration-test-%:
 	@$(MAKE) -s -C $(CURDIR) integration-test-feature FEATURE=$*
 
-# integration-test-features runs every feature in IT_FEATURES and fails if any failed.
+# integration-test-features runs every feature in IT_FEATURES, each to its
+# end whatever an earlier one did, and fails naming every feature that failed.
+# In the integration image (IT_FEATURES_IN=image) each feature runs under a
+# compose project of its own, $(IT_PROJECT)-<feature>, torn down by
+# docker-down-it as soon as the feature ends, so the features of one CI job
+# share no stack, volume or teardown, as if each had a job of its own (#2180).
+# On GitHub Actions each feature's output is a log group named for it.
 IT_FEATURES    ?=
 IT_FEATURES_IN ?= host
 it_features_goal.host  = integration-test-feature FEATURE
 it_features_goal.image = integration-test IT_FEATURE
+it_features_args.image = IT_PROJECT='$(IT_PROJECT)-'$$f
+it_features_down.host  = :
+it_features_down.image = $(MAKE) -s -C $(CURDIR) docker-down-it IT_PROJECT='$(IT_PROJECT)-'$$f IT_FEATURES=
 
 .PHONY: integration-test-features
 integration-test-features:
@@ -1199,11 +1208,14 @@ integration-test-features:
 	@summary=''; failed=''; \
 	for f in $(IT_FEATURES); do \
 		start=$$(date +%s); \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::group::integration-test-features: $$f"; \
 		case ' $(INT_FEATURES) ' in \
-		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$f || rc=$$?;; \
+		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$f $(it_features_args.$(IT_FEATURES_IN)) || rc=$$?; \
+			$(it_features_down.$(IT_FEATURES_IN));; \
 		*) echo "==> integration-test-features: $$f is not a feature with integration tests (make -s print-integration-features)"; rc=2;; \
 		esac; \
 		secs=$$(( $$(date +%s) - start )); \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::endgroup::"; \
 		if [ $$rc -eq 0 ]; then res=PASS; else res=FAIL; failed="$$failed $$f"; fi; \
 		echo "==> integration-test-features: $$res $$f $${secs}s"; \
 		summary="$$summary  $$res $$f $${secs}s\n"; \
@@ -1212,6 +1224,7 @@ integration-test-features:
 	printf '%b' "$$summary"; \
 	if [ -n "$$failed" ]; then \
 		echo "==> integration-test-features: FAILED:$$failed"; \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::error title=integration-test-features::FAILED:$$failed"; \
 		exit 1; \
 	fi; \
 	echo "==> integration-test-features: all $(words $(IT_FEATURES)) passed"
@@ -2384,12 +2397,23 @@ docker-build-it:
 # docker-down-it removes a run's compose project but keeps its image, then
 # sweeps the project's leftover volumes and the stale CI volumes of runs
 # whose runner died before their own teardown (scripts/ci-sweep-volumes.sh).
+# With IT_FEATURES set (the integration jobs set it in their env) it also
+# removes each feature's own project, $(IT_PROJECT)-<feature>, which
+# integration-test-features ran it under: a job cancelled mid-feature leaves
+# that project, not $(IT_PROJECT), on the runner.
 .PHONY: docker-down-it
 docker-down-it:
 	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
 	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
+	@for f in $(IT_FEATURES); do \
+		p='$(IT_PROJECT)'-$$f; \
+		out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
+			down --volumes --remove-orphans 2>&1) \
+			|| { echo "docker-down-it: compose down of $$p failed:"; echo "$$out"; } || true; \
+		IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own; \
+	done
 
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
