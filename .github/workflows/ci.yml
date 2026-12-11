@@ -2573,7 +2573,10 @@ jobs:
           # (--iidfile), and pin tags that ID under a per-run tag: never a
           # lookup of the shared content-hash tag, which another job on the
           # daemon can retag between the build and the pin. save archives
-          # the pin.
+          # the pin. #1856: the image is held by that per-run tag from the
+          # moment the job obtains it (the pull step above, the reuse of a
+          # held tag, the registry pull, the build's own -t), so no retag or
+          # removal by another job reaches it; the pins below check it.
           iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
           if [ "$DOCS_ONLY" = true ] || [ "$WEB_ONLY" = true ] || [ "$CODE_PATHS" = false ]; then
             make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"

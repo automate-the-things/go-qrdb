@@ -2324,6 +2324,16 @@ IT_IIDFILE ?=
 ci-image-shared-lock = lock=$$(scripts/ci-image.sh lock-file 2>/dev/null) || lock=; \
 	if [ -n "$$lock" ] && command -v flock >/dev/null 2>&1 && (: >>"$$lock") 2>/dev/null; then exec 9>>"$$lock" && flock -s 9; fi;
 
+# ci-image-found <image>,<iidfile> is the reuse test of a docker-build-* target.
+# Without an ID file it is the lookup of the shared content-hash tag. With one
+# (CI, #1856), the image is held by the run's own tag before its ID is
+# recorded, so another job retagging the shared tag and removing the image it
+# named cannot take it from this job before its pin: the image this run
+# already holds (the registry-cache pull step held it), else the one the
+# shared tag names at the moment of the tag. scripts/ci-image.sh hold tags it
+# and writes the ID file. It leaves the run's tag in $$rtag for the build.
+ci-image-found = $(if $(2),{ rtag=$$(scripts/ci-image.sh run-tag '$(1)') || exit 1; ref='$(1)'; ! docker image inspect "$$rtag" >/dev/null 2>&1 || ref=$$rtag; docker image inspect "$$ref" >/dev/null 2>&1 && scripts/ci-image.sh hold '$(1)' "$$ref" '$(2)' >/dev/null; },id=$$(docker image inspect -f '{{.Id}}' '$(1)' 2>/dev/null))
+
 docker-build-toolchain:
 	$(REQUIRE_BUILDX)
 	@# ci-template v1.30: the tag is the content hash, so an image already on
@@ -2336,17 +2346,17 @@ docker-build-toolchain:
 	@# --unrecorded); no push ever fails the target. Unset, every ci-image.sh
 	@# call does nothing.
 	@$(ci-image-shared-lock) $(if $(TOOLCHAIN_IIDFILE),rm -f '$(TOOLCHAIN_IIDFILE)';) \
-	if id=$$(docker image inspect -f '{{.Id}}' '$(TOOLCHAIN_IMAGE)' 2>/dev/null); then \
+	if $(call ci-image-found,$(TOOLCHAIN_IMAGE),$(TOOLCHAIN_IIDFILE)); then \
 		echo "==> $(TOOLCHAIN_IMAGE) is already built on this daemon"; \
 		docker tag '$(TOOLCHAIN_IMAGE)' '$(TOOLCHAIN_IMAGE)' >/dev/null 2>&1 || :; \
-		$(if $(TOOLCHAIN_IIDFILE),printf '%s\n' "$$id" > '$(TOOLCHAIN_IIDFILE)';) \
 		scripts/ci-image.sh registry-push --unrecorded '$(TOOLCHAIN_IMAGE)' || :; \
-	elif scripts/ci-image.sh registry-pull '$(TOOLCHAIN_IMAGE)'; then \
-		:; $(if $(TOOLCHAIN_IIDFILE),docker image inspect -f '{{.Id}}' '$(TOOLCHAIN_IMAGE)' > '$(TOOLCHAIN_IIDFILE)';) \
+	elif scripts/ci-image.sh registry-pull $(if $(TOOLCHAIN_IIDFILE),--hold '$(TOOLCHAIN_IIDFILE)') '$(TOOLCHAIN_IMAGE)'; then \
+		:; \
 	else \
 		$(stage-gomodauth) \
-		$(DEVCONTAINER_BUILD) $(if $(TOOLCHAIN_IIDFILE),--iidfile '$(TOOLCHAIN_IIDFILE)') \
+		$(DEVCONTAINER_BUILD) $(if $(TOOLCHAIN_IIDFILE),--iidfile '$(TOOLCHAIN_IIDFILE)' -t "$$rtag") \
 			--target toolchain -t $(TOOLCHAIN_IMAGE) . $(call concurrent-load,$(TOOLCHAIN_IMAGE),$(TOOLCHAIN_IIDFILE)); \
+		$(if $(TOOLCHAIN_IIDFILE),scripts/ci-image.sh pin '$(TOOLCHAIN_IMAGE)' '$(TOOLCHAIN_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(TOOLCHAIN_IMAGE)'; \
 	fi
 
@@ -2356,18 +2366,18 @@ docker-build-it:
 	@# CUSTOMIZE (go-qrdb): a digest reference names a pushed image; building one would mint a different image under its name (DS-3516)
 	@case '$(IT_IMAGE)' in *@sha256:*) echo "ERROR: docker-build-it builds a tag, not $(IT_IMAGE): a digest reference names a pushed image" >&2; exit 1 ;; sha256:*) echo "ERROR: docker-build-it builds a tag, not $(IT_IMAGE): an image ID names a loaded image" >&2; exit 1 ;; esac
 	@$(ci-image-shared-lock) $(if $(IT_IIDFILE),rm -f '$(IT_IIDFILE)';) \
-	if id=$$(docker image inspect -f '{{.Id}}' '$(IT_IMAGE)' 2>/dev/null); then \
+	if $(call ci-image-found,$(IT_IMAGE),$(IT_IIDFILE)); then \
 		echo "==> $(IT_IMAGE) is already built on this daemon"; \
 		docker tag '$(IT_IMAGE)' '$(IT_IMAGE)' >/dev/null 2>&1 || :; \
-		$(if $(IT_IIDFILE),printf '%s\n' "$$id" > '$(IT_IIDFILE)';) \
 		scripts/ci-image.sh registry-push --unrecorded '$(IT_IMAGE)' || :; \
-	elif scripts/ci-image.sh registry-pull '$(IT_IMAGE)'; then \
-		:; $(if $(IT_IIDFILE),docker image inspect -f '{{.Id}}' '$(IT_IMAGE)' > '$(IT_IIDFILE)';) \
+	elif scripts/ci-image.sh registry-pull $(if $(IT_IIDFILE),--hold '$(IT_IIDFILE)') '$(IT_IMAGE)'; then \
+		:; \
 	else \
 		$(stage-gomodauth) \
-		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)') \
+		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)' -t "$$rtag") \
 			--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
 			--target integration -t $(IT_IMAGE) . $(call concurrent-load,$(IT_IMAGE),$(IT_IIDFILE)); \
+		$(if $(IT_IIDFILE),scripts/ci-image.sh pin '$(IT_IMAGE)' '$(IT_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(IT_IMAGE)'; \
 	fi
 
