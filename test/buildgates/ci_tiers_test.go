@@ -284,7 +284,7 @@ var scheduleAllowed = map[string]bool{
 // (#1619) is its own clusterproof tier: the nightly events run it, and so
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
-	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
+	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
 	webTierJobs          = []string{"test-typescript", "test-webui-e2e"}
 	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
@@ -806,7 +806,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 		}
 	}
-	// #1860: the integration jobs (one feature per integration-features job,
+	// #1860: the integration jobs (one feature group per integration-features job,
 	// integration-cluster, integration-standalone) start on the image alone;
 	// none waits on a web-tier job, which a web-only pull request runs and
 	// they skip.

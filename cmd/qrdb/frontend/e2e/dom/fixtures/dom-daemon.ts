@@ -202,7 +202,7 @@ function clearProxyClientCert(): void {
 }
 
 /** Has the Vite proxy present cred to the daemon from its next connection on. */
-function setProxyClientCert(cred: ClientCredential): void {
+export function setProxyClientCert(cred: ClientCredential): void {
   const files = proxyClientFiles();
   if (files === null) {
     throw new Error(`${PROXY_CLIENT_TLS_DIR_ENV} is unset: run the DOM tier through playwright.dom.config.ts`);
@@ -258,7 +258,7 @@ export async function daemonRequest(
 }
 
 /** A fresh P-256 key (PKCS#8 PEM) and a PKCS#10 CSR for CN=cn over it. */
-function freshKeyAndCSR(cn: string): { keyPem: string; csrPem: string } {
+export function freshKeyAndCSR(cn: string): { keyPem: string; csrPem: string } {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const keyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const dir = mkdtempSync(join(tmpdir(), "qrdb-dom-csr-"));

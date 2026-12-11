@@ -97,6 +97,9 @@ async function openWizardToRaftStep(page: Page, name: string): Promise<void> {
   await expect(
     page.getByRole("heading", { name: "Storage Backend" }),
   ).toBeVisible({ timeout: STEP_TIMEOUT });
+  // Replicas, the dedicated WAL and the raft block belong to a raft-backend
+  // database: the server refuses them on any other backend.
+  await page.locator('input[name="db-storage-backend"][value="raft"]').check();
   await page.getByRole("button", { name: "Next" }).click();
 
   await expect(

@@ -952,6 +952,38 @@ func TestEncodeServiceOp_RefusesAGetWithARangeEnd(t *testing.T) {
 	}
 }
 
+// TestTransactionService_RefusesAnInvertedCompareRangeWithoutProposing
+// verifies that a compare whose range end does not sort after its key, at
+// the top level or in a nested transaction, is refused on both entry points
+// before anything is proposed, as an inverted read range is.
+func TestTransactionService_RefusesAnInvertedCompareRangeWithoutProposing(t *testing.T) {
+	proposals := 0
+	host := &mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{}, nil
+		},
+	}
+	svc := NewTransactionService(host, 1)
+	inverted := Compare{Key: []byte("k"), RangeEnd: []byte("k"), Target: CompareVersion, Result: CompareEqual}
+	put := []Op{{Type: OpPut, Key: []byte("k"), Value: []byte("v")}}
+	nested := []Op{{Type: OpTxn, Txn: &TxnOp{Compares: []Compare{inverted}, Success: put}}}
+
+	_, topErr := svc.Execute(context.Background(), []Compare{inverted}, put, nil)
+	_, modeErr := svc.ExecuteWithMode(context.Background(), []Compare{inverted}, put, nil, writemode.WALDurable)
+	_, nestedErr := svc.Execute(context.Background(), nil, nested, nil)
+	for name, err := range map[string]error{"Execute": topErr, "ExecuteWithMode": modeErr, "nested": nestedErr} {
+		var invertedErr *TransactionCompareRangeEndError
+		var encodeErr *EncodeRequestError
+		if !errors.As(err, &encodeErr) || !errors.As(err, &invertedErr) {
+			t.Fatalf("%s = %v (%T), want a TransactionCompareRangeEndError inside an EncodeRequestError", name, err, err)
+		}
+	}
+	if proposals != 0 {
+		t.Fatalf("%d proposals, want none", proposals)
+	}
+}
+
 // TestTransactionService_RefusesARangedGetWithoutProposing verifies that a
 // get carrying a range end is refused on both entry points before anything
 // is proposed: a get reads one key, and a dropped range end would let the

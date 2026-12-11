@@ -57,7 +57,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
@@ -156,6 +155,7 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnrollment    service.CertEnrollmentServicer
 	invitations       service.InvitationServicer
+	registration      service.RegistrationServicer
 	tenantOnboarding  service.TenantOnboardingServicer
 	authMW            *authmw.AuthMiddleware
 	corsConfig        *CORSConfig
@@ -269,9 +269,8 @@ type Server struct {
 	// means this signing member cannot (no lease-capable store).
 	clusterJoinAdvertiser clusterenroll.FeatureAdvertiser
 
-	onEtcdUpdated func(tenantID, dbName string, cfg *database.EtcdConfig) error
-	webUI         http.Handler      // optional embedded web UI file server
-	auditLogger   audit.AuditLogger // optional compliance-grade audit logger
+	webUI       http.Handler      // optional embedded web UI file server
+	auditLogger audit.AuditLogger // optional compliance-grade audit logger
 
 	// replicatedAudit is the cluster-wide, per-tenant-opt-in replicated audit
 	// sink (docs/audit/architecture.md#cluster-wide-replicated-trail). Nil
@@ -647,15 +646,6 @@ func WithSQLService(svc service.SQLServicer) ServerOption {
 	return func(s *Server) { s.sqlSvc = svc }
 }
 
-// WithOnEtcdUpdated registers a callback invoked after the etcd
-// configuration for a database is updated, with the tenant owning the
-// database: two tenants may each hold a database of the same name. The
-// orchestrator typically uses this to start or restart the etcd protocol
-// server.
-func WithOnEtcdUpdated(fn func(tenantID, dbName string, cfg *database.EtcdConfig) error) ServerOption {
-	return func(s *Server) { s.onEtcdUpdated = fn }
-}
-
 // WithCollectionService attaches a CollectionServicer for document
 // collection management operations including collection CRUD and
 // document CRUD with pagination.
@@ -832,6 +822,13 @@ func WithCertEnrollment(svc service.CertEnrollmentServicer) ServerOption {
 // POST /users/invite and the PUBLIC POST /invitations/redeem.
 func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitations = svc }
+}
+
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default the tenant registration
+// read reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registration = svc }
 }
 
 // WithTenantOnboarding attaches the service behind POST /v1/tenants: a tenant
@@ -2477,6 +2474,10 @@ func (s *Server) registerRoutes() {
 	// permissions (ScopeCross), so a tenant Admin cannot raise its own limits.
 	s.route(http.MethodPost, "/v1/tenants/{id}/quotas", permission.TenantsSetQuotas, s.handleTenantByID)
 	s.route(http.MethodPatch, "/v1/tenants/{id}/entitlements", permission.TenantsSetEntitlements, s.handleTenantByID)
+	// A tenant's registration mode: a tenant Admin sets its own
+	// (tenants:set_registration is self-scoped); reads need tenants:read.
+	s.route(http.MethodGet, "/v1/tenants/{id}/registration", permission.TenantsRead, s.handleTenantByID)
+	s.route(http.MethodPut, "/v1/tenants/{id}/registration", permission.TenantsSetRegistration, s.handleTenantByID)
 	// barrier/status, like barrier/init/{begin,complete} and barrier/unseal below, is
 	// IdentityGated at the ROUTE level: a self-managed dedicated-isolation
 	// tenant's IAM is encrypted behind its own barrier, so on a node where
@@ -2577,6 +2578,9 @@ func (s *Server) registerRoutes() {
 	invitationsOn := s.invitations != nil
 	s.routeIf(invitationsOn, http.MethodPost, "/users/invite", permission.UsersInvite, s.handleInviteUser)
 	s.publicVerb(invitationsOn, publicverbs.VerbInvitationRedeem, s.handleRedeemInvitation)
+	// Register is served on every node: one without a registration
+	// service is invite_only and refuses it like an invite_only tenant.
+	s.publicVerb(true, publicverbs.VerbRegister, s.handleRegister)
 
 	// CA bootstrap endpoint (public, no auth required: joining nodes fetch
 	// the trust anchor before they hold credentials).
