@@ -500,8 +500,20 @@ func TestWebTransportLibrary_OpenStreamAtPeerLimitDoesNotDeadlock(t *testing.T) 
 	defer cancel()
 	// Raise the limit one stream at a time; each new stream shows the
 	// handler reached the limit before, so a WT_STREAMS_BLOCKED was queued.
+	// The server closes the session once its capsule queue is full, which
+	// can land just after the stream for the last limit: the next
+	// WT_MAX_STREAMS write then meets the server's STOP_SENDING with
+	// H3_EXCESSIVE_LOAD. That is the session end the checks below expect.
 	for limit := uint64(1); limit <= 2*maxCapsules; limit++ {
-		p.writeCapsule(0x190b4d3f, quicvarint.Append(nil, limit)) // WT_MAX_STREAMS (bidi)
+		capsule := quicvarint.Append(nil, 0x190b4d3f) // WT_MAX_STREAMS (bidi)
+		body := quicvarint.Append(nil, limit)
+		capsule = append(quicvarint.Append(capsule, uint64(len(body))), body...)
+		if _, err := p.connect.Write(capsule); err != nil {
+			if code, ok := wtResetCode(err); !ok || code != uint64(http3.ErrCodeExcessiveLoad) {
+				t.Fatalf("at limit %d the CONNECT stream write failed with %v; want it open or stopped with H3_EXCESSIVE_LOAD", limit, err)
+			}
+			break
+		}
 		select {
 		case str := <-p.bidi:
 			str.CancelRead(0)
