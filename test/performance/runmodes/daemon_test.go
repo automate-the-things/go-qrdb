@@ -389,6 +389,94 @@ func TestProvisionSQLStepFailures(t *testing.T) {
 	}
 }
 
+// TestCreateBenchPrincipalSteps drives the bench principal's creation on a
+// live node, one fresh bench tenant per case, through its success path and
+// every step a real node refuses: the tenant exists, the tenant admin's key
+// pair cannot be read, the user is refused, the certificate does not parse,
+// the binding is refused.
+func TestCreateBenchPrincipalSteps(t *testing.T) {
+	bin := buildQrdbd(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	d, err := StartDaemon(ctx, DaemonConfig{Qrdbd: bin, Mode: ModeStandalone, Dir: filepath.Join(dir, "node")})
+	if err != nil {
+		t.Fatalf("StartDaemon: %v", err)
+	}
+	defer func() { _ = d.Stop() }()
+	d.mu.RLock()
+	admin := d.adminClient
+	d.mu.RUnlock()
+
+	wantStep := func(t *testing.T, err error, step string) {
+		t.Helper()
+		var e *Error
+		if !errors.As(err, &e) || e.Step != step {
+			t.Fatalf("got %v, want *Error at step %q", err, step)
+		}
+	}
+	// use points the daemon at a fresh bench tenant with its own
+	// certificates under the tenant CA.
+	use := func(t *testing.T, tenant string) {
+		t.Helper()
+		d.bench = benchIdentity{tenant: tenant, admin: tenant + "-admin", user: tenant + "-user"}
+		certs := t.TempDir()
+		if d.benchAdminKP, err = d.tenantCA.Issue(certs, qrdbdharness.WithSubject(d.bench.admin, tenant)); err != nil {
+			t.Fatalf("issue tenant admin: %v", err)
+		}
+		if d.benchKP, err = d.tenantCA.Issue(certs, qrdbdharness.WithSubject(d.bench.user, tenant)); err != nil {
+			t.Fatalf("issue bench user: %v", err)
+		}
+	}
+
+	t.Run("tenant exists", func(t *testing.T) {
+		// StartDaemon created the default bench tenant already.
+		wantStep(t, d.createBenchPrincipal(ctx, admin), "bench tenant create")
+	})
+	t.Run("tenant admin key pair unreadable", func(t *testing.T) {
+		use(t, "rmb-dial")
+		missing := filepath.Join(t.TempDir(), "absent")
+		d.benchAdminKP = &qrdbdharness.KeyPair{CertPEM: d.benchAdminKP.CertPEM, CertPath: missing + ".crt", KeyPath: missing + ".key"}
+		err := d.createBenchPrincipal(ctx, admin)
+		var e *Error
+		if !errors.As(err, &e) || !strings.HasPrefix(e.Step, "grpc ") {
+			t.Fatalf("got %v, want *Error at a grpc step", err)
+		}
+	})
+	t.Run("user refused", func(t *testing.T) {
+		// The bench user takes the tenant admin's name, which is taken.
+		use(t, "rmb-user")
+		d.bench.user = d.bench.admin
+		wantStep(t, d.createBenchPrincipal(ctx, admin), "bench user create")
+	})
+	t.Run("certificate does not parse", func(t *testing.T) {
+		use(t, "rmb-thumb")
+		d.benchKP = &qrdbdharness.KeyPair{CertPEM: []byte("not a certificate")}
+		wantStep(t, d.createBenchPrincipal(ctx, admin), "bench certificate thumbprint")
+	})
+	t.Run("binding refused", func(t *testing.T) {
+		// The user presents the tenant admin's certificate, whose binding
+		// belongs to the tenant admin.
+		use(t, "rmb-bind")
+		d.benchKP = d.benchAdminKP
+		wantStep(t, d.createBenchPrincipal(ctx, admin), "bench certificate binding")
+	})
+	t.Run("created", func(t *testing.T) {
+		use(t, "rmb-ok")
+		if err := d.createBenchPrincipal(ctx, admin); err != nil {
+			t.Fatalf("create bench principal: %v", err)
+		}
+		c, err := d.dial(ctx, d.benchKP)
+		if err != nil {
+			t.Fatalf("dial the new bench user: %v", err)
+		}
+		defer func() { _ = c.Close() }()
+		if _, err := c.KV().Exists(ctx, "bench/startup-probe"); err != nil {
+			t.Fatalf("the new bench user cannot read kv: %v", err)
+		}
+	})
+}
+
 // TestDaemonStopAndKillBeforeStart: a Daemon with no process stops and is
 // killed without error, as the cleanup after a failed start relies on.
 func TestDaemonStopAndKillBeforeStart(t *testing.T) {

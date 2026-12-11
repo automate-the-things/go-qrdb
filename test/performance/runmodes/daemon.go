@@ -71,6 +71,12 @@ const (
 	benchTenantAdmin = "runmodes-bench-admin"
 )
 
+// benchIdentity names the bench tenant, its first admin and the bench user;
+// StartDaemon sets it to benchTenant, benchTenantAdmin and benchPrincipal.
+type benchIdentity struct {
+	tenant, admin, user string
+}
+
 // sqlUser is the SQL tenant's first admin, who runs the SQL workloads.
 const sqlUser = "runmodes"
 
@@ -100,6 +106,7 @@ type Daemon struct {
 	// benchPrincipal's certificates, under the tenant CA.
 	benchAdminKP *qrdbdharness.KeyPair
 	benchKP      *qrdbdharness.KeyPair
+	bench        benchIdentity
 	userKP       *qrdbdharness.KeyPair
 	// tenantCA is the SQL tenant's trust anchor; it issued userKP.
 	tenantCA *qrdbdharness.CA
@@ -169,10 +176,11 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	if d.userKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(sqlUser, sqlTenant)); err != nil {
 		return nil, &Error{Step: "user certificate", Err: err}
 	}
-	if d.benchAdminKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(benchTenantAdmin, benchTenant)); err != nil {
+	d.bench = benchIdentity{tenant: benchTenant, admin: benchTenantAdmin, user: benchPrincipal}
+	if d.benchAdminKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(d.bench.admin, d.bench.tenant)); err != nil {
 		return nil, &Error{Step: "bench admin certificate", Err: err}
 	}
-	if d.benchKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(benchPrincipal, benchTenant)); err != nil {
+	if d.benchKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(d.bench.user, d.bench.tenant)); err != nil {
 		return nil, &Error{Step: "bench certificate", Err: err}
 	}
 	raftPort, err := qrdbdharness.ReserveUDPPort()
@@ -281,16 +289,16 @@ func (d *Daemon) launch(ctx context.Context) error {
 	return nil
 }
 
-// createBenchPrincipal creates, as the bootstrap admin, benchTenant (its
-// first admin benchAdminKP, its trust anchor the tenant CA), and, as that
-// tenant admin, the certificate-only user benchKP authenticates as (CN
-// benchPrincipal, O benchTenant), holding the tenant's built-in operator role
+// createBenchPrincipal creates, as the bootstrap admin, the bench tenant
+// d.bench.tenant (its first admin benchAdminKP, its trust anchor the tenant
+// CA), and, as that tenant admin, the certificate-only user benchKP
+// authenticates as (CN d.bench.user, O d.bench.tenant), holding the tenant's built-in operator role
 // by its canonical id, with benchKP's certificate binding enrolled.
 func (d *Daemon) createBenchPrincipal(ctx context.Context, admin *sdk.Client) error {
 	if _, err := admin.Tenants().CreateTenant(ctx, &transport.CreateTenantRequest{
-		ID:              benchTenant,
-		Name:            benchTenant,
-		AdminUsername:   benchTenantAdmin,
+		ID:              d.bench.tenant,
+		Name:            d.bench.tenant,
+		AdminUsername:   d.bench.admin,
 		AdminCertPEM:    string(d.benchAdminKP.CertPEM),
 		TrustAnchorsPEM: string(d.tenantCA.CertPEM),
 	}); err != nil {
@@ -301,9 +309,9 @@ func (d *Daemon) createBenchPrincipal(ctx context.Context, admin *sdk.Client) er
 		return err
 	}
 	defer func() { _ = tenantAdmin.Close() }()
-	operator := role.SystemRoleID(benchTenant, role.RoleNameOperator)
+	operator := role.SystemRoleID(d.bench.tenant, role.RoleNameOperator)
 	u, err := tenantAdmin.Users().CreateUser(ctx, &transport.CreateUserRequest{
-		Username: benchPrincipal, TenantID: benchTenant, RoleIDs: []string{operator}, WithoutEmailLoginKey: true,
+		Username: d.bench.user, TenantID: d.bench.tenant, RoleIDs: []string{operator}, WithoutEmailLoginKey: true,
 	})
 	if err != nil {
 		return &Error{Step: "bench user create", Err: err}
