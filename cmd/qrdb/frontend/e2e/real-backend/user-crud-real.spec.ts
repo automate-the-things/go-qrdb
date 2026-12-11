@@ -15,9 +15,11 @@
  * created with an email, its login key: a create without one is refused
  * (400) unless it declares without_email_login_key.
  *
- * User management requires auth-enabled=false (set in the daemon fixture)
- * so calls are unauthenticated. Specs check for 501 Not Implemented and
- * skip gracefully if the user service is unavailable.
+ * The daemon fixture runs with auth-enabled=false, so calls are
+ * unauthenticated and the caller is the system tenant. A caller may create
+ * users only in its own tenant ("caller in tenant system is not permitted
+ * to create user in tenant default", pkg/tenant/errors.go), so the users
+ * here live in tenant system.
  */
 
 import { test, expect } from "./fixtures/daemon.ts";
@@ -53,24 +55,19 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("create");
 
     const resp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, tenant_id: "system", role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
-    if (resp.status() === 501) {
-      console.info("[user-crud-real] User service not available (501). Skipping.");
-      return;
-    }
-
-    expect(resp.status()).toBe(201);
+    expect(resp.status(), await resp.text()).toBe(201);
     const user = await resp.json() as UserResponse;
     expect(user.username).toBe(uname);
     expect(typeof user.id).toBe("string");
-    expect(user.tenant_id).toBe("default");
+    expect(user.tenant_id).toBe("system");
 
     // Verify in list (tenant-scoped query).
     const listResp = await request.get(
-      `${daemon.adminUrl}/users/list?tenantID=default`,
+      `${daemon.adminUrl}/users/list?tenantID=system`,
     );
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListUsersResponse;
@@ -85,7 +82,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, tenant_id: "system", role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -110,7 +107,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, tenant_id: "system", role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -135,7 +132,7 @@ test.describe("User CRUD (real backend)", () => {
     const newName = username("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, tenant_id: "system", role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
