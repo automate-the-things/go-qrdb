@@ -1134,14 +1134,21 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		}
 		// Infra carries no storage.objstore section: an "objstore" database
 		// is served from the "local" provider under DataDir, sealed under the
-		// node encryptor (or one over SealBarrier when only that is given).
+		// node encryptor (or one over SealBarrier when only that is given);
+		// a barrier-isolated tenant's under its tenant barrier, resolved at
+		// each open (the tenant service is built after this Manager).
 		dbObjstoreEnc := infra.Encryptor
 		if dbObjstoreEnc == nil && infra.SealBarrier != nil {
 			dbObjstoreEnc = atrest.New(infra.SealBarrier)
 		}
+		var dbObjstoreOpts []DatabaseObjstoreOption
+		if registry := infra.BarrierRegistry; registry != nil {
+			dbObjstoreOpts = append(dbObjstoreOpts, WithObjstoreTenantEncryptor(NewObjstoreTenantEncryptor(infra.DataDir,
+				n.objstoreTenantIsolation, registry.GetTenant)))
+		}
 		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
 			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
-				func() *atrest.Encryptor { return dbObjstoreEnc })))
+				func() *atrest.Encryptor { return dbObjstoreEnc }, dbObjstoreOpts...)))
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 
