@@ -103,6 +103,9 @@ type Manager struct {
 	// fenced teardown (see SetLogReclaimer); nil reclaims none.
 	logReclaimer atomic.Pointer[logReclaimerRef]
 	localNode    atomic.Pointer[string] // see SetLocalNode
+	// etcdObserver follows every database's applied etcd setting on this
+	// node (see SetEtcdObserver); nil observes nothing.
+	etcdObserver atomic.Pointer[etcdObserverRef]
 	// defaults are the node's database_defaults, filled into a new
 	// database's record at create (WithDefaults).
 	defaults Defaults
@@ -659,6 +662,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 		slog.String("name", cfg.Name),
 		slog.String("backend", string(cfg.Backend)))
 
+	m.observeEtcdEnabled(db)
 	return db, nil
 }
 
@@ -909,6 +913,9 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		slog.String("name", name),
 		slog.String("backend", string(meta.Backend)))
 
+	if !meta.Dropping {
+		m.observeEtcdEnabled(db)
+	}
 	return db, nil
 }
 
@@ -1439,14 +1446,18 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		if !errors.As(err, &notFound) {
 			return &DropError{Name: name, Err: err}
 		}
-		m.databases.CompareAndDelete(key, db)
+		if m.databases.CompareAndDelete(key, db) {
+			m.observeEtcd(db.TenantID(), name, nil)
+		}
 		return &DropSupersededError{Name: name, TenantID: db.TenantID()}
 	}
 
 	// 5. The in-memory mirror of the record removed in step 4. Last, and
 	//    adjacent to it, so the window in which the two disagree is as narrow
 	//    as it can be made without a persisted marker (go-qrdb#425).
-	m.databases.CompareAndDelete(key, db)
+	if m.databases.CompareAndDelete(key, db) {
+		m.observeEtcd(db.TenantID(), name, nil)
+	}
 
 	// 6. The provider namespace an object-storage database owned. Only now,
 	//    with the record gone, does the owner marker go: until the record
@@ -1574,10 +1585,18 @@ func (m *Manager) UpdateProtocol(name string, protocol ProtocolConfig) error {
 
 // updateProtocol is UpdateProtocol on a resolved database.
 func (m *Manager) updateProtocol(db *Database, protocol ProtocolConfig) error {
+	prior := db.ProtocolConfig().Etcd
 	db.UpdateProtocol(protocol)
 
 	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol = protocol }); err != nil {
 		return err
+	}
+	// The protocol record carries the etcd setting too: replacing it with
+	// another setting moves the listener as UpdateEtcd would.
+	if !sameEtcd(prior, protocol.Etcd) {
+		if err := m.notifyEtcd(db.TenantID(), db.Name(), protocol.Etcd); err != nil {
+			return err
+		}
 	}
 
 	m.logger.Info("database protocol config updated",
@@ -1612,7 +1631,14 @@ func (m *Manager) updateEtcd(db *Database, etcd *EtcdConfig) error {
 	}
 	db.UpdateEtcd(etcd)
 
-	return m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd })
+	if err := m.rewriteMeta(db, func(meta *DatabaseMeta) { meta.Protocol.Etcd = etcd }); err != nil {
+		return err
+	}
+	// Every update reaches the observer, whichever transport carried it:
+	// enabling starts (or moves) the listener and disabling stops it. A
+	// listener that cannot follow is the caller's error: the setting is
+	// recorded, and applying it again retries the listener.
+	return m.notifyEtcd(db.TenantID(), db.Name(), etcd)
 }
 
 // UpdateRaft updates the Raft consensus configuration for a database.

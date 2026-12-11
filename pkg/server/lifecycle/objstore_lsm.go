@@ -106,10 +106,7 @@ type objstoreLSMLayout struct {
 func openObjstoreStore(storageCfg qrdbconfig.StorageConfig, providerDir string) (objstore.Store, error) {
 	objCfg := storageCfg.Objstore
 	provider, settings := resolveObjstoreSettings(objCfg, providerDir)
-	return openObjstoreProvider(provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
-		KeyFile:    objCfg.Credentials.KeyFile,
-		SecretFile: objCfg.Credentials.SecretFile,
-	}))
+	return openObjstoreProvider(provider, settings, objstoreCredentialOption(objCfg))
 }
 
 // openObjstoreLSM is newObjstoreLSMStorage over an explicit layout.

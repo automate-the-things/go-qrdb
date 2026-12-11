@@ -61,15 +61,15 @@ func writeObjstoreCredentialFile(t *testing.T, dir, name, value string, mode os.
 func writeObjstoreModeConfig(t *testing.T, objstore string) string {
 	t.Helper()
 	dir := t.TempDir()
-	return writeObjstoreProviderConfig(t, dir, fmt.Sprintf(
+	return writeObjstoreDatabaseProviderConfig(t, dir, fmt.Sprintf(
 		"    provider: local\n    settings:\n      path: %q\n", filepath.Join(dir, "bucket")), objstore)
 }
 
-// writeObjstoreProviderConfig writes, into dir, a standalone configuration
+// writeObjstoreDatabaseProviderConfig writes, into dir, a standalone configuration
 // whose default database is the objstore backend; provider is the YAML of
 // the provider and its settings under databases[0].objstore, and objstore the
 // YAML appended after it.
-func writeObjstoreProviderConfig(t *testing.T, dir, provider, objstore string) string {
+func writeObjstoreDatabaseProviderConfig(t *testing.T, dir, provider, objstore string) string {
 	t.Helper()
 	// Config.Load requires databases[].objstore.provider for an objstore
 	// backend, so the provider block sits under the database.
@@ -152,17 +152,24 @@ func TestObjstoreCredentials_IgnoredCredentialFailsTheBoot(t *testing.T) {
 	cfg := writeObjstoreModeConfig(t, fmt.Sprintf(
 		"    credentials:\n      key_file: %q\n      secret_file: %q\n", keyFile, secretFile))
 
-	cmd, out := startObjstoreCredentialNode(t, bin, cfg, t.TempDir())
+	dataDir := filepath.Join(t.TempDir(), "data")
+	cmd, out := startObjstoreCredentialNode(t, bin, cfg, dataDir)
 
+	// The reference is refused while the configuration loads (row #1863):
+	// before any listener, the barrier or the store.
 	if err := awaitNodeExit(t, cmd, 60*time.Second); err == nil {
 		t.Fatalf("qrdbd booted with a credential the local provider ignores:\n%s", out)
 	}
-	if !strings.Contains(out.String(), `provider "local" does not read the access key credential`) ||
+	if !strings.Contains(out.String(), "storage.objstore.credentials.key_file") ||
+		!strings.Contains(out.String(), `provider "local" does not read the access key credential`) ||
 		!strings.Contains(out.String(), strconv.Quote(keyFile)) {
 		t.Fatalf("output does not refuse the key file %q as ignored:\n%s", keyFile, out)
 	}
-	if strings.Contains(out.String(), fakeObjstoreSecret) {
+	if strings.Contains(out.String(), fakeObjstoreSecret) || strings.Contains(out.String(), fakeObjstoreKey) {
 		t.Fatal("qrdbd echoed the credential")
+	}
+	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
+		t.Fatalf("the refused boot created its data directory (stat: %v)", err)
 	}
 }
 
@@ -484,7 +491,7 @@ func TestObjstoreCredentials_S3ReceivesBothCredentialsAndNeverEchoesThem(t *test
 	keyFile := writeObjstoreCredentialFile(t, secrets, "access-key", key, 0o600)
 	secretFile := writeObjstoreCredentialFile(t, secrets, "secret-key", secret, 0o600)
 	cfgDir := t.TempDir()
-	cfg := writeObjstoreProviderConfig(t, cfgDir, fmt.Sprintf(
+	cfg := writeObjstoreDatabaseProviderConfig(t, cfgDir, fmt.Sprintf(
 		"    provider: s3\n    settings:\n      bucket: %q\n      region: %q\n      endpoint: \"http://s3.invalid\"\n",
 		bucket, region), fmt.Sprintf(
 		"    credentials:\n      key_file: %q\n      secret_file: %q\n", keyFile, secretFile))
