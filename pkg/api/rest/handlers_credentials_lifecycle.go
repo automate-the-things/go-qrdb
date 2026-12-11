@@ -34,7 +34,7 @@ func (s *Server) handleCredentialLifecycleOp(w http.ResponseWriter, r *http.Requ
 	}
 	lc, err := service.CredentialLifecycle(s.credentialSvc)
 	if err != nil {
-		writeErrorJSON(w, http.StatusNotImplemented, err)
+		writeErrorJSON(w, mapHTTPError(err), err)
 		return true
 	}
 	ctx := r.Context()
