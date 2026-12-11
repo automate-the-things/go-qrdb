@@ -2180,6 +2180,36 @@ export interface ListCertsResponse {
     readonly certs: readonly CertRecord[];
 }
 
+/**
+ * A standing delegation policy request (`POST /certs/delegate/policies`).
+ * Wire tags are literal (sdk/go/transport/auth_types.go
+ * DelegationPolicyRequest); the policy is always put on the caller's own
+ * tenant, the request carries no tenant.
+ */
+export interface DelegationPolicyRequest {
+    /** The principal (account or service name) the policy lets delegate. */
+    readonly principal: string;
+    /** Permissions a minted certificate may carry; never beyond the principal's own grants. */
+    readonly scope: readonly string[];
+    /** Go duration, the longest a minted certificate may live; empty is the server default (1h), more than 24h is refused. */
+    readonly ttl?: string;
+}
+
+/**
+ * A standing delegation policy of the caller's tenant
+ * (sdk/go/transport/auth_types.go DelegationPolicy).
+ */
+export interface DelegationPolicy {
+    /** Tenant the policy belongs to (always the caller's own). */
+    readonly tenantID: string;
+    /** The principal the policy lets delegate. */
+    readonly principal: string;
+    /** Permissions a minted certificate may carry. */
+    readonly scope: readonly string[];
+    /** The policy's lifetime as a Go duration string. */
+    readonly ttl: string;
+}
+
 // ---------------------------------------------------------------------------
 // Seal types
 // ---------------------------------------------------------------------------
