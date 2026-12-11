@@ -16,13 +16,78 @@ package node
 
 import (
 	"context"
+	"crypto/fips140"
 	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
+	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
+
+// fipsEnabled and floorWait are the FIPS posture and the bound of the
+// isolation-floor step of first boot; tests set them.
+var (
+	fipsEnabled = fips140.Enabled
+	floorWait   = lifecycle.IsolationFloorWait
+)
+
+// ensureIsolationFloor is the isolation-floor step both first-boot entries
+// run first, the order cmd/qrdbd runs before it serves: a FIPS 140-3 node
+// raises the cluster floor to strict once the features of
+// lifecycle.IsolationFloorFeatures are active, so the floor is never
+// committed before every member honours it. A floor already strict needs no
+// wait, so a restart with a member down still boots; a standalone node (no
+// feature gate) is its whole cluster and writes at once. One bound of
+// floorWait, also cut by ctx, covers the wait and the write; a floor not
+// confirmed within it is *lifecycle.IsolationFloorUnconfirmedError. Outside
+// FIPS mode there is no floor step: the embedded node has no configured
+// floor.
+func (n *Node) ensureIsolationFloor(ctx context.Context) error {
+	want, _ := lifecycle.ResolveIsolationFloor("", fipsEnabled())
+	if want == "" {
+		return nil
+	}
+	svcNode := n.svcNode.Load()
+	// A node with no tenant service built has no floor to write, as
+	// cmd/qrdbd skips a nil tenant service.
+	if svcNode == nil || svcNode.Tenant == nil {
+		return nil
+	}
+	svc := svcNode.Tenant
+
+	deadline := time.Now().Add(floorWait)
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	var stored string
+	if reader, ok := svc.(tenant.ClusterIsolationPolicyReader); ok {
+		if current, err := reader.ClusterIsolationPolicy(waitCtx); err == nil {
+			stored = string(current)
+			if stored == want {
+				return nil
+			}
+		}
+	}
+
+	// The gate starts in the background (startFeatureGate); WaitActivated on
+	// a gate not started yet waits on its change signal. A gate that never
+	// starts (no feature client) is not waited on: the write below retries
+	// against the tenant service's own gate until the bound.
+	if gate := n.featureGate; gate != nil && n.featureClient.Load() != nil {
+		if err := gate.WaitActivated(waitCtx, lifecycle.IsolationFloorFeatures()...); err != nil {
+			var notActivated *featuregate.NotActivatedError
+			if !errors.As(err, &notActivated) {
+				return err
+			}
+			return &lifecycle.IsolationFloorUnconfirmedError{Want: want, Current: stored, Cause: err}
+		}
+	}
+	return lifecycle.EnsureIsolationFloor(waitCtx, svc, want, true, time.Until(deadline))
+}
 
 // FirstBoot runs the canonical first-boot (firstboot.Initialize) under THIS
 // node's auth.mtls_binding_policy, and -- when that policy is "required" --
@@ -45,7 +110,14 @@ import (
 // credential" instead (reconcileAwaitingAdminCredential, below) -- so the
 // one thing skipping this method actually forgoes is that reconciliation,
 // not a boot refusal.
+//
+// In FIPS 140-3 mode it first raises the cluster isolation floor to strict
+// (ensureIsolationFloor) and returns *lifecycle.IsolationFloorUnconfirmedError,
+// before first boot writes anything, when the floor is not confirmed.
 func (n *Node) FirstBoot(ctx context.Context, deps firstboot.Dependencies) (*firstboot.Result, error) {
+	if err := n.ensureIsolationFloor(ctx); err != nil {
+		return nil, err
+	}
 	users := n.bootUserService()
 	// A presented admin certificate is read under the trust domain this
 	// node's authenticator pins, so first boot adopts only one a login here
@@ -91,7 +163,13 @@ func (n *Node) FirstBoot(ctx context.Context, deps firstboot.Dependencies) (*fir
 // deps.AdminCertPEM/.CA/.Binder itself) should call FirstBoot instead.
 // caBundlePEM, when non-empty, is the trust anchor the resolved certificate
 // must chain to (ordinarily the ceremony CA's own CABundle()).
+//
+// It runs FirstBoot's isolation-floor step first, before the admin
+// certificate is resolved.
 func (n *Node) FirstBootWithCeremony(ctx context.Context, store firstboot.PendingAdminCertStore, caBundlePEM []byte, timeout time.Duration, deps firstboot.Dependencies) (*firstboot.Result, error) {
+	if err := n.ensureIsolationFloor(ctx); err != nil {
+		return nil, err
+	}
 	policy := auth.MTLSBindingPolicy(n.bindingPolicy.Load())
 	users := n.bootUserService()
 	// The node's strict posture always wins: a caller can never relax it.
