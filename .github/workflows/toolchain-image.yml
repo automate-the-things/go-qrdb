@@ -70,6 +70,19 @@ jobs:
             done )
           scripts/ci-image-cache.sh publish MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
 
+      # CUSTOMIZE (go-qrdb): the BuildKit cache of the devcontainer's
+      # tree-independent stages, modules and base, which ci.yml's
+      # docker-build reads on every event (scripts/ci-base-cache.sh). Keyed
+      # on those stages' own inputs; nothing is pushed when ghcr.io holds the
+      # tag already.
+      - name: Publish the base stages' build cache when ghcr.io lacks its hash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_INDEX_SUM=$(make -s apk-index-sum)
+          export APK_INDEX_SUM
+          scripts/ci-base-cache.sh publish MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
