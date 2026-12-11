@@ -1105,10 +1105,11 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 	// lease attachment to leases this namespace owns.
 	//
 	// wrapLease is false only for a dedicated-raft database's empty-prefix
-	// call (applyComposite's IsolationRaft branch): the shard IS the
-	// database's keyspace, so Watch and Lease are left exactly as
-	// RaftBackendFactory built them, and the namespaced MVCC view gets no
-	// ownership check over them.
+	// call (resolve's IsolationRaft branch): the shard IS the database's
+	// keyspace, so Watch and Lease are left exactly as RaftBackendFactory
+	// built them, and every lease the shard's lessor holds is the
+	// database's own (dedicatedShardLeases). The shard's apply path still
+	// refuses a lease it does not hold (statemachine.LeaseRefusal).
 	var leases *namespacedLeaseService
 	if wrapLease && svcs.Lease != nil {
 		leases = newNamespacedLeaseService(svcs.Lease, svcs.MVCC, prefix)
@@ -1116,8 +1117,11 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 	}
 	if svcs.MVCC != nil {
 		var owned leaseOwnership
-		if leases != nil {
+		switch {
+		case leases != nil:
 			owned = leases
+		case !wrapLease && svcs.Lease != nil:
+			owned = dedicatedShardLeases{}
 		}
 		mvcc := newNamespacedMVCCService(svcs.MVCC, prefix, owned)
 		mvcc.dbGuard = g
