@@ -379,6 +379,16 @@ type Infra struct {
 	// compliance profiles that must never issue a bearer-only token.
 	InvitationRequireKeyPin bool
 
+	// RegistrationMode is auth.registration_mode, the raw configured node
+	// default account registration mode of every tenant without its own
+	// (config.ParseRegistrationMode; empty is invite_only).
+	RegistrationMode string
+
+	// RegistrationGate is the composer's RegistrationGate the public
+	// Register verb consults before it creates an account; nil admits
+	// every request an open tenant allows.
+	RegistrationGate service.RegistrationGate
+
 	// Logger is used for service-level structured logging. When nil,
 	// slog.Default() is used.
 	Logger *slog.Logger
@@ -729,6 +739,11 @@ type Node struct {
 	// exactly when CertEnrollment is: both require CertProv, and redemption
 	// issues through the same Key B CA SignCertificate does.
 	Invitations service.InvitationServicer
+
+	// Registration is the public Register verb and the node default
+	// registration mode GetTenantRegistrationMode resolves against. Nil
+	// exactly when Invitations is: it shares its credential path.
+	Registration *service.RegistrationService
 
 	// StoreResolver maps a tenant ID to the KVStore backing its IAM data.
 	// It is non-nil only when a BarrierRegistry was supplied: barrier-mode
@@ -1480,6 +1495,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if w, ok := kvTenantSvc.(tenant.UndoWiring); ok {
 			w.SetTenantUndoGate(tenantUndoRequired(infra.Host))
 			w.SetUndoCleanupRoster(nodeIdentity(infra.Host), undoCleanupRoster(infra.Host))
+		}
+		if w, ok := kvTenantSvc.(tenant.IsolationFloorWiring); ok {
+			w.SetIsolationFloorGate(isolationFloorRequired(infra.Host))
 		}
 		n.Tenant = kvTenantSvc
 
@@ -2484,7 +2502,7 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 				n.addCloser(bucket.Close)
 				limiter = bucket
 			}
-			n.Invitations = service.NewInvitationService(service.InvitationDeps{
+			invitations := service.NewInvitationService(service.InvitationDeps{
 				RedeemLimiter:   limiter,
 				RedeemPerSource: ratelimit.Policy{RatePerSecond: perSource.RatePerSecond, Burst: perSource.Burst},
 				RedeemPerTenant: ratelimit.Policy{RatePerSecond: perTenant.RatePerSecond, Burst: perTenant.Burst},
@@ -2499,6 +2517,15 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 				AuditLogger:     infra.AuditLogger,
 				AuditPolicy:     infra.AuditFailurePolicy,
 				RequireKeyPin:   infra.InvitationRequireKeyPin,
+			})
+			n.Invitations = invitations
+			// Config.Validate already refused any other value; a mode that
+			// still fails to parse is invite_only, the closed default.
+			mode, _ := qrdbconfig.ParseRegistrationMode(infra.RegistrationMode)
+			n.Registration = service.NewRegistrationService(service.RegistrationDeps{
+				Invitations: invitations,
+				NodeDefault: tenant.RegistrationMode(mode),
+				Gate:        infra.RegistrationGate,
 			})
 		}
 	}
@@ -2609,6 +2636,7 @@ func buildTenantServiceOpts(infra Infra) []tenant.TenantServiceOption {
 	opts := []tenant.TenantServiceOption{
 		tenant.WithNodeID(nodeIdentity(infra.Host)),
 		tenant.WithTenantUndoGate(tenantUndoRequired(infra.Host)),
+		tenant.WithIsolationFloorGate(isolationFloorRequired(infra.Host)),
 		tenant.WithUndoCleanupRoster(undoCleanupRoster(infra.Host)),
 	}
 	// Reserve the node's own data directory so an operator-supplied dedicated

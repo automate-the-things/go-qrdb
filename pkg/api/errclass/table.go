@@ -1181,6 +1181,11 @@ var onboardingRules = []rule{
 	as(&service.InvitationFieldError{}, InvalidArgument),
 	as(&service.InvitationKeyInUseError{}, AlreadyExists),
 	as(&service.InvitationAccountActiveError{}, FailedPrecondition),
+	// Self-registration (SPEC row registration-policy). A closed tenant
+	// (unknown, inactive or invite_only) is one indistinguishable denial;
+	// a RegistrationGate denial is a denial too.
+	is(service.ErrRegistrationClosed, PermissionDenied),
+	as(&service.RegistrationDeniedError{}, PermissionDenied),
 }
 
 // tenantRules are the tenant-lifecycle conditions.
@@ -1215,6 +1220,8 @@ var tenantRules = []rule{
 	is(tenant.ErrSystemTenantMustBePrefix, InvalidArgument),
 	is(tenant.ErrNilQuotas, InvalidArgument),
 	is(tenant.ErrNilEntitlements, InvalidArgument),
+	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
+	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or

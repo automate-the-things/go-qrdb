@@ -98,7 +98,7 @@ func newHomeFixture(t *testing.T) *homeFixture {
 func (f *homeFixture) createIsolated(t *testing.T, id string, policy TenantIsolationPolicy) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := f.svc.CreateTenant(ctx, id, id, IsolationBarrier, WithIsolationPolicy(policy)); err != nil {
+	if _, err := f.svc.CreateTenant(ctx, id, id, IsolationBarrier, WithIsolationPolicy(policy), testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", id, err)
 	}
 	if err := f.reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // newNoSealTenantService is the tenant service a seal.enabled=false node
@@ -36,7 +37,7 @@ func newNoSealTenantService(t *testing.T, isolation tenant.IsolationType) tenant
 	}
 	ctx := tenant.WithInternalCall(t.Context())
 	for _, id := range []string{lockTenantA, lockTenantB} {
-		if _, err := svc.CreateTenant(ctx, id, id, isolation); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, isolation, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
