@@ -2,7 +2,7 @@
 # Tool pins: the one file every pinned tool version lives in.
 
 # The Go toolchain: the version go.mod names, pinned by index digest.
-GO_IMAGE=golang:1.27.4-alpine3.24@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
+GO_IMAGE=golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 
 # The analysers. Every literal pin in .github/workflows/ci.yml and the ARG
 # defaults of the dev and gpu stages of build/docker/devcontainer/Dockerfile must match these

@@ -547,10 +547,10 @@ env:
   GO_BUILD_TAGS: "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded"
   # DS-8233 (bigdisk): Go for the jobs that run natively on the self-hosted
   # pool (coverage-merge, test-clusterproof, coverage-fts). The toolchain
-  # image's Go: scripts/tool-pins.sh GO_IMAGE=golang:1.27.4-alpine3.24, which
+  # image's Go: scripts/tool-pins.sh GO_IMAGE=golang:1.27.5-alpine3.24, which
   # build/docker/devcontainer/Dockerfile takes as ARG GO_IMAGE. Keep the two
   # equal; an exact patch release, never "stable".
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   # v1.41 (ruling 742 (2), Tenant Agent 20:45Z, #1708 item 3): the full tier
   # (ci-standard.md §8) runs on every event, a non-draft pull request
   # included, but a workflow_dispatch off main (deps-bump's dispatch on a row
