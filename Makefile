@@ -2429,7 +2429,16 @@ REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx
 # under ci.slice; that driver keeps a result in its cache alone unless --load
 # is given. With BUILDX_BUILDER unset, the daemon's default builder builds.
 # `docker compose` builds follow BUILDX_BUILDER as well and always load.
-DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
+#
+# BASE_CACHE_REF names the ghcr.io BuildKit cache of the tree-independent
+# stages, modules and base (scripts/ci-base-cache.sh), and BASE_CACHE_CONFIG the
+# docker config that reads it: CI's docker-build sets both, so a build takes
+# those stages' layers from main's cache when it holds this base-cache-hash; a
+# miss builds them. Unset (any local build), no cache is read.
+DEVCONTAINER_BUILD = $(if $(BASE_CACHE_CONFIG),DOCKER_CONFIG='$(BASE_CACHE_CONFIG)') \
+	DOCKER_BUILDKIT=1 docker buildx build --load $(DEVCONTAINER_BUILD_FLAGS) \
+	$(if $(BASE_CACHE_REF),--cache-from 'type=registry$(DEVCACHE_COMMA)ref=$(BASE_CACHE_REF)')
+DEVCONTAINER_BUILD_FLAGS = \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
@@ -2532,6 +2541,29 @@ docker-down-it:
 
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
+
+# base-cache-hash prints the content hash of the devcontainer's tree-independent stages, modules and
+# base: their Dockerfile text, every file they COPY from the context, GO_IMAGE and APK_INDEX_SUM
+# (base runs `apk upgrade`, so a new Alpine index names a new hash). The ghcr.io cache of those
+# stages is tagged with it (scripts/ci-base-cache.sh).
+BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS / { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
+.PHONY: base-cache-hash
+base-cache-hash:
+	@set -e; \
+	stages=$$($(BASE_CACHE_STAGES)); \
+	printf '%s\n' "$$stages" | grep -q '^FROM .* AS base$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no modules and base stages" >&2; exit 1; }; \
+	files=$$(printf '%s\n' "$$stages" | awk '$$1 == "COPY" && !/--from=/ { for (i = 2; i < NF; i++) if ($$i !~ /^--/) print $$i }'); \
+	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; printf '%s\n' "$$stages"; sha256sum -- $$files; } | sha256sum | cut -c1-16
+
+# docker-build-base-cache exports the modules and base stages' build cache to BASE_CACHE_TO, a
+# registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to main alone.
+.PHONY: docker-build-base-cache
+docker-build-base-cache:
+	$(REQUIRE_BUILDX)
+	@case '$(BASE_CACHE_TO)' in type=registry,ref=*) ;; *) echo "ERROR: BASE_CACHE_TO must be a registry --cache-to value" >&2; exit 2 ;; esac
+	@$(stage-gomodauth) \
+	DOCKER_BUILDKIT=1 docker buildx build $(DEVCONTAINER_BUILD_FLAGS) \
+		--cache-to '$(BASE_CACHE_TO)' --target base .
 
 .PHONY: it-image
 it-image:
