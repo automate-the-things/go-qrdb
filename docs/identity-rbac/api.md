@@ -196,6 +196,36 @@ IDs. `sdk.SystemRoleID(tenantID, name)` returns one role's ID, and
 `sdk.SystemRoleID(tenantID, name)`. Each role has exactly one canonical
 (UUIDv8) ID; there is no legacy UUIDv5 alias. An empty tenant ID means the
 system tenant, and each call returns a fresh map the caller may change.
+Every tenant other than `system` has the built-in `tenant-agent` role
+(`sdk.RoleNameTenantAgent`); the `system` tenant has none, and assigning
+`sdk.SystemRoleID("system", sdk.RoleNameTenantAgent)` returns
+`*sdk.RoleTenantAgentScopeError` (`InvalidArgument` on every transport).
+A caller holding `tenant-agent` and not `admin` assigns and unassigns custom
+roles only, each within its own permissions (the grant rule); its
+`AssignRole` or `UnassignRole` of any built-in role, on any account, its own
+included, returns `*sdk.RoleTenantAgentBuiltInRoleError`
+(`*role.TenantAgentBuiltInRoleError`, `PermissionDenied` on every transport;
+`Op` is `"assigned"` or `"unassigned"`) and changes nothing.
+The `tenant-agent` role holds: `users:read`, `users:list`, `roles:read`,
+`roles:list`, `permissions:list`, `groups:read`, `groups:list`,
+`roles:assign`, `roles:unassign`, `audit:read`, `audit:query`,
+`audit:stream`; the KV and
+MVCC-read data permissions, `transaction:execute`, `batch:execute`,
+`databases:read`, `databases:list`; `watch:watch`, `watch:watch_prefix`;
+`lease:grant`, `lease:revoke`, `lease:keepalive`, `lease:ttl`, `lease:list`,
+`mvcc:put_with_lease`; `index:query`, `index:scan`; `timeseries:write`,
+`timeseries:write_batch`, `timeseries:query`, `timeseries:aggregate`,
+`timeseries:write_point`, `timeseries:rich_query`, `timeseries:get_retention`,
+`timeseries:list_metrics`; and the
+vector data permissions (`vector:upsert`, `vector:get`, `vector:delete`,
+`vector:batch_upsert`, `vector:batch_delete`, `vector:list`,
+`vector:update_metadata`, `vector:search_similar`,
+`vector:search_by_metadata`, `vector:hybrid_search`, `vector:search_by_id`,
+`vector:namespace_list`, `vector:namespace_info`, `vector:get_index_stats`,
+`vector:get_rebuild_progress`, `vector:get_compaction_progress`).
+SQL data statements are authorized as `kv:range`. Any other call, including
+schema changes, compaction, `secrets:*` and `credentials:*`, returns
+`PermissionDenied`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
 
 ## Capability matrix — IAM groups
 

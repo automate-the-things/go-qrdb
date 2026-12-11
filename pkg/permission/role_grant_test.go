@@ -15,6 +15,7 @@
 package permission
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -366,5 +367,194 @@ func TestResetRoleGrantRegistryForTesting_ClearsAll(t *testing.T) {
 
 	if got := RolePermissions(RoleSO); len(got) != 0 {
 		t.Errorf("after reset: RolePermissions(RoleSO) = %v, want empty", got)
+	}
+}
+
+// tenantAgentGolden is the tenant-agent grant set of row #1877 slice 1
+// (docs/plans/1877.md): read the tenant's users, roles, permissions and
+// audit, and read and write its data; slice 3 (ruling 1876, item 436) adds
+// roles:assign and roles:unassign, bounded to custom roles in pkg/role and
+// pkg/auth/middleware. A change to the set changes this list.
+var tenantAgentGolden = []Permission{
+	UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
+	GroupsRead, GroupsList,
+	RolesAssign, RolesUnassign,
+	AuditRead, AuditQuery, AuditStream,
+	KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
+	MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
+	TransactionExecute, BatchExecute,
+	DatabasesRead, DatabasesList,
+	WatchWatch, WatchWatchPrefix,
+	LeaseGrant, LeaseRevoke, LeaseKeepAlive, LeaseTTL, LeaseList,
+	MVCCPutWithLease,
+	IndexQuery, IndexScan,
+	TSWrite, TSWriteBatch, TSQuery, TSAggregate,
+	TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
+	VectorUpsert, VectorGet, VectorDelete,
+	VectorBatchUpsert, VectorBatchDelete, VectorList,
+	VectorUpdateMetadata, VectorSearchSimilar,
+	VectorSearchByMetadata, VectorHybridSearch, VectorSearchByID,
+	VectorNamespaceList, VectorNamespaceInfo, VectorGetIndexStats,
+	VectorGetRebuildProg, VectorGetCompactProg,
+}
+
+func TestTenantAgentGrants_MatchGoldenSet(t *testing.T) {
+	want := make(map[Permission]struct{}, len(tenantAgentGolden))
+	for _, p := range tenantAgentGolden {
+		want[p] = struct{}{}
+	}
+	if len(want) != len(tenantAgentGolden) {
+		t.Fatalf("golden set has duplicates: %d unique of %d", len(want), len(tenantAgentGolden))
+	}
+	got := RolePermissions(RoleTenantAgent)
+	gotSet := make(map[Permission]struct{}, len(got))
+	for _, p := range got {
+		gotSet[p] = struct{}{}
+		if _, ok := want[p]; !ok {
+			t.Errorf("tenant-agent holds %q, not in the golden set", p)
+		}
+	}
+	for _, p := range tenantAgentGolden {
+		if _, ok := gotSet[p]; !ok {
+			t.Errorf("tenant-agent lacks %q from the golden set", p)
+		}
+	}
+	if !IsBuiltinRole(RoleTenantAgent) {
+		t.Errorf("IsBuiltinRole(%q) = false", RoleTenantAgent)
+	}
+}
+
+func TestTenantAgentGrants_HoldNoCrossSealClusterOrKeyPermission(t *testing.T) {
+	forbiddenFamilies := []string{
+		"seal:", "tenant_barrier:", "volume_pool:", "admin:", "tenants:", "ceremony:", "keys:",
+	}
+	forbidden := []Permission{DatabasesSeal, DatabasesUnseal, DatabasesRekey}
+	got := RolePermissions(RoleTenantAgent)
+	if len(got) == 0 {
+		t.Fatal("tenant-agent holds no permission")
+	}
+	for _, p := range got {
+		if IsCrossScope(p) {
+			t.Errorf("tenant-agent holds cross-scope %q", p)
+		}
+		s, err := LookupScope(p)
+		if err != nil {
+			t.Errorf("tenant-agent holds %q with no declared scope: %v", p, err)
+		} else if s == ScopeTenantOnly {
+			t.Errorf("tenant-agent holds tenant-only %q", p)
+		}
+		for _, f := range forbiddenFamilies {
+			if len(p) >= len(f) && string(p[:len(f)]) == f {
+				t.Errorf("tenant-agent holds %q of the forbidden family %q", p, f)
+			}
+		}
+		for _, f := range forbidden {
+			if p == f {
+				t.Errorf("tenant-agent holds forbidden %q", p)
+			}
+		}
+		if IsCryptoUse(p) {
+			t.Errorf("tenant-agent holds crypto-use %q", p)
+		}
+	}
+}
+
+func TestTenantAgentGrants_RoleWritesOnlyAssignAndUnassign(t *testing.T) {
+	for _, p := range []Permission{RolesCreate, RolesUpdate, RolesDelete} {
+		if HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent holds role-write %q", p)
+		}
+	}
+	for _, p := range []Permission{RolesAssign, RolesUnassign} {
+		if !HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent lacks %q (slice 3, ruling 1876 item 436)", p)
+		}
+	}
+}
+
+// TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions pins the DO NOT
+// GRANT list of ruling 1873 item 464: schema, compaction, restore,
+// time-series retention and series deletion, secrets, credentials, audit
+// deletion and the broker data-plane families. The ScopeCross, tenant-only,
+// seal, barrier, admin, tenants, ceremony and keys families are pinned by
+// TestTenantAgentGrants_HoldNoCrossSealClusterOrKeyPermission.
+func TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions(t *testing.T) {
+	refused := []Permission{
+		IndexCreate, IndexDrop,
+		VectorNamespaceCreate, VectorNamespaceUpdate, VectorNamespaceDelete,
+		DatabasesCreate, DatabasesUpdate, DatabasesDelete,
+		MVCCCompact, VectorCompact, VectorRebuildIndex,
+		MVCCRestore,
+		TSSetRetention, TSDeleteSeries,
+		SecretsRead, SecretsWrite, SecretsDelete, SecretsList,
+		CredentialsSubmit, CredentialsStore, CredentialsStrategy, CredentialsRetrieve,
+		CredentialsDelete, CredentialsList, CredentialsRotate,
+		CredentialsRetrieveVersion, CredentialsListVersions, CredentialsGCExpired,
+		AuditDelete, AuditVerifyReplicated,
+	}
+	for _, p := range refused {
+		if HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent holds refused %q (ruling 1873 item 464)", p)
+		}
+	}
+	brokerFamilies := []string{
+		"objstore:", "orchestrator:", "scheduler:", "messaging:", "parameters:",
+		"dynamic_secrets:", "project:", "ollama:", "secrets:", "credentials:",
+	}
+	for _, p := range RolePermissions(RoleTenantAgent) {
+		for _, f := range brokerFamilies {
+			if strings.HasPrefix(string(p), f) {
+				t.Errorf("tenant-agent holds %q of the refused family %q", p, f)
+			}
+		}
+	}
+}
+
+func TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor(t *testing.T) {
+	for _, p := range RolePermissions(RoleTenantAgent) {
+		if !heldByAdminOperatorOrAuditor(p) {
+			t.Errorf("tenant-agent holds %q, held by none of Admin, Operator or Auditor", p)
+		}
+	}
+}
+
+// heldByAdminOperatorOrAuditor is the tenant-agent safety rule (owner
+// ruling 1888, QR-10b): the agent may hold nothing the tenant's Admin,
+// Operator or Auditor lacks.
+func heldByAdminOperatorOrAuditor(p Permission) bool {
+	return HasRoleGrant(RoleAdmin, p) || HasRoleGrant(RoleOperator, p) || HasRoleGrant(RoleAuditor, p)
+}
+
+// TestTenantAgentGrants_QR10b: the agent holds the four time-series calls
+// and the audit stream of ruling 1873 item 464; the Operator holds the four
+// time-series calls, and the Auditor the audit stream, so each passes the
+// safety rule (owner ruling 1888, QR-10b). A grant none of Admin, Operator
+// or Auditor holds is still refused by the rule.
+func TestTenantAgentGrants_QR10b(t *testing.T) {
+	ts := []Permission{TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics}
+	for _, p := range append(append([]Permission(nil), ts...), AuditStream) {
+		if !HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent lacks %q (ruling 1888, QR-10b)", p)
+		}
+		if !heldByAdminOperatorOrAuditor(p) {
+			t.Errorf("%q is held by none of Admin, Operator or Auditor", p)
+		}
+	}
+	for _, p := range ts {
+		if !HasRoleGrant(RoleOperator, p) {
+			t.Errorf("Operator lacks %q (ruling 1888, QR-10b)", p)
+		}
+	}
+	if !HasRoleGrant(RoleAuditor, AuditStream) {
+		t.Errorf("Auditor lacks %q", AuditStream)
+	}
+	// The rule still refuses a grant none of the three holds.
+	for _, p := range []Permission{PermissionsResolve, TSSetRetention, TSDeleteSeries} {
+		if heldByAdminOperatorOrAuditor(p) {
+			t.Fatalf("fixture: %q is held by Admin, Operator or Auditor", p)
+		}
+		if HasRoleGrant(RoleTenantAgent, p) {
+			t.Errorf("tenant-agent holds %q, held by none of Admin, Operator or Auditor", p)
+		}
 	}
 }
