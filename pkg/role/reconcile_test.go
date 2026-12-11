@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // retiredPermission is a permission string that is deliberately NOT registered
@@ -261,6 +262,177 @@ func TestReconcileBuiltInRoles_SeedsMissingBuiltIns(t *testing.T) {
 	}
 }
 
+// TestReconcileBuiltInRoles_SeedsTenantAgentInTenantsOnly: a tenant seeded
+// with the five FIPS roles before tenant-agent existed gains it from the
+// reconcile; the system tenant gets none (row #1877).
+func TestReconcileBuiltInRoles_SeedsTenantAgentInTenantsOnly(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestStore(t)
+	const tenantID = "legacy"
+
+	for _, r := range BuiltInRoles(tenantID) {
+		if r.Name == RoleNameTenantAgent {
+			continue
+		}
+		if _, err := svc.CreateRole(ctx, &CreateRoleRequest{
+			ID: r.ID, Name: r.Name, TenantID: r.TenantID, Permissions: r.Permissions,
+		}); err != nil {
+			t.Fatalf("seed %s: %v", r.Name, err)
+		}
+	}
+	if _, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent); err == nil {
+		t.Fatal("tenant-agent present before the reconcile")
+	}
+
+	report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles(%s): %v", tenantID, err)
+	}
+	got := resultFor(report, RoleNameTenantAgent)
+	if got == nil || !got.Created {
+		t.Fatalf("reconcile result for tenant-agent = %+v, want Created", got)
+	}
+	stored, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent)
+	if err != nil {
+		t.Fatalf("GetRoleByName(tenant-agent): %v", err)
+	}
+	if !stored.System || stored.ID != SystemRoleID(tenantID, RoleNameTenantAgent) {
+		t.Errorf("tenant-agent stored as %+v, want System with its canonical id", stored)
+	}
+	if !permissionSetsEqual(stored.Permissions, permission.RolePermissions(permission.RoleTenantAgent)) {
+		t.Errorf("tenant-agent permissions = %v, want the canonical set", stored.Permissions)
+	}
+
+	sysReport, err := svc.ReconcileBuiltInRoles(ctx, tenantid.System)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles(system): %v", err)
+	}
+	if r := resultFor(sysReport, RoleNameTenantAgent); r != nil {
+		t.Errorf("system tenant reconcile touched tenant-agent: %+v", r)
+	}
+	if _, err := svc.GetRoleByName(ctx, tenantid.System, RoleNameTenantAgent); err == nil {
+		t.Error("the system tenant holds a tenant-agent role after the reconcile")
+	}
+}
+
+// TestReconcileBuiltInRoles_TenantAgentGainsRoleAssignment: a tenant-agent
+// record stored by slice 1 (without roles:assign and roles:unassign) gains
+// both on reconcile (row #1877 slice 3, ruling 1876, item 436 (c)), and
+// loses nothing else.
+func TestReconcileBuiltInRoles_TenantAgentGainsRoleAssignment(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemKVStore()
+	svc, err := NewStore(kv)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	const tenantID = "acme"
+
+	current := canonicalPermissions(t, tenantID, RoleNameTenantAgent)
+	for _, p := range []permission.Permission{permission.RolesAssign, permission.RolesUnassign} {
+		if !containsPermission(current, p) {
+			t.Fatalf("the build's tenant-agent set lacks %s", p)
+		}
+	}
+	var slice1 []permission.Permission
+	for _, p := range current {
+		if p != permission.RolesAssign && p != permission.RolesUnassign {
+			slice1 = append(slice1, p)
+		}
+	}
+	seedStaleBuiltIn(t, kv, tenantID, RoleNameTenantAgent, slice1)
+
+	report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles: %v", err)
+	}
+	got := resultFor(report, RoleNameTenantAgent)
+	if got == nil || got.Created {
+		t.Fatalf("reconcile result for tenant-agent = %+v, want an update of the stored record", got)
+	}
+	if !permissionSetsEqual(got.Added, []permission.Permission{permission.RolesAssign, permission.RolesUnassign}) {
+		t.Errorf("added = %v, want exactly [%s %s]", got.Added, permission.RolesAssign, permission.RolesUnassign)
+	}
+	if len(got.Removed) != 0 {
+		t.Errorf("removed = %v, want none", got.Removed)
+	}
+
+	stored, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent)
+	if err != nil {
+		t.Fatalf("GetRoleByName after reconcile: %v", err)
+	}
+	if !permissionSetsEqual(stored.Permissions, current) {
+		t.Errorf("stored tenant-agent permissions = %v, want the build's set %v", stored.Permissions, current)
+	}
+}
+
+// TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants: a tenant whose
+// stored tenant-agent record holds the slice 3 set gains the slice 4 grants
+// of ruling 1873 item 464 (groups read, watch, lease, index query, time
+// series and vector data) from ReconcileBuiltInRoles, and loses nothing.
+func TestReconcileBuiltInRoles_TenantAgentGainsSlice4DataGrants(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemKVStore()
+	svc, err := NewStore(kv)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	const tenantID = "acme"
+
+	slice4 := []permission.Permission{
+		permission.GroupsRead, permission.GroupsList,
+		permission.WatchWatch, permission.WatchWatchPrefix,
+		permission.LeaseGrant, permission.LeaseRevoke, permission.LeaseKeepAlive,
+		permission.LeaseTTL, permission.LeaseList, permission.MVCCPutWithLease,
+		permission.IndexQuery, permission.IndexScan,
+		permission.TSWrite, permission.TSWriteBatch, permission.TSQuery, permission.TSAggregate,
+		permission.VectorUpsert, permission.VectorGet, permission.VectorDelete,
+		permission.VectorBatchUpsert, permission.VectorBatchDelete, permission.VectorList,
+		permission.VectorUpdateMetadata, permission.VectorSearchSimilar,
+		permission.VectorSearchByMetadata, permission.VectorHybridSearch,
+		permission.VectorSearchByID,
+		permission.VectorNamespaceList, permission.VectorNamespaceInfo,
+		permission.VectorGetIndexStats, permission.VectorGetRebuildProg,
+		permission.VectorGetCompactProg,
+	}
+	current := canonicalPermissions(t, tenantID, RoleNameTenantAgent)
+	for _, p := range slice4 {
+		if !containsPermission(current, p) {
+			t.Fatalf("the build's tenant-agent set lacks %s", p)
+		}
+	}
+	var slice3 []permission.Permission
+	for _, p := range current {
+		if !containsPermission(slice4, p) {
+			slice3 = append(slice3, p)
+		}
+	}
+	seedStaleBuiltIn(t, kv, tenantID, RoleNameTenantAgent, slice3)
+
+	report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("ReconcileBuiltInRoles: %v", err)
+	}
+	got := resultFor(report, RoleNameTenantAgent)
+	if got == nil || got.Created {
+		t.Fatalf("reconcile result for tenant-agent = %+v, want an update of the stored record", got)
+	}
+	if !permissionSetsEqual(got.Added, slice4) {
+		t.Errorf("added = %v, want exactly the slice 4 set %v", got.Added, slice4)
+	}
+	if len(got.Removed) != 0 {
+		t.Errorf("removed = %v, want none", got.Removed)
+	}
+
+	stored, err := svc.GetRoleByName(ctx, tenantID, RoleNameTenantAgent)
+	if err != nil {
+		t.Fatalf("GetRoleByName after reconcile: %v", err)
+	}
+	if !permissionSetsEqual(stored.Permissions, current) {
+		t.Errorf("stored tenant-agent permissions = %v, want the build's set %v", stored.Permissions, current)
+	}
+}
+
 // TestReconcileBuiltInRoles_ConcurrentCallersConverge covers seedMissingRole's
 // idempotent-collision handling directly: two goroutines calling
 // ReconcileBuiltInRoles for the SAME fresh tenant concurrently both read the
@@ -351,6 +523,172 @@ func TestReconcileBuiltInRoles_LeavesCustomRolesUntouched(t *testing.T) {
 	}
 	if after.System {
 		t.Error("custom role became a system role")
+	}
+}
+
+// seedSquattingRole writes a CUSTOM role holding a built-in's name under an
+// id that is not the built-in's canonical one, in the store's own layout: the
+// record a user created under the name on a build where it was not yet
+// reserved (CreateRole now pins a reserved name to its canonical id, so the
+// record can only predate the reservation).
+func seedSquattingRole(t *testing.T, kv kvstore.KVStore, tenantID, name string) *Role {
+	t.Helper()
+	ctx := context.Background()
+
+	created := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	r := &Role{
+		ID:          "squatter-" + tenantID + "-" + name,
+		Name:        name,
+		TenantID:    tenantID,
+		Permissions: []permission.Permission{permission.RolesRead},
+		CreatedAt:   created,
+		UpdatedAt:   created,
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("marshal squatting role: %v", err)
+	}
+	if err := kv.Put(ctx, primaryKey(r.ID), data); err != nil {
+		t.Fatalf("put primary: %v", err)
+	}
+	if err := kv.Put(ctx, tenantIndexKey(tenantID, r.ID), []byte(r.ID)); err != nil {
+		t.Fatalf("put tenant index: %v", err)
+	}
+	if err := kv.Put(ctx, nameIndexKey(tenantID, name), []byte(r.ID)); err != nil {
+		t.Fatalf("put name index: %v", err)
+	}
+	return r
+}
+
+// assertSquatterUntouched fails unless the role named name in tenantID is
+// still the squatting record, with its own id, grants, UpdatedAt and no
+// System flag.
+func assertSquatterUntouched(t *testing.T, svc RoleServicer, tenantID string, squatter *Role) {
+	t.Helper()
+	ctx := tenant.WithTenantID(context.Background(), tenantID)
+	stored, err := svc.GetRoleByName(ctx, tenantID, squatter.Name)
+	if err != nil {
+		t.Fatalf("GetRoleByName(%s, %s): %v", tenantID, squatter.Name, err)
+	}
+	if stored.ID != squatter.ID {
+		t.Errorf("%s now held by id %s, want the squatter %s", squatter.Name, stored.ID, squatter.ID)
+	}
+	if !permissionSetsEqual(stored.Permissions, squatter.Permissions) {
+		t.Errorf("%s permissions = %v, want unchanged %v", squatter.Name, stored.Permissions, squatter.Permissions)
+	}
+	if !stored.UpdatedAt.Equal(squatter.UpdatedAt) {
+		t.Errorf("%s UpdatedAt moved to %v: reconcile wrote to it", squatter.Name, stored.UpdatedAt)
+	}
+	if stored.System {
+		t.Errorf("%s became a system role", squatter.Name)
+	}
+}
+
+// TestReconcileBuiltInRoles_RefusesBuiltInNameUnderAnotherID: a custom role
+// holding a built-in's name under a non-canonical id is refused with a typed
+// error and left exactly as it was, never adopted and widened to the
+// built-in's grants, while the tenant's other built-ins still converge (row
+// #1877, Tenant 18:58Z on #2107). tenant-agent is the case found; operator
+// shows the rule is not specific to it.
+func TestReconcileBuiltInRoles_RefusesBuiltInNameUnderAnotherID(t *testing.T) {
+	for _, name := range []string{RoleNameTenantAgent, RoleNameOperator} {
+		t.Run(name, func(t *testing.T) {
+			const tenantID = "acme"
+			ctx := context.Background()
+			kv := newMemKVStore()
+			svc, err := NewStore(kv, WithHolderRevoker(noHolders{}))
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			squatter := seedSquattingRole(t, kv, tenantID, name)
+
+			report, err := svc.ReconcileBuiltInRoles(ctx, tenantID)
+			var conflict *BuiltInRoleIDConflictError
+			if !errors.As(err, &conflict) {
+				t.Fatalf("ReconcileBuiltInRoles error = %v, want a BuiltInRoleIDConflictError", err)
+			}
+			if conflict.TenantID != tenantID || conflict.Name != name ||
+				conflict.StoredID != squatter.ID || conflict.CanonicalID != SystemRoleID(tenantID, name) {
+				t.Errorf("conflict = %+v, want tenant %s, name %s, stored %s, canonical %s",
+					conflict, tenantID, name, squatter.ID, SystemRoleID(tenantID, name))
+			}
+			if report == nil || len(report.Failed) != 1 || report.Failed[0].Name != name {
+				t.Fatalf("report = %+v, want one failure for %s", report, name)
+			}
+			if r := resultFor(report, name); r != nil {
+				t.Errorf("report lists %s as converged: %+v", name, r)
+			}
+
+			assertSquatterUntouched(t, svc, tenantID, squatter)
+			if _, err := svc.GetRole(ctx, SystemRoleID(tenantID, name)); err == nil {
+				t.Errorf("a canonical %s was written beside the squatter", name)
+			}
+
+			// The refusal of one role does not stop the others.
+			for _, want := range BuiltInRoles(tenantID) {
+				if want.Name == name {
+					continue
+				}
+				stored, err := svc.GetRoleByName(ctx, tenantID, want.Name)
+				if err != nil {
+					t.Fatalf("GetRoleByName(%s): %v", want.Name, err)
+				}
+				if stored.ID != want.ID || !permissionSetsEqual(stored.Permissions, want.Permissions) {
+					t.Errorf("%s not converged: %+v", want.Name, stored)
+				}
+			}
+
+			// A second run refuses again and still writes nothing to it.
+			if _, err := svc.ReconcileBuiltInRoles(ctx, tenantID); !errors.As(err, &conflict) {
+				t.Fatalf("second ReconcileBuiltInRoles error = %v, want the conflict again", err)
+			}
+			assertSquatterUntouched(t, svc, tenantID, squatter)
+		})
+	}
+}
+
+// TestReconcileBuiltInRoles_SquattingTenantAgentHolderGainsNothing: a user
+// holds a custom role named tenant-agent under another id. The reconcile
+// returns the conflict and the holder's grants are exactly what they were:
+// still the custom role, which still grants only its own set, and none of
+// the built-in tenant-agent's (row #1877, Tenant review on #2107).
+func TestReconcileBuiltInRoles_SquattingTenantAgentHolderGainsNothing(t *testing.T) {
+	const tenantID = "acme"
+	kv := newMemKVStore()
+	roles, users := newCascadeStores(t, kv)
+	ctx := tenant.WithTenantID(context.Background(), tenantID)
+
+	squatter := seedSquattingRole(t, kv, tenantID, RoleNameTenantAgent)
+	seedHolders(t, users, tenantID, 1, squatter.ID)
+
+	_, err := roles.ReconcileBuiltInRoles(ctx, tenantID)
+	var conflict *BuiltInRoleIDConflictError
+	if !errors.As(err, &conflict) || conflict.StoredID != squatter.ID {
+		t.Fatalf("ReconcileBuiltInRoles error = %v, want the conflict on %s", err, squatter.ID)
+	}
+
+	resp, err := users.ListUsers(ctx, &user.ListUsersRequest{TenantID: tenantID, Page: 1})
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	if len(resp.Users) != 1 {
+		t.Fatalf("listed %d users, want the one holder", len(resp.Users))
+	}
+	holder := resp.Users[0]
+	if len(holder.RoleIDs) != 1 || holder.RoleIDs[0] != squatter.ID {
+		t.Fatalf("holder roles = %v, want only %s", holder.RoleIDs, squatter.ID)
+	}
+	held, err := roles.ResolvePermissions(ctx, holder.RoleIDs)
+	if err != nil {
+		t.Fatalf("ResolvePermissions(holder): %v", err)
+	}
+	if !permissionSetsEqual(held, squatter.Permissions) {
+		t.Errorf("holder grants = %v, want unchanged %v", held, squatter.Permissions)
+	}
+	for _, p := range canonicalPermissions(t, tenantID, RoleNameTenantAgent) {
+		if !containsPermission(squatter.Permissions, p) && containsPermission(held, p) {
+			t.Errorf("holder gained the built-in tenant-agent's %s", p)
+		}
 	}
 }
 
