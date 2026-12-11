@@ -4579,11 +4579,11 @@ jobs:
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
         env:
-          TAG: ${{ needs.docker-build.outputs.registry_it_tag }}
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           . scripts/image-registry.sh
           REF="$CI_REGISTRY/go-qrdb/it-image:$TAG"
@@ -4616,8 +4616,8 @@ jobs:
 
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
           PULLED: ${{ steps.pull_it.outputs.pulled }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
