@@ -289,22 +289,20 @@ func testObjstoreIsolatedTenant(t *testing.T, node *multiProtoNode, proto multiP
 	t.Run("a barrier-isolated tenant creates, writes, reads and drops one", func(t *testing.T) {
 		tenantID, conn := objstoreTenantConn(t, node, proto, "barrier")
 		dbName := fmt.Sprintf("objstore-%s", tenantID)
-		dbDir := t.TempDir()
 		dropped := false
 		t.Cleanup(func() {
 			if !dropped {
 				_, _ = runQRDB(t, node.cli, conn, "database", "drop", dbName)
 			}
 		})
-		out, err := runQRDB(t, node.cli, conn, "database", "create", dbName,
-			"--data-dir", dbDir,
-			"--backend", "objstore", "--barrier-enabled",
-			"--barrier-strategy", "passphrase",
-			"--barrier-passphrase", "objstore-barrier-tenant-database-passphrase",
-		)
+		// A tenant's --data-dir is discarded (the node places the database), so
+		// it has no store of its own for a per-database barrier; the node seal
+		// barrier still covers its objects.
+		out, err := runQRDB(t, node.cli, conn, "database", "create", dbName, "--backend", "objstore")
 		if err != nil {
 			t.Fatalf("database create --backend objstore as barrier tenant %s: %v\noutput: %s", tenantID, err, out)
 		}
+		dbDir := objstoreInstanceDirOf(t, node.dataDir, dbName)
 		prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, dbDir)
 
 		key, value := "k-isolated", "v-isolated-objstore"
@@ -382,6 +380,31 @@ func objstoreDatabasePrefixDir(t *testing.T, nodeDataDir, dbDir string) string {
 		t.Fatal("empty objstore instance marker")
 	}
 	return filepath.Join(nodeDataDir, "objstore", "db-"+instance)
+}
+
+// objstoreInstanceDirOf returns the data directory the node placed database
+// dbName in -- the directory under nodeDataDir holding its objstore instance
+// marker, with dbName in its path -- for a create that could not name one.
+func objstoreInstanceDirOf(t *testing.T, nodeDataDir, dbName string) string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(nodeDataDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			// An unreadable subtree is skipped; the count below decides.
+			return nil
+		}
+		if !d.IsDir() && d.Name() == "QRDB-OBJSTORE-INSTANCE" && strings.Contains(path, dbName) {
+			found = append(found, filepath.Dir(path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s for %s's objstore instance marker: %v", nodeDataDir, dbName, err)
+	}
+	if len(found) != 1 {
+		t.Fatalf("objstore instance markers for %s under %s: %v, want exactly one", dbName, nodeDataDir, found)
+	}
+	return found[0]
 }
 
 // objstoreObjectsUnder lists the regular files under dir; a missing dir has
