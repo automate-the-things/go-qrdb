@@ -249,6 +249,21 @@ func TestEffectiveCapabilities_TagFeaturesTrackRegistration(t *testing.T) {
 	}
 }
 
+// TestEffectiveCapabilities_RAG: RAG is reported exactly when the node wires
+// it, a vector build with an embedding provider configured, and not otherwise.
+func TestEffectiveCapabilities_RAG(t *testing.T) {
+	cfg := validConfig()
+	cfg.Embedding.Providers = nil
+	if cfg.EffectiveCapabilities().RAG {
+		t.Error("RAG = true with no embedding provider configured, want false")
+	}
+
+	cfg.Embedding.Providers = []EmbeddingProviderConfig{{Name: "default", BaseURL: "http://127.0.0.1:1/v1", Model: "m"}}
+	if got, want := cfg.EffectiveCapabilities().RAG, capabilities.Has("vector"); got != want {
+		t.Errorf("RAG = %v with a provider configured, want the vector build state %v", got, want)
+	}
+}
+
 // TestEffectiveCapabilities_UnencryptedAtRest pins the SEC-4/SEC-5 report:
 // with seal enabled, a standalone node whose local backend keeps data on disk
 // outside the barrier's encryption must say so in its capability profile,

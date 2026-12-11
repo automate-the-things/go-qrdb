@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // errProviderRefused stops a barrier init once the provider has been asked:
@@ -96,7 +97,7 @@ func initThroughOpts(t *testing.T, infra Infra, strategy seal.StrategyID) error 
 		t.Fatalf("NewTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "acme", "", tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{AllowedBarrierModes: []string{string(strategy)}}); err != nil {
