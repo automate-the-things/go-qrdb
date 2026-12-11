@@ -4044,7 +4044,7 @@ jobs:
 
       # CUSTOMIZE (go-qrdb, #1902): moved here from the retired test-sdk
       # job (its sdk leg), the one step it ran that no other job runs. It
-      # runs in leg 3, the leg the Makefile gives the fewest tag sets.
+      # runs in leg 3, the leg without the codec_cbor run and with one tag set.
       - name: make test-objstore-cloud
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == '3' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"

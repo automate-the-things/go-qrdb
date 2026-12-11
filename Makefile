@@ -2039,11 +2039,12 @@ SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterpro
 
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
 # CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
-# matrix), split by measured time (minutes per set in a merge queue run): leg 1
-# the full set (5) and etcd off (2.4), leg 2 PostgreSQL off (4.4) and the SQL
-# family off (2.5), leg 3 MySQL off (2.8) plus the codec_cbor run (2) and
-# ci.yml's test-objstore-cloud step (3.4). Every set is in exactly one leg, so
-# the legs together run TEST_TAGS_SETS.
+# matrix), split by measured time (minutes per set in a merge queue run; each
+# leg's first set also compiles, about 3): leg 1 the full set (5) and etcd off
+# (2.4), leg 2 PostgreSQL off (4.4) and the SQL family off (2.5) plus the
+# codec_cbor run (2), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud
+# step (3.4). Every set is in exactly one leg, so the legs together run
+# TEST_TAGS_SETS.
 TEST_TAGS_LEGS   := 1 2 3
 TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOETCD_TAGS)
 TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS)
@@ -2052,7 +2053,7 @@ TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
 # TEST_TAGS_LEG names the one leg `make test-tags` runs; unset, it runs every leg.
 TEST_TAGS_LEG ?=
 # TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages.
-TEST_TAGS_CBOR_LEG := 3
+TEST_TAGS_CBOR_LEG := 2
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
