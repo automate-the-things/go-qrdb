@@ -351,13 +351,13 @@ check(re.search(r"\n    needs: \[preflight\]\n", tt) is not None and "docker-bui
 # ---- C1 the hosted Go cache -------------------------------------------------
 check("uses: actions/cache@" not in TEXT, "C1 no combined actions/cache step (it would save on every event)")
 saves = [m for m in re.finditer(r"\n      - name: Save the hosted Go cache \(v1\.85\.0\)\n        if: \$\{\{ (.*?) \}\}\n        uses: actions/cache/save@", TEXT)]
-# CUSTOMIZE (go-qrdb): one save step per Go job class: lint (lint), unit
-# (image), cover (the coverage legs) and tags (test-tags). The two other
+# CUSTOMIZE (go-qrdb, #2182): one save step per Go cache class: lint (lint),
+# build (test-tags) and cover (the coverage leg `rest`). The two other
 # actions/cache/save steps are docker-build's digest records (#1609), which
 # save under CI_PUBLISH alone.
 records = TEXT.count("name: Save the toolchain image's digest record") + TEXT.count("name: Save the integration image's digest record")
-check(len(saves) == 4 and TEXT.count("actions/cache/save@") == len(saves) + records == 6,
-      f"C1 four save steps (lint, unit, cover, tags) beside the two digest records: {len(saves)}")
+check(len(saves) == 3 and TEXT.count("actions/cache/save@") == len(saves) + records == 5,
+      f"C1 three save steps (lint, build, cover) beside the two digest records: {len(saves)}")
 # CUSTOMIZE (go-qrdb, #1597): the save runs on main's nightly schedule alone
 # (CI_CACHE_SAVE), on a hosted runner; a push to main runs on the pool or is
 # proven by the queue (test/buildgates ci_runners_test.go holds the rule).
@@ -367,21 +367,46 @@ for m in saves:
     c = m.group(1)
     check("env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted'" in c and "||" not in c
           and "pull_request" not in c and "merge_group" not in c, "C1 a save runs on main's schedule only, hosted")
-for name, klass in (("lint", "lint"), ("image", "unit"), ("lint-gates", "lint"), ("coverage", "cover"), ("test-tags", "tags")):
+# #2182: the class list is pinned. Every class is a fixed name (never a
+# matrix value, so no per-leg or per-job class comes back), restored by the
+# jobs below and saved by exactly one of them.
+CLASSES = {"lint": "lint", "lint-gates": "lint", "image": "build", "coverage": "cover", "test-tags": "build"}
+SAVERS = {"lint": "lint", "test-tags": "build", "coverage": "cover"}
+found = re.findall(r"\n          GO_CACHE_JOB: (\S+)", TEXT)
+check(sorted(found) == sorted(CLASSES.values()) and set(found) == {"lint", "build", "cover"},
+      f"C1 the Go cache classes are lint, build and cover, one GO_CACHE_JOB per restoring job: {found}")
+check(not re.search(r"GO_CACHE_JOB: \S*\$\{\{", TEXT) and not re.search(r'echo "(prefix|class)=[^"\n]*(matrix|\$\{\{)', TEXT),
+      "C1 no class name is built from a matrix value or an expression")
+for name, klass in CLASSES.items():
     b = job_block(name)
-    check(f"GO_CACHE_JOB: {klass}" in b and "actions/cache/restore@" in b
+    path = "path: ${{ runner.temp }}/ci-cache/golangci\n" if klass == "lint" else "path: ${{ runner.temp }}/ci-cache\n"
+    check(f"GO_CACHE_JOB: {klass} " in b and "actions/cache/restore@" in b
           and "key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}" in b
           and "${{ steps.gocache.outputs.class }}" in b and "runner.environment == 'github-hosted'" in b
-          and "path: ${{ runner.temp }}/ci-cache" in b,
+          and b.count("path: ${{ runner.temp }}/ci-cache") == b.count(path) >= 1,
           f"C1 {name} restores class {klass} keyed on the toolchain hash, go.sum and tags, with fallbacks, hosted only")
-check("Save the hosted Go cache" not in job_block("lint-gates"), "C1 lint-gates restores the lint entry and never saves")
+    check(("Save the hosted Go cache" in b) == (name in SAVERS), f"C1 {name} {'saves' if name in SAVERS else 'never saves'} its class")
+check(sorted(SAVERS.values()) == sorted(set(CLASSES.values())), "C1 every class has exactly one saving job")
+cov = job_block("coverage")
+cov_ifs = re.findall(r"        id: gobound\n        if: \$\{\{ (.*?) \}\}|Save the hosted Go cache \(v1\.85\.0\)\n        if: \$\{\{ (.*?) \}\}", cov)
+check(len(cov_ifs) == 2 and all((a or b).endswith(" && matrix.leg == 'rest'") for a, b in cov_ifs)
+      and re.search(r"\n          - rest\n", cov) is not None,
+      "C1 one coverage leg (rest) bounds and saves the cover class; the other legs restore it")
+tt = job_block("test-tags")
+tt_ifs = re.findall(r"        id: gobound\n        if: \$\{\{ (.*?) \}\}|Save the hosted Go cache \(v1\.85\.0\)\n        if: \$\{\{ (.*?) \}\}", tt)
+check(len(tt_ifs) == 2 and all((a or b).endswith(" && matrix.leg == '1'") for a, b in tt_ifs)
+      and re.search(r'\n          - "1"\n', tt) is not None,
+      "C1 one test-tags leg (1) bounds and saves the build class; the other legs restore it")
+lint = job_block("lint")
+check('d="$RUNNER_TEMP/ci-cache/golangci"' in lint, "C1 lint bounds and saves golangci-lint's cache alone, not the Go build cache")
 total = 0
-for name in ("lint", "image", "coverage", "test-tags"):
+for name in SAVERS:
     b = job_block(name)
     m = re.search(r"CI_GO_CACHE_MAX_MB: (\d+)", b)
     check(m is not None and "-newermt" in b, f"C1 {name} bounds its entry before the save")
     total += int(m.group(1)) if m else 0
-check(0 < total * 2 < 10 * 1024, f"C1 the classes' bounds, two toolchain generations each, stay under 10 GB: {total * 2} MB")
+check(0 < total <= 6 * 1024 and total * 2 < 10 * 1024,
+      f"C1 the classes' bounds stay within 6 GB per go.sum, and two toolchain generations under 10 GB: {total} MB")
 
 # ---- C2 trust classes -------------------------------------------------------
 INTC = os.path.join(TOP, "scripts", "in-toolchain-image.sh")
