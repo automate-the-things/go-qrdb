@@ -33,21 +33,46 @@ type maintenanceServer struct {
 	mvccSvc   service.MVCCKVServicer
 	clusterID uint64
 	memberID  uint64
+	// shardID is the Raft group that serves the listener's database; Status
+	// reports that group, never the node as a whole.
+	shardID uint64
 }
 
 // Status returns the status of the server including the current MVCC
 // revision and Raft state.
 func (s *maintenanceServer) Status(ctx context.Context, _ *pb.StatusRequest) (*pb.StatusResponse, error) {
-	var rev int64
-	if s.mvccSvc != nil {
-		rev, _ = s.mvccSvc.CurrentRevision(ctx)
+	si, err := servingShard(ctx, s.adminSvc, s.shardID)
+	if err != nil {
+		return nil, err
+	}
+	// ShardInfo.Term is the term of the group's last leadership change; the
+	// shard's Raft state carries its current term, and its leader as the
+	// host sees it now.
+	state, err := s.adminSvc.GetShardState(ctx, s.shardID)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "serving group %d: %v", s.shardID, err)
+	}
+	if s.mvccSvc == nil {
+		return nil, status.Error(codes.Unavailable, "mvcc service not configured")
+	}
+	size, rev, err := databaseSize(ctx, s.mvccSvc)
+	if err != nil {
+		return nil, revisionStatus("status", err)
+	}
+	var leader uint64
+	if state.HasLeader {
+		leader = state.LeaderID
 	}
 	return &pb.StatusResponse{
-		Header:    responseHeader(s.clusterID, s.memberID, rev, 0),
-		Leader:    s.memberID,
-		RaftIndex: uint64(rev),
-		RaftTerm:  1,
-		DbSize:    0,
+		Header:           responseHeader(s.clusterID, si.ReplicaID, rev, state.Term),
+		Version:          ServerVersion,
+		DbSize:           size,
+		DbSizeInUse:      size,
+		Leader:           leader,
+		RaftIndex:        si.LastApplied,
+		RaftAppliedIndex: si.LastApplied,
+		RaftTerm:         state.Term,
+		IsLearner:        si.IsObserver,
 	}, nil
 }
 

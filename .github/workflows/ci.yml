@@ -190,7 +190,7 @@
 # packages: write, CUSTOMIZE). A repository adopts v1.77 in one CI-file PR
 # that also takes toolchain-image.yml v1 and ci-image-cache.sh v5.
 # CUSTOMIZE (go-qrdb, #1902; Tenant 12:55Z review of #1902): go-qrdb drops
-# test-sdk (the coverage legs sdk-transport + sdk run its packages under
+# test-sdk (the coverage legs sdk-transport, sdk-cluster, sdk-node and sdk run its packages under
 # -race, the fips shards every one of them) and runs fips as shards over the
 # whole unit suite, without -race: sharded, never narrowed.
 # v1.76 (2026-12-02, Tenant Agent order 17:34Z, item 412): (a) the ci:full
@@ -1416,85 +1416,6 @@ jobs:
       - name: SPEC and ROADMAP check tests (ci-template v1.56)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py
-      # The code review template's regression tests, against a fake curl forge; nothing reaches the network.
-      - name: Code review workflow tests (v5.12.11)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py
-      # A cancelled review is no review, and the round limit (code-review v5.12.12).
-      - name: Code review round tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
-      # Codex round 3 P1 on #1709: the supersede job's cancel step (actions:write) ran in no test.
-      - name: Supersede job tests (#1708)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py
-      # Drafts are not reviewed, by job condition and by the live PR (code-review v5.12.13).
-      - name: Code review draft tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
-      # Only code is code reviewed, and only on a SPEC row PR (code-review v5.12.14).
-      - name: Code review code-only tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
-      # An incomplete review is not a finding (code-review v5.12.15).
-      - name: Code review incomplete-review tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
-      # The codex job owns scope, supersede and gate for this repository's heads (code-review v5.13.0).
-      - name: Code review workflow tests (v5.13.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
-      # The code review on hosted runners and the merge queue (code-review v5.14.0).
-      - name: Code review workflow tests (v5.14.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5140-tests.py .github/workflows/code-review.yml
-      # The code review template's regression tests for the re-arm that adds a clean PR to the merge queue (code-review v5.14.1).
-      - name: Code review workflow tests (v5.14.1)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
-      # Every attempt reader knows the folded job; the queue job reads re-reviews and carried approvals as the gates do (code-review v5.14.2).
-      - name: Code review workflow tests (v5.14.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
-      # A requested review whose folded job was cancelled before its guard started is a failed attempt (code-review v5.14.3).
-      - name: Code review workflow tests (v5.14.3)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
-      # A review is never parked; a Dependabot dependency update needs no Codex round (code-review v5.14.4).
-      - name: Code review workflow tests (v5.14.4)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
-      # code-review v5.14.5: five review rounds, no needs-coordinator, the gate names the true cause.
-      - name: Code review workflow tests (v5.14.5)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-      # code-review v5.14.7: the config-only review class; removing needs-owner restarts the review.
-      - name: Code review workflow tests (v5.14.7)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
-      # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z): the
-      # carried suites run against the workflow.
-      - name: Code review workflow tests (v5.12.18)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.15.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5150-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.15.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.16.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.16.1)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.18.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
-      - name: Code review workflow tests (v5.19.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
       # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
@@ -1533,10 +1454,6 @@ jobs:
       - name: CI image and cache tests (v1.85.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
-      # A task:ready removal starts no review (code-review v5.15.2).
-      - name: Code review label-removal tests (v5.15.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
       # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
@@ -2462,12 +2379,31 @@ jobs:
         if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true'
         run: make check-compose-targets test-compose-targets
 
-      # CUSTOMIZE (go-qrdb, DS-7377): the preinstalled SDKs no stage uses take
-      # most of a hosted runner's disk; the two images and their tars need it.
+      # CUSTOMIZE (go-qrdb, DS-7377; #2131): the preinstalled SDKs no stage
+      # uses take most of a hosted runner's disk. Removing them costs 50 to
+      # 220 s, so only a job whose peak need on / is near a hosted runner's
+      # free space carries this step, and it removes them only when
+      # `df --output=avail -B1G /` is under NEED_GIB (the job's peak need:
+      # image tars, the loaded images, Go/lint caches, compose volumes) plus
+      # MARGIN_GIB; it prints df before and after either way, so the log says
+      # why it ran or skipped. docker-build: both images built (BuildKit
+      # cache), then saved to tars beside them: 21 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "21"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # v1.29 (ruling 220(5)): the Alpine package index checksum joins the
@@ -2856,10 +2792,25 @@ jobs:
       - name: SPEC and ROADMAP agree (roadmap.md §2a)
         run: python3 -I scripts/spec-roadmap-check.py
 
+      # #2131 (see docker-build's step): the toolchain image, its tar beside it
+      # while it loads (7 GiB), and the lint caches (a 5.9 GiB archive, about
+      # 13 GiB unpacked): 20 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "20"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -2925,7 +2876,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -2942,7 +2893,7 @@ jobs:
         if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ci-cache
+          path: ${{ runner.temp }}/ci-cache/golangci
           key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
             ${{ steps.gocache.outputs.prefix }}
@@ -2999,9 +2950,10 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
         env:
-          CI_GO_CACHE_MAX_MB: 2048   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+          CI_GO_CACHE_MAX_MB: 1536   # CUSTOMIZE (go-qrdb, #2182): lint 1536 + build 2048 + cover 1024 = 4608 MB per go.sum (x 2 toolchain generations = 9216 MB), under GitHub's 10 GB
         run: |
-          d="$RUNNER_TEMP/ci-cache"
+          d="$RUNNER_TEMP/ci-cache/golangci"
+          mkdir -p "$d"
           sudo chown -R "$(id -u):$(id -g)" "$d"
           find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
           mb=$(du -sm "$d" | cut -f1)
@@ -3016,7 +2968,7 @@ jobs:
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ci-cache
+          path: ${{ runner.temp }}/ci-cache/golangci
           key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
@@ -3040,10 +2992,20 @@ jobs:
   # v1.27.0 (ruling 211): `make lint-gates` beside `make lint`, on the PR tier.
   lint-gates:
     if: ${{ needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI; v1.80 pr-proven
-    name: Lint Gates [toolchain image]
+    name: Lint Gates [toolchain image] (${{ matrix.leg }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight, docker-build]
     timeout-minutes: 90
+    # CUSTOMIZE (go-qrdb): the gates run in the Makefile's legs
+    # (`make -s print-lint-gates-legs`), one job each, split by measured time
+    # (test/buildgates/make_legs_test.go holds the matrix to the list).
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - gates
+          - buildgates
+          - analyzer
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3085,10 +3047,24 @@ jobs:
             echo "has_target=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # #2131 (see docker-build's step): the toolchain image, its tar beside
+      # it while it loads (7 GiB), and the Go caches: 10 GiB.
       - name: Free the runner's disk
         if: ${{ runner.environment == 'github-hosted' && steps.probe.outputs.has_target == 'true' }}
+        env:
+          NEED_GIB: "10"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3155,7 +3131,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -3172,7 +3148,7 @@ jobs:
         if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/ci-cache
+          path: ${{ runner.temp }}/ci-cache/golangci
           key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
           restore-keys: |
             ${{ steps.gocache.outputs.prefix }}
@@ -3186,9 +3162,12 @@ jobs:
         if: ${{ !cancelled() && steps.probe.outputs.has_target == 'true' && env.TOOLCHAIN_IMAGE != '' }}
         env:
           IN_IMAGE_NETWORK: bridge
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-gates GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          LINT_GATES_LEG: ${{ matrix.leg }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-gates LINT_GATES_LEG='$LINT_GATES_LEG' GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      # v1.85.0: lint-gates restores the `lint` class and never saves.
+      # v1.85.0: lint-gates restores the `lint` class and never saves. #2182:
+      # the class is golangci-lint's analysis cache alone (ci-cache/golangci),
+      # not a copy of the Go build cache (the whole tree held 6.35 GB).
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3240,10 +3219,25 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the toolchain and integration images,
+      # each tar beside its image while it loads, the Go caches and the
+      # release-cross builds: 16 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "16"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -3358,7 +3352,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: unit   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: build   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -3407,35 +3401,8 @@ jobs:
       # on dispatch on main and opens or updates ONE issue on a finding;
       # gosec runs in the lint job on every event.
 
-      # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
-      # go-qrdb #1597), on a hosted runner. The entry
-      # keeps only what this job used (files older than its start less two
-      # hours are dropped; Go refreshes an entry it uses once an hour), and an
-      # entry still over CI_GO_CACHE_MAX_MB is not saved, so the classes stay
-      # within the repository's 10 GB.
-      - name: Bound the hosted Go cache (v1.85.0)
-        id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
-        env:
-          CI_GO_CACHE_MAX_MB: 768   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
-        run: |
-          d="$RUNNER_TEMP/ci-cache"
-          sudo chown -R "$(id -u):$(id -g)" "$d"
-          find "$d" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
-          mb=$(du -sm "$d" | cut -f1)
-          if [ "$mb" -gt "$CI_GO_CACHE_MAX_MB" ]; then
-            echo "::warning title=go-cache::the Go cache is $mb MB, over CI_GO_CACHE_MAX_MB ($CI_GO_CACHE_MAX_MB); not saved"
-            exit 0
-          fi
-          echo "save=true" >> "$GITHUB_OUTPUT"
-          echo "Go cache: $mb MB"
-
-      - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-cache
-          key: ${{ steps.gocache.outputs.prefix }}${{ hashFiles('**/go.sum') }}-${{ steps.gocache.outputs.tags }}
+      # #2182: image restores the `build` class, which test-tags saves, and
+      # never saves: one entry for the plain (no -race) build of the module.
 
       # CUSTOMIZE (go-qrdb, #1596): a pool host's temp dir outlives the job;
       # remove any cache an older run left there. Its files belong to the
@@ -3489,8 +3456,12 @@ jobs:
           - auth
           - service
           - api-keys
+          - vector
+          - storage
           - rest
           - sdk-transport
+          - sdk-cluster
+          - sdk-node
           - sdk
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -3507,12 +3478,6 @@ jobs:
             echo "::add-mask::$val"
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
-
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -3577,7 +3542,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: cover   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: cover   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -3622,6 +3587,10 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      # #2182: one `cover` entry for every leg: only the `rest` leg saves it
+      # (it measures every root package no other leg takes, so its -race
+      # build of the module and its dependencies is the widest); every leg
+      # restores it.
       # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
       # go-qrdb #1597), on a hosted runner. The entry
       # keeps only what this job used (files older than its start less two
@@ -3630,9 +3599,9 @@ jobs:
       # within the repository's 10 GB.
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && matrix.leg == 'rest' }}
         env:
-          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb, #2182): lint 1536 + build 2048 + cover 1024 = 4608 MB per go.sum (x 2 toolchain generations = 9216 MB), under GitHub's 10 GB
         run: |
           d="$RUNNER_TEMP/ci-cache"
           sudo chown -R "$(id -u):$(id -g)" "$d"
@@ -3646,7 +3615,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' && matrix.leg == 'rest' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
@@ -3712,12 +3681,6 @@ jobs:
         with:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
-
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
 
       - name: Download the toolchain image
         id: download_toolchain
@@ -3809,12 +3772,6 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - name: Download the toolchain image
         id: download_toolchain
         if: ${{ runner.environment == 'github-hosted' }}
@@ -3898,12 +3855,6 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - name: Download the toolchain image
         id: download_toolchain
         if: ${{ runner.environment == 'github-hosted' }}
@@ -3948,11 +3899,20 @@ jobs:
           make -k coverage-fts GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
   test-tags:
-    name: Unit [make test-tags]
+    name: Unit [make test-tags] (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 90
+    # CUSTOMIZE (go-qrdb): the tag sets run in the Makefile's legs
+    # (`make -s print-test-tags-legs`), one job each, split by measured time
+    # (test/buildgates/make_legs_test.go holds the matrix to the list).
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - "1"
+          - "2"
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3969,10 +3929,25 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
+      # #2131 (see docker-build's step): the toolchain image, its tar beside it
+      # while it loads (7 GiB), the test-tags Go cache (a 1.4 GiB archive,
+      # about 4 GiB unpacked) and the test builds: 12 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "12"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4038,7 +4013,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}   # CUSTOMIZE (go-qrdb): CI runs on github.com alone
         env:
-          GO_CACHE_JOB: tags   # CUSTOMIZE (go-qrdb): lint, unit, cover, tags: one class per build-flag set
+          GO_CACHE_JOB: build   # CUSTOMIZE (go-qrdb, #2182): lint, build, cover: one class per build-flag set, one saver each
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           tc=$(make -s toolchain-image)
@@ -4066,14 +4041,21 @@ jobs:
 
       - name: make test-tags
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        env:
+          TEST_TAGS_LEG: ${{ matrix.leg }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags TEST_TAGS_LEG='$TEST_TAGS_LEG' GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # CUSTOMIZE (go-qrdb, #1902): moved here from the retired test-sdk
-      # job (its sdk leg), the one step it ran that no other job runs.
+      # job (its sdk leg), the one step it ran that no other job runs. It
+      # runs in leg 1, the leg without the codec_cbor run.
       - name: make test-objstore-cloud
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == '1' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
+      # #2182: test-tags saves the `build` class (the plain, no -race build
+      # of the module under every tag set), which image restores.
+      # Leg 1 alone saves it: it builds the full tag set image builds under,
+      # and the class keeps one saver.
       # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
       # go-qrdb #1597), on a hosted runner. The entry
       # keeps only what this job used (files older than its start less two
@@ -4082,9 +4064,9 @@ jobs:
       # within the repository's 10 GB.
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && matrix.leg == '1' }}
         env:
-          CI_GO_CACHE_MAX_MB: 1024   # CUSTOMIZE (go-qrdb): lint 2048 + unit 768 + cover 1024 + tags 1024, x 2 toolchain generations = 9728 MB, under GitHub's 10 GB
+          CI_GO_CACHE_MAX_MB: 2048   # CUSTOMIZE (go-qrdb, #2182): lint 1536 + build 2048 + cover 1024 = 4608 MB per go.sum (x 2 toolchain generations = 9216 MB), under GitHub's 10 GB
         run: |
           d="$RUNNER_TEMP/ci-cache"
           sudo chown -R "$(id -u):$(id -g)" "$d"
@@ -4098,7 +4080,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' && matrix.leg == '1' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache
@@ -4203,10 +4185,25 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the integration image, its tar beside
+      # it while it loads (8 GiB), then the feature's compose stack and its
+      # volumes: 10 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "10"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4313,10 +4310,24 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the integration image, its tar beside
+      # it while it loads (8 GiB), then three nodes' compose volumes: 11 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "11"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4422,10 +4433,25 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): make integration-image builds the
+      # integration image here (its BuildKit cache and the image), then the
+      # stack and its volumes: 16 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "16"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4573,12 +4599,6 @@ jobs:
             echo "::add-mask::$val"
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
-
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -4801,10 +4821,24 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the integration image, its tar beside
+      # it while it loads (8 GiB), then the looped stack's volumes: 12 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "12"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
@@ -4928,10 +4962,25 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
+      # #2131 (see docker-build's step): the release and fault images built
+      # here (BuildKit cache and images), then a three-node cluster under the
+      # disk nemesis: 16 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "16"
+          MARGIN_GIB: "4"
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
           df -h /
 
       # The soak runner and BOOT-01 run on the runner beside the containers
@@ -5030,6 +5079,103 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: gh workflow run deps-bump.yml --repo "$REPO" --ref main
+
+  # CUSTOMIZE (go-qrdb, CI speed): the code review template's regression
+  # tests (code-review.yml's own, against a fake curl forge; nothing reaches
+  # the network) ran as 22 steps of preflight, 185 s of every run's critical
+  # path although no job needs their result. They run here, beside
+  # docker-build, on the same events: every run preflight does not hold.
+  # CI Gate requires the job on every event (pr tier).
+  code-review-tests:
+    name: Code Review Tests [hosted, python3]
+    needs: [preflight]
+    if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          # As in template-harness (v1.53): the guarded secret, empty on a
+          # GitHub-hosted runner.
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      # The code review template's regression tests, against a fake curl forge; nothing reaches the network.
+      - name: Code review workflow tests (v5.12.11)
+        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py
+      # A cancelled review is no review, and the round limit (code-review v5.12.12).
+      - name: Code review round tests
+        run: python3 -I .github/workflows/testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
+      # Codex round 3 P1 on #1709: the supersede job's cancel step (actions:write) ran in no test.
+      - name: Supersede job tests (#1708)
+        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py
+      # Drafts are not reviewed, by job condition and by the live PR (code-review v5.12.13).
+      - name: Code review draft tests
+        run: python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
+      # Only code is code reviewed, and only on a SPEC row PR (code-review v5.12.14).
+      - name: Code review code-only tests
+        run: python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
+      # An incomplete review is not a finding (code-review v5.12.15).
+      - name: Code review incomplete-review tests
+        run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+      # The codex job owns scope, supersede and gate for this repository's heads (code-review v5.13.0).
+      - name: Code review workflow tests (v5.13.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+      # The code review on hosted runners and the merge queue (code-review v5.14.0).
+      - name: Code review workflow tests (v5.14.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5140-tests.py .github/workflows/code-review.yml
+      # The code review template's regression tests for the re-arm that adds a clean PR to the merge queue (code-review v5.14.1).
+      - name: Code review workflow tests (v5.14.1)
+        run: python3 -I .github/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
+      # Every attempt reader knows the folded job; the queue job reads re-reviews and carried approvals as the gates do (code-review v5.14.2).
+      - name: Code review workflow tests (v5.14.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
+      # A requested review whose folded job was cancelled before its guard started is a failed attempt (code-review v5.14.3).
+      - name: Code review workflow tests (v5.14.3)
+        run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
+      # A review is never parked; a Dependabot dependency update needs no Codex round (code-review v5.14.4).
+      - name: Code review workflow tests (v5.14.4)
+        run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+      # code-review v5.14.5: five review rounds, no needs-coordinator, the gate names the true cause.
+      - name: Code review workflow tests (v5.14.5)
+        run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
+      # code-review v5.14.7: the config-only review class; removing needs-owner restarts the review.
+      - name: Code review workflow tests (v5.14.7)
+        run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
+      # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z): the
+      # carried suites run against the workflow.
+      - name: Code review workflow tests (v5.12.18)
+        run: python3 -I .github/workflows/testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.15.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5150-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.15.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.1)
+        run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.18.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
+      - name: Code review workflow tests (v5.19.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
+      # A task:ready removal starts no review (code-review v5.15.2).
+      - name: Code review label-removal tests (v5.15.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
 
   # v1.78 (DS-11247, Tenant Agent order 2026-12-03 04:47Z): the template's
   # harness scripts, through the repository's Go wrappers, on a hosted
@@ -5465,7 +5611,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, gitleaks]
+    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5513,6 +5659,7 @@ jobs:
           RESULT_CLUSTERPROOF_SOAK: ${{ needs.clusterproof-soak.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
           RESULT_TEMPLATE_HARNESS: ${{ needs.template-harness.result }}   # v1.78
+          RESULT_CODE_REVIEW_TESTS: ${{ needs.code-review-tests.result }}
           RESULT_GITLEAKS: ${{ needs.gitleaks.result }}   # v1.80
           # The full tier is CI_FULL_TIER (v1.41): every event but a
           # workflow_dispatch off main and (v1.67) a PR not labelled ci:full; a
@@ -5649,6 +5796,7 @@ jobs:
           check clusterproof-soak "$RESULT_CLUSTERPROOF_SOAK" clusterproof
           check signatures "$RESULT_SIGNATURES" pr
           check template-harness "$RESULT_TEMPLATE_HARNESS" code   # v1.78
+          check code-review-tests "$RESULT_CODE_REVIEW_TESTS" pr
           check gitleaks "$RESULT_GITLEAKS" pr   # v1.80: scans on pull_request and merge_group, passes elsewhere
           exit $BAD
 
@@ -5662,7 +5810,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, gitleaks, signatures, row, ci-gate]
+    needs: [preflight, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
