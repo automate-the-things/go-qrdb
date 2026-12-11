@@ -4433,6 +4433,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ReadOptions.Timeout	field int64
 github.com/jeremyhahn/go-qrdb/sdk/go.ReadOptions.Validate	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport	type = github.com/jeremyhahn/go-qrdb/pkg/role.ReconcileReport
 github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.Changed	method (*T)() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.Failed	field []github.com/jeremyhahn/go-qrdb/pkg/role.RoleReconcileFailure `json:"failed,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.Roles	field []github.com/jeremyhahn/go-qrdb/pkg/role.RoleReconcileResult `json:"roles,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.TenantID	field string `json:"tenantID"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryClaimLabel	const untyped string = "recovery"
@@ -4559,6 +4560,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RoleNameOwner	const untyped string = "owner
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleNameResolver	type = github.com/jeremyhahn/go-qrdb/pkg/role.NameResolver
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleNameResolver.GetRoleByName	method(ctx context.Context, tenantID string, name string) (*github.com/jeremyhahn/go-qrdb/pkg/role.Role, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleNameSO	const untyped string = "so"
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleNameTenantAgent	const untyped string = "tenant-agent"
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleNameUser	const untyped string = "user"
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleNotAssignableError	type = github.com/jeremyhahn/go-qrdb/pkg/role.NotAssignableError
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleNotAssignableError.Error	method (*T)() string
@@ -4588,6 +4590,15 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RoleServicer.ListRoles	method(ctx context.C
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleServicer.ReconcileBuiltInRoles	method(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/role.ReconcileReport, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleServicer.ResolvePermissions	method(ctx context.Context, roleIDs []string) ([]github.com/jeremyhahn/go-qrdb/pkg/permission.Permission, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleServicer.UpdateRole	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/role.UpdateRoleRequest) (*github.com/jeremyhahn/go-qrdb/pkg/role.Role, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentBuiltInRoleError	type = github.com/jeremyhahn/go-qrdb/pkg/role.TenantAgentBuiltInRoleError
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentBuiltInRoleError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentBuiltInRoleError.Op	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentBuiltInRoleError.RoleID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentBuiltInRoleError.TenantID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentScopeError	type = github.com/jeremyhahn/go-qrdb/pkg/role.TenantAgentScopeError
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentScopeError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentScopeError.RoleID	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.RoleTenantAgentScopeError.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleValidationError	type = github.com/jeremyhahn/go-qrdb/pkg/role.ValidationError
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleValidationError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.RoleValidationError.Field	field string
