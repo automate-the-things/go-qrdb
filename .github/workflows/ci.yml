@@ -2722,18 +2722,32 @@ jobs:
         if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true'
         run: make check-compose-targets test-compose-targets
 
-      # CUSTOMIZE (go-qrdb, DS-7377): the preinstalled SDKs no stage uses take
-      # most of a hosted runner's disk.
+      # CUSTOMIZE (go-qrdb, DS-7377; #2131): the preinstalled SDKs no stage
+      # uses take most of a hosted runner's disk. Removing them costs 50 to
+      # 220 s, so only a job whose peak need on / is near a hosted runner's
+      # free space carries this step, and it removes them only when
+      # `df --output=avail -B1G /` is under NEED_GIB (the job's peak need:
+      # image tars, the loaded images, Go/lint caches, compose volumes) plus
+      # MARGIN_GIB; it prints df before and after either way, so the log says
+      # why it ran or skipped. docker-build: both images built (BuildKit
+      # cache), then saved to tars beside them: 21 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "21"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1609 (P1): scripts/image-registry.sh pulls an image from the runner's
       # CI_IMAGE_REGISTRY only by the repo digest a push recorded in
@@ -3369,16 +3383,26 @@ jobs:
       - name: SPEC and ROADMAP agree (roadmap.md §2a)
         run: python3 -I scripts/spec-roadmap-check.py
 
+      # #2131 (see docker-build's step): the toolchain image, its tar beside it
+      # while it loads (7 GiB), and the lint caches (a 5.9 GiB archive, about
+      # 13 GiB unpacked): 20 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "20"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -3646,16 +3670,25 @@ jobs:
             echo "has_target=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # #2131 (see docker-build's step): the toolchain image, its tar beside
+      # it while it loads (7 GiB), and the Go caches: 10 GiB.
       - name: Free the runner's disk
         if: ${{ runner.environment == 'github-hosted' && steps.probe.outputs.has_target == 'true' }}
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "10"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -3808,16 +3841,26 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the toolchain and integration images,
+      # each tar beside its image while it loads, the Go caches and the
+      # release-cross builds: 16 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "16"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -4040,6 +4083,8 @@ jobs:
           - auth
           - service
           - api-keys
+          - vector
+          - storage
           - rest
           - sdk-transport
           - sdk
@@ -4062,17 +4107,6 @@ jobs:
             echo "::add-mask::$val"
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
-
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
-        run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -4330,17 +4364,6 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
-        run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
-
       - name: Download the toolchain image
         id: download_toolchain
         if: ${{ runner.environment == 'github-hosted' }}
@@ -4440,17 +4463,6 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
-        run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
-
       - name: Download the toolchain image
         id: download_toolchain
         if: ${{ runner.environment == 'github-hosted' }}
@@ -4534,17 +4546,6 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
-        run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
-
       - name: Download the toolchain image
         id: download_toolchain
         if: ${{ runner.environment == 'github-hosted' }}
@@ -4610,16 +4611,26 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
+      # #2131 (see docker-build's step): the toolchain image, its tar beside it
+      # while it loads (7 GiB), the test-tags Go cache (a 1.4 GiB archive,
+      # about 4 GiB unpacked) and the test builds: 12 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "12"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -4852,16 +4863,26 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the integration image, its tar beside
+      # it while it loads (8 GiB), then the feature's compose stack and its
+      # volumes: 10 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "10"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
@@ -4964,16 +4985,25 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the integration image, its tar beside
+      # it while it loads (8 GiB), then three nodes' compose volumes: 11 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "11"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
@@ -5075,16 +5105,26 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): make integration-image builds the
+      # integration image here (its BuildKit cache and the image), then the
+      # stack and its volumes: 16 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "16"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
@@ -5231,17 +5271,6 @@ jobs:
             echo "::add-mask::$val"
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
-
-      - name: Free the runner's disk
-        if: runner.environment == 'github-hosted'
-        env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
-        run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the toolchain image from the LAN CI registry
@@ -5467,16 +5496,25 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
+      # #2131 (see docker-build's step): the integration image, its tar beside
+      # it while it loads (8 GiB), then the looped stack's volumes: 12 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "12"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
       - name: Pull the integration image from the LAN CI registry
@@ -5599,16 +5637,26 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
+      # #2131 (see docker-build's step): the release and fault images built
+      # here (BuildKit cache and images), then a three-node cluster under the
+      # disk nemesis: 16 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
-          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
-        # v1.86.0: scripts/ci-free-disk.sh deletes the unused toolsets only
-        # when the runner is short (CI_FREE_DISK_MIN_GB, default 40); the
-        # deletion starts in the background and the step waits for it.
+          NEED_GIB: "16"
+          MARGIN_GIB: "4"
         run: |
-          scripts/ci-free-disk.sh start
-          scripts/ci-free-disk.sh wait
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
 
       # The soak runner and BOOT-01 run on the runner beside the containers
       # (make cluster-proof-bin, cluster-proof-boot): the toolchain's Go.
