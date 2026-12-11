@@ -970,13 +970,27 @@ test-e2e-desktop:
 # build-frontend fills frontend/dist, which the desktop binary embeds. The
 # first `go build` warms the build cache with the tags `wails dev` uses, so
 # the dev server comes up inside the web server timeout.
+#
+# The run is bounded: `wails dev` starts its frontend watcher (npm run dev,
+# vite on :5173) in a process group of its own, so a watcher that outlives the
+# dev server holds Playwright's pipes and the run never returns (#2146 sat
+# 48 minutes after its last spec until the job was cancelled). `timeout`
+# fails the target (124, or 137 after --kill-after) instead of passing it,
+# and whatever still listens on the tier's ports (vite :5173, the app's dev
+# server :34115) is killed afterwards so the container's make exits. The
+# playwright exit status is the target's.
 .PHONY: _test-e2e-desktop
 _test-e2e-desktop: build-frontend
 	cd cmd/qrdb/frontend && npx playwright install chromium
 	$(GO) build -tags "$(strip $(DESKTOP_DEV_TAGS)) dev" -o /dev/null ./cmd/qrdb
 	cd cmd/qrdb/frontend && QRDB_DESKTOP_TAGS="$(strip $(DESKTOP_DEV_TAGS))" \
 		WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-		xvfb-run -a npx playwright test --config=playwright.desktop.config.ts
+		timeout --kill-after=30s 35m xvfb-run -a npx playwright test --config=playwright.desktop.config.ts; \
+	rc=$$?; \
+	for pid in $$(ss -Hltnp '( sport = :5173 or sport = :34115 )' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do \
+		echo "==> [e2e] killing leftover desktop-tier listener $$pid"; kill -KILL $$pid 2>/dev/null || true; \
+	done; \
+	exit $$rc
 
 # Selective public target: real-backend tier only.
 .PHONY: test-e2e-real

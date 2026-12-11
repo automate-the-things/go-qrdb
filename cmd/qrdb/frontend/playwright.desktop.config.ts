@@ -63,6 +63,10 @@ export default defineConfig({
   workers: 1,
   reporter: [["html", { outputFolder: "playwright-report-desktop", open: "never" }], ["list"]],
   timeout: 60_000,
+  // The whole run, the cold `wails dev` build included, is bounded well under
+  // the CI job's 60 minutes (the Makefile's `timeout` is the backstop), so a
+  // stall fails with Playwright's message instead of a cancelled job.
+  globalTimeout: 30 * 60_000,
   expect: { timeout: 15_000 },
   use: {
     baseURL,
@@ -86,6 +90,12 @@ export default defineConfig({
     timeout: 15 * 60_000,
     stdout: "pipe",
     stderr: "pipe",
+    // Stop `wails dev` with SIGINT, not Playwright's default SIGKILL of its
+    // process group: wails starts the frontend watcher (`npm run dev`, vite
+    // on :5173) in a process group of its own, so a SIGKILL leaves the watcher
+    // running with the dev server's stderr, and the run never exits. On
+    // SIGINT wails kills the app and SIGTERMs the watcher's group itself.
+    gracefulShutdown: { signal: "SIGINT", timeout: 30_000 },
     // The app finds its profiles, config and ceremony files through
     // os.UserConfigDir, which is XDG_CONFIG_HOME on Linux, and WebKitGTK its
     // data through XDG_DATA_HOME. HOME and XDG_CACHE_HOME are left alone: the
