@@ -173,6 +173,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [docs/etcd-status/](docs/etcd-status/) — open
 - **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — open
 - **etcd-kubernetes-conformance** — a scheduled job runs the upstream API server storage and integration tests, etcd's robustness tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open
+- **log-cosigning** — the verifiable log accepts C2SP co-signatures on its checkpoints from a configured co-signer set and reports a checkpoint co-signed at the threshold — [#2231](../../issues/2231) — open
 
 ## Future
 
