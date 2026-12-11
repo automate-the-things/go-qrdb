@@ -141,6 +141,76 @@ func TestCLI_DatabaseObjstore_Lifecycle(t *testing.T) {
 	}
 }
 
+// TestCLI_DatabaseObjstore_PerTransport drives an objstore database's
+// create, KV and collection round trip and drop over each transport the
+// database tests drive. The restart and the bucket check after it are in
+// TestCLI_DatabaseObjstore_Lifecycle; here each drop must leave no object
+// under the database's prefix of the node's bucket.
+func TestCLI_DatabaseObjstore_PerTransport(t *testing.T) {
+	t.Parallel()
+	node := startMultiProtocolNode(t)
+
+	for _, proto := range multiProtocols {
+		proto := proto
+		t.Run(proto.name, func(t *testing.T) {
+			conn := node.cliArgsFor(proto)
+			dbName := fmt.Sprintf("objstore-%s-%d", proto.name, time.Now().UnixNano())
+			dbDir := t.TempDir()
+			dropped := false
+			t.Cleanup(func() {
+				if !dropped {
+					_, _ = runQRDB(t, node.cli, conn, "database", "drop", dbName)
+				}
+			})
+
+			out, err := runQRDB(t, node.cli, conn, "database", "create", dbName,
+				"--data-dir", dbDir,
+				"--backend", "objstore", "--barrier-enabled",
+				"--barrier-strategy", "passphrase",
+				"--barrier-passphrase", "objstore-"+proto.name+"-barrier-passphrase",
+			)
+			if err != nil {
+				t.Fatalf("[%s] database create --backend objstore: %v\noutput: %s", proto.name, err, out)
+			}
+			prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, dbDir)
+
+			key, value := "k-"+proto.name, "v-"+proto.name
+			if out, err = runQRDB(t, node.cli, conn, "--database", dbName, "kv", "put", key, value); err != nil {
+				t.Fatalf("[%s] kv put: %v\noutput: %s", proto.name, err, out)
+			}
+			if out, err = runQRDB(t, node.cli, conn, "--database", dbName, "kv", "get", key); err != nil || strings.TrimSpace(out) != value {
+				t.Fatalf("[%s] kv get %s = %q (err=%v), want %q", proto.name, key, strings.TrimSpace(out), err, value)
+			}
+
+			col, docName := "col-"+proto.name, "doc-"+proto.name
+			if out, err = runQRDB(t, node.cli, conn, "--database", dbName, "collection", "create", col); err != nil {
+				t.Fatalf("[%s] collection create: %v\noutput: %s", proto.name, err, out)
+			}
+			out, err = runQRDB(t, node.cli, conn, "--database", dbName, "--output", "json",
+				"collection", "doc", "insert", col, "--data", fmt.Sprintf(`{"name":%q}`, docName))
+			if err != nil {
+				t.Fatalf("[%s] collection doc insert: %v\noutput: %s", proto.name, err, out)
+			}
+			var inserted transport.InsertDocumentResponse
+			if jerr := json.Unmarshal([]byte(out), &inserted); jerr != nil || inserted.ID == 0 {
+				t.Fatalf("[%s] decode `collection doc insert` = %+v (err=%v)\noutput: %s", proto.name, inserted, jerr, out)
+			}
+			assertObjstoreDocument(t, node.cli, conn, dbName, col, strconv.FormatUint(inserted.ID, 10), docName)
+
+			if out, err = runQRDB(t, node.cli, conn, "database", "drop", dbName); err != nil {
+				t.Fatalf("[%s] database drop: %v\noutput: %s", proto.name, err, out)
+			}
+			dropped = true
+			if objects := objstoreObjectsUnder(t, prefixDir); len(objects) != 0 {
+				t.Fatalf("[%s] objects under the dropped database's prefix: %v", proto.name, objects)
+			}
+			if _, err := os.Stat(filepath.Join(dbDir, "QRDB-OBJSTORE-INSTANCE")); !os.IsNotExist(err) {
+				t.Fatalf("[%s] instance marker after drop: stat err = %v, want it absent", proto.name, err)
+			}
+		})
+	}
+}
+
 // assertObjstoreDocument reads document id of collection col in database db
 // and checks its name field.
 func assertObjstoreDocument(t *testing.T, cli string, connArgs []string, db, col, id, name string) {
