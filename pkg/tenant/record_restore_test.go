@@ -28,7 +28,7 @@ func TestTenantRecord_RoundTripsOntoAFreshCatalog(t *testing.T) {
 	if rec, err := src.(records).TenantRecord(ctx, "acme"); err != nil || rec != nil {
 		t.Fatalf("TenantRecord(absent) = %q, %v; want nil, nil", rec, err)
 	}
-	if _, err := src.CreateTenant(ctx, "acme", "Acme Corp", ""); err != nil {
+	if _, err := src.CreateTenant(ctx, "acme", "Acme Corp", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	rec, err := src.(records).TenantRecord(ctx, "acme")
