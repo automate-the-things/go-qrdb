@@ -369,6 +369,20 @@ finds the now-existing, now-unbound admin and enters "awaiting" then.
 Embedders should bootstrap through `Node.FirstBoot` or
 `Node.FirstBootWithCeremony` to get that reconciliation without a restart.
 
+**First boot runs after the cluster isolation floor.** The daemon starts its
+feature gate, waits for the features the floor needs
+(`lifecycle.IsolationFloorFeatures()`), sets the floor, and only then runs
+first boot and serves (`preBootOrder.run` in `cmd/qrdbd/start_order.go`). The
+floor wanted is `tenant.isolation_policy`, forced to `strict` in FIPS 140-3
+mode; a FIPS daemon that cannot confirm `strict` within
+`lifecycle.IsolationFloorWait` exits with
+`lifecycle.IsolationFloorUnconfirmedError` before first boot. The embedded
+node runs the floor step at the start of `Node.FirstBoot` and
+`Node.FirstBootWithCeremony`, before first boot, and returns the same error
+from them; it wants a floor only in FIPS mode. An embedder that calls neither
+FirstBoot entry runs no floor step. Joiners and restarts read the stored
+floor: a floor already at the wanted value is kept without waiting.
+
 **The same posture guards the admin at runtime.** Under `required`, every user
 store the daemon and the SDK node build (`user.WithBootstrapAdminBindingRequired`,
 applied through `lifecycle.UserStoreOptions`) refuses every change that would
