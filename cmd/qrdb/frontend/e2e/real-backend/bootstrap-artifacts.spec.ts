@@ -9,8 +9,10 @@
  * Checks (per the task spec):
  *   - node-cert.pem and node-key.pem exist with mode 0600
  *   - ca.pem exists with mode 0600
- *   - admin-cert.pem and admin-key.pem exist with mode 0600 (auth-enabled)
- *   - admin-cert.pem is valid X.509, signed by the auto-generated CA
+ *   - the node keeps no admin credential in its data dir: `qrdb init`
+ *     returns the admin key pair to its caller once
+ *   - the admin certificate init returned is valid X.509, signed by the
+ *     auto-generated CA, and matches the returned key
  *   - GET /v1/barrier/status route is available (seal not enabled by default;
  *     endpoint returns 501 when barrier service is nil)
  *   - GET /users/list includes the admin user with superadmin role
@@ -55,16 +57,21 @@ test.describe("Bootstrap artifacts (first-start)", () => {
     expect(cert.issuer).toBe(cert.subject);
   });
 
-  test("admin-cert.pem exists with mode 0600", async ({ authDaemon }) => {
-    const stat = await fsp.stat(authDaemon.adminCertPath);
-    const mode = stat.mode & 0o777;
-    expect(mode).toBe(0o600);
+  // `qrdb init --admin-generate` returns the admin key pair to its caller
+  // "exactly once" (cmd/qrdb/init.go, --admin-generate); the node writes no
+  // admin credential into its own data dir.
+  test("the node keeps no copy of the admin key in its data dir", async ({ authDaemon }) => {
+    const files = await fsp.readdir(authDaemon.dataDir);
+    expect(files).not.toContain("admin-key.pem");
+    expect(files).not.toContain("admin-cert.pem");
   });
 
-  test("admin-key.pem exists with mode 0600", async ({ authDaemon }) => {
-    const stat = await fsp.stat(authDaemon.adminKeyPath);
-    const mode = stat.mode & 0o777;
-    expect(mode).toBe(0o600);
+  test("the admin key init returned is the admin certificate's key", async ({ authDaemon }) => {
+    const adminCert = new crypto.X509Certificate(await fsp.readFile(authDaemon.adminCertPath, "utf8"));
+    const adminKey = crypto.createPrivateKey(await fsp.readFile(authDaemon.adminKeyPath));
+    const fromKey = crypto.createPublicKey(adminKey).export({ type: "spki", format: "der" });
+    const fromCert = adminCert.publicKey.export({ type: "spki", format: "der" });
+    expect(Buffer.compare(fromKey, fromCert)).toBe(0);
   });
 
   test("admin-cert.pem is valid X.509 signed by the auto-generated CA", async ({

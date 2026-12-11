@@ -317,6 +317,11 @@ export interface SystemInitOptions {
   shares?: number;
   soPin?: string;
   userPin?: string;
+  /**
+   * Directory the admin identity init returns is saved to as
+   * admin-{cert,key}.pem; defaults to the daemon's data dir.
+   */
+  adminDir?: string;
 }
 
 /** What `qrdb init --output json` answered, with the admin credential on disk. */
@@ -386,9 +391,11 @@ export async function initSystem(daemon: HolderDaemon, opts: SystemInitOptions):
     writeFileSync(h.certPath, certPem);
   }
   // The sealed-daemon fixtures advertise <dataDir>/admin-{cert,key}.pem as
-  // the admin identity; init generated it, so it lands there.
-  const adminCertPath = join(daemon.dataDir, "admin-cert.pem");
-  const adminKeyPath = join(daemon.dataDir, "admin-key.pem");
+  // the admin identity; init generated it, so it lands there unless the
+  // caller names another directory.
+  const adminDir = opts.adminDir ?? daemon.dataDir;
+  const adminCertPath = join(adminDir, "admin-cert.pem");
+  const adminKeyPath = join(adminDir, "admin-key.pem");
   writeFileSync(adminCertPath, String(response["admin_cert_pem"] ?? ""), { mode: 0o600 });
   // admin_key_pem is bytes on the wire: encoding/json renders it base64.
   writeFileSync(adminKeyPath, Buffer.from(String(response["admin_key_pem"] ?? ""), "base64"), { mode: 0o600 });
