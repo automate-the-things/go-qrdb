@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -299,6 +300,60 @@ func TestReconcileAllTenants_OneTenantsFailureDoesNotStopThePass(t *testing.T) {
 	if len(report.Tenants) != 3 || report.Changed() {
 		t.Fatalf("tenants = %v, want system, good and nilreport unchanged", report.Tenants)
 	}
+}
+
+// TestReconcileAllTenants_ReportsASquattedBuiltInName: a tenant whose
+// tenant-agent name is held by a custom role under another id is listed in
+// Failed with the refusal, its own other built-ins and every other tenant
+// still converge, and the squatting role is left as it was (row #1877).
+func TestReconcileAllTenants_ReportsASquattedBuiltInName(t *testing.T) {
+	shared := newFakeKVStore()
+	resolver := &fakeResolver{shared: shared, tenants: map[string]kvstore.KVStore{}}
+	svc, err := NewRoutingService(resolver)
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
+
+	strandBuiltIn(t, shared, "acme", RoleNameAdmin)
+	squatter := seedSquattingRole(t, shared, "globex", RoleNameTenantAgent)
+
+	lister := listedTenants{infos: []tenant.TenantInfo{{ID: "globex"}, {ID: "acme"}}}
+	report, err := ReconcileAllTenants(context.Background(), svc, lister, allowAllGate)
+	if err != nil {
+		t.Fatalf("ReconcileAllTenants: %v", err)
+	}
+	if len(report.Failed) != 1 || report.Failed[0].TenantID != "globex" ||
+		!strings.Contains(report.Failed[0].Error, squatter.ID) {
+		t.Fatalf("failed = %+v, want globex refusing %s", report.Failed, squatter.ID)
+	}
+
+	var globex *ReconcileReport
+	for i := range report.Tenants {
+		if report.Tenants[i].TenantID == "globex" {
+			globex = &report.Tenants[i]
+		}
+	}
+	if globex == nil || len(globex.Failed) != 1 || globex.Failed[0].Name != RoleNameTenantAgent {
+		t.Fatalf("globex report = %+v, want its tenant-agent refusal", globex)
+	}
+	if r := resultFor(globex, RoleNameAdmin); r == nil || !r.Created {
+		t.Errorf("globex admin result = %+v, want Created despite the refusal", r)
+	}
+
+	for _, c := range []struct{ tenantID, name string }{
+		{"acme", RoleNameAdmin}, {"globex", RoleNameAdmin}, {"globex", RoleNameOperator},
+	} {
+		ctx := tenant.WithTenantID(context.Background(), c.tenantID)
+		got, err := svc.GetRoleByName(ctx, c.tenantID, c.name)
+		if err != nil {
+			t.Fatalf("GetRoleByName(%s, %s): %v", c.tenantID, c.name, err)
+		}
+		added, removed := permissionSetDiff(got.Permissions, canonicalPermissions(t, c.tenantID, c.name))
+		if len(added) != 0 || len(removed) != 0 {
+			t.Fatalf("%s/%s not converged: missing %v, extra %v", c.tenantID, c.name, added, removed)
+		}
+	}
+	assertSquatterUntouched(t, svc, "globex", squatter)
 }
 
 func TestReconcileAllTenants_ArgumentAndListErrors(t *testing.T) {

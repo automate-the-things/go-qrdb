@@ -232,6 +232,7 @@ var goldenOperatorPermissions = []permission.Permission{
 	permission.IndexQuery, permission.IndexScan,
 	permission.TSWrite, permission.TSWriteBatch,
 	permission.TSQuery, permission.TSAggregate,
+	permission.TSWritePoint, permission.TSRichQuery, permission.TSGetRetention, permission.TSListMetrics,
 	permission.VectorNamespaceCreate, permission.VectorNamespaceUpdate, permission.VectorNamespaceDelete,
 	permission.VectorNamespaceList, permission.VectorNamespaceInfo,
 	permission.VectorUpsert, permission.VectorGet, permission.VectorDelete,
@@ -413,6 +414,49 @@ func TestBuiltinRoleGrants_UserMatchesGoldenSet(t *testing.T) {
 // TestBuiltinRoleGrants_SOMatchesGoldenSet.
 func TestBuiltinRoleGrants_AuditorMatchesGoldenSet(t *testing.T) {
 	assertSameSet(t, "auditor", permission.RolePermissions(permission.RoleAuditor), goldenAuditorPermissions)
+}
+
+// goldenTenantAgentPermissions is the tenant-agent grant set of row #1877
+// slice 1: read the tenant's users, roles, permissions and audit; read and
+// write its data; slice 3 (ruling 1876, item 436) adds roles:assign and
+// roles:unassign, bounded to custom roles. No role create, update or delete.
+var goldenTenantAgentPermissions = []permission.Permission{
+	permission.UsersRead, permission.UsersList,
+	permission.RolesRead, permission.RolesList, permission.PermissionsList,
+	permission.GroupsRead, permission.GroupsList,
+	permission.RolesAssign, permission.RolesUnassign,
+	permission.AuditRead, permission.AuditQuery, permission.AuditStream,
+	permission.KVPut, permission.KVGet, permission.KVDelete,
+	permission.KVList, permission.KVExists, permission.KVRange,
+	permission.MVCCGetRevision, permission.MVCCGetAtRevision,
+	permission.MVCCRange, permission.MVCCCurrentRevision,
+	permission.TransactionExecute, permission.BatchExecute,
+	permission.DatabasesRead, permission.DatabasesList,
+	permission.WatchWatch, permission.WatchWatchPrefix,
+	permission.LeaseGrant, permission.LeaseRevoke, permission.LeaseKeepAlive,
+	permission.LeaseTTL, permission.LeaseList, permission.MVCCPutWithLease,
+	permission.IndexQuery, permission.IndexScan,
+	permission.TSWrite, permission.TSWriteBatch, permission.TSQuery, permission.TSAggregate,
+	permission.TSWritePoint, permission.TSRichQuery, permission.TSGetRetention, permission.TSListMetrics,
+	permission.VectorUpsert, permission.VectorGet, permission.VectorDelete,
+	permission.VectorBatchUpsert, permission.VectorBatchDelete, permission.VectorList,
+	permission.VectorUpdateMetadata, permission.VectorSearchSimilar,
+	permission.VectorSearchByMetadata, permission.VectorHybridSearch,
+	permission.VectorSearchByID,
+	permission.VectorNamespaceList, permission.VectorNamespaceInfo,
+	permission.VectorGetIndexStats, permission.VectorGetRebuildProg,
+	permission.VectorGetCompactProg,
+}
+
+func TestBuiltinRoleGrants_TenantAgentMatchesGoldenSet(t *testing.T) {
+	assertSameSet(t, "tenant-agent", permission.RolePermissions(permission.RoleTenantAgent), goldenTenantAgentPermissions)
+	for _, r := range BuiltInRoles("acme") {
+		if r.Name == RoleNameTenantAgent {
+			assertSameSet(t, "tenant-agent record", r.Permissions, goldenTenantAgentPermissions)
+			return
+		}
+	}
+	t.Fatal("BuiltInRoles(acme) has no tenant-agent record")
 }
 
 // TestBuiltInRoles_LateRegistrationLandsInDeclaredRole is the ordering-hazard

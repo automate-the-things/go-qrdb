@@ -139,6 +139,11 @@ type roleReconcileResultWire struct {
 type reconcileRolesWireResponse struct {
 	TenantID string                    `json:"tenantID"`
 	Roles    []roleReconcileResultWire `json:"roles,omitempty"`
+	// Failed lists the built-in roles the reconcile refused (a built-in
+	// name held under a non-canonical id). The single-tenant verb answers
+	// such a refusal with an error, so only the all-tenants verb's
+	// per-tenant entries carry it.
+	Failed []role.RoleReconcileFailure `json:"failed,omitempty"`
 }
 
 // reconcileRolesAllTenantsWireResponse is the JSON response for
@@ -422,6 +427,9 @@ func (s *Server) handleReconcileRoles(ctx context.Context, payload []byte) ([]by
 	}
 	report, err := s.roleSvc.ReconcileBuiltInRoles(ctx, req.TenantID)
 	if err != nil {
+		// Includes a built-in name held under a non-canonical id
+		// (role.BuiltInRoleIDConflictError): the other built-ins converged,
+		// but the verb answers the refusal, never success.
 		return nil, err
 	}
 
@@ -485,7 +493,7 @@ func reconcileReportToWire(report *role.ReconcileReport) reconcileRolesWireRespo
 	if report == nil {
 		return reconcileRolesWireResponse{}
 	}
-	out := reconcileRolesWireResponse{TenantID: report.TenantID}
+	out := reconcileRolesWireResponse{TenantID: report.TenantID, Failed: report.Failed}
 	out.Roles = make([]roleReconcileResultWire, len(report.Roles))
 	for i, r := range report.Roles {
 		out.Roles[i] = roleReconcileResultWire{
