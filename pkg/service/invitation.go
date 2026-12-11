@@ -513,25 +513,38 @@ func (s *InvitationService) RedeemInvitation(ctx context.Context, req *RedeemInv
 		return nil, &InvitationInvalidError{}
 	}
 
+	enrolled, err := s.bindCredential(ctx, req.TenantID, u, thumbprint, req.CSRPEM, verified, ev)
+	if err != nil {
+		return nil, err
+	}
+	s.recordActive(ctx, req.TenantID, u)
+	settleCertAuditOn(ctx, s.audit, ev, nil)
+	return enrolled, nil
+}
+
+// bindCredential sets a pending account's credential: it binds the verified
+// bring-your-own certificate when there is one, else issues a certificate
+// from the CSR, and activates the account with the binding. A failure
+// settles the gating audit record ev with it; success leaves ev to the
+// caller. RedeemInvitation and RegistrationService.Register share it, so
+// the credential rules of the two flows cannot drift apart.
+func (s *InvitationService) bindCredential(ctx context.Context, tenantID string, u *user.User, thumbprint string, csrPEM []byte, verified *certenroll.BYOC, ev audit.AuditEvent) (*EnrolledCertificate, error) {
 	if verified != nil {
 		if _, err := s.users.ActivateWithCertBinding(ctx, u.ID, thumbprint, verified.NotAfter.Unix()); err != nil {
 			bindErr := &CertBindingFailedError{Err: err}
 			settleCertAuditOn(ctx, s.audit, ev, bindErr)
 			return nil, bindErr
 		}
-		s.recordActive(ctx, req.TenantID, u)
-		settleCertAuditOn(ctx, s.audit, ev, nil)
 		return &EnrolledCertificate{
 			UserID:     u.ID,
 			Username:   u.Username,
-			TenantID:   req.TenantID,
+			TenantID:   tenantID,
 			CertPEM:    trustanchor.EncodePEM(verified.Certificate),
 			Thumbprint: thumbprint,
 			NotAfter:   verified.NotAfter,
 		}, nil
 	}
-
-	issued, err := certenroll.IssueFromCSR(ctx, s.certs, req.TenantID, u.Username, req.CSRPEM, s.maxCertTTL)
+	issued, err := certenroll.IssueFromCSR(ctx, s.certs, tenantID, u.Username, csrPEM, s.maxCertTTL)
 	if err != nil {
 		settleCertAuditOn(ctx, s.audit, ev, err)
 		return nil, err
@@ -541,12 +554,10 @@ func (s *InvitationService) RedeemInvitation(ctx context.Context, req *RedeemInv
 		settleCertAuditOn(ctx, s.audit, ev, bindErr)
 		return nil, bindErr
 	}
-	s.recordActive(ctx, req.TenantID, u)
-	settleCertAuditOn(ctx, s.audit, ev, nil)
 	return &EnrolledCertificate{
 		UserID:     u.ID,
 		Username:   u.Username,
-		TenantID:   req.TenantID,
+		TenantID:   tenantID,
 		CertPEM:    issued.CertPEM,
 		Serial:     issued.Serial,
 		Thumbprint: issued.Thumbprint,

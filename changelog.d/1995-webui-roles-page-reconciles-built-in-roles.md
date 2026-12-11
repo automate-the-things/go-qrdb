@@ -1,3 +1,0 @@
-Changed:
-
-- The roles page reconciles the built-in roles, in the browser and on the desktop (#1893). "Reconcile built-in roles" converges the tenant filter's tenant (or the caller's own) and "Reconcile in every tenant" runs the platform operator's pass; each runs behind a confirm step, shows the server's report (created and updated roles with the permissions added and removed, agreement, skipped and failed tenants, a partial-pass header) and reloads the role list. A refusal shows the server's message. The TypeScript SDK's `RoleClient` gains `reconcileBuiltIn(tenantId?)` and `reconcileBuiltInAllTenants()` on `RestClient` and `WailsClient`, and the desktop's `RoleBinding` gains `Reconcile` and `ReconcileAllTenants`.

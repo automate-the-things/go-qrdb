@@ -1,3 +1,0 @@
-Added:
-
-- **The web UI's tenant detail manages the tenant's delegation policies (#1896).** A Delegation Policies card lists, adds and deletes standing delegation policies in the browser and on the desktop (TypeScript SDK `certs.putDelegationPolicy`, `certs.listDelegationPolicies`, `certs.deleteDelegationPolicy`; desktop `CertBinding` methods). The API acts only on the caller's own tenant, so add and delete are offered only on a page the server proves to be the caller's own tenant (its trust-anchor list answers), proven again right before each write; rows of another tenant are never shown, and a refusal is shown as the server's reason, never as an empty list.

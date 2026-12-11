@@ -1,3 +1,0 @@
-Changed:
-
-- The database wizard enables etcd and the database page shows its endpoint (#1886). On a raft server the wizard offers a Raft backend, and for a raft-backend database on a binary with `qrdb_etcd` it asks for the etcd listen address (default `localhost:2379`) and optional advertised client URLs, sent as `protocol.etcd` at create. The database page labels a recorded etcd setting "configured" (it does not report whether a listener is running) and, when the server cannot serve etcd, shows "etcd: off" with the reason (standalone node, non-raft backend, etcd not compiled in) and no edit control. The TS SDK's `CapabilitiesResponse` gains `etcd`.

@@ -64,25 +64,6 @@ Reconciles `VERSION`, `CHANGELOG.md`'s newest released section and, when
 `RELEASE_TAG` is given, the tag itself. The same check `release-alpha`,
 `release.yml`'s `validate` job, and the Release Lockstep workflow all run.
 
-## `make changelog-assemble VERSION=X.Y.Z-alpha` / `make test-changelog-assemble`
-
-The release cut ([user.md](user.md#cutting-a-release) step 1). Moves every
-`changelog.d/` fragment and any `[Unreleased]` entry into a new
-`## [X.Y.Z-alpha] - <UTC date>` section, grouped Added, Changed, Deprecated,
-Removed, Fixed, Security; writes `VERSION`; deletes the fragments; runs
-`check-version-reconciled`. It refuses, writing nothing, on a malformed
-fragment, a version that already has a section, or a release with no entry.
-It never commits.
-
-## `make check-changelog-fragments [CHANGELOG_BASE=<ref>, default HEAD^1]` / `make test-changelog-fragments`
-
-Every `changelog.d/` fragment is well formed
-([changelog.d/README.md](../../changelog.d/README.md)), and the change
-`CHANGELOG_BASE...HEAD` adds no line to `CHANGELOG.md`'s `[Unreleased]`
-section. `CHANGELOG_BASE` defaults to `HEAD^1`, the parent the lint-gates
-checkout holds, so CI checks the change under test; `CHANGELOG_BASE=<ref>`
-checks another range and `CHANGELOG_BASE=` skips the `[Unreleased]` check.
-
 ## `make release-artifacts` / `make release-cross PLATFORM=<goos>/<goarch>`
 
 Build the release binaries into `dist/`: qrdbd and the headless qrdb CLI,

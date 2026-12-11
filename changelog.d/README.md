@@ -31,11 +31,11 @@ Changed:
 ## The checks
 
 - `make check-changelog-fragments` refuses a fragment with a bad name or
-  Section line, a symlinked fragment, and a change (`CHANGELOG_BASE...HEAD`)
-  that adds non-blank lines to `CHANGELOG.md`'s `[Unreleased]` section: add a
-  fragment instead. `CHANGELOG_BASE` defaults to `HEAD^1` (in CI's lint-gates,
-  the change under test); `CHANGELOG_BASE=<ref>` checks another range and
-  `CHANGELOG_BASE=` skips the `[Unreleased]` check. No change is exempt: the release cut leaves
+  Section line, a symlinked fragment, and a change (`BASE...HEAD`) that adds
+  non-blank lines to `CHANGELOG.md`'s `[Unreleased]` section: add a fragment
+  instead. `BASE` defaults to `HEAD^1` (in CI's lint-gates, the change under
+  test); `BASE=<ref>` checks another range and `BASE=` skips the
+  `[Unreleased]` check. No change is exempt: the release cut leaves
   `[Unreleased]` empty and adds its section below it.
 - `make changelog-assemble VERSION=x.y.z-alpha` is the release cut: it moves
   every fragment, and every entry still under `[Unreleased]`, into a new

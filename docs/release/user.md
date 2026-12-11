@@ -85,22 +85,6 @@ the pin; `make check-tool-versions` fails when ci.yml or the Makefile carries
 a second one. To hold a module below its latest release, put the reason in a `//`
 comment on its `require` line, or on the comment line directly above it.
 
-## Changelog entries
-
-A pull request does not edit `CHANGELOG.md`. It adds one fragment,
-`changelog.d/<number>-<slug>.md`, named after its issue or pull request
-number: the first line is `<Section>:`, one of `Added`, `Changed`,
-`Deprecated`, `Removed`, `Fixed` or `Security`, and the entry follows as
-Markdown list items. A pull request with no user-visible change adds none.
-[changelog.d/README.md](../../changelog.d/README.md) carries the rule and an
-example. Two pull requests never touch the same line, so their notes never
-conflict.
-
-`make check-changelog-fragments` fails on a malformed fragment and on a
-change that adds a line to the `[Unreleased]` section; `make lint-gates` runs
-it. `CHANGELOG_BASE` defaults to `HEAD^1`, `CHANGELOG_BASE=<ref>` checks
-another range and `CHANGELOG_BASE=` skips the `[Unreleased]` check.
-
 ## Cutting a release
 
 1. **Prepare it as a change.** On a branch from `main`, run `make
