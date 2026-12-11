@@ -36,6 +36,7 @@ import {
   supervise,
   type Supervised,
 } from "./daemon-helpers.ts";
+import { initSystem } from "./officer-bootstrap.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -276,7 +277,11 @@ export type SealedDaemonFixtures = {
   sealedDaemon: SealedDaemonInfo;
   shamirDaemon: SealedDaemonInfo;
   authShamirDaemon: SealedDaemonInfo;
+  initializedDaemon: SealedDaemonInfo;
 };
+
+/** The secret initializedDaemon's system barrier is initialized with. */
+export const INITIALIZED_DAEMON_PASSPHRASE = "initialized-daemon-e2e-secret";
 
 // ---------------------------------------------------------------------------
 // Internal state per fixture instance
@@ -328,6 +333,19 @@ function makeSealedInfo(
 // ---------------------------------------------------------------------------
 
 export const test = base.extend<SealedDaemonFixtures>({
+  /**
+   * initializedDaemon: sealedDaemon after `qrdb init` (passphrase), unsealed
+   * and serving. Tenant onboarding (POST /v1/tenants) exists only on a node
+   * with a barrier: the certificate provider that signs a tenant's first
+   * admin is built only when the node has a barrier registry
+   * (pkg/server/lifecycle/lifecycle.go BuildServices, and
+   * buildEnrollmentServices: "A node without a certificate provider gets
+   * neither service"), so tenant specs run here.
+   */
+  initializedDaemon: async ({ sealedDaemon }, use) => {
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: INITIALIZED_DAEMON_PASSPHRASE });
+    await use(sealedDaemon);
+  },
   /**
    * sealedDaemon: passphrase barrier, fresh per-test data dir.
    * The barrier is enabled but not yet initialized — tests call

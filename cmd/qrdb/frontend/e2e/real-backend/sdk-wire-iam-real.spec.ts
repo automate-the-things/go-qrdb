@@ -331,6 +331,7 @@ test.describe("SDK IAM wire (real daemon)", () => {
       maxVectorDims: 1024,
       maxTsMetrics: 1025,
       systemBarrierQuota: 1026,
+      maxSqliteDatabases: 1027,
     };
     const entitlements = {
       allowedIsolationModes: ["prefix", "barrier"],
