@@ -57,8 +57,18 @@ func newDBObjstoreFixture(t *testing.T, enc *atrest.Encryptor) *dbObjstoreFixtur
 	nodeDir := t.TempDir()
 	return &dbObjstoreFixture{
 		nodeDir: nodeDir,
-		opener:  NewDatabaseObjstoreOpener(nodeDir, qrdbconfig.StorageConfig{}, func() *atrest.Encryptor { return enc }),
+		opener: NewDatabaseObjstoreOpener(nodeDir, qrdbconfig.StorageConfig{}, func() *atrest.Encryptor { return enc },
+			nodeKeyTenantEncryptor(nodeDir)),
 	}
+}
+
+// nodeKeyTenantEncryptor resolves every tenant to the node key, the
+// placement of a tenant that is not barrier-bound; a barrier lookup fails.
+func nodeKeyTenantEncryptor(nodeDir string) DatabaseObjstoreOption {
+	isolation := func(context.Context, string) (tenant.IsolationType, error) { return tenant.IsolationPrefix, nil }
+	return WithObjstoreTenantEncryptor(NewObjstoreTenantEncryptor(nodeDir, isolation, func(string) (*seal.TenantBarrier, error) {
+		return nil, errors.New("a node-key tenant's barrier was looked up")
+	}))
 }
 
 func (f *dbObjstoreFixture) bucketDir() string { return filepath.Join(f.nodeDir, "objstore") }
@@ -446,7 +456,8 @@ func TestDatabaseObjstore_ForeignBucketRefused(t *testing.T) {
 func TestDatabaseObjstore_ArchiveTierRefused(t *testing.T) {
 	cfg := qrdbconfig.StorageConfig{}
 	cfg.Objstore.Provider = "glacier"
-	o := NewDatabaseObjstoreOpener(t.TempDir(), cfg, nil)
+	nodeDir := t.TempDir()
+	o := NewDatabaseObjstoreOpener(nodeDir, cfg, nil, nodeKeyTenantEncryptor(nodeDir))
 	_, err := o.Open(dbObjstoreStore(t, dbObjstoreName))
 	var archive *objstore.ArchiveTierUnsupportedError
 	if !errors.As(err, &archive) {
@@ -722,7 +733,7 @@ func TestDatabaseObjstore_BarrierTenantSealedUnderTenantKey(t *testing.T) {
 	s := dbObjstoreStore(t, dbObjstoreName)
 	writeDBObjstore(t, openDBObjstore(t, tenantOpener, s), n)
 
-	// The node key alone (f.opener has no tenant resolver) cannot read it.
+	// The node key alone (f.opener places the tenant on it) cannot read it.
 	if stg, err := f.opener.Open(s); err == nil {
 		v, getErr := stg.Get(objstoreLSMKey(0))
 		_ = stg.Close()
