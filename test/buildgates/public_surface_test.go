@@ -116,6 +116,10 @@ var restPublicAllowlist = map[string]struct{}{
 	"POST /v1/enroll/join":         {}, // SPKI/Direct cluster join: the joiner has no credentials yet.
 	"POST /v1/cluster/keydelivery": {}, // cluster peer plane: self-authorized by node cert + placement table.
 	"GET /v1/cluster/nodekey":      {}, // cluster peer plane: self-authorized by node cert + placement table.
+	// Account creation by a caller with no credential yet, only in a tenant
+	// whose effective registration mode is open, never the system tenant
+	// (row 1861, ruling 1873 item 461).
+	"POST /v1/registrations": {},
 }
 
 // TestPublicSurface_REST_ExactAllowlist scans pkg/api/rest/server.go for
@@ -250,6 +254,10 @@ var quicMethodConstPattern = regexp.MustCompile(`(method[A-Za-z0-9_]*)\s*=\s*"([
 var quicPublicAllowlist = map[string]struct{}{
 	"admin.Health":      {}, // liveness probes reach it without a client cert, as on REST/gRPC/unix.
 	"invitation.Redeem": {}, // the one frame method with no registered permission at all.
+	// Account creation by a caller with no credential yet, only in a tenant
+	// whose effective registration mode is open, never the system tenant
+	// (row 1861, ruling 1873 item 461).
+	"user.Register": {},
 }
 
 // quicHandlePublicVerbPattern matches `s.handlePublicVerb(cond, publicverbs.VerbXxx, h)`.
@@ -413,6 +421,10 @@ const (
 var grpcUnixPublicAllowlist = map[string]struct{}{
 	"Health":           {}, // liveness probes reach it without a client cert (qrdb.proto identity:public).
 	"RedeemInvitation": {}, // an invited user holds no credential yet.
+	// Account creation by a caller with no credential yet, only in a tenant
+	// whose effective registration mode is open, never the system tenant
+	// (row 1861, ruling 1873 item 461).
+	"Register": {},
 }
 
 // grpcUnixVerbTablePublicPattern matches the

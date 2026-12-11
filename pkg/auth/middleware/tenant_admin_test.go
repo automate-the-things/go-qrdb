@@ -102,6 +102,26 @@ func TestAuthorizeTenantUpdate_DescriptiveFieldsNeedTenantsUpdateOnTheTarget(t *
 	}
 }
 
+func TestAuthorizeTenantUpdate_RegistrationModeNeedsTenantsSetRegistration(t *testing.T) {
+	m := builtInMiddleware(t)
+	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationModeOpen}
+	admin := as(authtest.AdminIdentity("acme", "acme-admin"))
+	// Self-scoped: the tenant admin sets its own tenant's mode...
+	if err := m.AuthorizeTenantUpdate(admin, "acme", patch); err != nil {
+		t.Fatalf("acme admin setting acme's registration mode = %v, want nil", err)
+	}
+	// ...and no other tenant's.
+	err := m.AuthorizeTenantUpdate(admin, "globex", patch)
+	var denied *rbac.PermissionDeniedError
+	if !errors.As(err, &denied) || denied.Resource+":"+denied.Action != permission.TenantsSetRegistration.String() {
+		t.Fatalf("acme admin setting globex's registration mode = %v, want a tenants:set_registration denial", err)
+	}
+	// The system admin holds the :cross form.
+	if err := m.AuthorizeTenantUpdate(as(authtest.AdminIdentity(tenantid.System, "root")), "acme", patch); err != nil {
+		t.Fatalf("system admin setting acme's registration mode = %v, want nil", err)
+	}
+}
+
 func TestAuthorizeTenantUpdate_SystemAdminMayChangeIsolation(t *testing.T) {
 	m := builtInMiddleware(t)
 	ctx := as(authtest.AdminIdentity(tenantid.System, "root"))

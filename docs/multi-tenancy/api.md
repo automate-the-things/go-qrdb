@@ -541,7 +541,7 @@ leaks to a caller with no access to the tier.
 | List with a `status` filter against a server older than the filter, which dropped it and answered a tenant of another status | client-side, no wire status (the server answered 200 / `OK`) | `*transport.CapabilityUnsupportedError` (`server ignored the tenant list status filter ...; upgrade the server`) from the Go SDK's network transports and the CLI; no tenants returned |
 | Update with a `status` that is not `active`, `suspended` or `disabled` | 400 | `INVALID_ARGUMENT` — `*InvalidStatusError` listing the allowed values; nothing written |
 | Update with a `status` the tenant cannot move to from its current one (`disabled` → `suspended`) | 409 | `FAILED_PRECONDITION` — `*StatusTransitionError`; nothing written |
-| Any request by a principal of a suspended or disabled tenant | 403 | `PERMISSION_DENIED` — `*middleware.TenantNotActiveError`, classed as a disabled account |
+| Any request by a principal of a suspended, disabled or provisioning tenant | 403 | `PERMISSION_DENIED` — `*middleware.TenantNotActiveError`, classed as a disabled account |
 | Missing permission | 403 | `PERMISSION_DENIED` |
 | A tenant's Admin naming another tenant, or setting its own plan or status | 403 | `PERMISSION_DENIED` |
 | Tenant id containing `/`, `\`, a control byte, or `.`/`..` | 400 | `INVALID_ARGUMENT` — `*InvalidTenantIDCharError` / `*InvalidTenantIDError` |

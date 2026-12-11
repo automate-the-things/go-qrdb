@@ -586,6 +586,10 @@ func TestClassify_OnboardingRows(t *testing.T) {
 		{"invitation field", &service.InvitationFieldError{Field: "token", Reason: "is required"}, InvalidArgument},
 		{"invitation key in use", &service.InvitationKeyInUseError{}, AlreadyExists},
 		{"invitation account active", &service.InvitationAccountActiveError{Username: "bob"}, FailedPrecondition},
+		{"registration closed", service.ErrRegistrationClosed, PermissionDenied},
+		{"registration denied", &service.RegistrationDeniedError{Err: errors.New("captcha")}, PermissionDenied},
+		{"registration mode invalid", tenant.ErrInvalidRegistrationMode, InvalidArgument},
+		{"registration open on system tenant", tenant.ErrSystemTenantRegistrationOpen, InvalidArgument},
 		{"account not pending", &user.AccountNotPendingError{ID: 1, Lifecycle: string(user.LifecycleActive)}, FailedPrecondition},
 		{"account not active", fmt.Errorf("record login: %w", &user.AccountNotActiveError{ID: 1, Lifecycle: user.LifecycleSuspended}), FailedPrecondition},
 	} {

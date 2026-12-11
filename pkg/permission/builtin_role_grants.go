@@ -94,7 +94,7 @@ func registerSOGrants() {
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant management
 		TenantsCreate, TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList,
+		TenantsDelete, TenantsList, TenantsSetRegistration,
 		TenantsSetIsolation, TenantsSetEntitlements, TenantsSetStatus,
 		// Key lifecycle (infrastructure keys — delete any key; create infra keys)
 		KeysCreate, KeysDelete, KeysList, KeysGet,
@@ -196,7 +196,7 @@ func registerAdminGrants() {
 		CeremonyStatus,
 		// Tenant management (self-scope: act on own tenant)
 		TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList,
+		TenantsDelete, TenantsList, TenantsSetRegistration,
 		// Per-tenant barrier management (tenant-only scope: a tenant admin
 		// may init/unseal/seal their OWN tenant's barrier and read its
 		// status; the system tenant is structurally denied these by the
@@ -312,6 +312,7 @@ func registerAdminGrants() {
 		// Tenant-qualified operator access to another tenant's identity
 		// records (tenant_identity.go), gated by that tenant's policy.
 		UsersReadTenant, UsersWriteTenant, RolesReadTenant, RolesWriteTenant,
+		TenantsSetRegistrationCross,
 		// Cross-scope read of another tenant's roles and users (#1768) —
 		// read and list only, like the tenants:*:cross reads above.
 		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,

@@ -33,7 +33,7 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 | `KV` | `Range` | `MVCCKVService.Range` / `GetRevision` | `kv:range` |
 | `KV` | `Put` | `MVCCKVService.PutWithLease` | `kv:put` |
 | `KV` | `DeleteRange` | `MVCCKVService.Delete` | `kv:delete` |
-| `KV` | `Txn` | compares through `MVCCKVService.GetRevision`, then the chosen branch's ops as above; `Unimplemented` when the database has no `TransactionService` | `transaction:execute` |
+| `KV` | `Txn` | compares through `MVCCKVService.GetRevision`, then the chosen branch's ops as above, as separate operations, with an absent key failing every compare, until the SPEC row etcd-txn makes the `Txn` one atomic entry; `Unimplemented` when the database has no `TransactionService` | `transaction:execute` |
 | `KV` | `Compact` | `MVCCKVService.Compact` (this database only) | `mvcc:compact` |
 | `Watch` | `Watch` | `WatchService.Watch` / `WatchPrefix` | `watch:watch_prefix` |
 | `Lease` | `LeaseGrant` | `LeaseService.Grant` | `lease:grant` |
@@ -46,8 +46,9 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 | `Maintenance` | `Alarm` | — | `admin:status`; returns no alarms |
 | every other RPC — `KV.RangeStream`, `Auth.*`, member changes, `Defragment`, `Snapshot`, `Hash`, `HashKV`, `MoveLeader`, `Downgrade` | | — | **refused** with `PERMISSION_DENIED` (`etcd.MethodNotAllowedError`) before any handler runs |
 
-A long range read uses `Range` with `RangeRequest.limit` and the returned
-`more` flag.
+A long range read pages with `Range` and `RangeRequest.limit`, continuing from
+the last key returned. The `more` flag is served by the SPEC row
+etcd-range-delete.
 
 ## Key namespacing
 
@@ -80,31 +81,21 @@ on the shared shard.
 
 ## Kubernetes
 
-Point `kube-apiserver` at QRDB's etcd endpoint to use QRDB as the Kubernetes backing store:
+`kube-apiserver` as a client of this listener is the goal of the SPEC rows
+etcd-txn, etcd-range-delete, etcd-watch, etcd-status and
+etcd-kubernetes-conformance ([SPEC.md](../SPEC.md)). It is supported once
+etcd-kubernetes-conformance passes. What is tested now: the RPC mapping above,
+by unit tests, and the compacted-revision errors of `Watch`, by tests that
+drive the listener with the upstream etcd client (`clientv3`). No test runs
+`kube-apiserver` against the listener.
 
-```bash
-kube-apiserver \
-  --etcd-servers=https://node1:2379,https://node2:2379,https://node3:2379 \
-  --etcd-cafile=/etc/kubernetes/pki/etcd/ca.pem \
-  --etcd-certfile=/etc/kubernetes/pki/etcd/client.pem \
-  --etcd-keyfile=/etc/kubernetes/pki/etcd/client-key.pem
-```
-
-**Requirements:**
+**Requirements for any etcd client:**
 
 - The database needs only `etcd.enabled: true`. Any backend serves it: the listener resolves the database through the service registry.
 - The node must run in mode `raft`: the etcd listener is a raft-only surface (`capabilities.Etcd`), and a standalone node's listener refuses to start (`service.CapabilityUnsupportedError`, "requires mode: raft").
-- `raft.sm_type` must be `mvcc` (Kubernetes requires MVCC semantics: revisions, watches, leases, transactions); on any other state machine the listener refuses to start (`etcd.RevisionHistoryRequiredError`).
-- mTLS must be enabled with certificates signed by the same CA as the `kube-apiserver` client certificate.
-- The RBAC role assigned to the Kubernetes client certificate must include `kv:range`, `kv:put`, `kv:delete`, `transaction:execute`, `watch:watch_prefix`, `admin:status` and `lease:*` permissions, and must be issued to a user of the tenant that owns the database. Add `mvcc:compact` if the client compacts (`kube-apiserver` does): it compacts that database's history only.
-
-**Supported Kubernetes operations:**
-
-- Pod, Service, ConfigMap, Secret, and all resource CRUD via etcd `KV.Put`/`KV.Range`/`KV.DeleteRange`
-- Resource versioning via MVCC revisions (`KV.Txn` with `ModRevision` compares)
-- Watch-based controllers via `Watch.Watch` with prefix matching
-- Leader election via `Lease.LeaseGrant` + `KV.Txn` (compare-and-swap)
-- Compaction via `KV.Compact` (triggered by `kube-apiserver` periodically)
+- `raft.sm_type` must be `mvcc` (the etcd API needs revisions, watches, leases and transactions); on any other state machine the listener refuses to start (`etcd.RevisionHistoryRequiredError`).
+- mTLS must be enabled with client certificates signed by the CA the node trusts.
+- The RBAC role assigned to the client certificate must include the permission of every RPC the client calls ([RPC coverage](#rpc-coverage)), and must be issued to a user of the tenant that owns the database. Add `mvcc:compact` if the client compacts: it compacts that database's history only.
 
 ## Errors
 

@@ -18,6 +18,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -229,7 +230,8 @@ func TestStopEtcd_Active(t *testing.T) {
 
 // An etcd configuration update drives the listener: enabling starts it,
 // enabling again replaces it (never two listeners for one database), and
-// disabling stops it, so its address refuses connections.
+// disabling stops it, so no listener holding this fixture's certificate
+// answers on its address any more.
 func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	f := newEtcdScopeFixture(t, true)
 	t.Cleanup(func() { f.srv.StopEtcd("acme", "app") })
@@ -241,6 +243,7 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	if first == "" {
 		t.Fatal("EtcdAddr after enabling = \"\", want a bound address")
 	}
+	assertEtcdAddrServing(t, f.clientTLS, first)
 
 	if err := f.srv.applyEtcdConfig("acme", "app", etcdListenCfg); err != nil {
 		t.Fatalf("applyEtcdConfig(enabled again): %v", err)
@@ -249,8 +252,9 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	if second == "" {
 		t.Fatal("EtcdAddr after re-enabling = \"\", want a bound address")
 	}
+	assertEtcdAddrServing(t, f.clientTLS, second)
 	if second != first {
-		assertEtcdAddrRefused(t, first)
+		assertEtcdAddrRefused(t, f.clientTLS, first)
 	}
 
 	if err := f.srv.applyEtcdConfig("acme", "app", &database.EtcdConfig{Enabled: false, ListenAddr: "127.0.0.1:0"}); err != nil {
@@ -259,7 +263,7 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	if got := f.srv.EtcdAddr("acme", "app"); got != "" {
 		t.Fatalf("EtcdAddr after disabling = %q, want none", got)
 	}
-	assertEtcdAddrRefused(t, second)
+	assertEtcdAddrRefused(t, f.clientTLS, second)
 
 	// Disabling a database with no listener is a no-op.
 	if err := f.srv.applyEtcdConfig("acme", "app", nil); err != nil {
@@ -267,12 +271,37 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	}
 }
 
-func assertEtcdAddrRefused(t *testing.T, addr string) {
+// etcdListenerServes reports whether addr is served by an etcd listener of
+// this fixture: one that completes a TLS handshake verified against the
+// fixture's own freshly generated CA. A stopped listener's port can be bound
+// again at once by another test in the package; that listener holds another
+// key, so its handshake fails verification and it is not mistaken for ours.
+func etcdListenerServes(t *testing.T, clientTLS *tls.Config, addr string) (bool, error) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-	if err == nil {
-		_ = conn.Close()
-		t.Fatalf("dial %s succeeded, want the stopped listener to refuse it", addr)
+	cfg := clientTLS.Clone()
+	cfg.NextProtos = []string{"h2"}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", addr, cfg)
+	if err != nil {
+		return false, err
+	}
+	_ = conn.Close()
+	return true, nil
+}
+
+// assertEtcdAddrServing proves the probe recognises a live listener of this
+// fixture, so a later "not serving" result means the listener stopped.
+func assertEtcdAddrServing(t *testing.T, clientTLS *tls.Config, addr string) {
+	t.Helper()
+	if ok, err := etcdListenerServes(t, clientTLS, addr); !ok {
+		t.Fatalf("TLS handshake with the live etcd listener %s failed: %v", addr, err)
+	}
+}
+
+// assertEtcdAddrRefused fails if this fixture's etcd listener still serves addr.
+func assertEtcdAddrRefused(t *testing.T, clientTLS *tls.Config, addr string) {
+	t.Helper()
+	if ok, _ := etcdListenerServes(t, clientTLS, addr); ok {
+		t.Fatalf("etcd listener %s still completes a TLS handshake with this fixture's certificate, want it stopped", addr)
 	}
 }
 

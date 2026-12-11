@@ -375,10 +375,10 @@ func TestSetClusterIsolationPolicy_StoreFaults(t *testing.T) {
 		s.getErr[clusterIsolationPolicyKey] = boom
 		_, err := getClusterIsolationPolicy(ctx, s)
 		storeErrorOp(t, err, "cluster-isolation-policy-get")
-		storeErrorOp(t, setClusterIsolationPolicy(ctx, s, ClusterIsolationPolicyStrict), "cluster-isolation-policy-get")
+		storeErrorOp(t, setClusterIsolationPolicy(ctx, s, isolationFloorGate{}, ClusterIsolationPolicyStrict), "cluster-isolation-policy-get")
 	})
 	t.Run("fenced on a non-batching backend", func(t *testing.T) {
-		err := setClusterIsolationPolicy(fenced, policyOnlyBackend{seal.NewMemoryBackend()}, ClusterIsolationPolicyStrict)
+		err := setClusterIsolationPolicy(fenced, policyOnlyBackend{seal.NewMemoryBackend()}, isolationFloorGate{}, ClusterIsolationPolicyStrict)
 		if !errors.Is(err, ErrTighteningNotAtomic) {
 			t.Fatalf("err = %v, want ErrTighteningNotAtomic", err)
 		}
@@ -386,14 +386,14 @@ func TestSetClusterIsolationPolicy_StoreFaults(t *testing.T) {
 	t.Run("fenced batch error", func(t *testing.T) {
 		s := newFaultyStore()
 		s.putAllErr = boom
-		storeErrorOp(t, setClusterIsolationPolicy(fenced, s, ClusterIsolationPolicyStrict), "cluster-isolation-policy-swap")
+		storeErrorOp(t, setClusterIsolationPolicy(fenced, s, isolationFloorGate{}, ClusterIsolationPolicyStrict), "cluster-isolation-policy-swap")
 	})
 	t.Run("fenced lost race with marker standing", func(t *testing.T) {
 		s := newFaultyStore()
 		_ = s.Put(ctx, markerKey, guard.Value)
 		s.putAllMiss = true
 		var ce *IsolationPolicyChangeError
-		if err := setClusterIsolationPolicy(fenced, s, ClusterIsolationPolicyStrict); !errors.As(err, &ce) {
+		if err := setClusterIsolationPolicy(fenced, s, isolationFloorGate{}, ClusterIsolationPolicyStrict); !errors.As(err, &ce) {
 			t.Fatalf("err = %v, want *IsolationPolicyChangeError", err)
 		}
 		if _, err := s.MemoryBackend.Get(ctx, clusterIsolationPolicyKey); err == nil {
@@ -401,7 +401,7 @@ func TestSetClusterIsolationPolicy_StoreFaults(t *testing.T) {
 		}
 	})
 	t.Run("fenced with the marker gone", func(t *testing.T) {
-		err := setClusterIsolationPolicy(fenced, newFaultyStore(), ClusterIsolationPolicyStrict)
+		err := setClusterIsolationPolicy(fenced, newFaultyStore(), isolationFloorGate{}, ClusterIsolationPolicyStrict)
 		if !errors.Is(err, ErrTighteningLeaseExpired) {
 			t.Fatalf("err = %v, want ErrTighteningLeaseExpired", err)
 		}
@@ -409,7 +409,7 @@ func TestSetClusterIsolationPolicy_StoreFaults(t *testing.T) {
 	t.Run("fenced commit", func(t *testing.T) {
 		s := newFaultyStore()
 		_ = s.Put(ctx, markerKey, guard.Value)
-		if err := setClusterIsolationPolicy(fenced, s, ClusterIsolationPolicyStrict); err != nil {
+		if err := setClusterIsolationPolicy(fenced, s, isolationFloorGate{}, ClusterIsolationPolicyStrict); err != nil {
 			t.Fatalf("err = %v", err)
 		}
 		if got, _ := s.Get(ctx, clusterIsolationPolicyKey); string(got) != string(ClusterIsolationPolicyStrict) {
@@ -419,13 +419,13 @@ func TestSetClusterIsolationPolicy_StoreFaults(t *testing.T) {
 	t.Run("first write error", func(t *testing.T) {
 		s := newFaultyStore()
 		s.putIfAbsentErr = boom
-		storeErrorOp(t, setClusterIsolationPolicy(ctx, s, ClusterIsolationPolicyStrict), "cluster-isolation-policy-put")
+		storeErrorOp(t, setClusterIsolationPolicy(ctx, s, isolationFloorGate{}, ClusterIsolationPolicyStrict), "cluster-isolation-policy-put")
 	})
 	t.Run("compare-and-swap error", func(t *testing.T) {
 		s := newFaultyStore()
 		_ = s.Put(ctx, clusterIsolationPolicyKey, []byte(ClusterIsolationPolicyOperatorAccess))
 		s.casErr = boom
-		storeErrorOp(t, setClusterIsolationPolicy(ctx, s, ClusterIsolationPolicyStrict), "cluster-isolation-policy-swap")
+		storeErrorOp(t, setClusterIsolationPolicy(ctx, s, isolationFloorGate{}, ClusterIsolationPolicyStrict), "cluster-isolation-policy-swap")
 	})
 }
 

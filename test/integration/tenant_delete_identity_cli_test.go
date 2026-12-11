@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -274,7 +275,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	client := n.Client()
 
 	const tenantID, tenantName = "tdi-embedded", "Identity Teardown Embedded"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationPrefix); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, tenantID, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	tenantCtx := tenant.WithTenantID(context.Background(), tenantID)
@@ -370,7 +371,7 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 	ownView(tenantCtx, tenantID, true, false)
 
 	again := tenantID + "-again"
-	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationPrefix); err != nil {
+	if _, err := svc.Tenant.CreateTenant(sysCtx, again, tenantName, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("re-CreateTenant: %v", err)
 	}
 	check(again, false)

@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // ---------------------------------------------------------------------------
@@ -812,7 +813,7 @@ func (e *extMockQUICTenantService) TenantBarrierShareClaimComplete(ctx context.C
 // Delegation pass-through for all other TenantServicer methods.
 
 func (e *extMockQUICTenantService) CreateTenant(ctx context.Context, id, name string, iso tenant.IsolationType, _ ...tenant.CreateTenantOption) (*tenant.TenantInfo, error) {
-	return e.mockTenantService.CreateTenant(ctx, id, name, iso)
+	return e.mockTenantService.CreateTenant(ctx, id, name, iso, tenanttest.FirstAdmin())
 }
 func (e *extMockQUICTenantService) GetTenant(ctx context.Context, id string) (*tenant.TenantInfo, error) {
 	return e.mockTenantService.GetTenant(ctx, id)

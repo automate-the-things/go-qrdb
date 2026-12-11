@@ -24,11 +24,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // floorTenant is the part of the real tenant service the start order uses.
@@ -247,4 +252,107 @@ func TestPreBootOrder_UnsupportedFeatureAbortsStart(t *testing.T) {
 	var unsupported *featuregate.UnsupportedFeatureError
 	require.ErrorAs(t, err, &unsupported)
 	require.Empty(t, rec.recorded())
+}
+
+// gateHost is a clustered host whose feature gate is a real featuregate.Gate:
+// not the standalone *backend.LocalBackend, so the services built on it gate
+// the isolation floor on the cluster's activations.
+type gateHost struct {
+	*backend.LocalBackend
+	gate *featuregate.Gate
+}
+
+func (h gateHost) FeatureEnabled(shardID uint64, f feature.Feature) bool {
+	return h.gate.Enabled(shardID, f)
+}
+
+// outcomeTenant records each floor write's result and whether the
+// isolation-floor features were active at it.
+type outcomeTenant struct {
+	floorTenant
+	gate *featuregate.Gate
+
+	mu       sync.Mutex
+	outcomes []floorOutcome
+}
+
+type floorOutcome struct {
+	activated bool
+	err       error
+}
+
+func (o *outcomeTenant) SetClusterIsolationPolicy(ctx context.Context, next tenant.ClusterIsolationPolicy) error {
+	activated := true
+	for _, f := range lifecycle.IsolationFloorFeatures() {
+		activated = activated && o.gate.Activated(f)
+	}
+	err := o.floorTenant.SetClusterIsolationPolicy(ctx, next)
+	o.mu.Lock()
+	o.outcomes = append(o.outcomes, floorOutcome{activated: activated, err: err})
+	o.mu.Unlock()
+	return err
+}
+
+func (o *outcomeTenant) recorded() []floorOutcome {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]floorOutcome(nil), o.outcomes...)
+}
+
+// The tenant service lifecycle.BuildServices builds on a clustered host
+// carries the real isolation-floor gate: the FIPS floor write is refused
+// with *feature.NotActiveError while guarded-writes is inactive, retried, and
+// lands once the gate, started late, activates it. The node does not
+// advertise, so the start order does not wait on the gate first: the
+// setter's own gate is what holds the write.
+func TestPreBootOrder_FIPSFloorRefusedUntilActivation(t *testing.T) {
+	ctx := context.Background()
+	g := refreshingGate(t)
+	local := backend.NewLocalBackend(engine.NewKVEngine(memory.NewStorage()))
+	t.Cleanup(func() { _ = local.Close() })
+	hub := watch.NewHub()
+	t.Cleanup(hub.Close)
+	node, err := lifecycle.BuildServices(ctx, lifecycle.Infra{
+		Host:     gateHost{LocalBackend: local, gate: g},
+		WatchHub: hub,
+		DataDir:  t.TempDir(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = node.Stop(context.Background()) })
+	ft, ok := node.Tenant.(floorTenant)
+	require.True(t, ok, "the built tenant service %T sets the cluster floor", node.Tenant)
+	rec := &outcomeTenant{floorTenant: ft, gate: g}
+
+	started := make(chan error, 1)
+	go func() {
+		time.Sleep(600 * time.Millisecond)
+		_, _, err := startFeatureGate(context.Background(), g, gateServices(map[string][]byte{}), nil, nil)
+		started <- err
+	}()
+
+	_, err = runOrder(t, preBootOrder{gate: g, advertising: false, tenant: rec, fips: true, wait: 10 * time.Second})
+	require.NoError(t, err)
+	select {
+	case err := <-started:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the feature gate did not start")
+	}
+	got, err := rec.ClusterIsolationPolicy(ctx)
+	require.NoError(t, err)
+	require.Equal(t, tenant.ClusterIsolationPolicyStrict, got)
+
+	outcomes := rec.recorded()
+	require.GreaterOrEqual(t, len(outcomes), 2, "the write was not refused before activation")
+	first := outcomes[0]
+	require.False(t, first.activated)
+	var notActive *feature.NotActiveError
+	require.ErrorAs(t, first.err, &notActive)
+	require.Equal(t, featuregate.GuardedWrites, notActive.Feature)
+	for _, o := range outcomes {
+		if o.err == nil {
+			require.True(t, o.activated, "the floor was written before the features activated")
+		}
+	}
+	require.NoError(t, outcomes[len(outcomes)-1].err)
 }

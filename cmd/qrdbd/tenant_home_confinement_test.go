@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
@@ -139,7 +140,7 @@ func newHomeFixture(t *testing.T, tc homedTenant) *homeFixture {
 	if tc.policy != "" {
 		opts = append(opts, tenant.WithIsolationPolicy(tc.policy))
 	}
-	if _, err := svc.CreateTenant(ctx, tc.id, tc.name, tc.isolation, opts...); err != nil {
+	if _, err := svc.CreateTenant(ctx, tc.id, tc.name, tc.isolation, append(opts, tenanttest.FirstAdmin())...); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", tc.name, err)
 	}
 	if err := reg.InitializeTenant(ctx, tc.id, seal.Credentials{}); err != nil {

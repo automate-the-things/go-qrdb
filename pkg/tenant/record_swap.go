@@ -159,6 +159,7 @@ func updateTenantRecord(ctx context.Context, u tenantRecordUpdater, swapper tena
 			info.Name = patch.Name
 		}
 		applyDescriptive(info, patch)
+		applyRegistrationMode(info, patch.RegistrationMode)
 		return u.beginStatusChange(ctx, tenantID, fromStatus, info.Status)
 	})
 }

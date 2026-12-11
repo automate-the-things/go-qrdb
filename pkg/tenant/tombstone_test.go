@@ -81,7 +81,7 @@ func TestTombstone_DeletedTenantIsNotListed(t *testing.T) {
 	ctx := context.Background()
 
 	for _, id := range []string{"acme", "globex"} {
-		if _, err := svc.CreateTenant(ctx, id, id, IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, id, IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
@@ -105,7 +105,7 @@ func TestTombstone_RecordsWhatTheTenantWas(t *testing.T) {
 	svc, _ := newTestServiceWithStore(t, store)
 	ctx := context.Background()
 
-	created, err := svc.CreateTenant(ctx, "acme", "Acme Corp", IsolationPrefix)
+	created, err := svc.CreateTenant(ctx, "acme", "Acme Corp", IsolationPrefix, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestTombstone_CorruptRecordStillRetiresTheId(t *testing.T) {
 	}
 
 	var deleted *TenantDeletedError
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); !errors.As(err, &deleted) {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("CreateTenant = %v, want a TenantDeletedError", err)
 	}
 	if !deleted.DeletedAt.IsZero() {
@@ -165,7 +165,7 @@ func TestTombstone_UnreadableStoreRefusesTheCreate(t *testing.T) {
 	svc, _ := newTestServiceWithStore(t, store)
 
 	var se *StoreError
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix); !errors.As(err, &se) {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", IsolationPrefix, testFirstAdmin()); !errors.As(err, &se) {
 		t.Fatalf("CreateTenant over an unreadable store = %v, want a StoreError", err)
 	}
 	if se.Op != "tombstone-check" {
@@ -180,7 +180,7 @@ func TestDeleteTenant_RefusesWhileDatabasesRemain(t *testing.T) {
 	ctx := context.Background()
 	svc.SetDatabaseLister(&listingLister{names: []string{"ledger", "reports"}})
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -214,7 +214,7 @@ func TestDeleteTenant_UnlistableDatabasesAbortTheDelete(t *testing.T) {
 	ctx := context.Background()
 	svc.SetDatabaseLister(&listingLister{err: errStoreFault})
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var le *DatabaseListError
@@ -289,7 +289,7 @@ func TestDeleteTenant_AFailedFenceLeavesTheTenantIntact(t *testing.T) {
 			reclaim := &recordingReclaimer{}
 			svc.SetKeyspaceReclaimer(reclaim)
 
-			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 
@@ -332,7 +332,7 @@ func TestDeleteTenant_ReclaimFailureLeavesTheIdRetired(t *testing.T) {
 	reclaim := &recordingReclaimer{err: errStoreFault}
 	svc.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -341,7 +341,7 @@ func TestDeleteTenant_ReclaimFailureLeavesTheIdRetired(t *testing.T) {
 		t.Fatalf("DeleteTenant = %v, want a KeyspaceReclaimError", err)
 	}
 	var deleted *TenantDeletedError
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix); !errors.As(err, &deleted) {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("the id must be retired despite the reclaim failure, got %v", err)
 	}
 
@@ -364,7 +364,7 @@ func TestDeleteTenant_TombstoneSurvivesAFreshService(t *testing.T) {
 	svc, _ := newTestServiceWithStore(t, store)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
@@ -373,7 +373,7 @@ func TestDeleteTenant_TombstoneSurvivesAFreshService(t *testing.T) {
 
 	restarted, _ := newTestServiceWithStore(t, store)
 	var deleted *TenantDeletedError
-	if _, err := restarted.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix); !errors.As(err, &deleted) {
+	if _, err := restarted.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("a restarted service must still refuse the id, got %v", err)
 	}
 }
@@ -391,7 +391,7 @@ func TestDeletedAt_ReportsTheRetirement(t *testing.T) {
 		t.Errorf("deletedAt(unused) = (%v, %v), want (false, nil)", tombstoned, err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	before := time.Now().UTC().Add(-time.Second)
@@ -424,7 +424,7 @@ func TestKVTenantService_DeletedIdIsRetired(t *testing.T) {
 	reclaim := &recordingReclaimer{}
 	wiring.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svcI.DeleteTenant(ctx, "acme"); err != nil {
@@ -435,7 +435,7 @@ func TestKVTenantService_DeletedIdIsRetired(t *testing.T) {
 	}
 
 	var deleted *TenantDeletedError
-	if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix); !errors.As(err, &deleted) {
+	if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("re-creating a deleted id must be refused, got %v", err)
 	}
 
@@ -458,7 +458,7 @@ func TestKVTenantService_RefusesWhileDatabasesRemain(t *testing.T) {
 	}
 	svcI.(TeardownWiring).SetDatabaseLister(&listingLister{names: []string{"ledger"}}) //nolint:errcheck // asserted in the sibling test
 
-	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var has *TenantHasDatabasesError
@@ -487,7 +487,7 @@ func TestTeardownOptions_WireTheSameSeamsAsTheSetters(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// The lister is live: the delete is refused for the database it names.
@@ -514,14 +514,14 @@ func TestTeardown_NoSeamsWiredStillRetiresTheId(t *testing.T) {
 	if svc.KeyspaceReclaimer() != nil {
 		t.Fatal("the fixture wired a reclaimer; this test is about none being wired")
 	}
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 	var deleted *TenantDeletedError
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix); !errors.As(err, &deleted) {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
 		t.Fatalf("the id must be retired with no seams wired, got %v", err)
 	}
 }
@@ -760,7 +760,7 @@ func TestKVTenantService_DeleteFailureModes(t *testing.T) {
 			t.Fatalf("DeleteTenant: %v", err)
 		}
 		var deleted *TenantDeletedError
-		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); !errors.As(err, &deleted) {
+		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
 			t.Fatalf("the id must be retired, got %v", err)
 		}
 	})
@@ -773,7 +773,7 @@ func TestKVTenantService_DeleteFailureModes(t *testing.T) {
 		}
 		reclaim := &recordingReclaimer{err: errStoreFault}
 		svcI.(TeardownWiring).SetKeyspaceReclaimer(reclaim) //nolint:errcheck // asserted in TestKVTenantService_DeletedIdIsRetired
-		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		if _, err := svcI.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 		var ke *KeyspaceReclaimError
@@ -781,7 +781,7 @@ func TestKVTenantService_DeleteFailureModes(t *testing.T) {
 			t.Fatalf("DeleteTenant = %v, want a KeyspaceReclaimError", err)
 		}
 		var deleted *TenantDeletedError
-		if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix); !errors.As(err, &deleted) {
+		if _, err := svcI.CreateTenant(ctx, "acme", "Acme Two", IsolationPrefix, testFirstAdmin()); !errors.As(err, &deleted) {
 			t.Fatalf("the id must be retired despite the reclaim failure, got %v", err)
 		}
 		// Re-issuing resumes it.
@@ -813,7 +813,7 @@ func TestDeleteTenant_ResumeReachesTheBarrierDestroy(t *testing.T) {
 	svc, reg := newTestServiceWithStore(t, store)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := reg.GetTenant("acme"); err != nil {
@@ -947,7 +947,7 @@ func TestDeleteTenant_ReservedGuardDoesNotRefuseOrdinaryIds(t *testing.T) {
 	reclaim := &recordingReclaimer{}
 	svc.SetKeyspaceReclaimer(reclaim)
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := svc.DeleteTenant(ctx, "acme"); err != nil {

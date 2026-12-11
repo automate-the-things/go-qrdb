@@ -49,14 +49,6 @@ func nodeFloor(t *testing.T, n *Node) tenant.ClusterIsolationPolicy {
 	return got
 }
 
-// withFIPS makes the node's FIPS 140-3 probe report on for one test.
-func withFIPS(t *testing.T) {
-	t.Helper()
-	prev := fipsEnabled
-	fipsEnabled = func() bool { return true }
-	t.Cleanup(func() { fipsEnabled = prev })
-}
-
 // newFloorStandaloneConfig is a standalone in-memory node with no listeners.
 func newFloorStandaloneConfig(t *testing.T) *qrdbconfig.Config {
 	t.Helper()
@@ -108,7 +100,7 @@ func TestClusteredNode_AppliesConfiguredIsolationFloor(t *testing.T) {
 // tightens the floor to strict even when the configuration names a weaker
 // one, as cmd/qrdbd's FIPS floor does.
 func TestStandaloneNode_FIPSForcesStrictFloor(t *testing.T) {
-	withFIPS(t)
+	withFIPS(t, true, floorWait)
 	cfg := newFloorStandaloneConfig(t)
 
 	n, err := NewStandaloneNode(context.Background(), cfg, nil)
@@ -121,7 +113,7 @@ func TestStandaloneNode_FIPSForcesStrictFloor(t *testing.T) {
 // TestClusteredNode_FIPSForcesStrictFloor proves the clustered boot path
 // applies the FIPS strict floor.
 func TestClusteredNode_FIPSForcesStrictFloor(t *testing.T) {
-	withFIPS(t)
+	withFIPS(t, true, floorWait)
 	cfg := newRaftIsolationConfig(t)
 
 	n, err := NewClusteredNode(context.Background(), cfg, raftMembers(), nil,
@@ -178,7 +170,7 @@ func TestApplyIsolationFloor_FIPSRefusesNonStrictFloor(t *testing.T) {
 		require.NoError(t, err, "outside FIPS a weaker stored floor is not a boot refusal")
 	}
 
-	withFIPS(t)
+	withFIPS(t, true, floorWait)
 	for name, svc := range map[string]*lifecycle.Node{
 		"floor reads operator-access": {Tenant: weakFloorTenant{}},
 		"no tenant service":           {},

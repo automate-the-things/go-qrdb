@@ -320,6 +320,33 @@ func (t *Transport) SetClusterIsolationPolicy(ctx context.Context, policy string
 	return resp.GetPolicy(), nil
 }
 
+// SetTenantRegistration sets a tenant's account registration mode.
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	resp, err := t.client.TenantSetRegistration(ctx, &pb.TenantSetRegistrationRequest{Id: req.TenantID, Mode: req.Mode})
+	if err != nil {
+		return nil, mapGRPCError("SetTenantRegistration", err)
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
+// GetTenantRegistration reads a tenant's account registration mode.
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := t.client.TenantGetRegistration(ctx, &pb.TenantGetRegistrationRequest{Id: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("GetTenantRegistration", err)
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
 // ---------------------------------------------------------------------------
 // Per-tenant barrier RPCs (native protobuf: qrdb.v1.TenantBarrierService).
 // ---------------------------------------------------------------------------

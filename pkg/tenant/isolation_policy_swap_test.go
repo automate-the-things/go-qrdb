@@ -97,11 +97,11 @@ func TestSetClusterIsolationPolicy_TightenRacesNeverLeaveFloorLoose(t *testing.T
 				wg.Add(2)
 				go func() {
 					defer wg.Done()
-					_ = setClusterIsolationPolicy(ctx, b, ClusterIsolationPolicyOperatorAccess)
+					_ = setClusterIsolationPolicy(ctx, b, isolationFloorGate{}, ClusterIsolationPolicyOperatorAccess)
 				}()
 				go func(w int) {
 					defer wg.Done()
-					strictErrs[w] = setClusterIsolationPolicy(ctx, b, ClusterIsolationPolicyStrict)
+					strictErrs[w] = setClusterIsolationPolicy(ctx, b, isolationFloorGate{}, ClusterIsolationPolicyStrict)
 				}(w)
 			}
 			wg.Wait()
@@ -132,7 +132,7 @@ func TestSetClusterIsolationPolicy_LostSwapRefused(t *testing.T) {
 	b := newPolicyMapBackend()
 	b.data[clusterIsolationPolicyKey] = []byte(ClusterIsolationPolicyOperatorAccess)
 	lost := &lostSwapBackend{policyMapBackend: b}
-	err := setClusterIsolationPolicy(context.Background(), lost, ClusterIsolationPolicyStrict)
+	err := setClusterIsolationPolicy(context.Background(), lost, isolationFloorGate{}, ClusterIsolationPolicyStrict)
 	var changeErr *IsolationPolicyChangeError
 	if !errors.As(err, &changeErr) {
 		t.Fatalf("Set(strict) after a lost swap = %v, want *IsolationPolicyChangeError", err)
@@ -160,7 +160,7 @@ func TestSetClusterIsolationPolicy_SwapFailureKeepsOperatorAccess(t *testing.T) 
 		b := newPolicyMapBackend()
 		b.data[clusterIsolationPolicyKey] = []byte(ClusterIsolationPolicyOperatorAccess)
 		b.swapErr = swapErr
-		err := setClusterIsolationPolicy(context.Background(), b, ClusterIsolationPolicyStrict)
+		err := setClusterIsolationPolicy(context.Background(), b, isolationFloorGate{}, ClusterIsolationPolicyStrict)
 		var storeErr *StoreError
 		if !errors.As(err, &storeErr) || !errors.Is(err, swapErr) {
 			t.Fatalf("Set(strict) with swap error %v = %v, want *StoreError wrapping it", swapErr, err)

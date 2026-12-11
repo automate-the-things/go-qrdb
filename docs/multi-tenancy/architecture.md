@@ -26,7 +26,7 @@ and operational cost.
 
 | Mode (`IsolationType`) | Raft | Storage | At-rest crypto | What is isolated |
 |------------------------|------|---------|----------------|------------------|
-| **`prefix`** (default) | Shared system shard | Shared Pebble | Shared system barrier | Logical key prefix only |
+| **`prefix`** (default until the SPEC row tenant-isolated-by-default removes the type) | Shared system shard | Shared Pebble | Shared system barrier | Logical key prefix only |
 | **`barrier`** | Shared system shard | Dedicated Pebble for IAM data, from the volume pool | Per-tenant DEK (IAM data) | Key prefix + a per-tenant cryptographic barrier over the tenant's IAM data |
 | **`volume`** | Per-tenant single-node, transport-less Raft host | Dedicated filesystem `DataRoot` from the pool | Per-tenant DEK over all data, WAL included | Everything the tenant's databases hold |
 | **`raft`** | Dedicated Raft group per database | State-machine data under the tenant's `DataRoot`; raft log in the shared host LogDB | Per-tenant DEK over the SM data | Each database is its own Raft shard |
@@ -111,6 +111,35 @@ already holds the key for:
 
 The response carries the admin's certificate and its SPKI thumbprint — never a
 private key, because none was ever made on the server.
+
+The rule holds below the API too. `TenantServicer.CreateTenant` takes the
+admin steps as a first-admin binder (`tenant.WithFirstAdmin`), runs it once
+the record commits, and undoes the create if it fails. A create that names no
+binder is refused with `FirstAdminRequiredError` before anything is written,
+on every isolation, standalone and raft. The one exempt create is the
+node's internal create of a reserved tenant: the system tenant at first boot.
+
+**The commit-to-bind window.** Create and bind are two writes, not one. The
+tenant record commits first, then the binder writes the admin. Between the
+two, the tenant is visible (it is listed and `GetTenant` returns it) but has
+no admin yet. A create that binds a first admin therefore commits the record
+in the `provisioning` status, and auth refuses every principal of a
+`provisioning` tenant the same way it refuses a suspended or disabled one
+(`TenantNotActiveError`). The binder's success moves the record to `active`,
+and only then does `CreateTenant` return. No status change can set or leave
+`provisioning`. Only the create sets it, and only its activation or undo
+leaves it. The exempt `system` tenant has no binder and is created `active`.
+When the binder fails, the caller's request is cancelled or times out, or
+the activation is refused, the admin's credentials and then the record are
+undone. That undo runs on a context detached from the caller's deadline and
+bounded on its own, and the id is retired as for any undone create. A node
+crash inside the window leaves a `provisioning` record that no one can use.
+`ReconcileProvisioning` undoes it through the same `UndoCreateTenant` once
+it is older than `ProvisioningReconcileAge` (10 minutes). A younger record
+may belong to a create still in flight, so it is left alone. The reconcile
+runs at the start of `ReconcileDeletedTenants`, so at every node's boot and
+on every pass of that reconcile (ruling 1876, item 436, question 3 (b); see
+[docs/plans/1876.md](../plans/1876.md)).
 
 What happens next depends on where the tenant keeps its identity records
 (`tenant.IAMBehindTenantBarrier`):
@@ -987,7 +1016,7 @@ tenant keeps only what it cannot do without.
 | **tenant barrier** | The barrier over one tenant's data on one node. It is keyed by that node's **replica key**. |
 | **database barrier** | An optional per-database barrier, layered on the tenant barrier ([../databases/architecture.md](../databases/architecture.md)). |
 | **replica key** | A tenant root key that exists on exactly one node. Every node in a tenant's serving set has its own. |
-| **serving set** | The nodes holding the tenant's home group replicas. Only they hold the tenant's keys, data or identity records. Every database group of the tenant is placed inside it. |
+| **serving set** | The nodes holding the tenant's home group replicas. Only they hold the tenant's keys, data or identity records. Every database group of the tenant is placed inside it. This is the specified shape (SPEC rows strict-tenant-isolation and serving-set-placement); until they ship the home group spans the cluster ([Remaining work](engineering.md#remaining-work)). |
 | **tenant home group / home store** | The store that holds an isolated tenant's own records: in a cluster, the per-tenant replicated group (`raft`, `barrier` and `volume` tenants); on a standalone node, a store under the tenant's barrier. |
 | **tenant registry entry** | The tenant's record in the system tenant: what the platform needs, and nothing more. |
 | **strict tenant** | A tenant whose effective isolation policy is `strict` (see [The isolation policy](#the-isolation-policy)). |
@@ -1083,8 +1112,10 @@ consequences:
 - Strict-only behaviour (the strict default for isolated tenants, the home
   moves) applies to isolated tenants, behind the cluster feature gate
   described in [Feature gate and upgrade](#feature-gate-and-upgrade).
-- The system tenant is the platform itself. It stays `prefix`, and the floor
-  does not apply to it.
+- The system tenant is the platform itself. Under the SPEC row
+  tenant-isolated-by-default it is isolated like every other tenant and
+  protected from them; until that row ships it is `prefix`, and the floor does
+  not apply to it.
 
 Which kind a create gets when the request names none is the default tenant
 type, an admin setting.
@@ -1113,7 +1144,9 @@ type, an admin setting.
 > - **Shared tenants have no keys of their own.** The shared Raft group is one
 >   more tenant with its own barrier, which the platform manages. **A shared
 >   tenant's data is readable by the platform.** A tenant that needs
->   confidentiality from the platform chooses an isolated type.
+>   confidentiality from the platform chooses an isolated type. The SPEC row
+>   tenant-isolated-by-default removes the shared type: every tenant then has
+>   keys of its own.
 > - **The serving set is the tenant's replica count,** a tenant quota the
 >   system owner or a system admin sets through the existing quota and
 >   entitlement records. A tenant admin cannot change its own.
@@ -1478,7 +1511,7 @@ form within its startup budget.
 
 | Setting | Where | Values | Who sets it |
 |---|---|---|---|
-| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`. A value the stored floor already holds is a no-op. A node in FIPS 140 mode tightens it to `strict` at start and refuses to serve unless it reads `strict` back. Every node applies both, `qrdbd` and an SDK node (`sdk/go/node`) alike, through `pkg/server/lifecycle/isolation_floor.go`, after its tenant home stores attach and before it serves. The configured floor waits for the strict-isolation activation check, like the verbs: a clustered node writes it once `strict-isolation` and `guarded-writes` are active, retrying in the background until then. The floor verbs (`qrdb cluster-isolation-policy get|set` and their REST, gRPC, QUIC and MCP forms) read and set it, refused until the `strict-isolation` feature is active. |
+| Cluster floor | `__sys:cluster/isolation_policy` | unset (read as `operator-access`), `operator-access`, `strict` | The config key `tenant.isolation_policy`, which each node applies at start through `TenantService.SetClusterIsolationPolicy`, after its feature gate starts and before first boot. A value the stored floor already holds is a no-op. A change is refused with `feature.NotActiveError` until `lifecycle.IsolationFloorFeatures()` (`guarded-writes`) are active cluster-wide, in FIPS mode as well. A node in FIPS 140 mode forces it to `strict` and does not start (`lifecycle.IsolationFloorUnconfirmedError`) if it cannot confirm `strict` within `lifecycle.IsolationFloorWait` (30 s). The floor verbs (`qrdb cluster-isolation-policy get|set` and their REST, gRPC, QUIC and MCP forms) read and set it, refused until the `strict-isolation` feature is active. |
 | Tenant policy | the tenant's registry entry (`isolation_policy`) | `inherit` (empty, the default) or `strict` | The Go API: `tenant.WithIsolationPolicy` at create, or a `TenantPatch.IsolationPolicy` on update. On the transports, a tenant update's `isolation_policy` field and `qrdb tenant update --isolation-policy`, refused until the `strict-isolation` feature is active. |
 
 `tenant.EffectiveIsolationPolicy` is `strict` when either setting is `strict`.
