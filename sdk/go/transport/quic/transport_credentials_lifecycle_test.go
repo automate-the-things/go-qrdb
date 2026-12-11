@@ -19,9 +19,10 @@ import (
 	"errors"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"google.golang.org/protobuf/proto"
 )
 
 // lifecycleFrames answers every verb with answer (or err) and records the
