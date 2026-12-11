@@ -1148,8 +1148,24 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CreateUserRequest.System	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateUserRequest.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateUserRequest.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateUserRequest.WithoutEmailLoginKey	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackend	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.Backend
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackend.Descriptor	method() github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackend.Open	method(local github.com/jeremyhahn/go-qrdb/pkg/credentials.Store) (github.com/jeremyhahn/go-qrdb/pkg/credentials.Store, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackendDescriptor	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackendDescriptor.Custody	field github.com/jeremyhahn/go-qrdb/pkg/credentials.CustodyClass `json:"custody"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackendDescriptor.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackendDescriptor.Provider	field string `json:"provider"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackendFactory	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendFactory
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialBackendLocal	const untyped string = "local"
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialConfig	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.Config
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialConfig.Backend	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialConfig.BackendOptions	field map[string]string
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialConfig.Strategy	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialCustodyClass	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CustodyClass
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialCustodyClass.Valid	method (T)() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialCustodyPlatform	const github.com/jeremyhahn/go-qrdb/pkg/credentials.CustodyClass = "platform"
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialCustodyProviderEnvelope	const github.com/jeremyhahn/go-qrdb/pkg/credentials.CustodyClass = "provider-envelope"
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialCustodyProviderPlaintext	const github.com/jeremyhahn/go-qrdb/pkg/credentials.CustodyClass = "provider-plaintext"
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialKey	var func(blob []byte) []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialKind	type = github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialKind.String	method (T)() string
@@ -1162,6 +1178,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError.Value	fiel
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError.Versions	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialNone	const github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind = 0
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialPassphrase	const github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind = 1
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialRead
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead.Backend	field github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead.Custody	field github.com/jeremyhahn/go-qrdb/pkg/credentials.CustodyClass
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead.Value	field *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRead.Version	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRotationPolicyStatus	type = github.com/jeremyhahn/go-qrdb/pkg/service.CredentialRotationPolicyStatus
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRotationPolicyStatus.NextRotation	field time.Time
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRotationPolicyStatus.Policy	field github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy
@@ -1189,6 +1211,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CredentialStrategyBarrier	const untyped str
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialStrategyManual	const untyped string = "manual"
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialVersion
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion.CreatedAt	field time.Time `json:"created_at"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion.Custody	field github.com/jeremyhahn/go-qrdb/pkg/credentials.CustodyClass `json:"custody,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion.GraceUntil	field time.Time `json:"grace_until,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion.IsCurrent	field bool `json:"is_current"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion.Name	field string `json:"name"`
@@ -2400,6 +2423,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrHardwareEncryptorRequired	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInternal	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 4
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidAttestation	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidClientCertificate	var *github.com/jeremyhahn/go-qrdb/pkg/auth.AuthError
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidCredentialBackend	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidCredentials	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidCurrentPIN	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidFactor	var error
@@ -2521,6 +2545,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrUnauthorized	const github.com/jeremyhahn
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrUnavailable	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 8
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrUnimplemented	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 22
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrUnknown	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 0
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrUnknownCredentialBackend	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrUserHasNoFactors	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrValidation	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 13
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionExpired	var error
@@ -2971,6 +2996,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.InvalidChainPositionError	type = github.com
 github.com/jeremyhahn/go-qrdb/sdk/go.InvalidChainPositionError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.InvalidChainPositionError.Index	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.InvalidChainPositionError.Position	field github.com/jeremyhahn/go-qrdb/pkg/auth.ChainPosition
+github.com/jeremyhahn/go-qrdb/sdk/go.InvalidCredentialBackendError	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.InvalidBackendError
+github.com/jeremyhahn/go-qrdb/sdk/go.InvalidCredentialBackendError.Cause	field error
+github.com/jeremyhahn/go-qrdb/sdk/go.InvalidCredentialBackendError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.InvalidCredentialBackendError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.InvalidCredentialBackendError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.InvalidCredentialBackendError.Unwrap	method (*T)() []error
 github.com/jeremyhahn/go-qrdb/sdk/go.InvalidInput	var func(op string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.InvalidInputf	var func(op string, format string, args ...any) error
 github.com/jeremyhahn/go-qrdb/sdk/go.InvalidLifecycleError	type = github.com/jeremyhahn/go-qrdb/pkg/user.InvalidLifecycleError
@@ -4445,6 +4476,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo	type = github.com/jeremyha
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.ShareCount	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Threshold	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeysInfo.Total	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisterCredentialBackend	var func(name string, factory github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendFactory) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAODelete	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterDAOSave	func[E github.com/jeremyhahn/go-qrdb/pkg/dao.Entity](uow *github.com/jeremyhahn/go-qrdb/sdk/go.DAOUnitOfWork, d github.com/jeremyhahn/go-qrdb/sdk/go.GenericDAO[E], entity E) error
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterOfficerRequest	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.RegisterOfficerRequest
@@ -4466,6 +4498,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.RegisterPermissionDuty	var func(duty github
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterPermissionRoleGrant	var func(role string, perms ...github.com/jeremyhahn/go-qrdb/pkg/permission.Permission)
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterPermissionScope	var func(scope github.com/jeremyhahn/go-qrdb/pkg/permission.Scope, perms ...github.com/jeremyhahn/go-qrdb/pkg/permission.Permission)
 github.com/jeremyhahn/go-qrdb/sdk/go.RegisterPermissions	var func(perms ...github.com/jeremyhahn/go-qrdb/pkg/permission.Permission)
+github.com/jeremyhahn/go-qrdb/sdk/go.RegisteredCredentialBackends	var func() []string
 github.com/jeremyhahn/go-qrdb/sdk/go.RequestError	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequestError
 github.com/jeremyhahn/go-qrdb/sdk/go.RequestError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.RequestError.Error	method (*T)() string
@@ -5413,6 +5446,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Unavailablef	var func(op string, format str
 github.com/jeremyhahn/go-qrdb/sdk/go.UnknownAPIProtocolError	type = github.com/jeremyhahn/go-qrdb/pkg/cluster.UnknownAPIProtocolError
 github.com/jeremyhahn/go-qrdb/sdk/go.UnknownAPIProtocolError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.UnknownAPIProtocolError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.UnknownCredentialBackendError	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.UnknownBackendError
+github.com/jeremyhahn/go-qrdb/sdk/go.UnknownCredentialBackendError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.UnknownCredentialBackendError.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.UnknownCredentialBackendError.Registered	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go.UnknownCredentialBackendError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.UnknownReplicaError	type = github.com/jeremyhahn/go-qrdb/pkg/service.UnknownReplicaError
 github.com/jeremyhahn/go-qrdb/sdk/go.UnknownReplicaError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.UnknownReplicaError.ReplicaID	field uint64
@@ -5566,8 +5604,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VerifyAdminCertBindingWithin	var func(ctx c
 github.com/jeremyhahn/go-qrdb/sdk/go.VerifyNaturalKey	var func(entity github.com/jeremyhahn/go-qrdb/pkg/dao.Entity, entityType string, fieldName string, expected string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.AutoUnsealAvailable	method (*T)() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Backend	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/credentials.BackendDescriptor
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.BindStore	method (*T)(ctx context.Context, st github.com/jeremyhahn/go-qrdb/pkg/credentials.Store) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.BindStoreFrom	method (*T)(ctx context.Context, st github.com/jeremyhahn/go-qrdb/pkg/credentials.Store, from github.com/jeremyhahn/go-qrdb/pkg/credentials.Store) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.CreateCredential	method (*T)(ctx context.Context, name string, value []byte, opts github.com/jeremyhahn/go-qrdb/pkg/credentials.CreateOptions) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.DeleteCredential	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ForTenant	method (*T)(ctx context.Context, home github.com/jeremyhahn/go-qrdb/pkg/credentials.Store, legacy *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.GCExpiredVersions	method (*T)(ctx context.Context, name string) (int, error)
@@ -5575,7 +5615,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ListCredentialVe
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ListCredentials	method (*T)(ctx context.Context) ([]string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ListMigrationConflicts	method (*T)(ctx context.Context) ([]github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialMigrationConflictError, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.MigrateLegacy	method (*T)(ctx context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.MoveCredential	method (*T)(ctx context.Context, name string, to *github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.NextRotation	method (*T)(ctx context.Context, name string) (time.Time, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ReadCredential	method (*T)(ctx context.Context, name string, version uint64) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialRead, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ReleasePolicyOf	method (*T)(ctx context.Context, name string) (github.com/jeremyhahn/go-qrdb/pkg/credentials.ReleasePolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ResolveMigrationConflict	method (*T)(ctx context.Context, name string, how github.com/jeremyhahn/go-qrdb/pkg/credentials.MigrationResolution) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RetrieveCredentialBuffer	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RetrieveCredentialVersionBuffer	method (*T)(ctx context.Context, name string, version uint64) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
@@ -5584,6 +5627,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotateDue	method
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotationPolicy	method (*T)(ctx context.Context, name string) (github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotationStatus	method (*T)(ctx context.Context, name string) (github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy, time.Time, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetAuditLogger	method (*T)(logger github.com/jeremyhahn/go-qrdb/pkg/audit.AuditLogger)
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetReleasePolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.ReleasePolicy) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetRotationPolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.StoreCredential	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Strategy	method (*T)() string

@@ -99,7 +99,103 @@ var (
 	// and the record is never overwritten. The error names the credential,
 	// never the record's bytes.
 	ErrCorruptMigrationClaim = errors.New("credentials: migration claim is corrupt")
+
+	// ErrUnknownBackend is the sentinel of *UnknownBackendError: the
+	// configured credential backend name is not registered.
+	ErrUnknownBackend = errors.New("credentials: credential backend not registered")
+
+	// ErrInvalidBackend is the sentinel of *InvalidBackendError: a backend
+	// registration or the backend a factory built is refused.
+	ErrInvalidBackend = errors.New("credentials: invalid credential backend")
+
+	// ErrReleaseOnEvidenceCustody is the sentinel of
+	// *ReleaseOnEvidenceCustodyError: a credential with a release-on-evidence
+	// policy cannot be kept in a provider-plaintext store.
+	ErrReleaseOnEvidenceCustody = errors.New("credentials: release-on-evidence credential refused in a provider-plaintext store")
+
+	// ErrMoveTargetExists is returned by MoveCredential when the target
+	// backend already holds a credential of the name; nothing is moved.
+	ErrMoveTargetExists = errors.New("credentials: move target already holds the credential")
+
+	// ErrMoveSourceChanged is returned by MoveCredential when the source
+	// credential changed while it was copied; the copy is withdrawn and the
+	// source is left as it is.
+	ErrMoveSourceChanged = errors.New("credentials: credential changed during move")
 )
+
+// ReleaseOnEvidenceCustodyError refuses a credential with a
+// release-on-evidence policy in a store of custody class
+// provider-plaintext, whose provider reads the value without the evidence
+// the policy requires. It is returned on create, when the policy is added
+// to an existing credential, and when a move targets such a store. It
+// unwraps to ErrReleaseOnEvidenceCustody.
+type ReleaseOnEvidenceCustodyError struct {
+	// Name is the credential's name.
+	Name string
+	// Backend is the name of the refusing backend.
+	Backend string
+	// Custody is the refusing backend's custody class.
+	Custody CustodyClass
+}
+
+// Error implements error.
+func (e *ReleaseOnEvidenceCustodyError) Error() string {
+	return "credentials: credential " + strconv.Quote(e.Name) +
+		" has a release-on-evidence policy and is refused by backend " + strconv.Quote(e.Backend) +
+		" (custody " + string(e.Custody) + ")"
+}
+
+// Unwrap returns ErrReleaseOnEvidenceCustody.
+func (e *ReleaseOnEvidenceCustodyError) Unwrap() error { return ErrReleaseOnEvidenceCustody }
+
+// UnknownBackendError reports, at start, a configured credential backend
+// name that no RegisterBackend call registered. It unwraps to
+// ErrUnknownBackend.
+type UnknownBackendError struct {
+	// Name is the configured backend name.
+	Name string
+	// Registered are the registered names, sorted.
+	Registered []string
+}
+
+// Error implements error.
+func (e *UnknownBackendError) Error() string {
+	return "credentials: credential backend " + strconv.Quote(e.Name) +
+		" is not registered (registered: " + strings.Join(e.Registered, ", ") + ")"
+}
+
+// Unwrap returns ErrUnknownBackend.
+func (e *UnknownBackendError) Unwrap() error { return ErrUnknownBackend }
+
+// InvalidBackendError reports a refused backend registration, a backend
+// factory that failed, or a backend whose descriptor is not valid for the
+// name it is registered under. errors.Is matches ErrInvalidBackend and,
+// when set, Cause.
+type InvalidBackendError struct {
+	// Name is the backend name.
+	Name string
+	// Reason says what was refused.
+	Reason string
+	// Cause is the factory's error, nil otherwise.
+	Cause error
+}
+
+// Error implements error.
+func (e *InvalidBackendError) Error() string {
+	msg := "credentials: credential backend " + strconv.Quote(e.Name) + ": " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns ErrInvalidBackend and Cause.
+func (e *InvalidBackendError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrInvalidBackend}
+	}
+	return []error{ErrInvalidBackend, e.Cause}
+}
 
 // InvalidRotationPolicyError is returned by SetRotationPolicy for a policy
 // the service will not store: an enabled policy with a non-positive
