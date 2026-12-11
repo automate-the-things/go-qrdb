@@ -3083,6 +3083,12 @@ github.com/jeremyhahn/go-qrdb/sdk/go.IssueCertRequest.OrganizationalUnit	field [
 github.com/jeremyhahn/go-qrdb/sdk/go.IssueCertRequest.PublicKey	field crypto.PublicKey
 github.com/jeremyhahn/go-qrdb/sdk/go.IssueCertRequest.SANs	field []string
 github.com/jeremyhahn/go-qrdb/sdk/go.IssueCertRequest.ValidityDays	field int
+github.com/jeremyhahn/go-qrdb/sdk/go.IssueDelegationRequest	type = github.com/jeremyhahn/go-qrdb/pkg/service.IssueDelegationRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.IssueDelegationRequest.CSRPEM	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.IssueDelegationRequest.Principal	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.IssueDelegationRequest.Scope	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go.IssueDelegationRequest.TTL	field time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go.IssueDelegationRequest.TenantID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuedCert	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.IssuedCert
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuedCert.CertPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.IssuedCert.Certificate	field *crypto/x509.Certificate
@@ -3728,6 +3734,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewRevocationCache	var func(provider github
 github.com/jeremyhahn/go-qrdb/sdk/go.NewSealStore	var func(barrier *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, prefix string, logger *log/slog.Logger) (*github.com/jeremyhahn/go-qrdb/pkg/seal.SealStore, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewServiceCeremonyService	var func(c *github.com/jeremyhahn/go-qrdb/pkg/ceremony.CeremonyService) github.com/jeremyhahn/go-qrdb/pkg/service.CeremonyServicer
 github.com/jeremyhahn/go-qrdb/sdk/go.NewServiceIndexService	var func(host github.com/jeremyhahn/go-qrdb/pkg/service.Host, shardID uint64, opts ...github.com/jeremyhahn/go-qrdb/pkg/service.IndexServiceOption) github.com/jeremyhahn/go-qrdb/pkg/service.IndexServicer
+github.com/jeremyhahn/go-qrdb/sdk/go.NewServicePrincipal	var func(name string, tenantID string, perms []string) *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity
 github.com/jeremyhahn/go-qrdb/sdk/go.NewServiceTenantService	var func(store github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBackend, registry *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierRegistry, logger *log/slog.Logger, opts ...github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption) (*github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantService, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewShamirShareSplitter	var func() github.com/jeremyhahn/go-qrdb/pkg/seal.ShareSplitter
 github.com/jeremyhahn/go-qrdb/sdk/go.NewShamirStrategy	var func(threshold int, total int) (*github.com/jeremyhahn/go-qrdb/pkg/seal.ShamirStrategy, error)
@@ -5342,6 +5349,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.TornDown	field bool `json:"
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.Undo	field string `json:"undo,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.Undone	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantTombstone.VolumePool	field string `json:"volume_pool,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantUndoCleanupRoster	type = github.com/jeremyhahn/go-qrdb/pkg/tenant.UndoCleanupRoster
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantUndoPendingError	type = github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantUndoPendingError
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantUndoPendingError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantUndoPendingError.Pending	field []string
@@ -5660,6 +5668,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantHolderDeps	var func(deps github.c
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantKeyspaceReclaimer	var func(r github.com/jeremyhahn/go-qrdb/pkg/tenant.KeyspaceReclaimer) github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantNodeID	var func(id string) github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantStatusChangeAuditor	var func(a github.com/jeremyhahn/go-qrdb/pkg/tenant.StatusChangeAuditor) github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption
+github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantUndoCleanupRoster	var func(roster github.com/jeremyhahn/go-qrdb/pkg/tenant.UndoCleanupRoster) github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption
+github.com/jeremyhahn/go-qrdb/sdk/go.WithTenantUndoGate	var func(required func() error) github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServiceOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithTimeout	func(d time.Duration) github.com/jeremyhahn/go-qrdb/sdk/go.ClientOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithVolumeAllocator	var func(allocator github.com/jeremyhahn/go-qrdb/pkg/volume.Allocator) github.com/jeremyhahn/go-qrdb/pkg/seal.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithVolumeResolver	var func(resolver github.com/jeremyhahn/go-qrdb/pkg/seal.VolumeResolver) github.com/jeremyhahn/go-qrdb/pkg/seal.Option
