@@ -136,8 +136,16 @@ from a reading of its sources; and the result of go-qrdb's contract tests
    CONNECT stream closes the session like WT_CLOSE_SESSION with code 0 and an
    empty message, and the session answers with a FIN, not a reset. A FIN
    inside a capsule is still H3_DATAGRAM_ERROR. A known capsule whose body
-   ends before its field (`capsule.go`) is H3_DATAGRAM_ERROR too.
-   Upstream: none found (tracker read to #393). v0.14.0: absent. Run against
+   ends before its field (`capsule.go`) is H3_DATAGRAM_ERROR too. The
+   writer's `finishConnectStream`, which this patch adds, resets the CONNECT
+   stream with the code of the session's close error, not WT_SESSION_GONE:
+   `closeWithError` records that error before it cancels the stream's read
+   side, and the read loop it wakes can bring the writer there before
+   `closeWithError` resets the write side, so the peer reads the session's
+   own code (WT_FLOW_CONTROL_ERROR, say) whichever goroutine resets first.
+   Upstream: none found (tracker read to #393); issue
+   quic-go/webtransport-go#392 open, on session close, does not show this
+   race. v0.14.0: absent, and it has no `finishConnectStream`. Run against
    v0.14.0: `TestWebTransportLibrary_ConnectFINIsCleanClose` fails (reset
    0x33, H3_DATAGRAM_ERROR, for a FIN); `TestWebTransportLibrary_FINInsideCapsuleIsAnError`,
    the half v0.13.0 already had, passes.
@@ -177,8 +185,9 @@ deadline; its waits now fit inside one deadline.
 `TestIncomingStreamsMapConcurrentAcceptors` patch 7,
 `TestSendStreamCancelWriteThenCloseSessionAbortsHeader` patch 8,
 `TestConnectStreamFINClosesSessionCleanly`,
-`TestConnectStreamFINInsideCapsuleIsAnError` and
-`TestConnectStreamShortCapsuleBodyIsAnError` patch 9, and
+`TestConnectStreamFINInsideCapsuleIsAnError`,
+`TestConnectStreamShortCapsuleBodyIsAnError` and
+`TestSessionClosedOnOwnErrorResetsConnectStreamWithItsCode` patch 9, and
 `TestParseCloseSessionCapsuleRejectsMalformedMessage`,
 `TestParseCloseSessionCapsuleAcceptsLongestMessage` and
 `TestMalformedCloseSessionMessageClosesSessionWithMessageError` patch 10.
@@ -200,6 +209,9 @@ exported API only, so they run unchanged against an upstream release; each
 `TestWebTransportLibrary_ConnectFINIsCleanClose` and
 `TestWebTransportLibrary_FINInsideCapsuleIsAnError` patch 9, and
 `TestWebTransportLibrary_CloseSessionMessageValidated` patch 10.
+`TestWebTransportLibrary_StreamLimitExceededClosesSession` also holds patch
+9's close order: its peer reads WT_FLOW_CONTROL_ERROR on the CONNECT stream
+reset, never WT_SESSION_GONE.
 `TestWebTransportLibrary_StreamCreditReturned` holds a listener's stream
 credit, and `TestWebTransport_SessionStreamLimitsConfigured` holds the REST
 server to configured session limits. Patches 6, 7 and 8 have no contract
