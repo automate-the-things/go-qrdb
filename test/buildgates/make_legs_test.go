@@ -96,7 +96,9 @@ func TestMakeLegs_MatchTheMakefile(t *testing.T) {
 			for _, p := range makeLegsProblems(body, spec, legs) {
 				t.Error(p)
 			}
-			all := strings.Fields(makeOutput(t, root, spec.partsTarget))
+			// The leg variable is cleared on the command line: inside a CI leg
+			// the environment names that job's own leg.
+			all := strings.Fields(makeOutput(t, root, spec.partsTarget, spec.legVar+"="))
 			var union []string
 			for _, l := range legs {
 				parts := strings.Fields(makeOutput(t, root, spec.partsTarget, spec.legVar+"="+l))
