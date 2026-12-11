@@ -71,6 +71,38 @@ type Sender struct {
 	// who revokes a compromised node still watches the leader HPKE-seal that
 	// node's next tenant root key to it.
 	revocation auth.RevocationChecker
+
+	// servingSet, when set, refuses a sealed blob to a node outside the
+	// tenant's serving set and refuses to ship an owner-sealed blob for a
+	// tenant whose policy requires attestation (go-qrdb#2210).
+	servingSet ServingSetGate
+}
+
+// ServingSetGate is the serving-set check the Sender asks before it seals a
+// tenant's blob to a node (go-qrdb#2210). lifecycle builds it from the
+// tenant's signed serving policy and the NodeAttributeSource and
+// NodeAdmission seams.
+type ServingSetGate interface {
+	// AdmitDelivery returns a typed refusal when the node at raftAddr is
+	// not in tenantID's serving set now; nil admits it.
+	AdmitDelivery(ctx context.Context, tenantID, raftAddr string) error
+	// RequiresAttestation reports whether tenantID's policy requires
+	// attestation, for which an owner-sealed blob is never shipped.
+	RequiresAttestation(ctx context.Context, tenantID string) (bool, error)
+}
+
+// SetServingSetGate installs the serving-set check; nil removes it.
+func (s *Sender) SetServingSetGate(g ServingSetGate) { s.servingSet = g }
+
+// OwnerSealedRefusedError is DistributeTenantKey's refusal to ship an
+// owner-sealed tenant blob for a tenant whose serving policy requires
+// attestation (go-qrdb#2210).
+type OwnerSealedRefusedError struct {
+	TenantID string
+}
+
+func (e *OwnerSealedRefusedError) Error() string {
+	return "clusterkeys: tenant " + e.TenantID + " requires attestation: an owner-sealed blob is never shipped"
 }
 
 // NewSender constructs a Sender. The provided http.Client should be configured
@@ -193,6 +225,13 @@ func (s *Sender) fetchNodeKey(ctx context.Context, adminURL, expectedNodeID stri
 // the sealed credential is bound to the genuine target node. The caller owns
 // plaintext and must wipe it after SealFor returns.
 func (s *Sender) SealFor(ctx context.Context, target placement.Replica, meta keydelivery.Meta, plaintext []byte) (*keydelivery.Envelope, error) {
+	// A node outside the tenant's serving set gets no sealed blob
+	// (go-qrdb#2210).
+	if s.servingSet != nil && meta.TenantID != "" {
+		if err := s.servingSet.AdmitDelivery(ctx, meta.TenantID, target.RaftAddr); err != nil {
+			return nil, err
+		}
+	}
 	adminURL := s.resolver.ResolveAdminURL(target.RaftAddr)
 	if adminURL == "" {
 		return nil, ErrResolveURL
@@ -280,6 +319,15 @@ func (s *Sender) DistributeTenantKey(
 	// restart has no active one.
 	if ownKeyOnEveryNode[leaderTenantBarrier.PersistedStrategy(ctx)] {
 		return nil
+	}
+	if s.servingSet != nil {
+		required, err := s.servingSet.RequiresAttestation(ctx, p.TenantID)
+		if err != nil {
+			return err
+		}
+		if required {
+			return &OwnerSealedRefusedError{TenantID: p.TenantID}
+		}
 	}
 	errs := make([]error, len(p.Replicas))
 	var wg sync.WaitGroup

@@ -241,6 +241,9 @@ func ComposeRaftTenantCluster(c RaftTenantClusterConfig) *RaftTenantCluster {
 		out.KeyReceiver = composeKeyReceiver(c, logger)
 		if out.KeyReceiver != nil {
 			out.KeySender = composeKeySender(c, logger)
+			if gate := newServingSetGate(c.Services); out.KeySender != nil && gate != nil {
+				out.KeySender.SetServingSetGate(gate)
+			}
 		}
 	}
 	if c.Services == nil {
