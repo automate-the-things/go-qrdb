@@ -62,6 +62,9 @@ func testThumbprint(seed string) string {
 // permission the tests try, so each refusal is the ceremony set's.
 func ceremonyNode(t *testing.T, prefix string) (*node.Node, ceremonyUsers, audit.AuditLogger, string) {
 	t.Helper()
+	// The ceremony context acts only in a non-strict tenant (owner ruling
+	// 1807 item 1), which a FIPS-140 build's strict floor never leaves.
+	node.WithoutFIPSFloorForTest(t)
 	principal := uniquePrincipal(prefix)
 	permission.RegisterRoleGrant(principal,
 		permission.UsersRead, permission.UsersUpdate, permission.UsersEnable, permission.UsersDisable,
@@ -336,6 +339,9 @@ func TestTenantServiceCeremony_Operations(t *testing.T) {
 // context is minted, the ceremony operations run, every other write is still
 // refused.
 func TestTenantServiceContext_WildcardGrant(t *testing.T) {
+	// The ceremony context acts only in a non-strict tenant (owner ruling
+	// 1807 item 1), which a FIPS-140 build's strict floor never leaves.
+	node.WithoutFIPSFloorForTest(t)
 	principal := uniquePrincipal("ceremony-wildcard")
 	permission.RegisterRoleGrant(principal, permission.Permission("users:*"))
 	n, _, _ := newDelegatingNodeWithTrail(t, principal)
@@ -439,9 +445,29 @@ func requireStrictTenantRefused(t *testing.T, op, tenantID string, err error) {
 // makeTenantStrict opts tenantID into strict isolation, a one-way change.
 func makeTenantStrict(t *testing.T, n *node.Node, tenantID string) {
 	t.Helper()
+	auditChainsUnderTenantKeys(t, n)
 	if _, err := n.Services().Tenant.UpdateTenant(context.Background(), tenantID, tenant.TenantPatch{IsolationPolicy: tenant.TenantIsolationPolicyStrict}); err != nil {
 		t.Fatalf("make %s strict: %v", tenantID, err)
 	}
+}
+
+// ownKeyAuditRoute is a tenant.AuditRouteProbe reporting every tenant's audit
+// chain under the tenant's own key, off the system shard.
+type ownKeyAuditRoute struct{}
+
+func (ownKeyAuditRoute) SystemAuditRoute(context.Context, string) (bool, error) { return false, nil }
+
+// auditChainsUnderTenantKeys puts every tenant's audit chain under its own
+// key for the tightening to strict, as the strict tightening tests do: a
+// standalone node keeps each chain on the system shard under the node key,
+// and a strict tenant's every log is under its own key (go-qrdb#1565).
+func auditChainsUnderTenantKeys(t *testing.T, n *node.Node) {
+	t.Helper()
+	wiring, ok := n.Services().Tenant.(tenant.StrictTighteningWiring)
+	if !ok {
+		t.Fatalf("the node's tenant service %T has no strict tightening wiring", n.Services().Tenant)
+	}
+	wiring.SetAuditRouteProbe(ownKeyAuditRoute{})
 }
 
 // TestTenantServiceContext_StrictTenantRefused pins owner ruling 1807 item 1:
@@ -513,6 +539,7 @@ func TestTenantServiceContext_StrictClusterFloorRefused(t *testing.T) {
 	if !ok {
 		t.Fatalf("the node's tenant service %T cannot set the cluster isolation floor", n.Services().Tenant)
 	}
+	auditChainsUnderTenantKeys(t, n)
 	if err := setter.SetClusterIsolationPolicy(context.Background(), tenant.ClusterIsolationPolicyStrict); err != nil {
 		t.Fatalf("SetClusterIsolationPolicy(strict): %v", err)
 	}

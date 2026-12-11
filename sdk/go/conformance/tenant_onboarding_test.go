@@ -543,6 +543,11 @@ func TestTenantOnboarding_DedicatedTenantAdminInitializesItsBarrier(t *testing.T
 	for _, tk := range remoteTransports {
 		t.Run(string(tk), func(t *testing.T) {
 			c := bootOnboardingCell(t, tk)
+			// Under a strict cluster floor -- every FIPS 140-3 node sets one
+			// at boot -- the new tenant is strict and its home is sealed
+			// until this admin initializes it; the admin then waits on the
+			// platform store as username and key fingerprint only (ruling
+			// 1888, QR-1a (c)), and the flow below is the same.
 			keyPEM, csrPEM, err := certtest.NewCSR("vera")
 			if err != nil {
 				t.Fatalf("new CSR: %v", err)
@@ -606,6 +611,56 @@ func TestTenantOnboarding_DedicatedTenantAdminInitializesItsBarrier(t *testing.T
 			}
 			// The account is created when the barrier becomes usable; a
 			// fresh connection authenticates against it.
+			assertAdminOf(t, tk, c.mustLogin(t, []byte(resp.Admin.CertPEM), keyPEM), "vault")
+		})
+	}
+}
+
+// TestTenantOnboarding_StrictBarrierTenantAdminWaitsForItsSetup proves, in
+// every build, where a strict tenant's first admin waits (ruling 1888,
+// QR-1a (c)): the strict barrier-isolated tenant's home is sealed until its
+// first admin initializes it, so the create keeps that admin on the platform
+// store as username and key fingerprint only, the admin's barrier init is
+// admitted for that key alone, and the account then exists in the tenant.
+//
+// The SDK's CreateTenantRequest carries no per-tenant isolation policy (a
+// tenant opts in to strict by UpdateTenant, after it exists), so the tenant
+// is made strict at create by the cluster floor, the way a FIPS 140-3 node
+// makes every tenant strict.
+func TestTenantOnboarding_StrictBarrierTenantAdminWaitsForItsSetup(t *testing.T) {
+	for _, tk := range remoteTransports {
+		t.Run(string(tk), func(t *testing.T) {
+			c := bootOnboardingCell(t, tk)
+			if err := c.n.Services().Tenant.SetClusterIsolationPolicy(boundedCtx(t), tenant.ClusterIsolationPolicyStrict); err != nil {
+				t.Fatalf("%s: set the strict cluster floor: %v", tk, err)
+			}
+			floor, err := c.operator.Tenants().GetClusterIsolationPolicy(boundedCtx(t))
+			if err != nil || floor != string(tenant.ClusterIsolationPolicyStrict) {
+				t.Fatalf("%s: cluster isolation floor = %q, %v; want %q", tk, floor, err, tenant.ClusterIsolationPolicyStrict)
+			}
+			keyPEM, csrPEM, err := certtest.NewCSR("vera")
+			if err != nil {
+				t.Fatalf("new CSR: %v", err)
+			}
+			resp, err := c.operator.Tenants().CreateTenant(boundedCtx(t), withTenantSO(t, &transport.CreateTenantRequest{
+				ID: "vault", Name: "Vault",
+				IsolationType: transport.TenantIsolationBarrier,
+				AdminUsername: "vera",
+				AdminCSRPEM:   string(csrPEM),
+			}))
+			if err != nil {
+				t.Fatalf("%s: create a strict tenant with a sealed home and an admin CSR: %v", tk, err)
+			}
+			if !resp.Admin.AwaitsBarrierInit || resp.Admin.CertPEM == "" {
+				t.Fatalf("%s: the strict tenant's admin must be issued now and created at barrier init: %+v", tk, resp.Admin)
+			}
+			vera := c.mustLogin(t, []byte(resp.Admin.CertPEM), keyPEM)
+			if _, err := vera.Tenants().TenantBarrierInit(boundedCtx(t), &transport.TenantBarrierInitRequest{
+				TenantID: "vault", Strategy: "passphrase", Passphrase: []byte("correct horse battery staple"),
+				Signer: pemSigner(t, []byte(resp.Admin.CertPEM), keyPEM),
+			}); err != nil {
+				t.Fatalf("%s: the waiting admin could not initialize its strict tenant's barrier: %v", tk, err)
+			}
 			assertAdminOf(t, tk, c.mustLogin(t, []byte(resp.Admin.CertPEM), keyPEM), "vault")
 		})
 	}

@@ -15,9 +15,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -318,5 +320,46 @@ func TestPebbleStateMachine_AuditAppend_MissingTimestampIsARefusalNotAHalt(t *te
 	results = applyExtEntries(t, s, []sm.Entry{{Index: 2, Cmd: auditAppendCmd(t, "acme", auditEvent("acme"))}})
 	if results[0].Value != 1 {
 		t.Fatalf("sequence after the refusal = %d, want 1 (the refusal assigned no sequence)", results[0].Value)
+	}
+}
+
+// TestPebbleStateMachine_AuditAppend_TableReadFaultHaltsApply: an
+// append-once onboarding event looks the tenant's chain up for an earlier
+// copy, and a replica whose read of that chain fails must halt apply (a Go
+// error, the applied index unchanged), never answer a refusal its peers did
+// not make and so skip a committed append.
+func TestPebbleStateMachine_AuditAppend_TableReadFaultHaltsApply(t *testing.T) {
+	s, _ := openStoreWithAuditChain(t)
+	// A non-empty chain, so the append-once lookup reads an event record.
+	if results := applyExtEntries(t, s, []sm.Entry{{Index: 1, Cmd: auditAppendCmd(t, "acme", auditEvent("acme"))}}); results[0].Value != 1 {
+		t.Fatalf("seed sequence = %d, want 1", results[0].Value)
+	}
+
+	readFault := errors.New("injected audit table read fault")
+	s.auditGetFault = func(key []byte) error {
+		if bytes.HasPrefix(key, []byte(vlog.TablePrefix)) {
+			return readFault
+		}
+		return nil
+	}
+	ev := auditEvent("acme")
+	ev.Resource = "tenant"
+	ev.Action = audit.ActionTenantOnboard
+	ev.RequestID = "onboard-1"
+	ev.AppendOnce = true
+	results := make([]sm.Result, 1)
+	err := s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: auditAppendCmd(t, "acme", ev)}}, results)
+	if !errors.Is(err, readFault) {
+		t.Fatalf("Update = %v, want it to wrap the injected table-read fault", err)
+	}
+	if _, refused := protocol.DecodeAppError(results[0].Data); refused || results[0].Value != 0 {
+		t.Fatalf("result = %+v, want no refusal and no sequence (apply halted)", results[0])
+	}
+	applied, err := s.readLastApplied()
+	if err != nil {
+		t.Fatalf("readLastApplied: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("applied index = %d, want 1 (the faulted entry did not apply)", applied)
 	}
 }

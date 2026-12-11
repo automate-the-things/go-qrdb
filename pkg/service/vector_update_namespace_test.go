@@ -19,6 +19,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 )
 
@@ -75,8 +78,18 @@ func TestVectorService_UpdateNamespace_StoragePath(t *testing.T) {
 	if gotNS != scopedFromContext(ctx, "docs") || got == nil {
 		t.Fatalf("storage update for %q = %+v", gotNS, got)
 	}
-	if got.IndexConfig["m"] != "32" || got.Metadata["owner"] != "alice" || got.Metadata["team"] != "search" || got.UpdatedAt != resp.Timestamp {
-		t.Fatalf("storage update = %+v, want m=32 with owner and team metadata", got)
+	// The update is a patch storage applies to the record its write
+	// replaces: it carries the request's keys only, and the merge keeps the
+	// stored owner beside the new team.
+	if got.IndexConfig["m"] != "32" || got.Metadata["team"] != "search" || got.UpdatedAt != resp.Timestamp {
+		t.Fatalf("storage update = %+v, want m=32 and team metadata", got)
+	}
+	stored, err := store.getNamespaceInfoFn(ctx, gotNS)
+	if err != nil {
+		t.Fatalf("stored record: %v", err)
+	}
+	if merged, _ := vector.ApplyNamespaceUpdate(stored, got); merged.IndexConfig["m"] != "32" || merged.Metadata["owner"] != "alice" || merged.Metadata["team"] != "search" {
+		t.Fatalf("merged record = %+v, want m=32 with owner and team metadata", merged)
 	}
 
 	resp, err = svc.UpdateNamespace(ctx, &UpdateNamespaceRequest{
@@ -185,12 +198,20 @@ func TestVectorService_UpdateNamespace_RaftPath(t *testing.T) {
 				t.Error("the Raft path must not write storage directly")
 				return nil
 			}
+			// The state machine reports the merge it applied; the service
+			// answers with that report, not with a guess of its own.
+			applied, err := (&statemachine.UpdateNamespaceResult{Updated: true, RequiresRebuild: true}).Encode()
+			if err != nil {
+				t.Fatalf("encode applied result: %v", err)
+			}
 			proposals := 0
 			raftNode := &mockRaftNode{
 				syncProposeFn: func(_ context.Context, _ uint64, _ []byte) error {
 					proposals++
 					return tc.propose
 				},
+				result:    sm.Result{Data: applied},
+				resultSet: true,
 			}
 			svc, err := NewVectorService(store, newVecTestLogger(), WithRaftNode(raftNode), WithNodeID("node-1"))
 			if err != nil {

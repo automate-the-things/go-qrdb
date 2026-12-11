@@ -62,6 +62,10 @@ var sdkCrossScopePermissions = []sdk.Permission{
 	sdk.PermissionTenantsListDeleted,
 	sdk.PermissionTenantsReconcileDeleted,
 	sdk.PermissionRolesReconcileAll,
+	sdk.PermissionUsersReadTenant,
+	sdk.PermissionUsersWriteTenant,
+	sdk.PermissionRolesReadTenant,
+	sdk.PermissionRolesWriteTenant,
 	sdk.PermissionAuditVerify,
 	sdk.PermissionCertsRevokeCross,
 	sdk.PermissionVolumePoolCreate,
@@ -120,7 +124,6 @@ func TestSDK_CrossScopePermissions_AreTheCanonicalOnes(t *testing.T) {
 		sdk.PermissionTenantsReadCross:            permission.TenantsReadCross,
 		sdk.PermissionTenantsDeleteCross:          permission.TenantsDeleteCross,
 		sdk.PermissionTenantsUpdateCross:          permission.TenantsUpdateCross,
-		sdk.PermissionTenantsSetRegistrationCross: permission.TenantsSetRegistrationCross,
 		sdk.PermissionRolesReadCross:              permission.RolesReadCross,
 		sdk.PermissionRolesListCross:              permission.RolesListCross,
 		sdk.PermissionUsersReadCross:              permission.UsersReadCross,
@@ -134,6 +137,10 @@ func TestSDK_CrossScopePermissions_AreTheCanonicalOnes(t *testing.T) {
 		sdk.PermissionTenantsListDeleted:          permission.TenantsListDeleted,
 		sdk.PermissionTenantsReconcileDeleted:     permission.TenantsReconcileDeleted,
 		sdk.PermissionRolesReconcileAll:           permission.RolesReconcileAll,
+		sdk.PermissionUsersReadTenant:             permission.UsersReadTenant,
+		sdk.PermissionUsersWriteTenant:            permission.UsersWriteTenant,
+		sdk.PermissionRolesReadTenant:             permission.RolesReadTenant,
+		sdk.PermissionRolesWriteTenant:            permission.RolesWriteTenant,
 		sdk.PermissionCertsRevokeCross:            permission.CertsRevokeCross,
 		sdk.PermissionAuditVerify:                 permission.AuditVerify,
 		sdk.PermissionVolumePoolCreate:            permission.VolumePoolCreate,
@@ -181,6 +188,7 @@ func TestSDK_CrossScopePermissions_AreTheCanonicalOnes(t *testing.T) {
 		sdk.PermissionBackupVerify:                permission.BackupVerify,
 		sdk.PermissionSealOfficerRevoke:           permission.SealOfficerRevoke,
 		sdk.PermissionSealStoreManage:             permission.SealStoreManage,
+		sdk.PermissionTenantsSetRegistrationCross: permission.TenantsSetRegistrationCross,
 	}
 	if len(pairs) != len(sdkCrossScopePermissions) {
 		t.Fatalf("%d distinct re-exports, want %d: two SDK names share a value", len(pairs), len(sdkCrossScopePermissions))

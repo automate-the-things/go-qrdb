@@ -82,7 +82,7 @@ func TestBackupSink_DurableRoundTrip(t *testing.T) {
 	provider := newFakeProvider(shards)
 
 	svc, err := service.NewBackupService(provider,
-		service.WithBackupSink(sink),
+		service.WithBackupSink(sink), service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return "backup-123" }),
 	)
 	require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestBackupSink_DurableRoundTrip(t *testing.T) {
 	// Simulate a process restart: a brand-new service with the SAME sink but a
 	// fresh (empty) in-memory registry and a fresh restore target.
 	freshProvider := newFakeProvider(map[uint64][]byte{})
-	restarted, err := service.NewBackupService(freshProvider, service.WithBackupSink(sink))
+	restarted, err := service.NewBackupService(freshProvider, service.WithBackupSink(sink), service.WithStrictShardResolver(noStrictShards{}))
 	require.NoError(t, err)
 
 	// List sees the durably-persisted backup.
@@ -157,7 +157,7 @@ func TestBackupSink_EncryptedBackup_DurableRoundTrip(t *testing.T) {
 	provider := newFakeProvider(shards)
 
 	svc, err := service.NewBackupService(provider,
-		service.WithBackupSink(sink),
+		service.WithBackupSink(sink), service.WithStrictShardResolver(noStrictShards{}),
 		service.WithIDGenerator(func() string { return "backup-enc-1" }),
 		service.WithKeyDir(keyDir),
 	)
@@ -182,7 +182,7 @@ func TestBackupSink_EncryptedBackup_DurableRoundTrip(t *testing.T) {
 	// SAME key directory configured, exactly as it would need the same
 	// key file available under the old path-based KeyRef).
 	freshProvider := newFakeProvider(map[uint64][]byte{})
-	restarted, err := service.NewBackupService(freshProvider, service.WithBackupSink(sink), service.WithKeyDir(keyDir))
+	restarted, err := service.NewBackupService(freshProvider, service.WithBackupSink(sink), service.WithStrictShardResolver(noStrictShards{}), service.WithKeyDir(keyDir))
 	require.NoError(t, err)
 
 	rr, err := restarted.RestoreBackup(ctx, service.RestoreOptions{BackupID: "backup-enc-1"})

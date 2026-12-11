@@ -170,6 +170,10 @@ func TestBackupDestination_RegisteredProvider_Standalone(t *testing.T) {
 }
 
 func TestBackupDestination_RegisteredProvider_Raft(t *testing.T) {
+	// A platform backup of a tenant's database is taken only for a
+	// non-strict tenant (DS-11434), which a FIPS-140 build's strict floor
+	// never leaves.
+	withoutFIPSFloor(t)
 	ctx := context.Background()
 	acme := tenant.WithTenantID(ctx, "acme")
 	provider := objstoretest.NewProvider(t)

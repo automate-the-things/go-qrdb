@@ -16,6 +16,9 @@ package tenant
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 )
 
 // ---------------------------------------------------------------------------
@@ -99,12 +102,14 @@ func (p TenantIsolationPolicy) Valid() bool {
 
 // EffectiveIsolationPolicy is strict whenever either the cluster floor or the
 // tenant's own policy is strict (architecture.md: "The effective policy is
-// strict when either setting is strict").
+// strict when either setting is strict"). It fails closed: a value this
+// package does not recognize, on either side, is strict, never access.
 func EffectiveIsolationPolicy(floor ClusterIsolationPolicy, tenantPolicy TenantIsolationPolicy) ClusterIsolationPolicy {
-	if floor == ClusterIsolationPolicyStrict || tenantPolicy == TenantIsolationPolicyStrict {
-		return ClusterIsolationPolicyStrict
+	floorOpen := floor == ClusterIsolationPolicyOperatorAccess || floor == ClusterIsolationPolicyUnset
+	if floorOpen && tenantPolicy == TenantIsolationPolicyInherit {
+		return ClusterIsolationPolicyOperatorAccess
 	}
-	return ClusterIsolationPolicyOperatorAccess
+	return ClusterIsolationPolicyStrict
 }
 
 // clusterIsolationTransitionAllowed reports whether the cluster floor may
@@ -121,16 +126,22 @@ func clusterIsolationTransitionAllowed(from, to ClusterIsolationPolicy) bool {
 	}
 }
 
+// clusterPolicyGetter reads the stored cluster isolation floor.
+type clusterPolicyGetter interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+}
+
 // clusterPolicyBackend is the minimal storage capability the cluster
 // isolation-policy record needs: a plain read, a guarded create (for the
-// first-ever write) and a guarded delete (the release half of the one
-// legal edit, operator-access -> strict). Both seal.StorageBackend
+// first-ever write) and a compare-and-swap (the one legal edit,
+// operator-access -> strict). Both seal.StorageBackend
 // (TenantService's store) and kvstore.AtomicKVStore (kvTenantService's,
-// when its backing store carries the capability) satisfy it.
+// when its backing store carries the capability) satisfy it. Only a write
+// requires it; every read goes through clusterPolicyGetter.
 type clusterPolicyBackend interface {
-	Get(ctx context.Context, key string) ([]byte, error)
+	clusterPolicyGetter
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
-	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, error)
 }
 
 // getClusterIsolationPolicy reads the cluster floor through backend,
@@ -138,7 +149,7 @@ type clusterPolicyBackend interface {
 // permissive, pre-existing behavior for any deployment that has not written
 // the record. See getRawClusterIsolationPolicy for the undefaulted read
 // SetClusterIsolationPolicy needs to decide a transition.
-func getClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend) (ClusterIsolationPolicy, error) {
+func getClusterIsolationPolicy(ctx context.Context, backend clusterPolicyGetter) (ClusterIsolationPolicy, error) {
 	current, err := getRawClusterIsolationPolicy(ctx, backend)
 	if err != nil {
 		return "", err
@@ -152,7 +163,7 @@ func getClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend
 // getRawClusterIsolationPolicy reads the stored record without defaulting an
 // absent one, so the caller can tell "never written" (a legal predecessor of
 // either value) from "written operator-access" (which may only tighten).
-func getRawClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend) (ClusterIsolationPolicy, error) {
+func getRawClusterIsolationPolicy(ctx context.Context, backend clusterPolicyGetter) (ClusterIsolationPolicy, error) {
 	data, err := backend.Get(ctx, clusterIsolationPolicyKey)
 	if err != nil {
 		if isAbsent(err) {
@@ -160,10 +171,16 @@ func getRawClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBack
 		}
 		return "", &StoreError{Op: "cluster-isolation-policy-get", Err: err}
 	}
-	if data == nil {
+	if len(data) == 0 {
 		return ClusterIsolationPolicyUnset, nil
 	}
-	return ClusterIsolationPolicy(data), nil
+	// A stored floor this package does not recognize is refused, never
+	// read as operator-access: every read of the floor fails closed on it.
+	policy := ClusterIsolationPolicy(data)
+	if !policy.Valid() {
+		return "", &StoreError{Op: "cluster-isolation-policy-get", Err: &InvalidIsolationPolicyError{Value: string(policy)}}
+	}
+	return policy, nil
 }
 
 // setClusterIsolationPolicy writes next to the cluster floor, refusing any
@@ -191,6 +208,23 @@ func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend
 	if err := gate.isolationFloorOpen(); err != nil {
 		return err
 	}
+	// A strict floor written under a tightening is fenced on its marker.
+	var expected []byte
+	if current != ClusterIsolationPolicyUnset {
+		expected = []byte(current)
+	}
+	if handled, swapped, err := fencedSwap(ctx, backend, clusterIsolationPolicyKey, expected, []byte(next)); handled {
+		if errors.Is(err, ErrTighteningLeaseExpired) || errors.Is(err, ErrTighteningNotAtomic) {
+			return err
+		}
+		if err != nil {
+			return &StoreError{Op: "cluster-isolation-policy-swap", Err: err}
+		}
+		if !swapped {
+			return &IsolationPolicyChangeError{From: string(current), To: string(next)}
+		}
+		return nil
+	}
 	if current == ClusterIsolationPolicyUnset {
 		stored, err := backend.PutIfAbsent(ctx, clusterIsolationPolicyKey, []byte(next))
 		if err != nil {
@@ -202,25 +236,15 @@ func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend
 		return nil
 	}
 	// current == ClusterIsolationPolicyOperatorAccess, next ==
-	// ClusterIsolationPolicyStrict: the only transition left standing.
-	//
-	// CompareAndDelete followed by PutIfAbsent briefly clears the key; that
-	// composition is refused elsewhere in this package for a guarded claim
-	// that can be contested for an arbitrary value (go-qrdb#56), but this
-	// transition has exactly one possible source and one possible target, so
-	// the only two outcomes of the brief gap are "a reader sees the
-	// permissive default for a moment during a rare admin call" (current
-	// behavior, not a widened one) and "a concurrent racer's CompareAndDelete
-	// fails and it is refused outright" (safe).
-	deleted, err := backend.CompareAndDelete(ctx, clusterIsolationPolicyKey, []byte(current))
+	// ClusterIsolationPolicyStrict: the only transition left standing. One
+	// compare-and-swap, so the floor is never unset in between and a lost
+	// race is reported, never mistaken for success.
+	swapped, err := backend.CompareAndSwap(ctx, clusterIsolationPolicyKey, []byte(current), []byte(next))
 	if err != nil {
-		return &StoreError{Op: "cluster-isolation-policy-delete", Err: err}
+		return &StoreError{Op: "cluster-isolation-policy-swap", Err: err}
 	}
-	if !deleted {
+	if !swapped {
 		return &IsolationPolicyChangeError{From: string(current), To: string(next)}
-	}
-	if _, err := backend.PutIfAbsent(ctx, clusterIsolationPolicyKey, []byte(next)); err != nil {
-		return &StoreError{Op: "cluster-isolation-policy-put", Err: err}
 	}
 	return nil
 }
@@ -260,19 +284,31 @@ func (s *TenantService) ClusterIsolationPolicy(ctx context.Context) (ClusterIsol
 // SetClusterIsolationPolicy tightens the cluster-wide isolation floor. See
 // clusterIsolationTransitionAllowed for the legal transitions.
 func (s *TenantService) SetClusterIsolationPolicy(ctx context.Context, next ClusterIsolationPolicy) error {
-	return setClusterIsolationPolicy(ctx, s.store, s.isolationFloorGate, next)
-}
-
-// ClusterIsolationPolicy returns the cluster-wide isolation floor. A
-// no-seal backing store that carries no atomic capability reads as
-// ClusterIsolationPolicyOperatorAccess: nothing can have tightened it, since
-// SetClusterIsolationPolicy refuses on the same store (ErrTenantStoreNotAtomic).
-func (s *kvTenantService) ClusterIsolationPolicy(ctx context.Context) (ClusterIsolationPolicy, error) {
 	backend, ok := s.store.(clusterPolicyBackend)
 	if !ok {
-		return ClusterIsolationPolicyOperatorAccess, nil
+		return ErrTenantStoreNotAtomic
 	}
-	return getClusterIsolationPolicy(ctx, backend)
+	current, err := s.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	if current == next {
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
+	}
+	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
+	})
+}
+
+// ClusterIsolationPolicy returns the cluster-wide isolation floor. The read
+// needs only Get, never the write capability: a store without CompareAndSwap
+// (e.g. one on the earlier PutIfAbsent/CompareAndDelete contract) may still
+// hold a strict floor written before an upgrade, and reading it as
+// operator-access would silently loosen enforcement. There is no "no Get"
+// fallback because the store field is a kvstore.KVStore, whose Get is part of
+// the type; only SetClusterIsolationPolicy requires clusterPolicyBackend.
+func (s *kvTenantService) ClusterIsolationPolicy(ctx context.Context) (ClusterIsolationPolicy, error) {
+	return getClusterIsolationPolicy(ctx, s.store)
 }
 
 // SetClusterIsolationPolicy tightens the cluster-wide isolation floor,
@@ -283,5 +319,63 @@ func (s *kvTenantService) SetClusterIsolationPolicy(ctx context.Context, next Cl
 	if !ok {
 		return ErrTenantStoreNotAtomic
 	}
-	return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
+	current, err := s.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return err
+	}
+	if current == next {
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
+	}
+	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
+	})
+}
+
+// tenantRegistryLister is the read side of the tenant registry a strict floor
+// lists: both seal.StorageBackend and kvstore.KVStore satisfy it.
+type tenantRegistryLister interface {
+	List(ctx context.Context, prefix string) ([]string, error)
+	Get(ctx context.Context, key string) ([]byte, error)
+}
+
+// floorTenants is the tenant list a strict cluster floor checks.
+func (s *TenantService) floorTenants(ctx context.Context) ([]TenantInfo, error) {
+	return listEveryTenant(ctx, s.store)
+}
+
+// floorTenants is the tenant list a strict cluster floor checks.
+func (s *kvTenantService) floorTenants(ctx context.Context) ([]TenantInfo, error) {
+	return listEveryTenant(ctx, s.store)
+}
+
+// listEveryTenant reads every tenant record, or refuses. ListTenants skips
+// a record it cannot decode, so one bad record does not take a listing
+// down; a strict floor cannot: a tenant it did not read is a tenant whose
+// data it did not check, so a partial list would let the floor go strict
+// over an unchecked tenant. Only a record deleted between the list and the
+// read is passed over: a deleted tenant has nothing left to check.
+func listEveryTenant(ctx context.Context, store tenantRegistryLister) ([]TenantInfo, error) {
+	keys, err := store.List(ctx, metadataPrefix)
+	if err != nil {
+		return nil, &StoreError{Op: "isolation-floor-list", Err: err}
+	}
+	tenants := make([]TenantInfo, 0, len(keys))
+	for _, key := range keys {
+		data, err := store.Get(ctx, key)
+		if err != nil {
+			if isAbsent(err) {
+				continue
+			}
+			return nil, &StoreError{Op: "isolation-floor-get", Err: err}
+		}
+		if data == nil {
+			continue
+		}
+		var info TenantInfo
+		if err := json.Unmarshal(data, &info); err != nil {
+			return nil, &StoreError{Op: "isolation-floor-get", Err: fmt.Errorf("tenant record %q is unreadable: %w", key, err)}
+		}
+		tenants = append(tenants, info)
+	}
+	return tenants, nil
 }

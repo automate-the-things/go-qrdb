@@ -1317,6 +1317,18 @@ type TenantClient interface {
 	// UpdateTenantEntitlements sets the feature entitlements for a tenant.
 	UpdateTenantEntitlements(ctx context.Context, req *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error)
 
+	// GetClusterIsolationPolicy returns the cluster-wide isolation floor,
+	// "operator-access" or "strict". Until the strict-isolation cluster
+	// feature is active it is refused with *feature.NotActiveError.
+	GetClusterIsolationPolicy(ctx context.Context) (string, error)
+
+	// SetClusterIsolationPolicy sets the cluster-wide isolation floor and
+	// returns the stored floor. The floor tightens only. Until the
+	// strict-isolation cluster feature is active it is refused with
+	// *feature.NotActiveError and nothing changes; an unknown policy is
+	// refused with *tenant.InvalidIsolationPolicyError.
+	SetClusterIsolationPolicy(ctx context.Context, policy string) (string, error)
+
 	// SetTenantRegistration sets a tenant's account registration mode:
 	// invite_only, open, or inherit (follow the node default). It needs
 	// tenants:set_registration on the target; the system tenant is always

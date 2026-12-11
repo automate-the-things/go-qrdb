@@ -584,9 +584,10 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 			decisions = rbacAuthz
 		}
 		wireCredentialTeardown(cfg.TenantStatusReader, status, decisions)
-		// A cross-tenant read reaches only an operator-access tenant, decided
-		// against the tenant servicer itself (uncached); without it every
-		// cross read is refused.
+		// The operator-access gate and a cross-tenant read decide against
+		// the tenant servicer itself, uncached: a tenant that tightens to
+		// strict refuses the next access, and a cross read reaches only an
+		// operator-access tenant. Without it every such access is refused.
 		if r, ok := cfg.TenantStatusReader.(middleware.IsolationPolicyReader); ok {
 			opts = append(opts, middleware.WithIsolationPolicyReader(r))
 		}

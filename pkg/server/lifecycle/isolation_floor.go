@@ -125,7 +125,7 @@ func ResolveIsolationFloor(configured string, fips bool) (want string, forced bo
 // goes to the background; a floor not confirmed within wait, a refusal
 // that leaves the floor elsewhere, and a service without a floor setter
 // return *IsolationFloorUnconfirmedError.
-func EnsureIsolationFloor(ctx context.Context, svc tenant.TenantServicer, want string, required bool, wait time.Duration) error {
+func EnsureIsolationFloor(ctx context.Context, svc any, want string, required bool, wait time.Duration) error {
 	if want == "" {
 		return nil
 	}
@@ -178,9 +178,15 @@ func setIsolationFloor(ctx context.Context, setter isolationFloorSetter, want te
 			// A concurrent setter -- another node applying the same
 			// configuration -- wins the race as a refused transition; what
 			// the floor holds afterwards says whether this one was refused.
-			// A failed read keeps the floor read last.
-			if read, rerr := setter.ClusterIsolationPolicy(ctx); rerr == nil {
+			// A failed read keeps the floor read last, except a stored
+			// value the read refuses as invalid: that value is the floor.
+			var invalid *tenant.InvalidIsolationPolicyError
+			read, rerr := setter.ClusterIsolationPolicy(ctx)
+			switch {
+			case rerr == nil:
 				current = read
+			case errors.As(rerr, &invalid):
+				current = tenant.ClusterIsolationPolicy(invalid.Value)
 			}
 			if current == want {
 				err = nil
@@ -213,14 +219,26 @@ func setIsolationFloor(ctx context.Context, setter isolationFloorSetter, want te
 // floor write rather than a transient failure: an invalid value, or a
 // transition refused while the stored floor is already strict. A refused
 // transition from a weaker floor is a lost race and is retried, as is a
-// *feature.NotActiveError: the feature activates later.
+// *feature.NotActiveError: the feature activates later. A refusal on a
+// tenant's data (NodeKeyLogsError, SystemAuditRouteError) is final for
+// this start.
 func isolationFloorRefused(err error, current tenant.ClusterIsolationPolicy) bool {
 	var (
-		change  *tenant.IsolationPolicyChangeError
-		invalid *tenant.InvalidIsolationPolicyError
+		change   *tenant.IsolationPolicyChangeError
+		invalid  *tenant.InvalidIsolationPolicyError
+		nodeLogs *tenant.NodeKeyLogsError
+		sysAudit *tenant.SystemAuditRouteError
 	)
 	if errors.As(err, &change) {
 		return current == tenant.ClusterIsolationPolicyStrict
+	}
+	// A tenant's data on a node-keyed log, or its audit chain on the
+	// system shard, refuses a strict floor until an operator moves the
+	// data: the same attempt again meets the same data. Retrying would
+	// only write another tightening marker and isolation epoch each time,
+	// fencing the tenant's valid shared-store writes for nothing.
+	if errors.As(err, &nodeLogs) || errors.As(err, &sysAudit) {
+		return true
 	}
 	return errors.As(err, &invalid)
 }

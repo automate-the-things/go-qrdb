@@ -102,6 +102,9 @@ type PebbleStateMachine struct {
 	// exactly as a nil lessor means leases are not enabled.
 	logs       *vlog.Chain
 	auditChain *audit.Chain
+	// auditGetFault, when set, fails an audit append's log-table read: a
+	// test-only fault injection, nil in production.
+	auditGetFault func(key []byte) error
 
 	// indexes holds registered secondary indexes by name.
 	indexes map[string]index.Index
@@ -2352,11 +2355,14 @@ func (s *PebbleStateMachine) pebbleHandleAuditAppend(_ *PebbleStateMachine, batc
 			// not recognize at all, the same class as protocol.UnknownOpError.
 			return statemachine.RefusalResult(&protocol.InvalidCommandError{Reason: "audit append: malformed event: " + unmarshalErr.Error()}), nil, nil
 		}
-		seq, appendErr := s.auditChain.Append(pebbleAuditWriter{batch: batch}, tenantID, ev)
+		seq, appendErr := s.auditChain.Append(pebbleAuditWriter{batch: batch, getFault: s.auditGetFault}, tenantID, ev)
 		if appendErr != nil {
-			// A table-write fault is local to this replica and must halt
-			// apply, never be answered as a refusal its peers did not make --
-			// exactly the lease-table TableWriteError rule. Everything else
+			// A log-table fault -- a write or read fault, or a corrupt
+			// table (statemachine.IsLogTableFault) -- is local to this
+			// replica and must halt apply, never be answered as a refusal its
+			// peers did not make: a replica whose append-once lookup could
+			// not read the chain would otherwise skip a committed append.
+			// This is the lease-table TableWriteError rule. Everything else
 			// Append can return (a missing Timestamp, an event that will not
 			// re-marshal) is a deterministic consequence of the bytes in the
 			// committed entry: every replica reaches the identical refusal
@@ -2364,8 +2370,7 @@ func (s *PebbleStateMachine) pebbleHandleAuditAppend(_ *PebbleStateMachine, batc
 			// result, the same way an invalid lease TTL is, rather than
 			// returned as a Go error that would stall Raft on a command every
 			// replica is equally unable to apply.
-			var twe *vlog.TableWriteError
-			if errors.As(appendErr, &twe) {
+			if statemachine.IsLogTableFault(appendErr) {
 				return sm.Result{}, nil, appendErr
 			}
 			return statemachine.RefusalResult(appendErr), nil, nil
@@ -2411,6 +2416,8 @@ func (s *PebbleStateMachine) pebbleHandleVerifiableLog(_ *PebbleStateMachine, ba
 // pebbleLeaseWriter exactly.
 type pebbleAuditWriter struct {
 	batch *pebble.Batch
+	// getFault is PebbleStateMachine.auditGetFault: nil in production.
+	getFault func(key []byte) error
 }
 
 // Set stages key = value.
@@ -2421,6 +2428,29 @@ func (w pebbleAuditWriter) Set(key, value []byte) error {
 // Delete stages the removal of key.
 func (w pebbleAuditWriter) Delete(key []byte) error {
 	return w.batch.Delete(key, pebble.Sync)
+}
+
+// Get reads key through the apply batch (indexed, so it sees the writes
+// staged earlier in the same Update call), copying the value before the
+// closer is released. A missing key is storage.ErrKeyNotFound.
+func (w pebbleAuditWriter) Get(key []byte) ([]byte, error) {
+	if w.getFault != nil {
+		if err := w.getFault(key); err != nil {
+			return nil, err
+		}
+	}
+	v, closer, err := w.batch.Get(key)
+	if err != nil {
+		if errors.Is(err, pebble.ErrNotFound) {
+			return nil, storage.ErrKeyNotFound
+		}
+		return nil, err
+	}
+	out := append([]byte(nil), v...)
+	if cErr := closer.Close(); cErr != nil {
+		return nil, cErr
+	}
+	return out, nil
 }
 
 // ---------------------------------------------------------------------------

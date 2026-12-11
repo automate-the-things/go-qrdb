@@ -32,6 +32,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/atrest"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -157,6 +159,14 @@ type Infra struct {
 	// at DataDir. Callers that create the manager themselves (e.g. to run
 	// migrations before service construction) should pass it here.
 	DatabaseManager *database.Manager
+
+	// SharedDatabaseNames, when non-nil, lists the database names besides
+	// SystemDatabase that the shared system store serves a tenant without a
+	// catalog record: the configured SQL default database and every
+	// database registered in the shared database registry. The node-key
+	// log probe calls it each time it runs, so a tightening to strict also
+	// sees a tenant's data under those names (go-qrdb#1565).
+	SharedDatabaseNames func() []string
 
 	// DatabaseDefaults are the node's database_defaults, filled into a
 	// database record at creation by the manager BuildServices creates
@@ -324,6 +334,15 @@ type Infra struct {
 	// and FIPS 140-3 mode. Tenant onboarding refuses, under it, a tenant SO
 	// that shares the first admin's username or key.
 	SeparationOfDuties bool
+
+	// AuthEnabled is the node's auth.enabled. A node with authentication
+	// disabled has no authorizer and binds every caller to the tenant it
+	// names, so its tenant service refuses an explicit strict tenant policy
+	// (tenant.WithAuthenticationDisabled) and the cluster.IsolationPolicy
+	// verb a strict floor, and RefuseStrictTenantsWithoutAuth refuses its
+	// start over a persisted strict tenant. The zero value is disabled: a
+	// composer that does not set it gets the refusals.
+	AuthEnabled bool
 	// PINBackend holds the node's SO and User PINs. Composers wire either
 	// an injected (hardware) backend or NewSealStorePINBackend over the
 	// node-local seal store. When nil every PIN-gated operation fails
@@ -671,6 +690,22 @@ type Node struct {
 	// answer for (it is one node's disk, not Raft-replicated).
 	ReplicatedAudit *service.OptInAuditLogger
 
+	// TenantTrail is the same replicated chain without the opt-in gate:
+	// each tenant's own trail, which an isolated tenant keeps in its home
+	// group. Records a tenant is owed whatever its entitlement -- an
+	// operator's access to its identity records -- go here, and a trail
+	// that is sealed, unavailable or unsupported refuses them.
+	TenantTrail audit.AuditLogger
+
+	// OperatorAccessTrail is where an operator's access to a tenant's
+	// identity records is written for that tenant: TenantTrail, joined with
+	// the node-local trail when the composition has one. The tenant admin's
+	// ordinary audit query reads the node-local trail and, only when the
+	// tenant is entitled, the replicated chain; without the node-local leg a
+	// tenant that has not opted in to replicated audit could never read the
+	// record it is owed. Either leg failing refuses the access (fail-closed).
+	OperatorAccessTrail audit.AuditLogger
+
 	// ClusterCAProv is the cluster CA (Key A) provider: the built-in
 	// cakey.SoftwareProvider over the replicated store, or
 	// Infra.ClusterCAKeyProvider when one was injected. Nil when neither
@@ -707,11 +742,14 @@ type Node struct {
 	CertTargets service.CertTargetGuard
 
 	// PendingAdmins holds the first admins of tenants whose identity records
-	// are behind their own not-yet-initialized barrier (pkg/tenantadmin).
+	// are behind their own not-yet-initialized barrier (pkg/tenantadmin), on
+	// platform storage. A strict tenant's record is its username and key
+	// fingerprint only, deleted once its barrier is set up.
 	PendingAdmins tenantadmin.Store
 
 	// PendingSOs holds the security officers of those same tenants, named at
-	// tenant create, until their barrier is up (the __sys:pending-so record).
+	// tenant create, until their barrier is up (the __sys:pending-so record);
+	// a strict tenant's as PendingAdmins.
 	PendingSOs tenantadmin.Store
 
 	// BarrierInit is the per-node barrier init records and anchors
@@ -727,6 +765,12 @@ type Node struct {
 	// onboarding is TenantOnboarding's concrete service, which AttachSOPINs
 	// gives the SO PIN seam once the node's SO authenticator is built.
 	onboarding *service.TenantOnboardingService
+	// nodeLocalAudit is the node-local audit trail alone, before
+	// BuildServices joins it with ReplicatedAudit.
+	nodeLocalAudit audit.AuditLogger
+	// onboardingAudit is the tenant onboarding service's audit wiring
+	// (buildOnboardingAudit).
+	onboardingAudit onboardingAuditWiring
 
 	// Invitations is the invitation self-enrolment service every transport's
 	// users:invite and (unauthenticated) redemption verbs delegate to. Nil
@@ -825,6 +869,10 @@ type Node struct {
 	// logGroups is the verifiable-log service's barrier group source; its
 	// groups are attached by AttachTenantHomes.
 	logGroups *logGroups
+	// homeGroupRouters are the audit and log resolvers the node serves
+	// from; AttachTenantHomes attaches the tenant homes to each, so an
+	// isolated tenant's trail and logs apply in its home group.
+	homeGroupRouters []homeGroupRouter
 
 	// homeSource is the tenant home source AttachTenantHomes or
 	// AttachLocalTenantHomes attached; nil until one is. See TenantHomes.
@@ -958,9 +1006,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// system and unregistered tenants keep the system shard.
 	n.logGroups = &logGroups{host: infra.Host}
 	logResolver := service.NewSystemShardLogResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n}, n.logGroups)
+	n.homeGroupRouters = append(n.homeGroupRouters, logResolver)
 	auditResolver := service.NewSystemShardAuditResolver(infra.Host, shard.ShardKV, &nodeAuditIsolationLookup{node: n})
+	n.homeGroupRouters = append(n.homeGroupRouters, auditResolver)
+	n.TenantTrail = service.NewReplicatedLogger(auditResolver)
 	n.ReplicatedAudit = service.NewOptInAuditLogger(
-		service.NewReplicatedLogger(auditResolver),
+		n.TenantTrail,
 		&nodeAuditEntitlementLookup{node: n},
 		infra.ReplicatedAuditPlatformEnabled,
 	)
@@ -971,7 +1022,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// passed no node-local logger at all (infra.AuditLogger nil) gets none
 	// here either: introducing a sink where the caller asked for none would
 	// change its behavior, not merely extend it.
+	n.OperatorAccessTrail = n.TenantTrail
 	if infra.AuditLogger != nil {
+		n.nodeLocalAudit = infra.AuditLogger
+		n.OperatorAccessTrail = audit.NewAggregateLogger(infra.AuditLogger, n.TenantTrail)
 		infra.AuditLogger = audit.NewAggregateLogger(infra.AuditLogger, n.ReplicatedAudit)
 	}
 
@@ -1242,9 +1296,17 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				}
 			}
 		}
-		if scheduler, serr := placement.NewScheduler(service.NewHostTopologyProvider(infra.Host, n.Rebalance), schedOpts...); serr == nil {
+		// Strict tenant isolation phase 6: an isolated tenant's database
+		// groups are placed only on its serving set (its home group's nodes).
+		// Both are judged by the strict-isolation activation: until then an
+		// isolated tenant is placed nowhere and a strict tenant's create is
+		// refused (featuregate.StrictIsolation).
+		strictIsolation := strictIsolationRequired(infra.Host)
+		schedOpts = append(schedOpts, placement.WithServingSet(service.PlacementServingSet(store, strictIsolation)))
+		if scheduler, serr := placement.NewScheduler(service.NewHostTopologyProvider(infra.Host, n.Rebalance, service.WithRosterShard(shard.ShardKV)), schedOpts...); serr == nil {
 			placementOpts = []service.DatabaseServiceOption{
 				service.WithPlacementStore(store),
+				service.WithStrictIsolationGate(strictIsolation),
 				service.WithPlacementScheduler(scheduler),
 				service.WithDatabaseLogger(log),
 				service.WithMoveFence(moveFence),
@@ -1331,6 +1393,13 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 	if infra.wrapVectorStorage != nil {
 		vectorStorage = infra.wrapVectorStorage(vectorStorage)
+	}
+	// The node-local store records each namespace it creates in the
+	// replicated inventory, so a strict tightening probed on any member
+	// sees the vectors every member holds under the node key.
+	nodeVectorStorage := vectorStorage
+	if n.KV != nil {
+		vectorStorage = service.NewInventoriedVectorStorage(vectorStorage, n.KV, resolveReplicaID(infra.ReplicaID))
 	}
 	vectorLog := logger.NewAdapter(newMinimalLogger(log))
 	n.addCloser(func() error { return vectorStorage.Close() })
@@ -1487,6 +1556,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			w.SetTenantUndoGate(tenantUndoRequired(infra.Host))
 			w.SetUndoCleanupRoster(nodeIdentity(infra.Host), undoCleanupRoster(infra.Host))
 		}
+		if w, ok := kvTenantSvc.(tenant.StrictIsolationWiring); ok {
+			w.SetStrictIsolationGate(strictIsolationRequired(infra.Host))
+		}
+		if w, ok := kvTenantSvc.(tenant.AuthPostureWiring); ok {
+			w.SetAuthenticationDisabled(!infra.AuthEnabled)
+		}
 		if w, ok := kvTenantSvc.(tenant.IsolationFloorWiring); ok {
 			w.SetIsolationFloorGate(isolationFloorRequired(infra.Host))
 		}
@@ -1570,6 +1645,40 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		w.SetKeyspaceReclaimer(n.KeyspaceReclaim)
 	}
 
+	// A strict tightening -- a tenant's own policy or the cluster floor --
+	// must see which of the governed tenants' databases still write the
+	// node-keyed WAL, and fails closed without the probe. It is wired here,
+	// where the tenant service and the database manager are both built, so
+	// it is in place before any composer (qrdbd, the SDK node) writes the
+	// FIPS floor or serves a tenant update. The audit resolver reports a
+	// governed tenant whose audit chain is on the system shard, under the
+	// node key, which a strict tightening refuses as well.
+	if w, ok := n.Tenant.(tenant.StrictTighteningWiring); ok {
+		// The implicit default database has no catalog record, and the shared
+		// system shard serves it under the node key: data a tenant already
+		// holds there is on a node-keyed log too.
+		var probeOpts []service.NodeKeyLogProbeOption
+		if n.KV != nil {
+			var readerOpts []service.KVSharedNamespaceReaderOption
+			if vectorStorage != nil {
+				// Vectors are not KV keys: a tenant holding only embeddings in a
+				// shared database is still on the node-keyed log. The probe reads
+				// the node-local vector stores, never the service's tenant
+				// router: an isolated tenant's vectors live in its tenant-keyed
+				// home, not on the node-keyed log. Vector stores are per node,
+				// so the probe reads the replicated inventory of every member's
+				// store (and this node's own); an inventory read error refuses.
+				readerOpts = append(readerOpts, service.WithSharedVectorNamespaces(service.NewVectorInventory(n.KV, nodeVectorStorage)))
+			}
+			probeOpts = append(probeOpts, service.WithSharedNamespaces(service.NewKVSharedNamespaceReader(n.KV, readerOpts...), SystemDatabase))
+			if infra.SharedDatabaseNames != nil {
+				probeOpts = append(probeOpts, service.WithSharedNamespaceNames(infra.SharedDatabaseNames))
+			}
+		}
+		w.SetNodeKeyLogProbe(service.NewNodeKeyLogProbe(dbManager, probeOpts...))
+		w.SetAuditRouteProbe(auditResolver)
+	}
+
 	// The tenant DEK keyring rides the StoreResolver both branches above
 	// build, so it is served whether or not the seal subsystem is enabled.
 	// An injected DEKProvider does not need the resolver, so it is served too.
@@ -1607,6 +1716,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	if err := openDatabaseCatalog(ctx, infra.Host, dbManager, catalog); err != nil {
 		return nil, err
 	}
+	// The placement table records no database name (decision S5): both of
+	// its readers resolve names from the tenant's own catalog.
+	setPlacementNames(n, catalog)
 
 	// ABAC policy documents ride the same StoreResolver.
 	if n.StoreResolver != nil {
@@ -1664,6 +1776,10 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			v.SetClusterIsolationPolicyReader(reader)
 		}
 	}
+	if err := attachVectorTenantHomes(n); err != nil {
+		return nil, err
+	}
+	wireBackupStrictShards(n)
 
 	// infra.SealEnabled is the composer's own seal.enabled config decision,
 	// read BEFORE it attempted to build a barrier -- NOT an inference from
@@ -1832,6 +1948,30 @@ func wireTenantLogsCloser(svc tenant.TenantServicer, logs service.LogService) {
 	w.SetTenantRuntimeCloser(&tenantLogsCloser{prior: g.TenantRuntimeCloser(), logs: forgetter})
 }
 
+// wireBackupStrictShards gives the platform backup service the resolver
+// naming the strict tenants' home shards (DS-11434, #1576): a platform
+// (operator-keyed) backup leaves them out when it lists shards and refuses
+// a request that names one. It runs once n.PlacementStore and n.Tenant are
+// final. A node missing either still gets the resolver, which then refuses
+// every platform backup (StrictShardResolverUnwiredError): without the
+// placement table or the tenant service the node cannot tell which shards
+// are strict, so it reads none.
+func wireBackupStrictShards(n *Node) {
+	b, ok := n.Backup.(*service.BackupService)
+	if !ok {
+		return
+	}
+	var tenants service.TenantInfoLookup
+	var floor tenant.ClusterIsolationPolicyReader
+	if n.Tenant != nil {
+		tenants = n.Tenant
+		if r, ok := n.Tenant.(tenant.ClusterIsolationPolicyReader); ok {
+			floor = r
+		}
+	}
+	b.SetStrictShardResolver(service.NewPlacementStrictShards(n.PlacementStore, tenants, floor))
+}
+
 func buildDEKService(provider dek.Provider, resolver tenant.StoreResolver, keyWrapRegistry keywrap.Registry, keyWrapProvider keywrap.Provider, keyDir string) (service.DEKServicer, error) {
 	if provider != nil {
 		svc, err := service.NewDEKService(provider)
@@ -1912,6 +2052,11 @@ func buildDatabaseQuotaOpts(tenantSvc tenant.TenantServicer, log *slog.Logger) [
 	// Route IsolationVolume database storage under the tenant's DataRoot.
 	if lookup, ok := tenantSvc.(service.TenantInfoLookup); ok {
 		opts = append(opts, service.WithTenantInfoLookup(lookup))
+	}
+	// The cluster isolation floor makes every isolated tenant strict
+	// (phase 5 G1: a strict tenant's databases need a dedicated WAL).
+	if reader, ok := tenantSvc.(tenant.ClusterIsolationPolicyReader); ok {
+		opts = append(opts, service.WithDatabaseIsolationPolicyReader(reader))
 	}
 	// Record per-database raft-group usage so MaxRaftGroups is enforced for each
 	// dedicated-raft (IsolationRaft) database.
@@ -2404,8 +2549,9 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 	}
 	n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
-	n.PendingAdmins = tenantadmin.NewKVStore(certStore)
-	n.PendingSOs = tenantadmin.NewSOKVStore(certStore)
+	// A strict tenant's pending first admin and SO wait on platform storage
+	// as username and key fingerprint only, until its barrier is set up.
+	n.PendingAdmins, n.PendingSOs = n.newPendingAccountStores(certStore)
 	n.CertTargets = service.NewCertTargetGuard()
 	enrollmentOpts := []service.CertEnrollmentOption{
 		service.WithEnrollmentTrustDomain(infra.ClusterTrustDomain),
@@ -2429,12 +2575,16 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 		PendingSOs:  n.PendingSOs,
 		TrustDomain: infra.ClusterTrustDomain,
 		Logger:      log,
-		Audit:       infra.AuditLogger,
 		AuditPolicy: infra.AuditFailurePolicy,
 		ClientTrust: service.ClientTrustRefresherFunc(n.RefreshClientTrust),
 
 		SeparationOfDuties: infra.SeparationOfDuties,
 	}
+	n.onboardingAudit = n.buildOnboardingAudit(infra, certStore)
+	onboardingDeps.PendingAudit = n.onboardingAudit.PendingAudit
+	onboardingDeps.Audit = n.onboardingAudit.Audit
+	onboardingDeps.TenantTrail = n.onboardingAudit.TenantTrail
+	onboardingDeps.LocalTrail = n.onboardingAudit.LocalTrail
 	// The anchor every node verifies a tenant barrier's epoch-1 init statement
 	// against is the first admin onboarding records.
 	if n.BarrierInit != nil {
@@ -2520,6 +2670,274 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			})
 		}
 	}
+}
+
+// onboardingAuditWiring is where the tenant onboarding service files its
+// audit records (service.TenantOnboardingDeps).
+type onboardingAuditWiring struct {
+	PendingAudit tenantadmin.AuditStore
+	Audit        audit.AuditLogger
+	TenantTrail  audit.AuditLogger
+	LocalTrail   audit.AuditLogger
+}
+
+// buildOnboardingAudit builds the onboarding service's audit wiring.
+func (n *Node) buildOnboardingAudit(infra Infra, certStore kvstore.KVStore) onboardingAuditWiring {
+	route := onboardingAuditRoute{node: n}
+	w := onboardingAuditWiring{
+		// A strict tenant's pending record names its first admin: it is kept
+		// in the tenant's own home store, never platform storage.
+		PendingAudit: &onboardingPendingStore{
+			route:    route,
+			platform: tenantadmin.NewAuditKVStore(certStore),
+		},
+	}
+	if infra.AuditLogger != nil {
+		// A strict tenant's event never reaches the platform sink (the
+		// node-local trail aggregated with the opt-in replicated trail); it
+		// goes to the tenant's own trail only.
+		w.Audit = &onboardingTrail{route: route, strict: n.TenantTrail, other: infra.AuditLogger}
+	}
+	if infra.AuditLogger != nil && n.ReplicatedAudit != nil {
+		// A strict tenant's event is written to its own trail whether or not
+		// replicated audit is enabled for it (the opt-in gate would drop
+		// it), and never to the node-local trail.
+		w.TenantTrail = &onboardingTrail{route: route, strict: n.TenantTrail, other: n.ReplicatedAudit}
+		w.LocalTrail = &onboardingTrail{route: route, strict: nil, other: n.nodeLocalAudit}
+	}
+	return w
+}
+
+// onboardingAuditRoute decides which tenants' onboarding audit stays inside
+// the tenant: a strict tenant (its own policy or the cluster floor), by the
+// same decision the audit resolver routes by. A tenant whose policy cannot
+// be read is treated as strict, so an unreadable policy never sends an
+// identifying record to platform storage.
+type onboardingAuditRoute struct {
+	node *Node
+}
+
+func (r onboardingAuditRoute) strict(ctx context.Context, tenantID string) bool {
+	if tenantid.IsSystem(tenantID) {
+		return false
+	}
+	lookup := &nodeAuditIsolationLookup{node: r.node}
+	info, err := lookup.GetTenant(ctx, tenantID)
+	if err != nil || info == nil {
+		return true
+	}
+	floor, err := lookup.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return true
+	}
+	return tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict
+}
+
+// StrictTenantOnboardingAuditError is returned when a strict tenant's pending
+// onboarding audit record cannot be kept in the tenant's home store (no home,
+// or the home is sealed). The record is refused rather than written to
+// platform storage.
+type StrictTenantOnboardingAuditError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *StrictTenantOnboardingAuditError) Error() string {
+	return "lifecycle: strict tenant " + strconv.Quote(e.TenantID) +
+		"'s onboarding audit record has no home store: " + e.Err.Error()
+}
+
+func (e *StrictTenantOnboardingAuditError) Unwrap() error { return e.Err }
+
+// ErrorClass reports the refusal as a failed precondition on every
+// transport: the tenant's home store is missing or sealed, which no retry of
+// the same call restores, and the refusal wins over the sealed-store cause it
+// wraps. (pkg/api/errclass cannot name this type: this package imports it.)
+func (e *StrictTenantOnboardingAuditError) ErrorClass() errclass.Class {
+	return errclass.FailedPrecondition
+}
+
+// errNoTenantHome is the cause when a strict tenant does not resolve to a
+// home store.
+var errNoTenantHome = errors.New("the tenant does not resolve to a home store")
+
+// onboardingPendingStore keeps a strict tenant's pending onboarding record in
+// the tenant's home store and every other tenant's on platform storage.
+type onboardingPendingStore struct {
+	route    onboardingAuditRoute
+	platform tenantadmin.AuditStore
+}
+
+var _ tenantadmin.AuditStore = (*onboardingPendingStore)(nil)
+
+func (s *onboardingPendingStore) store(ctx context.Context, tenantID string) (tenantadmin.AuditStore, error) {
+	home, strict, err := s.route.strictHome(ctx, tenantID)
+	if !strict {
+		return s.platform, nil
+	}
+	if err != nil {
+		return nil, &StrictTenantOnboardingAuditError{TenantID: tenantID, Err: err}
+	}
+	return tenantadmin.NewAuditKVStore(home), nil
+}
+
+// strictHome resolves a strict tenant's home store. strict is false for
+// every other tenant, whose records stay on platform storage. A strict
+// tenant whose home does not resolve, or is not readable (a sealed
+// self-managed barrier), returns the cause and no store: the caller fails
+// closed and never falls back to platform storage.
+func (r onboardingAuditRoute) strictHome(ctx context.Context, tenantID string) (home kvstore.KVStore, strict bool, err error) {
+	if !r.strict(ctx, tenantID) {
+		return nil, false, nil
+	}
+	resolver := r.node.StoreResolver
+	locator, ok := resolver.(tenant.HomeLocator)
+	if !ok {
+		return nil, true, errNoTenantHome
+	}
+	inHome, err := locator.InHome(ctx, tenantID)
+	if err != nil {
+		return nil, true, err
+	}
+	if !inHome {
+		return nil, true, errNoTenantHome
+	}
+	home, err = resolver.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, true, err
+	}
+	return home, true, nil
+}
+
+// pendingAccountStore keeps every tenant's pending first admin (or security
+// officer) on platform storage. A strict tenant's record holds its username
+// and public-key (SPKI) fingerprint only, nothing secret (ruling 1888, QR-1a
+// (c)): the certificate's expiry and serial are not kept, and no credential,
+// PIN or hash is. That record is what the barrier's first-init window checks
+// the initializing certificate against; it is never written to the tenant's
+// home store. The completion that runs once the barrier is set up binds the
+// account in the home and deletes the record (Delete), so no platform record
+// of a strict tenant's account outlives its barrier setup.
+type pendingAccountStore struct {
+	route    onboardingAuditRoute
+	platform tenantadmin.Store
+}
+
+var _ tenantadmin.Store = (*pendingAccountStore)(nil)
+
+// newPendingAccountStores returns the node's pending-admin and pending-SO
+// stores over certStore, the platform's identity store.
+func (n *Node) newPendingAccountStores(certStore kvstore.KVStore) (admins, sos tenantadmin.Store) {
+	route := onboardingAuditRoute{node: n}
+	admins = &pendingAccountStore{route: route, platform: tenantadmin.NewKVStore(certStore)}
+	sos = &pendingAccountStore{route: route, platform: tenantadmin.NewSOKVStore(certStore)}
+	return admins, sos
+}
+
+// strictRecord is the part of p a strict tenant's platform record keeps: the
+// username and the SPKI fingerprint, nothing else.
+func strictRecord(p *tenantadmin.Pending) *tenantadmin.Pending {
+	if p == nil {
+		return nil
+	}
+	return &tenantadmin.Pending{Username: p.Username, Thumbprint: p.Thumbprint}
+}
+
+func (s *pendingAccountStore) Create(ctx context.Context, tenantID string, p *tenantadmin.Pending) error {
+	if s.route.strict(ctx, tenantID) {
+		p = strictRecord(p)
+	}
+	return s.platform.Create(ctx, tenantID, p)
+}
+
+func (s *pendingAccountStore) Get(ctx context.Context, tenantID string) (*tenantadmin.Pending, error) {
+	return s.platform.Get(ctx, tenantID)
+}
+
+func (s *pendingAccountStore) Delete(ctx context.Context, tenantID string, read *tenantadmin.Pending) (bool, error) {
+	return s.platform.Delete(ctx, tenantID, read)
+}
+
+func (s *onboardingPendingStore) Create(ctx context.Context, tenantID string, record []byte) error {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	return st.Create(ctx, tenantID, record)
+}
+
+func (s *onboardingPendingStore) Get(ctx context.Context, tenantID string) ([]byte, error) {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return st.Get(ctx, tenantID)
+}
+
+func (s *onboardingPendingStore) Delete(ctx context.Context, tenantID string, read []byte) (bool, error) {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return st.Delete(ctx, tenantID, read)
+}
+
+func (s *onboardingPendingStore) Replace(ctx context.Context, tenantID string, read, next []byte) (bool, error) {
+	st, err := s.store(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return st.Replace(ctx, tenantID, read, next)
+}
+
+// onboardingTrail routes an onboarding audit event by its tenant: a strict
+// tenant's to strict, every other tenant's to other. A nil sink records
+// nothing for its tenants and reports no trail on Query.
+type onboardingTrail struct {
+	route  onboardingAuditRoute
+	strict audit.AuditLogger
+	other  audit.AuditLogger
+}
+
+var _ audit.AuditLogger = (*onboardingTrail)(nil)
+
+func (t *onboardingTrail) sink(ctx context.Context, tenantID string) audit.AuditLogger {
+	if t.route.strict(ctx, tenantID) {
+		return t.strict
+	}
+	return t.other
+}
+
+func (t *onboardingTrail) Emit(ctx context.Context, ev audit.AuditEvent) error {
+	sink := t.sink(ctx, ev.TenantID)
+	if sink == nil {
+		return nil
+	}
+	return sink.Emit(ctx, ev)
+}
+
+func (t *onboardingTrail) Query(ctx context.Context, f audit.Filter) (*audit.Page, error) {
+	sink := t.sink(ctx, f.TenantID)
+	if sink == nil {
+		return &audit.Page{Total: -1}, nil
+	}
+	return sink.Query(ctx, f)
+}
+
+// Close closes nothing: the sinks are the node's and close with it.
+func (t *onboardingTrail) Close() error { return nil }
+
+// AppendOnceEnabled forwards the onboarding service's append-once question to
+// the sink the tenant's events go to; a sink that does not answer it is
+// treated as append-once.
+func (t *onboardingTrail) AppendOnceEnabled(ctx context.Context, tenantID string) (bool, error) {
+	reporter, ok := t.sink(ctx, tenantID).(interface {
+		AppendOnceEnabled(ctx context.Context, tenantID string) (bool, error)
+	})
+	if !ok {
+		return true, nil
+	}
+	return reporter.AppendOnceEnabled(ctx, tenantID)
 }
 
 // BuildSealServicesOnly constructs the subset of seal-gated services that
@@ -2629,6 +3047,10 @@ func buildTenantServiceOpts(infra Infra) []tenant.TenantServiceOption {
 		tenant.WithTenantUndoGate(tenantUndoRequired(infra.Host)),
 		tenant.WithIsolationFloorGate(isolationFloorRequired(infra.Host)),
 		tenant.WithUndoCleanupRoster(undoCleanupRoster(infra.Host)),
+		tenant.WithStrictIsolationGate(strictIsolationRequired(infra.Host)),
+	}
+	if !infra.AuthEnabled {
+		opts = append(opts, tenant.WithAuthenticationDisabled())
 	}
 	// Reserve the node's own data directory so an operator-supplied dedicated
 	// DataRoot (WithDataRoot) can never be placed equal to, above, or below the
@@ -2801,6 +3223,33 @@ func UserStoreOptions(mtlsBindingPolicy string, logger *slog.Logger) ([]user.Opt
 // none.
 func StateMachineKeepsRevisionHistory(smType string) bool {
 	return keepsRevisionHistory(statemachine.Describe, smType)
+}
+
+// SharedNames returns an Infra.SharedDatabaseNames source: the configured
+// SQL default database and, when registryList is non-nil, the names it
+// returns each time it is called (the shared database registry's
+// databases). Empty names and SystemDatabase are dropped and the result is
+// deduplicated. registryList may return nil while the registry does not
+// exist yet (go-qrdb#1565).
+func SharedNames(sqlDefault string, registryList func() []string) func() []string {
+	return func() []string {
+		seen := map[string]bool{"": true, SystemDatabase: true}
+		var out []string
+		add := func(name string) {
+			if seen[name] {
+				return
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+		add(sqlDefault)
+		if registryList != nil {
+			for _, name := range registryList() {
+				add(name)
+			}
+		}
+		return out
+	}
 }
 
 // keepsRevisionHistory applies StateMachineKeepsRevisionHistory's rule to

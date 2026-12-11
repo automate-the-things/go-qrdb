@@ -73,6 +73,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     sealconv.FromReport(status.ClusterSeal),
 		KeyFingerprint:  status.KeyFingerprint,
 		Nodes:           barrierNodesFromTenant(status.Nodes),
+		NodesUnreadable: status.NodesUnreadable,
 	}, nil
 }
 
@@ -83,7 +84,7 @@ func barrierNodesFromTenant(nodes []tenant.BarrierNode) []transport.TenantBarrie
 	}
 	out := make([]transport.TenantBarrierNode, len(nodes))
 	for i, n := range nodes {
-		out[i] = transport.TenantBarrierNode{Node: n.Node, Endpoints: n.Endpoints}
+		out[i] = transport.TenantBarrierNode{Node: n.Node, Endpoints: n.Endpoints, Local: n.Local}
 	}
 	return out
 }

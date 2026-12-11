@@ -1625,6 +1625,16 @@ func TestNotLeaderError_Error_LeaderUnknown(t *testing.T) {
 	}
 }
 
+// A node holding no replica of the shard redirects to a placement member
+// without knowing the leader's replica ID: the message names where the
+// request goes rather than claiming the leader is unknown.
+func TestNotLeaderError_Error_RedirectWithoutLeaderID(t *testing.T) {
+	e := &NotLeaderError{ShardID: 7, LeaderAddress: "10.0.0.2:9100"}
+	if msg := e.Error(); msg != "service: not leader for shard 7, not a replica here; redirect to 10.0.0.2:9100" {
+		t.Fatalf("unexpected error message: %s", msg)
+	}
+}
+
 func TestMembershipError_ErrorAndUnwrap(t *testing.T) {
 	inner := errors.New("rejected")
 	e := &MembershipError{Op: "add", Err: inner}

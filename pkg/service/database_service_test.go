@@ -18,13 +18,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -1155,6 +1159,737 @@ func TestCreateForTenant_IsolationRaft_ClusterModeDefault(t *testing.T) {
 			}
 			if info.Raft == nil || info.Raft.ClusterMode != tt.want {
 				t.Fatalf("Raft = %+v, want cluster mode %q", info.Raft, tt.want)
+			}
+		})
+	}
+}
+
+// TestDropForTenant_ResumesWithANewPlacementStoreAfterCatalogRemoval: the
+// first drop removes the catalog record, then fails to delete the placement
+// entry. The retry runs in a new process -- a newly constructed placement
+// Store, which learns names only from the catalog and so cannot name the
+// entry -- and still finds and removes it, through the tenant's drop record,
+// which it then clears.
+func TestDropForTenant_ResumesWithANewPlacementStoreAfterCatalogRemoval(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxReplicasPerGroup: 5, MaxTotalReplicas: 100}}
+	svc, _, kv := newFlakyPlacementDatabaseService(t, raftTenant(t), f, healthyNodes("n1"))
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := testDBConfig("orders")
+	cfg.Replicas = 1
+	created, err := svc.CreateForTenant(ctx, cfg)
+	if err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	kv.failNextDelete = true
+	if err := svc.DropForTenant(ctx, "orders"); err == nil {
+		t.Fatal("first DropForTenant should have failed on the placement delete")
+	}
+	mgr := svc.(*DatabaseService).manager
+	if id, err := mgr.DroppedID(ctx, "rt", "orders"); err != nil || id != created.ID {
+		t.Fatalf("drop record after the failed teardown = (%q, %v), want %q", id, err, created.ID)
+	}
+
+	fresh, err := placement.NewStore(kv)
+	if err != nil {
+		t.Fatalf("placement.NewStore: %v", err)
+	}
+	// Without the catalog the new Store cannot name the entry, and says so
+	// rather than reporting the name absent: only the drop record finds it.
+	if _, err := fresh.GetByName(ctx, "rt", "orders"); !errors.Is(err, placement.ErrPlacementNameUnresolved) {
+		t.Fatalf("a new Store without the catalog: GetByName err = %v, want ErrPlacementNameUnresolved; the test would not exercise the drop record", err)
+	}
+	scheduler, err := placement.NewScheduler(&staticTopology{nodes: healthyNodes("n1")})
+	if err != nil {
+		t.Fatalf("placement.NewScheduler: %v", err)
+	}
+	restarted := NewDatabaseService(mgr,
+		WithEntitlementChecker(&mockEntitlementChecker{}),
+		WithTenantInfoLookup(&fakeTenantInfoLookup{info: raftTenant(t)}),
+		WithQuotaChecker(newReplicaQuotaChecker(t, f)),
+		WithQuotaUsageRecorder(f),
+		WithPlacementStore(fresh),
+		WithPlacementScheduler(scheduler),
+		WithDatabaseLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+
+	if err := restarted.DropForTenant(ctx, "orders"); err != nil {
+		t.Fatalf("resumed DropForTenant: %v", err)
+	}
+	if _, err := fresh.Get(ctx, "rt", created.ID); !errors.Is(err, placement.ErrPlacementNotFound) {
+		t.Fatalf("placement entry after the resumed drop: err = %v, want ErrPlacementNotFound", err)
+	}
+	if id, err := mgr.DroppedID(ctx, "rt", "orders"); err != nil || id != "" {
+		t.Fatalf("drop record after the resumed drop = (%q, %v), want cleared", id, err)
+	}
+}
+
+// deleteRefusingCatalog fails every Delete, so a refused create's cleanup
+// cannot remove its provisional record and strands it in the catalog.
+type deleteRefusingCatalog struct {
+	database.Catalog
+	err error
+}
+
+func (c deleteRefusingCatalog) Delete(context.Context, string, string, string, string) error {
+	return c.err
+}
+
+// A drop on a service with no placement store reclaims a stranded
+// provisional record instead of answering NotFound for ever, so the name
+// can be created again.
+func TestDropForTenant_ReclaimsAStrandedProvisionalRecord(t *testing.T) {
+	mgr := newCoverageDatabaseManager(t)
+	svc := NewDatabaseService(mgr)
+	cat := databasetest.Catalog(mgr.DataDir())
+
+	mgr.SetCatalog(deleteRefusingCatalog{Catalog: cat, err: errors.New("catalog delete timed out")})
+	refused := database.WithCreateGuard(context.Background(), func(context.Context) error { return errors.New("refused") })
+	_, err := mgr.CreateWithCredentials(refused,
+		database.DatabaseConfig{TenantID: "acme", Name: "orders", Backend: database.BackendMemory}, seal.Credentials{})
+	var orphan *database.CatalogOrphanError
+	if !errors.As(err, &orphan) {
+		t.Fatalf("refused create = %v, want *database.CatalogOrphanError", err)
+	}
+	mgr.SetCatalog(cat)
+	meta, err := cat.Get(context.Background(), "acme", "orders")
+	if err != nil {
+		t.Fatalf("catalog Get of the stranded record: %v", err)
+	}
+	if !meta.Provisional {
+		t.Fatal("stranded record is not provisional; the test would not exercise the reclaim")
+	}
+
+	ctx := tenant.WithTenantID(context.Background(), "acme")
+	if err := svc.DropForTenant(ctx, "orders"); err != nil {
+		t.Fatalf("DropForTenant of the stranded name: %v", err)
+	}
+	var notFound *database.NotFoundError
+	if _, err := cat.Get(context.Background(), "acme", "orders"); !errors.As(err, &notFound) {
+		t.Fatalf("catalog Get after the reclaim = %v, want *database.NotFoundError", err)
+	}
+	if err := svc.DropForTenant(ctx, "orders"); !errors.As(err, &notFound) {
+		t.Fatalf("second DropForTenant = %v, want *database.NotFoundError", err)
+	}
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("orders")); err != nil {
+		t.Fatalf("CreateForTenant after the reclaim: %v", err)
+	}
+}
+
+// TestDropForTenant_SystemTenantReclaimsAStrandedProvisionalRecord proves
+// the system-tenant drop reaches the manager's provisional reclaim: a name
+// left by a refused create whose cleanup failed is dropped and can be
+// created again, on the same manager and after a reopen.
+func TestDropForTenant_SystemTenantReclaimsAStrandedProvisionalRecord(t *testing.T) {
+	for _, reopen := range []bool{false, true} {
+		t.Run(map[bool]string{false: "same manager", true: "after reopen"}[reopen], func(t *testing.T) {
+			dir := t.TempDir()
+			mgr := databasetest.NewManager(newCoverageLogger(), dir)
+			t.Cleanup(func() { _ = mgr.Close() })
+			cat := databasetest.Catalog(mgr.DataDir())
+
+			mgr.SetCatalog(deleteRefusingCatalog{Catalog: cat, err: errors.New("catalog delete timed out")})
+			refused := database.WithCreateGuard(context.Background(), func(context.Context) error { return errors.New("refused") })
+			_, err := mgr.CreateWithCredentials(refused,
+				database.DatabaseConfig{TenantID: tenantid.System, Name: "orders", Backend: database.BackendMemory}, seal.Credentials{})
+			var orphan *database.CatalogOrphanError
+			if !errors.As(err, &orphan) {
+				t.Fatalf("refused create = %v, want *database.CatalogOrphanError", err)
+			}
+			mgr.SetCatalog(cat)
+
+			if reopen {
+				if err := mgr.Close(); err != nil {
+					t.Fatalf("Close: %v", err)
+				}
+				mgr = databasetest.NewManager(newCoverageLogger(), dir)
+				t.Cleanup(func() { _ = mgr.Close() })
+				cat = databasetest.Catalog(mgr.DataDir())
+			}
+			meta, err := cat.Get(context.Background(), tenantid.System, "orders")
+			if err != nil {
+				t.Fatalf("catalog Get of the stranded record: %v", err)
+			}
+			if !meta.Provisional {
+				t.Fatal("stranded record is not provisional; the test would not exercise the reclaim")
+			}
+
+			svc := NewDatabaseService(mgr)
+			ctx := tenant.WithTenantID(context.Background(), tenantid.System)
+			if err := svc.DropForTenant(ctx, "orders"); err != nil {
+				t.Fatalf("DropForTenant of the stranded name: %v", err)
+			}
+			var notFound *database.NotFoundError
+			if _, err := cat.Get(context.Background(), tenantid.System, "orders"); !errors.As(err, &notFound) {
+				t.Fatalf("catalog Get after the reclaim = %v, want *database.NotFoundError", err)
+			}
+			if err := svc.DropForTenant(ctx, "orders"); !errors.As(err, &notFound) {
+				t.Fatalf("second DropForTenant = %v, want *database.NotFoundError", err)
+			}
+			if _, err := mgr.CreateWithCredentials(context.Background(),
+				database.DatabaseConfig{TenantID: tenantid.System, Name: "orders", Backend: database.BackendMemory}, seal.Credentials{}); err != nil {
+				t.Fatalf("create after the reclaim: %v", err)
+			}
+		})
+	}
+}
+
+// strictRaftTenant is a raft-isolated tenant whose own isolation policy is
+// strict (docs/multi-tenancy/engineering.md phase 5, G1).
+func strictRaftTenant() *tenant.TenantInfo {
+	return &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationRaft, IsolationPolicy: tenant.TenantIsolationPolicyStrict}
+}
+
+// TestCreateForTenant_StrictTenant_SharedWALRefused: a strict tenant's raft
+// database requested without a dedicated WAL would put its log on the shared
+// WAL under a node key; the create is refused with a typed error before any
+// quota is reserved.
+func TestCreateForTenant_StrictTenant_SharedWALRefused(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	svc := newReplicaDatabaseService(t, strictRaftTenant(), f)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	_, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	var refused *database.StrictTenantDedicatedWALRequiredError
+	if !errors.As(err, &refused) {
+		t.Fatalf("CreateForTenant err = %v, want *database.StrictTenantDedicatedWALRequiredError", err)
+	}
+	if refused.Name != "app" || refused.Tenant != "rt" {
+		t.Errorf("refusal = %+v, want Name app, Tenant rt", refused)
+	}
+	if f.incWAL != 0 {
+		t.Errorf("dedicated-WAL increment = %d, want 0", f.incWAL)
+	}
+}
+
+// TestCreateForTenant_StrictTenant_DedicatedWALCreated: with the dedicated WAL
+// requested, the strict tenant's raft database is created on it.
+func TestCreateForTenant_StrictTenant_DedicatedWALCreated(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	svc := newReplicaDatabaseService(t, strictRaftTenant(), f)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := testDBConfig("app")
+	cfg.DedicatedWAL = true
+	got, err := svc.CreateForTenant(ctx, cfg)
+	if err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	if !got.DedicatedWAL {
+		t.Errorf("persisted DedicatedWAL = false, want true")
+	}
+	if f.incWAL != 1 {
+		t.Errorf("dedicated-WAL increment = %d, want 1", f.incWAL)
+	}
+}
+
+// TestCreateForTenant_StrictVolumeTenant_Created: a strict volume tenant's
+// log is already under its own key on its own host, so its create succeeds
+// without a per-database WAL (which a volume tenant cannot carry) and meters
+// no dedicated-WAL group.
+func TestCreateForTenant_StrictVolumeTenant_Created(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	info := &tenant.TenantInfo{ID: "vt", IsolationType: tenant.IsolationVolume, IsolationPolicy: tenant.TenantIsolationPolicyStrict}
+	svc := newReplicaDatabaseService(t, info, f)
+	ctx := tenant.WithTenantID(context.Background(), "vt")
+
+	got, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	if err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	if got.DedicatedWAL {
+		t.Errorf("persisted DedicatedWAL = true, want false")
+	}
+	if f.incWAL != 0 {
+		t.Errorf("dedicated-WAL increment = %d, want 0", f.incWAL)
+	}
+}
+
+// TestCreateDatabase_StrictTenantRefusedUntilStrictIsolationActive: until
+// the cluster activates strict-isolation (a mixed-version cluster), a strict
+// tenant's database create is refused with the gate's *feature.NotActiveError
+// and nothing is persisted or reserved; once the gate passes, today's
+// behaviour (the dedicated-WAL create) holds.
+func TestCreateDatabase_StrictTenantRefusedUntilStrictIsolationActive(t *testing.T) {
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+	cfg := testDBConfig("app")
+	cfg.DedicatedWAL = true
+
+	t.Run("inactive", func(t *testing.T) {
+		f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+		svc := newReplicaDatabaseService(t, strictRaftTenant(), f)
+		WithStrictIsolationGate(func() error {
+			return &feature.NotActiveError{Feature: featuregate.StrictIsolation}
+		})(svc.(*DatabaseService))
+
+		_, err := svc.CreateForTenant(ctx, cfg)
+		var notActive *feature.NotActiveError
+		if !errors.As(err, &notActive) || notActive.Feature != featuregate.StrictIsolation {
+			t.Fatalf("CreateForTenant before activation = %v, want NotActiveError(%s)", err, featuregate.StrictIsolation)
+		}
+		if f.incWAL != 0 {
+			t.Errorf("dedicated-WAL increment = %d, want 0", f.incWAL)
+		}
+		if got, gerr := svc.GetForTenant(ctx, "app"); gerr == nil {
+			t.Errorf("refused create persisted %+v", got)
+		}
+	})
+
+	t.Run("active", func(t *testing.T) {
+		f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+		svc := newReplicaDatabaseService(t, strictRaftTenant(), f)
+		WithStrictIsolationGate(func() error { return nil })(svc.(*DatabaseService))
+
+		got, err := svc.CreateForTenant(ctx, cfg)
+		if err != nil {
+			t.Fatalf("CreateForTenant after activation: %v", err)
+		}
+		if !got.DedicatedWAL || f.incWAL != 1 {
+			t.Errorf("created DedicatedWAL=%v incWAL=%d, want true, 1", got.DedicatedWAL, f.incWAL)
+		}
+	})
+}
+
+// TestCreateForTenant_StrictTenant_QuotaStillApplies: the strict policy does
+// not bypass the MaxDedicatedWALGroups quota.
+func TestCreateForTenant_StrictTenant_QuotaStillApplies(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 1, CurrentDedicatedWALGroups: 1}}
+	svc := newReplicaDatabaseService(t, strictRaftTenant(), f)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := testDBConfig("app")
+	cfg.DedicatedWAL = true
+	_, err := svc.CreateForTenant(ctx, cfg)
+	var exceeded *quota.ExceededError
+	if !errors.As(err, &exceeded) || exceeded.Resource != quota.ResourceDedicatedWALGroups {
+		t.Fatalf("CreateForTenant err = %v, want the dedicated-WAL quota refusal", err)
+	}
+}
+
+// fixedDatabaseFloor is a tenant.ClusterIsolationPolicyReader returning a
+// fixed cluster floor.
+type fixedDatabaseFloor struct{ policy tenant.ClusterIsolationPolicy }
+
+func (r fixedDatabaseFloor) ClusterIsolationPolicy(context.Context) (tenant.ClusterIsolationPolicy, error) {
+	return r.policy, nil
+}
+
+// TestCreateForTenant_StrictFloor_SharedWALRefused: under a strict cluster
+// floor every isolated tenant is strict, whatever its own policy.
+func TestCreateForTenant_StrictFloor_SharedWALRefused(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	svc := newReplicaDatabaseService(t, raftTenant(t), f)
+	WithDatabaseIsolationPolicyReader(fixedDatabaseFloor{policy: tenant.ClusterIsolationPolicyStrict})(svc.(*DatabaseService))
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	_, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	var refused *database.StrictTenantDedicatedWALRequiredError
+	if !errors.As(err, &refused) {
+		t.Fatalf("CreateForTenant err = %v, want *database.StrictTenantDedicatedWALRequiredError", err)
+	}
+}
+
+// TestCreateForTenant_NonStrictTenant_SharedWALAllowed: an isolated tenant
+// under operator-access keeps today's behaviour (shared WAL allowed).
+func TestCreateForTenant_NonStrictTenant_SharedWALAllowed(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	svc := newReplicaDatabaseService(t, raftTenant(t), f)
+	WithDatabaseIsolationPolicyReader(fixedDatabaseFloor{policy: tenant.ClusterIsolationPolicyOperatorAccess})(svc.(*DatabaseService))
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	got, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	if err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	if got.DedicatedWAL {
+		t.Errorf("persisted DedicatedWAL = true, want false")
+	}
+}
+
+// tighteningLookup is a tenant lookup that is also the
+// tenant.IsolationTighteningReader a create re-reads after persisting a
+// database on the shared WAL. afterFirst is the tenant record every read but
+// the first returns: a tightening that committed while the create ran.
+type tighteningLookup struct {
+	info       *tenant.TenantInfo
+	afterFirst *tenant.TenantInfo
+	marker     bool
+	reads      int
+}
+
+func (l *tighteningLookup) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	l.reads++
+	if l.reads > 1 && l.afterFirst != nil {
+		return l.afterFirst, nil
+	}
+	return l.info, nil
+}
+
+func (l *tighteningLookup) IsolationTightening(context.Context, string) (bool, error) {
+	return l.marker, nil
+}
+
+func looseRaftTenant() *tenant.TenantInfo {
+	return &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationRaft}
+}
+
+func newTighteningRaceService(t *testing.T, l *tighteningLookup) DatabaseServicer {
+	t.Helper()
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	svc := newReplicaDatabaseService(t, l.info, f)
+	svc.(*DatabaseService).tenantInfo = l
+	return svc
+}
+
+// TestCreateForTenant_SharedWALRolledBackUnderATighteningMarker: a create on
+// the shared WAL that, after its catalog write, finds a tightening to strict
+// in flight rolls itself back, so the tightening -- which may have listed the
+// databases before that write -- never commits over a node-keyed log.
+func TestCreateForTenant_SharedWALRolledBackUnderATighteningMarker(t *testing.T) {
+	l := &tighteningLookup{info: looseRaftTenant(), marker: true}
+	svc := newTighteningRaceService(t, l)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	_, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	var refused *database.StrictTenantDedicatedWALRequiredError
+	if !errors.As(err, &refused) || refused.Name != "app" || refused.Tenant != "rt" {
+		t.Fatalf("CreateForTenant under a tightening marker = %v, want *StrictTenantDedicatedWALRequiredError", err)
+	}
+	if got, gerr := svc.GetForTenant(ctx, "app"); gerr == nil {
+		t.Fatalf("refused create left %+v in the catalog", got)
+	}
+}
+
+// TestCreateForTenant_SharedWALRolledBackWhenStrictCommittedMeanwhile: a
+// tightening that committed strict between the create's first read and its
+// catalog write is seen by the re-read, and the create rolls back.
+func TestCreateForTenant_SharedWALRolledBackWhenStrictCommittedMeanwhile(t *testing.T) {
+	strict := looseRaftTenant()
+	strict.IsolationPolicy = tenant.TenantIsolationPolicyStrict
+	l := &tighteningLookup{info: looseRaftTenant(), afterFirst: strict}
+	svc := newTighteningRaceService(t, l)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	_, err := svc.CreateForTenant(ctx, testDBConfig("app"))
+	var refused *database.StrictTenantDedicatedWALRequiredError
+	if !errors.As(err, &refused) {
+		t.Fatalf("CreateForTenant after strict committed = %v, want *StrictTenantDedicatedWALRequiredError", err)
+	}
+	if got, gerr := svc.GetForTenant(ctx, "app"); gerr == nil {
+		t.Fatalf("refused create left %+v in the catalog", got)
+	}
+}
+
+// TestCreateForTenant_SharedWALKeptWithNoTightening: with no tightening in
+// flight the create stands, and the probe a tightening consults lists it.
+func TestCreateForTenant_SharedWALKeptWithNoTightening(t *testing.T) {
+	l := &tighteningLookup{info: looseRaftTenant()}
+	svc := newTighteningRaceService(t, l)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("app")); err != nil {
+		t.Fatalf("CreateForTenant: %v", err)
+	}
+	dbs, err := NewNodeKeyLogProbe(svc.(*DatabaseService).manager).NodeKeyLogDatabases(context.Background(), "rt")
+	if err != nil || len(dbs) != 1 || dbs[0] != "app" {
+		t.Fatalf("NodeKeyLogDatabases = (%v, %v), want [app]", dbs, err)
+	}
+}
+
+// windowLookup models a tightening that commits strict and removes its
+// marker just before the create reads the markers: the marker read finds
+// none, and every tenant read after it returns the committed strict policy.
+type windowLookup struct {
+	info      *tenant.TenantInfo
+	committed bool
+}
+
+func (l *windowLookup) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	if l.committed {
+		strict := *l.info
+		strict.IsolationPolicy = tenant.TenantIsolationPolicyStrict
+		return &strict, nil
+	}
+	return l.info, nil
+}
+
+func (l *windowLookup) IsolationTightening(context.Context, string) (bool, error) {
+	l.committed = true
+	return false, nil
+}
+
+// TestCreateForTenant_SharedWALRolledBackWhenTheMarkerIsRemovedAfterCommit is
+// Codex round 3 on #1576: the create reads the markers before a fresh policy
+// read, so a tightening that committed strict and removed its marker between
+// the create's catalog write and its marker read is still seen. Read the
+// other way round, the create saw neither and kept a node-keyed log. Both a
+// raft tenant and a barrier tenant on the shared store are governed.
+func TestCreateForTenant_SharedWALRolledBackWhenTheMarkerIsRemovedAfterCommit(t *testing.T) {
+	for _, info := range []*tenant.TenantInfo{
+		looseRaftTenant(),
+		{ID: "rt", IsolationType: tenant.IsolationBarrier},
+	} {
+		t.Run(string(info.IsolationType), func(t *testing.T) {
+			l := &windowLookup{info: info}
+			f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+			svc := newReplicaDatabaseService(t, info, f)
+			svc.(*DatabaseService).tenantInfo = l
+			ctx := tenant.WithTenantID(context.Background(), "rt")
+
+			cfg := testDBConfig("app")
+			cfg.Backend = database.BackendRaft
+			_, err := svc.CreateForTenant(ctx, cfg)
+			var refused *database.StrictTenantDedicatedWALRequiredError
+			if !errors.As(err, &refused) || refused.Name != "app" || refused.Tenant != "rt" {
+				t.Fatalf("CreateForTenant across a tightening's commit = %v, want *StrictTenantDedicatedWALRequiredError", err)
+			}
+			if got, gerr := svc.GetForTenant(ctx, "app"); gerr == nil {
+				t.Fatalf("refused create left %+v in the catalog", got)
+			}
+		})
+	}
+}
+
+// TestCreateForTenant_BarrierSharedWALRolledBackUnderATighteningMarker: a
+// barrier tenant's raft database on the shared store meets the same
+// handshake as a raft tenant's.
+func TestCreateForTenant_BarrierSharedWALRolledBackUnderATighteningMarker(t *testing.T) {
+	info := &tenant.TenantInfo{ID: "rt", IsolationType: tenant.IsolationBarrier}
+	l := &tighteningLookup{info: info, marker: true}
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	svc := newReplicaDatabaseService(t, info, f)
+	svc.(*DatabaseService).tenantInfo = l
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := testDBConfig("app")
+	cfg.Backend = database.BackendRaft
+	_, err := svc.CreateForTenant(ctx, cfg)
+	var refused *database.StrictTenantDedicatedWALRequiredError
+	if !errors.As(err, &refused) {
+		t.Fatalf("CreateForTenant(barrier, shared store) under a tightening marker = %v, want *StrictTenantDedicatedWALRequiredError", err)
+	}
+}
+
+// publishedProbeLookup is a tighteningLookup that, when the create reads the
+// tightening markers, records whether the database is already published --
+// resolvable, and so writable, through the manager.
+type publishedProbeLookup struct {
+	tighteningLookup
+	mgr       *database.Manager
+	published bool
+	probed    bool
+}
+
+func (l *publishedProbeLookup) IsolationTightening(ctx context.Context, tenantID string) (bool, error) {
+	l.probed = true
+	if db, err := l.mgr.GetOwned("app", tenantID); err == nil && db != nil {
+		l.published = true
+	}
+	return l.tighteningLookup.IsolationTightening(ctx, tenantID)
+}
+
+// TestCreateForTenant_StrictCheckRunsBeforeTheDatabaseIsWritable is Codex
+// round 2 on #1576: the strict-isolation handshake runs after the catalog
+// write but before the database is opened, unfenced or published, so a
+// create refused under a tightening was never writable -- no concurrent
+// request could land data on the node-keyed log before the refusal.
+func TestCreateForTenant_StrictCheckRunsBeforeTheDatabaseIsWritable(t *testing.T) {
+	for _, info := range []*tenant.TenantInfo{
+		looseRaftTenant(),
+		{ID: "rt", IsolationType: tenant.IsolationBarrier},
+	} {
+		t.Run(string(info.IsolationType), func(t *testing.T) {
+			l := &publishedProbeLookup{tighteningLookup: tighteningLookup{info: info, marker: true}}
+			f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+			svc := newReplicaDatabaseService(t, info, f)
+			svc.(*DatabaseService).tenantInfo = l
+			l.mgr = svc.(*DatabaseService).manager
+			ctx := tenant.WithTenantID(context.Background(), "rt")
+
+			cfg := testDBConfig("app")
+			cfg.Backend = database.BackendRaft
+			_, err := svc.CreateForTenant(ctx, cfg)
+			var refused *database.StrictTenantDedicatedWALRequiredError
+			if !errors.As(err, &refused) {
+				t.Fatalf("CreateForTenant under a tightening marker = %v, want *StrictTenantDedicatedWALRequiredError", err)
+			}
+			if !l.probed {
+				t.Fatal("the create never read the tightening markers")
+			}
+			if l.published {
+				t.Fatal("the database was published, and so writable, before the strict-isolation check refused it")
+			}
+			if got, gerr := svc.GetForTenant(ctx, "app"); gerr == nil {
+				t.Fatalf("refused create left %+v in the catalog", got)
+			}
+		})
+	}
+}
+
+// newVolumeTenantService is a DatabaseService for one volume-isolated
+// tenant, "acme", whose data root is dataRoot.
+func newVolumeTenantService(t *testing.T, dataRoot string) (DatabaseServicer, *database.Manager, context.Context) {
+	t.Helper()
+	mgr := databasetest.NewManager(nil, t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	lookup := &fakeTenantInfoLookup{info: &tenant.TenantInfo{
+		ID:            "acme",
+		IsolationType: tenant.IsolationVolume,
+		VolumePool:    "default",
+	}}
+	svc := NewDatabaseService(mgr, WithTenantInfoLookup(lookup),
+		WithTenantDataRootResolver(&fakeDataRootResolver{roots: map[string]string{"acme": dataRoot}}))
+	return svc, mgr, tenant.WithTenantID(context.Background(), "acme")
+}
+
+// TestDatabaseService_VolumeTenant_RefusesDedicatedWAL is the Codex finding
+// on #1517: a volume tenant's databases are served through the tenant's
+// shared shard, so a raft database with a dedicated WAL there would persist
+// and meter a group that never carries its data. The create is refused with
+// a typed error before anything is made.
+func TestDatabaseService_VolumeTenant_RefusesDedicatedWAL(t *testing.T) {
+	dataRoot := t.TempDir()
+	svc, _, ctx := newVolumeTenantService(t, dataRoot)
+
+	cfg := testDBConfig("orders")
+	cfg.Backend = database.BackendRaft
+	cfg.Raft = &database.DatabaseRaftConfig{ClusterMode: database.RaftLocal}
+	cfg.DedicatedWAL = true
+	_, err := svc.CreateForTenant(ctx, cfg)
+	var offPath *database.DedicatedWALOffDataPathError
+	if !errors.As(err, &offPath) {
+		t.Fatalf("CreateForTenant(raft, dedicated WAL) error = %v (%T), want *database.DedicatedWALOffDataPathError", err, err)
+	}
+	if offPath.ServedBy != database.ServedByVolumeTenantStore || offPath.Tenant != "acme" {
+		t.Fatalf("refusal = %+v, want the volume tenant's store named", offPath)
+	}
+	if _, statErr := os.Stat(filepath.Join(dataRoot, "databases", "orders")); !os.IsNotExist(statErr) {
+		t.Fatalf("the refused create touched its data dir: %v", statErr)
+	}
+}
+
+// A volume tenant's database without a dedicated WAL still creates and is
+// served from the tenant's store.
+func TestDatabaseService_VolumeTenant_CreatesWithoutDedicatedWAL(t *testing.T) {
+	dataRoot := t.TempDir()
+	svc, mgr, ctx := newVolumeTenantService(t, dataRoot)
+
+	if _, err := svc.CreateForTenant(ctx, testDBConfig("orders")); err != nil {
+		t.Fatalf("CreateForTenant(no dedicated WAL) = %v, want nil", err)
+	}
+	if _, err := mgr.GetForTenant(ctx, "orders"); err != nil {
+		t.Fatalf("GetForTenant(orders) = %v, want the created database served", err)
+	}
+}
+
+// barrierTenant is a barrier-isolated tenant, "bt", under the given policy.
+func barrierTenant(policy tenant.TenantIsolationPolicy) *tenant.TenantInfo {
+	return &tenant.TenantInfo{ID: "bt", IsolationType: tenant.IsolationBarrier, IsolationPolicy: policy}
+}
+
+// TestDatabaseService_BarrierTenant_RefusesDedicatedWAL is Codex round 4 on
+// #1517: restServiceRegistry.resolve serves a barrier tenant's raft-backed
+// database from the shared system store (a raft database never has a
+// per-database barrier route), so a dedicated group and WAL would be
+// persisted and metered while every KV write still reached the shared WAL.
+// The create is refused with the typed error, nothing is metered, and the
+// name stays free. A strict barrier tenant gets the same refusal, not
+// StrictTenantDedicatedWALRequiredError.
+func TestDatabaseService_BarrierTenant_RefusesDedicatedWAL(t *testing.T) {
+	for _, policy := range []tenant.TenantIsolationPolicy{"", tenant.TenantIsolationPolicyStrict} {
+		t.Run("policy="+string(policy), func(t *testing.T) {
+			f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+			svc := newReplicaDatabaseService(t, barrierTenant(policy), f)
+			ctx := tenant.WithTenantID(context.Background(), "bt")
+
+			cfg := testDBConfig("orders")
+			cfg.Backend = database.BackendRaft
+			cfg.DedicatedWAL = true
+			_, err := svc.CreateForTenant(ctx, cfg)
+			var offPath *database.DedicatedWALOffDataPathError
+			if !errors.As(err, &offPath) {
+				t.Fatalf("CreateForTenant(raft, dedicated WAL) error = %v (%T), want *database.DedicatedWALOffDataPathError", err, err)
+			}
+			if offPath.ServedBy != database.ServedBySharedStore || offPath.Tenant != "bt" {
+				t.Fatalf("refusal = %+v, want the shared store named", offPath)
+			}
+			if f.incWAL != 0 || f.incRaft != 0 || f.incTotal != 0 {
+				t.Fatalf("refused create metered: wal=%d raft=%d total=%d, want 0", f.incWAL, f.incRaft, f.incTotal)
+			}
+			if policy == tenant.TenantIsolationPolicyStrict {
+				return
+			}
+			// Nothing was persisted: the same name creates once the
+			// dedicated WAL is dropped from the request.
+			cfg.DedicatedWAL = false
+			got, err := svc.CreateForTenant(ctx, cfg)
+			if err != nil {
+				t.Fatalf("CreateForTenant(no dedicated WAL) after the refusal = %v, want nil", err)
+			}
+			if got.DedicatedWAL || f.incWAL != 0 {
+				t.Fatalf("created DedicatedWAL=%v incWAL=%d, want a shared-WAL database", got.DedicatedWAL, f.incWAL)
+			}
+		})
+	}
+}
+
+// TestDatabaseService_RaftTenant_DedicatedWALStillCreates pins the one
+// isolation that serves a database from its own group: the off-data-path
+// refusal leaves IsolationRaft + DedicatedWAL alone.
+func TestDatabaseService_RaftTenant_DedicatedWALStillCreates(t *testing.T) {
+	f := &fakeReplicaQuota{q: &quota.Quotas{MaxTotalReplicas: 10, MaxDedicatedWALGroups: 5}}
+	svc := newReplicaDatabaseService(t, raftTenant(t), f)
+	ctx := tenant.WithTenantID(context.Background(), "rt")
+
+	cfg := testDBConfig("orders")
+	cfg.Backend = database.BackendRaft
+	cfg.DedicatedWAL = true
+	got, err := svc.CreateForTenant(ctx, cfg)
+	if err != nil {
+		t.Fatalf("CreateForTenant(raft tenant, dedicated WAL) = %v, want nil", err)
+	}
+	if !got.DedicatedWAL || f.incWAL != 1 {
+		t.Fatalf("created DedicatedWAL=%v incWAL=%d, want a dedicated WAL metered once", got.DedicatedWAL, f.incWAL)
+	}
+}
+
+// TestDatabaseService_OffPathDedicatedWAL_RefusedUnderARaftDefault is Codex
+// round 3 on #1576: a request that omits its backend on a node whose
+// database_defaults name raft resolves to a raft database, so a dedicated WAL
+// on it is judged as the raft database it becomes. Both a volume and a
+// barrier tenant -- neither serves a database from its own group -- are
+// refused before anything is made.
+func TestDatabaseService_OffPathDedicatedWAL_RefusedUnderARaftDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		info     *tenant.TenantInfo
+		servedBy string
+	}{
+		{name: "volume", info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationVolume, VolumePool: "default"}, servedBy: database.ServedByVolumeTenantStore},
+		{name: "barrier", info: &tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier}, servedBy: database.ServedBySharedStore},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataRoot := t.TempDir()
+			mgr := databasetest.NewManager(nil, t.TempDir(), database.WithDefaults(database.Defaults{Backend: database.BackendRaft}))
+			t.Cleanup(func() { _ = mgr.Close() })
+			svc := NewDatabaseService(mgr, WithTenantInfoLookup(&fakeTenantInfoLookup{info: tc.info}),
+				WithTenantDataRootResolver(&fakeDataRootResolver{roots: map[string]string{"acme": dataRoot}}))
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+
+			cfg := testDBConfig("orders")
+			cfg.Backend = ""
+			cfg.Raft = &database.DatabaseRaftConfig{ClusterMode: database.RaftLocal}
+			cfg.DedicatedWAL = true
+			_, err := svc.CreateForTenant(ctx, cfg)
+			var offPath *database.DedicatedWALOffDataPathError
+			if !errors.As(err, &offPath) {
+				t.Fatalf("CreateForTenant(omitted backend under a raft default, dedicated WAL) error = %v (%T), want *database.DedicatedWALOffDataPathError", err, err)
+			}
+			if offPath.ServedBy != tc.servedBy || offPath.Tenant != "acme" {
+				t.Fatalf("refusal = %+v, want %s named", offPath, tc.servedBy)
+			}
+			if _, gerr := mgr.GetForTenant(ctx, "orders"); gerr == nil {
+				t.Fatal("the refused create left the database in the catalog")
 			}
 		})
 	}

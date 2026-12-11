@@ -270,6 +270,8 @@ var expectedMethods = []string{
 	"tenant.Get",
 	"tenant.List",
 	"tenant.Update",
+	"cluster.IsolationPolicyGet",
+	"cluster.IsolationPolicySet",
 	"tenant.Delete",
 	"tenant.UpdateQuotas",
 	"tenant.UpdateEntitlements",
@@ -306,7 +308,11 @@ func TestBuildHandlers_RegistersAllMethods(t *testing.T) {
 func TestBuildHandlers_MethodCount(t *testing.T) {
 	srv := newTestServer(&mockKVService{}, &mockAdminService{})
 
-	// 217 = 216 + mvcc.MovePrefix, the atomic prefix move (go-qrdb#926).
+	// 222 = 221 + mvcc.MovePrefix, the atomic prefix move (go-qrdb#926).
+	// 221 = 218 + volumepool.MoveTenant, volumepool.GetMove and
+	// volumepool.CancelMove, the tenant-move verbs (docs/volume-pools/api.md).
+	// 218 = 216 + cluster.IsolationPolicyGet and cluster.IsolationPolicySet, the
+	// cluster isolation floor (tenants:read, tenants:update:cross).
 	// 216 = 207 + the nine group.* IAM group methods (go-qrdb#1651).
 	// 207 = 206 + role.ListPermissionCatalog (docs/18 V12).
 	// 206 = 203 + cert.DelegationPolicyPut, cert.DelegationPolicyList and
@@ -353,7 +359,7 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// part 2)
 	// + the 9 volumepool.* verbs (docs/volume-pools/api.md): List, Get,
 	// Create, Update, Delete, ListTenants, and the tenant-move verbs
-	// MoveTenant, GetMove, CancelMove (219 = 207 + the nine group.* methods + those 3).
+	// MoveTenant, GetMove, CancelMove.
 	// cert.Export is retired entirely: encoding a PKCS#12 archive needs
 	// the private key, and no private key may reach a node (go-qrdb
 	// security review). The archive is now built LOCALLY, in the CLI and the
@@ -394,10 +400,12 @@ func TestBuildHandlers_MethodCount(t *testing.T) {
 	// The 2 watch methods remain on the streaming path, not the unary table.
 	// 220 = 219 + user.ActivateWithCertBinding (go-qrdb#1764), and 221 = 220
 	// + user.ActivatePending (go-qrdb#1765).
-	// 222 = 221 + mvcc.MovePrefix (go-qrdb#926).
-	// 224 = 222 + tenant.SetRegistration and tenant.GetRegistration (go-qrdb#1861).
-	// 225 = 224 + user.Register, the public registration verb (go-qrdb#1861).
-	const wantCount = 225
+	// 223 = 221 + cluster.IsolationPolicyGet and cluster.IsolationPolicySet
+	// (the 218 = 216 + 2 step above, counted on the strict-isolation row).
+	// 224 = 223 + mvcc.MovePrefix (go-qrdb#926).
+	// 226 = 224 + tenant.SetRegistration and tenant.GetRegistration (go-qrdb#1861).
+	// 227 = 226 + user.Register, the public registration verb (go-qrdb#1861).
+	const wantCount = 227
 	if got := len(srv.handlers); got != wantCount {
 		t.Fatalf("handler count = %d, want %d", got, wantCount)
 	}

@@ -217,13 +217,17 @@ func (f *FrameForwarder) ForwardToLeader(ctx context.Context, caller *auth.Ident
 		slog.Warn("admin forwarding: refusal names no leader", "method", method)
 		return 0, nil, false
 	}
-	// The deadline covers the leader lookup too: it reads the member
-	// records from the system shard, and a read that does not complete
-	// would otherwise hold this handler -- and the caller -- open with no
-	// bound at all.
-	fctx, cancel := context.WithTimeout(ctx, f.cfg.ForwardTimeout())
+	// The call to the leader allows the leader's own wait for the shard
+	// to elect (LeaderForwardTimeout). The leader lookup reads the member
+	// records from the system shard and has no such wait: it stays bounded
+	// by the forward timeout, so a read that does not complete falls back
+	// within that bound instead of holding this handler -- and the caller
+	// -- open for the election wait.
+	fctx, cancel := context.WithTimeout(ctx, f.cfg.LeaderForwardTimeout())
 	defer cancel()
-	member, found, err := f.cfg.Locator.MemberByAddress(fctx, leaderAddr)
+	lctx, lcancel := context.WithTimeout(fctx, f.cfg.ForwardTimeout())
+	member, found, err := f.cfg.Locator.MemberByAddress(lctx, leaderAddr)
+	lcancel()
 	if err != nil || !found {
 		slog.Warn("admin forwarding: leader not found in member records", "leader_raft_addr", leaderAddr, "error", err)
 		return 0, nil, false

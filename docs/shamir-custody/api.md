@@ -124,6 +124,12 @@ because that group may need the other nodes unsealed before it has a leader,
 and only these holders can unseal them. Any other failure to complete the
 admin fails the init; the barrier stays initialized.
 
+A strict tenant's pending admin and pending security officer wait on the
+platform store as username and public-key fingerprint only, nothing secret
+(ruling 1888, QR-1a (c)); nothing pending is written to the tenant's home
+store. The init must present that fingerprint, and the completion binds the
+account and deletes the platform records.
+
 When `admin_pending` is set, the holders claim their shares and quorum-unseal
 the other nodes. Each unseal that completes a quorum completes the admin if
 that node leads the home group, and so does a barrier status read on a node
