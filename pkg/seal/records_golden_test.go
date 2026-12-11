@@ -17,6 +17,7 @@ package seal
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"testing"
 
@@ -131,5 +132,41 @@ func TestWrappedRootKeyGolden_Fixtures(t *testing.T) {
 		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "ciphertext length", len(w.Ciphertext), 48)
 		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "roster domain", roster.Domain, DomainUnseal)
 		formatgolden.Field(t, wrappedRootFormat, wrappedRootVersionConst, f, "roster holders", len(roster.Holders), 3)
+	}
+}
+
+const (
+	sentinelFormat       = "format-sentinel"
+	sentinelVersionConst = "seal.CurrentFormatVersion"
+)
+
+// TestFormatSentinelGolden_Current guards the bytes of the data directory's
+// format sentinel at CurrentFormatVersion.
+func TestFormatSentinelGolden_Current(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryBackend()
+	if err := WriteFormatSentinel(ctx, store); err != nil {
+		t.Fatalf("WriteFormatSentinel: %v", err)
+	}
+	got, err := store.Get(ctx, SentinelKey)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	formatgolden.Current(t, sentinelFormat, sentinelVersionConst, uint64(CurrentFormatVersion), "bin", got)
+}
+
+// TestFormatSentinelGolden_Fixtures reads every checked-in sentinel fixture
+// with current code.
+func TestFormatSentinelGolden_Fixtures(t *testing.T) {
+	ctx := context.Background()
+	for _, f := range formatgolden.Fixtures(t, sentinelFormat) {
+		store := NewMemoryBackend()
+		if err := store.Put(ctx, SentinelKey, f.Data); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if err := ReadFormatSentinel(ctx, store); err != nil {
+			formatgolden.DecodeFailed(t, sentinelFormat, sentinelVersionConst, f, err)
+		}
+		formatgolden.Field(t, sentinelFormat, sentinelVersionConst, f, "version", binary.LittleEndian.Uint32(f.Data), f.Version)
 	}
 }

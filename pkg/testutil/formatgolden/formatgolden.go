@@ -117,7 +117,7 @@ func Value[T any](t testing.TB, format string, version uint64, ext string, decod
 	}
 	v, err := decode(data)
 	if err != nil {
-		t.Fatalf("current code cannot read golden fixture %s: %v", Path(format, version, ext), err)
+		t.Fatalf("current code cannot read golden fixture %s: %v\n%s", Path(format, version, ext), err, Advice(format, "the format's version constant"))
 	}
 	return v
 }
