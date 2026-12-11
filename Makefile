@@ -453,7 +453,8 @@ check-public-proto:
 # Unit tests
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/...
+# ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
+TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
 
 .PHONY: test
 test: test-clusterproof
@@ -480,8 +481,13 @@ UNIT_LEG_api-keys      := ./pkg/api/... ./pkg/seal/encfs/... ./pkg/seal/kdf/... 
                           ./pkg/ceremony/... ./pkg/credentials/... ./pkg/firstboot/... ./pkg/pin/... \
                           ./pkg/clusterseal/... ./pkg/barrierinit/... ./pkg/authfactors/... \
                           ./pkg/keywrap/... ./pkg/dek/... ./pkg/sql/...
+# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder. The coverage
+# run of the subprocess packages is in COVER_SUBPROCESS_LEG (storage).
+UNIT_LEG_vector        := ./pkg/vector/... ./pkg/storage/vector/...
+UNIT_LEG_storage       := ./pkg/util/fsync/... ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
+                          ./pkg/secure/analyzer/... ./pkg/storage/objstore/... ./pkg/sqlitevfs/... ./pkg/rowlock/...
 UNIT_LEG_sdk-transport := ./transport/...
-UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys
+UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage
 UNIT_SDK_LEGS  := sdk-transport
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
@@ -727,6 +733,18 @@ bench-sqlpk:
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdb ./cmd/qrdb
 	$(GO) run -tags benchmark ./test/performance/sqlpk -qrdbd $(SQLPK_BIN)/qrdbd -qrdb $(SQLPK_BIN)/qrdb $(SQLPK_ARGS)
 
+# Run-modes benchmark: mode standalone against mode raft with one replica, the
+# same binary, flags and disk (docs/run-modes/benchmark.md). RUNMODES_ARGS
+# passes -clients, -runs, -ops, -duration, -work, -out, -workloads or -smoke.
+RUNMODES_TAGS := codec_json raft qrdb_sql qrdb_mysql qrdb_vector
+RUNMODES_BIN  := $(CURDIR)/bin/runmodes
+RUNMODES_ARGS ?=
+
+.PHONY: bench-run-modes
+bench-run-modes:
+	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdbd ./cmd/qrdbd
+	$(GO) run ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -commit "$$(git rev-parse HEAD 2>/dev/null)" $(RUNMODES_ARGS)
+
 # bench-leasekeepalive measures LeaseKeepAlive round-trip latency against a 3-node cluster.
 LEASEKEEPALIVE_ARGS ?=
 
@@ -912,6 +930,26 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 .PHONY: test-sdk
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
+
+# update-public-surface regenerates the public-surface golden files (SPEC row
+# public-surface-stability): the sdk/go exported API and the REST route table.
+# Their tests (in the sdk and api-keys unit legs) fail on any change until the
+# golden files are regenerated and committed.
+.PHONY: update-public-surface
+update-public-surface:
+	cd $(SDK_DIR) && QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 -run TestExportedAPI_MatchesGolden ./internal/apisurface/
+	QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 $(TAG_FLAG) -run TestRouteTable_MatchesGolden ./pkg/api/rest/
+
+# format-fixtures writes the golden fixture of a versioned on-disk or
+# replicated record format at its new version (SPEC row
+# public-surface-stability). It only creates fixtures that do not exist yet;
+# an existing fixture is never overwritten, so every old version stays
+# checked in and its decode test keeps proving an upgrade reads it.
+# Narrow it with FORMAT_PKGS=./pkg/<pkg>/.
+FORMAT_PKGS ?= ./pkg/...
+.PHONY: format-fixtures
+format-fixtures:
+	QRDB_WRITE_FORMAT_FIXTURES=1 $(GO) test -count=1 $(TAG_FLAG) -run 'Golden_Current' $(FORMAT_PKGS)
 
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
@@ -1298,11 +1336,23 @@ COVER_RATCHET       = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/
 
 # Coverage runs in legs, COVER_LEGS: make coverage-leg COVER_LEG=<leg> writes $(COVER_DIR)/leg-<leg>.out.
 COVER_LEGS      := $(UNIT_LEGS)
+# COVER_SUBPROCESS_LEG also runs scripts/coverage-merge-subprocess.sh, beside its own bulk run, and appends
+# that profile to its own; every other leg, `rest` included, excludes those packages. It is `storage`, the
+# shortest leg (#2179 review: under `rest` the subprocess run kept `rest` the longest unit job).
+# COVER_SUBPROCESS_JOBS bounds how many of those packages build and run at once, so the leg's bulk run
+# keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
+COVER_SUBPROCESS_LEG  := storage
+COVER_SUBPROCESS_JOBS := 2
 COVER_ROOT_PKGS := ./pkg/... ./cmd/...
 
 .PHONY: print-coverage-legs
 print-coverage-legs:
 	@printf '%s\n' $(COVER_LEGS)
+
+# print-cover-subprocess-leg prints the coverage leg that runs scripts/coverage-merge-subprocess.sh.
+.PHONY: print-cover-subprocess-leg
+print-cover-subprocess-leg:
+	@printf '%s\n' $(COVER_SUBPROCESS_LEG)
 
 # print-cover-root-pkgs prints the root module's package patterns the coverage suite measures.
 .PHONY: print-cover-root-pkgs
@@ -1333,13 +1383,13 @@ coverage-leg: | _cover-dir
 	out=$(CURDIR)/$(COVER_DIR)/leg-$(COVER_LEG).out; \
 	rm -f "$$out" "$$out.part"; \
 	sub_rc=0; \
-	if [ "$(COVER_LEG)" = rest ]; then \
-		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then \
+		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" COVERAGE_MERGE_JOBS="$(COVER_SUBPROCESS_JOBS)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
 	fi; \
 	rc=0; (cd $(call unit-leg-dir,$(COVER_LEG)) && $(COVER_GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(COVER_LEG)) -coverprofile="$$out.part" $$pkgs) || rc=$$?; \
-	if [ "$(COVER_LEG)" = rest ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
 	if [ $$rc -ne 0 ] || [ $$sub_rc -ne 0 ]; then echo "coverage-leg $(COVER_LEG): test run exit $$rc, subprocess run exit $$sub_rc" >&2; exit 1; fi; \
-	if [ "$(COVER_LEG)" = rest ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; fi; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; fi; \
 	mv "$$out.part" "$$out"
 
 # COVERAGE_CONCAT joins the leg profiles into total.out after checking each.

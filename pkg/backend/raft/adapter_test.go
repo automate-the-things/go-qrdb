@@ -48,6 +48,7 @@ type mockQuicraftHost struct {
 	requestSnapshotFn        func(ctx context.Context, shardID uint64, opt quicraft.SnapshotOption) (*quicraft.RequestState, error)
 	isShardJoiningFn         func(shardID uint64) bool
 	getLeaderIDFn            func(shardID uint64) (uint64, bool, error)
+	leaderIDAndTermFn        func(shardID uint64) (uint64, uint64, bool, error)
 }
 
 var _ QuicraftHost = (*mockQuicraftHost)(nil)
@@ -113,6 +114,13 @@ func (m *mockQuicraftHost) LeaderID(shardID uint64) (uint64, bool, error) {
 		return m.getLeaderIDFn(shardID)
 	}
 	return 1, true, nil
+}
+
+func (m *mockQuicraftHost) LeaderIDAndTerm(shardID uint64) (uint64, uint64, bool, error) {
+	if m.leaderIDAndTermFn != nil {
+		return m.leaderIDAndTermFn(shardID)
+	}
+	return 1, 1, true, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -230,19 +238,37 @@ func TestHostAdapter_RequestSnapshot(t *testing.T) {
 }
 
 func TestHostAdapter_GetShardRaftState(t *testing.T) {
-	t.Run("success returns config change id", func(t *testing.T) {
+	t.Run("success returns config change id and current term", func(t *testing.T) {
 		// GetShardRaftState reads via the non-blocking ShardMembership
-		// (local in-memory state), not the ReadIndex-blocking Sync variant.
+		// (local in-memory state), not the ReadIndex-blocking Sync variant,
+		// and the term through LeaderIDAndTerm for the same shard.
+		var termOf uint64
 		mock := &mockQuicraftHost{
 			getShardMembershipFn: func(_ uint64) (*quicraft.Membership, error) {
 				return &quicraft.Membership{ConfigChangeID: 77}, nil
 			},
+			leaderIDAndTermFn: func(shardID uint64) (uint64, uint64, bool, error) {
+				termOf = shardID
+				return 2, 9, true, nil
+			},
 		}
 		a := newTestAdapter(mock)
-		ccIdx, term, err := a.GetShardRaftState(1)
+		ccIdx, term, err := a.GetShardRaftState(5)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(77), ccIdx)
-		assert.Equal(t, uint64(0), term)
+		assert.Equal(t, uint64(9), term)
+		assert.Equal(t, uint64(5), termOf)
+	})
+
+	t.Run("term read error propagates", func(t *testing.T) {
+		mock := &mockQuicraftHost{
+			leaderIDAndTermFn: func(_ uint64) (uint64, uint64, bool, error) {
+				return 0, 0, false, errors.New("shard not found")
+			},
+		}
+		a := newTestAdapter(mock)
+		_, _, err := a.GetShardRaftState(1)
+		assert.Error(t, err)
 	})
 
 	t.Run("error propagates", func(t *testing.T) {
