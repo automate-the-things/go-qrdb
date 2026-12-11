@@ -131,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [tenant-lifecycle, tenant, seal-barrier, seal, server-raft, server, auth, service, api-keys, rest, sdk-transport, sdk]
+        leg: [tenant-lifecycle, tenant, seal-barrier, seal, server-raft, server, auth, service, api-keys, vector, storage, rest, sdk-transport, sdk-cluster, sdk-node, sdk]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 

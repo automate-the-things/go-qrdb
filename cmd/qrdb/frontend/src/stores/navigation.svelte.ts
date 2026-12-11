@@ -52,7 +52,8 @@ export type AdminView =
     | 'metrics'
     | 'embeddings'
     | 'daemon'
-    | 'settings';
+    | 'settings'
+    | 'my-permissions';
 
 /**
  * The set of per-database tool views.
@@ -71,6 +72,7 @@ export type DbTool =
     | 'locks'
     | 'timeseries'
     | 'vector'
+    | 'rag'
     | 'vlog'
     | 'sql'
     | 'db-settings';
@@ -114,6 +116,7 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'metrics': 'Metrics',
     'embeddings': 'Embeddings',
     'daemon': 'Daemon',
+    'my-permissions': 'My permissions',
     'settings': 'Settings',
 } as const;
 
@@ -129,6 +132,7 @@ export const DB_TOOL_LABELS: Readonly<Record<DbTool, string>> = {
     'locks': 'Locks',
     'timeseries': 'Time series',
     'vector': 'Vectors',
+    'rag': 'RAG',
     'vlog': 'Verifiable logs',
     'sql': 'SQL browser',
     'db-settings': 'Settings',

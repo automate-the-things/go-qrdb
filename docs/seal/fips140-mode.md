@@ -56,23 +56,27 @@ runs every package the unit legs run, each whole and once, never a subset: a
 FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
 runs without the race detector (ci-template v1.80): the coverage legs already
 run every package of both modules under `-race`. Speed comes from sharding,
-not from narrowing. `make -s print-fips-packages` lists the packages as
-`<module dir> <import path>` lines in a fixed order: `pkg/tenant`, `pkg/seal`
-and `pkg/server` (the slowest, the Makefile's `FIPS_SHARD_FIRST`) first, then
-the rest of the root module sorted by import path, then `sdk/go` sorted. The
-`FIPS_LEGS` shards (`shard-1` to `shard-6`) take them round-robin: `shard-k`
-runs positions k-1, k-1+N, k-1+2N, ... of N shards
-(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every package lands
-in exactly one shard, the slowest three open separate shards, and the shards'
-package counts differ by at most one. The last shard also runs
-`make test-clusterproof`. Each shard's limit is 120 minutes, go test's
+not from narrowing. `make -s print-fips-packages` lists what the shards run
+as `<module dir> <import path>` lines, a package run whole, and
+`<module dir> <import path> <unit leg>` lines, the share of a package one
+shard cannot hold that the unit leg's test filter selects: `pkg/server` and
+`sdk/go/node` run split this way, with the filters the unit legs use
+(`test/buildgates/fips_split_test.go` proves they select each test once), on
+the shards the Makefile's `FIPS_SHARD_<shard>` gives them. The other
+`FIPS_LEGS` shards (`shard-1` to `shard-8`) take every other package whole,
+heaviest first, each to the least loaded shard, by the seconds the package
+measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
+(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
+exactly one shard and no shard carries two of the slowest. The last shard
+also runs `make test-clusterproof`. Each shard's limit is 120 minutes, go test's
 per-package budget 5 minutes inside.
 
 `make -s print-fips-legs` prints the shards.
 `test/buildgates/fips_legs_test.go` fails when a package of `make test`,
-`make test-sdk` or any unit leg is in no shard, a package is in two shards or
-outside both suites, a shard is empty, the shards' counts differ by more than
-one, ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+`make test-sdk` or any unit leg is in no shard, a package or split leg is in
+two shards or outside both suites, a split package lacks one of its split
+legs, a shard is empty, `FIPS_WEIGHTS` weighs a package of neither suite,
+ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
 no limit of its own, one over 350 minutes, or a per-package budget other than
 its limit less 5 minutes. A new package joins a shard on its own; nothing is
 left out.
@@ -307,9 +311,36 @@ the embedded transport.
 
 ### The system tenant under the strict isolation floor
 
-A FIPS build raises the cluster-wide isolation floor to `strict` as
-`qrdbd start` brings the node up (`fips140.Enabled()` in `cmd/qrdbd/start.go`),
-before first boot creates the system tenant. The floor governs isolated tenants
+A FIPS node forces the cluster-wide isolation floor to `strict`, whatever
+`tenant.isolation_policy` says (a different configured value is logged as
+`tenant.isolation_policy overridden: FIPS 140-3 mode requires the strict
+cluster floor`). The floor step runs after the node's feature gate starts and
+before first boot and before the node serves (`preBootOrder.run` in
+`cmd/qrdbd/start_order.go`):
+
+1. A stored floor already `strict` ends the step without waiting. A restart,
+   and a node joining a cluster that set the floor, read it and go on.
+2. On a clustered node that advertises its features, the step waits for
+   `lifecycle.IsolationFloorFeatures()` (today `guarded-writes`) to activate
+   cluster-wide (`Gate.WaitActivated`). A standalone node has no gate and does
+   not wait.
+3. The step writes the floor through `lifecycle.EnsureIsolationFloor`, which
+   logs `cluster isolation-policy floor applied` with `isolation_policy=strict`.
+
+The wait and the write share one bound, `lifecycle.IsolationFloorWait` (30
+seconds, not configurable). A FIPS node that cannot confirm the floor within it
+does not start: `qrdbd start` exits non-zero with
+`*lifecycle.IsolationFloorUnconfirmedError`, `cluster isolation floor "strict"
+not confirmed (stored floor: operator-access): featuregate: features not
+activated: guarded-writes: context deadline exceeded` on a new cluster (an
+unset floor reads as `operator-access`), naming the features still inactive,
+and serves nothing.
+Every voter must advertise a feature before it activates, so a cluster started
+with a founder absent, or on a transport without the lease capability, refuses
+at the bound. The embedded node does the same in `FirstBoot` and
+`FirstBootWithCeremony` (`sdk/go/node/firstboot.go`), which return the error.
+
+The floor governs isolated tenants
 only; first boot creates the system tenant as a prefix tenant under it, and a
 second create returns `ErrTenantAlreadyExists`
 (`TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor`,

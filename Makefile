@@ -407,13 +407,18 @@ build-frontend: build-sdk install-frontend
 	cd cmd/qrdb/frontend && npm run build
 
 # test-typescript installs, typechecks, tests and builds the TypeScript SDK, then runs svelte-check and the mocked Playwright tier.
+# PLAYWRIGHT_SHARD (k/N, CI's test-typescript matrix) runs Playwright's shard k of N alone; the SDK's tsc and
+# vitest and svelte-check run in shard 1 only, every shard building the SDK and the bundle the tier serves.
+# Unset, the target runs all of it.
 PLAYWRIGHT_INSTALL_FLAGS ?= --with-deps
+PLAYWRIGHT_SHARD ?=
+ts-checks = $(if $(PLAYWRIGHT_SHARD),$(filter 1/%,$(PLAYWRIGHT_SHARD)),all)
 .PHONY: test-typescript
 test-typescript: ## TypeScript SDK typecheck, tests and build; desktop frontend svelte-check and mocked Playwright
-	cd sdk/typescript && npm ci && npx tsc --noEmit -p . && npm test && npm run build
-	cd cmd/qrdb/frontend && npm ci && npm run check && npm run build
+	cd sdk/typescript && npm ci && $(if $(ts-checks),npx tsc --noEmit -p . && npm test && )npm run build
+	cd cmd/qrdb/frontend && npm ci && $(if $(ts-checks),npm run check && )npm run build
 	cd cmd/qrdb/frontend && npx playwright install $(PLAYWRIGHT_INSTALL_FLAGS) chromium
-	cd cmd/qrdb/frontend && CI=true npx playwright test --workers=2
+	cd cmd/qrdb/frontend && CI=true npx playwright test --workers=2$(if $(PLAYWRIGHT_SHARD), --shard=$(PLAYWRIGHT_SHARD))
 
 .PHONY: dev-gui
 dev-gui:
@@ -453,7 +458,8 @@ check-public-proto:
 # Unit tests
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/...
+# ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
+TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
 
 .PHONY: test
 test: test-clusterproof
@@ -480,19 +486,46 @@ UNIT_LEG_api-keys      := ./pkg/api/... ./pkg/seal/encfs/... ./pkg/seal/kdf/... 
                           ./pkg/ceremony/... ./pkg/credentials/... ./pkg/firstboot/... ./pkg/pin/... \
                           ./pkg/clusterseal/... ./pkg/barrierinit/... ./pkg/authfactors/... \
                           ./pkg/keywrap/... ./pkg/dek/... ./pkg/sql/...
+# vector and storage take the slowest packages `rest` ran (#2179); `rest` keeps the remainder. The coverage
+# run of the subprocess packages is in COVER_SUBPROCESS_LEG (storage).
+UNIT_LEG_vector        := ./pkg/vector/... ./pkg/storage/vector/...
+UNIT_LEG_storage       := ./pkg/util/fsync/... ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
+                          ./pkg/secure/analyzer/... ./pkg/storage/objstore/... ./pkg/sqlitevfs/... ./pkg/rowlock/...
 UNIT_LEG_sdk-transport := ./transport/...
-UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys
-UNIT_SDK_LEGS  := sdk-transport
+# sdk/go/node, the slowest package `sdk` ran (523 s of its 673 s step in CI), is split by test name: sdk-cluster
+# takes the clustered-node tests (335 s), sdk-node the rest of the package (187 s); `sdk` keeps the remainder.
+UNIT_LEG_sdk-cluster   := ./node
+UNIT_RUN_sdk-cluster   := ^Test(Clustered|NewClustered|RunningCluster)
+UNIT_LEG_sdk-node      := ./node
+UNIT_SKIP_sdk-node      = $(call unit-skip,sdk-cluster)
+UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage
+UNIT_SDK_LEGS  := sdk-transport sdk-cluster sdk-node
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
 # FIPS 140-3 shards (Tenant 12:55Z review of #1902): the FIPS legs test every package the unit legs
-# test, `make test` and `make test-sdk` (print-fips-packages), each package once and whole, split
-# into the FIPS_LEGS shards by a sorted round-robin. The order is the FIPS_SHARD_FIRST packages (the
-# slowest, each split by test name over two unit legs) first, then the rest of the root module
-# sorted by import path, then the SDK module sorted; shard-k takes positions k-1, k-1+N, k-1+2N, ...
-# for N shards. The last shard also runs test-clusterproof, as the `rest` leg did.
-FIPS_LEGS        := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6
-FIPS_SHARD_FIRST := ./pkg/tenant ./pkg/seal ./pkg/server
+# test, `make test` and `make test-sdk` (print-fips-packages), each test once, split into the FIPS_LEGS
+# shards by measured time. A package one shard cannot hold runs split by test name with its unit legs'
+# filters: FIPS_SHARD_<shard> names the split legs a shard runs, and that shard runs nothing else
+# (fips_split_test.go proves a split package's legs select each of its tests once, fips_legs_test.go
+# that every one of them is in a shard). Every other package runs whole on one of the shards that name
+# no split leg: heaviest first, each to the least loaded of them (longest processing time first), its
+# weight its FIPS_WEIGHTS seconds plus FIPS_PKG_COST for building and linking its test binary. The last
+# shard also runs test-clusterproof, as the `rest` leg did, and starts loaded with its
+# FIPS_CLUSTERPROOF_COST. The weights are the seconds go test reported under FIPS in merge_group run
+# 48823298640; a package not listed weighs FIPS_PKG_COST alone.
+FIPS_LEGS              := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6 shard-7 shard-8
+FIPS_SHARD_shard-1     := sdk-cluster
+FIPS_SHARD_shard-2     := server-raft
+FIPS_SHARD_shard-3     := server sdk-node
+FIPS_SPLIT             := $(foreach l,$(FIPS_LEGS),$(FIPS_SHARD_$(l)))
+FIPS_WEIGHTS           := sdk/go/conformance=178 pkg/server/lifecycle=168 pkg/tenant=149 pkg/service=104 \
+                          cmd/qrdb=101 sdk/go=100 pkg/seal=98 sdk/go/internal/apisurface=94 \
+                          pkg/util/fsync/powerloss=69 test/buildgates=60 cmd/qrdbd=59 \
+                          test/performance/runmodes=47 sdk/go/transport/embedded/internal/scopegen=45 \
+                          pkg/credentials=40 pkg/ceremony=35 pkg/auth=35 pkg/database=34 pkg/statemachine=29 \
+                          pkg/firstboot=26 sdk/go/transport/grpc=20
+FIPS_PKG_COST          := 3
+FIPS_CLUSTERPROOF_COST := 130
 fips-leg-check = case " $(FIPS_LEGS) " in *" $(1) "*) ;; \
 	*) echo "FIPS_LEG must be one of: $(FIPS_LEGS)" >&2; exit 2 ;; esac
 
@@ -504,29 +537,45 @@ unit-leg-filter = $(if $(UNIT_RUN_$(1)),-run '$(UNIT_RUN_$(1))') \
 	$(if $(UNIT_SKIP_$(1)),-skip '$(UNIT_SKIP_$(1))')
 unit-leg-taken = $(GO) list $(TAG_FLAG) $(foreach l,$(if $(filter $(1),sdk),$(UNIT_SDK_LEGS),$(UNIT_ROOT_LEGS)),$(UNIT_LEG_$(l)))
 
-# print-fips-packages prints every package the FIPS shards run, one `<module dir> <import path>`
-# per line in shard order: the packages of `make test` (dir .) and of `make test-sdk` ($(SDK_DIR)),
-# the packages every unit leg together runs.
+# print-fips-packages prints everything the FIPS shards run, one line each: `<module dir> <import path>`
+# for a package run whole, `<module dir> <import path> <unit leg>` for a FIPS_SPLIT leg's share of its
+# package. Together they are the packages of `make test` (dir .) and of `make test-sdk` ($(SDK_DIR)).
 .PHONY: print-fips-packages
 print-fips-packages:
 	@set -e; \
-	first=$$($(GO) list $(TAG_FLAG) $(FIPS_SHARD_FIRST)); \
-	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)); \
-	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...); \
-	rest=$$(printf '%s\n' "$$all" | LC_ALL=C sort -u | grep -vxF "$$first" || true); \
-	sdk=$$(printf '%s\n' "$$sdk" | LC_ALL=C sort -u); \
-	for p in $$first $$rest; do printf '. %s\n' "$$p"; done; \
-	for p in $$sdk; do printf '%s %s\n' '$(SDK_DIR)' "$$p"; done
+	split=; \
+	$(foreach l,$(FIPS_SPLIT),p=$$(cd $(call unit-leg-dir,$(l)) && $(GO) list $(TAG_FLAG) $(UNIT_LEG_$(l))); \
+		[ "$$(printf '%s\n' $$p | wc -w)" -eq 1 ] || { echo "print-fips-packages: split leg $(l) must name one package: $$p" >&2; exit 1; }; \
+		printf '%s %s %s\n' '$(call unit-leg-dir,$(l))' "$$p" '$(l)'; split="$$split$$p "; ) \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS) | LC_ALL=C sort -u); \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./... | LC_ALL=C sort -u); \
+	for p in $$all; do case " $$split" in *" $$p "*) ;; *) printf '. %s\n' "$$p" ;; esac; done; \
+	for p in $$sdk; do case " $$split" in *" $$p "*) ;; *) printf '%s %s\n' '$(SDK_DIR)' "$$p" ;; esac; done
 
-# print-fips-leg-packages prints FIPS_LEG's share of print-fips-packages, in the same format.
+# print-fips-leg-packages prints FIPS_LEG's share of print-fips-packages, in the same format: the split
+# legs FIPS_SHARD_$(FIPS_LEG) names, or the whole packages the longest-processing-time-first deal over
+# the shards that name none gives it.
 .PHONY: print-fips-leg-packages
 print-fips-leg-packages:
 	@$(call fips-leg-check,$(FIPS_LEG))
 	@set -e; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
-	printf '%s\n' "$$list" | { i=0; while read -r d p; do \
-		if [ $$((i % $(words $(FIPS_LEGS)))) -eq $$(($(patsubst shard-%,%,$(FIPS_LEG)) - 1)) ]; then printf '%s %s\n' "$$d" "$$p"; fi; \
-		i=$$((i + 1)); done; }
+	printf '%s\n' "$$list" | awk -v mod='$(MODULE)/' -v weights='$(strip $(FIPS_WEIGHTS))' -v cost='$(FIPS_PKG_COST)' \
+		'BEGIN { n = split(weights, w, " "); for (i = 1; i <= n; i++) { split(w[i], kv, "="); wt[kv[1]] = kv[2] } } \
+		NF == 2 { k = substr($$2, 1, length(mod)) == mod ? substr($$2, length(mod) + 1) : $$2; \
+			printf "%d\t%d\t%s\n", (k in wt ? wt[k] : 0) + cost, NR, $$0; next } \
+		{ printf "split\t%d\t%s\n", NR, $$0 }' | \
+	LC_ALL=C sort -t "$$(printf '\t')" -k1,1nr -k2,2n | \
+	awk -F '\t' -v want='$(FIPS_LEG)' -v last='$(lastword $(FIPS_LEGS))' -v cp='$(FIPS_CLUSTERPROOF_COST)' \
+		-v pinned='$(foreach l,$(FIPS_LEGS),$(l)=$(subst $(space),$(comma),$(strip $(FIPS_SHARD_$(l)))))' \
+		'BEGIN { n = split(pinned, ps, " "); \
+			for (i = 1; i <= n; i++) { split(ps[i], kv, "="); \
+				if (kv[2] != "") { m = split(kv[2], ls, ","); for (j = 1; j <= m; j++) owner[ls[j]] = kv[1] } \
+				else { free[++f] = kv[1]; load[kv[1]] = 0 } } \
+			if (last in load) load[last] = cp } \
+		$$1 == "split" { split($$3, fs, " "); if (owner[fs[3]] == want) print $$3; next } \
+		{ best = free[1]; for (i = 2; i <= f; i++) if (load[free[i]] < load[best]) best = free[i]; \
+			load[best] += $$1; if (best == want) print $$3 }'
 
 # print-unit-leg-filter prints the -run and -skip patterns UNIT_LEG passes to go test.
 .PHONY: print-unit-leg-filter
@@ -537,6 +586,11 @@ print-unit-leg-filter:
 .PHONY: print-fips-legs
 print-fips-legs:
 	@printf '%s\n' $(FIPS_LEGS)
+
+# print-fips-weights prints FIPS_WEIGHTS, one `<package path>=<seconds>` per line.
+.PHONY: print-fips-weights
+print-fips-weights:
+	@printf '%s\n' $(FIPS_WEIGHTS)
 
 # print-test-pkgs prints the package patterns `make test` runs.
 .PHONY: print-test-pkgs
@@ -563,10 +617,12 @@ test-fips-leg:
 	$(if $(filter $(lastword $(FIPS_LEGS)),$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
 	@set -e; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-leg-packages FIPS_LEG=$(FIPS_LEG)); \
-	root=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = . ]; then echo "$$p"; fi; done); \
-	sdk=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = '$(SDK_DIR)' ]; then echo "$$p"; fi; done); \
-	if [ -z "$$root$$sdk" ]; then echo "test-fips-leg: $(FIPS_LEG) runs no package" >&2; exit 1; fi; \
+	root=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = . ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	sdk=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = '$(SDK_DIR)' ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	if [ -z "$${root}$${sdk}$(strip $(FIPS_SHARD_$(FIPS_LEG)))" ]; then echo "test-fips-leg: $(FIPS_LEG) runs no package" >&2; exit 1; fi; \
 	rc=0; \
+	$(foreach l,$(FIPS_SHARD_$(FIPS_LEG)),echo "cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))"; \
+		(cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))) || rc=$$?; ) \
 	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
 	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
 	exit $$rc
@@ -726,6 +782,18 @@ bench-sqlpk:
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdbd ./cmd/qrdbd
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdb ./cmd/qrdb
 	$(GO) run -tags benchmark ./test/performance/sqlpk -qrdbd $(SQLPK_BIN)/qrdbd -qrdb $(SQLPK_BIN)/qrdb $(SQLPK_ARGS)
+
+# Run-modes benchmark: mode standalone against mode raft with one replica, the
+# same binary, flags and disk (docs/run-modes/benchmark.md). RUNMODES_ARGS
+# passes -clients, -runs, -ops, -duration, -work, -out, -workloads or -smoke.
+RUNMODES_TAGS := codec_json raft qrdb_sql qrdb_mysql qrdb_vector
+RUNMODES_BIN  := $(CURDIR)/bin/runmodes
+RUNMODES_ARGS ?=
+
+.PHONY: bench-run-modes
+bench-run-modes:
+	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdbd ./cmd/qrdbd
+	$(GO) run ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -commit "$$(git rev-parse HEAD 2>/dev/null)" $(RUNMODES_ARGS)
 
 # bench-leasekeepalive measures LeaseKeepAlive round-trip latency against a 3-node cluster.
 LEASEKEEPALIVE_ARGS ?=
@@ -913,6 +981,26 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 test-sdk:
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
 
+# update-public-surface regenerates the public-surface golden files (SPEC row
+# public-surface-stability): the sdk/go exported API and the REST route table.
+# Their tests (in the sdk and api-keys unit legs) fail on any change until the
+# golden files are regenerated and committed.
+.PHONY: update-public-surface
+update-public-surface:
+	cd $(SDK_DIR) && QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 -run TestExportedAPI_MatchesGolden ./internal/apisurface/
+	QRDB_UPDATE_GOLDEN=1 $(GO) test -count=1 $(TAG_FLAG) -run TestRouteTable_MatchesGolden ./pkg/api/rest/
+
+# format-fixtures writes the golden fixture of a versioned on-disk or
+# replicated record format at its new version (SPEC row
+# public-surface-stability). It only creates fixtures that do not exist yet;
+# an existing fixture is never overwritten, so every old version stays
+# checked in and its decode test keeps proving an upgrade reads it.
+# Narrow it with FORMAT_PKGS=./pkg/<pkg>/.
+FORMAT_PKGS ?= ./pkg/...
+.PHONY: format-fixtures
+format-fixtures:
+	QRDB_WRITE_FORMAT_FIXTURES=1 $(GO) test -count=1 $(TAG_FLAG) -run 'Golden_Current' $(FORMAT_PKGS)
+
 # The qrdbd integration-test harness, run on its own.
 .PHONY: test-testutil-qrdbdharness
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
@@ -987,24 +1075,26 @@ INT_PROJECT ?= $(shell printf '%s' "qrdb-int-$$(hostname | tr -cd '[:alnum:]' | 
 # Integration tests run in a docker compose stack with every protocol enabled.
 INT_COMPOSE := test/integration/api/docker-compose.yml
 
-# The image a run builds and its stack runs, namespaced like INT_PROJECT.
+# The image the stack runs, under a per-run name namespaced like INT_PROJECT.
 INT_IMAGE     := go-qrdb-int:$(INT_PROJECT)
 INT_GPU_IMAGE := go-qrdb-int-gpu:$(INT_PROJECT)
 export QRDB_INT_IMAGE     := $(INT_IMAGE)
 export QRDB_INT_GPU_IMAGE := $(INT_GPU_IMAGE)
 
-# integration-image builds the image the stack runs, with the code under test baked in.
+# integration-image names the integration image (docker-build-it; with
+# IT_PREBUILT=1 the one CI loaded) $(INT_IMAGE) for this run. It builds no
+# binary: the stack's qrdb-bin service compiles qrdbd and qrdb once per run,
+# from the source in that image, with BUILD_TAGS (QRDB_BUILD_TAGS).
+# integration-down removes the per-run name only; the image keeps its own.
 .PHONY: integration-image
 integration-image:
-	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker buildx build --load \
-	  --secret id=gomodauth,env=GOMODAUTH \
-	  $(SCANNER_BUILD_ARGS) \
-	  $(DEVCACHE_SECRETS) \
-	  --build-arg QRDB_BUILD_TAGS="$(strip $(BUILD_TAGS))" \
-	  --target dev-integration \
-	  -f build/docker/devcontainer/Dockerfile \
-	  -t $(INT_IMAGE) .
+	@$(it-image-step); \
+	docker tag '$(IT_IMAGE)' '$(INT_IMAGE)'
+
+# int-build-bins compiles qrdbd and qrdb into the project's fresh qrdb-bin
+# volume (run from test/integration/api, after the stage's `down -v`), so the
+# suites always run binaries built from the tree under test.
+int-build-bins = docker compose -p $(INT_PROJECT) run --rm qrdb-bin
 
 # integration-test runs IT_CMD in the integration image under its hardened compose service and tears the project down.
 IT_GOMAXPROCS ?=
@@ -1041,6 +1131,7 @@ integration-test-standalone: integration-image
 	@echo "==> Running STANDALONE integration tests (multi-protocol CLI vs single-node servers)..."
 	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
 		INTEGRATION_TAGS='$(INT_FEATURE_TAGS)' \
 		docker compose -p $(INT_PROJECT) up --abort-on-container-exit integration-tests; \
@@ -1082,6 +1173,7 @@ integration-test-cluster: integration-image
 	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cpus=$$(./scripts/cluster-cpus.sh '$(CLUSTER_CPUS)') || exit 1; \
 		cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/' \
 		INTEGRATION_TAGS='$(INT_FEATURE_TAGS)' \
 		INTEGRATION_RUN='$(INTEGRATION_RUN)' \
@@ -1111,12 +1203,13 @@ HAS_GPU := $(shell command -v nvidia-smi >/dev/null 2>&1 && echo 1 || echo 0)
 
 .PHONY: integration-test-gpu
 # Builds the gpu stage, so it needs the same credential prelude as every image build.
-integration-test-gpu:
+integration-test-gpu: integration-image
 	@echo "==> Running GPU integration tests (qrdbd + all protocols + NVIDIA GPU, build/docker/devcontainer/Dockerfile stage gpu)..."
 	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
+		$(int-build-bins) && \
 		docker compose -f docker-compose.yml -f docker-compose.gpu.yml -p $(INT_PROJECT) \
 			up --build --abort-on-container-exit integration-tests; \
 		rc=$$?; \
@@ -1181,11 +1274,20 @@ integration-test-feature:
 integration-test-%:
 	@$(MAKE) -s -C $(CURDIR) integration-test-feature FEATURE=$*
 
-# integration-test-features runs every feature in IT_FEATURES and fails if any failed.
+# integration-test-features runs every feature in IT_FEATURES, each to its
+# end whatever an earlier one did, and fails naming every feature that failed.
+# In the integration image (IT_FEATURES_IN=image) each feature runs under a
+# compose project of its own, $(IT_PROJECT)-<feature>, torn down by
+# docker-down-it as soon as the feature ends, so the features of one CI job
+# share no stack, volume or teardown, as if each had a job of its own (#2180).
+# On GitHub Actions each feature's output is a log group named for it.
 IT_FEATURES    ?=
 IT_FEATURES_IN ?= host
 it_features_goal.host  = integration-test-feature FEATURE
 it_features_goal.image = integration-test IT_FEATURE
+it_features_args.image = IT_PROJECT='$(IT_PROJECT)-'$$f
+it_features_down.host  = :
+it_features_down.image = $(MAKE) -s -C $(CURDIR) docker-down-it IT_PROJECT='$(IT_PROJECT)-'$$f IT_FEATURES=
 
 .PHONY: integration-test-features
 integration-test-features:
@@ -1194,11 +1296,14 @@ integration-test-features:
 	@summary=''; failed=''; \
 	for f in $(IT_FEATURES); do \
 		start=$$(date +%s); \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::group::integration-test-features: $$f"; \
 		case ' $(INT_FEATURES) ' in \
-		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$f || rc=$$?;; \
+		*" $$f "*) rc=0; $(MAKE) -s -C $(CURDIR) $(it_features_goal.$(IT_FEATURES_IN))=$$f $(it_features_args.$(IT_FEATURES_IN)) || rc=$$?; \
+			$(it_features_down.$(IT_FEATURES_IN));; \
 		*) echo "==> integration-test-features: $$f is not a feature with integration tests (make -s print-integration-features)"; rc=2;; \
 		esac; \
 		secs=$$(( $$(date +%s) - start )); \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::endgroup::"; \
 		if [ $$rc -eq 0 ]; then res=PASS; else res=FAIL; failed="$$failed $$f"; fi; \
 		echo "==> integration-test-features: $$res $$f $${secs}s"; \
 		summary="$$summary  $$res $$f $${secs}s\n"; \
@@ -1207,6 +1312,7 @@ integration-test-features:
 	printf '%b' "$$summary"; \
 	if [ -n "$$failed" ]; then \
 		echo "==> integration-test-features: FAILED:$$failed"; \
+		[ "$${GITHUB_ACTIONS:-}" != true ] || echo "::error title=integration-test-features::FAILED:$$failed"; \
 		exit 1; \
 	fi; \
 	echo "==> integration-test-features: all $(words $(IT_FEATURES)) passed"
@@ -1280,11 +1386,23 @@ COVER_RATCHET       = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/
 
 # Coverage runs in legs, COVER_LEGS: make coverage-leg COVER_LEG=<leg> writes $(COVER_DIR)/leg-<leg>.out.
 COVER_LEGS      := $(UNIT_LEGS)
+# COVER_SUBPROCESS_LEG also runs scripts/coverage-merge-subprocess.sh, beside its own bulk run, and appends
+# that profile to its own; every other leg, `rest` included, excludes those packages. It is `storage`, the
+# shortest leg (#2179 review: under `rest` the subprocess run kept `rest` the longest unit job).
+# COVER_SUBPROCESS_JOBS bounds how many of those packages build and run at once, so the leg's bulk run
+# keeps CPU on a 4-vCPU hosted runner (with all nine at once its compile was CPU-starved).
+COVER_SUBPROCESS_LEG  := storage
+COVER_SUBPROCESS_JOBS := 2
 COVER_ROOT_PKGS := ./pkg/... ./cmd/...
 
 .PHONY: print-coverage-legs
 print-coverage-legs:
 	@printf '%s\n' $(COVER_LEGS)
+
+# print-cover-subprocess-leg prints the coverage leg that runs scripts/coverage-merge-subprocess.sh.
+.PHONY: print-cover-subprocess-leg
+print-cover-subprocess-leg:
+	@printf '%s\n' $(COVER_SUBPROCESS_LEG)
 
 # print-cover-root-pkgs prints the root module's package patterns the coverage suite measures.
 .PHONY: print-cover-root-pkgs
@@ -1315,13 +1433,13 @@ coverage-leg: | _cover-dir
 	out=$(CURDIR)/$(COVER_DIR)/leg-$(COVER_LEG).out; \
 	rm -f "$$out" "$$out.part"; \
 	sub_rc=0; \
-	if [ "$(COVER_LEG)" = rest ]; then \
-		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then \
+		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" COVERAGE_MERGE_JOBS="$(COVER_SUBPROCESS_JOBS)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
 	fi; \
 	rc=0; (cd $(call unit-leg-dir,$(COVER_LEG)) && $(COVER_GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(COVER_LEG)) -coverprofile="$$out.part" $$pkgs) || rc=$$?; \
-	if [ "$(COVER_LEG)" = rest ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
 	if [ $$rc -ne 0 ] || [ $$sub_rc -ne 0 ]; then echo "coverage-leg $(COVER_LEG): test run exit $$rc, subprocess run exit $$sub_rc" >&2; exit 1; fi; \
-	if [ "$(COVER_LEG)" = rest ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; fi; \
+	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; fi; \
 	mv "$$out.part" "$$out"
 
 # COVERAGE_CONCAT joins the leg profiles into total.out after checking each.
@@ -1705,22 +1823,49 @@ vet-sdk:
 
 # lint-gates is every repository gate CI's lint job runs beside `make lint`.
 # check-public-releasable is left out: it needs an untracked pattern file, and release-alpha runs it.
-LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
+# check-action-pins runs every test of ./test/buildgates under $(GOTEST); check-integration-feature-coverage,
+# check-no-deprecated-credential-retrieve, check-no-alias-language and check-lean-standalone each run
+# a subset of those tests under the same $(GOTEST), so lint-gates runs them through check-action-pins
+# alone and never twice. CI runs lint-gates in the legs LINT_GATES_LEGS, one job each (ci.yml's
+# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, `analyzer` the
+# secure-analyzer self-test, `gates` the rest.
+LINT_GATES_LEGS       := gates buildgates analyzer
+LINT_GATES_buildgates := check-action-pins
+LINT_GATES_analyzer   := test-secure-analyzer
+LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
 	test-cluster-cpus test-ci-image test-in-toolchain-image \
-	check-action-pins check-integration-feature-coverage \
-	check-no-deprecated-credential-retrieve check-no-alias-language \
-	check-lean-standalone \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
+	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
+	gui-coverage-counts test-gui-coverage-counts \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
-	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet test-secure-analyzer vet-sdk lint-sdk
+	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
+LINT_GATES  := $(foreach l,$(LINT_GATES_LEGS),$(LINT_GATES_$(l)))
 LINT_SWEEPS := vet-tags secure-analyzer
 
+# LINT_GATES_LEG names the one leg `make lint-gates` runs; unset, it runs every gate.
+LINT_GATES_LEG ?=
+ifneq ($(LINT_GATES_LEG),)
+ifneq ($(words $(LINT_GATES_LEG))$(filter-out $(LINT_GATES_LEGS),$(LINT_GATES_LEG)),1)
+$(error LINT_GATES_LEG='$(LINT_GATES_LEG)' is not one of the legs: $(LINT_GATES_LEGS))
+endif
+endif
+
 .PHONY: lint-gates
-lint-gates: $(LINT_GATES)
+lint-gates: $(if $(LINT_GATES_LEG),$(LINT_GATES_$(LINT_GATES_LEG)),$(LINT_GATES))
+
+# print-lint-gates-legs prints the legs of lint-gates, the names ci.yml's lint-gates matrix runs.
+.PHONY: print-lint-gates-legs
+print-lint-gates-legs:
+	@printf '%s\n' $(LINT_GATES_LEGS)
+
+# print-lint-gates prints the gates lint-gates runs (of leg LINT_GATES_LEG alone when set), one per line.
+.PHONY: print-lint-gates
+print-lint-gates:
+	@printf '%s\n' $(if $(LINT_GATES_LEG),$(LINT_GATES_$(LINT_GATES_LEG)),$(LINT_GATES))
 
 .PHONY: lint-sweeps
 lint-sweeps: $(LINT_SWEEPS)
@@ -1937,7 +2082,22 @@ vet:
 SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
-TEST_TAGS_SETS := $(LINT_TAGS) $(NOMYSQL_TAGS) $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS) $(NOETCD_TAGS)
+# CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
+# matrix), split by measured time (minutes per set in a merge queue run; each
+# leg's first set also compiles, about 3): leg 1 the full set (5) and etcd off
+# (2.4), leg 2 PostgreSQL off (4.4) and the SQL family off (2.5) plus the
+# codec_cbor run (2), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud
+# step (3.4). Every set is in exactly one leg, so the legs together run
+# TEST_TAGS_SETS.
+TEST_TAGS_LEGS   := 1 2 3
+TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOETCD_TAGS)
+TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS)
+TEST_TAGS_SETS_3 := $(NOMYSQL_TAGS)
+TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
+# TEST_TAGS_LEG names the one leg `make test-tags` runs; unset, it runs every leg.
+TEST_TAGS_LEG ?=
+# TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages.
+TEST_TAGS_CBOR_LEG := 2
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
@@ -1953,11 +2113,23 @@ vet-tags:
 	eval "$${GOMODAUTH:-}"; \
 	GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)"
 
-# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS.
+# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS,
+# or under the rungs of leg TEST_TAGS_LEG alone.
 .PHONY: test-tags
 test-tags:
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_SETS)" "$(TEST_TAGS_PKGS)"
-	$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS)
+	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
+	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)"
+	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
+
+# print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.
+.PHONY: print-test-tags-legs
+print-test-tags-legs:
+	@printf '%s\n' $(TEST_TAGS_LEGS)
+
+# print-test-tags-sets prints the sets test-tags runs (of leg TEST_TAGS_LEG alone when set), one per line.
+.PHONY: print-test-tags-sets
+print-test-tags-sets:
+	@printf '%s\n' $(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))
 
 # print-tag-sets prints the declared combinations, one per line.
 .PHONY: print-tag-sets
@@ -2022,6 +2194,49 @@ check-version-reconciled:
 .PHONY: test-version-reconciled
 test-version-reconciled:
 	@./scripts/check-version-reconciled_test.sh
+
+# Changelog fragments (changelog.d/README.md): every fragment is well formed,
+# and BASE...HEAD adds no line to CHANGELOG.md's [Unreleased]. BASE defaults
+# to HEAD^1, the parent the lint-gates checkout (fetch-depth: 2) holds: on a
+# pull_request run that is the merge commit's first parent (the PR's base), on
+# a merge_group or push run the commit before the entry, so BASE...HEAD is the
+# change under test. `:=` keeps an environment BASE out; `BASE=<ref>` on the
+# command line checks another range and `BASE=` skips the [Unreleased] check.
+BASE := HEAD^1
+
+.PHONY: check-changelog-fragments
+check-changelog-fragments: override export CL_BASE := $(value BASE)
+check-changelog-fragments:
+	@./scripts/check-changelog-fragments.sh . "$$CL_BASE"
+
+.PHONY: test-changelog-fragments
+test-changelog-fragments:
+	@./scripts/check-changelog-fragments_test.sh
+
+# The release cut (docs/release/user.md, "Cutting a release" step 1): moves the
+# changelog.d fragments and the [Unreleased] entries into a new
+# `## [VERSION] - <UTC date>` section, writes VERSION, deletes the fragments
+# and runs check-version-reconciled. Commit the result as the bump that
+# release-alpha tags; this target never commits, tags or pushes.
+.PHONY: changelog-assemble
+changelog-assemble: override export CL_VERSION := $(value VERSION)
+changelog-assemble:
+	@test -n "$$CL_VERSION" || { echo 'ERROR: state the version explicitly: make changelog-assemble VERSION=X.Y.Z-alpha'; exit 1; }
+	@./scripts/changelog-assemble.sh . "$$CL_VERSION"
+
+.PHONY: test-changelog-assemble
+test-changelog-assemble:
+	@./scripts/changelog-assemble_test.sh
+
+# The UI coverage matrix's row counts, computed from its Operations table; the
+# matrix stores none, and a stored `Rows: <n>` line fails this target.
+.PHONY: gui-coverage-counts
+gui-coverage-counts:
+	@./scripts/gui-coverage-counts.sh docs/gui/coverage-matrix.md
+
+.PHONY: test-gui-coverage-counts
+test-gui-coverage-counts:
+	@./scripts/gui-coverage-counts_test.sh
 
 # Tests for release-alpha; a published tag is immutable.
 .PHONY: test-release-alpha
@@ -2262,7 +2477,16 @@ REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx
 # under ci.slice; that driver keeps a result in its cache alone unless --load
 # is given. With BUILDX_BUILDER unset, the daemon's default builder builds.
 # `docker compose` builds follow BUILDX_BUILDER as well and always load.
-DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
+#
+# BASE_CACHE_REF names the ghcr.io BuildKit cache of the tree-independent
+# stages, modules and base (scripts/ci-base-cache.sh), and BASE_CACHE_CONFIG the
+# docker config that reads it: CI's docker-build sets both, so a build takes
+# those stages' layers from main's cache when it holds this base-cache-hash; a
+# miss builds them. Unset (any local build), no cache is read.
+DEVCONTAINER_BUILD = $(if $(BASE_CACHE_CONFIG),DOCKER_CONFIG='$(BASE_CACHE_CONFIG)') \
+	DOCKER_BUILDKIT=1 docker buildx build --load $(DEVCONTAINER_BUILD_FLAGS) \
+	$(if $(BASE_CACHE_REF),--cache-from 'type=registry$(DEVCACHE_COMMA)ref=$(BASE_CACHE_REF)')
+DEVCONTAINER_BUILD_FLAGS = \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
@@ -2285,6 +2509,16 @@ IT_IIDFILE ?=
 ci-image-shared-lock = lock=$$(scripts/ci-image.sh lock-file 2>/dev/null) || lock=; \
 	if [ -n "$$lock" ] && command -v flock >/dev/null 2>&1 && (: >>"$$lock") 2>/dev/null; then exec 9>>"$$lock" && flock -s 9; fi;
 
+# ci-image-found <image>,<iidfile> is the reuse test of a docker-build-* target.
+# Without an ID file it is the lookup of the shared content-hash tag. With one
+# (CI, #1856), the image is held by the run's own tag before its ID is
+# recorded, so another job retagging the shared tag and removing the image it
+# named cannot take it from this job before its pin: the image this run
+# already holds (the registry-cache pull step held it), else the one the
+# shared tag names at the moment of the tag. scripts/ci-image.sh hold tags it
+# and writes the ID file. It leaves the run's tag in $$rtag for the build.
+ci-image-found = $(if $(2),{ rtag=$$(scripts/ci-image.sh run-tag '$(1)') || exit 1; ref='$(1)'; ! docker image inspect "$$rtag" >/dev/null 2>&1 || ref=$$rtag; docker image inspect "$$ref" >/dev/null 2>&1 && scripts/ci-image.sh hold '$(1)' "$$ref" '$(2)' >/dev/null; },id=$$(docker image inspect -f '{{.Id}}' '$(1)' 2>/dev/null))
+
 docker-build-toolchain:
 	$(REQUIRE_BUILDX)
 	@# ci-template v1.30: the tag is the content hash, so an image already on
@@ -2297,17 +2531,17 @@ docker-build-toolchain:
 	@# --unrecorded); no push ever fails the target. Unset, every ci-image.sh
 	@# call does nothing.
 	@$(ci-image-shared-lock) $(if $(TOOLCHAIN_IIDFILE),rm -f '$(TOOLCHAIN_IIDFILE)';) \
-	if id=$$(docker image inspect -f '{{.Id}}' '$(TOOLCHAIN_IMAGE)' 2>/dev/null); then \
+	if $(call ci-image-found,$(TOOLCHAIN_IMAGE),$(TOOLCHAIN_IIDFILE)); then \
 		echo "==> $(TOOLCHAIN_IMAGE) is already built on this daemon"; \
 		docker tag '$(TOOLCHAIN_IMAGE)' '$(TOOLCHAIN_IMAGE)' >/dev/null 2>&1 || :; \
-		$(if $(TOOLCHAIN_IIDFILE),printf '%s\n' "$$id" > '$(TOOLCHAIN_IIDFILE)';) \
 		scripts/ci-image.sh registry-push --unrecorded '$(TOOLCHAIN_IMAGE)' || :; \
-	elif scripts/ci-image.sh registry-pull '$(TOOLCHAIN_IMAGE)'; then \
-		:; $(if $(TOOLCHAIN_IIDFILE),docker image inspect -f '{{.Id}}' '$(TOOLCHAIN_IMAGE)' > '$(TOOLCHAIN_IIDFILE)';) \
+	elif scripts/ci-image.sh registry-pull $(if $(TOOLCHAIN_IIDFILE),--hold '$(TOOLCHAIN_IIDFILE)') '$(TOOLCHAIN_IMAGE)'; then \
+		:; \
 	else \
 		$(stage-gomodauth) \
-		$(DEVCONTAINER_BUILD) $(if $(TOOLCHAIN_IIDFILE),--iidfile '$(TOOLCHAIN_IIDFILE)') \
+		$(DEVCONTAINER_BUILD) $(if $(TOOLCHAIN_IIDFILE),--iidfile '$(TOOLCHAIN_IIDFILE)' -t "$$rtag") \
 			--target toolchain -t $(TOOLCHAIN_IMAGE) . $(call concurrent-load,$(TOOLCHAIN_IMAGE),$(TOOLCHAIN_IIDFILE)); \
+		$(if $(TOOLCHAIN_IIDFILE),scripts/ci-image.sh pin '$(TOOLCHAIN_IMAGE)' '$(TOOLCHAIN_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(TOOLCHAIN_IMAGE)'; \
 	fi
 
@@ -2317,37 +2551,79 @@ docker-build-it:
 	@# CUSTOMIZE (go-qrdb): a digest reference names a pushed image; building one would mint a different image under its name (DS-3516)
 	@case '$(IT_IMAGE)' in *@sha256:*) echo "ERROR: docker-build-it builds a tag, not $(IT_IMAGE): a digest reference names a pushed image" >&2; exit 1 ;; sha256:*) echo "ERROR: docker-build-it builds a tag, not $(IT_IMAGE): an image ID names a loaded image" >&2; exit 1 ;; esac
 	@$(ci-image-shared-lock) $(if $(IT_IIDFILE),rm -f '$(IT_IIDFILE)';) \
-	if id=$$(docker image inspect -f '{{.Id}}' '$(IT_IMAGE)' 2>/dev/null); then \
+	if $(call ci-image-found,$(IT_IMAGE),$(IT_IIDFILE)); then \
 		echo "==> $(IT_IMAGE) is already built on this daemon"; \
 		docker tag '$(IT_IMAGE)' '$(IT_IMAGE)' >/dev/null 2>&1 || :; \
-		$(if $(IT_IIDFILE),printf '%s\n' "$$id" > '$(IT_IIDFILE)';) \
 		scripts/ci-image.sh registry-push --unrecorded '$(IT_IMAGE)' || :; \
-	elif scripts/ci-image.sh registry-pull '$(IT_IMAGE)'; then \
-		:; $(if $(IT_IIDFILE),docker image inspect -f '{{.Id}}' '$(IT_IMAGE)' > '$(IT_IIDFILE)';) \
+	elif scripts/ci-image.sh registry-pull $(if $(IT_IIDFILE),--hold '$(IT_IIDFILE)') '$(IT_IMAGE)'; then \
+		:; \
 	else \
 		$(stage-gomodauth) \
-		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)') \
+		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)' -t "$$rtag") \
 			--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
 			--target integration -t $(IT_IMAGE) . $(call concurrent-load,$(IT_IMAGE),$(IT_IIDFILE)); \
+		$(if $(IT_IIDFILE),scripts/ci-image.sh pin '$(IT_IMAGE)' '$(IT_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(IT_IMAGE)'; \
 	fi
 
 # docker-down-it removes a run's compose project but keeps its image, then
 # sweeps the project's leftover volumes and the stale CI volumes of runs
 # whose runner died before their own teardown (scripts/ci-sweep-volumes.sh).
+# With IT_FEATURES set (the integration jobs set it in their env) it also
+# removes each feature's own project, $(IT_PROJECT)-<feature>, which
+# integration-test-features ran it under: a job cancelled mid-feature leaves
+# that project, not $(IT_PROJECT), on the runner.
 .PHONY: docker-down-it
 docker-down-it:
 	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
 	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
+	@for f in $(IT_FEATURES); do \
+		p='$(IT_PROJECT)'-$$f; \
+		out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
+			down --volumes --remove-orphans 2>&1) \
+			|| { echo "docker-down-it: compose down of $$p failed:"; echo "$$out"; } || true; \
+		IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own; \
+	done
 
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
 
+# base-cache-hash prints the content hash of the devcontainer's tree-independent stages, modules and
+# base: their Dockerfile text, every file they COPY from the context, GO_IMAGE and APK_INDEX_SUM
+# (base runs `apk upgrade`, so a new Alpine index names a new hash). The ghcr.io cache of those
+# stages is tagged with it (scripts/ci-base-cache.sh).
+BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS / { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
+.PHONY: base-cache-hash
+base-cache-hash:
+	@set -e; \
+	stages=$$($(BASE_CACHE_STAGES)); \
+	printf '%s\n' "$$stages" | grep -q '^FROM .* AS base$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no modules and base stages" >&2; exit 1; }; \
+	files=$$(printf '%s\n' "$$stages" | awk '$$1 == "COPY" && !/--from=/ { for (i = 2; i < NF; i++) if ($$i !~ /^--/) print $$i }'); \
+	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; printf '%s\n' "$$stages"; sha256sum -- $$files; } | sha256sum | cut -c1-16
+
+# docker-build-base-cache exports the modules and base stages' build cache to BASE_CACHE_TO, a
+# registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to main alone.
+.PHONY: docker-build-base-cache
+docker-build-base-cache:
+	$(REQUIRE_BUILDX)
+	@case '$(BASE_CACHE_TO)' in type=registry,ref=*) ;; *) echo "ERROR: BASE_CACHE_TO must be a registry --cache-to value" >&2; exit 2 ;; esac
+	@$(stage-gomodauth) \
+	DOCKER_BUILDKIT=1 docker buildx build $(DEVCONTAINER_BUILD_FLAGS) \
+		--cache-to '$(BASE_CACHE_TO)' --target base .
+
 .PHONY: it-image
 it-image:
 	@echo $(IT_IMAGE)
+
+# it-hash prints the integration image's content hash, IT_TAG, alone (#2177):
+# scripts/ci-image-cache.sh keys the image's ghcr.io tag `<hash>-main` by it,
+# so a step that names the image by another tag (IT_IMAGE=<a tag of its own>)
+# still publishes and looks up the tag of this content.
+.PHONY: it-hash
+it-hash:
+	@echo $(IT_TAG)
 
 # docker-run runs CMD in the toolchain compose service.
 CMD ?= make build
@@ -2489,12 +2765,13 @@ coverage-rag-chunker: | _cover-dir ## Generate RAG chunker coverage
 EMBEDDING_COMPOSE := -f docker-compose.yml -f docker-compose.embedding.yml
 
 .PHONY: integration-test-embedding
-integration-test-embedding: ## Run embedding e2e tests (opt-in Ollama overlay)
+integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in Ollama overlay)
 	@echo "==> Running embedding integration tests (Ollama overlay)..."
 	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
 		INTEGRATION_RUN='Embedding' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
@@ -2504,12 +2781,13 @@ integration-test-embedding: ## Run embedding e2e tests (opt-in Ollama overlay)
 
 # Not named integration-test-rag, which would shadow the integration-test-% pattern rule.
 .PHONY: integration-test-rag-ollama
-integration-test-rag-ollama: ## Run RAG e2e tests (opt-in Ollama overlay)
+integration-test-rag-ollama: integration-image ## Run RAG e2e tests (opt-in Ollama overlay)
 	@echo "==> Running RAG integration tests (Ollama overlay)..."
 	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
 		INTEGRATION_RUN='RAG' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
@@ -2725,6 +3003,9 @@ help:
 	@echo "  fmt                    Check gofmt formatting"
 	@echo ""
 	@echo "Release (see the release-alpha comment block for the full contract):"
+	@echo "  changelog-assemble VERSION=X.Y.Z-alpha   Move changelog.d/ and [Unreleased]"
+	@echo "                         into a new release section and write VERSION; commit"
+	@echo "                         that bump on main before release-alpha"
 	@echo "  release-alpha VERSION=vX.Y.Z-alpha   Cut and publish a signed release"
 	@echo "                         Fetches tags from the release remote first (adds"
 	@echo "                         refs, prunes nothing), then cuts signed tags for"
@@ -2759,6 +3040,7 @@ help:
 	@echo "  trivy-image                  Scan the integration image (IT_IMAGE) with trivy"
 	@echo "  docker-down-it               Remove an integration-test run's stack, keeping its image (IT_PROJECT)"
 	@echo "  it-image                     Print the integration image's content-addressed name (IT_IMAGE)"
+	@echo "  it-hash                      Print the integration image's content hash (IT_TAG)"
 	@echo "  docker-build-release         Build production image"
 	@echo "  docker-run-release           Run production container"
 	@echo "  docker-run-devcontainer      Run devcontainer shell"

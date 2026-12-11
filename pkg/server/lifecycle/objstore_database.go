@@ -206,7 +206,7 @@ func ensureObjstoreInstance(dataDir string) (string, error) {
 // marker returns an error matching fs.ErrNotExist; any other failure an
 // *ObjstoreInstanceError.
 func readObjstoreInstance(marker string) (string, error) {
-	raw, err := os.ReadFile(marker) // #nosec G304 -- path is <database data dir>/QRDB-OBJSTORE-INSTANCE
+	raw, err := os.ReadFile(marker)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}

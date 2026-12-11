@@ -52,7 +52,7 @@ type serverOptions struct {
 	tlsConfig *tls.Config
 	clusterID uint64
 	memberID  uint64
-	raftTerm  uint64
+	shardID   uint64
 	mvccSvc   service.MVCCKVServicer
 	txSvc     service.TransactionServicer
 	watchSvc  service.WatchServicer
@@ -94,9 +94,12 @@ func WithMemberID(id uint64) ServerOption {
 	return func(o *serverOptions) { o.memberID = id }
 }
 
-// WithRaftTerm sets the Raft term used in response headers.
-func WithRaftTerm(term uint64) ServerOption {
-	return func(o *serverOptions) { o.raftTerm = term }
+// WithServingGroup names the Raft group (shard) that serves the database.
+// Maintenance.Status reports that group's current term, applied index and
+// leader, and Cluster.MemberList lists its members; without it both refuse
+// with Unavailable rather than report a value that is not the group's.
+func WithServingGroup(shardID uint64) ServerOption {
+	return func(o *serverOptions) { o.shardID = shardID }
 }
 
 // WithMVCC configures the MVCC key-value service.
@@ -207,6 +210,7 @@ func (s *Server) Start() error {
 			adminSvc:  s.opts.adminSvc,
 			clusterID: s.opts.clusterID,
 			memberID:  s.opts.memberID,
+			shardID:   s.opts.shardID,
 		}
 		pb.RegisterClusterServer(s.grpcServer, clusterSrv)
 	}
@@ -217,6 +221,7 @@ func (s *Server) Start() error {
 		mvccSvc:   s.opts.mvccSvc,
 		clusterID: s.opts.clusterID,
 		memberID:  s.opts.memberID,
+		shardID:   s.opts.shardID,
 	}
 	pb.RegisterMaintenanceServer(s.grpcServer, maintenanceSrv)
 
