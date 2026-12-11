@@ -53,6 +53,17 @@ type activationKV struct {
 }
 
 func (a *activationKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	return a.list(ctx, prefix)
+}
+
+// ListStale serves the same keys as ListAll: the fake has one replica, so its
+// local (stale) read sees every write the linearizable read does.
+func (a *activationKV) ListStale(ctx context.Context, prefix string) ([]string, error) {
+	return a.list(ctx, prefix)
+}
+
+// list returns the keys under prefix and counts a read made without a deadline.
+func (a *activationKV) list(ctx context.Context, prefix string) ([]string, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		a.unbounded.Add(1)
 	}
