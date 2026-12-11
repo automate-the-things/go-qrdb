@@ -315,15 +315,15 @@ unit suite, without `-race` (ci-template v1.80: the coverage legs already run
 every package under race); it is sharded, never narrowed (Tenant 12:55Z
 review of #1902). It is a full-tier job.
 
-`fips` is a matrix of six parallel shards, each under a 120-minute limit.
+`fips` is a matrix of eight parallel shards, each under a 120-minute limit.
 Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
-`FIPS_LEGS` (`shard-1` to `shard-6`) is the one list of them, and
-`make -s print-fips-packages` deals every package of `make test` and
-`make test-sdk` round-robin over them in a fixed sorted order
-(docs/seal/fips140-mode.md, "Scope").
+`FIPS_LEGS` (`shard-1` to `shard-8`) is the one list of them, and
+`make -s print-fips-leg-packages` deals every package of `make test` and
+`make test-sdk` over them by measured time (docs/seal/fips140-mode.md,
+"Scope").
 `test/buildgates/fips_legs_test.go` fails when the shards' union is not both
-suites or misses a unit leg's package, a package is in two shards, a shard is
-empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
+suites or misses a unit leg's package, a package or split leg is in two
+shards, a split package lacks one of its split legs, a shard is empty, the matrix is not `FIPS_LEGS`, the step runs `-race`, or a shard lacks
 its own limit, exceeds 350 minutes, or has a per-package budget other than its
 limit less 5 minutes. `ci-gate` needs
 `fips`, whose result is every leg's: one failed leg fails it.
