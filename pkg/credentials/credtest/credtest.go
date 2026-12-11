@@ -68,6 +68,56 @@ func Run(t *testing.T, target Target) {
 	t.Run("rotation without grace", func(t *testing.T) { testRotationNoGrace(t, target.Backend, nodes) })
 	t.Run("delete removes every version", func(t *testing.T) { testDelete(t, nodes) })
 	t.Run("rotation claim", func(t *testing.T) { testRotationClaim(t, target.Backend, nodes, draws) })
+	t.Run("release on evidence", func(t *testing.T) { testReleaseOnEvidence(t, target.Backend, nodes) })
+}
+
+// testReleaseOnEvidence proves the release-on-evidence rule: a
+// provider-plaintext backend refuses such a policy with
+// *credentials.ReleaseOnEvidenceCustodyError, on create (nothing is
+// written) and when it is added to an existing credential (the credential
+// keeps no policy); every other backend keeps the policy, visible from
+// every node.
+func testReleaseOnEvidence(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {
+	ctx := context.Background()
+	policy := credentials.ReleasePolicy{Evidence: []string{"attestation"}}
+	const created, added = "credtest-release-create", "credtest-release-add"
+	createErr := nodes[0].CreateCredential(ctx, created, []byte("v1"), credentials.CreateOptions{Release: &policy})
+	mustStore(t, nodes[0], added, "v1")
+	addErr := nodes[0].SetReleasePolicy(ctx, added, policy)
+
+	if want.Custody == credentials.CustodyProviderPlaintext {
+		for what, err := range map[string]error{"create": createErr, "add": addErr} {
+			var refused *credentials.ReleaseOnEvidenceCustodyError
+			if !errors.As(err, &refused) || !errors.Is(err, credentials.ErrReleaseOnEvidenceCustody) {
+				t.Fatalf("%s of a release-on-evidence policy: %v, want *ReleaseOnEvidenceCustodyError", what, err)
+			}
+			if refused.Backend != want.Name || refused.Custody != want.Custody {
+				t.Errorf("%s refusal names backend %q custody %q, want %q %q", what, refused.Backend, refused.Custody, want.Name, want.Custody)
+			}
+		}
+		for i, n := range nodes {
+			if _, err := n.ReadCredential(ctx, created, 0); !errors.Is(err, credentials.ErrCredentialNotFound) {
+				t.Errorf("node %d read of the refused create: %v, want ErrCredentialNotFound", i, err)
+			}
+			got, err := n.ReleasePolicyOf(ctx, added)
+			if err != nil || got.OnEvidence() {
+				t.Errorf("node %d policy after the refused add: %+v, %v, want none", i, got, err)
+			}
+		}
+		return
+	}
+	if createErr != nil || addErr != nil {
+		t.Fatalf("release-on-evidence policy on a %s backend: create %v, add %v", want.Custody, createErr, addErr)
+	}
+	for i, n := range nodes {
+		for _, name := range []string{created, added} {
+			got, err := n.ReleasePolicyOf(ctx, name)
+			if err != nil || !slices.Equal(got.Evidence, policy.Evidence) {
+				t.Errorf("node %d policy of %s: %+v, %v, want %+v", i, name, got, err, policy)
+			}
+		}
+	}
+	expectRead(t, nodes[1], created, 0, "v1", 1, want)
 }
 
 func testDescriptor(t *testing.T, want credentials.BackendDescriptor, nodes []*credentials.CredentialService) {

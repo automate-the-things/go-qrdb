@@ -211,6 +211,10 @@ type credentialMeta struct {
 	// Custody is the custody class the current version was written with;
 	// empty reads as CustodyPlatform (backend.go).
 	Custody CustodyClass `json:"custody,omitempty"`
+
+	// Release is the credential's release policy, nil when none was set
+	// (release_policy.go).
+	Release *ReleasePolicy `json:"release_policy,omitempty"`
 }
 
 type credentialMetaEntry struct {
@@ -805,13 +809,20 @@ func (s *CredentialService) stageScheduled(ctx context.Context, name string, sch
 // value, and an idempotent source cannot replay the superseded operation's
 // value over it. The current version is not advanced.
 func (s *CredentialService) storeBarrier(ctx context.Context, name string, value []byte) error {
+	return s.storeBarrierWith(ctx, name, value, nil)
+}
+
+// storeBarrierWith is storeBarrier with edit applied to the metadata in the
+// same guarded batch as the value; edit reports whether it changed it.
+func (s *CredentialService) storeBarrierWith(ctx context.Context, name string, value []byte, edit func(*credentialMeta) bool) error {
 	for range rotationMetaRetries {
 		meta, rawMeta, err := s.readBarrierMeta(ctx, name)
 		if err != nil {
 			return err
 		}
+		edited := edit != nil && edit(meta)
 		writes := []kvstore.KV{{Key: credentialPrefix + name, Value: value}}
-		if staged, stamped := meta.Staged, s.recordCustody(meta); staged != 0 || meta.RotationOp != "" || stamped {
+		if staged, stamped := meta.Staged, s.recordCustody(meta); staged != 0 || meta.RotationOp != "" || stamped || edited {
 			meta.Staged = 0
 			meta.RotationOp = ""
 			nextMeta, err := json.Marshal(meta)
@@ -1042,6 +1053,13 @@ func (s *CredentialService) reapBarrierVersions(ctx context.Context, name string
 // SetRotationPolicy or rotation landing between the read and the commit
 // fails the guard: the delete then selects again.
 func (s *CredentialService) deleteBarrierAll(ctx context.Context, name string) error {
+	return s.deleteBarrierAllIf(ctx, name, nil)
+}
+
+// deleteBarrierAllIf is deleteBarrierAll that first passes the metadata and
+// current value it read to check, and deletes nothing when check fails; the
+// delete is guarded on what check saw.
+func (s *CredentialService) deleteBarrierAllIf(ctx context.Context, name string, check func(rawMeta, rawValue []byte) error) error {
 	metaK, valueK := metaKey(name), credentialPrefix+name
 	stagedPrefix := StagedKeyPrefix + encodedName(name) + "/"
 	for range rotationMetaRetries {
@@ -1059,6 +1077,12 @@ func (s *CredentialService) deleteBarrierAll(ctx context.Context, name string) e
 		rawValue, err := s.getOptional(ctx, valueK)
 		if err != nil {
 			return &OperationError{Op: "read current", Cause: err}
+		}
+		if check != nil {
+			if err := check(rawMeta, rawValue); err != nil {
+				secure.Wipe(rawValue)
+				return err
+			}
 		}
 		staged, err := s.store.List(ctx, stagedPrefix)
 		if err != nil {
