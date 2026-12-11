@@ -65,6 +65,9 @@ type kvTenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see SetTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 
 	// undoNode is this node's identity in its undo cleanup acknowledgements;
 	// see SetUndoCleanupRoster.
@@ -196,6 +199,9 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 		return nil, ErrBarrierIsolationUnavailable
 	}
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 
