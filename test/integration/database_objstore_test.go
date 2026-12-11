@@ -196,6 +196,12 @@ func TestCLI_DatabaseObjstore_PerTransport(t *testing.T) {
 				t.Fatalf("[%s] decode `collection doc insert` = %+v (err=%v)\noutput: %s", proto.name, inserted, jerr, out)
 			}
 			assertObjstoreDocument(t, node.cli, conn, dbName, col, strconv.FormatUint(inserted.ID, 10), docName)
+			// No object is written under the prefix before a memtable flush
+			// (TestCLI_DatabaseObjstore_Lifecycle proves objects land there after
+			// a restart), but the store created the prefix: a wrong directory fails.
+			if info, serr := os.Stat(prefixDir); serr != nil || !info.IsDir() {
+				t.Fatalf("[%s] database's bucket prefix %s before the drop: stat err = %v, want a directory", proto.name, prefixDir, serr)
+			}
 
 			if out, err = runQRDB(t, node.cli, conn, "database", "drop", dbName); err != nil {
 				t.Fatalf("[%s] database drop: %v\noutput: %s", proto.name, err, out)
