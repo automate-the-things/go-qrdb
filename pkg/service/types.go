@@ -106,6 +106,7 @@ var (
 	CompareCreateRevision = lock.CompareCreateRevision
 	CompareModRevision    = lock.CompareModRevision
 	CompareValue          = lock.CompareValue
+	CompareLease          = lock.CompareLease
 )
 
 // CompareResult specifies the comparison operator for a transaction
@@ -139,12 +140,16 @@ var (
 	OpGet     = lock.OpGet
 	OpDelete  = lock.OpDelete
 	OpRange   = lock.OpRange
+	OpTxn     = lock.OpTxn
 	OpUnknown = lock.OpUnknown
 )
 
 // Op is a single operation within a transaction or batch.
 // The canonical definition lives in pkg/lock.
 type Op = lock.Op
+
+// TxnOp is a nested transaction, the Txn of an OpTxn.
+type TxnOp = lock.TxnOp
 
 // OpResponse is the result of a single operation within a transaction
 // or batch.
