@@ -22,8 +22,15 @@ type BuiltInRoleSeeder struct {
 	n *Node
 }
 
-// BuiltInRoleSeeder returns the node's host-side built-in role seeder.
+// BuiltInRoleSeeder returns the node's host-side built-in role seeder, or
+// nil when the node has no service graph (not booted, or Closed): like the
+// node's other service accessors, it never hands out a handle onto a
+// stopped graph. A seeder obtained earlier refuses every call made after
+// Close with *lifecycle.HostRoleSeederError, as does a nil seeder.
 func (n *Node) BuiltInRoleSeeder() *BuiltInRoleSeeder {
+	if n == nil || n.svcNode.Load() == nil {
+		return nil
+	}
 	return &BuiltInRoleSeeder{n: n}
 }
 
