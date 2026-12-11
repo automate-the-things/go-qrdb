@@ -456,7 +456,8 @@ legs run in parallel, so the job takes as long as its slowest feature
 (engineering.md, "Per-feature integration jobs").
 `ci-gate` needs the job once and reads its aggregate result, which is
 `failure` when any leg fails. `integration-standalone` runs the Docker `test/integration/api`
-suites on the `dev-integration` stage image of `build/docker/devcontainer/Dockerfile`.
+suites on the `integration` stage image of `build/docker/devcontainer/Dockerfile`,
+against the qrdbd and qrdb its one-shot `qrdb-bin` service compiles once per run.
 
 `test/buildgates/ci_tiers_test.go`,
 `test/buildgates/ci_image_digest_test.go` and

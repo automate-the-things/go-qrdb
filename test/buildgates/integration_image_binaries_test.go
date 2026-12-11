@@ -159,3 +159,39 @@ func TestStagePackages(t *testing.T) {
 		t.Errorf("stagePackages(missing) = %q, want none", got)
 	}
 }
+
+// retiredIntegrationStage is the bookworm stage that compiled qrdbd and qrdb
+// a third time per run for the standalone stack (#2181). The stack now runs
+// the binaries its qrdb-bin service compiles once in the integration image.
+const retiredIntegrationStage = "dev-integration"
+
+// retiredStageDefects names every way src brings the retired stage back.
+func retiredStageDefects(src string) []string {
+	var defects []string
+	if _, ok := dockerStages(src)[retiredIntegrationStage]; ok {
+		defects = append(defects, "declares stage "+retiredIntegrationStage+
+			": the standalone stack runs the binaries qrdb-bin compiles in the integration image (#2181)")
+	}
+	return defects
+}
+
+func TestNoRetiredIntegrationStage(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ciImageDockerfile))
+	if err != nil {
+		t.Fatalf("read %s: %v", ciImageDockerfile, err)
+	}
+	for _, d := range retiredStageDefects(string(data)) {
+		t.Errorf("%s: %s", ciImageDockerfile, d)
+	}
+}
+
+func TestRetiredStageDefectsFixtures(t *testing.T) {
+	bad := "FROM golang:1.27.4-bookworm AS dev\nFROM dev AS dev-integration\nRUN go build ./cmd/qrdbd\n"
+	if len(retiredStageDefects(bad)) != 1 {
+		t.Errorf("a Dockerfile with a %s stage passed", retiredIntegrationStage)
+	}
+	good := "FROM golang:1.27.4-bookworm AS dev\nFROM dev AS dev-deps\n"
+	if d := retiredStageDefects(good); len(d) != 0 {
+		t.Errorf("a Dockerfile without the stage failed: %v", d)
+	}
+}
