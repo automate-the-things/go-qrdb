@@ -212,6 +212,11 @@ export interface MockState {
    */
   databaseShamirCustody?: boolean;
   /**
+   * AdminBinding.Capabilities' `etcd`: whether the binary has the etcd v3
+   * protocol compiled in. Defaults to true.
+   */
+  capabilitiesEtcd?: boolean;
+  /**
    * When each database barrier was first initialized, keyed by database: a
    * passphrase barrier at its create, a Shamir barrier when its custody is
    * initialized. A database absent here has never been initialized, and
@@ -275,6 +280,12 @@ export interface MockState {
    * answers 501 when called with one of them.
    */
   noRevisionDatabases?: string[];
+  /**
+   * The tenant the session's user belongs to. UserBinding.List with no
+   * tenant lists it, as pkg/user ListUsers lists the caller's effective
+   * tenant. Absent, a list with no tenant returns every tenant's users.
+   */
+  callerTenant?: string;
   errors: Record<string, string>;
 }
 
@@ -635,7 +646,9 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
       username: string;
       email?: string;
       name?: string;
-      tenant: string;
+      // sdk/go/transport.User sends its tenant as tenant_id; the SDK's
+      // Wails transport camel-cases it to User.tenantId.
+      tenant_id: string;
       lifecycle: string;
       createdAt: string;
       updatedAt: string;
@@ -1594,9 +1607,11 @@ let authFactorSetVersion = 0;
             maybeReject("AdminBinding.Capabilities");
             // The Go binding returns *transport.CapabilitiesResponse: one
             // boolean per feature, keyed by its JSON tag.
-            const raft = getState().serverMode === "raft";
+            const caps = getState();
+            const raft = caps.serverMode === "raft";
             return {
               mode: raft ? "raft" : "standalone",
+              etcd: caps.capabilitiesEtcd ?? true,
               kv: true,
               mvcc: true,
               transaction: true,
@@ -2303,7 +2318,7 @@ let authFactorSetVersion = 0;
           GetCompactionProgress: async () => ({}),
         },
         UserBinding: {
-          Create: async (req: { username: string; email?: string; name?: string; tenant?: string; lifecycle?: string }) => {
+          Create: async (req: { username: string; email?: string; name?: string; tenant_id?: string; lifecycle?: string }) => {
             maybeReject("UserBinding.Create");
             // The server creates an account only as pending, active or disabled.
             const initial = req.lifecycle || "active";
@@ -2317,7 +2332,7 @@ let authFactorSetVersion = 0;
               username: req.username,
               ...(req.email ? { email: req.email } : {}),
               ...(req.name ? { name: req.name } : {}),
-              tenant: req.tenant ?? "default",
+              tenant_id: req.tenant_id || "default",
               lifecycle: initial,
               createdAt: now,
               updatedAt: now,
@@ -2331,7 +2346,7 @@ let authFactorSetVersion = 0;
             if (!user) throw new Error(`user "${id}" not found`);
             return { ...user, roleIds: [...(user.roleIds ?? [])] };
           },
-          Update: async (req: { id: string; username?: string; email?: string; name?: string; tenant?: string; role_ids?: string[] }) => {
+          Update: async (req: { id: string; username?: string; email?: string; name?: string; tenant_id?: string; role_ids?: string[] }) => {
             maybeReject("UserBinding.Update");
             const user = userStore.get(req.id);
             if (!user) throw new Error(`user "${req.id}" not found`);
@@ -2341,7 +2356,7 @@ let authFactorSetVersion = 0;
             if (req.username !== undefined) user.username = req.username;
             if (req.email) user.email = req.email;
             if (req.name) user.name = req.name;
-            if (req.tenant !== undefined) user.tenant = req.tenant;
+            if (req.tenant_id !== undefined) user.tenant_id = req.tenant_id;
             user.updatedAt = new Date().toISOString();
             return { ...user };
           },
@@ -2349,10 +2364,15 @@ let authFactorSetVersion = 0;
             maybeReject("UserBinding.Delete");
             userStore.delete(id);
           },
-          List: async (req?: { page?: number; page_size?: number }) => {
+          List: async (req?: { tenant_id?: string; page?: number; page_size?: number }) => {
             maybeReject("UserBinding.List");
+            // Lists the tenant asked for; with none, the caller's own
+            // (MockState.callerTenant), as pkg/user ListUsers does.
+            const tenant = req?.tenant_id || getState().callerTenant;
             // Pages like pkg/user/store.go: 100 users unless asked otherwise.
-            const all = Array.from(userStore.values());
+            const all = Array.from(userStore.values()).filter(
+              (u) => tenant === undefined || u.tenant_id === tenant,
+            );
             const size = req?.page_size !== undefined && req.page_size > 0 ? req.page_size : 100;
             const page = req?.page !== undefined && req.page > 0 ? req.page : 1;
             const users = all.slice((page - 1) * size, page * size);
@@ -2414,7 +2434,7 @@ let authFactorSetVersion = 0;
             maybeReject("UserBinding.GetByUsername");
             const tenant = tenantID || "default";
             for (const user of userStore.values()) {
-              if (user.username === username && user.tenant === tenant) {
+              if (user.username === username && user.tenant_id === tenant) {
                 return { ...user, roleIds: [...(user.roleIds ?? [])] };
               }
             }
@@ -2424,7 +2444,7 @@ let authFactorSetVersion = 0;
             maybeReject("UserBinding.GetByEmail");
             const tenant = tenantID || "default";
             for (const user of userStore.values()) {
-              if (user.email === email && user.tenant === tenant) {
+              if (user.email === email && user.tenant_id === tenant) {
                 return { ...user, roleIds: [...(user.roleIds ?? [])] };
               }
             }
@@ -3112,11 +3132,21 @@ let authFactorSetVersion = 0;
           Create: async (req: {
             name: string;
             backend: string;
-            protocol?: { mysql: boolean; postgresql: boolean };
+            protocol?: {
+              mysql: boolean;
+              postgresql: boolean;
+              etcd?: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] };
+            };
             barrier?: { enabled: boolean; mode?: string; secret?: string; sharesRequired?: number; sharesTotal?: number };
           }) => {
             maybeReject("DatabaseBinding.Create");
             const s = getState();
+            // Mirrors ResolveBinding: the etcd protocol needs the raft backend.
+            if (req.protocol?.etcd?.enabled === true && req.backend !== "raft") {
+              throw new Error(
+                `database: the etcd protocol on database "${req.name}" requires backend "raft", not "${req.backend || "pebble"}"`,
+              );
+            }
             const db: Record<string, unknown> = {
               name: req.name,
               backend: req.backend || "pebble",
