@@ -23,7 +23,9 @@
 // prefix "db-<instance>", the instance recorded in
 // <database data dir>/QRDB-OBJSTORE-INSTANCE. On a Raft-mode cluster the
 // database is held by the node that created it and reached through the
-// others; a tenant whose isolation is not prefix is refused one.
+// others. A barrier-isolated tenant creates one like the system tenant; a
+// volume-isolated tenant, whose databases are served from its own volume
+// store, is refused one.
 package integration_test
 
 import (
@@ -31,7 +33,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -217,6 +218,140 @@ func TestCLI_DatabaseObjstore_PerTransport(t *testing.T) {
 	}
 }
 
+// TestCLI_DatabaseObjstore_IsolatedTenant drives an objstore database of a
+// tenant other than the system tenant on a Raft-mode node (plan #1862 Q4,
+// rulings 1897 and 1954): a barrier-isolated tenant creates one, writes and
+// reads it, and drops it, its objects under a prefix of the node's bucket;
+// a volume-isolated tenant, whose every database is served from the tenant's
+// own volume store, is refused one.
+func TestCLI_DatabaseObjstore_IsolatedTenant(t *testing.T) {
+	t.Parallel()
+	node := startTenantEntitlementNode(t)
+	testObjstoreIsolatedTenant(t, node, multiProtocols[0])
+}
+
+// TestCLI_DatabaseObjstore_IsolatedTenant_Standalone is
+// TestCLI_DatabaseObjstore_IsolatedTenant on a standalone node.
+func TestCLI_DatabaseObjstore_IsolatedTenant_Standalone(t *testing.T) {
+	t.Parallel()
+	node := startStandaloneModeNodeWithConfig(t, "pebble", objstoreIsolatedTenantYAML(t.TempDir()))
+	// Tenants register through the pooled path, and the catalog holds no
+	// pool until one is created (startTenantEntitlementNode).
+	createVolumePoolCLI(t, node.cli, node.cliArgsFor(multiProtocols[0]), "default")
+	testObjstoreIsolatedTenant(t, node, multiProtocols[0])
+}
+
+// objstoreIsolatedTenantYAML entitles tenants on a standalone node to barrier
+// and volume isolation over the volume pool at volumePoolDir.
+func objstoreIsolatedTenantYAML(volumePoolDir string) string {
+	return fmt.Sprintf(`storage:
+  volume_pools:
+    - name: default
+      path: %s
+tenant:
+  default_entitlements:
+    allowed_isolation_modes:
+      - prefix
+      - barrier
+      - volume
+    allow_volume_storage: true
+    allow_system_managed_barrier: true
+    allowed_volume_pools:
+      - default
+  default_quotas:
+    max_databases: -1
+    max_raft_groups: -1
+    max_replicas_per_group: -1
+    max_total_replicas: -1
+    max_dedicated_wal_groups: -1
+`, volumePoolDir)
+}
+
+// objstoreTenantConn creates a tenant of the given isolation on node and
+// returns CLI flags authenticating as a user of it who may create, list,
+// drop and use its databases.
+func objstoreTenantConn(t *testing.T, node *multiProtoNode, proto multiProtocol, isolation string) (tenantID string, conn []string) {
+	t.Helper()
+	tenantID = fmt.Sprintf("os-%s-%d", isolation, time.Now().UnixNano())
+	createTenantWithAdminCert(t, node, proto, tenantID, "Objstore "+isolation+" tenant", isolation, true, tenantID+"-admin")
+	certPath, keyPath := node.ca.generateClientCertForTenant(t, tenantID)
+	provisionTenantIdentityFor(t, node, tenantID, "objstore-db", []string{
+		"databases:create", "databases:create_volume", "databases:read", "databases:list", "databases:delete",
+		"kv:put", "kv:get",
+	}, certPath)
+	return tenantID, tenantCLIArgsForProto(node, proto, certPath, keyPath)
+}
+
+// testObjstoreIsolatedTenant is the body of the isolated-tenant tests.
+func testObjstoreIsolatedTenant(t *testing.T, node *multiProtoNode, proto multiProtocol) {
+	t.Helper()
+
+	t.Run("a barrier-isolated tenant creates, writes, reads and drops one", func(t *testing.T) {
+		tenantID, conn := objstoreTenantConn(t, node, proto, "barrier")
+		dbName := fmt.Sprintf("objstore-%s", tenantID)
+		dbDir := t.TempDir()
+		dropped := false
+		t.Cleanup(func() {
+			if !dropped {
+				_, _ = runQRDB(t, node.cli, conn, "database", "drop", dbName)
+			}
+		})
+		out, err := runQRDB(t, node.cli, conn, "database", "create", dbName,
+			"--data-dir", dbDir,
+			"--backend", "objstore", "--barrier-enabled",
+			"--barrier-strategy", "passphrase",
+			"--barrier-passphrase", "objstore-barrier-tenant-database-passphrase",
+		)
+		if err != nil {
+			t.Fatalf("database create --backend objstore as barrier tenant %s: %v\noutput: %s", tenantID, err, out)
+		}
+		prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, dbDir)
+
+		key, value := "k-isolated", "v-isolated-objstore"
+		if out, err = runQRDB(t, node.cli, conn, "--database", dbName, "kv", "put", key, value); err != nil {
+			t.Fatalf("kv put --database %s: %v\noutput: %s", dbName, err, out)
+		}
+		if out, err = runQRDB(t, node.cli, conn, "--database", dbName, "kv", "get", key); err != nil || strings.TrimSpace(out) != value {
+			t.Fatalf("kv get --database %s %s = %q (err=%v), want %q", dbName, key, strings.TrimSpace(out), err, value)
+		}
+		// The store created its prefix in the node's bucket; no object
+		// lands there before a memtable flush (TestCLI_DatabaseObjstore_Lifecycle).
+		if info, serr := os.Stat(prefixDir); serr != nil || !info.IsDir() {
+			t.Fatalf("database's bucket prefix %s: stat err = %v, want a directory", prefixDir, serr)
+		}
+
+		if out, err = runQRDB(t, node.cli, conn, "database", "drop", dbName); err != nil {
+			t.Fatalf("database drop %s: %v\noutput: %s", dbName, err, out)
+		}
+		dropped = true
+		if objects := objstoreObjectsUnder(t, prefixDir); len(objects) != 0 {
+			t.Fatalf("objects under the dropped database's prefix: %v", objects)
+		}
+		if _, err := os.Stat(filepath.Join(dbDir, "QRDB-OBJSTORE-INSTANCE")); !os.IsNotExist(err) {
+			t.Fatalf("instance marker after drop: stat err = %v, want it absent", err)
+		}
+	})
+
+	t.Run("a volume-isolated tenant's create is refused", func(t *testing.T) {
+		tenantID, conn := objstoreTenantConn(t, node, proto, "volume")
+		dbName := fmt.Sprintf("objstore-%s", tenantID)
+		out, err := runQRDB(t, node.cli, conn, "database", "create", dbName, "--backend", "objstore")
+		if err == nil {
+			t.Fatalf("database create --backend objstore as volume tenant %s succeeded; want it refused\noutput: %s", tenantID, out)
+		}
+		if !strings.Contains(out, `"volume"-isolated tenant`) {
+			t.Fatalf("database create --backend objstore as volume tenant %s: %v\noutput: %s\nwant the backend isolation conflict", tenantID, err, out)
+		}
+		listing, err := runQRDB(t, node.cli, conn, "database", "list")
+		if err != nil {
+			t.Fatalf("database list: %v\noutput: %s", err, listing)
+		}
+		if strings.Contains(listing, dbName) {
+			t.Fatalf("the refused database is listed: %s", listing)
+		}
+	})
+}
+
 // assertObjstoreDocument reads document id of collection col in database db
 // and checks its name field.
 func assertObjstoreDocument(t *testing.T, cli string, connArgs []string, db, col, id, name string) {
@@ -303,9 +438,8 @@ func assertNoNewUnencryptedGap(t *testing.T, cli string, connArgs, before []stri
 	}
 }
 
-// TestDatabaseObjstore_RaftMode: three Raft-mode nodes. A raft-isolated
-// tenant's objstore create is refused and leaves no database. An objstore
-// database of the system tenant (prefix isolation) is created with a barrier
+// TestDatabaseObjstore_RaftMode: three Raft-mode nodes. An objstore
+// database of the system tenant is created with a barrier
 // and a data directory on node A, which holds it: a write and a read through
 // B, over every transport, are forwarded to A and served from A's objstore
 // store. With A stopped, B answers with the owner error naming A, never with
@@ -313,24 +447,6 @@ func assertNoNewUnencryptedGap(t *testing.T, cli string, connArgs, before []stri
 func TestDatabaseObjstore_RaftMode(t *testing.T) {
 	c := startFwdCluster(t, 3)
 	cli := buildCLIBinary(t)
-
-	t.Run("a raft-isolated tenant's objstore create is refused", func(t *testing.T) {
-		const refused = "objstore-refused"
-		base := fmt.Sprintf("https://127.0.0.1:%d/v1/databases", c.nodes[c.creator].admin)
-		body, st := iraftAPIPost(t, c.tenant, base, map[string]interface{}{
-			"name": refused, "backend": "objstore",
-		})
-		if st != http.StatusUnprocessableEntity {
-			t.Fatalf("create %s with backend objstore as a raft tenant: status %d, body %s; want %d", refused, st, body, http.StatusUnprocessableEntity)
-		}
-		listing, st := iraftAPIGet(t, c.tenant, base+"/list")
-		if st != http.StatusOK {
-			t.Fatalf("database list: status %d, body %s", st, listing)
-		}
-		if strings.Contains(string(listing), refused) {
-			t.Fatalf("the refused database is listed: %s", listing)
-		}
-	})
 
 	const db = "objstore-owner-held"
 	owner, via := 0, 1
