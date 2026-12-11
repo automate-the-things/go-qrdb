@@ -418,6 +418,11 @@ cov_ifs = re.findall(r"        id: gobound\n        if: \$\{\{ (.*?) \}\}|Save t
 check(len(cov_ifs) == 2 and all((a or b).endswith(" && matrix.leg == 'rest'") for a, b in cov_ifs)
       and re.search(r"\n          - rest\n", cov) is not None,
       "C1 one coverage leg (rest) bounds and saves the cover class; the other legs restore it")
+tt = job_block("test-tags")
+tt_ifs = re.findall(r"        id: gobound\n        if: \$\{\{ (.*?) \}\}|Save the hosted Go cache \(v1\.85\.0\)\n        if: \$\{\{ (.*?) \}\}", tt)
+check(len(tt_ifs) == 2 and all((a or b).endswith(" && matrix.leg == '1'") for a, b in tt_ifs)
+      and re.search(r'\n          - "1"\n', tt) is not None,
+      "C1 one test-tags leg (1) bounds and saves the build class; the other legs restore it")
 lint = job_block("lint")
 check('d="$RUNNER_TEMP/ci-cache/golangci"' in lint, "C1 lint bounds and saves golangci-lint's cache alone, not the Go build cache")
 total = 0
