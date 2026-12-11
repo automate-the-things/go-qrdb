@@ -198,6 +198,9 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 	if err := validateDescriptive(patch); err != nil {
 		return nil, err
 	}
+	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
+		return nil, err
+	}
 
 	swapper, _ := s.store.(tenantRecordSwapper)
 	info, err := updateTenantRecord(ctx, s, swapper, tenantID, patch)
