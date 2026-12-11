@@ -60,9 +60,11 @@ create and update requests (`protocol.etcd`); the GUI adds no route for it.
 
 **Create wizard, Protocols step.** The `etcd` toggle shows only where the
 server can serve it: a raft server, the Raft storage backend chosen at the
-Storage step, and `etcd` reported in `/capabilities` (a failed capabilities
-probe does not hide it; the server's refusal is then the answer). With the
-toggle on, two fields appear:
+Storage step, and `etcd` reported in `/capabilities`. When the capabilities
+call is refused or fails, the toggle stays hidden and, on a raft server with
+the Raft backend chosen, the step shows the call's error instead ("etcd is not
+offered: the server's capabilities could not be read: \<error\>",
+`db-wizard-etcd-capabilities-error`). With the toggle on, two fields appear:
 
 | Field | Request field | Rule |
 |---|---|---|
@@ -90,6 +92,7 @@ first one that does as `Not available: <reason>.`:
 |---|---|
 | standalone node | the connected server is not in raft mode |
 | the database's backend is not raft | the database's `backend` is not `raft` |
+| the server's capabilities could not be read: \<error\> | the `/capabilities` call is refused or fails; the page also shows the call's error in the `db-etcd-capabilities-error` alert |
 | etcd is not compiled into this server | `/capabilities` reports no `etcd` |
 
 ## Versioning
