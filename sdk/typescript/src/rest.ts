@@ -131,6 +131,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -2587,6 +2589,27 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListCertsResponse>(`/certs/list${buildQuery({ tenantID: tenantId })}`,
                 );
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                this.ensureConnected();
+                // Literal wire tags (principal, scope, ttl; tenantID on the
+                // answer), sent verbatim like issueCert above.
+                return this.fetchJSON<DelegationPolicy>('/certs/delegate/policies', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }),
+                });
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                this.ensureConnected();
+                const out = await this.fetchJSON<{ policies?: DelegationPolicy[] | null }>('/certs/delegate/policies');
+                return out.policies ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/certs/delegate/policies/${encodeURIComponent(principal)}`, {
+                    method: 'DELETE',
+                });
             },
         };
     }

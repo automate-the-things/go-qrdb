@@ -157,6 +157,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     ExportCertRequest,
     ExportCertResponse,
@@ -1752,6 +1754,33 @@ export interface CertClient {
      * @returns Certificate records.
      */
     list(tenantId: string): Promise<ListCertsResponse>;
+
+    /**
+     * Creates or replaces a standing delegation policy on the caller's own
+     * tenant (`POST /certs/delegate/policies`, needs `certs:delegate`). The
+     * request carries no tenant: the server writes to the caller's tenant.
+     *
+     * @param req - Principal, scope, and optional TTL (Go duration).
+     * @returns The stored policy.
+     */
+    putDelegationPolicy(req: DelegationPolicyRequest): Promise<DelegationPolicy>;
+
+    /**
+     * Lists the caller's own tenant's standing delegation policies
+     * (`GET /certs/delegate/policies`). A refusal (denied, not configured)
+     * rejects; it is never resolved to an empty list.
+     *
+     * @returns The policies, empty when the tenant has none.
+     */
+    listDelegationPolicies(): Promise<DelegationPolicy[]>;
+
+    /**
+     * Deletes the caller's own tenant's delegation policy for a principal
+     * (`DELETE /certs/delegate/policies/{principal}`).
+     *
+     * @param principal - The policy's principal.
+     */
+    deleteDelegationPolicy(principal: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
