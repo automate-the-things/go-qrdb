@@ -1,6 +1,6 @@
 # Release — Compatibility policy
 
-> **Status: NORMATIVE; choices A to G adopted as recommended** · Scope: go-qrdb · Last verified: 2026-11-24
+> **Status: NORMATIVE; choices A to G adopted as recommended** · Scope: go-qrdb · Last verified: 2026-12-10
 
 <!--
 Copyright 2026 Jeremy Hahn
@@ -64,6 +64,53 @@ callers; see [owner choice F](#owner-choices)), log text, metric names marked
 experimental, test helpers, and any surface behind a feature gate that is not
 yet on by default.
 
+### Versioned surfaces
+
+Each public surface carries a version, and each has a guard that fails the
+build when the surface changes incompatibly. A format guard holds a golden
+fixture per version (`testdata/<format>.v<N>.<ext>`): its `_Current` test
+fails when the encoder's bytes differ from the current version's fixture, and
+its `_Fixtures` test fails when current code can no longer read a fixture of
+any version. A changed format bumps its version constant and adds a fixture
+with `make format-fixtures`; an existing fixture is never edited.
+
+| Surface | Version | Guard |
+|---|---|---|
+| `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
+| Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
+| REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
+| Node-to-node wire protocol | `capabilities.WireVersion` | `capabilities.v1.json` |
+| etcd-compatible surface | the etcd v3 API it serves | the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
+| Seed document | none yet: the seed document arrives with the firstboot-seed row | none yet |
+
+On-disk and replicated record formats, each with its version constant and
+its fixtures:
+
+| Format | Version constant | Fixtures |
+|---|---|---|
+| Backup envelope, manifest and shard | `service.envelopeFormatVersion` | `backup-envelope.v1.json`, `backup-manifest.v1.json`, `backup-shard.v1.bin` |
+| Ceremony share envelope | `ceremony.shareEnvelopeVersion` | `share-envelope.v1.json` |
+| DEK keyring and ciphertext | `dek.recordFormat` | `dek-keyring.v2.json`, `dek-ciphertext.v1.bin`, `dek-ciphertext-header.v1.bin` |
+| Delegation grant certificate extension | `delegation.Version` | `delegation-grant.v1.der` |
+| Encrypted filesystem header | `encfs.headerVersion` | `encfs-header.v1.bin` |
+| File store layout and journal | `file.formatVersion` | `file-store.v4.tar`, `file-journal.v1.bin` |
+| Numeric index term | `index.NumericEncodingVersion` | `numeric-index-term.v1.bin` |
+| Object store layout, LSM and journal | `objstore.formatVersion`, `objstore.lsmFormatVersion` | `objstore-layout.v2.tar`, `objstore-lsm.v3.tar`, `objstore-journal.v1.bin` |
+| Row-lock record | `rowlock.recordVersion` | `rowlock-record.v1.bin` |
+| Seal format sentinel | `seal.CurrentFormatVersion` | `format-sentinel.v1.bin` |
+| Seal holder roster | `seal.rosterVersion` | `holder-roster.v1.json` |
+| Seal wrapped root key | `seal.wrappedRootKeyVersion` | `wrapped-root-key.v2.json` |
+| SQL row | `catalog.rowFormatVersion` | `sql-row.v1.bin` |
+| SQLite VFS metadata | `sqlitevfs.FormatVersion` | `sqlitevfs-meta.v1.bin` |
+| Vector checkpoint | `engine.checkpointFormatVersion` | `vector-checkpoint.v1.bin` |
+| Vector and vector namespace records | `vector.recordFormatVersion` | `vector-record.v1.bin`, `vector-namespace-record.v1.bin` |
+| Verifiable-log checkpoint and signing key | `vlog.FirstKeyVersion` (the key version) | `vlog-checkpoint.v1.txt`, `vlog-signing-key.v1.bin` |
+
+The storage engine's own format (`pebble.FormatMajorVersion`) is upstream's
+and is guarded by upstream. `TestVersionedSurfaceListing_NamesEveryFixture`
+(`pkg/testutil/formatgolden`) fails when a fixture is checked in without a
+line here.
+
 ### Deprecation
 
 1. A deprecated thing keeps working, unchanged, for the lifetime of its MAJOR
@@ -94,6 +141,8 @@ Each adopted the recommendation.
 
 - Before choice F (a) holds, the root module's exported packages that callers
   must not import need moving under `internal/`; no audit of them is recorded.
-- No CI job yet checks the promise: an API diff of `sdk/go` against the last
-  tag, a protobuf breaking-change check, a read test of data written by the
-  previous release, and a mixed-version cluster test (choices C and D).
+- The guards listed under [Versioned surfaces](#versioned-surfaces) run in
+  every build. Still missing: the upstream etcd client suites (row
+  etcd-kubernetes-conformance), a guard for the seed document (row
+  firstboot-seed), and the mixed-version cluster test of choice D
+  (rolling-upgrades).

@@ -454,6 +454,14 @@ func (s *CredentialService) rotateManual(ctx context.Context, name string, opts 
 		newVersion = 1
 	}
 
+	// Seal the new value before touching the previous one or the metadata:
+	// a failed seal must leave the credential readable at its previous
+	// value, with its version and history unchanged.
+	sec, err := newSecretCopy(ctx, opts.NewValue)
+	if err != nil {
+		return nil, err
+	}
+
 	now := time.Now().UTC()
 	var graceUntil time.Time
 	if prevExists && opts.GracePeriod > 0 {
@@ -474,10 +482,6 @@ func (s *CredentialService) rotateManual(ctx context.Context, name string, opts 
 		prevValue.Destroy()
 	}
 
-	sec, err := newSecretCopy(ctx, opts.NewValue)
-	if err != nil {
-		return nil, err
-	}
 	s.manualCreds[name] = sec
 	meta.CurrentVersion = newVersion
 	s.manualMeta[name] = meta
