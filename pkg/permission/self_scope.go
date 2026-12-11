@@ -359,6 +359,7 @@ func selfScopedPermissions() []Permission {
 		TenantsList,
 		TenantsRead,
 		TenantsUpdate,
+		TenantsSetRegistration,
 
 		// timeseries
 		TSAggregate,

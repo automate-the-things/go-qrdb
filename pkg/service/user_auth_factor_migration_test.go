@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
@@ -553,7 +554,7 @@ func TestRoutedServiceWithoutALegacyStoreSkipsTheMigration(t *testing.T) {
 // resolver cannot reach, and returns its id.
 func sealedTenant(t *testing.T, h *factorTenantHarness, id string) string {
 	t.Helper()
-	if _, err := h.tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume); err != nil {
+	if _, err := h.tenants.CreateTenant(context.Background(), id, id, tenant.IsolationVolume, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", id, err)
 	}
 	if _, err := h.res.Resolve(context.Background(), id); !errors.Is(err, tenant.ErrTenantSealed) {
@@ -1139,7 +1140,7 @@ func TestRoutedDelete_reachesTheCallersTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix); err != nil {
+	if _, err := tenants.CreateTenant(context.Background(), "acme", "acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	res, err := tenant.NewStoreResolver(shared, nil, tenants)

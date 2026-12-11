@@ -79,6 +79,14 @@ export interface MockReconcileReport {
 }
 
 /** Minimal mock trust anchor for mock responses. */
+/** Mock standing delegation policy mirroring transport.DelegationPolicy. */
+export interface MockDelegationPolicy {
+  tenantID: string;
+  principal: string;
+  scope: string[];
+  ttl: string;
+}
+
 export interface MockTrustAnchor {
   fingerprint: string;
   subject: string;
@@ -112,6 +120,11 @@ export const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
 /** Mock state that controls binding responses. */
 export interface MockState {
   isFirstRun: boolean;
+  /**
+   * The caller's own effective permissions RoleBinding.ListOwnPermissions
+   * returns (the my-permissions page); absent, a default admin's set.
+   */
+  ownPermissions?: Array<{ name: string; resource: string; action: string; scope: string }>;
   wizardState: Record<string, unknown> | null;
   configInitialized: boolean;
   /**
@@ -206,6 +219,19 @@ export interface MockState {
    */
   databaseBarrierInitializedAt?: Record<string, string>;
   /**
+   * The passphrase of each passphrase-barrier database, keyed by database:
+   * DatabaseBinding.Unseal refuses any other secret. A database absent here
+   * unseals with any secret.
+   */
+  databasePassphrases?: Record<string, string>;
+  /**
+   * Databases whose DatabaseBinding.Seal seals the barrier and then returns
+   * the drain timeout (quiesce.DrainTimeoutError), as DatabaseService does
+   * when in-flight work outlives the drain: the database is sealed although
+   * the call failed.
+   */
+  databaseSealDrainTimeout?: string[];
+  /**
    * Collections (and their documents, keyed by id) the mock starts with.
    * The collection stores live in the page, so a spec that reloads seeds
    * its data here: the seed is applied again on every load.
@@ -223,6 +249,18 @@ export interface MockState {
   reconcileReport?: MockReconcileReport;
   /** Per-tenant trust anchors keyed by tenant ID (default: none registered). */
   trustAnchors?: Record<string, MockTrustAnchor[]>;
+  /**
+   * The connected caller's tenant. When set, the TenantBinding trust-anchor
+   * mocks reject a call for any other tenant, as tenant.Confine does on the
+   * server, and the delegation-policy mocks act on this tenant. Unset keeps
+   * the trust-anchor mocks answering for every tenant.
+   */
+  callerTenant?: string;
+  /**
+   * The caller's tenant's standing delegation policies
+   * (CertBinding.ListDelegationPolicies). Each carries its own tenantID.
+   */
+  delegationPolicies?: MockDelegationPolicy[];
   /**
    * When true, MVCCBinding.RestoreToRevision's mock reports the FIRST
    * planned change of the next non-dry-run, non-Force apply as a conflict
@@ -405,6 +443,17 @@ async function injectWailsMock(page: Page, state: MockState): Promise<void> {
 
     function getState(): MockState {
       return w.__QRDB_MOCK_STATE__ as MockState;
+    }
+
+    // tenant.Confine: with a callerTenant set, a request naming another
+    // tenant is refused for every caller (no system-tenant lift).
+    function confineToCaller(requested: string, op: string): void {
+      const caller = getState().callerTenant;
+      if (caller !== undefined && requested !== "" && requested !== caller) {
+        throw new Error(
+          `tenant: cross-tenant access denied: identity tenant "${caller}" cannot ${op} of tenant "${requested}"`,
+        );
+      }
     }
 
     // Wraps body in PEM armour of the given block type. It lives inside the
@@ -1561,6 +1610,10 @@ let authFactorSetVersion = 0;
               rebalance: raft,
               timeSeries: false,
               vector: false,
+              fts: false,
+              // The stateless RAGBinding below answers, so the mocked
+              // server advertises RAG; rag.spec.ts overrides it to false.
+              rag: true,
             };
           },
           // NodeCompaction and SetNodeCompaction mirror AdminBinding: the Go
@@ -2203,6 +2256,18 @@ let authFactorSetVersion = 0;
             },
           };
         })(),
+        // Stateless RAGBinding: the Go transport.RAG* response shapes.
+        // rag.spec.ts installs a stateful one.
+        RAGBinding: {
+          IngestDocument: async (_database: unknown, req: { document_id?: string; namespace?: string }) => ({
+            document_id: req?.document_id ?? "", chunk_count: 0, namespace: req?.namespace ?? "",
+          }),
+          Query: async () => ({ results: [] }),
+          ListDocuments: async () => ({ documents: [], total: 0 }),
+          DeleteDocument: async (_database: unknown, req: { document_id?: string }) => ({
+            document_id: req?.document_id ?? "", chunks_removed: 0,
+          }),
+        },
         VectorBinding: {
           CreateNamespace: async () => ({}),
           DeleteNamespace: async () => {},
@@ -2558,6 +2623,16 @@ let authFactorSetVersion = 0;
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
           },
+          ListOwnPermissions: async () => {
+            maybeReject("RoleBinding.ListOwnPermissions");
+            return (
+              getState().ownPermissions ?? [
+                { name: "kv:get", resource: "kv", action: "get", scope: "self" },
+                { name: "kv:put", resource: "kv", action: "put", scope: "self" },
+                { name: "tenants:list", resource: "tenants", action: "list", scope: "cross" },
+              ]
+            );
+          },
         },
         // Mirrors the server's /v1/abac/policies semantics: a duplicate name
         // conflicts, a missing one is not found, an update keeps created.
@@ -2853,6 +2928,36 @@ let authFactorSetVersion = 0;
             maybeReject("CertBinding.List");
             return { certs: Array.from(certStore.values()) };
           },
+          // Delegation policies act on the caller's own tenant
+          // (cmd/qrdb/bindings_certs.go); the request carries no tenant.
+          PutDelegationPolicy: async (req: { principal: string; scope: string[]; ttl?: string }) => {
+            maybeReject("CertBinding.PutDelegationPolicy");
+            const s = getState();
+            const own = s.callerTenant ?? "default";
+            const ttl = !req.ttl ? "1h0m0s" : /^\d+h$/.test(req.ttl) ? `${req.ttl}0m0s` : req.ttl;
+            const p = { tenantID: own, principal: req.principal, scope: [...(req.scope ?? [])], ttl };
+            const list = (s.delegationPolicies ?? []).filter(
+              (x) => !(x.tenantID === own && x.principal === req.principal),
+            );
+            list.push(p);
+            s.delegationPolicies = list;
+            return p;
+          },
+          ListDelegationPolicies: async () => {
+            maybeReject("CertBinding.ListDelegationPolicies");
+            return [...(getState().delegationPolicies ?? [])];
+          },
+          DeleteDelegationPolicy: async (principal: string) => {
+            maybeReject("CertBinding.DeleteDelegationPolicy");
+            const s = getState();
+            const own = s.callerTenant ?? "default";
+            const before = s.delegationPolicies ?? [];
+            const after = before.filter((x) => !(x.tenantID === own && x.principal === principal));
+            if (after.length === before.length) {
+              throw new Error(`delegation policy for "${principal}" not found`);
+            }
+            s.delegationPolicies = after;
+          },
         },
         CollectionBinding: {
           Create: async (req: { database: string; name: string; id_strategy?: string; field_hash?: string }) => {
@@ -3071,35 +3176,60 @@ let authFactorSetVersion = 0;
               | undefined;
             if (!db) throw new Error(`database "${name}" not found`);
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            const initializedAt = s.databaseBarrierInitializedAt?.[name];
             return {
               sealed: db.status === "sealed",
-              strategy: db.barrier.mode === "shamir" ? "shamir" : "passphrase",
+              // The barrier's strategy ID: passphrase by default, shamir, or
+              // a registered device strategy (WithBarrierStrategyRegistry).
+              // Like StorageBarrier.Status, a barrier never initialized
+              // reports no strategy.
+              strategy: initializedAt === undefined ? "" : db.barrier.mode || "passphrase",
               hardware_backed: false,
-              initialized_at: s.databaseBarrierInitializedAt?.[name] ?? "0001-01-01T00:00:00Z",
+              initialized_at: initializedAt ?? "0001-01-01T00:00:00Z",
             };
           },
-          // Seal and Unseal mirror DatabaseBinding.Seal/Unseal: they flip
-          // the database's barrier, which BarrierStatus then reports.
+          // Seal / Unseal mirror DatabaseBinding.Seal and .Unseal: a database
+          // with no barrier is refused, a Shamir database is refused both
+          // (DatabaseService.SealDatabase returns
+          // seal.ErrShamirBarrierRequiresQuorum before changing state, and a
+          // Shamir barrier unseals only through its holders' quorum), a
+          // sealed database reports status "sealed", and a passphrase
+          // database unseals only with the passphrase recorded in
+          // databasePassphrases (any secret when none is recorded). A
+          // database in databaseSealDrainTimeout is sealed and then the call
+          // fails with the drain timeout, as the service does.
           Seal: async (name: string) => {
             maybeReject("DatabaseBinding.Seal");
-            const db = getState().databases.find((d: { name: string }) => d.name === name) as
-              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean; mode?: string } })
               | undefined;
             if (!db) throw new Error(`database "${name}" not found`);
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
+            if (db.barrier.mode === "shamir") {
+              throw new Error("seal: shamir barrier requires a seal quorum of share holders");
+            }
             db.status = "sealed";
-            return null;
+            if (s.databaseSealDrainTimeout?.includes(name) === true) {
+              throw new Error(
+                "qrdb/seal/quiesce: in-flight work did not drain before the barrier sealed: after 5s, stores still in flight: kv",
+              );
+            }
           },
           Unseal: async (name: string, secret: string) => {
             maybeReject("DatabaseBinding.Unseal");
-            const db = getState().databases.find((d: { name: string }) => d.name === name) as
-              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean } })
+            const s = getState();
+            const db = s.databases.find((d: { name: string }) => d.name === name) as
+              | (Record<string, unknown> & { status?: string; barrier?: { enabled?: boolean; mode?: string } })
               | undefined;
             if (!db) throw new Error(`database "${name}" not found`);
             if (db.barrier?.enabled !== true) throw new Error("qrdb/seal: tenant not found");
-            if (secret === "") throw new Error("qrdb/seal: a secret is required");
+            if (db.barrier.mode === "shamir") {
+              throw new Error("qrdb/seal: a Shamir barrier unseals through a quorum of its share holders");
+            }
+            const want = s.databasePassphrases?.[name];
+            if (want !== undefined && secret !== want) throw new Error("seal: invalid passphrase");
             db.status = "open";
-            return null;
           },
           List: async () => {
             maybeReject("DatabaseBinding.List");
@@ -3583,8 +3713,15 @@ let authFactorSetVersion = 0;
             if (!t) throw new Error(`tenant "${tenantId}" not found`);
             if (req?.name) t.name = req.name;
             if (req?.isolation_type) t.isolation_type = req.isolation_type;
-            if (req?.description !== undefined && req.description !== null) t.description = req.description;
-            if (req?.metadata !== undefined) t.metadata = req.metadata;
+            // As the server: "" and {} clear, and a cleared field is absent.
+            if (req?.description !== undefined && req.description !== null) {
+              if (req.description === "") delete t.description;
+              else t.description = req.description;
+            }
+            if (req?.metadata !== undefined && req.metadata !== null) {
+              if (Object.keys(req.metadata).length === 0) delete t.metadata;
+              else t.metadata = { ...req.metadata };
+            }
             if (req?.status !== undefined) {
               // pkg/tenant/status.go: active->suspended|disabled,
               // suspended->active|disabled, disabled->active.
@@ -3666,6 +3803,7 @@ let authFactorSetVersion = 0;
           AddTrustAnchors: async (tenantId: string, certsPem: string) => {
             maybeReject("TenantBinding.AddTrustAnchors");
             const s = getState();
+            confineToCaller(tenantId, "add trust anchors");
             const now = new Date().toISOString();
             s.trustAnchors ??= {};
             const existing = s.trustAnchors[tenantId] ?? [];
@@ -3685,11 +3823,13 @@ let authFactorSetVersion = 0;
           ListTrustAnchors: async (tenantId: string) => {
             maybeReject("TenantBinding.ListTrustAnchors");
             const s = getState();
+            confineToCaller(tenantId, "list trust anchors");
             return { anchors: [...(s.trustAnchors?.[tenantId] ?? [])] };
           },
           RemoveTrustAnchor: async (tenantId: string, fingerprint: string) => {
             maybeReject("TenantBinding.RemoveTrustAnchor");
             const s = getState();
+            confineToCaller(tenantId, "remove a trust anchor");
             const anchors = s.trustAnchors?.[tenantId];
             if (!anchors) throw new Error(`tenant "${tenantId}" has no trust anchors`);
             const idx = anchors.findIndex((a) => a.fingerprint === fingerprint);

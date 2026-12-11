@@ -504,7 +504,9 @@ type TenantProvisionConfig struct {
 	// IsolationBarrier (per-tenant barrier).
 	Isolation tenant.IsolationType
 
-	// AdminUsername is the tenant-admin login name. Empty defaults to "admin".
+	// AdminUsername is the tenant-admin login name. Required: a tenant
+	// exists only with its first admin bound, so an empty name is refused
+	// with *AdminUsernameRequiredError before anything is written.
 	AdminUsername string
 
 	// AdminCSRPEM is the tenant admin's certificate signing request: the
@@ -734,10 +736,10 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 	if isolation == "" {
 		isolation = tenant.IsolationBarrier
 	}
-	adminUsername := cfg.AdminUsername
-	if adminUsername == "" {
-		adminUsername = "admin"
+	if cfg.AdminUsername == "" {
+		return nil, &AdminUsernameRequiredError{TenantID: cfg.TenantID}
 	}
+	adminUsername := cfg.AdminUsername
 	behindBarrier := tenant.IAMBehindTenantBarrier(isolation)
 
 	plan, err := planAdmin(cfg, deps, mode, adminUsername, behindBarrier)
@@ -765,183 +767,237 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 			return nil, &MissingProvisioningSeamError{Seam: "Dependencies.Users with DeleteUser, to undo an exclusive provisioning"}
 		}
 	}
+	// A step failure is returned as is. On a fresh create the steps run as
+	// the first-admin binder, which undoes the credentials before
+	// CreateTenant undoes the record; on an existing tenant (never
+	// exclusive) the steps converge on a re-run and nothing is undone.
 	fail := func(cause error) (*TenantProvisionResult, error) {
-		if !cfg.Exclusive || len(undo.steps) == 0 {
-			return nil, cause
-		}
-		return nil, &ProvisioningUndoneError{
-			TenantID:     cfg.TenantID,
-			Cause:        cause,
-			UndoFailures: undo.run(ctx, deps.Logger, cfg.TenantID),
-		}
+		return nil, cause
 	}
 
-	// Step 1: tenant record. Already-exists is idempotent success, unless
-	// this provisioning is exclusive.
-	var createdInfo *tenant.TenantInfo
-	if info, err := deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, cfg.CreateOptions...); err != nil {
+	// Steps 1a to 5 bind the tenant's first admin. On a fresh create they run
+	// as CreateTenant's first-admin binder (Step 1 below), so a failure
+	// undoes the credentials and then the record. On an existing tenant
+	// they run directly and converge.
+	steps := func(ctx context.Context, createdInfo *tenant.TenantInfo) (*TenantProvisionResult, error) {
+		// Step 1a: an isolated tenant's home store, before the first record that
+		// lives in it. EnsureHome is idempotent, so a re-run against an existing
+		// tenant converges rather than failing.
+		if deps.Homes != nil {
+			if err := deps.Homes.EnsureHome(ctx, cfg.TenantID); err != nil {
+				return fail(&TenantHomeProvisionError{Cause: err})
+			}
+		}
+
+		// Step 1b: trust anchors, before any credential that may depend on them.
+		if len(plan.anchors) > 0 {
+			added, err := deps.TrustAnchors.Add(ctx, cfg.TenantID, cfg.TrustAnchorsPEM)
+			if err != nil {
+				return fail(&TrustAnchorRegistrationError{Cause: err})
+			}
+			for _, a := range added {
+				fp := a.Fingerprint
+				undo.push("remove trust anchor "+fp, func(ctx context.Context) error {
+					return deps.TrustAnchors.Remove(ctx, cfg.TenantID, fp)
+				})
+			}
+		}
+
+		if behindBarrier && mode == AdminEnrollCert {
+			result, err := provisionPendingAdmin(ctx, cfg, deps, plan, adminUsername, &undo, fail)
+			if err != nil {
+				return result, err
+			}
+			if so != nil {
+				if err := provisionPendingSO(ctx, cfg, deps, so, &undo, result); err != nil {
+					return fail(err)
+				}
+			}
+			result.Tenant = createdInfo
+			// A system-managed (auto-unseal) barrier is initialized and serving
+			// by the moment Step 1's CreateTenant returned, so its admin awaits
+			// no barrier initialization -- and nothing raises
+			// tenant.BarrierReadyHook for it the way a self-managed barrier's
+			// own admin does. The caller completes the account after it has
+			// answered (CompletePendingTenantAdminWithin): the completion is a
+			// chain of raft writes that may outlast the caller's request, and
+			// the tenant is committed whether it lands or not. A re-run against
+			// an existing tenant (createdInfo nil) is left to the hook.
+			if createdInfo != nil && createdInfo.BarrierAutoUnseal {
+				result.AdminAwaitsBarrierInit = false
+				result.SOAwaitsBarrierInit = false
+				result.AdminCompletionDue = true
+			}
+			return result, nil
+		}
+
+		// Step 2: tenant-scoped built-in roles (tolerates already-exists).
+		if _, err := seedTenantRoles(ctx, deps, cfg.TenantID); err != nil {
+			return fail(err)
+		}
+
+		// Step 3: tenant-admin user bound to the tenant-scoped admin role.
+		// System roles are undeletable and name-immutable (no-compat-cleanup
+		// deleted the UUIDv5->UUIDv8 dual-read compatibility), so the role id is
+		// always its canonical derivation -- no resolver, no store lookup, no
+		// legacy fallback.
+		adminRoleID := role.SystemRoleID(cfg.TenantID, role.RoleNameAdmin)
+		// System is deliberately left false (zero value) here (go-qrdb#106).
+		// This is a PER-TENANT admin, one of potentially many created by
+		// ProvisionTenant, and must stay deletable so a tenant can be fully
+		// deprovisioned. Immutability is reserved for the single system-tenant
+		// admin that pkg/firstboot.Initialize mints.
+		// Deferred enrollment (#193) landed on main during this branch. Both
+		// sides of the conflict are load-bearing and neither supersedes the
+		// other: the admin has no email login key AND, under deferred mode,
+		// must be created disabled until it enrolls.
+		adminUser, err := createTenantAccount(ctx, deps, cfg, adminUsername, role.RoleNameAdmin, mode == AdminEnrollDeferred, &undo, soRolesBesideAdmin(so)...)
+		if err != nil {
+			return fail(err)
+		}
+
+		// Deferred mode must hand the consumer the admin's user id even on an
+		// idempotent re-run (the invitation attaches to that id), so a
+		// preexisting admin is resolved by lookup rather than left unreported.
+		// EVERY record deferred mode returns — freshly created included, since
+		// Users is an adapter seam that may have ignored Pending — passes the
+		// same fail-closed truly-pending validation, and the canonical factor
+		// store must agree the admin holds no active credential.
+		if mode == AdminEnrollDeferred {
+			if adminUser == nil {
+				resolved, resolveErr := resolveExistingTenantAdmin(ctx, deps, cfg.TenantID, adminUsername, adminRoleID)
+				if resolveErr != nil {
+					return fail(resolveErr)
+				}
+				adminUser = resolved
+			} else if validateErr := validatePendingAdmin(adminUser, cfg.TenantID, adminUsername, adminRoleID); validateErr != nil {
+				return fail(validateErr)
+			}
+			if factorErr := ensureNoActiveFactors(ctx, deps, cfg.TenantID, adminUsername, adminUser.ID); factorErr != nil {
+				return fail(factorErr)
+			}
+		}
+
+		result := &TenantProvisionResult{
+			TenantID:      cfg.TenantID,
+			Tenant:        createdInfo,
+			AdminUsername: adminUsername,
+			AdminRoleID:   adminRoleID,
+			AdminPending:  mode == AdminEnrollDeferred,
+		}
+		if adminUser != nil {
+			result.AdminUserID = adminUser.ID
+		}
+
+		// Step 4: tenant-admin certificate. Only in cert mode, and only when the
+		// admin was newly created in this run (so a re-run does not rotate the
+		// tenant admin's credential). Deferred mode issues nothing: the pending
+		// admin's first credential is bound by the consumer's
+		// invitation-redemption flow.
+		if adminUser != nil && mode == AdminEnrollCert {
+			c, err := certifyAccount(ctx, deps, cfg.TenantID, plan, adminUser, adminUsername, role.RoleNameAdmin, &undo)
+			if err != nil {
+				return fail(err)
+			}
+			result.AdminCertPEM = c.certPEM
+			result.AdminCertSerial = c.serial
+			result.AdminCertThumbprint = c.thumbprint
+			deps.Logger.Info("bootstrap: tenant-admin cert bound",
+				slog.String("tenant", cfg.TenantID),
+				slog.Uint64("user_id", adminUser.ID),
+				slog.Bool("csr_signed", len(plan.csrPEM) > 0))
+		}
+
+		// Step 5: the tenant SO, when the request has one: the so role alone,
+		// through the same account and certificate steps, its PIN last.
+		if so != nil {
+			if err := enrollSO(ctx, cfg, deps, so, &undo, result); err != nil {
+				return fail(err)
+			}
+		}
+
+		deps.Logger.Info("bootstrap: tenant provisioned",
+			slog.String("tenant", cfg.TenantID),
+			slog.String("admin", adminUsername))
+
+		return result, nil
+	}
+
+	// Step 1: the tenant record, with Steps 1a to 5 as its first-admin
+	// binder. Already-exists is idempotent success, unless this provisioning
+	// is exclusive.
+	var (
+		bound       bool
+		boundResult *TenantProvisionResult
+		credsUndone []error
+	)
+	binder := tenant.FirstAdminBinderFunc(func(ctx context.Context, info *tenant.TenantInfo) error {
+		bound = true
+		deps.Logger.Info("bootstrap: tenant record created",
+			slog.String("tenant", cfg.TenantID),
+			slog.String("isolation", string(isolation)))
+		result, err := steps(ctx, info)
+		if err != nil {
+			// The credentials go first: CreateTenant undoes the record
+			// once this returns. undo.run detaches from ctx (undoContext),
+			// which may already be cancelled or expired.
+			credsUndone = undo.run(ctx, deps.Logger, cfg.TenantID)
+			undo.steps = nil
+			return err
+		}
+		boundResult = result
+		return nil
+	})
+	createOpts := append(slices.Clip(cfg.CreateOptions), tenant.WithFirstAdmin(binder))
+	_, err = deps.Tenants.CreateTenant(ctx, cfg.TenantID, displayName, isolation, createOpts...)
+	var bindErr *tenant.FirstAdminBindError
+	switch {
+	case errors.As(err, &bindErr):
+		failures := credsUndone
+		if bindErr.UndoErr != nil {
+			failures = append(failures, &UndoStepError{Step: "undo tenant create", Cause: bindErr.UndoErr})
+		}
+		return nil, &ProvisioningUndoneError{TenantID: cfg.TenantID, Cause: bindErr.Cause, UndoFailures: failures}
+	case err != nil:
 		if cfg.Exclusive || !errors.Is(err, tenant.ErrTenantAlreadyExists) {
 			return nil, &TenantRecordCreationError{Cause: err}
 		}
 		deps.Logger.Debug("bootstrap: tenant already exists",
 			slog.String("tenant", cfg.TenantID))
+		return steps(ctx, nil)
+	case bound:
+		return boundResult, nil
+	}
+
+	// Tenants committed the record without running the binder: it does not
+	// honour tenant.WithFirstAdmin, and the tenant has no admin. The record
+	// is undone and the seam refused; there is no path that binds the admin
+	// after the create.
+	cause := &MissingProvisioningSeamError{Seam: "Dependencies.Tenants that runs the tenant.WithFirstAdmin binder"}
+	var undoFailures []error
+	if u, ok := deps.Tenants.(tenantUndoer); ok {
+		undoCtx, cancel := undoContext(ctx)
+		defer cancel()
+		if err := u.UndoCreateTenant(undoCtx, cfg.TenantID); err != nil {
+			undoFailures = append(undoFailures, &UndoStepError{Step: "undo tenant create", Cause: err})
+		}
 	} else {
-		createdInfo = info
-		deps.Logger.Info("bootstrap: tenant record created",
-			slog.String("tenant", cfg.TenantID),
-			slog.String("isolation", string(isolation)))
-		undo.push("undo tenant create", func(ctx context.Context) error {
-			// planAdmin refused the request up front when Exclusive and
-			// the seam was missing; this is the same check, not a new one.
-			u, ok := deps.Tenants.(tenantUndoer)
-			if !ok {
-				return &MissingProvisioningSeamError{Seam: "Tenants.UndoCreateTenant"}
-			}
-			return u.UndoCreateTenant(ctx, cfg.TenantID)
-		})
+		undoFailures = append(undoFailures, &UndoStepError{Step: "undo tenant create", Cause: &MissingProvisioningSeamError{Seam: "Tenants.UndoCreateTenant"}})
 	}
+	return nil, &ProvisioningUndoneError{TenantID: cfg.TenantID, Cause: cause, UndoFailures: undoFailures}
+}
 
-	// Step 1a: an isolated tenant's home store, before the first record that
-	// lives in it. EnsureHome is idempotent, so a re-run against an existing
-	// tenant converges rather than failing.
-	if deps.Homes != nil {
-		if err := deps.Homes.EnsureHome(ctx, cfg.TenantID); err != nil {
-			return fail(&TenantHomeProvisionError{Cause: err})
-		}
-	}
+// provisioningUndoTimeout bounds every undo of a failed ProvisionTenant:
+// the credentials the first-admin binder wrote, and a tenant record a
+// Dependencies.Tenants committed without running the binder.
+const provisioningUndoTimeout = 30 * time.Second
 
-	// Step 1b: trust anchors, before any credential that may depend on them.
-	if len(plan.anchors) > 0 {
-		added, err := deps.TrustAnchors.Add(ctx, cfg.TenantID, cfg.TrustAnchorsPEM)
-		if err != nil {
-			return fail(&TrustAnchorRegistrationError{Cause: err})
-		}
-		for _, a := range added {
-			fp := a.Fingerprint
-			undo.push("remove trust anchor "+fp, func(ctx context.Context) error {
-				return deps.TrustAnchors.Remove(ctx, cfg.TenantID, fp)
-			})
-		}
-	}
-
-	if behindBarrier && mode == AdminEnrollCert {
-		result, err := provisionPendingAdmin(ctx, cfg, deps, plan, adminUsername, &undo, fail)
-		if err != nil {
-			return result, err
-		}
-		if so != nil {
-			if err := provisionPendingSO(ctx, cfg, deps, so, &undo, result); err != nil {
-				return fail(err)
-			}
-		}
-		result.Tenant = createdInfo
-		// A system-managed (auto-unseal) barrier is initialized and serving
-		// by the moment Step 1's CreateTenant returned, so its admin awaits
-		// no barrier initialization -- and nothing raises
-		// tenant.BarrierReadyHook for it the way a self-managed barrier's
-		// own admin does. The caller completes the account after it has
-		// answered (CompletePendingTenantAdminWithin): the completion is a
-		// chain of raft writes that may outlast the caller's request, and
-		// the tenant is committed whether it lands or not. A re-run against
-		// an existing tenant (createdInfo nil) is left to the hook.
-		if createdInfo != nil && createdInfo.BarrierAutoUnseal {
-			result.AdminAwaitsBarrierInit = false
-			result.SOAwaitsBarrierInit = false
-			result.AdminCompletionDue = true
-		}
-		return result, nil
-	}
-
-	// Step 2: tenant-scoped built-in roles (tolerates already-exists).
-	if _, err := seedTenantRoles(ctx, deps, cfg.TenantID); err != nil {
-		return fail(err)
-	}
-
-	// Step 3: tenant-admin user bound to the tenant-scoped admin role.
-	// System roles are undeletable and name-immutable (no-compat-cleanup
-	// deleted the UUIDv5->UUIDv8 dual-read compatibility), so the role id is
-	// always its canonical derivation -- no resolver, no store lookup, no
-	// legacy fallback.
-	adminRoleID := role.SystemRoleID(cfg.TenantID, role.RoleNameAdmin)
-	// System is deliberately left false (zero value) here (go-qrdb#106).
-	// This is a PER-TENANT admin, one of potentially many created by
-	// ProvisionTenant, and must stay deletable so a tenant can be fully
-	// deprovisioned. Immutability is reserved for the single system-tenant
-	// admin that pkg/firstboot.Initialize mints.
-	// Deferred enrollment (#193) landed on main during this branch. Both
-	// sides of the conflict are load-bearing and neither supersedes the
-	// other: the admin has no email login key AND, under deferred mode,
-	// must be created disabled until it enrolls.
-	adminUser, err := createTenantAccount(ctx, deps, cfg, adminUsername, role.RoleNameAdmin, mode == AdminEnrollDeferred, &undo, soRolesBesideAdmin(so)...)
-	if err != nil {
-		return fail(err)
-	}
-
-	// Deferred mode must hand the consumer the admin's user id even on an
-	// idempotent re-run (the invitation attaches to that id), so a
-	// preexisting admin is resolved by lookup rather than left unreported.
-	// EVERY record deferred mode returns — freshly created included, since
-	// Users is an adapter seam that may have ignored Pending — passes the
-	// same fail-closed truly-pending validation, and the canonical factor
-	// store must agree the admin holds no active credential.
-	if mode == AdminEnrollDeferred {
-		if adminUser == nil {
-			resolved, resolveErr := resolveExistingTenantAdmin(ctx, deps, cfg.TenantID, adminUsername, adminRoleID)
-			if resolveErr != nil {
-				return fail(resolveErr)
-			}
-			adminUser = resolved
-		} else if validateErr := validatePendingAdmin(adminUser, cfg.TenantID, adminUsername, adminRoleID); validateErr != nil {
-			return fail(validateErr)
-		}
-		if factorErr := ensureNoActiveFactors(ctx, deps, cfg.TenantID, adminUsername, adminUser.ID); factorErr != nil {
-			return fail(factorErr)
-		}
-	}
-
-	result := &TenantProvisionResult{
-		TenantID:      cfg.TenantID,
-		Tenant:        createdInfo,
-		AdminUsername: adminUsername,
-		AdminRoleID:   adminRoleID,
-		AdminPending:  mode == AdminEnrollDeferred,
-	}
-	if adminUser != nil {
-		result.AdminUserID = adminUser.ID
-	}
-
-	// Step 4: tenant-admin certificate. Only in cert mode, and only when the
-	// admin was newly created in this run (so a re-run does not rotate the
-	// tenant admin's credential). Deferred mode issues nothing: the pending
-	// admin's first credential is bound by the consumer's
-	// invitation-redemption flow.
-	if adminUser != nil && mode == AdminEnrollCert {
-		c, err := certifyAccount(ctx, deps, cfg.TenantID, plan, adminUser, adminUsername, role.RoleNameAdmin, &undo)
-		if err != nil {
-			return fail(err)
-		}
-		result.AdminCertPEM = c.certPEM
-		result.AdminCertSerial = c.serial
-		result.AdminCertThumbprint = c.thumbprint
-		deps.Logger.Info("bootstrap: tenant-admin cert bound",
-			slog.String("tenant", cfg.TenantID),
-			slog.Uint64("user_id", adminUser.ID),
-			slog.Bool("csr_signed", len(plan.csrPEM) > 0))
-	}
-
-	// Step 5: the tenant SO, when the request has one: the so role alone,
-	// through the same account and certificate steps, its PIN last.
-	if so != nil {
-		if err := enrollSO(ctx, cfg, deps, so, &undo, result); err != nil {
-			return fail(err)
-		}
-	}
-
-	deps.Logger.Info("bootstrap: tenant provisioned",
-		slog.String("tenant", cfg.TenantID),
-		slog.String("admin", adminUsername))
-
-	return result, nil
+// undoContext is the context an undo runs on. It outlives the request's
+// own -- a cancelled or expired request is the usual reason to undo -- and
+// is bounded by provisioningUndoTimeout, so the credentials and the record
+// are undone on the same kind of context.
+func undoContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), provisioningUndoTimeout)
 }
 
 // provisionPendingAdmin finishes cert-mode provisioning of a tenant whose
@@ -1358,7 +1414,11 @@ func seedTenantRoles(ctx context.Context, deps Dependencies, tenantID string) (p
 		var nameExists *role.RoleNameExistsError
 		var idExists *role.RoleIDExistsError
 		if errors.As(createErr, &nameExists) || errors.As(createErr, &idExists) {
-			if firstboot.BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r) {
+			seeded, seedErr := firstboot.BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r)
+			if seedErr != nil {
+				return false, &TenantAdminRoleCreationError{Cause: seedErr}
+			}
+			if seeded {
 				preexisting = true
 				continue
 			}

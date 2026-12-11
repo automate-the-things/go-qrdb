@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
 
@@ -135,7 +136,7 @@ func (s *raftMigrateStack) createDedicatedRaftDB(t *testing.T, tenantID, db stri
 	t.Helper()
 	ctx := context.Background()
 	if _, err := s.tenants.CreateTenant(ctx, tenantID, tenantID, tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(false)); err != nil {
+		tenant.WithBarrierAutoUnseal(false), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", tenantID, err)
 	}
 	// Self-managed barrier: initialize as none (unsealed) so the shard can start
@@ -505,7 +506,7 @@ func TestScopedEncryptionMigrator_RoutesIsolationRaft(t *testing.T) {
 	s := newRaftMigrateStack(t)
 	// Dedicated raft tenant with a none barrier, but no database/shard started.
 	if _, err := s.tenants.CreateTenant(ctx, "rt", "rt", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(false)); err != nil {
+		tenant.WithBarrierAutoUnseal(false), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := s.reg.InitializeTenant(ctx, "rt", seal.Credentials{}); err != nil {
@@ -532,7 +533,7 @@ func TestRaftBackendFactory_MigrateTenantEncryption_NoShards(t *testing.T) {
 	s := newRaftMigrateStack(t)
 	// Tenant + barrier exist but no shard was ever started.
 	if _, err := s.tenants.CreateTenant(ctx, "rt", "rt", tenant.IsolationRaft,
-		tenant.WithBarrierAutoUnseal(false)); err != nil {
+		tenant.WithBarrierAutoUnseal(false), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := s.reg.InitializeTenant(ctx, "rt", seal.Credentials{}); err != nil {
