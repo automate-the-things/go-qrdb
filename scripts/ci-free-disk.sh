@@ -30,6 +30,26 @@ free_gb() {
   df -P -B1G "$d" 2>/dev/null | awk 'NR == 2 { print $4 }'
 }
 
+# expand_paths LIST: one line per path. LIST is split on whitespace (newlines
+# too) with globbing off, then each word's glob is expanded, sorted as the
+# shell sorts a glob (compgen -G | sort); a word that
+# matches nothing is printed as it is (rm -rf ignores a missing path).
+expand_paths() {
+  local w m found
+  local -a words=()
+  set -f
+  read -ra words -d '' <<< "$1"
+  set +f
+  for w in "${words[@]}"; do
+    found=0
+    while IFS= read -r m; do
+      printf '%s\n' "$m"
+      found=1
+    done < <(compgen -G "$w" | sort)
+    [ "$found" = 1 ] || printf '%s\n' "$w"
+  done
+}
+
 case "${1:-}" in
   start)
     if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
@@ -42,8 +62,8 @@ case "${1:-}" in
       exit 0
     fi
     echo "free disk: ${f:-unknown} GB free, under ${CI_FREE_DISK_MIN_GB}; deleting the unused toolsets in the background"
-    # shellcheck disable=SC2086 # FREE_DISK_PATHS is a word list with globs
-    nohup sudo rm -rf $FREE_DISK_PATHS >/dev/null 2>&1 &
+    mapfile -t paths < <(expand_paths "$FREE_DISK_PATHS")
+    nohup sudo rm -rf -- "${paths[@]}" >/dev/null 2>&1 &
     echo $! > "$pidf"
     ;;
   wait)
