@@ -106,10 +106,13 @@ test.describe("Database Wizard - replicas (raft server)", () => {
     await page.locator("#db-name").fill("replicas-test");
     await page.getByRole("button", { name: "Next" }).click();
 
-    // Step 2 — Storage Backend (Pebble default).
+    // Step 2 — Storage Backend: Raft.
     await expect(
       page.getByRole("heading", { name: "Storage Backend" }),
     ).toBeVisible({ timeout: STEP_TIMEOUT });
+    // Replicas, the dedicated WAL and the raft block belong to a raft-backend
+    // database: the server refuses them on any other backend.
+    await page.locator('input[name="db-storage-backend"][value="raft"]').check();
     await page.getByRole("button", { name: "Next" }).click();
 
     // Step 3 — Raft Configuration: set the replication factor (replicas).
@@ -151,5 +154,82 @@ test.describe("Database Wizard - replicas (raft server)", () => {
         { timeout: STEP_TIMEOUT },
       )
       .toBe(3);
+    const req = await page.evaluate(
+      () => (window as unknown as { __dbCreateReq?: Record<string, unknown> }).__dbCreateReq,
+    );
+    expect(req?.backend).toBe("raft");
+  });
+
+  // On a raft server the Raft step is shown for every backend, but the server
+  // refuses replicas, dedicatedWal and the raft block on a database whose
+  // backend is not raft (RaftOptionsRequireRaftBackendError): the wizard
+  // sends none of them for a pebble database.
+  test("wizard sends no replicas, dedicated WAL or raft block for a pebble database", async ({
+    page,
+  }) => {
+    await installRaftAndCapture(page);
+
+    await page.goto("/");
+    await expect(
+      page.locator(".breadcrumbs").getByText("Home"),
+    ).toBeVisible({ timeout: STEP_TIMEOUT });
+    await page.locator("aside").getByText("New Database").click();
+    await expect(
+      page.getByRole("heading", { name: "Database Name & Engine" }),
+    ).toBeVisible({ timeout: STEP_TIMEOUT });
+
+    await page.locator("#db-name").fill("replicas-pebble");
+    await page.getByRole("button", { name: "Next" }).click();
+
+    // Storage Backend: Pebble, the default.
+    await expect(
+      page.getByRole("heading", { name: "Storage Backend" }),
+    ).toBeVisible({ timeout: STEP_TIMEOUT });
+    await expect(
+      page.locator('input[name="db-storage-backend"][value="pebble"]'),
+    ).toBeChecked();
+    await page.getByRole("button", { name: "Next" }).click();
+
+    // Raft Configuration: a replication factor and the dedicated WAL are set
+    // and must still not reach the request.
+    await expect(
+      page.getByRole("heading", { name: "Raft Configuration" }),
+    ).toBeVisible({ timeout: STEP_TIMEOUT });
+    const main = page.locator("main");
+    await main.locator("#db-replication-factor").fill("3");
+    await main.getByTestId("db-dedicated-wal-toggle").check();
+    await page.getByRole("button", { name: "Next" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "Protocols" }),
+    ).toBeVisible({ timeout: STEP_TIMEOUT });
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Database Encryption Barrier" }),
+    ).toBeVisible({ timeout: STEP_TIMEOUT });
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Review Configuration" }),
+    ).toBeVisible({ timeout: STEP_TIMEOUT });
+    await page.getByRole("button", { name: "Create Database" }).click();
+
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __dbCreateReq?: { name?: string } })
+                .__dbCreateReq?.name ?? null,
+          ),
+        { timeout: STEP_TIMEOUT },
+      )
+      .toBe("replicas-pebble");
+    const req = await page.evaluate(
+      () => (window as unknown as { __dbCreateReq?: Record<string, unknown> }).__dbCreateReq,
+    );
+    expect(req?.backend).toBe("pebble");
+    expect(req).not.toHaveProperty("replicas");
+    expect(req).not.toHaveProperty("dedicatedWal");
+    expect(req).not.toHaveProperty("raft");
   });
 });
