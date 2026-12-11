@@ -33,6 +33,8 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -55,6 +57,19 @@ type DaemonConfig struct {
 
 // sqlTenant is the tenant the SQL workloads run in.
 const sqlTenant = "runmodes"
+
+// benchPrincipal names the certificate-only user the startup probe and the KV
+// and vector workloads run as, in its own tenant benchTenant, holding the
+// built-in operator role (the data-plane role). On a FIPS 140-only node the
+// bootstrap admin is not a data principal (strict separation of duties makes
+// its Owner grant inert, and only the SO may create a role) and the system
+// tenant holds no vector namespace (strict tenant isolation), so the harness
+// creates this tenant and user on first boot, the same in every posture.
+const (
+	benchPrincipal   = "runmodes-bench"
+	benchTenant      = "runmodes-bench"
+	benchTenantAdmin = "runmodes-bench-admin"
+)
 
 // sqlUser is the SQL tenant's first admin, who runs the SQL workloads.
 const sqlUser = "runmodes"
@@ -81,17 +96,27 @@ type Daemon struct {
 	mysql   int
 	ca      *qrdbdharness.CA
 	adminKP *qrdbdharness.KeyPair
-	userKP  *qrdbdharness.KeyPair
+	// benchAdminKP and benchKP are benchTenant's first admin's and
+	// benchPrincipal's certificates, under the tenant CA.
+	benchAdminKP *qrdbdharness.KeyPair
+	benchKP      *qrdbdharness.KeyPair
+	userKP       *qrdbdharness.KeyPair
 	// tenantCA is the SQL tenant's trust anchor; it issued userKP.
 	tenantCA *qrdbdharness.CA
 	// initialized is set once the first boot's ceremony has run; a
 	// restart on the same data dir boots straight to the unsealed server.
 	initialized bool
+	// benchCreated is set once the admin has created benchPrincipal; a
+	// restart finds it in the data dir.
+	benchCreated bool
 
-	mu     sync.RWMutex
-	proc   *qrdbdharness.Daemon
-	client *sdk.Client
-	db     *sql.DB
+	mu   sync.RWMutex
+	proc *qrdbdharness.Daemon
+	// adminClient is the bootstrap admin's, for provisioning; client is
+	// benchPrincipal's, for the workloads.
+	adminClient *sdk.Client
+	client      *sdk.Client
+	db          *sql.DB
 	// Startup is the first boot: from process start on the empty data dir,
 	// through the first-boot init, to the first answered read.
 	Startup time.Duration
@@ -143,6 +168,12 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 	}
 	if d.userKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(sqlUser, sqlTenant)); err != nil {
 		return nil, &Error{Step: "user certificate", Err: err}
+	}
+	if d.benchAdminKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(benchTenantAdmin, benchTenant)); err != nil {
+		return nil, &Error{Step: "bench admin certificate", Err: err}
+	}
+	if d.benchKP, err = d.tenantCA.Issue(tenantDir, qrdbdharness.WithSubject(benchPrincipal, benchTenant)); err != nil {
+		return nil, &Error{Step: "bench certificate", Err: err}
 	}
 	raftPort, err := qrdbdharness.ReserveUDPPort()
 	if err != nil {
@@ -225,14 +256,70 @@ func (d *Daemon) launch(ctx context.Context) error {
 			return &Error{Step: "leader", Err: err}
 		}
 	}
-	client, err := d.dial(ctx, d.adminKP)
+	admin, err := d.dial(ctx, d.adminKP)
 	if err != nil {
 		_ = proc.Stop()
 		return err
 	}
+	if !d.benchCreated {
+		if err := d.createBenchPrincipal(ctx, admin); err != nil {
+			_ = admin.Close()
+			_ = proc.Stop()
+			return err
+		}
+		d.benchCreated = true
+	}
+	client, err := d.dial(ctx, d.benchKP)
+	if err != nil {
+		_ = admin.Close()
+		_ = proc.Stop()
+		return err
+	}
 	d.mu.Lock()
-	d.client = client
+	d.adminClient, d.client = admin, client
 	d.mu.Unlock()
+	return nil
+}
+
+// createBenchPrincipal creates, as the bootstrap admin, benchTenant (its
+// first admin benchAdminKP, its trust anchor the tenant CA), and, as that
+// tenant admin, the certificate-only user benchKP authenticates as (CN
+// benchPrincipal, O benchTenant), holding the tenant's built-in operator role
+// by its canonical id, with benchKP's certificate binding enrolled.
+func (d *Daemon) createBenchPrincipal(ctx context.Context, admin *sdk.Client) error {
+	if _, err := admin.Tenants().CreateTenant(ctx, &transport.CreateTenantRequest{
+		ID:              benchTenant,
+		Name:            benchTenant,
+		AdminUsername:   benchTenantAdmin,
+		AdminCertPEM:    string(d.benchAdminKP.CertPEM),
+		TrustAnchorsPEM: string(d.tenantCA.CertPEM),
+	}); err != nil {
+		return &Error{Step: "bench tenant create", Err: err}
+	}
+	tenantAdmin, err := d.dial(ctx, d.benchAdminKP)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tenantAdmin.Close() }()
+	operator := role.SystemRoleID(benchTenant, role.RoleNameOperator)
+	u, err := tenantAdmin.Users().CreateUser(ctx, &transport.CreateUserRequest{
+		Username: benchPrincipal, TenantID: benchTenant, RoleIDs: []string{operator}, WithoutEmailLoginKey: true,
+	})
+	if err != nil {
+		return &Error{Step: "bench user create", Err: err}
+	}
+	if u == nil || u.ID == 0 {
+		return &Error{Step: "bench user create", Err: errors.New("no user id in the reply")}
+	}
+	// A FIPS 140-only node requires an enrolled binding for every
+	// certificate (auth.mtls_binding_policy "required"); no expiry.
+	thumb, err := user.ComputeSPKIThumbprintFromCertPEM(d.benchKP.CertPEM)
+	if err != nil {
+		return &Error{Step: "bench certificate thumbprint", Err: err}
+	}
+	if _, err := tenantAdmin.Users().AddCertBinding(ctx, u.ID, thumb, 0); err != nil {
+		return &Error{Step: "bench certificate binding", Err: err}
+	}
 	return nil
 }
 
@@ -338,7 +425,7 @@ func (d *Daemon) provisionSQL(ctx context.Context) error {
 // certificate as its first admin and tenantCA as its trust anchor.
 func (d *Daemon) createSQLTenant(ctx context.Context) error {
 	d.mu.RLock()
-	admin := d.client
+	admin := d.adminClient
 	d.mu.RUnlock()
 	if admin == nil {
 		return &Error{Step: "tenant create", Err: errNotStarted}
@@ -471,6 +558,10 @@ func (d *Daemon) closeClients() {
 	if d.client != nil {
 		_ = d.client.Close()
 		d.client = nil
+	}
+	if d.adminClient != nil {
+		_ = d.adminClient.Close()
+		d.adminClient = nil
 	}
 }
 
