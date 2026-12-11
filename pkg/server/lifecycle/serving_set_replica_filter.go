@@ -15,6 +15,7 @@
 package lifecycle
 
 import (
+	"context"
 	"maps"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -38,4 +39,34 @@ func servingSetPlacement(infra Infra) (placement.ReplicaFilter, placement.Replic
 	set := placement.ServingSet{Attributes: infra.NodeAttributes, Admission: infra.NodeAdmission}
 	return placement.ServingSetFilter(infra.ServingPolicies, set, nodeOf),
 		placement.ServingSetSpread(infra.ServingPolicies, set, nodeOf), true
+}
+
+// servingSetGate is the clusterkeys.ServingSetGate over the node's
+// serving-set filter and policy source (go-qrdb#2210): a node the filter
+// refuses gets no sealed blob, and a tenant whose policy requires
+// attestation gets no owner-sealed blob shipped.
+type servingSetGate struct {
+	filter   placement.ReplicaFilter
+	policies placement.ServingPolicySource
+}
+
+// newServingSetGate returns the gate for n, or nil when no serving policy
+// source is injected.
+func newServingSetGate(n *Node) *servingSetGate {
+	if n == nil || n.ServingSetFilter == nil || n.ServingPolicies == nil {
+		return nil
+	}
+	return &servingSetGate{filter: n.ServingSetFilter, policies: n.ServingPolicies}
+}
+
+func (g *servingSetGate) AdmitDelivery(_ context.Context, tenantID, raftAddr string) error {
+	return g.filter(tenantID, 0, raftAddr)
+}
+
+func (g *servingSetGate) RequiresAttestation(ctx context.Context, tenantID string) (bool, error) {
+	p, ok, err := g.policies.ServingPolicy(ctx, tenantID)
+	if err != nil {
+		return false, &placement.NodeRefusedError{TenantID: tenantID, Reason: placement.NodeRefusalNoPolicy, Err: err}
+	}
+	return ok && p.RequireAttestation, nil
 }

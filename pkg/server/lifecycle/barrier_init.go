@@ -254,6 +254,10 @@ type barrierInitWatch struct {
 	placements tenantPlacements
 	// self is this node's identity in placements, its Raft address.
 	self string
+	// servingSet, when set, is the serving-set filter (go-qrdb#2210): a node
+	// outside a tenant's serving set takes no init-statement delivery for
+	// it, a replica it still holds included.
+	servingSet placement.ReplicaFilter
 }
 
 // handle initializes this node's own key for s's barrier, dispatched on the
@@ -281,6 +285,9 @@ func (w *barrierInitWatch) serves(ctx context.Context, b clusterseal.Barrier) (b
 	if b.Kind() != clusterseal.KindTenant {
 		return false, nil
 	}
+	if w.servingSet != nil && w.servingSet(b.Tenant(), 0, w.self) != nil {
+		return false, nil
+	}
 	ps, err := w.placements.ListForTenant(ctx, b.Tenant())
 	if err != nil {
 		return false, err
@@ -302,7 +309,8 @@ func startBarrierInitWatcher(n *Node, self string, logger *slog.Logger) error {
 	if n.BarrierInit == nil || n.PlacementStore == nil {
 		return nil
 	}
-	watch := &barrierInitWatch{init: n.BarrierInit, placements: n.PlacementStore, self: self}
+	watch := &barrierInitWatch{init: n.BarrierInit, placements: n.PlacementStore, self: self,
+		servingSet: n.ServingSetFilter}
 	return runBarrierInitWatcher(n, watch.serves, watch.handle, logger)
 }
 

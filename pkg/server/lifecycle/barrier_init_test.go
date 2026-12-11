@@ -170,6 +170,34 @@ func TestBarrierInitWatch_ServesATenantPlacedOnThisNode(t *testing.T) {
 	}
 }
 
+// A node outside a tenant's serving set takes no init-statement delivery
+// for it, even while it still holds a replica (go-qrdb#2210).
+func TestBarrierInitWatch_RefusedNodeTakesNoInitStatement(t *testing.T) {
+	w := &barrierInitWatch{
+		self: "10.0.0.2:7000",
+		placements: &placementsDouble{byTenant: map[string][]*placement.Placement{
+			"acme":   {placedOn("10.0.0.1:7000", "10.0.0.2:7000")},
+			"globex": {placedOn("10.0.0.1:7000", "10.0.0.2:7000")},
+		}},
+		servingSet: func(tenantID string, _ uint64, raftAddr string) error {
+			if tenantID == "acme" && raftAddr == "10.0.0.2:7000" {
+				return &placement.NodeRefusedError{TenantID: tenantID, NodeID: raftAddr, Reason: placement.NodeRefusalNotAdmitted}
+			}
+			return nil
+		},
+	}
+	ctx := context.Background()
+	for b, want := range map[clusterseal.Barrier]bool{
+		clusterseal.TenantBarrier("acme"):   false,
+		clusterseal.TenantBarrier("globex"): true,
+	} {
+		got, err := w.serves(ctx, b)
+		if err != nil || got != want {
+			t.Fatalf("serves(%s) = %v, %v; want %v", b, got, err, want)
+		}
+	}
+}
+
 func TestBarrierInitWatch_ServesReportsAnUnreadablePlacementTable(t *testing.T) {
 	unavailable := errors.New("placement table unavailable")
 	w := &barrierInitWatch{self: "10.0.0.2:7000", placements: &placementsDouble{err: unavailable}}

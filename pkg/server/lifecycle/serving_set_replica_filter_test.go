@@ -91,3 +91,36 @@ func TestServingSetReplicaFilter_FromInfra(t *testing.T) {
 		t.Fatalf("filter(ghost) = %v, want *UnknownNodeAddressError", err)
 	}
 }
+
+// The key sender's gate refuses what the serving-set filter refuses and
+// reports a tenant's attestation requirement from its policy (go-qrdb#2210).
+func TestServingSetGate_FromNode(t *testing.T) {
+	if newServingSetGate(&Node{}) != nil {
+		t.Fatal("a gate was built with no serving-set filter")
+	}
+	attest := &placement.ServingPolicy{TenantID: "acme", RequireAttestation: true}
+	plain := &placement.ServingPolicy{TenantID: "globex"}
+	n := &Node{
+		ServingSetFilter: func(tenantID string, _ uint64, raftAddr string) error {
+			if raftAddr == "out:1" {
+				return &placement.NodeRefusedError{TenantID: tenantID, NodeID: raftAddr, Reason: placement.NodeRefusalNotInSet}
+			}
+			return nil
+		},
+		ServingPolicies: lcPolicies{"acme": attest, "globex": plain},
+	}
+	g := newServingSetGate(n)
+	ctx := context.Background()
+	if err := g.AdmitDelivery(ctx, "acme", "in:1"); err != nil {
+		t.Fatalf("AdmitDelivery(in) = %v", err)
+	}
+	if err := g.AdmitDelivery(ctx, "acme", "out:1"); !errors.Is(err, placement.ErrNodeRefused) {
+		t.Fatalf("AdmitDelivery(out) = %v, want ErrNodeRefused", err)
+	}
+	for tenant, want := range map[string]bool{"acme": true, "globex": false, "initech": false} {
+		got, err := g.RequiresAttestation(ctx, tenant)
+		if err != nil || got != want {
+			t.Fatalf("RequiresAttestation(%s) = %v, %v; want %v", tenant, got, err, want)
+		}
+	}
+}
