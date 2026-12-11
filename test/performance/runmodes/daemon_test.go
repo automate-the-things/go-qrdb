@@ -475,6 +475,34 @@ func TestCreateBenchPrincipalSteps(t *testing.T) {
 			t.Fatalf("the new bench user cannot read kv: %v", err)
 		}
 	})
+
+	// A boot that still has to create the bench principal stops, with the
+	// process, at the refused step; so does a boot whose bench user cannot
+	// dial.
+	t.Run("boot refused at bench tenant create", func(t *testing.T) {
+		if err := d.Stop(); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		d.bench = benchIdentity{tenant: benchTenant, admin: benchTenantAdmin, user: benchPrincipal}
+		d.benchCreated = false
+		wantStep(t, d.Restart(ctx), "bench tenant create")
+		if d.KV() != nil {
+			t.Fatal("a refused boot left a workload client on the daemon")
+		}
+	})
+	t.Run("boot refused at bench user dial", func(t *testing.T) {
+		d.benchCreated = true
+		missing := filepath.Join(t.TempDir(), "absent")
+		d.benchKP = &qrdbdharness.KeyPair{CertPath: missing + ".crt", KeyPath: missing + ".key"}
+		err := d.Restart(ctx)
+		var e *Error
+		if !errors.As(err, &e) || !strings.HasPrefix(e.Step, "grpc ") {
+			t.Fatalf("got %v, want *Error at a grpc step", err)
+		}
+		if d.KV() != nil {
+			t.Fatal("a refused boot left a workload client on the daemon")
+		}
+	})
 }
 
 // TestDaemonStopAndKillBeforeStart: a Daemon with no process stops and is
