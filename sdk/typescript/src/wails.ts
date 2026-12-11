@@ -182,6 +182,8 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
     PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
@@ -324,6 +326,12 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
 import {
     addUserAuthFactorResultFromWire,
     addUserAuthFactorWire,
@@ -1453,6 +1461,14 @@ export class WailsClient implements Client {
             },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
+            },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                const wire = await b.Reconcile(toSnake(tenantId ? { tenantId } : {}));
+                return reconcileRolesFromWire(wire as ReconcileRolesWire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                const wire = await b.ReconcileAllTenants();
+                return reconcileAllTenantsRolesFromWire(wire as ReconcileAllTenantsRolesWire);
             },
             listOwnPermissions: async (): Promise<PermissionInfo[]> => {
                 const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
