@@ -66,6 +66,10 @@ Status is one of **shipped** (on main and documented), **in progress** (an open 
 | embeddings | shipped | A text-to-vector provider proxy with caching. | [embeddings/](embeddings/) |
 | rag | shipped | Chunking, ingestion, semantic retrieval. | [rag/](rag/) |
 | etcd-compatibility | in progress | Per-database etcd v3 endpoints, under `qrdb_etcd`, on a node in mode `raft`: one listener per database, confined to that database, serving `KV`, `Watch`, `Lease`, `Cluster.MemberList` and `Maintenance.Status` with etcd's error semantics. The row ships with etcd-txn, which makes a `Txn` one atomic entry; etcd-range-delete, etcd-watch and etcd-status add the options an API-server-class client depends on. | [etcd-compatibility/](etcd-compatibility/) |
+| dispersed-storage-backend | planned | The storage API exposes the object store's dispersal engine as a backend option, with the caller's key provider. Acceptance: a client of the storage API stores and reads a dispersed object through it. | #2233 |
+| async-replica | planned | An asynchronous replica of a tenant's databases in another cluster by continuous change shipping, with bounded and reported lag and a promote verb that honours a fencing epoch. Acceptance: writes at the source appear at the replica within the configured lag; promotion with a newer epoch makes it writable and the source refuses writes with the older epoch. | #2234 |
+| ephemeral-replica-join | planned | A replica joins a Raft group only with a fresh attestation and takes its state from the group, never from its own disk. Acceptance: a replica whose data directory was rolled back rejoins with the group's state; a replica without fresh attestation is refused. | #2235 |
+| tenant-export-import | planned | Export a tenant's databases to a signed, encrypted bundle and import it into another deployment on a chosen isolation rung. Acceptance: an exported tenant imported elsewhere has equal content; a tampered bundle is refused. | #2236 |
 
 ### Storage and operations
 
