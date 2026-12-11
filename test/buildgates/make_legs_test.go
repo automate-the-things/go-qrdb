@@ -42,6 +42,7 @@ func (j makeLegsJob) stepText() string {
 
 var makeLegsJobs = []makeLegsJob{
 	{"test-tags", "print-test-tags-legs", "print-test-tags-sets", "make -k test-tags", "TEST_TAGS_LEG"},
+	{"lint-gates", "print-lint-gates-legs", "print-lint-gates", "make lint-gates", "LINT_GATES_LEG"},
 }
 
 // makeLegsProblems checks ci.yml's spec.job against the Makefile's legs: one
@@ -95,7 +96,9 @@ func TestMakeLegs_MatchTheMakefile(t *testing.T) {
 			for _, p := range makeLegsProblems(body, spec, legs) {
 				t.Error(p)
 			}
-			all := strings.Fields(makeOutput(t, root, spec.partsTarget))
+			// The leg variable is cleared on the command line: inside a CI leg
+			// the environment names that job's own leg.
+			all := strings.Fields(makeOutput(t, root, spec.partsTarget, spec.legVar+"="))
 			var union []string
 			for _, l := range legs {
 				parts := strings.Fields(makeOutput(t, root, spec.partsTarget, spec.legVar+"="+l))
