@@ -67,6 +67,42 @@ func mustMake(t *testing.T, cmd *exec.Cmd, extra ...string) string {
 	return out
 }
 
+// makeStdout runs cmd like mustMake but returns its stdout alone: a go command's warning on
+// stderr (a module-cache .tmp file another writer holds, say) is no package name. Stderr goes
+// into the failure message only.
+func makeStdout(t *testing.T, cmd *exec.Cmd, extra ...string) string {
+	t.Helper()
+	cmd.Dir = repoRoot(t)
+	cmd.Env = scopeEnv(extra...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("%s: %v\n%s%s", strings.Join(cmd.Args, " "), err, stdout.String(), stderr.String())
+	}
+	return stdout.String()
+}
+
+// goWrapper returns a GO command for make that writes line to stderr and then runs the real go
+// command, exiting with status instead if status is not 0.
+func goWrapper(t *testing.T, line string, status int) string {
+	t.Helper()
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := fmt.Sprintf("exec %q \"$@\"\n", goBin)
+	if status != 0 {
+		tail = fmt.Sprintf("%q \"$@\" >/dev/null 2>&1\nexit %d\n", goBin, status)
+	}
+	path := filepath.Join(t.TempDir(), "go")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q >&2\n%s", line, tail)
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // recipePkgs returns the package arguments of the dry-run recipe line that starts with prefix:
 // the trailing words of the line that start with "./".
 func recipePkgs(t *testing.T, dry, prefix string) []string {
@@ -128,17 +164,17 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("unit legs", func(t *testing.T) {
-		legs := strings.Fields(mustMake(t, exec.Command("make", "-s", "print-coverage-legs")))
+		legs := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-legs")))
 		if len(legs) == 0 {
 			t.Fatal("make print-coverage-legs printed no leg")
 		}
 		ran := map[string]string{}
 		for _, leg := range legs {
-			full := strings.Fields(mustMake(t, exec.Command("make", "-s", "print-coverage-leg-packages"), "COVER_LEG="+leg))
+			full := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-leg-packages"), "COVER_LEG="+leg))
 			if len(full) == 0 {
 				t.Errorf("unset: leg %s names no package", leg)
 			}
-			for _, p := range strings.Fields(mustMake(t, exec.Command("make", "-s", "print-coverage-leg-packages"), "COVER_LEG="+leg, scoped)) {
+			for _, p := range strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-leg-packages"), "COVER_LEG="+leg, scoped)) {
 				if !slices.Contains(full, p) {
 					t.Errorf("scoped: leg %s runs %s, which its unset list does not name", leg, p)
 				}
@@ -163,6 +199,33 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 	})
 
+	// A go command's stderr (a shared module cache's .tmp file, written by a concurrent go
+	// command, in merge-queue run 48685662269) is never a package of a leg's list, and a go
+	// error fails the list rather than shortening it.
+	t.Run("leg list holds go stderr out", func(t *testing.T) {
+		const noise = "go: writing /gomodcache/cache/download/github.com/jeremyhahn/go-qrdb/@v/v0.0.0.info700030608.tmp: injected"
+		warn := "GO=" + goWrapper(t, noise, 0)
+		for _, tc := range []struct {
+			leg  string
+			want []string
+		}{
+			{"service", []string{"github.com/jeremyhahn/go-qrdb/pkg/engine"}},
+			{"api-keys", []string{"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"}},
+			{"sdk", nil},
+		} {
+			got := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages", warn), "COVER_LEG="+tc.leg, scoped))
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("scoped, go writing %q to stderr: leg %s lists %q, want %q", noise, tc.leg, got, tc.want)
+			}
+		}
+		fail := "GO=" + goWrapper(t, "go: injected failure", 1)
+		for _, extra := range [][]string{{"COVER_LEG=service"}, {"COVER_LEG=service", scoped}} {
+			if out, err := runMake(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages", fail), extra...); err == nil {
+				t.Errorf("%v: print-coverage-leg-packages succeeded with a failing go command:\n%s", extra, out)
+			}
+		}
+	})
+
 	t.Run("leg with none of the packages", func(t *testing.T) {
 		dir := freshCoverDir(t)
 		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+goTestPkgsCoverDir), "COVER_LEG=tenant", scoped)
@@ -178,7 +241,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	// packages that exist, and a leg left with none writes its mode-only profile and succeeds.
 	t.Run("deleted package directory", func(t *testing.T) {
 		const gone = "./pkg/go-test-pkgs-deleted-dir"
-		got := strings.Fields(mustMake(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages"), "COVER_LEG=service", "GO_TEST_PKGS="+gone+" ./pkg/engine"))
+		got := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages"), "COVER_LEG=service", "GO_TEST_PKGS="+gone+" ./pkg/engine"))
 		if !slices.Equal(got, []string{"github.com/jeremyhahn/go-qrdb/pkg/engine"}) {
 			t.Errorf("scoped to %s and ./pkg/engine, leg service runs %q, want pkg/engine alone", gone, got)
 		}
@@ -200,7 +263,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 
 		errclass := "github.com/jeremyhahn/go-qrdb/pkg/api/errclass/errclass.go:1.1,9.2 10 "
-		legs := strings.Fields(mustMake(t, exec.Command("make", "-s", "print-coverage-legs")))
+		legs := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-legs")))
 		// writeLegsBody writes every leg's profile as a scoped coverage-leg would: api-keys measures
 		// the given profile lines (none if body is empty), each other leg ran nothing.
 		writeLegsBody := func(body string) string {
