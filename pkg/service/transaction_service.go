@@ -72,7 +72,7 @@ func NewTransactionService(host Host, shardID uint64) TransactionServicer {
 // operation set through Raft consensus. When all compares succeed, successOps
 // are applied; otherwise failureOps are applied.
 func (s *TransactionService) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
-	if err := refuseInvertedRanges(successOps, failureOps); err != nil {
+	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	if err := s.refuseInactiveExt(compares, successOps, failureOps); err != nil {
@@ -104,7 +104,7 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 // Raft consensus. When all compares succeed, successOps are applied;
 // otherwise failureOps are applied.
 func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
-	if err := refuseInvertedRanges(successOps, failureOps); err != nil {
+	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	if err := s.refuseInactiveExt(compares, successOps, failureOps); err != nil {
@@ -384,31 +384,20 @@ var opTypeMap = map[OpType]byte{
 	OpRange:  protocol.OpMVCCRange,
 }
 
-// encodeServiceOp converts a service.Op of a transaction branch to its binary
-// protocol representation. A write is encoded as itself; a read (OpGet,
-// OpRange) is encoded as an OpMVCCRange the state machine answers inside the
-// same apply, carrying no value or lease, and an OpGet carrying no range end
-// whatever the caller set, so a get never widens into a range. An unmapped
-// OpType -- any future or invalid value -- fails closed with
-// UnsupportedTransactionOpError rather than silently defaulting to a write,
-// which would otherwise let a caller's request corrupt the target key with an
-// empty-value put.
-//
-// An empty key is refused here, before anything is proposed: no state machine
-// can store one, and refusing at the proposer is the early answer to the
-// refusal every state machine also makes at apply.
-// encodeServiceOp encodes one op outside a transaction branch (batch and
-// prefix-move writes). A get there reads exactly its key, so a range end on a
-// get is refused.
 // refuseInvertedRanges refuses, before anything is proposed, a transaction
-// read whose range end does not sort after its key: such a get names no key
-// range. Nested transactions are checked too.
-func refuseInvertedRanges(successOps, failureOps []Op) error {
+// read or compare whose range end does not sort after its key: such a get or
+// compare names no key range. Nested transactions are checked too.
+func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error {
+	for _, c := range compares {
+		if len(c.RangeEnd) > 0 && bytes.Compare(c.RangeEnd, c.Key) <= 0 {
+			return &EncodeRequestError{Err: &TransactionCompareRangeEndError{Key: c.Key}}
+		}
+	}
 	for _, ops := range [][]Op{successOps, failureOps} {
 		for _, op := range ops {
 			switch {
 			case op.Type == OpTxn && op.Txn != nil:
-				if err := refuseInvertedRanges(op.Txn.Success, op.Txn.Failure); err != nil {
+				if err := refuseInvertedRanges(op.Txn.Compares, op.Txn.Success, op.Txn.Failure); err != nil {
 					return err
 				}
 			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && bytes.Compare(op.RangeEnd, op.Key) <= 0:
@@ -419,6 +408,9 @@ func refuseInvertedRanges(successOps, failureOps []Op) error {
 	return nil
 }
 
+// encodeServiceOp encodes one op outside a transaction branch (batch and
+// prefix-move writes). A get there reads exactly its key, so a range end on a
+// get is refused.
 func encodeServiceOp(op Op) ([]byte, error) {
 	if op.Type == OpGet && len(op.RangeEnd) > 0 {
 		return nil, &TransactionGetRangeEndError{Key: op.Key}
@@ -426,8 +418,18 @@ func encodeServiceOp(op Op) ([]byte, error) {
 	return encodeTxnOp(op, false)
 }
 
-// encodeTxnOp encodes one transaction-branch op. With ext set, the op may be
-// a nested transaction and may carry the prev_kv flag.
+// encodeTxnOp converts a service.Op of a transaction branch to its binary
+// protocol representation. A write is encoded as itself; a read (OpGet,
+// OpRange) is encoded as an OpMVCCRange the state machine answers inside the
+// same apply, carrying no value or lease. An unmapped OpType -- any future or
+// invalid value -- fails closed with UnsupportedTransactionOpError rather
+// than silently defaulting to a write, which would otherwise let a caller's
+// request corrupt the target key with an empty-value put. With ext set, the
+// op may be a nested transaction and may carry the prev_kv flag.
+//
+// An empty key is refused here, before anything is proposed: no state machine
+// can store one, and refusing at the proposer is the early answer to the
+// refusal every state machine also makes at apply.
 func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	if op.Type == OpTxn {
 		if !ext || op.Txn == nil {
@@ -502,12 +504,10 @@ func encodeTxnParts(compares []Compare, successOps, failureOps []Op, ext bool) (
 	return encodedCompares, encodedSuccess, encodedFailure, nil
 }
 
-// refuseRangedGets refuses a transaction whose branches carry a Get with a
-// range end. A transaction get reads one key, so a range end on it is a
-// client error; it is refused here, ahead of the hard-confinement guard and
-// the executor, rather than dropped, because the guard reads a nonempty
-// range end as a range and a dropped one would let the guard and the
-// executor disagree about which key is read.
+// refuseInactiveExt refuses a transaction of the extended shape (a range or
+// lease compare, a prev_kv, a ranged delete or a nested transaction) until
+// every replica of the shard can apply one (featuregate.EtcdTxn): a replica
+// built before the extended format would refuse the entry its peers applied.
 func (s *TransactionService) refuseInactiveExt(compares []Compare, successOps, failureOps []Op) error {
 	shape := shapeOf(compares, successOps, failureOps)
 	if shape.ext && !s.etcdTxnActive() {
