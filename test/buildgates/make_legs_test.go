@@ -19,8 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 // makeLegsJob describes a ci.yml job that runs one make target in the
@@ -51,8 +49,8 @@ var makeLegsJobs = []makeLegsJob{
 // literal `leg:` matrix naming every leg once, `fail-fast: false`, and
 // exactly one step running spec.target, for the matrix's leg.
 func makeLegsProblems(body []byte, spec makeLegsJob, legs []string) []string {
-	var wf legWorkflow
-	if err := yaml.Unmarshal(body, &wf); err != nil {
+	wf, err := parseLegWorkflow(body)
+	if err != nil {
 		return []string{"ci.yml: not parseable YAML: " + err.Error()}
 	}
 	where := "ci.yml's " + spec.job
