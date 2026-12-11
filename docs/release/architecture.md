@@ -448,8 +448,8 @@ carrying its literal feature: each leg runs
 `make integration-test-features IT_FEATURES_IN=image`, which runs
 `make integration-test IT_FEATURE=<feature>` in that `integration` image,
 prints a PASS/FAIL line with its seconds and fails the leg if it failed. The
-legs together with `integration-cluster`'s one list (the code-tier leg that
-runs the multi-node suites on every pull request, #1749) name every feature of
+legs together with `integration-cluster`'s two legs (the code-tier legs that
+run the multi-node suites on every pull request, #1749) name every feature of
 `make -s print-integration-features` once; each leg has its own 120-minute
 limit, far above the longest feature, `barrier-seal`, at about 580 s, and the
 legs run in parallel, so the job takes as long as its slowest feature

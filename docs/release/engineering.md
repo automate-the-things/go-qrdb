@@ -526,9 +526,10 @@ a half minutes plus setup. One leg per feature spends more runner slots on
 setup and makes the job as long as its slowest feature, `barrier-seal`.
 
 `clustering` and `cluster-verification`, the multi-node suites, run in
-`integration-cluster` (#1749), one code-tier leg with the feature legs'
-steps, its own 120-minute limit and the `-cluster` compose project, so every
-pull request forms a Raft cluster before it merges.
+`integration-cluster` (#1749), a code-tier matrix of one leg per suite in
+parallel, with the feature legs' steps, its own 120-minute limit and the
+`-cluster-<suite>` compose project, so every pull request forms a Raft
+cluster before it merges.
 
 Each leg names its own compose project, `IT_PROJECT`, from the run, the
 attempt and the feature, under the `qrdb-ci-` prefix. The image is the
@@ -563,7 +564,7 @@ as `integration-test-<feature>` does. On a host, `make integration-test-<feature
 and `make integration-down-<feature>` still run a feature without Docker;
 `integration_job_names_test.go` holds those two goals to one set of names.
 
-The union of the legs' features and `integration-cluster`'s `IT_FEATURES` is
+The union of the legs' features and `integration-cluster`'s legs' features is
 `make -s print-integration-features`, each feature in exactly one leg. The handbook's rule is to write matrices
 literally (devops.md §1, "Write matrices literally"), so a reviewer reads the
 legs in the diff, and ci.yml spells the features out and `test/buildgates/feature_jobs_gate_test.go` fails on a feature
