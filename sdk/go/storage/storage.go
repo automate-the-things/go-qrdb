@@ -151,6 +151,14 @@ type ObjStoreProviderRegisteredError = objstore.ProviderRegisteredError
 // RegisterObjStoreProvider for an empty name or a nil creator.
 var ErrInvalidObjStoreProviderRegistration = objstore.ErrInvalidProviderRegistration
 
+// ObjStoreProviderInfo is one provider ObjStoreProviders lists: its name, the
+// credential files it reads, and whether RegisterObjStoreProvider added it.
+type ObjStoreProviderInfo = objstore.ProviderInfo
+
+// ObjStoreArchiveTierUnsupportedError is returned for an archive-tier
+// provider (glacier, azurearchive), which cannot hold a store.
+type ObjStoreArchiveTierUnsupportedError = objstore.ArchiveTierUnsupportedError
+
 // PebbleConfig holds PebbleDB configuration.
 type PebbleConfig = pebble.Config
 
@@ -199,6 +207,20 @@ var RejectObjStoreCredentialSettings = objstore.RejectCredentialSettings
 // them to it. It is safe for concurrent use and never replaces a shipped or
 // earlier registration.
 var RegisterObjStoreProvider = objstore.RegisterProvider
+
+// ObjStoreProviders lists the providers this binary opens, sorted by name:
+// the go-objstore backends its build tags compile in (archive tiers left
+// out) and every RegisterObjStoreProvider registration, each with the
+// credential files it reads.
+var ObjStoreProviders = objstore.Providers
+
+// CheckObjStoreProvider runs, without opening anything or reading any file,
+// the refusals NewObjStoreStorage makes before it reads a credential file:
+// empty provider, archive tier, inline credential, unknown provider, a
+// credential file the provider does not read, a key file without a secret
+// file. A nil answer does not say the files exist or the backend accepts the
+// settings; those stay open-time refusals.
+var CheckObjStoreProvider = objstore.CheckProvider
 
 // DefaultPebbleConfig returns the default PebbleDB configuration.
 var DefaultPebbleConfig = pebble.DefaultConfig

@@ -1519,9 +1519,31 @@ Store key:
   - The floor permits only `unset → strict | operator-access` and
     `operator-access → strict` (`clusterIsolationTransitionAllowed`).
   - An unset floor reads as `operator-access` (`getClusterIsolationPolicy`).
-    Each node applies `tenant.isolation_policy` to the floor before it serves
-    (`cmd/qrdbd/isolation_floor.go`); a refused change is logged and the
-    stored floor stands.
+    Each node applies `tenant.isolation_policy` to the floor after its
+    feature gate starts and before first boot and before it serves
+    (`preBootOrder.run`, `cmd/qrdbd/start_order.go`). FIPS 140-3 mode forces
+    the wanted floor to `strict` (`lifecycle.ResolveIsolationFloor`). A
+    stored floor already at the wanted value is kept without waiting, which
+    is what a restart and a joining node see. Outside FIPS a floor not
+    confirmed in time is logged and written in the background; a refused
+    change is logged and the stored floor stands.
+  - **The floor gate.** A real change of the floor is refused until every
+    feature of `lifecycle.IsolationFloorFeatures()` is active cluster-wide
+    (`tenant.WithIsolationFloorGate`, `SetIsolationFloorGate` on
+    `kvTenantService`, wired from `isolationFloorRequired` in
+    `pkg/server/lifecycle/isolation_floor.go`). The refusal is
+    `*feature.NotActiveError` naming the inactive feature, and nothing is
+    written. FIPS mode is not exempt. A write of the value already stored
+    answers nil with the gate closed. A standalone node's gate is always
+    open; a service with no gate wired gates nothing. The list holds
+    `guarded-writes` today; `strict-isolation` joins it with row #1565,
+    which defines that feature.
+  - **A FIPS node starts with the floor `strict` or does not start.** The
+    activation wait and the write share `lifecycle.IsolationFloorWait` (30
+    seconds); past it `qrdbd start` exits with
+    `*lifecycle.IsolationFloorUnconfirmedError` and never serves.
+    The embedded node returns the same error from `FirstBoot` and
+    `FirstBootWithCeremony`.
   - The tenant setting permits only `inherit → strict`:
     `checkIsolationPolicyChangeFor` refuses any change away from `strict`
     with `tenant.IsolationPolicyChangeError`.
@@ -1653,6 +1675,8 @@ These conditions have a typed error today:
 | An isolated tenant's home store cannot be reached on this node | `*tenant.TenantHomeUnavailableError{TenantID, Err}`; matches `tenant.ErrTenantSealed` | 503 | `UNAVAILABLE` | yes |
 | An identity acts in another tenant on a non-cross permission | `*rbac.PermissionDeniedError` at the RBAC check; `*tenant.CrossTenantDeniedError` at the routing layer | 403 | `PERMISSION_DENIED` | no |
 | Loosening the floor or a tenant's policy, or losing a concurrent change | `*tenant.IsolationPolicyChangeError{From, To}`; not yet classified in `pkg/api/errclass` | 409 | `FAILED_PRECONDITION` | no |
+| A floor change before `lifecycle.IsolationFloorFeatures()` are active | `*feature.NotActiveError{Feature}`; nothing is written | 503 | `UNAVAILABLE` | yes, after activation |
+| A FIPS node cannot confirm the `strict` floor within `lifecycle.IsolationFloorWait` | `*lifecycle.IsolationFloorUnconfirmedError{Want, Current, Cause}`; `Cause` is the `*featuregate.NotActivatedError` naming the inactive features, or the write's error | — (the node does not start) | — | after operator action: start the absent members |
 | A CSR that does not parse | `*cert.InvalidCSRError` | 400 | `INVALID_ARGUMENT` | no |
 | Init proof of possession absent, stale, from another connection or by the wrong key | `*tenant.FirstAdminProofError{TenantID, Reason, Err}` | 401 | `UNAUTHENTICATED` | with a fresh nonce |
 | An isolated tenant's barrier is initialized before `per-node-barrier-keys` is activated | `*feature.NotActiveError{Feature: featuregate.PerNodeBarrierKeys}` | 503 | `UNAVAILABLE` | yes, after activation |
