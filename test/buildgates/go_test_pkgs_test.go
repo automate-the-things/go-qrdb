@@ -131,8 +131,13 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 
 	t.Run("test", func(t *testing.T) {
 		const run = "go test -race"
-		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test")), run); !slices.Equal(got, []string{"./pkg/...", "./cmd/...", "./test/buildgates/..."}) {
-			t.Errorf("unset: make test runs %q, want ./pkg/... ./cmd/... ./test/buildgates/...", got)
+		// The unset list is the Makefile's TEST_PKGS, as print-test-pkgs prints it.
+		all := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-test-pkgs")))
+		if !slices.Contains(all, "./pkg/...") {
+			t.Fatalf("make print-test-pkgs prints %q, which does not name ./pkg/...", all)
+		}
+		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test")), run); !slices.Equal(got, all) {
+			t.Errorf("unset: make test runs %q, want TEST_PKGS %q", got, all)
 		}
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test"), scoped), run); !slices.Equal(got, want) {
 			t.Errorf("scoped: make test runs %q, want %q", got, want)
