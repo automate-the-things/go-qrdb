@@ -498,8 +498,6 @@ func (s *Session) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	return s.str.ReceiveDatagram(ctx)
 }
 
-// markClosed records closeErr and closes the stream maps. It reports false
-// for a duplicate call, or when the remote already closed this session.
 // closed reports whether markClosed has run. Every close path runs it
 // before the CONNECT stream's FIN or WT_CLOSE_SESSION is queued and before
 // the context ends (which makes the session manager forget the session), so
@@ -511,6 +509,8 @@ func (s *Session) closed() bool {
 	return s.closeErr != nil
 }
 
+// markClosed records closeErr and closes the stream maps. It reports false
+// for a duplicate call, or when the remote already closed this session.
 func (s *Session) markClosed(closeErr error) bool {
 	s.closeMx.Lock()
 	if s.closeErr != nil {
