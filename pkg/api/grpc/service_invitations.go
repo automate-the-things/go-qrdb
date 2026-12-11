@@ -81,6 +81,32 @@ func (s *qrdbServiceServer) RedeemInvitation(ctx context.Context, req *pb.Redeem
 	return enrolledToProto(enrolled), nil
 }
 
+// Register is the PUBLIC Register verb: a caller with no account asks for
+// one in an open tenant. RegistrationService decides; an invite_only,
+// unknown or inactive tenant answers with one indistinguishable error.
+func (s *qrdbServiceServer) Register(ctx context.Context, req *pb.RegisterRequest) (*pb.RegisterResponse, error) {
+	if s.registrationSvc == nil {
+		return nil, mapServiceError(service.ErrRegistrationClosed)
+	}
+	res, err := s.registrationSvc.Register(ctx, &service.RegistrationRequest{
+		TenantID: req.GetTenantId(),
+		Username: req.GetUsername(),
+		Email:    req.GetEmail(),
+		Name:     req.GetName(),
+		CSRPEM:   []byte(req.GetCsrPem()),
+		CertPEM:  []byte(req.GetCertPem()),
+		ChainPEM: []byte(req.GetChainPem()),
+	})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	out := &pb.RegisterResponse{UserId: res.UserID, Username: res.Username, TenantId: res.TenantID, Pending: res.Pending}
+	if res.Certificate != nil {
+		out.Certificate = enrolledToProto(res.Certificate)
+	}
+	return out, nil
+}
+
 // invitationToProto converts a service.Invitation to its wire type.
 func invitationToProto(inv *service.Invitation) *pb.InvitationResponse {
 	return &pb.InvitationResponse{
