@@ -350,6 +350,8 @@ export type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     ExportCertRequest,
     ExportCertResponse,

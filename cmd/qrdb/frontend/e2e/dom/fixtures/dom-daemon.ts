@@ -197,7 +197,7 @@ function clearProxyClientCert(): void {
 }
 
 /** Has the Vite proxy present cred to the daemon from its next connection on. */
-function setProxyClientCert(cred: ClientCredential): void {
+export function setProxyClientCert(cred: ClientCredential): void {
   const files = proxyClientFiles();
   if (files === null) {
     throw new Error(`${PROXY_CLIENT_TLS_DIR_ENV} is unset: run the DOM tier through playwright.dom.config.ts`);
