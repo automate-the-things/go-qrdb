@@ -35,6 +35,95 @@ func servingSetOnly(addrs ...string) placement.ReplicaFilter {
 	}
 }
 
+func servingSetPolicySvc(t *testing.T, host *fakeRaftHost, admitted ...string) (*RebalanceService, *placement.Placement, *placement.Store) {
+	t.Helper()
+	p := newTestPlacement("acme", "db1", 10)
+	store := newTestPlacementStore(t, p)
+	return &RebalanceService{
+		host:           hostForMove(t),
+		placementStore: store,
+		selfNodeID:     "node-b:9100",
+		raftHost:       host,
+		replicaFilter:  servingSetOnly(admitted...),
+		logger:         testLogger(),
+	}, p, store
+}
+
+// A policy change moves the refused member out one member at a time: the
+// admitted destination joins before the refused source leaves
+// (go-qrdb#2210).
+func TestApplyServingSetPolicy_MovesRefusedMemberOneAtATime(t *testing.T) {
+	host := &fakeRaftHost{leaderID: 2, leaderOK: true}
+	svc, p, store := servingSetPolicySvc(t, host, "node-b:9100", "node-c:9100")
+
+	res, err := svc.ApplyServingSetPolicy(context.Background(), "acme",
+		[]string{"node-a:9100", "node-b:9100", "node-c:9100"})
+	if err != nil {
+		t.Fatalf("ApplyServingSetPolicy: %v", err)
+	}
+	if res.MovesCompleted != 1 || res.GroupsInSet != 0 {
+		t.Fatalf("result = %+v, want 1 move", res)
+	}
+	if len(host.observerCalls) != 1 || host.observerCalls[0].raftAddr != "node-c:9100" {
+		t.Fatalf("observer adds = %+v, want node-c:9100 once", host.observerCalls)
+	}
+	if len(host.removeCalls) != 1 || host.removeCalls[0].replicaID != 1 {
+		t.Fatalf("removes = %+v, want replica 1 (node-a) once", host.removeCalls)
+	}
+	current, err := store.Get(context.Background(), p.TenantID, p.Database)
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	if _, ok := findReplicaByAddr(current, "node-a:9100"); ok || len(current.Replicas) != 2 {
+		t.Fatalf("placement = %+v, want node-a gone and two replicas", current.Replicas)
+	}
+
+	// The group is now inside the set: a second run moves nothing.
+	res, err = svc.ApplyServingSetPolicy(context.Background(), "acme",
+		[]string{"node-a:9100", "node-b:9100", "node-c:9100"})
+	if err != nil || res.MovesCompleted != 0 || res.GroupsInSet != 1 {
+		t.Fatalf("second run = %+v, %v; want nothing moved", res, err)
+	}
+}
+
+// A failed removal leaves the destination added and the source in place:
+// the group never has fewer members than before the move.
+func TestApplyServingSetPolicy_NeverBelowQuorumOnFailedRemove(t *testing.T) {
+	host := &fakeRaftHost{leaderID: 2, leaderOK: true, removeErr: errors.New("remove refused")}
+	svc, p, store := servingSetPolicySvc(t, host, "node-b:9100", "node-c:9100")
+
+	res, err := svc.ApplyServingSetPolicy(context.Background(), "acme", []string{"node-c:9100"})
+	var rme *RebalanceMoveError
+	if !errors.As(err, &rme) || rme.Step != "remove-node" {
+		t.Fatalf("ApplyServingSetPolicy = %v, want a RebalanceMoveError at remove-node", err)
+	}
+	if res == nil || res.MovesCompleted != 0 {
+		t.Fatalf("result = %+v, want no completed move", res)
+	}
+	current, gerr := store.Get(context.Background(), p.TenantID, p.Database)
+	if gerr != nil {
+		t.Fatalf("store.Get: %v", gerr)
+	}
+	if len(current.Replicas) < len(p.Replicas) {
+		t.Fatalf("group shrank to %d members from %d", len(current.Replicas), len(p.Replicas))
+	}
+}
+
+// Too few admitted candidates refuses the change before any member moves.
+func TestApplyServingSetPolicy_TooFewAdmittedNodesMovesNothing(t *testing.T) {
+	host := &fakeRaftHost{leaderID: 2, leaderOK: true}
+	svc, _, _ := servingSetPolicySvc(t, host, "node-b:9100")
+
+	_, err := svc.ApplyServingSetPolicy(context.Background(), "acme", []string{"node-c:9100"})
+	var short *placement.InsufficientNodesError
+	if !errors.As(err, &short) {
+		t.Fatalf("ApplyServingSetPolicy = %v, want *placement.InsufficientNodesError", err)
+	}
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Fatalf("membership changed: %d adds, %d removes", len(host.observerCalls), len(host.removeCalls))
+	}
+}
+
 // TestMoveTenantGroupShard_ServingSet_RefusesDestination proves the
 // dedicated-tenant MOVE refuses a destination outside the tenant's serving
 // set with the typed refusal, before any membership or placement change.
