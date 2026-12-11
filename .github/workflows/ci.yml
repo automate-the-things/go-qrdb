@@ -3001,6 +3001,7 @@ jobs:
         leg:
           - gates
           - buildgates
+          - analyzer
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
