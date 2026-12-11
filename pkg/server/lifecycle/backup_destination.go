@@ -29,10 +29,7 @@ func OpenBackupDestination(cfg qrdbconfig.ObjstoreConfig) (*objstore.Engine, err
 	if settings == nil {
 		settings = map[string]string{}
 	}
-	engine, err := objstore.New(cfg.Provider, settings, objstore.WithCredentialFiles(objstore.CredentialFiles{
-		KeyFile:    cfg.Credentials.KeyFile,
-		SecretFile: cfg.Credentials.SecretFile,
-	}), objstore.WithOwnerOnlyTree())
+	engine, err := objstore.New(cfg.Provider, settings, objstoreCredentialOption(cfg), objstore.WithOwnerOnlyTree())
 	if err != nil {
 		return nil, &BackupDestinationError{Provider: cfg.Provider, Err: err}
 	}
