@@ -41,12 +41,18 @@ export QRDB_INT_IMAGE QRDB_INT_GPU_IMAGE
 #
 # There is no Dockerfile.gpu any more (go-qrdb#1654): the CUDA image is the
 # `gpu` stage of build/docker/devcontainer/Dockerfile, and the GPU overlay
-# names `target: gpu` on both services it redirects there, so the base file's
-# `target: dev-integration` is overridden rather than inherited onto a
-# Dockerfile whose stage it is not meant for (the #327 defect).
+# names `target: gpu` on both services it redirects there. The base file
+# builds nothing since #2181 (its services run the integration image make
+# tags per run), so the overlay's targets are the only ones in that set and
+# none is inherited onto a stage it is not meant for (the #327 defect).
+#
+# test/integration/api/docker-compose.yml is therefore not listed alone any
+# more: with no `build:` it names no target, and an entry that checks nothing
+# fails the discovery floor below. It is still rendered under the GPU overlay
+# above. check-compose-targets_test.sh case S4 requires it back here the
+# moment it builds an image again.
 COMPOSE_SETS="
 build/docker/devcontainer/compose.yaml
-test/integration/api/docker-compose.yml
 test/integration/api/docker-compose.yml:test/integration/api/docker-compose.gpu.yml
 "
 
