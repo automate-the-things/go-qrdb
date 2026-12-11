@@ -13,9 +13,10 @@ What is observable over the wire is a database's configured backend, through
 [../databases/api.md](../databases/api.md): `DatabaseInfo.Backend`
 (`pebble | memory | file | raft`) and `DatabaseInfo.DataDir`. A per-database
 `objstore` backend opens a store of its own in the node's configured bucket,
-under a prefix of its own. It is refused with
-`database.BackendIsolationConflictError` for a tenant whose isolation is not
-`prefix`, and with `database.ObjstoreOpenerRequiredError` by an embedder that
+under a prefix of its own. A prefix- or barrier-isolated tenant, the system
+tenant included, may create one. It is refused with
+`database.BackendIsolationConflictError` for a volume- or raft-isolated
+tenant, and with `database.ObjstoreOpenerRequiredError` by an embedder that
 supplies no object-storage opener.
 
 ### Optional `GuardedStorage`

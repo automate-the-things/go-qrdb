@@ -53,8 +53,9 @@ wrap. Both refusals are `422` / `FAILED_PRECONDITION`.
 state and are refused for every database.
 
 `--backend` is recorded and, for most databases, not where the data
-lives; `--backend objstore` is refused for a tenant whose isolation is not
-`prefix`. See
+lives; `--backend objstore` is open to a prefix- or barrier-isolated tenant
+(the system tenant included) and refused for a volume- or raft-isolated
+tenant. See
 [architecture.md](architecture.md) "Current state".
 
 ### Target: `qrdb database create <name>` (remaining, unshipped)
