@@ -194,7 +194,7 @@ func TestWebOnlySkipSet_CanFail(t *testing.T) {
 		"coverage does not read web_only": {"coverage",
 			func(s string) string { return strings.Replace(s, webOnlyRead+" && ", "", 1) },
 			"the jobs a web-only pull request skips are"},
-		// #1860: integration-features runs one feature per matrix job; the
+		// #1860: integration-features runs one feature group per matrix job (#2180); the
 		// job-level `if:` is what skips every one of them on a web-only PR.
 		"per-feature integration jobs do not read web_only": {"integration-features",
 			func(s string) string { return strings.Replace(s, webOnlyRead+" && ", "", 1) },

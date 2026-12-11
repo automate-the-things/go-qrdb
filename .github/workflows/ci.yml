@@ -2513,7 +2513,11 @@ jobs:
           # The build writes its own image ID to a file of this job's
           # (--iidfile), and pin tags that ID under a per-run tag: never a
           # lookup of the shared content-hash tag, which another job on the
-          # daemon can retag between the build and the pin.
+          # daemon can retag between the build and the pin. save archives
+          # the pin. #1856: the image is held by that per-run tag from the
+          # moment the job obtains it (the pull step above, the reuse of a
+          # held tag, the registry pull, the build's own -t), so no retag or
+          # removal by another job reaches it; the pins below check it.
           iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
           make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"
           rm -f "$RUNNER_TEMP/gomodauth.env"
@@ -2687,6 +2691,12 @@ jobs:
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
             done )
+          # As in the toolchain job: the build writes its own image ID
+          # (--iidfile) and pin tags that ID under a per-run tag. #1856: the
+          # image is held by that per-run tag from the moment the job obtains
+          # it (the reuse of a held tag, the registry pull, the build's own
+          # -t), so no retag or removal by another job reaches it; the pins
+          # below check it.
           iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
           make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IIDFILE="$iids/it"
           it_image=$(make -s it-image)
@@ -3436,9 +3446,8 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/toolchain-image" "$IMAGE" "$ID"
           echo "TOOLCHAIN_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      # The full tier's trivy step scans the integration image docker-build
-      # built, so the full tier loads it too.
-      # (mf2192a: that is now the integration-image job's image.)
+      # The full tier's trivy step scans the integration image the
+      # integration-image job built, so the full tier loads it too.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
         if: ${{ env.CI_FULL_TIER == 'true' && needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
@@ -4266,73 +4275,66 @@ jobs:
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: scripts/ci-sweep-volumes.sh
 
-  # CUSTOMIZE (go-qrdb, #674): the self-spawned integration suites, one
-  # feature per job (Tenant 15:39Z order, 2026-12-02); `make -s
-  # print-integration-features` is every feature, each in exactly one job here
-  # or in integration-cluster (test/buildgates/feature_jobs_gate_test.go).
-  # Each job runs `make integration-test IT_FEATURE=<feature>` for its one
-  # feature in the hardened integration container. The job loads the
-  # integration image the integration-image job built (IT_PREBUILT=1),
-  # never builds one.
+  # CUSTOMIZE (go-qrdb, #674): the self-spawned integration suites, a
+  # feature group per job (#2180; one feature per job from the Tenant 15:39Z
+  # order, 2026-12-02, to then); `make -s print-integration-features` is every
+  # feature, each in exactly one matrix entry here or in integration-cluster
+  # (test/buildgates/feature_jobs_gate_test.go). Each job runs
+  # `make integration-test IT_FEATURE=<feature>` for each feature of its
+  # entry in the hardened integration container. The job loads the
+  # integration image the integration-image job built (IT_PREBUILT=1), never
+  # builds one.
   # The longest feature, barrier-seal, measures about 580 s; at a 4x
   # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
-    name: Integration (${{ matrix.feature }})
+    name: Integration (${{ matrix.group }})
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [integration-image, preflight]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.feature }}
-      IT_FEATURES: ${{ matrix.feature }}
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
+      IT_FEATURES: ${{ matrix.features }}
       # CUSTOMIZE (go-qrdb): IT_IMAGE is not set here. The load step writes it
       # to GITHUB_ENV; an empty IT_IMAGE in the job environment would reach
       # make as a defined, empty variable and override its own default.
     strategy:
       fail-fast: false
       matrix:
+        # #2180: the features of an entry run one after another, each under
+        # its own compose project ($IT_PROJECT-<feature>) torn down when it
+        # ends, each to its end whatever an earlier one did; the job fails
+        # naming every feature that failed (make integration-test-features).
+        # Each entry's minutes are its features' test-step minutes on the
+        # hosted runners, the larger of merge_group runs 48437029146 and
+        # 48441187505 (2026-12-10). A feature over 6 minutes keeps an entry of
+        # its own; the rest are packed, longest first, into 8 entries of about
+        # 10 minutes, so a job's setup (disk, download, load: about 3 minutes)
+        # is paid 11 times a run, not 40.
         include:
-          - feature: api-server
-          - feature: audit
-          - feature: auth-factors
-          - feature: backup-restore
-          - feature: barrier-seal
-          - feature: capabilities
-          - feature: ceremony
-          - feature: certificate-authority
-          - feature: collections
-          - feature: coordination
-          - feature: credentials
-          - feature: databases
-          - feature: distributed-locks
-          - feature: embeddings
-          - feature: etcd-compatibility
-          - feature: firstboot
-          - feature: guarded-swap
-          - feature: identity-rbac
-          - feature: key-value
-          - feature: key-wrapping
-          - feature: leases
-          - feature: multi-tenancy
-          - feature: rag
-          - feature: rate-limit
-          - feature: replica-forwarding
-          - feature: row-locking
-          - feature: run-modes
-          - feature: secondary-indexes
-          - feature: shamir-custody
-          - feature: sql
-          - feature: sqlite-vfs
-          - feature: storage-engines
-          - feature: tenant-dek
-          - feature: time-series
-          - feature: transactions
-          - feature: trust-anchors
-          - feature: trust-bootstrap
-          - feature: vectors
-          - feature: volume-pools
-          - feature: watch
+          - group: barrier-seal          # 9.4 min
+            features: barrier-seal
+          - group: multi-tenancy         # 9.9 min
+            features: multi-tenancy
+          - group: volume-pools          # 6.4 min
+            features: volume-pools
+          - group: features-1            # 10.0 min
+            features: leases guarded-swap key-wrapping embeddings
+          - group: features-2            # 8.8 min
+            features: sql transactions capabilities coordination
+          - group: features-3            # 10.1 min
+            features: key-value audit tenant-dek api-server auth-factors
+          - group: features-4            # 9.8 min
+            features: databases replica-forwarding distributed-locks trust-bootstrap etcd-compatibility
+          - group: features-5            # 8.7 min
+            features: watch certificate-authority firstboot vectors
+          - group: features-6            # 10.1 min
+            features: credentials storage-engines backup-restore time-series collections
+          - group: features-7            # 10.1 min
+            features: shamir-custody identity-rbac trust-anchors run-modes row-locking
+          - group: features-8            # 10.0 min
+            features: sqlite-vfs ceremony secondary-indexes rag rate-limit
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -4408,12 +4410,12 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Integration tests (${{ matrix.feature }})
+      - name: Integration tests (${{ matrix.group }})
         run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
 
       # integration-test downs its own stack; this covers a cancelled job.
       # docker-down-it also sweeps the stale volumes of runs whose runner died.
-      - name: Tear down (${{ matrix.feature }})
+      - name: Tear down (${{ matrix.group }})
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
 
@@ -4542,7 +4544,7 @@ jobs:
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      # #2181: the stack runs the integration image docker-build made (the
+      # #2181: the stack runs the integration image integration-image made (the
       # load step writes IT_IMAGE to GITHUB_ENV); its qrdb-bin service
       # compiles qrdbd and qrdb once from that tree with BUILD_TAGS. No
       # dev-integration image is built here.

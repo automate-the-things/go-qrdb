@@ -874,7 +874,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 		}
 	}
-	// #1860: the integration jobs (one feature per integration-features job,
+	// #1860: the integration jobs (one feature group per integration-features job,
 	// integration-cluster, integration-standalone) start on the image alone;
 	// none waits on a web-tier job, which a web-only pull request runs and
 	// they skip.
