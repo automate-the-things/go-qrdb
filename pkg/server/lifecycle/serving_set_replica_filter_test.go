@@ -45,7 +45,7 @@ func (a lcAdmission) AdmitNode(_ context.Context, _, nodeID string) error {
 // admitting only the policy's admitted nodes, refusing an address with no
 // known node, and unaffected by a later change to the address map.
 func TestServingSetReplicaFilter_FromInfra(t *testing.T) {
-	if _, ok := servingSetReplicaFilter(Infra{}); ok {
+	if _, _, ok := servingSetPlacement(Infra{}); ok {
 		t.Fatal("a filter was built with no ServingPolicies source")
 	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
@@ -64,7 +64,7 @@ func TestServingSetReplicaFilter_FromInfra(t *testing.T) {
 		ServingPolicies:  lcPolicies{"acme": &policy},
 		NodeAdmission:    lcAdmission{refuse: "2"},
 	}
-	filter, ok := servingSetReplicaFilter(infra)
+	filter, _, ok := servingSetPlacement(infra)
 	if !ok {
 		t.Fatal("no filter built with a ServingPolicies source")
 	}

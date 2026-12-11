@@ -16,6 +16,7 @@ package placement
 
 import (
 	"context"
+	"slices"
 	"sort"
 )
 
@@ -122,6 +123,25 @@ func WithReplicaFilter(filter ReplicaFilter) SchedulerOption {
 	}
 }
 
+// ReplicaSpread names the attribute keys a tenant's group must spread its
+// replicas evenly over (go-qrdb#2210) and, for each raft address asked
+// about, its value of every key: values[raftAddr][key]. No keys means the
+// tenant has no spread. An address without a value of a key is an error,
+// which refuses the placement.
+type ReplicaSpread func(tenantID string, raftAddrs []string) (keys []string, values map[string]map[string]string, err error)
+
+// WithReplicaSpread installs the spread the scheduler applies to Place and
+// PlaceAdditional: over the values a spread key takes among the admitted
+// candidates, the group's members per value differ by at most one, or the
+// placement is refused with a *SpreadError. A nil spread is a no-op.
+func WithReplicaSpread(spread ReplicaSpread) SchedulerOption {
+	return func(s *Scheduler) {
+		if spread != nil {
+			s.spread = spread
+		}
+	}
+}
+
 // Scheduler computes a Placement from a snapshot of cluster topology using a
 // load-aware, bounded-load objective with anti-affinity (one voting replica per
 // node). It is safe for concurrent use: it holds only an immutable provider
@@ -130,6 +150,7 @@ type Scheduler struct {
 	topo    TopologyProvider
 	epsilon float64
 	filter  ReplicaFilter
+	spread  ReplicaSpread
 }
 
 // NewScheduler constructs a Scheduler over the given TopologyProvider. The
@@ -200,7 +221,10 @@ func (s *Scheduler) Place(ctx context.Context, req PlaceRequest) (*Placement, er
 		return nil, &InsufficientNodesError{Have: len(candidates), Need: req.RF, Refused: refused}
 	}
 
-	selected := s.selectReplicas(candidates, req.RF)
+	selected, err := s.pick(req.TenantID, nil, candidates, req.RF)
+	if err != nil {
+		return nil, err
+	}
 
 	replicas := make([]Replica, 0, req.RF)
 	for i, n := range selected {
@@ -270,7 +294,14 @@ func (s *Scheduler) PlaceAdditional(ctx context.Context, existing *Placement, ad
 		return nil, &InsufficientNodesError{Have: len(candidates), Need: addCount, Refused: refused}
 	}
 
-	selected := s.selectReplicas(candidates, addCount)
+	members := make([]string, 0, len(existing.Replicas))
+	for _, r := range existing.Replicas {
+		members = append(members, r.RaftAddr)
+	}
+	selected, err := s.pick(existing.TenantID, members, candidates, addCount)
+	if err != nil {
+		return nil, err
+	}
 
 	nextID := MaxReplicaID(existing) + 1
 	newReplicas := make([]Replica, 0, addCount)
@@ -379,6 +410,75 @@ func (s *Scheduler) selectReplicas(candidates []NodeLoad, rf int) []NodeLoad {
 		selected = append(selected, n)
 	}
 	return selected
+}
+
+// pick chooses want replicas from the admitted candidates. With no spread
+// it is selectReplicas. With a spread it takes, in selectReplicas' load
+// order, the candidate whose spread values the group (members, the raft
+// addresses already in it, included) holds fewest of, then refuses the
+// result with a *SpreadError if any key's per-value counts, over the values
+// the candidates and members take, differ by more than one.
+func (s *Scheduler) pick(tenantID string, members []string, candidates []NodeLoad, want int) ([]NodeLoad, error) {
+	if s.spread == nil {
+		return s.selectReplicas(candidates, want), nil
+	}
+	ordered := s.selectReplicas(candidates, len(candidates))
+	addrs := slices.Clone(members)
+	for _, n := range ordered {
+		addrs = append(addrs, n.RaftAddr)
+	}
+	keys, values, err := s.spread(tenantID, addrs)
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return ordered[:want], nil
+	}
+	counts := make(map[string]map[string]int, len(keys))
+	for _, k := range keys {
+		counts[k] = make(map[string]int)
+		for _, a := range addrs {
+			counts[k][values[a][k]] += 0
+		}
+		for _, a := range members {
+			counts[k][values[a][k]]++
+		}
+	}
+	taken := make([]bool, len(ordered))
+	out := make([]NodeLoad, 0, want)
+	for len(out) < want {
+		best, bestScore := -1, 0
+		for i, n := range ordered {
+			if taken[i] {
+				continue
+			}
+			score := 0
+			for _, k := range keys {
+				score += counts[k][values[n.RaftAddr][k]]
+			}
+			if best < 0 || score < bestScore {
+				best, bestScore = i, score
+			}
+		}
+		taken[best] = true
+		out = append(out, ordered[best])
+		for _, k := range keys {
+			counts[k][values[ordered[best].RaftAddr][k]]++
+		}
+	}
+	for _, k := range keys {
+		lo, hi := -1, 0
+		for _, c := range counts[k] {
+			if lo < 0 || c < lo {
+				lo = c
+			}
+			hi = max(hi, c)
+		}
+		if hi-lo > 1 {
+			return nil, &SpreadError{TenantID: tenantID, Key: k, Counts: counts[k]}
+		}
+	}
+	return out, nil
 }
 
 // loadCeiling returns (1+epsilon) times the mean Bytes load across candidates.

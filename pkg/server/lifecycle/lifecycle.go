@@ -1064,7 +1064,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	}
 	// The serving-set filter (go-qrdb#2210) refuses the rebalancer's MOVE
 	// destination as it refuses the scheduler's create and scale picks.
-	servingSetFilter, servingSetOK := servingSetReplicaFilter(infra)
+	servingSetFilter, servingSetSpread, servingSetOK := servingSetPlacement(infra)
 	rebalanceOpts := []service.RebalanceServiceOption{service.WithRebalanceMoveFence(moveFence)}
 	if servingSetOK {
 		rebalanceOpts = append(rebalanceOpts, service.WithRebalanceReplicaFilter(servingSetFilter))
@@ -1275,7 +1275,8 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			}
 		}
 		if servingSetOK {
-			schedOpts = append(schedOpts, placement.WithReplicaFilter(servingSetFilter))
+			schedOpts = append(schedOpts, placement.WithReplicaFilter(servingSetFilter),
+				placement.WithReplicaSpread(servingSetSpread))
 		}
 		if scheduler, serr := placement.NewScheduler(service.NewHostTopologyProvider(infra.Host, n.Rebalance), schedOpts...); serr == nil {
 			placementOpts = []service.DatabaseServiceOption{

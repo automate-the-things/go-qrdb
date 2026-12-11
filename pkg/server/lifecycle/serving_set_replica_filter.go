@@ -20,14 +20,15 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 )
 
-// servingSetReplicaFilter builds the serving-set replica filter
-// (go-qrdb#2210) from the injected policy source and the two seams. It reports
-// false when no policy source is injected: every tenant then places as before.
-// The raft-address map is copied, so a later change to Infra does not change
-// which node an address names.
-func servingSetReplicaFilter(infra Infra) (placement.ReplicaFilter, bool) {
+// servingSetPlacement builds the serving-set replica filter and the spread
+// the scheduler applies with it (go-qrdb#2210) from the injected policy
+// source and the two seams. It reports false when no policy source is
+// injected: every tenant then places as before. The raft-address map is
+// copied, so a later change to Infra does not change which node an address
+// names.
+func servingSetPlacement(infra Infra) (placement.ReplicaFilter, placement.ReplicaSpread, bool) {
 	if infra.ServingPolicies == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	addrs := maps.Clone(infra.RaftAddrToNodeID)
 	nodeOf := func(raftAddr string) (string, bool) {
@@ -35,5 +36,6 @@ func servingSetReplicaFilter(infra Infra) (placement.ReplicaFilter, bool) {
 		return id, ok
 	}
 	set := placement.ServingSet{Attributes: infra.NodeAttributes, Admission: infra.NodeAdmission}
-	return placement.ServingSetFilter(infra.ServingPolicies, set, nodeOf), true
+	return placement.ServingSetFilter(infra.ServingPolicies, set, nodeOf),
+		placement.ServingSetSpread(infra.ServingPolicies, set, nodeOf), true
 }
