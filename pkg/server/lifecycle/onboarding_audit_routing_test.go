@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -96,7 +97,7 @@ func buildOnboardingAuditNodeWithRegistry(t *testing.T) (*lifecycle.Node, audit.
 		onbStrictTenant:  {tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict)},
 		onbInheritTenant: nil,
 	} {
-		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationRaft, opts...); err != nil {
+		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationRaft, append(opts, tenanttest.FirstAdmin())...); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
