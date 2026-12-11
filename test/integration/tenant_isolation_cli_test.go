@@ -762,7 +762,7 @@ func testCrossTenantIAMReadUnderPolicy(t *testing.T, node *multiProtoNode, stric
 				// The target is a prefix tenant: the operator identity-access
 				// gate governs it under a strict floor (ruling 1873 item 7)
 				// and refuses before the cross-read check is reached.
-				if !strings.Contains(out, `isolation policy is "strict"`) || !strings.Contains(out, "operator access to its identity records is refused") {
+				if !strings.Contains(out, "isolation policy is strict") || !strings.Contains(out, "operator access to its identity records is refused") {
 					t.Fatalf("[%s] system admin read %v must be refused by the operator gate for the strict policy, got: %s", proto.name, read.args, out)
 				}
 				if strings.Contains(out, victimRole) || strings.Contains(out, victimEmail) {

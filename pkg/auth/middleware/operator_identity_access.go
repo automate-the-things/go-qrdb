@@ -60,7 +60,7 @@ type OperatorAccessRefusedError struct {
 
 func (e *OperatorAccessRefusedError) Error() string {
 	return "auth/middleware: tenant " + strconv.Quote(e.TenantID) + " isolation policy is " +
-		strconv.Quote(string(e.Policy)) + "; operator access to its identity records is refused"
+		string(e.Policy) + "; operator access to its identity records is refused"
 }
 
 // Unwrap classifies the refusal as an authorization failure.

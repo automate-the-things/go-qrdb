@@ -46,7 +46,7 @@ func TestErrorMessages_NameTheFailure(t *testing.T) {
 		{&FirstInitCertificateMismatchError{TenantID: "acme"}, []string{"acme", "its first admin", "<no peer certificate>"}},
 		{&FirstInitCertificateMismatchError{TenantID: "acme", Username: "alice", PresentedThumbprint: "ff00"}, []string{"its first admin alice", "ff00"}},
 		{&FirstInitNotOnboardedError{TenantID: "acme"}, []string{"acme", "no first admin"}},
-		{&OperatorAccessRefusedError{TenantID: "acme", Policy: tenant.ClusterIsolationPolicy("strict")}, []string{`"acme"`, `"strict"`}},
+		{&OperatorAccessRefusedError{TenantID: "acme", Policy: tenant.ClusterIsolationPolicy("strict")}, []string{`"acme"`, "isolation policy is strict"}},
 		{&OperatorAccessUnresolvedError{TenantID: "acme"}, []string{`"acme"`, "unresolved"}},
 		{&OperatorAccessUnresolvedError{TenantID: "acme", Err: cause}, []string{"store down"}},
 		{&OperatorAccessUnauditedError{TenantID: "acme", Trail: "tenant"}, []string{`"acme"`, "tenant trail"}},
