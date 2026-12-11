@@ -469,9 +469,10 @@ one machine still need distinct `INT_PROJECT` values.
 
 CI runs the self-spawned integration suites (`test/integration`, no
 Docker) as `integration-features` in
-`.github/workflows/ci.yml`: one matrix leg per feature, each carrying its
-literal feature (`feature:` in its `include` entry, which also names the job
-`Integration (<feature>)`, handed to the step as `IT_FEATURES`) and running
+`.github/workflows/ci.yml`: one matrix leg per shard (#2180), each carrying a
+literal `shard:` name, which names the job `Integration (<shard>)` and its
+compose project, and a literal `features:` list, handed to the step as
+`IT_FEATURES`, and running
 `make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1`.
 That target runs `make integration-test IT_FEATURE=<feature>` for each feature
 in the list, one after another, with `make -k` semantics: a failing feature
@@ -520,8 +521,14 @@ The job ran six shards of five to eight features each until the Tenant
 15:39Z order (2026-12-02): a shard paid each leg's setup (the checkout, the
 credential mask, the disk cleanup, the image download and load, and the
 teardown) once, but the run's wall time was its slowest shard, about nine and
-a half minutes plus setup. One leg per feature spends more runner slots on
-setup and makes the job as long as its slowest feature, `barrier-seal`.
+a half minutes plus setup. One leg per feature (#1860) then made the job as
+long as its slowest feature, `barrier-seal`, but spent 114 of a queue run's
+244 integration job-minutes on setup and asked for more jobs than the hosted
+ceiling at five queue groups. Since #2180 a suite of 6 minutes or more is a
+shard of its own, and the short suites share eight shards (`short-1` to
+`short-8`) balanced by size, each under 15 minutes, so the job stays as long
+as `barrier-seal` while the setup is paid once per shard. Every feature still
+runs once per run, in exactly one shard.
 
 `clustering` and `cluster-verification`, the multi-node suites, run in
 `integration-cluster` (#1749), one code-tier leg with the feature legs'
