@@ -3012,6 +3012,9 @@ func TestNewServer_AllOptions(t *testing.T) {
 		// The raft-only families are registered unconditionally; lock has no
 		// option here, so its tools are present and refuse at call time.
 		"lock (base)": lockTools(nil),
+		// Public self-registration is served on every node; with no
+		// registration service it refuses like an invite_only tenant.
+		"registration (base)": registrationTools(nil),
 	}
 
 	// Every tool a wired group defines must be on the server. A group whose
