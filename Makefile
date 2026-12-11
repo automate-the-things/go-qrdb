@@ -407,13 +407,18 @@ build-frontend: build-sdk install-frontend
 	cd cmd/qrdb/frontend && npm run build
 
 # test-typescript installs, typechecks, tests and builds the TypeScript SDK, then runs svelte-check and the mocked Playwright tier.
+# PLAYWRIGHT_SHARD (k/N, CI's test-typescript matrix) runs Playwright's shard k of N alone; the SDK's tsc and
+# vitest and svelte-check run in shard 1 only, every shard building the SDK and the bundle the tier serves.
+# Unset, the target runs all of it.
 PLAYWRIGHT_INSTALL_FLAGS ?= --with-deps
+PLAYWRIGHT_SHARD ?=
+ts-checks = $(if $(PLAYWRIGHT_SHARD),$(filter 1/%,$(PLAYWRIGHT_SHARD)),all)
 .PHONY: test-typescript
 test-typescript: ## TypeScript SDK typecheck, tests and build; desktop frontend svelte-check and mocked Playwright
-	cd sdk/typescript && npm ci && npx tsc --noEmit -p . && npm test && npm run build
-	cd cmd/qrdb/frontend && npm ci && npm run check && npm run build
+	cd sdk/typescript && npm ci && $(if $(ts-checks),npx tsc --noEmit -p . && npm test && )npm run build
+	cd cmd/qrdb/frontend && npm ci && $(if $(ts-checks),npm run check && )npm run build
 	cd cmd/qrdb/frontend && npx playwright install $(PLAYWRIGHT_INSTALL_FLAGS) chromium
-	cd cmd/qrdb/frontend && CI=true npx playwright test --workers=2
+	cd cmd/qrdb/frontend && CI=true npx playwright test --workers=2$(if $(PLAYWRIGHT_SHARD), --shard=$(PLAYWRIGHT_SHARD))
 
 .PHONY: dev-gui
 dev-gui:

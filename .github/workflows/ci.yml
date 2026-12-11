@@ -4731,12 +4731,23 @@ jobs:
   # toolchain_image only as "docker-build ran", which is preflight's
   # verdict `run` (docker-build ran on `run` and `pr-proven`, and this job
   # skipped `pr-proven`).
+  # The mocked Playwright tier (1,501 tests) took 12.7 of the job's 14.3
+  # minutes in one job, so it runs as two Playwright shards, one job each
+  # (PLAYWRIGHT_SHARD, read by `make test-typescript`): every test runs in
+  # exactly one shard, and the SDK's tsc and vitest and svelte-check run in
+  # shard 1 only. A failed shard fails the job's result CI Gate reads.
   test-typescript:
-    name: Test (TypeScript SDK + desktop frontend)
+    name: Test (TypeScript SDK + desktop frontend) (${{ matrix.shard }})
     runs-on: ubuntu-latest
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven; v1.85.0 needs preflight alone
     needs: [preflight]
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    env:
+      PLAYWRIGHT_SHARD: ${{ matrix.shard }}
     steps:
       # No credential is left in the checkout: nothing after it fetches or
       # pushes, and off the hosted runner the workspace outlives the job
