@@ -134,6 +134,7 @@ type Server struct {
 	certProv          cert.CertProvider
 	certEnroll        service.CertEnrollmentServicer
 	invitationSvc     service.InvitationServicer
+	registrationSvc   service.RegistrationServicer
 	onboarding        service.TenantOnboardingServicer
 	collectionSvc     service.CollectionServicer
 	backupSvc         service.BackupServicer
@@ -519,6 +520,12 @@ func WithInvitations(svc service.InvitationServicer) ServerOption {
 	return func(s *Server) { s.invitationSvc = svc }
 }
 
+// WithRegistration configures the account registration service: the
+// public Register verb and the node default TenantGetRegistration reports.
+func WithRegistration(svc service.RegistrationServicer) ServerOption {
+	return func(s *Server) { s.registrationSvc = svc }
+}
+
 // WithTenantOnboarding configures the service behind TenantCreate.
 func WithTenantOnboarding(svc service.TenantOnboardingServicer) ServerOption {
 	return func(s *Server) { s.onboarding = svc }
@@ -829,6 +836,7 @@ func (s *Server) Start() error {
 		certProv:          s.certProv,
 		certEnroll:        s.certEnroll,
 		invitationSvc:     s.invitationSvc,
+		registrationSvc:   s.registrationSvc,
 		onboarding:        s.onboarding,
 		collectionSvc:     s.collectionSvc,
 		backupSvc:         s.backupSvc,
