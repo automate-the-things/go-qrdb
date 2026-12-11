@@ -453,7 +453,8 @@ check-public-proto:
 # Unit tests
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/...
+# ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
+TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
 
 .PHONY: test
 test: test-clusterproof
@@ -486,8 +487,14 @@ UNIT_LEG_vector        := ./pkg/vector/... ./pkg/storage/vector/...
 UNIT_LEG_storage       := ./pkg/util/fsync/... ./pkg/index/... ./pkg/vlog/... ./pkg/audit/... ./pkg/tenant/tenanttest/... \
                           ./pkg/secure/analyzer/... ./pkg/storage/objstore/... ./pkg/sqlitevfs/... ./pkg/rowlock/...
 UNIT_LEG_sdk-transport := ./transport/...
+# sdk/go/node, the slowest package `sdk` ran (523 s of its 673 s step in CI), is split by test name: sdk-cluster
+# takes the clustered-node tests (335 s), sdk-node the rest of the package (187 s); `sdk` keeps the remainder.
+UNIT_LEG_sdk-cluster   := ./node
+UNIT_RUN_sdk-cluster   := ^Test(Clustered|NewClustered|RunningCluster)
+UNIT_LEG_sdk-node      := ./node
+UNIT_SKIP_sdk-node      = $(call unit-skip,sdk-cluster)
 UNIT_ROOT_LEGS := tenant-lifecycle tenant seal-barrier seal server-raft server auth service api-keys vector storage
-UNIT_SDK_LEGS  := sdk-transport
+UNIT_SDK_LEGS  := sdk-transport sdk-cluster sdk-node
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
 # FIPS 140-3 shards (Tenant 12:55Z review of #1902): the FIPS legs test every package the unit legs
@@ -731,6 +738,18 @@ bench-sqlpk:
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdbd ./cmd/qrdbd
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdb ./cmd/qrdb
 	$(GO) run -tags benchmark ./test/performance/sqlpk -qrdbd $(SQLPK_BIN)/qrdbd -qrdb $(SQLPK_BIN)/qrdb $(SQLPK_ARGS)
+
+# Run-modes benchmark: mode standalone against mode raft with one replica, the
+# same binary, flags and disk (docs/run-modes/benchmark.md). RUNMODES_ARGS
+# passes -clients, -runs, -ops, -duration, -work, -out, -workloads or -smoke.
+RUNMODES_TAGS := codec_json raft qrdb_sql qrdb_mysql qrdb_vector
+RUNMODES_BIN  := $(CURDIR)/bin/runmodes
+RUNMODES_ARGS ?=
+
+.PHONY: bench-run-modes
+bench-run-modes:
+	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdbd ./cmd/qrdbd
+	$(GO) run ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -commit "$$(git rev-parse HEAD 2>/dev/null)" $(RUNMODES_ARGS)
 
 # bench-leasekeepalive measures LeaseKeepAlive round-trip latency against a 3-node cluster.
 LEASEKEEPALIVE_ARGS ?=
@@ -1760,23 +1779,49 @@ vet-sdk:
 
 # lint-gates is every repository gate CI's lint job runs beside `make lint`.
 # check-public-releasable is left out: it needs an untracked pattern file, and release-alpha runs it.
-LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
+# check-action-pins runs every test of ./test/buildgates under $(GOTEST); check-integration-feature-coverage,
+# check-no-deprecated-credential-retrieve, check-no-alias-language and check-lean-standalone each run
+# a subset of those tests under the same $(GOTEST), so lint-gates runs them through check-action-pins
+# alone and never twice. CI runs lint-gates in the legs LINT_GATES_LEGS, one job each (ci.yml's
+# lint-gates matrix), split by measured time: `buildgates` is check-action-pins, `analyzer` the
+# secure-analyzer self-test, `gates` the rest.
+LINT_GATES_LEGS       := gates buildgates analyzer
+LINT_GATES_buildgates := check-action-pins
+LINT_GATES_analyzer   := test-secure-analyzer
+LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
 	test-cluster-cpus test-ci-image test-in-toolchain-image \
-	check-action-pins check-integration-feature-coverage \
-	check-no-deprecated-credential-retrieve check-no-alias-language \
-	check-lean-standalone \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
+	gui-coverage-counts test-gui-coverage-counts \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
-	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet test-secure-analyzer vet-sdk lint-sdk
+	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
+LINT_GATES  := $(foreach l,$(LINT_GATES_LEGS),$(LINT_GATES_$(l)))
 LINT_SWEEPS := vet-tags secure-analyzer
 
+# LINT_GATES_LEG names the one leg `make lint-gates` runs; unset, it runs every gate.
+LINT_GATES_LEG ?=
+ifneq ($(LINT_GATES_LEG),)
+ifneq ($(words $(LINT_GATES_LEG))$(filter-out $(LINT_GATES_LEGS),$(LINT_GATES_LEG)),1)
+$(error LINT_GATES_LEG='$(LINT_GATES_LEG)' is not one of the legs: $(LINT_GATES_LEGS))
+endif
+endif
+
 .PHONY: lint-gates
-lint-gates: $(LINT_GATES)
+lint-gates: $(if $(LINT_GATES_LEG),$(LINT_GATES_$(LINT_GATES_LEG)),$(LINT_GATES))
+
+# print-lint-gates-legs prints the legs of lint-gates, the names ci.yml's lint-gates matrix runs.
+.PHONY: print-lint-gates-legs
+print-lint-gates-legs:
+	@printf '%s\n' $(LINT_GATES_LEGS)
+
+# print-lint-gates prints the gates lint-gates runs (of leg LINT_GATES_LEG alone when set), one per line.
+.PHONY: print-lint-gates
+print-lint-gates:
+	@printf '%s\n' $(if $(LINT_GATES_LEG),$(LINT_GATES_$(LINT_GATES_LEG)),$(LINT_GATES))
 
 .PHONY: lint-sweeps
 lint-sweeps: $(LINT_SWEEPS)
@@ -1993,7 +2038,18 @@ vet:
 SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
-TEST_TAGS_SETS := $(LINT_TAGS) $(NOMYSQL_TAGS) $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS) $(NOETCD_TAGS)
+# CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
+# matrix), split by measured time: leg 1 the full set and MySQL off, leg 2
+# PostgreSQL, the SQL family and etcd off plus the codec_cbor run. Every set
+# is in exactly one leg, so the legs together run TEST_TAGS_SETS.
+TEST_TAGS_LEGS   := 1 2
+TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOMYSQL_TAGS)
+TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS) $(NOETCD_TAGS)
+TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
+# TEST_TAGS_LEG names the one leg `make test-tags` runs; unset, it runs every leg.
+TEST_TAGS_LEG ?=
+# TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages.
+TEST_TAGS_CBOR_LEG := 2
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
@@ -2009,11 +2065,23 @@ vet-tags:
 	eval "$${GOMODAUTH:-}"; \
 	GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)"
 
-# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS.
+# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS,
+# or under the rungs of leg TEST_TAGS_LEG alone.
 .PHONY: test-tags
 test-tags:
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_SETS)" "$(TEST_TAGS_PKGS)"
-	$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS)
+	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
+	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)"
+	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
+
+# print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.
+.PHONY: print-test-tags-legs
+print-test-tags-legs:
+	@printf '%s\n' $(TEST_TAGS_LEGS)
+
+# print-test-tags-sets prints the sets test-tags runs (of leg TEST_TAGS_LEG alone when set), one per line.
+.PHONY: print-test-tags-sets
+print-test-tags-sets:
+	@printf '%s\n' $(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))
 
 # print-tag-sets prints the declared combinations, one per line.
 .PHONY: print-tag-sets
@@ -2111,6 +2179,16 @@ changelog-assemble:
 .PHONY: test-changelog-assemble
 test-changelog-assemble:
 	@./scripts/changelog-assemble_test.sh
+
+# The UI coverage matrix's row counts, computed from its Operations table; the
+# matrix stores none, and a stored `Rows: <n>` line fails this target.
+.PHONY: gui-coverage-counts
+gui-coverage-counts:
+	@./scripts/gui-coverage-counts.sh docs/gui/coverage-matrix.md
+
+.PHONY: test-gui-coverage-counts
+test-gui-coverage-counts:
+	@./scripts/gui-coverage-counts_test.sh
 
 # Tests for release-alpha; a published tag is immutable.
 .PHONY: test-release-alpha
