@@ -237,12 +237,17 @@ func producerProblems(job digestJob) []string {
 	}
 	saved, uploaded := map[string]bool{}, map[string]bool{}
 	var pushed bool
-	for _, s := range job.Steps {
+	for i, s := range job.Steps {
 		for _, m := range imageSave.FindAllStringSubmatch(s.Run, -1) {
 			saved[m[1]] = true
 		}
 		if strings.HasPrefix(s.Uses, uploadArtifactAction) {
 			name := s.With["name"]
+			if i > 0 && isUploadRetry(job.Steps[i-1], s) {
+				// uploadRetryProblems judged it with its first attempt.
+				continue
+			}
+			problems = append(problems, uploadRetryProblems(digestProducer, job.Steps, i)...)
 			if s.With["if-no-files-found"] != "error" {
 				problems = append(problems, digestProducer+"'s upload "+strconv.Quote(name)+
 					" does not set if-no-files-found: error: a missing tar would upload nothing and pass")
@@ -735,6 +740,61 @@ func downloadRetryProblems(name string, steps []digestStep, i int) []string {
 	return problems
 }
 
+// isUploadRetry reports whether s is the second attempt of the image upload
+// prev: the upload action, the same artifact name, under prev's failure.
+func isUploadRetry(prev, s digestStep) bool {
+	if prev.ID == "" || !strings.HasPrefix(prev.Uses, uploadArtifactAction) ||
+		!strings.HasPrefix(s.Uses, uploadArtifactAction) || s.With["name"] != prev.With["name"] {
+		return false
+	}
+	terms, _ := condTerms(s.If)
+	return slices.Contains(terms, retryTerm(prev.ID))
+}
+
+// uploadRetryProblems holds #1856: the producer's upload of an image tar is
+// followed by exactly one retry, as each download is (#1593). The first
+// attempt tolerates its failure; the retry runs the same pinned action and
+// inputs plus overwrite: true (a failed first attempt can leave an artifact
+// of that name, which upload-artifact v4+ refuses to upload over), under the
+// first attempt's condition and its failure, and a second failure fails the
+// job.
+func uploadRetryProblems(name string, steps []digestStep, i int) []string {
+	s := steps[i]
+	where := name + "'s upload of " + strconv.Quote(s.With["name"])
+	const why = ": one failed artifact upload would fail the job (#1856)"
+	if s.ID == "" || strings.TrimSpace(s.ContinueOnError) != "true" {
+		return []string{where + " has no id or no continue-on-error: true" + why}
+	}
+	if i+1 >= len(steps) || !isUploadRetry(s, steps[i+1]) {
+		return []string{where + " is not followed by a retry of it under " + strconv.Quote(retryTerm(s.ID)) + why}
+	}
+	r := steps[i+1]
+	var problems []string
+	want := maps.Clone(s.With)
+	if want == nil {
+		want = map[string]string{}
+	}
+	want["overwrite"] = "true"
+	if r.Uses != s.Uses || !maps.Equal(r.With, want) {
+		problems = append(problems, where+"'s retry runs "+strconv.Quote(r.Uses)+" with other inputs; "+
+			"want the first attempt's pinned action and inputs plus overwrite: true")
+	}
+	if strings.TrimSpace(r.ContinueOnError) != "" {
+		problems = append(problems, where+"'s retry sets continue-on-error: a second failure must fail the job")
+	}
+	first, _ := condTerms(s.If)
+	got, _ := condTerms(r.If)
+	wantIf := append(slices.Clone(first), retryTerm(s.ID))
+	slices.Sort(wantIf)
+	got = slices.Clone(got)
+	slices.Sort(got)
+	if !slices.Equal(got, wantIf) {
+		problems = append(problems, where+"'s retry runs under if: "+strconv.Quote(r.If)+"; want the && terms "+
+			strconv.Quote(strings.Join(wantIf, " && "))+": the first attempt's condition and its failure")
+	}
+	return problems
+}
+
 // familyOf returns the image family whose output out is, and whether out is
 // the family's image, its ID or its registry reference.
 func familyOf(out string) (family, kind string, ok bool) {
@@ -1057,18 +1117,40 @@ jobs:
           id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")
           id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
       - name: Upload the toolchain image
+        id: upload_toolchain
+        continue-on-error: true
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image/image.tar
           retention-days: 1
           if-no-files-found: error
+      - name: Upload the toolchain image (retry)
+        if: ${{ steps.upload_toolchain.outcome == 'failure' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: toolchain-image
+          path: ${{ runner.temp }}/toolchain-image/image.tar
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
       - name: Upload the integration image
+        id: upload_it
+        if: ${{ steps.build.outputs.it_image != '' }}
+        continue-on-error: true
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image/image.tar
           if-no-files-found: error
+      - name: Upload the integration image (retry)
+        if: ${{ steps.build.outputs.it_image != '' && steps.upload_it.outcome == 'failure' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          if-no-files-found: error
+          overwrite: true
       - name: Push
         id: push
         if: ${{ env.CI_PUBLISH == 'true' }}
@@ -1414,6 +1496,27 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 		{name: "a retry with other inputs",
 			old: "        if: ${{ steps.download_it.outcome == 'failure' }}\n        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n        with:\n          name: it-image\n          path: ${{ runner.temp }}/it-image\n",
 			new: "        if: ${{ steps.download_it.outcome == 'failure' }}\n        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n        with:\n          name: it-image\n          path: ${{ runner.temp }}/it-image\n          github-token: x\n"},
+		// #1856: every image upload is retried once, over a partial artifact.
+		{name: "an upload without its retry",
+			old: "      - name: Upload the integration image (retry)\n        if: ${{ steps.build.outputs.it_image != '' && steps.upload_it.outcome == 'failure' }}\n",
+			new: "      - name: Upload the integration image (retry)\n        if: ${{ always() }}\n"},
+		{name: "an upload that fails the job",
+			old: "        id: upload_toolchain\n        continue-on-error: true\n",
+			new: "        id: upload_toolchain\n"},
+		{name: "an upload without an id",
+			old: "        id: upload_it\n", new: ""},
+		{name: "an upload retry that drops the first attempt's term",
+			old: "if: ${{ steps.build.outputs.it_image != '' && steps.upload_it.outcome == 'failure' }}",
+			new: "if: ${{ steps.upload_it.outcome == 'failure' }}"},
+		{name: "an upload retry that tolerates its failure",
+			old: "        if: ${{ steps.upload_toolchain.outcome == 'failure' }}\n",
+			new: "        if: ${{ steps.upload_toolchain.outcome == 'failure' }}\n        continue-on-error: true\n"},
+		{name: "an upload retry without overwrite",
+			old: "          if-no-files-found: error\n          overwrite: true\n      - name: Upload the integration image\n",
+			new: "          if-no-files-found: error\n      - name: Upload the integration image\n"},
+		{name: "an upload retry with another path",
+			old: "          path: ${{ runner.temp }}/it-image/image.tar\n          if-no-files-found: error\n          overwrite: true\n",
+			new: "          path: ${{ runner.temp }}/it-image/other.tar\n          if-no-files-found: error\n          overwrite: true\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.Contains(digestFixture, tc.old) {
