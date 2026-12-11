@@ -70,6 +70,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-dek** — the per-tenant DEK keyring — [docs/tenant-dek/](docs/tenant-dek/) — done
 - **hardware-crypto-seams** — every key, signing and encryption need is a composer-supplied seam with a software default — [#912](../../issues/912), [docs/barrier-seal/](docs/barrier-seal/), [docs/key-wrapping/](docs/key-wrapping/), [docs/tenant-dek/](docs/tenant-dek/), [docs/certificate-authority/](docs/certificate-authority/), [docs/clustering/](docs/clustering/), [docs/volume-pools/](docs/volume-pools/), [docs/auth-factors/](docs/auth-factors/), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
 - **identity-rbac** — users, roles, the RBAC PDP — [docs/identity-rbac/](docs/identity-rbac/) — done
+- **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — done
 - **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
@@ -125,6 +126,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **cluster-verification** — the qrdb-3-node-proven gate passes on the three-node cluster; cluster suites green on main — [#668](../../issues/668), [#671](../../issues/671), [#679](../../issues/679), [docs/cluster-verification/](docs/cluster-verification/) — done
 - **fips-140-3** — the FIPS 140-3 job (ci.yml `fips`) green and measured; clusterenroll on the P-256 handshake — [#618](../../issues/618), [#608](../../issues/608), [#20](../../issues/20), [#118](../../issues/118), [docs/seal/fips140-mode.md](docs/seal/fips140-mode.md), [docs/clustering/architecture.md](docs/clustering/architecture.md#member-side-csr-join-key-a-cluster-ca) — done
 - **tenant-delegation** — a tenant-controlled, revocable, audited delegation for an embedder's server-owned work in that tenant: a standing delegation policy, `Node.MintDelegation` and `Node.DelegatedContext`; consumer go-quicbaas #1814 — [#1187](../../issues/1187), [docs/identity-rbac/](docs/identity-rbac/), [docs/certificate-authority/](docs/certificate-authority/) — done
+- **webui-delegation-policies** — tenant detail manages delegation policies — [#1896](../../issues/1896), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **invitation-reissue-supersedes** — re-inviting a pending account supersedes every earlier token in one guarded write (`invite.Store.Reissue`); activation recorded apart from redemption — [#1196](../../issues/1196), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **role-grant-rule** — a grantor may grant only permissions it holds (`*role.GrantExceedsHolderError`) — [#1279](../../issues/1279), [docs/identity-rbac/architecture.md](docs/identity-rbac/architecture.md#the-grant-rule) — done
 - **tenant-barrier-signed-init** — a two-phase signed tenant barrier init for a first admin's key that signs away from the node; consumer go-quicbaas #1814 — [#1213](../../issues/1213), PR [#1402](../../pulls/1402), [docs/multi-tenancy/api.md](docs/multi-tenancy/api.md#signed-barrier-init-a-first-admins-key-that-signs-elsewhere) — done
@@ -146,7 +148,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-delegation-policies** — tenant detail manages delegation policies — [#1896](../../issues/1896), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance`; it never gates a release — [#1708](../../issues/1708) — in progress
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — in progress
@@ -178,7 +179,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **multi-model-databases** — a database as a multi-model container over one storage choice — [docs/databases/](docs/databases/) — open
 - **object-storage-lsm** — the object-storage LSM segment layout — [docs/storage-engines/](docs/storage-engines/) — blocked: pending decision
 - **sqlite-vfs** — go-qrdb as a SQLite backend through a VFS — [docs/sqlite-vfs/](docs/sqlite-vfs/) — open
-- **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — open
 
 ## Dependencies
 

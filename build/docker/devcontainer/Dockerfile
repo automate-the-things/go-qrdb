@@ -132,7 +132,11 @@ FROM base AS integration
 ARG IT_TAGS
 # The Alpine package index checksum, passed by `make docker-build-it`.
 ARG APK_INDEX_SUM
-RUN apk upgrade --no-cache
+# The standalone stack (test/integration/api/docker-compose.yml) bootstraps
+# its servers with curl, jq and openssl.
+RUN set -eu; \
+    apk upgrade --no-cache; \
+    apk add --no-cache curl jq openssl
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
@@ -334,7 +338,7 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # The dev image has no source; the devcontainer bind mount supplies it.
 CMD ["sleep", "infinity"]
 
-# dev-integration: the same toolchain with the code under test baked in.
+# dev-deps: the dev toolchain with the module graph pre-fetched.
 FROM dev AS dev-deps
 
 WORKDIR /workspace/go-qrdb
@@ -352,26 +356,6 @@ RUN --mount=type=secret,id=gomodauth \
     fi; \
     go mod download; \
     (cd sdk/go && go mod download)
-
-
-FROM dev-deps AS dev-integration
-COPY . .
-
-# QRDB_BUILD_TAGS defaults to the Makefile's BUILD_TAGS for builds that bypass make.
-ARG QRDB_BUILD_TAGS="codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded"
-
-# Build the binaries the stack runs, at image build time.
-RUN CGO_ENABLED=1 go build -buildvcs=false \
-      -tags "${QRDB_BUILD_TAGS}" \
-      -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
-      -o /app/build/bin/qrdbd ./cmd/qrdbd \
- && CGO_ENABLED=1 go build -buildvcs=false \
-      -tags "${QRDB_BUILD_TAGS}" \
-      -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
-      -o /app/build/bin/qrdb ./cmd/qrdb
-
-# The suite drives the servers; it does not sit idle.
-CMD ["make", "_integration-test"]
 
 # Stage 1: download the Go distribution.
 FROM ubuntu:24.04 AS gpu-go
