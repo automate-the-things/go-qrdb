@@ -406,18 +406,19 @@ func (d *Database) updateSQL(sqlCfg *SQLConfig) {
 // adoptSettings makes the database's protocol and SQL settings those of its
 // catalog record, which a settings update through another node rewrites
 // without touching this node's entry. An entry already holding them is left
-// as it is, so a lookup that finds nothing changed allocates nothing.
-func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) {
+// as it is, so a lookup that finds nothing changed allocates nothing. It
+// reports whether the etcd setting changed, for the listener to follow it.
+func (d *Database) adoptSettings(protocol ProtocolConfig, sqlCfg *SQLConfig) (etcdChanged bool) {
 	for {
 		old := d.config.Load()
 		if sameProtocol(old.Protocol, protocol) && sameSQL(old.SQL, sqlCfg) {
-			return
+			return false
 		}
 		updated := *old
 		updated.Protocol = protocol
 		updated.SQL = sqlCfg
 		if d.config.CompareAndSwap(old, &updated) {
-			return
+			return !sameEtcd(old.Protocol.Etcd, protocol.Etcd)
 		}
 	}
 }
