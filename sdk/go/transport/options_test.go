@@ -110,7 +110,7 @@ func TestConsistencyLevel_String(t *testing.T) {
 		{ConsistencyStrong, "strong"},
 		{ConsistencyLinearizable, "linearizable"},
 		{ConsistencyEventual, "eventual"},
-		{ConsistencyFollower, "follower"},
+		{ConsistencyFollower, "follower_read"},
 		{ConsistencyLevel(99), "unknown"},
 	}
 	for _, tt := range tests {
@@ -150,7 +150,7 @@ func TestParseConsistencyLevel(t *testing.T) {
 		{"", ConsistencyLinearizable, false},
 		{"eventual", ConsistencyEventual, false},
 		{"stale", ConsistencyEventual, false},
-		{"follower", ConsistencyFollower, false},
+		{"follower_read", ConsistencyFollower, false},
 		{"invalid", 0, true},
 		{"STRONG", 0, true},
 	}

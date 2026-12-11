@@ -30,6 +30,9 @@ const etcdState: MockState = {
     { name: "etcddb", backend: "pebble", status: "open", protocol: { mysql: false, postgresql: false } },
     { name: "vault", backend: "pebble", status: "open", data_dir: "/data/vault", barrier: { enabled: true, mode: "passphrase" } },
   ],
+  // vault's barrier is initialized: a barrier never initialized reports no
+  // strategy (StorageBarrier.Status), and its page offers no seal or unseal.
+  databaseBarrierInitializedAt: { vault: "2026-11-01T00:00:00Z" },
 };
 
 async function openDatabase(page: Page, name: string): Promise<void> {
