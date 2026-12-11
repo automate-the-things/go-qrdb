@@ -40,8 +40,13 @@ import (
 )
 
 func init() {
-	startEtcdServerFn = startEtcd
+	startEtcdServerFn = startEtcdOn
 	stopEtcdServerFn = stopEtcd
+}
+
+// startEtcd is startEtcdOn for a database it resolves itself.
+func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
+	return startEtcdOn(s, tenantID, dbName, nil, cfg)
 }
 
 // startEtcd creates and starts an etcd protocol server for tenantID's
@@ -55,7 +60,12 @@ func init() {
 // nothing else. It refuses to start when that confinement or the node's
 // authentication is unavailable, rather than serve the raw store or an
 // unauthenticated port.
-func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
+//
+// db is the database the caller already resolved, or nil to have it looked
+// up here (GetOwned). A caller holding etcdMu passes it: GetOwned reconciles
+// the database with its catalog record and can notify the etcd observer --
+// applyEtcdConfig, which takes etcdMu -- on this goroutine.
+func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg *database.EtcdConfig) (EtcdProtocolServer, error) {
 	if err := etcd.ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -68,9 +78,12 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 	// The listener serves one tenant's database, so it is looked up as that
 	// tenant's: by name alone it is ambiguous once another tenant holds a
 	// database of the same name.
-	db, err := s.opts.dbManager.GetOwned(dbName, tenantID)
-	if err != nil {
-		return nil, err
+	if db == nil {
+		resolved, err := s.opts.dbManager.GetOwned(dbName, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		db = resolved
 	}
 	owner := tenantid.Normalize(db.TenantID())
 	// The etcd compatibility listener is raft-only (capabilities.Etcd). A
