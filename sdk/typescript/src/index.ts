@@ -343,6 +343,11 @@ export type {
     UnassignRoleRequest,
     PermissionCategory,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
+    RoleReconcileResult,
+    RoleReconcileSkippedTenant,
+    RoleReconcileFailedTenant,
     PermissionInfo,
     PermissionScope,
 

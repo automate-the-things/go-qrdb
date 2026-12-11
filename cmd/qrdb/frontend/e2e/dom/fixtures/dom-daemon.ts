@@ -253,7 +253,7 @@ export async function daemonRequest(
 }
 
 /** A fresh P-256 key (PKCS#8 PEM) and a PKCS#10 CSR for CN=cn over it. */
-function freshKeyAndCSR(cn: string): { keyPem: string; csrPem: string } {
+export function freshKeyAndCSR(cn: string): { keyPem: string; csrPem: string } {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const keyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const dir = mkdtempSync(join(tmpdir(), "qrdb-dom-csr-"));
