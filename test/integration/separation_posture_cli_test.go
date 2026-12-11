@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -235,6 +236,37 @@ func TestSeparationPosture_CLI_StrictRefusesAdmin_PerProtocol(t *testing.T) {
 			}
 			if pt.holdsSO(t, uma) {
 				t.Fatalf("[%s] %s holds the so role after the SO revoked it", proto.name, uma)
+			}
+		})
+	}
+}
+
+// TestSeparationPosture_CLI_StrictTenantAgent_PerProtocol pins row #1877
+// under strict separation: the tenant's Admin assigns the built-in
+// tenant-agent role to an account of its tenant, and the role holds the same
+// grants as in the standard posture.
+func TestSeparationPosture_CLI_StrictTenantAgent_PerProtocol(t *testing.T) {
+	t.Parallel()
+	n := startStrictSeparationNode(t)
+	want := make([]string, 0, len(permission.RolePermissions(permission.RoleTenantAgent)))
+	for _, p := range permission.RolePermissions(permission.RoleTenantAgent) {
+		want = append(want, string(p))
+	}
+	for _, proto := range multiProtocols {
+		t.Run(proto.name, func(t *testing.T) {
+			pt := createPostureTenant(t, n, proto, "spa", false)
+			agentRole := role.SystemRoleID(pt.id, role.RoleNameTenantAgent)
+
+			if got := runRoleCLI(t, n, proto, pt.adminConn, "get", agentRole); !stringSliceEqualUnordered(got.Permissions, want) {
+				t.Fatalf("[%s] strict separation: tenant-agent permissions = %v, want %v", proto.name, got.Permissions, want)
+			}
+
+			agent := pt.createUser(t, pt.id+"-agent")
+			if out, err := runQRDB(t, pt.cli, pt.adminConn, "roles", "assign", "--user", agent, "--role", agentRole); err != nil {
+				t.Fatalf("[%s] strict separation: the Admin assigning tenant-agent: %v\noutput: %s", proto.name, err, out)
+			}
+			if ids := userRoleIDs(t, proto, n, pt.adminConn, agent); !stringSliceContains(ids, agentRole) {
+				t.Fatalf("[%s] strict separation: account %s roles = %v, want %s", proto.name, agent, ids, agentRole)
 			}
 		})
 	}
