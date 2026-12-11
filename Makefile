@@ -2403,9 +2403,7 @@ REQUIRE_BUILDX = @docker buildx version >/dev/null 2>&1 || { echo "docker buildx
 # under ci.slice; that driver keeps a result in its cache alone unless --load
 # is given. With BUILDX_BUILDER unset, the daemon's default builder builds.
 # `docker compose` builds follow BUILDX_BUILDER as well and always load.
-# Every devcontainer image carries its layer cache inline (--cache-to type=inline): its config records
-# which build step made each layer, so a later build can take those layers from it (IT_CACHE_FROM).
-DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load --cache-to type=inline \
+DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
 	--secret id=gomodauth,env=GOMODAUTH \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
@@ -2464,14 +2462,6 @@ docker-build-toolchain:
 		scripts/ci-image.sh registry-push '$(TOOLCHAIN_IMAGE)'; \
 	fi
 
-# IT_CACHE_FROM: the integration stage is FROM base, the stage the toolchain image is built on, and
-# docker-build-toolchain runs first and leaves TOOLCHAIN_IMAGE on the daemon, built here or pulled from
-# the registry cache. Read as cache, its inline layer cache gives the default builder base's layers, so
-# only the integration layers build; a toolchain image without that cache, or none on the daemon, is a
-# cache miss and base builds as before. A docker-container BUILDX_BUILDER sees no daemon image and keeps
-# its own cache, so it is given none.
-IT_CACHE_FROM = $(if $(BUILDX_BUILDER),,$$(docker image inspect '$(TOOLCHAIN_IMAGE)' >/dev/null 2>&1 && printf -- '--cache-from=%s' '$(TOOLCHAIN_IMAGE)'))
-
 # docker-build-it builds the integration image only when the daemon does not already hold IT_IMAGE.
 docker-build-it:
 	$(REQUIRE_BUILDX)
@@ -2487,7 +2477,7 @@ docker-build-it:
 	else \
 		$(stage-gomodauth) \
 		$(DEVCONTAINER_BUILD) $(if $(IT_IIDFILE),--iidfile '$(IT_IIDFILE)' -t "$$rtag") \
-			--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' $(IT_CACHE_FROM) \
+			--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
 			--target integration -t $(IT_IMAGE) . $(call concurrent-load,$(IT_IMAGE),$(IT_IIDFILE)); \
 		$(if $(IT_IIDFILE),scripts/ci-image.sh pin '$(IT_IMAGE)' '$(IT_IIDFILE)' >/dev/null || exit 1;) \
 		scripts/ci-image.sh registry-push '$(IT_IMAGE)'; \
