@@ -7405,6 +7405,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/statemachine.WithMVCCStore	var func(ms gith
 github.com/jeremyhahn/go-qrdb/sdk/go/statemachine.WithSMLogger	var func(logger *log/slog.Logger) github.com/jeremyhahn/go-qrdb/pkg/statemachine.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/statemachine.WithTimeSeriesStore	var func(ts github.com/jeremyhahn/go-qrdb/pkg/statemachine.TimeSeriesStore) github.com/jeremyhahn/go-qrdb/pkg/statemachine.Option
 github.com/jeremyhahn/go-qrdb/sdk/go/statemachine.WithWatchManager	var func(wm github.com/jeremyhahn/go-qrdb/pkg/statemachine.WatchManager) github.com/jeremyhahn/go-qrdb/pkg/statemachine.Option
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.CheckObjStoreProvider	var func(provider string, settings map[string]string, opts ...github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.Option) error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.DefaultPebbleConfig	var func(dataDir string) *github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.EncryptedPebbleConfig	func(dataDir string, barrier *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier) *github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.Config
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ErrInvalidObjStoreProviderRegistration	var error
@@ -7442,6 +7443,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/storage.NewMemoryStorage	var func() *github
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.NewObjStoreStorage	var func(provider string, settings map[string]string, opts ...github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.Option) (*github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.Engine, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.NewPebbleStorage	var func(config *github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.Config, opts ...github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.Option) (*github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.PebbleStorage, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.NewPebbleStorageFromDB	var func(db *github.com/cockroachdb/pebble/v2.DB, syncWrites bool, opts ...github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.Option) *github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.PebbleStorage
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreArchiveTierUnsupportedError	type = github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.ArchiveTierUnsupportedError
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreArchiveTierUnsupportedError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreArchiveTierUnsupportedError.Provider	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreCredential	type = github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.Credential
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreCredentialFileError	type = github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.CredentialFileError
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreCredentialFileError.Credential	field github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.Credential
@@ -7490,9 +7494,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreOption	type = github.com/je
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderCredentials	type = github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.ProviderCredentials
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderCredentials.Key	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderCredentials.Secret	field bool
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderInfo	type = github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.ProviderInfo
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderInfo.Credentials	field github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.ProviderCredentials
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderInfo.Name	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderInfo.Registered	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderRegisteredError	type = github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.ProviderRegisteredError
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderRegisteredError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviderRegisteredError.Provider	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreProviders	var func() []github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.ProviderInfo
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreUnsupportedProviderError	type = github.com/jeremyhahn/go-qrdb/pkg/storage/objstore.UnsupportedProviderError
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreUnsupportedProviderError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreUnsupportedProviderError.Provider	field string
