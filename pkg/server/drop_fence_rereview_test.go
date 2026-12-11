@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/volume"
 )
@@ -186,7 +187,7 @@ func TestRaftBackendFactory_ColdDedicatedDatabaseIsDroppable(t *testing.T) {
 	mgr.SetKeyspaceReclaimer(reclaim)
 	dbSvc := service.NewDatabaseService(mgr, service.WithEntitlementChecker(tenants), service.WithTenantInfoLookup(tenants))
 
-	if _, err := tenants.CreateTenant(ctx, "rt", "rt", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(false)); err != nil {
+	if _, err := tenants.CreateTenant(ctx, "rt", "rt", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(false), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := reg.InitializeTenant(ctx, "rt", seal.Credentials{}); err != nil {

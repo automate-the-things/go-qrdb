@@ -260,7 +260,10 @@ qrdb uses a **per-node-independent key model** (not a shared cluster-wide DEK):
   root key; the receiver refuses every envelope at its mode dispatch until verifier delivery is
   built) over the cluster mTLS control plane, with HPKE encryption to bind the payload to the recipient
   node's certificate. `pkg/clusterkeys/` handles node-identity authentication — chain validity, the
-  node SPIFFE SAN, the placement gate, and **certificate revocation**, on the receiving\n  side (no node sends envelopes yet). Revocation is checked separately because the other three are all satisfied by a
+  node SPIFFE SAN, the placement gate, and **certificate revocation**, on both the receiving and the
+  sending side. It does not authenticate the recipient by measured state: a deployment that requires
+  attestation uses a `KeyRef` strategy whose key is released on evidence, and the SPEC row
+  serving-set-placement refuses this delivery for a tenant whose placement policy requires attestation. Revocation is checked separately because the other three are all satisfied by a
   revoked certificate: without it, a node whose certificate an operator has withdrawn keeps taking
   part in the key plane. See
   [certificate-authority → Where revocation is enforced](../certificate-authority/architecture.md#where-revocation-is-enforced)
@@ -983,7 +986,9 @@ so the choice is auditable.
 **Shared tenants have no keys of their own.** The shared Raft group is one
 more tenant with its own barrier, which the platform manages. A shared
 (`prefix`) tenant's data is therefore readable by the platform; a tenant that
-needs confidentiality from the platform chooses an isolated type.
+needs confidentiality from the platform chooses an isolated type. The SPEC row
+tenant-isolated-by-default removes the shared type: every tenant then has keys
+of its own.
 
 **The serving set** is the tenant's replica count: a tenant quota the system
 owner or a system admin sets through the existing quota and entitlement

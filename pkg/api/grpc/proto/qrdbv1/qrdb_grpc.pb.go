@@ -191,6 +191,7 @@ const (
 	QRDBService_ListCerts_FullMethodName                          = "/qrdb.v1.QRDBService/ListCerts"
 	QRDBService_InviteUser_FullMethodName                         = "/qrdb.v1.QRDBService/InviteUser"
 	QRDBService_RedeemInvitation_FullMethodName                   = "/qrdb.v1.QRDBService/RedeemInvitation"
+	QRDBService_Register_FullMethodName                           = "/qrdb.v1.QRDBService/Register"
 	QRDBService_CreateCollection_FullMethodName                   = "/qrdb.v1.QRDBService/CreateCollection"
 	QRDBService_GetCollectionInfo_FullMethodName                  = "/qrdb.v1.QRDBService/GetCollectionInfo"
 	QRDBService_ListCollections_FullMethodName                    = "/qrdb.v1.QRDBService/ListCollections"
@@ -246,6 +247,8 @@ const (
 	QRDBService_TenantDelete_FullMethodName                       = "/qrdb.v1.QRDBService/TenantDelete"
 	QRDBService_TenantUpdateQuotas_FullMethodName                 = "/qrdb.v1.QRDBService/TenantUpdateQuotas"
 	QRDBService_TenantUpdateEntitlements_FullMethodName           = "/qrdb.v1.QRDBService/TenantUpdateEntitlements"
+	QRDBService_TenantSetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantSetRegistration"
+	QRDBService_TenantGetRegistration_FullMethodName              = "/qrdb.v1.QRDBService/TenantGetRegistration"
 	QRDBService_TenantListDeleted_FullMethodName                  = "/qrdb.v1.QRDBService/TenantListDeleted"
 	QRDBService_TenantReconcileDeleted_FullMethodName             = "/qrdb.v1.QRDBService/TenantReconcileDeleted"
 	QRDBService_VolumePoolList_FullMethodName                     = "/qrdb.v1.QRDBService/VolumePoolList"
@@ -756,6 +759,10 @@ type QRDBServiceClient interface {
 	// (TestGRPCPermissions_EveryMethodMapped) accounts for this RPC rather
 	// than treating it the same as a forgotten annotation.
 	RedeemInvitation(ctx context.Context, in *RedeemInvitationRequest, opts ...grpc.CallOption) (*EnrolledCertResponse, error)
+	// Register is PUBLIC: a caller with no account asks for one in an open
+	// tenant. RegistrationService enforces the tenant's registration mode;
+	// an invite_only, unknown or inactive tenant refuses with one error.
+	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
 	// CreateCollection creates a new document collection in a database.
 	CreateCollection(ctx context.Context, in *CreateCollectionRequest, opts ...grpc.CallOption) (*CollectionInfoResponse, error)
 	// GetCollectionInfo returns metadata about a specific collection.
@@ -893,6 +900,13 @@ type QRDBServiceClient interface {
 	TenantUpdateQuotas(ctx context.Context, in *TenantUpdateQuotasRequest, opts ...grpc.CallOption) (*TenantResponse, error)
 	// TenantUpdateEntitlements sets the feature entitlements for a tenant.
 	TenantUpdateEntitlements(ctx context.Context, in *TenantUpdateEntitlementsRequest, opts ...grpc.CallOption) (*TenantResponse, error)
+	// TenantSetRegistration sets a tenant's account registration mode:
+	// invite_only, open, or inherit (follow auth.registration_mode). A
+	// tenant Admin may set its own tenant; the system tenant is never open.
+	TenantSetRegistration(ctx context.Context, in *TenantSetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error)
+	// TenantGetRegistration reports a tenant's own registration mode and
+	// the effective mode Register enforces.
+	TenantGetRegistration(ctx context.Context, in *TenantGetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error)
 	// TenantListDeleted pages through retired tenant ids with their deletion
 	// records, in ascending id order. A deleted tenant id is retired
 	// permanently; this is how an operator enumerates which ids can never be
@@ -2668,6 +2682,16 @@ func (c *qRDBServiceClient) RedeemInvitation(ctx context.Context, in *RedeemInvi
 	return out, nil
 }
 
+func (c *qRDBServiceClient) Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterResponse)
+	err := c.cc.Invoke(ctx, QRDBService_Register_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) CreateCollection(ctx context.Context, in *CreateCollectionRequest, opts ...grpc.CallOption) (*CollectionInfoResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CollectionInfoResponse)
@@ -3212,6 +3236,26 @@ func (c *qRDBServiceClient) TenantUpdateEntitlements(ctx context.Context, in *Te
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TenantResponse)
 	err := c.cc.Invoke(ctx, QRDBService_TenantUpdateEntitlements_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantSetRegistration(ctx context.Context, in *TenantSetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantRegistrationResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantSetRegistration_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) TenantGetRegistration(ctx context.Context, in *TenantGetRegistrationRequest, opts ...grpc.CallOption) (*TenantRegistrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantRegistrationResponse)
+	err := c.cc.Invoke(ctx, QRDBService_TenantGetRegistration_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4329,6 +4373,10 @@ type QRDBServiceServer interface {
 	// (TestGRPCPermissions_EveryMethodMapped) accounts for this RPC rather
 	// than treating it the same as a forgotten annotation.
 	RedeemInvitation(context.Context, *RedeemInvitationRequest) (*EnrolledCertResponse, error)
+	// Register is PUBLIC: a caller with no account asks for one in an open
+	// tenant. RegistrationService enforces the tenant's registration mode;
+	// an invite_only, unknown or inactive tenant refuses with one error.
+	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
 	// CreateCollection creates a new document collection in a database.
 	CreateCollection(context.Context, *CreateCollectionRequest) (*CollectionInfoResponse, error)
 	// GetCollectionInfo returns metadata about a specific collection.
@@ -4466,6 +4514,13 @@ type QRDBServiceServer interface {
 	TenantUpdateQuotas(context.Context, *TenantUpdateQuotasRequest) (*TenantResponse, error)
 	// TenantUpdateEntitlements sets the feature entitlements for a tenant.
 	TenantUpdateEntitlements(context.Context, *TenantUpdateEntitlementsRequest) (*TenantResponse, error)
+	// TenantSetRegistration sets a tenant's account registration mode:
+	// invite_only, open, or inherit (follow auth.registration_mode). A
+	// tenant Admin may set its own tenant; the system tenant is never open.
+	TenantSetRegistration(context.Context, *TenantSetRegistrationRequest) (*TenantRegistrationResponse, error)
+	// TenantGetRegistration reports a tenant's own registration mode and
+	// the effective mode Register enforces.
+	TenantGetRegistration(context.Context, *TenantGetRegistrationRequest) (*TenantRegistrationResponse, error)
 	// TenantListDeleted pages through retired tenant ids with their deletion
 	// records, in ascending id order. A deleted tenant id is retired
 	// permanently; this is how an operator enumerates which ids can never be
@@ -5133,6 +5188,9 @@ func (UnimplementedQRDBServiceServer) InviteUser(context.Context, *InviteUserReq
 func (UnimplementedQRDBServiceServer) RedeemInvitation(context.Context, *RedeemInvitationRequest) (*EnrolledCertResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RedeemInvitation not implemented")
 }
+func (UnimplementedQRDBServiceServer) Register(context.Context, *RegisterRequest) (*RegisterResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Register not implemented")
+}
 func (UnimplementedQRDBServiceServer) CreateCollection(context.Context, *CreateCollectionRequest) (*CollectionInfoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateCollection not implemented")
 }
@@ -5297,6 +5355,12 @@ func (UnimplementedQRDBServiceServer) TenantUpdateQuotas(context.Context, *Tenan
 }
 func (UnimplementedQRDBServiceServer) TenantUpdateEntitlements(context.Context, *TenantUpdateEntitlementsRequest) (*TenantResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantUpdateEntitlements not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantSetRegistration(context.Context, *TenantSetRegistrationRequest) (*TenantRegistrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantSetRegistration not implemented")
+}
+func (UnimplementedQRDBServiceServer) TenantGetRegistration(context.Context, *TenantGetRegistrationRequest) (*TenantRegistrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TenantGetRegistration not implemented")
 }
 func (UnimplementedQRDBServiceServer) TenantListDeleted(context.Context, *TenantListDeletedRequest) (*TenantListDeletedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TenantListDeleted not implemented")
@@ -8339,6 +8403,24 @@ func _QRDBService_RedeemInvitation_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_Register_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).Register(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_Register_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).Register(ctx, req.(*RegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_CreateCollection_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateCollectionRequest)
 	if err := dec(in); err != nil {
@@ -9325,6 +9407,42 @@ func _QRDBService_TenantUpdateEntitlements_Handler(srv interface{}, ctx context.
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).TenantUpdateEntitlements(ctx, req.(*TenantUpdateEntitlementsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantSetRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantSetRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantSetRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantSetRegistration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantSetRegistration(ctx, req.(*TenantSetRegistrationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_TenantGetRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantGetRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).TenantGetRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_TenantGetRegistration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).TenantGetRegistration(ctx, req.(*TenantGetRegistrationRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -11167,6 +11285,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QRDBService_RedeemInvitation_Handler,
 		},
 		{
+			MethodName: "Register",
+			Handler:    _QRDBService_Register_Handler,
+		},
+		{
 			MethodName: "CreateCollection",
 			Handler:    _QRDBService_CreateCollection_Handler,
 		},
@@ -11385,6 +11507,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TenantUpdateEntitlements",
 			Handler:    _QRDBService_TenantUpdateEntitlements_Handler,
+		},
+		{
+			MethodName: "TenantSetRegistration",
+			Handler:    _QRDBService_TenantSetRegistration_Handler,
+		},
+		{
+			MethodName: "TenantGetRegistration",
+			Handler:    _QRDBService_TenantGetRegistration_Handler,
 		},
 		{
 			MethodName: "TenantListDeleted",

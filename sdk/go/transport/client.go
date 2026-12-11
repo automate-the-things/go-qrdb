@@ -1016,6 +1016,13 @@ type InvitationClient interface {
 	// is activated with the binding in the same operation. No Connect is
 	// required first: an unconnected client dials for this one call.
 	RedeemInvitation(ctx context.Context, req *RedeemInvitationRequest) (*EnrolledCert, error)
+
+	// Register is UNAUTHENTICATED: a caller with no account asks for one in
+	// an open tenant, presenting a CSR for their own key (or a
+	// bring-your-own certificate over it). The tenant's registration mode
+	// decides; an invite_only, unknown or inactive tenant refuses with one
+	// indistinguishable error. No Connect is required first.
+	Register(ctx context.Context, req *RegisterRequest) (*RegisterResult, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -1321,6 +1328,16 @@ type TenantClient interface {
 	// *feature.NotActiveError and nothing changes; an unknown policy is
 	// refused with *tenant.InvalidIsolationPolicyError.
 	SetClusterIsolationPolicy(ctx context.Context, policy string) (string, error)
+
+	// SetTenantRegistration sets a tenant's account registration mode:
+	// invite_only, open, or inherit (follow the node default). It needs
+	// tenants:set_registration on the target; the system tenant is always
+	// invite_only.
+	SetTenantRegistration(ctx context.Context, req *SetTenantRegistrationRequest) (*TenantRegistration, error)
+
+	// GetTenantRegistration reads a tenant's own registration mode and the
+	// effective mode Register enforces (tenants:read on the target).
+	GetTenantRegistration(ctx context.Context, tenantID string) (*TenantRegistration, error)
 
 	// AddTrustAnchors registers CA certificates as trust anchors of
 	// req.TenantID, which must be the caller's own tenant: certificates

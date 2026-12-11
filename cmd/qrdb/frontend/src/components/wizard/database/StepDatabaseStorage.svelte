@@ -18,6 +18,7 @@
   import { Button, Field, StatusDot, TextInput } from "../../ui/index.ts";
   import { dbWizardStore } from "$stores/database-wizard.svelte.ts";
   import type { StorageBackend } from "$stores/database-wizard.svelte.ts";
+  import { isMultiNodeServer } from "$stores/connection-manager.svelte.ts";
 
   let { onNext, onBack }: { onNext: () => void; onBack: () => void } =
     $props();
@@ -51,10 +52,29 @@
         "Production-grade LSM storage engine. Optimized for write-heavy workloads with automatic compaction.",
       badge: "Recommended",
     },
-  ] as const;
+  ];
+
+  // The raft backend makes the database a replicated Raft group; the server
+  // refuses it on a standalone node, so it is offered on a raft server only.
+  const raftBackend: BackendOption = {
+    id: "raft",
+    label: "Raft",
+    description:
+      "Replicated Raft group on this cluster. Required for the etcd protocol and for replicas.",
+    badge: null,
+  };
+
+  let isRaft = $derived(isMultiNodeServer() || dbWizardStore.serverMode === "raft");
+  let options = $derived(isRaft ? [...backends, raftBackend] : backends);
+
+  /** Only the local stores take a data directory of their own. */
+  let takesDataDir = $derived(dbWizardStore.backend === "file" || dbWizardStore.backend === "pebble");
 
   function selectBackend(backend: StorageBackend): void {
     dbWizardStore.backend = backend;
+    if (backend === "raft" || backend === "memory") {
+      dbWizardStore.dataDir = "";
+    }
   }
 
   function handleNext(): void {
@@ -69,7 +89,7 @@
   </div>
 
   <div class="grid w-full max-w-2xl grid-cols-1 gap-3">
-    {#each backends as option (option.id)}
+    {#each options as option (option.id)}
       <label
         class="flex cursor-pointer items-center gap-4 rounded-lg border-2 bg-felt px-4 py-4 transition-colors hover:bg-basalt"
         class:border-verdigris={dbWizardStore.backend === option.id}
@@ -97,7 +117,7 @@
   </div>
 
   <!-- Data directory (file / pebble only) -->
-  {#if dbWizardStore.backend !== "memory"}
+  {#if takesDataDir}
     <div class="w-full max-w-2xl">
       <Field label="Data directory" id="data-dir-input" hint="Leave empty for the default location.">
         {#snippet control(a)}<TextInput {...a} mono placeholder="~/.config/qrdb/data" bind:value={dbWizardStore.dataDir} />{/snippet}

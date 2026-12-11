@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -180,7 +181,7 @@ func TestBuildServices_StandaloneBarrierTenantsAuditIsWrittenToTheSystemShard(t 
 	t.Cleanup(func() { _ = host.Close() })
 	node, registry := buildRoutedIAMNodeOn(t, host)
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "vault", "Vault", tenant.IsolationBarrier); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "vault", "Vault", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(barrier): %v", err)
 	}
 	if err := registry.InitializeTenant(ctx, "vault", seal.Credentials{}); err != nil {
@@ -235,7 +236,7 @@ func TestBuildServices_StandaloneAuditSwitchKeepsTheChainContinuous(t *testing.T
 	t.Cleanup(func() { _ = host.Close() })
 	node, registry := buildRoutedIAMNodeOn(t, host)
 	ctx := context.Background()
-	if _, err := node.Tenant.CreateTenant(ctx, "vault", "Vault", tenant.IsolationBarrier); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "vault", "Vault", tenant.IsolationBarrier, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(barrier): %v", err)
 	}
 	if err := registry.InitializeTenant(ctx, "vault", seal.Credentials{}); err != nil {

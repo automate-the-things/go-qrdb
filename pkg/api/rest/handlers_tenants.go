@@ -476,6 +476,18 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 			s.handleTenantBarrierOfficerList(w, r, id)
 			return
 		}
+		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
+			s.handleGetTenantRegistration(w, r, id)
+			return
+		}
+	}
+
+	// PUT /v1/tenants/{id}/registration.
+	if r.Method == http.MethodPut {
+		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
+			s.handleSetTenantRegistration(w, r, id)
+			return
+		}
 	}
 
 	// POST sub-paths.
@@ -879,6 +891,55 @@ func (s *Server) handleSetTenantEntitlements(w http.ResponseWriter, r *http.Requ
 	}
 
 	writeJSON(w, tenantToResponse(info))
+}
+
+// setTenantRegistrationRequest is the JSON payload for
+// PUT /v1/tenants/{id}/registration.
+type setTenantRegistrationRequest struct {
+	// Mode is invite_only, open, or inherit.
+	Mode string `json:"mode"`
+}
+
+// handleSetTenantRegistration handles PUT /v1/tenants/{id}/registration --
+// sets the tenant's account registration mode through the guarded tenant
+// update (tenants:set_registration on the target).
+func (s *Server) handleSetTenantRegistration(w http.ResponseWriter, r *http.Request, id string) {
+	var req setTenantRegistrationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	if req.Mode == "" {
+		writeErrorJSON(w, http.StatusBadRequest, &MissingParameterError{Param: "mode"})
+		return
+	}
+	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(req.Mode)}
+	ctx := r.Context()
+	if !s.authorizeTenantUpdate(ctx, w, id, patch) {
+		return
+	}
+	info, err := s.tenantSvc.UpdateTenant(ctx, id, patch)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
+}
+
+// handleGetTenantRegistration handles GET /v1/tenants/{id}/registration --
+// the tenant's own registration mode and the effective mode Register
+// enforces (tenants:read on the target).
+func (s *Server) handleGetTenantRegistration(w http.ResponseWriter, r *http.Request, id string) {
+	ctx := r.Context()
+	if !s.authorizeTenantTarget(ctx, w, id, permission.TenantsRead) {
+		return
+	}
+	info, err := s.tenantSvc.GetTenant(ctx, id)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration)))
 }
 
 // authorizeTenantBarrierOp enforces the tenant-scoped authorization gate for

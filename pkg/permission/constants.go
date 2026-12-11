@@ -814,6 +814,14 @@ const (
 	// TenantsList grants access to list tenants.
 	TenantsList Permission = "tenants:list"
 
+	// TenantsSetRegistration grants access to set a tenant's account
+	// registration mode (invite_only, open or inherit the node default).
+	// It is separate from TenantsUpdate so ABAC policy and audit can name
+	// the act of opening sign-up. ScopeSelf: a tenant's own Admin may set
+	// its own tenant; TenantsSetRegistrationCross reaches another tenant.
+	// Reads of the mode use TenantsRead.
+	TenantsSetRegistration Permission = "tenants:set_registration"
+
 	// TenantsSetIsolation grants access to change a tenant's data-isolation
 	// mode. This is a privileged provisioning operation distinct from generic
 	// TenantsUpdate (display-name changes), because the isolation tier governs
@@ -1342,9 +1350,11 @@ var categories = []Category{
 		Permissions: []Permission{
 			TenantsCreate, TenantsRead, TenantsUpdate, TenantsDelete, TenantsList,
 			TenantsSetIsolation, TenantsSetEntitlements, TenantsSetQuotas, TenantsSetStatus,
+			TenantsSetRegistration,
 			TenantsListCross, TenantsCreateCross, TenantsApprove,
 			TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
 			UsersReadTenant, UsersWriteTenant, RolesReadTenant, RolesWriteTenant,
+			TenantsSetRegistrationCross,
 			TenantsListDeleted, TenantsReconcileDeleted,
 			TenantBarrierInit, TenantBarrierUnseal, TenantBarrierSeal, TenantBarrierStatus,
 			TenantBarrierOfficerRegister, TenantBarrierOfficerList,

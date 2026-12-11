@@ -61,7 +61,9 @@ func (m *AuthMiddleware) AuthorizeTenantUpdate(ctx context.Context, tenantID str
 	// permissions that decide on their own without needing the self-scope
 	// permission alongside them. A tenant admin holds tenants:update on its
 	// own tenant, so neither may ride the baseline.
-	if patch.Name != "" || patch.Description != nil || patch.Metadata != nil || patch.IsolationPolicy != "" || (patch.IsolationType == "" && patch.Status == nil) {
+	// A registration-mode change needs tenants:set_registration (self-scoped:
+	// a tenant admin holds it on its own tenant), never the baseline alone.
+	if patch.Name != "" || patch.Description != nil || patch.Metadata != nil || patch.IsolationPolicy != "" || (patch.IsolationType == "" && patch.Status == nil && patch.RegistrationMode == "") {
 		if err := m.AuthorizeTenantTarget(ctx, tenantID, permission.TenantsUpdate); err != nil {
 			return err
 		}
@@ -73,6 +75,11 @@ func (m *AuthMiddleware) AuthorizeTenantUpdate(ctx context.Context, tenantID str
 	}
 	if patch.Status != nil {
 		if err := m.AuthorizeTenantTarget(ctx, tenantID, permission.TenantsSetStatus); err != nil {
+			return err
+		}
+	}
+	if patch.RegistrationMode != "" {
+		if err := m.AuthorizeTenantTarget(ctx, tenantID, permission.TenantsSetRegistration); err != nil {
 			return err
 		}
 	}

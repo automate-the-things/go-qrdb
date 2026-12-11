@@ -188,7 +188,7 @@ func getRawClusterIsolationPolicy(ctx context.Context, backend clusterPolicyGett
 // against a concurrent setter is reported as *IsolationPolicyChangeError,
 // identically to a disallowed transition: the store is unchanged either way,
 // and the caller re-reads to see what won.
-func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend, next ClusterIsolationPolicy) error {
+func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend, gate isolationFloorGate, next ClusterIsolationPolicy) error {
 	if !next.Valid() {
 		return &InvalidIsolationPolicyError{Value: string(next)}
 	}
@@ -201,6 +201,12 @@ func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend
 	}
 	if !clusterIsolationTransitionAllowed(current, next) {
 		return &IsolationPolicyChangeError{From: string(current), To: string(next)}
+	}
+	// The gate sits after every check that refuses for good, so an invalid
+	// value or a loosening is refused as such whatever the gate says, and
+	// before the first write: a closed gate writes nothing.
+	if err := gate.isolationFloorOpen(); err != nil {
+		return err
 	}
 	// A strict floor written under a tightening is fenced on its marker.
 	var expected []byte
@@ -287,10 +293,10 @@ func (s *TenantService) SetClusterIsolationPolicy(ctx context.Context, next Clus
 		return err
 	}
 	if current == next {
-		return setClusterIsolationPolicy(ctx, backend, next)
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
 	}
 	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
-		return setClusterIsolationPolicy(ctx, backend, next)
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
 	})
 }
 
@@ -318,10 +324,10 @@ func (s *kvTenantService) SetClusterIsolationPolicy(ctx context.Context, next Cl
 		return err
 	}
 	if current == next {
-		return setClusterIsolationPolicy(ctx, backend, next)
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
 	}
 	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
-		return setClusterIsolationPolicy(ctx, backend, next)
+		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
 	})
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -80,14 +81,14 @@ func buildStrictCANode(t *testing.T) *lifecycle.Node {
 		strictCATenant:  {tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict)},
 		inheritCATenant: nil,
 	} {
-		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationRaft, opts...); err != nil {
+		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationRaft, append(opts, tenanttest.FirstAdmin())...); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
 			t.Fatalf("InitializeTenant(%s): %v", id, err)
 		}
 	}
-	if _, err := node.Tenant.CreateTenant(ctx, sharedCATenant, sharedCATenant, tenant.IsolationPrefix); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, sharedCATenant, sharedCATenant, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", sharedCATenant, err)
 	}
 	return node

@@ -632,7 +632,10 @@ func TestAll_TotalCount(t *testing.T) {
 	//   (ScopeCross, #1768) = 434 total.
 	// + 1 mvcc:move_prefix, the atomic prefix move (ScopeSelf, Operator;
 	//   go-qrdb#926) = 435 total.
-	const expectedTotal = 435
+	// + 2 tenants:set_registration (ScopeSelf) and
+	//   tenants:set_registration:cross (ScopeCross), the registration
+	//   mode (row registration-policy, #1861) = 437 total.
+	const expectedTotal = 437
 	all := All()
 	if len(all) != expectedTotal {
 		t.Fatalf("All() count: got %d, want %d", len(all), expectedTotal)

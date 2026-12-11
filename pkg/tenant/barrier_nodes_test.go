@@ -58,7 +58,7 @@ func TestTenantBarrierStatus_ListsServingNodes(t *testing.T) {
 	}
 
 	bare, _ := newTestService(t)
-	if _, err := bare.CreateTenant(context.Background(), "bare", "Bare", ""); err != nil {
+	if _, err := bare.CreateTenant(context.Background(), "bare", "Bare", "", testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	bare.SetBarrierNodeSource(source)

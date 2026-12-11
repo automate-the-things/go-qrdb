@@ -73,6 +73,13 @@ type Capabilities struct {
 	Etcd        bool `json:"etcd"`
 	FTS         bool `json:"fts"`
 
+	// RAG reports the RAG pipeline (docs/rag/api.md): a build with vector
+	// support whose configuration names at least one embedding provider,
+	// the condition under which the node registers the /v1/rag routes. The
+	// unsealed build-only profile (Get before Seal) has no configuration and
+	// reports false.
+	RAG bool `json:"rag"`
+
 	// UnencryptedAtRest lists, when seal is enabled, where this node keeps
 	// data on disk outside the barrier's at-rest encryption -- a state
 	// machine or a local storage backend that does not route its files

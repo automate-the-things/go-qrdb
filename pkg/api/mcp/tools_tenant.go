@@ -31,7 +31,7 @@ import (
 
 // tenantTools returns the MCP tool registrations for tenant lifecycle
 // management: create, get, list, update, delete, and quota management.
-func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingServicer, mw *authmw.AuthMiddleware) []serverTool {
+func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingServicer, reg service.RegistrationServicer, mw *authmw.AuthMiddleware) []serverTool {
 	return []serverTool{
 		{Tool: toolTenantCreate(), Perm: permission.TenantsCreate, Handler: handleTenantCreate(onboarding)},
 		{Tool: toolTenantGet(), Perm: permission.TenantsRead, Handler: handleTenantGet(svc, mw)},
@@ -42,6 +42,8 @@ func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingS
 		{Tool: toolTenantDelete(), Perm: permission.TenantsDelete, Handler: handleTenantDelete(svc, mw)},
 		{Tool: toolTenantUpdateQuotas(), Perm: permission.TenantsSetQuotas, Handler: handleTenantUpdateQuotas(svc, mw)},
 		{Tool: toolTenantUpdateEntitlements(), Perm: permission.TenantsSetEntitlements, Handler: handleTenantUpdateEntitlements(svc, mw)},
+		{Tool: toolTenantSetRegistration(), Perm: permission.TenantsSetRegistration, Handler: handleTenantSetRegistration(svc, reg, mw)},
+		{Tool: toolTenantGetRegistration(), Perm: permission.TenantsRead, Handler: handleTenantGetRegistration(svc, reg, mw)},
 		{Tool: toolTenantListDeleted(), Perm: permission.TenantsListDeleted, Handler: handleTenantListDeleted(svc)},
 		{Tool: toolTenantReconcileDeleted(), Perm: permission.TenantsReconcileDeleted, Handler: handleTenantReconcileDeleted(svc)},
 	}
@@ -719,6 +721,89 @@ func handleTenantUpdateEntitlements(svc tenant.TenantServicer, mw *authmw.AuthMi
 
 		return mcp.NewToolResultText(string(data)), nil
 	}
+}
+
+// toolTenantSetRegistration defines the qrdb_tenant_set_registration tool
+// schema.
+func toolTenantSetRegistration() mcp.Tool {
+	return mcp.NewTool("qrdb_tenant_set_registration",
+		mcp.WithDescription("Set a tenant's account registration mode: invite_only, open, or inherit (follow the node default auth.registration_mode). The system tenant is always invite_only."),
+		mcp.WithString("id",
+			mcp.Required(),
+			mcp.Description("The tenant ID."),
+		),
+		mcp.WithString("mode",
+			mcp.Required(),
+			mcp.Description("invite_only, open, or inherit."),
+		),
+	)
+}
+
+// handleTenantSetRegistration sets a tenant's registration mode through
+// the guarded tenant update (tenants:set_registration on the target).
+func handleTenantSetRegistration(svc tenant.TenantServicer, reg service.RegistrationServicer, mw *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := mcp.ParseString(req, "id", "")
+		if id == "" {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		mode := mcp.ParseString(req, "mode", "")
+		if mode == "" {
+			return mcp.NewToolResultError("mode is required"), nil
+		}
+		patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(mode)}
+		if refusal := tenantRequestRefusal("qrdb_tenant_set_registration", mw, id, func(mw *authmw.AuthMiddleware) error {
+			return mw.AuthorizeTenantUpdate(ctx, id, patch)
+		}); refusal != nil {
+			return refusal, nil
+		}
+		info, err := svc.UpdateTenant(ctx, id, patch)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_tenant_set_registration", Err: err}
+		}
+		return registrationResult("qrdb_tenant_set_registration", info, reg)
+	}
+}
+
+// toolTenantGetRegistration defines the qrdb_tenant_get_registration tool
+// schema.
+func toolTenantGetRegistration() mcp.Tool {
+	return mcp.NewTool("qrdb_tenant_get_registration",
+		mcp.WithDescription("Read a tenant's account registration mode: its own value (invite_only, open or inherit) and the effective mode Register enforces."),
+		mcp.WithString("id",
+			mcp.Required(),
+			mcp.Description("The tenant ID."),
+		),
+	)
+}
+
+// handleTenantGetRegistration reads a tenant's registration mode
+// (tenants:read on the target).
+func handleTenantGetRegistration(svc tenant.TenantServicer, reg service.RegistrationServicer, mw *authmw.AuthMiddleware) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id := mcp.ParseString(req, "id", "")
+		if id == "" {
+			return mcp.NewToolResultError("id is required"), nil
+		}
+		if refusal := tenantTargetRefusal(ctx, "qrdb_tenant_get_registration", mw, id, permission.TenantsRead); refusal != nil {
+			return refusal, nil
+		}
+		info, err := svc.GetTenant(ctx, id)
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_tenant_get_registration", Err: err}
+		}
+		return registrationResult("qrdb_tenant_get_registration", info, reg)
+	}
+}
+
+// registrationResult renders info's registration setting under reg's node
+// default.
+func registrationResult(tool string, info *tenant.TenantInfo, reg service.RegistrationServicer) (*mcp.CallToolResult, error) {
+	data, err := json.Marshal(tenant.DescribeRegistration(info, service.RegistrationNodeDefault(reg)))
+	if err != nil {
+		return nil, &ToolError{Tool: tool, Err: err}
+	}
+	return mcp.NewToolResultText(string(data)), nil
 }
 
 // tenantTargetRefusal re-checks perm against the tenant the CALL names
