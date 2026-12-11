@@ -110,7 +110,7 @@ func newTenantIndexFixture(t *testing.T, ctx context.Context, svc identityTeardo
 	f := &tenantIndexFixture{svc: svc, shared: shared, index: kv, store: atomicStore}
 
 	seed := func(tenantID string, ids []seededIdentity) {
-		if _, err := svc.CreateTenant(ctx, tenantID, tenantID, IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, tenantID, tenantID, IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant %s: %v", tenantID, err)
 		}
 		for _, s := range ids {
