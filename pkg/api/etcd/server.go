@@ -20,6 +20,7 @@
 package etcd
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
 	"net"
@@ -124,6 +125,12 @@ func WithAdmin(svc service.AdminServicer) ServerOption {
 	return func(o *serverOptions) { o.adminSvc = svc }
 }
 
+// mvccLeaderCheck answers a require-leader watch from the Raft group
+// behind svc; a service that cannot say is taken to have a leader.
+func mvccLeaderCheck(svc service.MVCCKVServicer) func(context.Context) bool {
+	return func(context.Context) bool { return service.ReportsLeader(svc) }
+}
+
 // NewServer creates a new etcd-compatible gRPC server for the named
 // database. The server does not start until Start() is called.
 func NewServer(dbName, addr string, opts ...ServerOption) *Server {
@@ -194,6 +201,7 @@ func (s *Server) Start() error {
 			mvccSvc:   s.opts.mvccSvc,
 			clusterID: s.opts.clusterID,
 			memberID:  s.opts.memberID,
+			hasLeader: mvccLeaderCheck(s.opts.mvccSvc),
 		}
 		pb.RegisterWatchServer(s.grpcServer, watchSrv)
 	}

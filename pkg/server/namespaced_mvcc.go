@@ -113,6 +113,12 @@ func (s *namespacedMVCCService) KeepsRevisionHistory() bool {
 	return s.history == nil || s.history.KeepsRevisionHistory()
 }
 
+// HasLeader implements service.LeaderReporter: a view has a leader
+// exactly when its store's Raft group does.
+func (s *namespacedMVCCService) HasLeader() bool {
+	return service.ReportsLeader(s.inner)
+}
+
 // CompactionPolicy returns this database's scheduled-compaction policy from
 // the replicated record in its own store: nil when it has none, when the
 // record belongs to another incarnation of the name, or when the store keeps

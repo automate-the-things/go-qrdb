@@ -26,6 +26,8 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
@@ -39,6 +41,28 @@ type watchServer struct {
 	mvccSvc   service.MVCCKVServicer
 	clusterID uint64
 	memberID  uint64
+
+	// hasLeader reports whether the database's raft group has a leader.
+	// nil means the server always has one (a single-node group).
+	hasLeader func(context.Context) bool
+}
+
+// refuseWithoutLeader answers a stream opened with etcd's require-leader
+// metadata (clientv3.WithRequireLeader) with ErrGRPCNoLeader when the
+// database's raft group has no leader, as etcd does.
+func (s *watchServer) refuseWithoutLeader(ctx context.Context) error {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return nil
+	}
+	ks := md.Get(rpctypes.MetadataRequireLeaderKey)
+	if len(ks) == 0 || ks[0] != rpctypes.MetadataHasLeader {
+		return nil
+	}
+	if s.hasLeader == nil || s.hasLeader(ctx) {
+		return nil
+	}
+	return rpctypes.ErrGRPCNoLeader
 }
 
 // serialWatchStream serializes Send on one Watch stream. gRPC forbids
@@ -64,6 +88,9 @@ const invalidWatchID = -1
 func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 	stream := &serialWatchStream{Watch_WatchServer: raw}
 	ctx := stream.Context()
+	if err := s.refuseWithoutLeader(ctx); err != nil {
+		return err
+	}
 
 	var (
 		mu       sync.Mutex
