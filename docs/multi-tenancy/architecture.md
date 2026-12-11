@@ -173,23 +173,17 @@ barrier is sealed, and does two things:
    the next trigger.
 
 A **strict** tenant (isolation policy `strict`, its own or the cluster floor's)
-is different. Its pending admin and pending security officer live in the
-tenant's home store, and the onboarding audit record goes to the tenant's own
-trail. A system-managed barrier is unsealed by the create, so its home store
-is readable and the records go there at once. A self-managed barrier is still
-sealed at create, and its home store stays locked until the admin sets up its
-encryption. Until then the pending admin waits on the platform store as its
-username and public-key fingerprint only: no certificate expiry or serial, no
-credential, no hash (ruling 1888, QR-1a (c)). A pending security officer that
-a FIPS-140 create names with it waits the same way. The barrier's first-init
-window checks the fingerprint, and the barrier-ready completion after the
-admin's setup moves the record into the home store and deletes it from the
-platform store. A strict tenant whose home store cannot be reached for any
-other reason (no home, a home group down) is refused the admin at create with
-`lifecycle.StrictTenantPendingAccountError`, and the create is undone; every
-transport returns it as a failed precondition: REST 409, gRPC and Unix
-`FAILED_PRECONDITION`, and the QUIC and MCP failed-precondition codes.
-Isolated tenants that are not strict keep the flow above.
+is different. Its onboarding audit record goes to the tenant's own trail. Its
+pending admin waits on the platform store as its username and public-key
+fingerprint only: no certificate expiry or serial, no credential, no hash
+(ruling 1888, QR-1a (c)). A pending security officer that a FIPS-140 create
+names with it waits the same way. Nothing pending is written to the tenant's
+home store, so the record does not depend on the home being readable: a
+self-managed barrier is still sealed at create and its home stays locked until
+the admin sets up its encryption. The barrier's first-init window checks the
+fingerprint, and the barrier-ready completion after the admin's setup binds the
+account in the tenant and deletes the platform record. Isolated tenants that
+are not strict keep the flow above.
 
 A **system-managed** barrier is initialized and unsealed by the create itself,
 and nothing raises the hook for it. Its admin is completed by the create's

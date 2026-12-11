@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/vector"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
@@ -785,7 +786,7 @@ func isolatedVectorNode(t *testing.T, isolation tenant.IsolationType) (*Node, *s
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	for _, id := range []string{"acme", "beta"} {
-		if _, err := tenants.CreateTenant(ctx, id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := tenants.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}

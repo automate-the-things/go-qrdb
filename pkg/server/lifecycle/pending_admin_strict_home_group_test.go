@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 )
 
@@ -79,7 +80,7 @@ func strictHomeGroupNodeOn(t *testing.T, reg *seal.BarrierRegistry, unsealed boo
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	for _, id := range []string{"acme", "beta"} {
-		if _, err := tenants.CreateTenant(ctx, id, id, tenant.IsolationPrefix); err != nil {
+		if _, err := tenants.CreateTenant(ctx, id, id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 	}
@@ -123,22 +124,26 @@ func TestPendingAccountStores_StrictTenantInHomeGroup(t *testing.T) {
 		"so":    {sos, tenantadmin.NewSOKVStore(platform)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			before := len(group.keysWithPrefix(""))
-			if err := s.routed.Create(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp"}); err != nil {
+			full := &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp", NotAfter: time.Now().Add(time.Hour), Serial: "0a"}
+			if err := s.routed.Create(ctx, "acme", full); err != nil {
 				t.Fatalf("Create: %v", err)
 			}
-			if got, err := s.platform.Get(ctx, "acme"); err != nil || got != nil {
-				t.Fatalf("platform storage holds the strict tenant's pending %s (%+v, err=%v)", name, got, err)
+			got, err := s.platform.Get(ctx, "acme")
+			if err != nil || got == nil || got.Username != "acme-admin" || got.Thumbprint != "tp" || !got.NotAfter.IsZero() || got.Serial != "" {
+				t.Fatalf("platform %s record = %+v, %v; want username and fingerprint only", name, got, err)
 			}
-			if after := len(group.keysWithPrefix("")); after <= before {
-				t.Fatalf("the home group's store gained no key (%d -> %d)", before, after)
+			if keys := group.keysWithPrefix(""); len(keys) != 0 {
+				t.Fatalf("the strict tenant's pending %s reached its home group: %v", name, keys)
 			}
-			got, err := s.routed.Get(ctx, "acme")
-			if err != nil || got == nil || got.Username != "acme-admin" {
-				t.Fatalf("Get from the home group = %+v, err=%v; want acme-admin", got, err)
+			read, err := s.routed.Get(ctx, "acme")
+			if err != nil || read == nil || read.Username != "acme-admin" {
+				t.Fatalf("Get = %+v, err=%v; want acme-admin", read, err)
 			}
-			if deleted, err := s.routed.Delete(ctx, "acme", got); err != nil || !deleted {
+			if deleted, err := s.routed.Delete(ctx, "acme", read); err != nil || !deleted {
 				t.Fatalf("Delete = %v, %v; want true, nil", deleted, err)
+			}
+			if left, err := s.platform.Get(ctx, "acme"); err != nil || left != nil {
+				t.Fatalf("platform storage still holds the %s record after Delete (%+v, err=%v)", name, left, err)
 			}
 		})
 	}
@@ -166,24 +171,24 @@ func TestPendingAccountStores_NonStrictTenantOnPlatform(t *testing.T) {
 // group cannot be reached, or the tenant's barrier is sealed (a self-managed
 // tenant at onboarding), so the record is refused and named, never written to
 // platform storage.
-func TestPendingAccountStores_StrictTenantHomeUnreachableFailsClosed(t *testing.T) {
+func TestPendingAccountStores_StrictTenantHomeUnreachableStillWaitsOnPlatform(t *testing.T) {
 	ctx := context.Background()
-	down := errors.New("home group down")
-	n, group := strictHomeGroupNode(t, true, down)
+	n, group := strictHomeGroupNode(t, true, errors.New("home group down"))
 	platform := kvstore.NewMemoryKVStore()
 	admins, sos := n.newPendingAccountStores(platform)
-	for account, s := range map[string]tenantadmin.Store{"admin": admins, "security officer": sos} {
-		err := s.Create(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp"})
-		var refused *StrictTenantPendingAccountError
-		if !errors.As(err, &refused) || refused.TenantID != "acme" || refused.Account != account || !errors.Is(err, down) {
-			t.Fatalf("%s Create = %v; want *StrictTenantPendingAccountError for acme wrapping %v", account, err, down)
+	for account, s := range map[string]struct{ routed, platform tenantadmin.Store }{
+		"admin":            {admins, tenantadmin.NewKVStore(platform)},
+		"security officer": {sos, tenantadmin.NewSOKVStore(platform)},
+	} {
+		if err := s.routed.Create(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp", Serial: "0a"}); err != nil {
+			t.Fatalf("%s Create with the home group down = %v; want the record on platform storage", account, err)
+		}
+		if got, err := s.platform.Get(ctx, "acme"); err != nil || got == nil || got.Username != "acme-admin" || got.Thumbprint != "tp" || got.Serial != "" {
+			t.Fatalf("platform %s record = %+v, %v; want username and fingerprint only", account, got, err)
 		}
 	}
-	if got, err := tenantadmin.NewKVStore(platform).Get(ctx, "acme"); err != nil || got != nil {
-		t.Fatalf("platform storage holds the refused pending admin (%+v, err=%v)", got, err)
-	}
 	if keys := group.keysWithPrefix(""); len(keys) != 0 {
-		t.Fatalf("the refused record reached the home group: %v", keys)
+		t.Fatalf("a pending record reached the home group: %v", keys)
 	}
 }
 
@@ -192,7 +197,7 @@ func TestPendingAccountStores_StrictTenantHomeUnreachableFailsClosed(t *testing.
 // accounts on platform storage as username and fingerprint only (ruling
 // 1888, QR-1a (c)); once the barrier is set up, the first read moves each
 // into the home group and deletes the platform record.
-func TestPendingAccountStores_StrictTenantSealedHomeWaitsThenMovesHome(t *testing.T) {
+func TestPendingAccountStores_StrictTenantSealedHomeWaitsUntilSetupDeletes(t *testing.T) {
 	ctx := context.Background()
 	reg := newHomeRegistry(t)
 	n, group := strictHomeGroupNodeOn(t, reg, false, nil)
@@ -213,16 +218,6 @@ func TestPendingAccountStores_StrictTenantSealedHomeWaitsThenMovesHome(t *testin
 			t.Fatalf("platform %s record = %+v, %v; want username and fingerprint only", name, got, err)
 		}
 	}
-	if keys := group.keysWithPrefix(""); len(keys) != 0 {
-		t.Fatalf("a sealed home group was written: %v", keys)
-	}
-	// An undo of the create while sealed clears the waiting record.
-	if deleted, err := admins.Delete(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp", Serial: "0a"}); err != nil || !deleted {
-		t.Fatalf("admin Delete while sealed = %v, %v; want true, nil", deleted, err)
-	}
-	if err := admins.Create(ctx, "acme", &tenantadmin.Pending{Username: "acme-admin", Thumbprint: "tp"}); err != nil {
-		t.Fatalf("admin re-Create while sealed: %v", err)
-	}
 
 	// The tenant's encryption is set up.
 	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("acme-passphrase"))
@@ -236,19 +231,20 @@ func TestPendingAccountStores_StrictTenantSealedHomeWaitsThenMovesHome(t *testin
 	if err := tb.Barrier().Initialize(ctx, seal.MustCredentials(ctx, []byte("acme-passphrase"))); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
+	// The completion reads the record and deletes it.
 	for name, s := range all {
 		got, err := s.routed.Get(ctx, "acme")
 		if err != nil || got == nil || got.Username != "acme-admin" || got.Thumbprint != "tp" {
-			t.Fatalf("%s Get after setup = %+v, %v; want the moved record", name, got, err)
-		}
-		if left, err := s.platform.Get(ctx, "acme"); err != nil || left != nil {
-			t.Fatalf("platform storage still holds the %s record after the move (%+v, err=%v)", name, left, err)
+			t.Fatalf("%s Get after setup = %+v, %v; want the platform record", name, got, err)
 		}
 		if deleted, err := s.routed.Delete(ctx, "acme", got); err != nil || !deleted {
-			t.Fatalf("%s Delete from the home group = %v, %v; want true, nil", name, deleted, err)
+			t.Fatalf("%s Delete = %v, %v; want true, nil", name, deleted, err)
+		}
+		if left, err := s.platform.Get(ctx, "acme"); err != nil || left != nil {
+			t.Fatalf("platform storage still holds the %s record after setup (%+v, err=%v)", name, left, err)
 		}
 	}
 	if keys := group.keysWithPrefix(""); len(keys) != 0 {
-		t.Fatalf("the home group still holds pending records after the completion's deletes: %v", keys)
+		t.Fatalf("the home group was written with a pending record: %v", keys)
 	}
 }

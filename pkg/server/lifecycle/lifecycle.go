@@ -742,15 +742,14 @@ type Node struct {
 	CertTargets service.CertTargetGuard
 
 	// PendingAdmins holds the first admins of tenants whose identity records
-	// are behind their own not-yet-initialized barrier (pkg/tenantadmin). A
-	// strict tenant's is kept in the tenant's home store, never platform
-	// storage, and is refused (StrictTenantPendingAccountError) while that
-	// home is not readable.
+	// are behind their own not-yet-initialized barrier (pkg/tenantadmin), on
+	// platform storage. A strict tenant's record is its username and key
+	// fingerprint only, deleted once its barrier is set up.
 	PendingAdmins tenantadmin.Store
 
 	// PendingSOs holds the security officers of those same tenants, named at
 	// tenant create, until their barrier is up (the __sys:pending-so record);
-	// a strict tenant's in its home store, as PendingAdmins.
+	// a strict tenant's as PendingAdmins.
 	PendingSOs tenantadmin.Store
 
 	// BarrierInit is the per-node barrier init records and anchors
@@ -2550,8 +2549,8 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 	}
 	n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
-	// A strict tenant's pending first admin and SO name its accounts: they
-	// are kept in the tenant's own home store, never platform storage.
+	// A strict tenant's pending first admin and SO wait on platform storage
+	// as username and key fingerprint only, until its barrier is set up.
 	n.PendingAdmins, n.PendingSOs = n.newPendingAccountStores(certStore)
 	n.CertTargets = service.NewCertTargetGuard()
 	enrollmentOpts := []service.CertEnrollmentOption{
@@ -2810,63 +2809,18 @@ func (r onboardingAuditRoute) strictHome(ctx context.Context, tenantID string) (
 	return home, true, nil
 }
 
-// StrictTenantPendingAccountError is returned when a strict tenant's pending
-// first admin or security officer can be kept neither in the tenant's home
-// store nor, as a waiting record, on platform storage: the tenant has no
-// home, or its home fails for a cause other than a sealed barrier (a home
-// group that is down). A sealed home is not refused: the account waits on
-// platform storage as its username and key fingerprint only (ruling 1888,
-// QR-1a (c)); see pendingAccountStore.
-type StrictTenantPendingAccountError struct {
-	TenantID string
-	Account  string // "admin" or "security officer"
-	Err      error
-}
-
-func (e *StrictTenantPendingAccountError) Error() string {
-	where := "is sealed"
-	if errors.Is(e.Err, errNoTenantHome) {
-		where = "does not exist"
-	}
-	return "lifecycle: strict tenant " + strconv.Quote(e.TenantID) + "'s home store " + where +
-		", and a strict tenant's pending " + e.Account + " is kept only in its home store," +
-		" so no " + e.Account + " can be onboarded for it now: " + e.Err.Error()
-}
-
-func (e *StrictTenantPendingAccountError) Unwrap() error { return e.Err }
-
-// ErrorClass reports the refusal as a failed precondition on every
-// transport: a tenant create that names an admin for a strict tenant whose
-// home is sealed (a self-managed barrier) cannot succeed by retrying, and the
-// refusal wins over the sealed-store cause it wraps, which alone would read as
-// a retryable unavailable store. (pkg/api/errclass cannot name this type:
-// this package imports it.)
-func (e *StrictTenantPendingAccountError) ErrorClass() errclass.Class {
-	return errclass.FailedPrecondition
-}
-
-// pendingAccountStore keeps a strict tenant's pending first admin (or
-// security officer) in the tenant's home store and every other tenant's on
-// platform storage. The completion that later reads it (the home leader's,
-// or the barrier init's) goes through the same store, so a strict tenant's
-// admin is activated from its home.
-//
-// A strict tenant whose home is sealed at create (a self-managed barrier,
-// locked until its first admin sets up its encryption) has no home to write
-// to yet. Its account then waits on platform storage as its username and
-// public-key (SPKI) fingerprint only, nothing secret (ruling 1888, QR-1a
+// pendingAccountStore keeps every tenant's pending first admin (or security
+// officer) on platform storage. A strict tenant's record holds its username
+// and public-key (SPKI) fingerprint only, nothing secret (ruling 1888, QR-1a
 // (c)): the certificate's expiry and serial are not kept, and no credential,
 // PIN or hash is. That record is what the barrier's first-init window checks
-// the initializing certificate against. The first read that finds the home
-// readable, which is the barrier-ready completion right after the setup,
-// moves the record into the home store and deletes it from platform
-// storage; a delete clears both. A home that fails for any other reason is
-// refused (StrictTenantPendingAccountError), never written around.
+// the initializing certificate against; it is never written to the tenant's
+// home store. The completion that runs once the barrier is set up binds the
+// account in the home and deletes the record (Delete), so no platform record
+// of a strict tenant's account outlives its barrier setup.
 type pendingAccountStore struct {
 	route    onboardingAuditRoute
 	platform tenantadmin.Store
-	inHome   func(kvstore.KVStore) tenantadmin.Store
-	account  string
 }
 
 var _ tenantadmin.Store = (*pendingAccountStore)(nil)
@@ -2875,62 +2829,14 @@ var _ tenantadmin.Store = (*pendingAccountStore)(nil)
 // stores over certStore, the platform's identity store.
 func (n *Node) newPendingAccountStores(certStore kvstore.KVStore) (admins, sos tenantadmin.Store) {
 	route := onboardingAuditRoute{node: n}
-	admins = &pendingAccountStore{
-		route:    route,
-		platform: tenantadmin.NewKVStore(certStore),
-		inHome:   func(home kvstore.KVStore) tenantadmin.Store { return tenantadmin.NewKVStore(home) },
-		account:  "admin",
-	}
-	sos = &pendingAccountStore{
-		route:    route,
-		platform: tenantadmin.NewSOKVStore(certStore),
-		inHome:   func(home kvstore.KVStore) tenantadmin.Store { return tenantadmin.NewSOKVStore(home) },
-		account:  "security officer",
-	}
+	admins = &pendingAccountStore{route: route, platform: tenantadmin.NewKVStore(certStore)}
+	sos = &pendingAccountStore{route: route, platform: tenantadmin.NewSOKVStore(certStore)}
 	return admins, sos
 }
 
-// pendingRoute is where a tenant's pending account is kept now.
-type pendingRoute int
-
-const (
-	pendingOnPlatform pendingRoute = iota // not strict: the full record on platform storage
-	pendingInHome                         // strict, home readable
-	pendingWaiting                        // strict, home sealed: username and fingerprint on platform storage
-)
-
-func (s *pendingAccountStore) where(ctx context.Context, tenantID string) (pendingRoute, tenantadmin.Store, error) {
-	home, strict, err := s.route.strictHome(ctx, tenantID)
-	switch {
-	case !strict:
-		return pendingOnPlatform, s.platform, nil
-	case err == nil:
-		return pendingInHome, s.inHome(home), nil
-	case homeSealed(err):
-		return pendingWaiting, s.platform, nil
-	default:
-		return 0, nil, &StrictTenantPendingAccountError{TenantID: tenantID, Account: s.account, Err: err}
-	}
-}
-
-// homeSealed reports whether err says a tenant's home is locked by its
-// sealed barrier, and not that the home cannot be reached: an unreachable
-// home (*tenant.TenantHomeUnavailableError) matches tenant.ErrTenantSealed
-// too, but is sealed only when its own cause is the sealed barrier.
-func homeSealed(err error) bool {
-	if !errors.Is(err, tenant.ErrTenantSealed) {
-		return false
-	}
-	var unavailable *tenant.TenantHomeUnavailableError
-	if errors.As(err, &unavailable) {
-		return errors.Is(unavailable.Err, seal.ErrSealed) || errors.Is(unavailable.Err, tenant.ErrTenantSealed)
-	}
-	return true
-}
-
-// waitingRecord is the part of p a sealed strict tenant's platform record
-// keeps: the username and the SPKI fingerprint, nothing else.
-func waitingRecord(p *tenantadmin.Pending) *tenantadmin.Pending {
+// strictRecord is the part of p a strict tenant's platform record keeps: the
+// username and the SPKI fingerprint, nothing else.
+func strictRecord(p *tenantadmin.Pending) *tenantadmin.Pending {
 	if p == nil {
 		return nil
 	}
@@ -2938,85 +2844,18 @@ func waitingRecord(p *tenantadmin.Pending) *tenantadmin.Pending {
 }
 
 func (s *pendingAccountStore) Create(ctx context.Context, tenantID string, p *tenantadmin.Pending) error {
-	where, st, err := s.where(ctx, tenantID)
-	if err != nil {
-		return err
+	if s.route.strict(ctx, tenantID) {
+		p = strictRecord(p)
 	}
-	if where == pendingWaiting {
-		p = waitingRecord(p)
-	}
-	return st.Create(ctx, tenantID, p)
+	return s.platform.Create(ctx, tenantID, p)
 }
 
 func (s *pendingAccountStore) Get(ctx context.Context, tenantID string) (*tenantadmin.Pending, error) {
-	where, st, err := s.where(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	if where != pendingInHome {
-		return st.Get(ctx, tenantID)
-	}
-	got, err := st.Get(ctx, tenantID)
-	if err != nil || got != nil {
-		if got != nil {
-			err = s.clearWaiting(ctx, tenantID)
-		}
-		return got, err
-	}
-	return s.moveHome(ctx, tenantID, st)
-}
-
-// moveHome moves a strict tenant's waiting platform record into its home
-// store, now readable, and deletes it from platform storage. It returns the
-// home's record, or nil when neither store holds one.
-func (s *pendingAccountStore) moveHome(ctx context.Context, tenantID string, home tenantadmin.Store) (*tenantadmin.Pending, error) {
-	waiting, err := s.platform.Get(ctx, tenantID)
-	if err != nil || waiting == nil {
-		return nil, err
-	}
-	err = home.Create(ctx, tenantID, waitingRecord(waiting))
-	var already *tenantadmin.AlreadyPendingError
-	if err != nil && !errors.As(err, &already) {
-		return nil, err
-	}
-	if _, err := s.platform.Delete(ctx, tenantID, waiting); err != nil {
-		return nil, err
-	}
-	return home.Get(ctx, tenantID)
-}
-
-// clearWaiting deletes a strict tenant's waiting platform record, if one is
-// left beside the home's record (a move that wrote the home and then failed
-// before the platform delete).
-func (s *pendingAccountStore) clearWaiting(ctx context.Context, tenantID string) error {
-	waiting, err := s.platform.Get(ctx, tenantID)
-	if err != nil || waiting == nil {
-		return err
-	}
-	_, err = s.platform.Delete(ctx, tenantID, waiting)
-	return err
+	return s.platform.Get(ctx, tenantID)
 }
 
 func (s *pendingAccountStore) Delete(ctx context.Context, tenantID string, read *tenantadmin.Pending) (bool, error) {
-	where, st, err := s.where(ctx, tenantID)
-	if err != nil {
-		return false, err
-	}
-	switch where {
-	case pendingWaiting:
-		if read != nil && read.Serial == "" && read.NotAfter.IsZero() {
-			return st.Delete(ctx, tenantID, read)
-		}
-		return st.Delete(ctx, tenantID, waitingRecord(read))
-	case pendingInHome:
-		deleted, err := st.Delete(ctx, tenantID, read)
-		if err != nil {
-			return deleted, err
-		}
-		return deleted, s.clearWaiting(ctx, tenantID)
-	default:
-		return st.Delete(ctx, tenantID, read)
-	}
+	return s.platform.Delete(ctx, tenantID, read)
 }
 
 func (s *onboardingPendingStore) Create(ctx context.Context, tenantID string, record []byte) error {

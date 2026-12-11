@@ -19,6 +19,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -245,29 +246,45 @@ func TestOnboardingPendingStore_RoutesByTenant(t *testing.T) {
 // TestPendingAccountStore_StrictTenantWithoutHomeRefusesEveryOp pins that a
 // strict tenant's pending admin and security officer are refused, naming the
 // account, when the tenant has no home: never kept on platform storage.
-func TestPendingAccountStore_StrictTenantWithoutHomeRefusesEveryOp(t *testing.T) {
+func TestPendingAccountStore_StrictTenantKeepsUsernameAndFingerprintOnPlatformOnly(t *testing.T) {
 	ctx := context.Background()
 	n := routeNode(tenant.ClusterIsolationPolicyOperatorAccess, plainResolver{})
-	admins, sos := n.newPendingAccountStores(kvstore.NewMemoryKVStore())
+	platform := kvstore.NewMemoryKVStore()
+	admins, sos := n.newPendingAccountStores(platform)
+	notAfter := time.Now().Add(time.Hour).UTC()
 	for _, tc := range []struct {
-		store   tenantadmin.Store
-		account string
-	}{{admins, "admin"}, {sos, "security officer"}} {
-		check := func(op string, err error) {
-			t.Helper()
-			var refused *StrictTenantPendingAccountError
-			if !errors.As(err, &refused) || refused.Account != tc.account || !errors.Is(err, errNoTenantHome) {
-				t.Fatalf("%s %s = %v, want a StrictTenantPendingAccountError wrapping errNoTenantHome", tc.account, op, err)
+		store  tenantadmin.Store
+		direct tenantadmin.Store
+	}{{admins, tenantadmin.NewKVStore(platform)}, {sos, tenantadmin.NewSOKVStore(platform)}} {
+		for _, tenantID := range []string{routeStrictTenant, routeSharedTenant} {
+			full := &tenantadmin.Pending{Username: "first-admin", Thumbprint: "spki-tp", NotAfter: notAfter, Serial: "0a1b"}
+			if err := tc.store.Create(ctx, tenantID, full); err != nil {
+				t.Fatalf("Create(%s): %v", tenantID, err)
 			}
-			if !strings.Contains(err.Error(), tc.account) || !strings.Contains(err.Error(), routeStrictTenant) {
-				t.Fatalf("%s %s error %q does not name the account and tenant", tc.account, op, err)
+			got, err := tc.direct.Get(ctx, tenantID)
+			if err != nil || got == nil {
+				t.Fatalf("platform record for %s = %v, %v", tenantID, got, err)
+			}
+			if got.Username != "first-admin" || got.Thumbprint != "spki-tp" {
+				t.Fatalf("platform record for %s = %+v, want username and fingerprint", tenantID, got)
+			}
+			if tenantID == routeStrictTenant && (!got.NotAfter.IsZero() || got.Serial != "") {
+				t.Fatalf("strict tenant's platform record holds more than username and fingerprint: %+v", got)
+			}
+			if tenantID == routeSharedTenant && (got.Serial != "0a1b" || !got.NotAfter.Equal(notAfter)) {
+				t.Fatalf("shared tenant's platform record lost its certificate fields: %+v", got)
+			}
+			read, err := tc.store.Get(ctx, tenantID)
+			if err != nil || read == nil {
+				t.Fatalf("Get(%s) = %v, %v", tenantID, read, err)
+			}
+			if ok, err := tc.store.Delete(ctx, tenantID, read); err != nil || !ok {
+				t.Fatalf("Delete(%s) = %v, %v", tenantID, ok, err)
+			}
+			if gone, err := tc.direct.Get(ctx, tenantID); err != nil || gone != nil {
+				t.Fatalf("platform record for %s survives Delete: %v, %v", tenantID, gone, err)
 			}
 		}
-		check("Create", tc.store.Create(ctx, routeStrictTenant, &tenantadmin.Pending{}))
-		_, err := tc.store.Get(ctx, routeStrictTenant)
-		check("Get", err)
-		_, err = tc.store.Delete(ctx, routeStrictTenant, &tenantadmin.Pending{})
-		check("Delete", err)
 	}
 }
 

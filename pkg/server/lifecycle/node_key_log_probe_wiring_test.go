@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -65,7 +66,7 @@ func TestBuildServices_TenantServiceHasTheNodeKeyLogProbe(t *testing.T) {
 		t.Fatal("AttachLocalTenantHomes = false, want the tenant home stores attached")
 	}
 
-	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationRaft); err != nil {
+	if _, err := node.Tenant.CreateTenant(ctx, "acme", "acme", tenant.IsolationRaft, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(acme): %v", err)
 	}
 	if err := registry.InitializeTenant(ctx, "acme", seal.Credentials{}); err != nil {
@@ -121,7 +122,7 @@ func TestBuildServices_NodeKeyLogProbeReadsSharedDatabaseNames(t *testing.T) {
 	}
 
 	for _, id := range []string{"sqlt", "regt", "clean"} {
-		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationRaft); err != nil {
+		if _, err := node.Tenant.CreateTenant(ctx, id, id, tenant.IsolationRaft, tenanttest.FirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
 		if err := registry.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {

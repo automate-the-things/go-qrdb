@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // TestRefuseStrictTenantsWithoutAuth_Boot drives the start's check on a real
@@ -36,13 +37,13 @@ func TestRefuseStrictTenantsWithoutAuth_Boot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "plain", "Plain", tenant.IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "plain", "Plain", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(plain): %v", err)
 	}
 	if err := RefuseStrictTenantsWithoutAuth(ctx, svc); err != nil {
 		t.Fatalf("no strict tenant, authentication enabled: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "strictco", "Strict", tenant.IsolationPrefix,
+	if _, err := svc.CreateTenant(ctx, "strictco", "Strict", tenant.IsolationPrefix, tenanttest.FirstAdmin(),
 		tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict)); err != nil {
 		t.Fatalf("CreateTenant(strict): %v", err)
 	}

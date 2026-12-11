@@ -1681,18 +1681,14 @@ Store key:
     the admin after it answers, under its own deadline. A self-managed tenant
     completes its admin through the barrier-ready hook when its own admin
     initializes or unseals the barrier.
-  - A strict tenant's pending admin and pending security officer are kept
-    only in its home store (`pendingAccountStore`,
-    `pkg/server/lifecycle/lifecycle.go`), and its onboarding audit record
-    only in its own trail (owner queue 443 Q2 (b)). A strict tenant whose
-    home is sealed at create, a self-managed barrier, keeps its pending admin
-    (and the SO a FIPS-140 create names) on the platform store as username
-    and public-key fingerprint only, nothing secret, until the admin sets up
-    its encryption; the barrier-ready completion then moves the record into
-    the home store and deletes it from the platform store (ruling 1888, QR-1a
-    (c)). A strict tenant whose home cannot be reached for another reason is
-    refused the admin with `lifecycle.StrictTenantPendingAccountError`, a
-    failed precondition on every transport, and the create is undone.
+  - A strict tenant's pending admin and pending security officer wait on the
+    platform store as username and public-key fingerprint only, nothing
+    secret (`pendingAccountStore`, `pkg/server/lifecycle/lifecycle.go`;
+    ruling 1888, QR-1a (c)), whether its home is unsealed or sealed at
+    create; nothing pending is written to the home store. The barrier-ready
+    completion after the admin sets up its encryption binds the account and
+    deletes the platform record. Its onboarding audit record is kept only in
+    its own trail (owner queue 443 Q2 (b)).
 - **No permission reaches tenant data across tenants.** Every data-plane
   permission is `ScopeSelf` or `ScopeTenantOnly`, never `ScopeCross`. That
   covers KV, MVCC, SQL, collections, vectors, time series, locks, leases,
