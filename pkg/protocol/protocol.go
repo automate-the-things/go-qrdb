@@ -1401,6 +1401,17 @@ func EncodeTransaction(compares, successOps, failureOps [][]byte) ([]byte, error
 // replicas diverge.
 const CmdFlagOrderedUnique byte = 0x01
 
+// CmdFlagTxnRangedDelete marks an OpTransaction command whose deletes that
+// carry a range end are ranged deletes: each deletes every live key in
+// [key, range end) at the transaction's revision and answers, in the
+// transaction result beside the reads, how many keys it deleted. A delete
+// carrying no range end, or one in a command without the flag, deletes its
+// one key as it always has, so a command an older binary proposed replays
+// exactly as it was applied. It is proposed only once the cluster feature
+// transaction-ranged-delete is enabled for the group: an older binary
+// ignores the flag and would delete one key where its peers delete a range.
+const CmdFlagTxnRangedDelete byte = 0x02
+
 // EncodeTransactionFlags encodes a transaction command as EncodeTransaction
 // does and, when flags is not 0, appends flags as a one-byte trailer after the
 // failure ops. With flags 0 the bytes are exactly EncodeTransaction's.

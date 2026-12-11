@@ -77,6 +77,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
 		return nil, err
 	}
+	if err := s.refuseInactiveRangedDeletes(successOps, failureOps); err != nil {
+		return nil, err
+	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
 	if err != nil {
 		return nil, &EncodeRequestError{Err: err}
@@ -104,6 +107,9 @@ func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Com
 		return nil, err
 	}
 	if err := s.refuseInactiveReads(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	if err := s.refuseInactiveRangedDeletes(successOps, failureOps); err != nil {
 		return nil, err
 	}
 	cmd, err := s.encodeTransactionCommand(compares, successOps, failureOps)
@@ -167,7 +173,11 @@ func (s *TransactionService) encodeTransactionCommand(compares []Compare, succes
 		encodedFailure[i] = encoded
 	}
 
-	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, uniqueCheckFlags(s.host, s.shardID))
+	flags := uniqueCheckFlags(s.host, s.shardID)
+	if hasRangedDelete(successOps, failureOps) {
+		flags |= protocol.CmdFlagTxnRangedDelete
+	}
+	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, flags)
 }
 
 // uniqueCheckFlags returns the flag trailer an OpTransaction or OpBatch
@@ -413,6 +423,36 @@ func refuseRangedGets(opSets ...[]Op) error {
 		}
 	}
 	return nil
+}
+
+// refuseInactiveRangedDeletes refuses a transaction holding a delete with a
+// range end until every replica of the shard deletes the whole range
+// (featuregate.TransactionRangedDelete): a replica built before it would
+// delete only the range's first key while its peers delete them all.
+func (s *TransactionService) refuseInactiveRangedDeletes(successOps, failureOps []Op) error {
+	if !hasRangedDelete(successOps, failureOps) {
+		return nil
+	}
+	if gated, ok := s.host.(FeatureGatedHost); ok && !gated.FeatureEnabled(s.shardID, featuregate.TransactionRangedDelete) {
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.TransactionRangedDelete, ShardID: s.shardID})
+	}
+	return nil
+}
+
+// hasRangedDelete reports whether either branch of a transaction holds a
+// delete with a range end. Such a delete removes every live key in
+// [Key, RangeEnd) and its OpResponse.Count is the number it removed; the
+// command carries protocol.CmdFlagTxnRangedDelete so the state machine
+// applies it as a range.
+func hasRangedDelete(successOps, failureOps []Op) bool {
+	for _, ops := range [][]Op{successOps, failureOps} {
+		for _, op := range ops {
+			if op.Type == OpDelete && len(op.RangeEnd) != 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hasReadOp reports whether either branch of a transaction holds a read.

@@ -689,6 +689,49 @@ func TestTransactionService_Execute_ReadsRefusedUntilTheGateIsActive(t *testing.
 	}
 }
 
+// oneGateOffHost reports every feature active except off.
+type oneGateOffHost struct {
+	*mockHost
+	off feature.Feature
+}
+
+func (h *oneGateOffHost) FeatureEnabled(_ uint64, f feature.Feature) bool { return f != h.off }
+
+func TestTransactionService_Execute_RangedDeleteRefusedUntilTheGateIsActive(t *testing.T) {
+	var proposedCmd []byte
+	host := &oneGateOffHost{
+		mockHost: &mockHost{
+			syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+				proposedCmd = cmd
+				return sm.Result{Value: 1, Data: []byte{1}}, nil
+			},
+		},
+		off: featuregate.TransactionRangedDelete,
+	}
+
+	svc := NewTransactionService(host, 1)
+	ranged := []Op{{Type: OpDelete, Key: []byte("a"), RangeEnd: []byte("b")}}
+	_, err := svc.Execute(context.Background(), nil, ranged, nil)
+	var nae *feature.NotActiveError
+	if !errors.As(err, &nae) || nae.Feature != featuregate.TransactionRangedDelete {
+		t.Fatalf("got %T: %v, want *feature.NotActiveError for %s", err, err, featuregate.TransactionRangedDelete)
+	}
+	if !errors.Is(err, ErrNotStored) {
+		t.Fatalf("refusal %v does not match ErrNotStored", err)
+	}
+	if proposedCmd != nil {
+		t.Fatal("a ranged-delete transaction was proposed before its gate was active")
+	}
+
+	// A single-key delete is not a ranged delete and is not gated.
+	if _, err := svc.Execute(context.Background(), nil, []Op{{Type: OpDelete, Key: []byte("a")}}, nil); err != nil {
+		t.Fatalf("single-key delete transaction: %v", err)
+	}
+	if proposedCmd == nil {
+		t.Fatal("a single-key delete transaction was not proposed")
+	}
+}
+
 func TestTransactionService_Execute_ReadsProposedOnceTheGateIsActive(t *testing.T) {
 	data, err := protocol.EncodeTransactionResult(true, []protocol.TxnReadResult{{}})
 	if err != nil {
