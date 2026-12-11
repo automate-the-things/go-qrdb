@@ -212,6 +212,11 @@ export interface MockState {
    */
   databaseShamirCustody?: boolean;
   /**
+   * AdminBinding.Capabilities' `etcd`: whether the binary has the etcd v3
+   * protocol compiled in. Defaults to true.
+   */
+  capabilitiesEtcd?: boolean;
+  /**
    * When each database barrier was first initialized, keyed by database: a
    * passphrase barrier at its create, a Shamir barrier when its custody is
    * initialized. A database absent here has never been initialized, and
@@ -1602,9 +1607,11 @@ let authFactorSetVersion = 0;
             maybeReject("AdminBinding.Capabilities");
             // The Go binding returns *transport.CapabilitiesResponse: one
             // boolean per feature, keyed by its JSON tag.
-            const raft = getState().serverMode === "raft";
+            const caps = getState();
+            const raft = caps.serverMode === "raft";
             return {
               mode: raft ? "raft" : "standalone",
+              etcd: caps.capabilitiesEtcd ?? true,
               kv: true,
               mvcc: true,
               transaction: true,
@@ -3125,11 +3132,21 @@ let authFactorSetVersion = 0;
           Create: async (req: {
             name: string;
             backend: string;
-            protocol?: { mysql: boolean; postgresql: boolean };
+            protocol?: {
+              mysql: boolean;
+              postgresql: boolean;
+              etcd?: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] };
+            };
             barrier?: { enabled: boolean; mode?: string; secret?: string; sharesRequired?: number; sharesTotal?: number };
           }) => {
             maybeReject("DatabaseBinding.Create");
             const s = getState();
+            // Mirrors ResolveBinding: the etcd protocol needs the raft backend.
+            if (req.protocol?.etcd?.enabled === true && req.backend !== "raft") {
+              throw new Error(
+                `database: the etcd protocol on database "${req.name}" requires backend "raft", not "${req.backend || "pebble"}"`,
+              );
+            }
             const db: Record<string, unknown> = {
               name: req.name,
               backend: req.backend || "pebble",
