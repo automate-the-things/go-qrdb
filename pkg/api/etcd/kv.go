@@ -17,7 +17,6 @@
 package etcd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 
@@ -196,51 +195,263 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 	return resp, nil
 }
 
-// Txn handles etcd Txn (transaction) requests.
+// Txn handles etcd Txn (transaction) requests. The whole request is one
+// proposal to the transaction service: the state machine evaluates every
+// compare and applies the chosen branch at one revision, so no other write
+// lands between a compare and the ops it guards, and the response header
+// carries the revision the branch wrote at (or, for a branch that wrote
+// nothing, the revision it read at). A compare on an absent key reads its
+// version, create and mod revision as 0 and its value as empty, as etcd's
+// does.
+//
+// What the translation cannot carry is refused with Unimplemented, never run
+// outside the transaction: a compare with a range end, a compare on a lease,
+// a range op at a past revision, and a nested txn.
 func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse, error) {
 	if s.txSvc == nil {
 		return nil, status.Error(codes.Unimplemented, "transactions not available")
 	}
-
-	// Evaluate compares locally to determine which branch to execute.
-	// etcd evaluates compares server-side, then applies success or failure ops.
-	succeeded := true
-	for _, cmp := range req.Compare {
-		kv, err := s.mvccSvc.GetRevision(ctx, string(cmp.Key))
-		if err != nil {
-			// Key not found: comparison fails for most operations.
-			succeeded = false
-			break
-		}
-		if !evaluateCompare(cmp, kv) {
-			succeeded = false
-			break
-		}
+	compares, err := txnCompares(req.Compare)
+	if err != nil {
+		return nil, err
+	}
+	success, err := txnBranch(req.Success)
+	if err != nil {
+		return nil, err
+	}
+	failure, err := txnBranch(req.Failure)
+	if err != nil {
+		return nil, err
+	}
+	// An etcd write answers with the revision it wrote at; a store without
+	// revision history has none (see Put).
+	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
+		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
 	}
 
-	var ops []*pb.RequestOp
-	if succeeded {
-		ops = req.Success
-	} else {
-		ops = req.Failure
+	resp, err := s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+	if err != nil {
+		return nil, revisionStatus("txn", err)
 	}
-
-	// Execute the selected branch.
-	var responses []*pb.ResponseOp
-	for _, op := range ops {
-		respOp, err := s.executeOp(ctx, op)
-		if err != nil {
-			return nil, err
-		}
-		responses = append(responses, respOp)
+	executed := failure
+	if resp.Succeeded {
+		executed = success
 	}
-
-	rev, _ := s.mvccSvc.CurrentRevision(ctx)
+	header := responseHeader(s.clusterID, s.memberID, resp.Revision, 0)
 	return &pb.TxnResponse{
-		Header:    responseHeader(s.clusterID, s.memberID, rev, 0),
-		Succeeded: succeeded,
-		Responses: responses,
+		Header:    header,
+		Succeeded: resp.Succeeded,
+		Responses: executed.responses(resp, header),
 	}, nil
+}
+
+// txnCompares translates etcd compares to the transaction service's.
+func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
+	out := make([]service.Compare, 0, len(in))
+	for _, c := range in {
+		if len(c.Key) == 0 {
+			return nil, status.Error(codes.InvalidArgument, "txn compare: key is required")
+		}
+		if len(c.RangeEnd) != 0 {
+			return nil, status.Error(codes.Unimplemented, "txn compare with a range_end is not supported")
+		}
+		cmp := service.Compare{Key: c.Key}
+		switch c.Target {
+		case pb.Compare_VERSION:
+			cmp.Target, cmp.Version = service.CompareVersion, c.GetVersion()
+		case pb.Compare_CREATE:
+			cmp.Target, cmp.CreateRevision = service.CompareCreateRevision, c.GetCreateRevision()
+		case pb.Compare_MOD:
+			cmp.Target, cmp.ModRevision = service.CompareModRevision, c.GetModRevision()
+		case pb.Compare_VALUE:
+			cmp.Target, cmp.Value = service.CompareValue, c.GetValue()
+		default:
+			return nil, status.Errorf(codes.Unimplemented, "txn compare on target %s is not supported", c.Target)
+		}
+		switch c.Result {
+		case pb.Compare_EQUAL:
+			cmp.Result = service.CompareEqual
+		case pb.Compare_GREATER:
+			cmp.Result = service.CompareGreater
+		case pb.Compare_LESS:
+			cmp.Result = service.CompareLess
+		case pb.Compare_NOT_EQUAL:
+			cmp.Result = service.CompareNotEqual
+		default:
+			return nil, status.Errorf(codes.InvalidArgument, "txn compare: unknown result %s", c.Result)
+		}
+		out = append(out, cmp)
+	}
+	return out, nil
+}
+
+// txnStep is one etcd op of a branch and where its answers are among the
+// service ops the branch translates to: a range is one read; a put is a put,
+// preceded by a get of its key when it asks for prev_kv; a delete-range is a
+// ranged delete, preceded by a read of its range when it asks for prev_kv.
+type txnStep struct {
+	op *pb.RequestOp
+	// read is the index of the service op whose answer is the step's read
+	// (the range itself, or the prev_kv read), -1 for none.
+	read int
+	// write is the index of the step's put or delete, -1 for a range.
+	write int
+}
+
+// txnPlan is one branch of an etcd Txn translated to service ops.
+type txnPlan struct {
+	ops    []service.Op
+	steps  []txnStep
+	writes bool
+}
+
+// txnBranch translates one branch of an etcd Txn.
+func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
+	p := &txnPlan{}
+	for _, op := range in {
+		step := txnStep{op: op, read: -1, write: -1}
+		switch o := op.Request.(type) {
+		case *pb.RequestOp_RequestRange:
+			r := o.RequestRange
+			if len(r.Key) == 0 {
+				return nil, status.Error(codes.InvalidArgument, "txn range: key is required")
+			}
+			if r.Revision != 0 {
+				return nil, status.Error(codes.Unimplemented, "txn range at a past revision is not supported")
+			}
+			step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
+		case *pb.RequestOp_RequestPut:
+			r := o.RequestPut
+			if len(r.Key) == 0 {
+				return nil, status.Error(codes.InvalidArgument, "txn put: key is required")
+			}
+			if r.PrevKv {
+				step.read = p.add(txnReadOp(r.Key, nil))
+			}
+			step.write = p.add(service.Op{Type: service.OpPut, Key: r.Key, Value: r.Value, LeaseID: r.Lease})
+			p.writes = true
+		case *pb.RequestOp_RequestDeleteRange:
+			r := o.RequestDeleteRange
+			if len(r.Key) == 0 {
+				return nil, status.Error(codes.InvalidArgument, "txn delete: key is required")
+			}
+			if r.PrevKv {
+				step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
+			}
+			start, end := etcdRangeBounds(r.Key, r.RangeEnd)
+			if end == nil {
+				// One key is the range [key, key+"\x00"): a ranged delete
+				// answers how many keys it removed and writes nothing for
+				// an absent key, as etcd's delete does.
+				end = append(append([]byte(nil), start...), 0)
+			}
+			step.write = p.add(service.Op{Type: service.OpDelete, Key: start, RangeEnd: end})
+			p.writes = true
+		case *pb.RequestOp_RequestTxn:
+			return nil, status.Error(codes.Unimplemented, "nested txn is not supported")
+		default:
+			return nil, status.Error(codes.Unimplemented, "unknown operation type")
+		}
+		p.steps = append(p.steps, step)
+	}
+	return p, nil
+}
+
+// add appends op and returns its index.
+func (p *txnPlan) add(op service.Op) int {
+	p.ops = append(p.ops, op)
+	return len(p.ops) - 1
+}
+
+// responses builds the etcd answers of the executed branch from the service
+// response: every op answers at the transaction's one revision.
+func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.ResponseHeader) []*pb.ResponseOp {
+	out := make([]*pb.ResponseOp, 0, len(p.steps))
+	for _, step := range p.steps {
+		var read service.OpResponse
+		if step.read >= 0 {
+			read = resp.Responses[step.read]
+		}
+		switch o := step.op.Request.(type) {
+		case *pb.RequestOp_RequestRange:
+			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{
+				ResponseRange: txnRangeResponse(o.RequestRange, read, header),
+			}})
+		case *pb.RequestOp_RequestPut:
+			put := &pb.PutResponse{Header: header}
+			if len(read.Kvs) > 0 {
+				put.PrevKv = kvToEtcd(read.Kvs[0])
+			}
+			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponsePut{ResponsePut: put}})
+		case *pb.RequestOp_RequestDeleteRange:
+			del := &pb.DeleteRangeResponse{
+				Header:  header,
+				Deleted: resp.Responses[step.write].Count,
+			}
+			if o.RequestDeleteRange.PrevKv {
+				del.PrevKvs = kvsToEtcd(read.Kvs)
+			}
+			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
+		}
+	}
+	return out
+}
+
+// txnRangeResponse answers an etcd range op from the read the transaction
+// answered: the request's limit, count_only and keys_only are applied to the
+// keys the read returned, in key order.
+func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
+	kvs := read.Kvs
+	resp := &pb.RangeResponse{Header: header, Count: read.Count}
+	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
+		kvs = kvs[:req.Limit]
+		resp.More = true
+	}
+	if req.CountOnly {
+		return resp
+	}
+	resp.Kvs = kvsToEtcd(kvs)
+	if req.KeysOnly {
+		for _, kv := range resp.Kvs {
+			kv.Value = nil
+		}
+	}
+	return resp
+}
+
+// txnReadOp is the service read of an etcd key and range end: a get of one
+// key when the range end is empty, else a range over etcdRangeBounds.
+func txnReadOp(key, rangeEnd []byte) service.Op {
+	start, end := etcdRangeBounds(key, rangeEnd)
+	if end == nil {
+		return service.Op{Type: service.OpGet, Key: start}
+	}
+	return service.Op{Type: service.OpRange, Key: start, RangeEnd: end}
+}
+
+// etcdRangeBounds maps an etcd key and range end to the [start, end) the
+// store reads: an empty range end is the one key (end nil); a range end of a
+// single 0x00 byte is every key from key on, and with key "\x00" every key,
+// as Range reads them.
+func etcdRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
+	if len(rangeEnd) == 0 {
+		return key, nil
+	}
+	if isAllKeys(key, rangeEnd) {
+		// etcd's all-keys range starts at "\x00", which is the reserved
+		// 0x00 namespace here; a transaction naming it is refused. Every
+		// client key sorts at or above "\x01".
+		return []byte{1}, allKeysEnd()
+	}
+	if len(rangeEnd) == 1 && rangeEnd[0] == 0 {
+		return key, allKeysEnd()
+	}
+	return key, rangeEnd
+}
+
+// allKeysEnd is the range end Range reads "every key" up to.
+func allKeysEnd() []byte {
+	return []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 }
 
 // Compact handles etcd Compact requests. The listener's MVCC service is its
@@ -254,74 +465,6 @@ func (s *kvServer) Compact(ctx context.Context, req *pb.CompactionRequest) (*pb.
 	return &pb.CompactionResponse{
 		Header: responseHeader(s.clusterID, s.memberID, req.Revision, 0),
 	}, nil
-}
-
-// executeOp executes a single RequestOp and returns the corresponding ResponseOp.
-func (s *kvServer) executeOp(ctx context.Context, op *pb.RequestOp) (*pb.ResponseOp, error) {
-	switch o := op.Request.(type) {
-	case *pb.RequestOp_RequestRange:
-		resp, err := s.Range(ctx, o.RequestRange)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{ResponseRange: resp}}, nil
-	case *pb.RequestOp_RequestPut:
-		resp, err := s.Put(ctx, o.RequestPut)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.ResponseOp{Response: &pb.ResponseOp_ResponsePut{ResponsePut: resp}}, nil
-	case *pb.RequestOp_RequestDeleteRange:
-		resp, err := s.DeleteRange(ctx, o.RequestDeleteRange)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: resp}}, nil
-	default:
-		return nil, status.Error(codes.Unimplemented, "unknown operation type")
-	}
-}
-
-// evaluateCompare evaluates a single etcd Compare against a key-value.
-func evaluateCompare(cmp *pb.Compare, kv *service.KeyValue) bool {
-	var result int
-
-	switch cmp.Target {
-	case pb.Compare_VERSION:
-		result = compareInt64(kv.Version, cmp.GetVersion())
-	case pb.Compare_CREATE:
-		result = compareInt64(kv.CreateRevision, cmp.GetCreateRevision())
-	case pb.Compare_MOD:
-		result = compareInt64(kv.ModRevision, cmp.GetModRevision())
-	case pb.Compare_VALUE:
-		result = bytes.Compare(kv.Value, cmp.GetValue())
-	default:
-		return false
-	}
-
-	switch cmp.Result {
-	case pb.Compare_EQUAL:
-		return result == 0
-	case pb.Compare_GREATER:
-		return result > 0
-	case pb.Compare_LESS:
-		return result < 0
-	case pb.Compare_NOT_EQUAL:
-		return result != 0
-	default:
-		return false
-	}
-}
-
-// compareInt64 returns -1, 0, or 1.
-func compareInt64(a, b int64) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
 }
 
 // keepsRevisionHistory reports whether svc's state machine keeps MVCC

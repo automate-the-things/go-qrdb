@@ -1,0 +1,553 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build qrdb_etcd && !integration
+
+package etcd
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/watch"
+)
+
+// txnStack is a real kvServer over a real MVCC engine: every Txn below goes
+// through TransactionService.Execute and the engine's one-proposal apply.
+type txnStack struct {
+	kv       *kvServer
+	leaseSvc service.LeaseServicer
+	watchSvc service.WatchServicer
+}
+
+func newTxnStack(t *testing.T) *txnStack {
+	t.Helper()
+	hub := watch.NewHub()
+	lessor := lease.NewLessor()
+	eng, err := engine.NewMVCCEngine(memory.NewStorage(),
+		engine.WithMVCCLessor(lessor), engine.WithMVCCWatchHub(hub))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = host.Close() })
+	return &txnStack{
+		kv: &kvServer{
+			mvccSvc: service.NewMVCCKVService(host, 1),
+			txSvc:   service.NewTransactionService(host, 1),
+		},
+		leaseSvc: service.NewLeaseService(host, 1),
+		watchSvc: service.NewWatchService(hub),
+	}
+}
+
+func (s *txnStack) put(t *testing.T, key, value string) *pb.PutResponse {
+	t.Helper()
+	resp, err := s.kv.Put(context.Background(), &pb.PutRequest{Key: []byte(key), Value: []byte(value)})
+	if err != nil {
+		t.Fatalf("Put(%q): %v", key, err)
+	}
+	return resp
+}
+
+func (s *txnStack) get(t *testing.T, key string) *pb.RangeResponse {
+	t.Helper()
+	resp, err := s.kv.Range(context.Background(), &pb.RangeRequest{Key: []byte(key)})
+	if err != nil {
+		t.Fatalf("Range(%q): %v", key, err)
+	}
+	return resp
+}
+
+func (s *txnStack) txn(t *testing.T, req *pb.TxnRequest) *pb.TxnResponse {
+	t.Helper()
+	resp, err := s.kv.Txn(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	return resp
+}
+
+func putOp(key, value string) *pb.RequestOp {
+	return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{
+		RequestPut: &pb.PutRequest{Key: []byte(key), Value: []byte(value)}}}
+}
+
+func rangeOp(r *pb.RangeRequest) *pb.RequestOp {
+	return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: r}}
+}
+
+func deleteOp(r *pb.DeleteRangeRequest) *pb.RequestOp {
+	return &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: r}}
+}
+
+func versionCmp(key string, result pb.Compare_CompareResult, v int64) *pb.Compare {
+	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_VERSION,
+		TargetUnion: &pb.Compare_Version{Version: v}}
+}
+
+func createCmp(key string, result pb.Compare_CompareResult, v int64) *pb.Compare {
+	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_CREATE,
+		TargetUnion: &pb.Compare_CreateRevision{CreateRevision: v}}
+}
+
+func modCmp(key string, result pb.Compare_CompareResult, v int64) *pb.Compare {
+	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_MOD,
+		TargetUnion: &pb.Compare_ModRevision{ModRevision: v}}
+}
+
+func valueCmp(key string, result pb.Compare_CompareResult, v string) *pb.Compare {
+	return &pb.Compare{Key: []byte(key), Result: result, Target: pb.Compare_VALUE,
+		TargetUnion: &pb.Compare_Value{Value: []byte(v)}}
+}
+
+func TestTxn_CreateIfAbsentSucceedsOnceThenFails(t *testing.T) {
+	s := newTxnStack(t)
+	req := func(v string) *pb.TxnRequest {
+		return &pb.TxnRequest{
+			Compare: []*pb.Compare{createCmp("lock", pb.Compare_EQUAL, 0)},
+			Success: []*pb.RequestOp{putOp("lock", v)},
+			Failure: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("lock")})},
+		}
+	}
+
+	first := s.txn(t, req("a"))
+	if !first.Succeeded {
+		t.Fatal("first create-if-absent: Succeeded = false, want true")
+	}
+	second := s.txn(t, req("b"))
+	if second.Succeeded {
+		t.Fatal("second create-if-absent: Succeeded = true, want false")
+	}
+	got := second.Responses[0].GetResponseRange()
+	if got == nil || len(got.Kvs) != 1 || string(got.Kvs[0].Value) != "a" {
+		t.Fatalf("failure branch range = %+v, want the first writer's value", got)
+	}
+	if v := string(s.get(t, "lock").Kvs[0].Value); v != "a" {
+		t.Fatalf("lock = %q, want %q", v, "a")
+	}
+}
+
+func TestTxn_AbsentKeyRevisionComparesReadZero(t *testing.T) {
+	cases := []struct {
+		name string
+		cmp  func(string, pb.Compare_CompareResult, int64) *pb.Compare
+	}{
+		{"version", versionCmp},
+		{"create", createCmp},
+		{"mod", modCmp},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTxnStack(t)
+			checks := []struct {
+				result pb.Compare_CompareResult
+				target int64
+				want   bool
+			}{
+				{pb.Compare_EQUAL, 0, true},
+				{pb.Compare_GREATER, 0, false},
+				{pb.Compare_LESS, 1, true},
+				{pb.Compare_NOT_EQUAL, 0, false},
+			}
+			for _, c := range checks {
+				resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{tc.cmp("absent", c.result, c.target)}})
+				if resp.Succeeded != c.want {
+					t.Errorf("%s %v %d on absent key: Succeeded = %v, want %v",
+						tc.name, c.result, c.target, resp.Succeeded, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTxn_AbsentKeyValueCompareReadsEmpty(t *testing.T) {
+	s := newTxnStack(t)
+	checks := []struct {
+		result pb.Compare_CompareResult
+		target string
+		want   bool
+	}{
+		{pb.Compare_EQUAL, "", true},
+		{pb.Compare_EQUAL, "x", false},
+		{pb.Compare_NOT_EQUAL, "x", true},
+		{pb.Compare_LESS, "x", true},
+		{pb.Compare_GREATER, "", false},
+	}
+	for _, c := range checks {
+		resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{valueCmp("absent", c.result, c.target)}})
+		if resp.Succeeded != c.want {
+			t.Errorf("value %v %q on absent key: Succeeded = %v, want %v",
+				c.result, c.target, resp.Succeeded, c.want)
+		}
+	}
+}
+
+func TestTxn_ResponseRevisionIsTheWriteRevision(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "x", "0")
+
+	resp := s.txn(t, &pb.TxnRequest{
+		Compare: []*pb.Compare{versionCmp("x", pb.Compare_EQUAL, 1)},
+		Success: []*pb.RequestOp{putOp("a", "1"), putOp("b", "2"), putOp("x", "3")},
+	})
+	if !resp.Succeeded {
+		t.Fatal("Succeeded = false, want true")
+	}
+	rev := resp.Header.Revision
+	for _, key := range []string{"a", "b", "x"} {
+		kvs := s.get(t, key).Kvs
+		if len(kvs) != 1 || kvs[0].ModRevision != rev {
+			t.Fatalf("%s = %+v, want ModRevision %d (the response revision)", key, kvs, rev)
+		}
+	}
+	if cur := s.get(t, "x").Header.Revision; cur != rev {
+		t.Fatalf("store revision = %d, want %d: the txn must write one revision", cur, rev)
+	}
+
+	// A branch with no writes answers the current revision.
+	readOnly := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{rangeOp(&pb.RangeRequest{Key: []byte("a")})}})
+	if readOnly.Header.Revision != rev {
+		t.Fatalf("read-only txn revision = %d, want %d", readOnly.Header.Revision, rev)
+	}
+}
+
+func TestTxn_ConcurrentCompareAndSwap(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	const rounds = 200
+	s.put(t, "cas", "init")
+
+	for round := 0; round < rounds; round++ {
+		modRev := s.get(t, "cas").Kvs[0].ModRevision
+		var (
+			wg   sync.WaitGroup
+			mu   sync.Mutex
+			wins []string
+			errs []error
+		)
+		for w := 0; w < 2; w++ {
+			value := fmt.Sprintf("r%d-w%d", round, w)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resp, err := s.kv.Txn(ctx, &pb.TxnRequest{
+					Compare: []*pb.Compare{modCmp("cas", pb.Compare_EQUAL, modRev)},
+					Success: []*pb.RequestOp{putOp("cas", value)},
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					errs = append(errs, err)
+					return
+				}
+				if resp.Succeeded {
+					wins = append(wins, value)
+				}
+			}()
+		}
+		wg.Wait()
+		if len(errs) != 0 {
+			t.Fatalf("round %d: Txn errors: %v", round, errs)
+		}
+		if len(wins) != 1 {
+			t.Fatalf("round %d: %d writers won the CAS on ModRevision %d, want exactly 1 (%v)",
+				round, len(wins), modRev, wins)
+		}
+		if v := string(s.get(t, "cas").Kvs[0].Value); v != wins[0] {
+			t.Fatalf("round %d: value = %q, want the winner's %q", round, v, wins[0])
+		}
+	}
+}
+
+func TestTxn_WatchSeesMultiOpTxnAtOneRevision(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "w/gone", "old")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := s.watchSvc.WatchPrefix(ctx, "w/")
+	if err != nil {
+		t.Fatalf("WatchPrefix: %v", err)
+	}
+	defer func() { _ = w.Close() }()
+
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		putOp("w/a", "1"),
+		putOp("w/b", "2"),
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("w/gone")}),
+	}})
+	rev := resp.Header.Revision
+
+	var events []*watch.Event
+	deadline := time.After(10 * time.Second)
+	for len(events) < 3 {
+		select {
+		case wr, ok := <-w.Events():
+			if !ok {
+				t.Fatalf("watch closed after %d events: %v", len(events), w.Err())
+			}
+			events = append(events, wr.Events...)
+		case <-deadline:
+			t.Fatalf("watch saw %d events, want 3", len(events))
+		}
+	}
+	for _, ev := range events {
+		if ev.Kv.ModRevision != rev {
+			t.Fatalf("event %q at revision %d, want the txn revision %d", ev.Kv.Key, ev.Kv.ModRevision, rev)
+		}
+	}
+	if events[2].Type != watch.EventDelete || string(events[2].Kv.Key) != "w/gone" {
+		t.Fatalf("third event = %v %q, want the delete of w/gone", events[2].Type, events[2].Kv.Key)
+	}
+}
+
+func TestTxn_LeasePutKeepsLease(t *testing.T) {
+	s := newTxnStack(t)
+	l, err := s.leaseSvc.Grant(context.Background(), 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
+		RequestPut: &pb.PutRequest{Key: []byte("leased"), Value: []byte("v"), Lease: l.ID}}}}})
+	if !resp.Succeeded || resp.Responses[0].GetResponsePut() == nil {
+		t.Fatalf("lease put txn = %+v", resp)
+	}
+	kvs := s.get(t, "leased").Kvs
+	if len(kvs) != 1 || kvs[0].Lease != l.ID {
+		t.Fatalf("leased = %+v, want lease %d", kvs, l.ID)
+	}
+}
+
+func TestTxn_PutPrevKv(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "p", "before")
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{
+		RequestPut: &pb.PutRequest{Key: []byte("p"), Value: []byte("after"), PrevKv: true}}}}})
+	put := resp.Responses[0].GetResponsePut()
+	if put == nil || put.PrevKv == nil || string(put.PrevKv.Value) != "before" {
+		t.Fatalf("put prev_kv = %+v, want value %q", put, "before")
+	}
+	if put.Header.Revision != resp.Header.Revision {
+		t.Fatalf("put header revision %d, txn revision %d", put.Header.Revision, resp.Header.Revision)
+	}
+}
+
+func TestTxn_DeleteRangeCountsAndPrevKvs(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "d/1", "a")
+	s.put(t, "d/2", "b")
+	s.put(t, "e", "keep")
+	before := s.get(t, "e").Header.Revision
+
+	absent := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("nope")})}})
+	if d := absent.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 0 {
+		t.Fatalf("delete of an absent key = %+v, want Deleted 0", d)
+	}
+	if absent.Header.Revision != before {
+		t.Fatalf("delete of an absent key moved the revision %d -> %d", before, absent.Header.Revision)
+	}
+
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("d/"), RangeEnd: []byte("d0"), PrevKv: true})}})
+	d := resp.Responses[0].GetResponseDeleteRange()
+	if d == nil || d.Deleted != 2 || len(d.PrevKvs) != 2 {
+		t.Fatalf("ranged delete = %+v, want Deleted 2 with 2 prev_kvs", d)
+	}
+	if string(d.PrevKvs[0].Value) != "a" || string(d.PrevKvs[1].Value) != "b" {
+		t.Fatalf("prev_kvs = %+v", d.PrevKvs)
+	}
+	if n := len(s.get(t, "d/1").Kvs) + len(s.get(t, "d/2").Kvs); n != 0 {
+		t.Fatalf("%d deleted keys still live", n)
+	}
+	if len(s.get(t, "e").Kvs) != 1 {
+		t.Fatal("key outside the range was deleted")
+	}
+}
+
+func TestTxn_RangeLimitCountOnlyKeysOnly(t *testing.T) {
+	s := newTxnStack(t)
+	for _, k := range []string{"r/1", "r/2", "r/3"} {
+		s.put(t, k, "v"+k)
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("r/"), RangeEnd: []byte("r0"), Limit: 2}),
+		rangeOp(&pb.RangeRequest{Key: []byte("r/"), RangeEnd: []byte("r0"), CountOnly: true}),
+		rangeOp(&pb.RangeRequest{Key: []byte("r/"), RangeEnd: []byte("r0"), KeysOnly: true}),
+	}})
+	limited := resp.Responses[0].GetResponseRange()
+	if len(limited.Kvs) != 2 || !limited.More || limited.Count != 3 {
+		t.Fatalf("limit 2 = %d kvs more=%v count=%d, want 2 true 3", len(limited.Kvs), limited.More, limited.Count)
+	}
+	counted := resp.Responses[1].GetResponseRange()
+	if len(counted.Kvs) != 0 || counted.Count != 3 {
+		t.Fatalf("count_only = %d kvs count=%d, want 0 and 3", len(counted.Kvs), counted.Count)
+	}
+	keysOnly := resp.Responses[2].GetResponseRange()
+	if len(keysOnly.Kvs) != 3 || len(keysOnly.Kvs[0].Value) != 0 {
+		t.Fatalf("keys_only = %+v, want 3 keys without values", keysOnly.Kvs)
+	}
+}
+
+func TestTxn_FailureBranchRuns(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "f", "1")
+	resp := s.txn(t, &pb.TxnRequest{
+		Compare: []*pb.Compare{valueCmp("f", pb.Compare_EQUAL, "2")},
+		Success: []*pb.RequestOp{putOp("ok", "x")},
+		Failure: []*pb.RequestOp{putOp("fallback", "y")},
+	})
+	if resp.Succeeded {
+		t.Fatal("Succeeded = true, want false")
+	}
+	if len(s.get(t, "ok").Kvs) != 0 {
+		t.Fatal("success op ran on a failed compare")
+	}
+	kvs := s.get(t, "fallback").Kvs
+	if len(kvs) != 1 || kvs[0].ModRevision != resp.Header.Revision {
+		t.Fatalf("fallback = %+v, want written at %d", kvs, resp.Header.Revision)
+	}
+}
+
+func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
+	s := newTxnStack(t)
+	reqs := map[string]*pb.TxnRequest{
+		"nested txn": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{
+			RequestTxn: &pb.TxnRequest{}}}}},
+		"range_end compare": {Compare: []*pb.Compare{{Key: []byte("a"), RangeEnd: []byte("b"),
+			Result: pb.Compare_EQUAL, Target: pb.Compare_VERSION,
+			TargetUnion: &pb.Compare_Version{Version: 0}}}},
+	}
+	for name, req := range reqs {
+		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
+			t.Errorf("%s: err = %v, want Unimplemented", name, err)
+		}
+	}
+}
+
+func TestTxn_NoTransactionServiceIsUnimplemented(t *testing.T) {
+	srv := &kvServer{}
+	if _, err := srv.Txn(context.Background(), &pb.TxnRequest{}); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("err = %v, want Unimplemented", err)
+	}
+}
+
+// TestTxn_MalformedRequestsAreRefusedBeforeExecuting: a compare or op the
+// etcd API cannot translate is refused with etcd's code, in either branch,
+// and nothing is written.
+func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
+	s := newTxnStack(t)
+	written := putOp("written", "v")
+	cases := []struct {
+		name string
+		req  *pb.TxnRequest
+		want codes.Code
+	}{
+		{"compare without key", &pb.TxnRequest{
+			Compare: []*pb.Compare{versionCmp("", pb.Compare_EQUAL, 0)},
+			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
+		{"compare on lease target", &pb.TxnRequest{
+			Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_EQUAL, Target: pb.Compare_LEASE,
+				TargetUnion: &pb.Compare_Lease{Lease: 1}}},
+			Success: []*pb.RequestOp{written}}, codes.Unimplemented},
+		{"compare with unknown result", &pb.TxnRequest{
+			Compare: []*pb.Compare{versionCmp("k", pb.Compare_CompareResult(99), 0)},
+			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
+		{"range without key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{})}}, codes.InvalidArgument},
+		{"range at a past revision", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("k"), Revision: 1})}}, codes.Unimplemented},
+		{"put without key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
+		{"delete without key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, deleteOp(&pb.DeleteRangeRequest{})}}, codes.InvalidArgument},
+		{"op without a request", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, {}}}, codes.Unimplemented},
+		{"malformed failure branch", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written},
+			Failure: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
+	}
+	for _, tc := range cases {
+		if _, err := s.kv.Txn(context.Background(), tc.req); status.Code(err) != tc.want {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if got := s.get(t, "written"); len(got.Kvs) != 0 {
+		t.Fatalf("a refused txn wrote %q", got.Kvs[0].Value)
+	}
+}
+
+// TestTxn_WriteRefusesAStoreWithoutRevisionHistory: a txn that writes needs
+// a revision to answer with, as Put does, so a history-less store refuses it.
+func TestTxn_WriteRefusesAStoreWithoutRevisionHistory(t *testing.T) {
+	s := newTxnStack(t)
+	s.kv.mvccSvc = newHistorylessMVCC()
+	_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{
+		Failure: []*pb.RequestOp{putOp("k", "v")},
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("Txn = %v, want FailedPrecondition", err)
+	}
+}
+
+// TestTxn_ExecuteErrorIsReturned: a txn the transaction service refuses
+// (a put under a lease that was never granted) answers an error and writes
+// nothing.
+func TestTxn_ExecuteErrorIsReturned(t *testing.T) {
+	s := newTxnStack(t)
+	op := putOp("leased", "v")
+	op.GetRequestPut().Lease = 0x7777
+	if _, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{op}}); err == nil {
+		t.Fatal("Txn under an ungranted lease succeeded")
+	}
+	if got := s.get(t, "leased"); len(got.Kvs) != 0 {
+		t.Fatalf("the refused txn wrote %q", got.Kvs[0].Value)
+	}
+}
+
+// TestTxn_RangesToTheEndOfTheKeyspace: etcd's range_end "\x00" means every
+// key from key on, and key "\x00" with range_end "\x00" means all keys.
+func TestTxn_RangesToTheEndOfTheKeyspace(t *testing.T) {
+	s := newTxnStack(t)
+	for _, k := range []string{"a", "m/1", "m/2", "z"} {
+		s.put(t, k, "v")
+	}
+	all := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}, CountOnly: true}),
+	}})
+	if got := all.Responses[0].GetResponseRange().Count; got != 4 {
+		t.Fatalf("range over all keys counted %d, want 4", got)
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("m/"), RangeEnd: []byte{0}}),
+	}})
+	if got := resp.Responses[0].GetResponseDeleteRange().Deleted; got != 3 {
+		t.Fatalf("delete from m/ to the end = %d, want 3", got)
+	}
+	if got := s.get(t, "a"); len(got.Kvs) != 1 {
+		t.Fatal("delete from m/ to the end removed a key before m/")
+	}
+}
