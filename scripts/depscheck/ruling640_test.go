@@ -436,13 +436,13 @@ func TestDecodeVulns(t *testing.T) {
 {"finding":{"osv":"GO-2026-0002","fixed_version":"v0.30.0","trace":[{"module":"golang.org/x/net","version":"v0.29.0"}]}}
 {"finding":{"osv":"GO-2026-0002","fixed_version":"v0.30.0","trace":[{"module":"golang.org/x/net","version":"v0.29.0","package":"golang.org/x/net/html"}]}}
 {"finding":{"osv":"GO-2026-0001","fixed_version":"v0.30.0","trace":[{"module":"golang.org/x/net","version":"v0.29.0"}]}}
-{"finding":{"osv":"GO-2026-0003","fixed_version":"v1.27.5","trace":[{"module":"stdlib","version":"v1.27.4"}]}}
+{"finding":{"osv":"GO-2026-0003","fixed_version":"v1.27.6","trace":[{"module":"stdlib","version":"v1.27.5"}]}}
 `
 	got, err := decodeVulns("d", strings.NewReader(stream))
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]advisory{
 		"golang.org/x/net@v0.29.0": {{ID: "GO-2026-0001", Fixed: "v0.30.0"}, {ID: "GO-2026-0002", Fixed: "v0.30.0"}},
-		"stdlib@v1.27.4":           {{ID: "GO-2026-0003", Fixed: "v1.27.5"}},
+		"stdlib@v1.27.5":           {{ID: "GO-2026-0003", Fixed: "v1.27.6"}},
 	}, got)
 
 	empty, err := decodeVulns("d", strings.NewReader(`{"config":{"scan_level":"module"}}`))
