@@ -1499,6 +1499,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			w.SetTenantUndoGate(tenantUndoRequired(infra.Host))
 			w.SetUndoCleanupRoster(nodeIdentity(infra.Host), undoCleanupRoster(infra.Host))
 		}
+		if w, ok := kvTenantSvc.(tenant.IsolationFloorWiring); ok {
+			w.SetIsolationFloorGate(isolationFloorRequired(infra.Host))
+		}
 		n.Tenant = kvTenantSvc
 
 		// Barrier protection none is a valid barrier, not an unconfigured
@@ -2636,6 +2639,7 @@ func buildTenantServiceOpts(infra Infra) []tenant.TenantServiceOption {
 	opts := []tenant.TenantServiceOption{
 		tenant.WithNodeID(nodeIdentity(infra.Host)),
 		tenant.WithTenantUndoGate(tenantUndoRequired(infra.Host)),
+		tenant.WithIsolationFloorGate(isolationFloorRequired(infra.Host)),
 		tenant.WithUndoCleanupRoster(undoCleanupRoster(infra.Host)),
 	}
 	// Reserve the node's own data directory so an operator-supplied dedicated
