@@ -1393,12 +1393,16 @@ print-coverage-subprocess-scope:
 
 # coverage-leg runs one leg under -race and writes its profile. With GO_TEST_PKGS set, a leg that
 # runs none of its packages writes a profile of the mode line alone and succeeds.
+# COVER_LEG_MAKE runs the leg's print targets. The recipe names it, not $(MAKE) itself, so that
+# `make -n coverage-leg` prints the recipe instead of running it (make runs a recipe line that
+# names $(MAKE) even under -n, and the nested print targets then print commands, not packages).
+COVER_LEG_MAKE = $(MAKE) -s --no-print-directory
 .PHONY: coverage-leg
 coverage-leg: | _cover-dir
 	@$(call unit-leg-check,$(COVER_LEG),COVER_LEG)
 	@set -e; \
-	pkgs=$$($(MAKE) -s --no-print-directory print-coverage-leg-packages COVER_LEG=$(COVER_LEG)); \
-	sub=$(if $(filter $(COVER_SUBPROCESS_LEG),$(COVER_LEG)),$(if $(strip $(GO_TEST_PKGS)),$$($(MAKE) -s --no-print-directory print-coverage-subprocess-scope),all)); \
+	pkgs=$$($(COVER_LEG_MAKE) print-coverage-leg-packages COVER_LEG=$(COVER_LEG)); \
+	sub=$(if $(filter $(COVER_SUBPROCESS_LEG),$(COVER_LEG)),$(if $(strip $(GO_TEST_PKGS)),$$($(COVER_LEG_MAKE) print-coverage-subprocess-scope),all)); \
 	out=$(CURDIR)/$(COVER_DIR)/leg-$(COVER_LEG).out; \
 	rm -f "$$out" "$$out.part"; \
 	$(if $(strip $(GO_TEST_PKGS)),if [ -z "$$pkgs$$sub" ]; then printf 'mode: atomic\n' > "$$out"; echo "coverage-leg: leg $(COVER_LEG) runs none of GO_TEST_PKGS; nothing to run"; exit 0; fi,if [ -z "$$pkgs" ]; then echo "coverage-leg: leg $(COVER_LEG) names no package" >&2; exit 1; fi); \
