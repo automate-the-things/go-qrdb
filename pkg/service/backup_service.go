@@ -218,7 +218,7 @@ type backupManifest struct {
 
 	// RunMode is the mode the backup was taken in; a restore refuses the
 	// other mode with *BackupRunModeMismatchError.
-	RunMode BackupRunMode `json:"run_mode"`
+	RunMode BackupRunMode `json:"run_mode,omitempty"`
 	// Units is a standalone backup's unit set, each naming the artifact
 	// (Shards entry) that holds it. Empty for a raft backup.
 	Units []backupManifestUnit `json:"units,omitempty"`
