@@ -15,7 +15,6 @@ are not reconstructed here — their history is in the git log.
 
 ### Security
 
-- **A node sets the cluster isolation floor after the floor's features activate and before first boot; a FIPS node that cannot confirm `strict` does not start (#1728).** `qrdbd start` and the embedded `Node.FirstBoot`/`Node.FirstBootWithCeremony` wait up to 30 seconds (`lifecycle.IsolationFloorWait`) for `guarded-writes` to activate cluster-wide, then write the floor; a floor change is refused with `feature.NotActiveError` until then, in FIPS mode as well. In FIPS 140-3 mode the floor is forced to `strict`, and a node that cannot confirm it in time exits with `IsolationFloorUnconfirmedError` naming the inactive features and serves nothing, so a FIPS cluster started with a founder absent refuses to start. A restart or a joining node that reads the floor already stored does not wait.
 - **A closed volume tenant Host stays closed until an explicit re-attach (#1912).** Since #1906 a Host close leaves the tenant key in memory, so the pool-seal store close, the tenant teardown runtime close and the move-source close now fence the tenant while its barrier is unsealed: a request gets the typed `ErrTenantFenced` in place of a rebuilt Host on a pool being locked, a tenant being torn down or a move's source directory. The move's reopen (`Attach`) lifts the fence; a sealed barrier is not fenced, its unseal re-opens it as before.
 
 ### Changed
