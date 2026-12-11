@@ -1757,7 +1757,10 @@ var isolationBarrierDataPath = map[tenant.IsolationType]string{
 // raft), before any quota reservation or store I/O (plan #1862 Q4, rulings
 // 1897 and 1954): the node's bucket would hold none of the database's data.
 // Any other isolated tenant, the system tenant included, may create one on
-// the node's one object-storage provider.
+// the node's one object-storage provider. A barrier-isolated tenant's objects
+// are sealed under its tenant key (EncryptorTenant), never the node's: the
+// opener refuses the open while that barrier is sealed or unresolved
+// (Tenant review of #2167). Only the system tenant's objects take the node key.
 func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.IsolationType) error {
 	if _, tenantStore := isolationBarrierDataPath[isolation]; cfg.Backend != database.BackendObjstore || !tenantStore {
 		return nil
