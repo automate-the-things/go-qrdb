@@ -73,11 +73,13 @@ check(re.search(r"    permissions:.*\n      contents: read\n(?:      .*\n)*?    
       "C3 docker-build takes contents: read and a packages permission")
 pull = re.search(r"- name: Pull the toolchain image from the registry cache\n        id: tcache\n(.*?)\n      - name: ", db, re.S)
 check(pull is not None and "GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in pull.group(1)
-      and "if: ${{ env.CI_PUBLISH == 'true' }}" in pull.group(1)
+      # v1.85.0: on every event, by the digest preflight resolved once.
+      and "if: ${{ needs.preflight.outputs.toolchain_ref != '' }}" in pull.group(1)
+      and "IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}" in pull.group(1)
       and "scripts/ci-image-cache.sh pull" in pull.group(1)
       and 'echo "hit=true" >> "$GITHUB_OUTPUT"' in pull.group(1) and "::notice" in pull.group(1)
       and "|| true" not in pull.group(1),
-      "C4 docker-build's pull step runs under CI_PUBLISH, reports a hit, notices a miss, and passes GITHUB_TOKEN")
+      "C4 docker-build's pull step takes preflight's digest, reports a hit, notices a miss, and passes GITHUB_TOKEN")
 check(pull is not None and db.index("- name: Pull the toolchain image from the registry cache") < db.index("- name: Build the devcontainer images"),
       "C5 docker-build pulls the cached toolchain image before it builds, so a hit builds no toolchain image")
 for name in ("lint", "image", "lint-gates"):
@@ -85,10 +87,11 @@ for name in ("lint", "image", "lint-gates"):
 check("ci-image-cache.sh pull || true" not in CI, "C6 no pull step swallows its own result")
 check(job(CI, "publish-images") == "", "C7 ci.yml has no publish-images job")
 
-# ---- ci-image-cache.sh v5 ---------------------------------------------------
-check(CACHE.startswith("#!/usr/bin/env bash\n# ci-image-cache.sh v5 "), "S1 the script is v5")
+# ---- ci-image-cache.sh v6 ---------------------------------------------------
+check(CACHE.startswith("#!/usr/bin/env bash\n# ci-image-cache.sh v7 "), "S1 the script is v7")
 check('https://github.com) ghcr "$@" ;;' in CACHE, "S2 github.com takes the ghcr.io path")
-g = CACHE[CACHE.index("ghcr() {"):CACHE.index("\n}\n", CACHE.index("ghcr() {"))]
+# v6: the github.com path is content_hash, ghcr_digest and ghcr.
+g = CACHE[CACHE.index("content_hash() {"):CACHE.index("\n}\n", CACHE.index("ghcr() {"))]
 check('docker pull -q "ghcr.io/$path@$digest"' in g, "S3 pull pulls by digest")
 check("make docker-build" not in g.split("publish)")[0], "S4 pull never builds")
 check("--password-stdin" in g and "-K -" in g, "S5 the token reaches docker and curl on stdin")
