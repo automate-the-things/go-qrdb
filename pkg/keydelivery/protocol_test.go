@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 	"time"
 )
@@ -164,5 +165,107 @@ func TestOneConnListener_HandsTheConnectionOnce(t *testing.T) {
 	}
 	if err := l.Close(); err != nil {
 		t.Fatalf("Close = %v", err)
+	}
+}
+
+// TestHeaderValue: a sender of this build names exactly Protocols, current
+// first, and its own value passes the receiver's check.
+func TestHeaderValue(t *testing.T) {
+	if got, want := HeaderValue(), ProtocolV1; got != want {
+		t.Fatalf("HeaderValue() = %q, want %q", got, want)
+	}
+	offered, ok := SpeaksHeader(HeaderValue())
+	if !ok || !slices.Equal(offered, Protocols) {
+		t.Fatalf("SpeaksHeader(HeaderValue()) = (%q, %v), want (%q, true)", offered, ok, Protocols)
+	}
+}
+
+// TestSpeaksHeader: the header is a comma-separated list with optional
+// whitespace; empty entries are dropped, every offered version is reported,
+// and the receiver speaks it when any one of them is in Protocols.
+func TestSpeaksHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   string
+		offered []string
+		ok      bool
+	}{
+		{"absent", "", nil, false},
+		{"only separators", " , ,, ", nil, false},
+		{"current", ProtocolV1, []string{ProtocolV1}, true},
+		{"padded", "  " + ProtocolV1 + "\t", []string{ProtocolV1}, true},
+		{"unknown only", "qrdb-keydelivery/9, h2", []string{"qrdb-keydelivery/9", "h2"}, false},
+		{"newer first then current", "qrdb-keydelivery/9 ," + ProtocolV1 + ",", []string{"qrdb-keydelivery/9", ProtocolV1}, true},
+		{"current then unknown", ProtocolV1 + ",http/1.1", []string{ProtocolV1, "http/1.1"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offered, ok := SpeaksHeader(tc.value)
+			if ok != tc.ok || !slices.Equal(offered, tc.offered) {
+				t.Fatalf("SpeaksHeader(%q) = (%q, %v), want (%q, %v)", tc.value, offered, ok, tc.offered, tc.ok)
+			}
+		})
+	}
+}
+
+// TestServeHTTP1Protocols_KeepsAConfiguredServer: a server whose Protocols
+// or TLSNextProto the caller already set keeps them; only a server with
+// neither gets HTTP/1 and HTTP/2 back explicitly. Every proto is registered.
+func TestServeHTTP1Protocols_KeepsAConfiguredServer(t *testing.T) {
+	const enrol = "qrdb-enrol/1"
+
+	t.Run("unconfigured", func(t *testing.T) {
+		srv := &http.Server{}
+		ServeHTTP1Protocols(srv, ProtocolV1, enrol)
+		if srv.Protocols == nil || !srv.Protocols.HTTP1() || !srv.Protocols.HTTP2() {
+			t.Fatalf("Protocols = %v, want HTTP1 and HTTP2", srv.Protocols)
+		}
+		for _, p := range []string{ProtocolV1, enrol} {
+			if srv.TLSNextProto[p] == nil {
+				t.Fatalf("TLSNextProto[%q] not registered", p)
+			}
+		}
+	})
+
+	t.Run("protocols set", func(t *testing.T) {
+		var only http.Protocols
+		only.SetHTTP1(true)
+		srv := &http.Server{Protocols: &only}
+		ServeHTTP1Protocols(srv, ProtocolV1)
+		if srv.Protocols != &only || srv.Protocols.HTTP2() {
+			t.Fatalf("Protocols replaced or widened: %v", srv.Protocols)
+		}
+		if srv.TLSNextProto[ProtocolV1] == nil {
+			t.Fatalf("TLSNextProto[%q] not registered", ProtocolV1)
+		}
+	})
+
+	t.Run("tlsnextproto set", func(t *testing.T) {
+		existing := func(*http.Server, *tls.Conn, http.Handler) {}
+		srv := &http.Server{TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){"other/1": existing}}
+		ServeHTTP1Protocols(srv, ProtocolV1)
+		if srv.Protocols != nil {
+			t.Fatalf("Protocols = %v, want left nil", srv.Protocols)
+		}
+		if srv.TLSNextProto["other/1"] == nil || srv.TLSNextProto[ProtocolV1] == nil {
+			t.Fatalf("TLSNextProto = %v, want the existing entry kept and %q added", srv.TLSNextProto, ProtocolV1)
+		}
+	})
+}
+
+// TestOneConnListener_CloseAndAddr: Close is a no-op that leaves the
+// connection to its own goroutine, and Addr is the connection's local address.
+func TestOneConnListener_CloseAndAddr(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	l := &oneConnListener{conn: c1}
+	if err := l.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := l.Addr(); got != c1.LocalAddr() {
+		t.Fatalf("Addr() = %v, want %v", got, c1.LocalAddr())
+	}
+	if c, err := l.Accept(); err != nil || c != c1 {
+		t.Fatalf("Accept after Close = (%v, %v), want the connection", c, err)
 	}
 }
