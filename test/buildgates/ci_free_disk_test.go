@@ -20,15 +20,17 @@ import (
 // fit a hosted runner's free space and do not carry the step.
 var freeDiskKeptJobs = []string{
 	"clusterproof-soak",
-	"docker-build",
 	"image",
 	"integration-cluster",
 	"integration-features",
+	"integration-image",
 	"integration-standalone",
 	"lint",
 	"lint-gates",
+	"publish",
 	"soak",
 	"test-tags",
+	"toolchain",
 }
 
 // freeDiskAvailProbe is the free-space reading the step gates its rm on.
