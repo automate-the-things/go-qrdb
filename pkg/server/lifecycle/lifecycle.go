@@ -1141,14 +1141,14 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if dbObjstoreEnc == nil && infra.SealBarrier != nil {
 			dbObjstoreEnc = atrest.New(infra.SealBarrier)
 		}
-		var dbObjstoreOpts []DatabaseObjstoreOption
-		if registry := infra.BarrierRegistry; registry != nil {
-			dbObjstoreOpts = append(dbObjstoreOpts, WithObjstoreTenantEncryptor(NewObjstoreTenantEncryptor(infra.DataDir,
-				n.objstoreTenantIsolation, registry.GetTenant)))
-		}
+		// Without a barrier registry a barrier-bound tenant's store is
+		// refused; a tenant placed on the node key still opens.
+		registry := infra.BarrierRegistry
+		tenantEnc := NewNodeObjstoreTenantEncryptor(infra.DataDir,
+			func() *Node { return n }, func() *seal.BarrierRegistry { return registry })
 		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
 			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
-				func() *atrest.Encryptor { return dbObjstoreEnc }, dbObjstoreOpts...)))
+				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 

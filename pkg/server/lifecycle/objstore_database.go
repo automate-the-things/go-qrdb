@@ -110,9 +110,9 @@ type ObjstoreTenantEncryptor func(s database.ObjstoreStore) (*atrest.Encryptor, 
 type DatabaseObjstoreOption func(*DatabaseObjstoreOpener)
 
 // WithObjstoreTenantEncryptor seals each non-system tenant's objstore
-// database under the encryptor resolve returns. Without it every store is
-// sealed under the node encryptor, which is right only on a node with no
-// tenant barriers.
+// database under the encryptor resolve returns. Without it the opener serves
+// only the system tenant's stores: a non-system tenant's open is refused with
+// ObjstoreTenantKeyError, never sealed under the node key.
 func WithObjstoreTenantEncryptor(resolve ObjstoreTenantEncryptor) DatabaseObjstoreOption {
 	return func(o *DatabaseObjstoreOpener) { o.tenantEnc = resolve }
 }
@@ -206,6 +206,34 @@ var errObjstoreTenantServiceMissing = errors.New("the node's tenant service is n
 // when a barrier-bound tenant has no barrier on this node.
 var errObjstoreTenantBarrierMissing = errors.New("the tenant has no barrier on this node")
 
+// errObjstoreTenantResolverMissing is the cause of an ObjstoreTenantKeyError
+// for a non-system tenant's store on an opener built without
+// WithObjstoreTenantEncryptor.
+var errObjstoreTenantResolverMissing = errors.New("the opener has no tenant key resolver")
+
+// NewNodeObjstoreTenantEncryptor is NewObjstoreTenantEncryptor for a
+// composition whose service node and barrier registry are built after its
+// database Manager (qrdbd, the GUI server, the SDK node): node and barriers
+// are read at each open, and while either returns nil a tenant whose store
+// needs them is refused (fails closed), never sealed under the node key.
+func NewNodeObjstoreTenantEncryptor(nodeDataDir string, node func() *Node, barriers func() *seal.BarrierRegistry) ObjstoreTenantEncryptor {
+	isolation := func(ctx context.Context, tenantID string) (tenant.IsolationType, error) {
+		n := node()
+		if n == nil {
+			return "", errObjstoreTenantServiceMissing
+		}
+		return n.objstoreTenantIsolation(ctx, tenantID)
+	}
+	barrier := func(tenantID string) (*seal.TenantBarrier, error) {
+		reg := barriers()
+		if reg == nil {
+			return nil, errObjstoreTenantBarrierMissing
+		}
+		return reg.GetTenant(tenantID)
+	}
+	return NewObjstoreTenantEncryptor(nodeDataDir, isolation, barrier)
+}
+
 var _ database.ObjstoreOpener = (*DatabaseObjstoreOpener)(nil)
 
 // NewDatabaseObjstoreOpener returns the opener of the node whose data
@@ -292,8 +320,14 @@ func (o *DatabaseObjstoreOpener) encryptor() *atrest.Encryptor {
 // on the node key; otherwise the tenant barrier's. A resolver error is never
 // answered with the node key.
 func (o *DatabaseObjstoreOpener) storeEncryptor(s database.ObjstoreStore) (*atrest.Encryptor, error) {
-	if o.tenantEnc == nil || tenantid.IsSystem(s.TenantID) {
+	if tenantid.IsSystem(s.TenantID) {
 		return o.encryptor(), nil
+	}
+	if o.tenantEnc == nil {
+		// Without a resolver the opener cannot tell a barrier-isolated
+		// tenant from one placed on the node key: it fails closed and never
+		// seals a tenant's objects under the node key on a guess.
+		return nil, &ObjstoreTenantKeyError{TenantID: s.TenantID, Name: s.Name, Err: errObjstoreTenantResolverMissing}
 	}
 	enc, err := o.tenantEnc(s)
 	if err != nil {

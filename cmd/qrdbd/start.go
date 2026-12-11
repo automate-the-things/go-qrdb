@@ -1682,8 +1682,16 @@ func runStart(f *startFlags) (err error) {
 	// after it is set (lifecycle.BuildServices opens the catalog, and the
 	// configured databases are provisioned after that).
 	var dbObjstoreEnc atomic.Pointer[atrest.Encryptor]
+	// A tenant's objstore database is sealed under its tenant key when the
+	// tenant is barrier-bound: the service node and barrier registry are
+	// built after this Manager (and again at each boot iteration), so the
+	// resolver reads them at each open and fails closed until both exist.
+	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
+	var dbObjstoreBarriers atomic.Pointer[seal.BarrierRegistry]
 	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
-		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load)))
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load,
+			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.dataDir,
+				dbObjstoreNode.Load, dbObjstoreBarriers.Load)))))
 	defer func() { _ = dbManager.Close() }()
 
 	// Use default database configs when no YAML config was provided.
@@ -2255,6 +2263,8 @@ func runStart(f *startFlags) (err error) {
 				_ = shutdownNode(nodeCloser)
 				return err
 			}
+			dbObjstoreBarriers.Store(barrierRegistry)
+			dbObjstoreNode.Store(svcNode)
 			// The node's long-lived watchers (Key B cache eviction, undone
 			// tenant acknowledgement), composed in one place shared with
 			// sdk/go/node; see lifecycle.StartNodeWatchers. Unconditional --
