@@ -483,7 +483,21 @@ func TestSealEnforcer_SealTenantStopsAStartInFlight(t *testing.T) {
 	if inFlight {
 		t.Fatal("SealTenant returned with the tenant's start still running on the host: the key was wiped under it")
 	}
-	requireAwaitLeader(t, "Services(a)", (<-started).err)
+	// The start is gone, but it may have left on its own: a start without
+	// quorum gives up after tenantShardLeaderTimeout, the seal's observer
+	// waits for it, and SealTenant then returns well inside lockTestDeadline
+	// without ever having reached it. Judge by who ended the start, not by
+	// the deadline: SealTenant must have closed it (endStartOnClose cancelled
+	// startCtx), so the start ended cancelled, not by its leader wait timing out.
+	if startCtx.Err() == nil {
+		t.Fatal("SealTenant returned without closing the tenant's start in flight: it never enumerated the start (ListOnHost), which ended only by its own leader timeout")
+	}
+	startErr := (<-started).err
+	requireAwaitLeader(t, "Services(a)", startErr)
+	var leaderTimeout *ShardLeaderWaitError
+	if !errors.Is(startErr, context.Canceled) || errors.As(startErr, &leaderTimeout) {
+		t.Fatalf("Services(a) = %v, want the start cancelled by SealTenant's Close, not its leader wait timing out", startErr)
+	}
 	if got := f.ListOnHost(); len(got) != 0 {
 		t.Fatalf("ListOnHost after SealTenant = %v, want none", got)
 	}
