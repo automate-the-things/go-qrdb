@@ -84,3 +84,21 @@ func TestRejectInlineObjstoreCredentials_RefusesADatabaseSetting(t *testing.T) {
 
 	require.NoError(t, rejectInlineObjstoreCredentials(loadDatabasesYAML(t, "  - name: blobs\n    backend: memory\n")))
 }
+
+// TestCheckObjstoreSections_RefusesAnIgnoredDatabaseCredential proves a
+// database's own objstore block is checked while the configuration loads: a
+// key file the "local" provider does not read is refused under the
+// database's field, not left for the store open to find.
+func TestCheckObjstoreSections_RefusesAnIgnoredDatabaseCredential(t *testing.T) {
+	cfg := loadDatabasesYAML(t, "  - name: blobs\n    backend: objstore\n    objstore:\n      provider: local\n      settings:\n        path: /var/lib/qrdb/blobs\n"+
+		"      credentials:\n        key_file: /run/secrets/key\n        secret_file: /run/secrets/secret\n")
+	err := checkObjstoreSections(&startFlags{databases: cfg.Databases})
+	var ve *qrdbconfig.ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Equal(t, "databases[0].objstore.credentials.key_file", ve.Field)
+	var ignored *objstore.CredentialIgnoredError
+	require.ErrorAs(t, err, &ignored)
+
+	ok := loadDatabasesYAML(t, "  - name: blobs\n    backend: objstore\n    objstore:\n      provider: local\n      settings:\n        path: /var/lib/qrdb/blobs\n")
+	require.NoError(t, checkObjstoreSections(&startFlags{databases: ok.Databases}))
+}

@@ -160,7 +160,7 @@ func TestObjstoreCredentials_IgnoredCredentialFailsTheBoot(t *testing.T) {
 	if err := awaitNodeExit(t, cmd, 60*time.Second); err == nil {
 		t.Fatalf("qrdbd booted with a credential the local provider ignores:\n%s", out)
 	}
-	if !strings.Contains(out.String(), "storage.objstore.credentials.key_file") ||
+	if !strings.Contains(out.String(), "databases[0].objstore.credentials.key_file") ||
 		!strings.Contains(out.String(), `provider "local" does not read the access key credential`) ||
 		!strings.Contains(out.String(), strconv.Quote(keyFile)) {
 		t.Fatalf("output does not refuse the key file %q as ignored:\n%s", keyFile, out)
