@@ -41,6 +41,7 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
     // Pre-init: strategy is empty string, no initialized_at field
     expect(body["strategy"]).toBe("");
     expect(body["initialized_at"]).toBeUndefined();
+    expect(body["initialized"]).toBe(false);
   });
 
   test("/health returns 503 while sealed, 200 after init and bootstrap", async ({
@@ -96,14 +97,19 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
     );
     expect(sealResp.status()).toBe(204);
 
-    // 4) Status: sealed again, initialized_at still present.
+    // 4) Status: sealed again, still initialized.
     const statusAfterSeal = await request.get(
       `${sealedDaemon.adminUrl}/v1/barrier/status`,
     );
     expect(statusAfterSeal.status()).toBe(200);
     const afterSeal = await statusAfterSeal.json() as Record<string, unknown>;
     expect(afterSeal["sealed"]).toBe(true);
-    expect(afterSeal["strategy"]).toBe("passphrase");
+    // A sealed node reports Sealed and Initialized and nothing else
+    // (pkg/service/barrier_service.go sealedStatus): it stays initialized,
+    // its strategy and initialized_at are withheld until unseal.
+    expect(afterSeal["initialized"]).toBe(true);
+    expect(afterSeal["strategy"]).toBe("");
+    expect(afterSeal["initialized_at"]).toBeUndefined();
 
     // 5) Unseal with wrong secret -> 403 Forbidden. A wrong passphrase is
     //    client-supplied bad credential material, not a server fault, so it

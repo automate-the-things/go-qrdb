@@ -114,6 +114,32 @@ export function newHolder(username: string, role: HolderRole = "so"): Holder {
   };
 }
 
+/**
+ * The admin account POST /v1/tenants onboards with the tenant: onboarding
+ * refuses a create without admin_username (pkg/service/tenant_onboarding.go
+ * OnboardTenant) and enrols the admin from its CSR. Spread into a create
+ * body: `{ id, name, ...tenantAdmin(id) }`.
+ */
+export function tenantAdmin(tenantId: string): { admin_username: string; admin_csr_pem: string } {
+  const admin = newHolder(`${tenantId}-admin`);
+  return { admin_username: admin.username, admin_csr_pem: admin.csrPem };
+}
+
+/**
+ * Registers a volume pool in the replicated catalog. A node's
+ * storage.volume_pools config only maps a mount to a catalog pool; the
+ * catalog record comes from an explicit create, never from config
+ * (docs/volume-pools decision D2), and a barrier tenant reserves its pool
+ * there. An "already exists" answer is accepted.
+ */
+export async function registerVolumePool(request: APIRequestContext, adminUrl: string, name = "default"): Promise<void> {
+  const resp = await request.post(`${adminUrl}/v1/volume-pools`, { data: { name } });
+  if (resp.ok()) return;
+  const text = await resp.text();
+  if (resp.status() === 409 && /already exists/i.test(text)) return;
+  throw new Error(`create volume pool ${name}: ${resp.status()} ${text}`);
+}
+
 // ---------------------------------------------------------------------------
 // Enrolment (REST, as the web UI does it)
 // ---------------------------------------------------------------------------

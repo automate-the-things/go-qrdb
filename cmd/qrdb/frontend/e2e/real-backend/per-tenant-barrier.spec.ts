@@ -18,12 +18,13 @@
  *   "illegal base64 data at input byte N". This is the current server
  *   contract; callers must base64-encode the key before sending.
  *
- * Tenant creation requires an `id` field; omitting it returns 400 "empty
- * tenant ID". The isolation_type must be "dedicated" for per-tenant barriers.
+ * Tenant creation onboards the tenant with its admin: `id` and
+ * `admin_username` (+ CSR) are required. A per-tenant barrier is the
+ * "barrier" isolation type (pkg/tenant/service.go IsolationBarrier).
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
-import { initSystem } from "./fixtures/officer-bootstrap.ts";
+import { initSystem, registerVolumePool, tenantAdmin } from "./fixtures/officer-bootstrap.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 
 function tenantId(): string {
@@ -38,6 +39,7 @@ test.describe("Per-tenant barrier", () => {
     // Initialize the system barrier first.
     await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: "sys-barrier-secret" });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    await registerVolumePool(request, sealedDaemon.adminUrl);
 
     const tid = tenantId();
 
@@ -45,11 +47,11 @@ test.describe("Per-tenant barrier", () => {
     const createResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/tenants`,
       {
-        data: { id: tid, name: "Barrier Test Corp", isolation_type: "dedicated" },
+        data: { id: tid, name: "Barrier Test Corp", isolation_type: "barrier", ...tenantAdmin(tid) },
         headers: { "Content-Type": "application/json" },
       },
     );
-    expect(createResp.status()).toBe(201);
+    expect(createResp.status(), await createResp.text()).toBe(201);
     const tenant = await createResp.json() as Record<string, unknown>;
     expect(tenant["id"]).toBe(tid);
 
@@ -114,6 +116,7 @@ test.describe("Per-tenant barrier", () => {
     // Initialize system barrier.
     await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: "sys-barrier-secret-3" });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    await registerVolumePool(request, sealedDaemon.adminUrl);
 
     const tid = tenantId();
 
@@ -121,7 +124,7 @@ test.describe("Per-tenant barrier", () => {
     await request.post(
       `${sealedDaemon.adminUrl}/v1/tenants`,
       {
-        data: { id: tid, name: "Unseal Test", isolation_type: "dedicated" },
+        data: { id: tid, name: "Unseal Test", isolation_type: "barrier", ...tenantAdmin(tid) },
         headers: { "Content-Type": "application/json" },
       },
     );
