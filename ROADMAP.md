@@ -35,6 +35,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **embeddings** — text-to-vector provider proxy — [docs/embeddings/](docs/embeddings/) — done
 - **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **rag** — chunking, ingestion, semantic retrieval — [docs/rag/](docs/rag/) — done
+- **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **databases** — multi-database lifecycle — [docs/databases/](docs/databases/) — done
 - **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **storage-engines** — file, memory, pebble, namespace and go-objstore backends, selected by configuration — [docs/storage-engines/](docs/storage-engines/) — done
@@ -145,7 +146,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-access** — the Access pages run on the shared design system — [#1793](../../issues/1793), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
