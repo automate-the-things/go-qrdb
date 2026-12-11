@@ -3129,7 +3129,7 @@ jobs:
       - name: SPEC and ROADMAP agree (roadmap.md §2a)
         run: python3 -I scripts/spec-roadmap-check.py
 
-      # #2131 (see docker-build's step): the toolchain image, its tar beside it
+      # #2131 (see the toolchain job's step): the toolchain image, its tar beside it
       # while it loads (7 GiB), and the lint caches (a 5.9 GiB archive, about
       # 13 GiB unpacked): 20 GiB.
       - name: Free the runner's disk
@@ -3374,7 +3374,7 @@ jobs:
             echo "has_target=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # #2131 (see docker-build's step): the toolchain image, its tar beside
+      # #2131 (see the toolchain job's step): the toolchain image, its tar beside
       # it while it loads (7 GiB), and the Go caches: 10 GiB.
       - name: Free the runner's disk
         if: ${{ runner.environment == 'github-hosted' && steps.probe.outputs.has_target == 'true' }}
@@ -3545,7 +3545,7 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
-      # #2131 (see docker-build's step): the toolchain and integration images,
+      # #2131 (see the toolchain job's step): the toolchain and integration images,
       # each tar beside its image while it loads, the Go caches and the
       # release-cross builds: 16 GiB.
       - name: Free the runner's disk
@@ -4245,7 +4245,7 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # #2131 (see docker-build's step): the toolchain image, its tar beside it
+      # #2131 (see the toolchain job's step): the toolchain image, its tar beside it
       # while it loads (7 GiB), the test-tags Go cache (a 1.4 GiB archive,
       # about 4 GiB unpacked) and the test builds: 12 GiB.
       - name: Free the runner's disk
@@ -4497,7 +4497,7 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
-      # #2131 (see docker-build's step): the integration image, its tar beside
+      # #2131 (see the toolchain job's step): the integration image, its tar beside
       # it while it loads (8 GiB), then the feature's compose stack and its
       # volumes: 10 GiB.
       - name: Free the runner's disk
@@ -4619,7 +4619,7 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
-      # #2131 (see docker-build's step): the integration image, its tar beside
+      # #2131 (see the toolchain job's step): the integration image, its tar beside
       # it while it loads (8 GiB), then three nodes' compose volumes: 11 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
@@ -4739,7 +4739,7 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
-      # #2131 (see docker-build's step): make integration-image builds the
+      # #2131 (see the toolchain job's step): make integration-image builds the
       # integration image here (its BuildKit cache and the image), then the
       # stack and its volumes: 16 GiB.
       - name: Free the runner's disk
@@ -5127,7 +5127,7 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
-      # #2131 (see docker-build's step): the integration image, its tar beside
+      # #2131 (see the toolchain job's step): the integration image, its tar beside
       # it while it loads (8 GiB), then the looped stack's volumes: 12 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
@@ -5268,7 +5268,7 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
-      # #2131 (see docker-build's step): the release and fault images built
+      # #2131 (see the toolchain job's step): the release and fault images built
       # here (BuildKit cache and images), then a three-node cluster under the
       # disk nemesis: 16 GiB.
       - name: Free the runner's disk
