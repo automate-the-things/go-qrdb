@@ -4287,19 +4287,29 @@ jobs:
   # no change merges without a cluster formed on its head. They run here and
   # in no job of integration-features, so each still runs once per run;
   # feature_jobs_gate_test.go holds this job to the feature jobs' step layout,
-  # image hand-off, teardown and project-name rules.
+  # image hand-off, teardown and project-name rules. One leg per suite, in
+  # parallel: in one job the two ran one after the other, 13.6 minutes on a
+  # pull request (clustering 7.0 of go test, cluster-verification 4.9).
   integration-cluster:
-    name: Integration (cluster)
+    name: Integration (cluster) [${{ matrix.group }}]
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [docker-build, preflight]
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster
-      IT_FEATURES: clustering cluster-verification
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster-${{ matrix.group }}
+      IT_FEATURES: ${{ matrix.features }}
       # CUSTOMIZE (go-qrdb): IT_IMAGE is not set here; the load step writes
       # it to GITHUB_ENV, as in integration-features.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: clustering
+            features: clustering
+          - group: cluster-verification
+            features: cluster-verification
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -4389,12 +4399,12 @@ jobs:
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
 
-      - name: Integration tests (cluster)
+      - name: Integration tests (cluster ${{ matrix.group }})
         run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
 
       # integration-test downs its own stack; this covers a cancelled run.
       # docker-down-it also sweeps the stale volumes of runs whose runner died.
-      - name: Tear down (cluster)
+      - name: Tear down (cluster ${{ matrix.group }})
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
 
