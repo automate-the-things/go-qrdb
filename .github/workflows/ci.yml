@@ -3762,7 +3762,7 @@ jobs:
   # is the one list of legs; test/buildgates/coverage_legs_test.go fails when
   # this matrix is not COVER_LEGS, when a leg's go test budget is not the
   # job's limit less 5 minutes, or when the merge does not need this job.
-  # The whole measured 84.8 minutes (run 76127); in twelve legs, at a 4x
+  # The whole measured 84.8 minutes (run 76127); in fourteen legs, at a 4x
   # slowdown, the slowest fits the 180-minute limit.
   coverage:
     name: Unit [make coverage-leg ${{ matrix.leg }}]
