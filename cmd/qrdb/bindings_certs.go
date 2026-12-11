@@ -155,6 +155,65 @@ func (b *CertBinding) Revoke(serial string) (*transport.RevokeResult, error) {
 	return result, nil
 }
 
+// PutDelegationPolicy creates or replaces a standing delegation policy on
+// the caller's own tenant (the request carries no tenant), as
+// `qrdb ca delegate-policy put` does. Errors are returned unchanged.
+func (b *CertBinding) PutDelegationPolicy(req transport.DelegationPolicyRequest) (*transport.DelegationPolicy, error) {
+	b.logger.Debug("PutDelegationPolicy called", "principal", req.Principal)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("PutDelegationPolicy failed", "error", err)
+		return nil, err
+	}
+	p, err := cl.Certs().PutDelegationPolicy(context.Background(), &req)
+	if err != nil {
+		b.logger.Error("PutDelegationPolicy failed", "principal", req.Principal, "error", err)
+		return nil, err
+	}
+	b.logger.Debug("PutDelegationPolicy completed", "principal", req.Principal)
+	return p, nil
+}
+
+// ListDelegationPolicies lists the caller's own tenant's standing
+// delegation policies. On success the slice is never nil, so the UI gets []
+// for a tenant with none; on any error it returns (nil, err), so a refusal
+// rejects the Wails promise and is never shown as an empty list.
+func (b *CertBinding) ListDelegationPolicies() ([]transport.DelegationPolicy, error) {
+	b.logger.Debug("ListDelegationPolicies called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("ListDelegationPolicies failed", "error", err)
+		return nil, err
+	}
+	policies, err := cl.Certs().ListDelegationPolicies(context.Background())
+	if err != nil {
+		b.logger.Error("ListDelegationPolicies failed", "error", err)
+		return nil, err
+	}
+	if policies == nil {
+		policies = []transport.DelegationPolicy{}
+	}
+	b.logger.Debug("ListDelegationPolicies completed", "count", len(policies))
+	return policies, nil
+}
+
+// DeleteDelegationPolicy deletes the caller's own tenant's delegation
+// policy for principal.
+func (b *CertBinding) DeleteDelegationPolicy(principal string) error {
+	b.logger.Debug("DeleteDelegationPolicy called", "principal", principal)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("DeleteDelegationPolicy failed", "error", err)
+		return err
+	}
+	if err := cl.Certs().DeleteDelegationPolicy(context.Background(), principal); err != nil {
+		b.logger.Error("DeleteDelegationPolicy failed", "principal", principal, "error", err)
+		return err
+	}
+	b.logger.Debug("DeleteDelegationPolicy completed", "principal", principal)
+	return nil
+}
+
 // List lists all issued client certificates for a tenant.
 func (b *CertBinding) List(tenantID string) (*transport.ListCertsResponse, error) {
 	b.logger.Debug("List called", "tenantID", tenantID)
