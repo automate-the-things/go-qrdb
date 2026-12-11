@@ -3965,11 +3965,20 @@ jobs:
           make -k coverage-fts GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
   test-tags:
-    name: Unit [make test-tags]
+    name: Unit [make test-tags] (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 90
+    # CUSTOMIZE (go-qrdb): the tag sets run in the Makefile's legs
+    # (`make -s print-test-tags-legs`), one job each, split by measured time
+    # (test/buildgates/test_tags_legs_test.go holds the matrix to the list).
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - "1"
+          - "2"
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4098,16 +4107,21 @@ jobs:
 
       - name: make test-tags
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        env:
+          TEST_TAGS_LEG: ${{ matrix.leg }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags TEST_TAGS_LEG='$TEST_TAGS_LEG' GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # CUSTOMIZE (go-qrdb, #1902): moved here from the retired test-sdk
-      # job (its sdk leg), the one step it ran that no other job runs.
+      # job (its sdk leg), the one step it ran that no other job runs. It
+      # runs in leg 1, the leg without the codec_cbor run.
       - name: make test-objstore-cloud
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == '1' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # #2182: test-tags saves the `build` class (the plain, no -race build
       # of the module under every tag set), which image restores.
+      # Leg 1 alone saves it: it builds the full tag set image builds under,
+      # and the class keeps one saver.
       # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,
       # go-qrdb #1597), on a hosted runner. The entry
       # keeps only what this job used (files older than its start less two
@@ -4116,7 +4130,7 @@ jobs:
       # within the repository's 10 GB.
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && matrix.leg == '1' }}
         env:
           CI_GO_CACHE_MAX_MB: 2048   # CUSTOMIZE (go-qrdb, #2182): lint 1536 + build 2048 + cover 1024 = 4608 MB per go.sum (x 2 toolchain generations = 9216 MB), under GitHub's 10 GB
         run: |
@@ -4132,7 +4146,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && env.CI_CACHE_SAVE == 'true' && runner.environment == 'github-hosted' && steps.gobound.outputs.save == 'true' && matrix.leg == '1' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ci-cache

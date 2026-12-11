@@ -1993,7 +1993,18 @@ vet:
 SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
-TEST_TAGS_SETS := $(LINT_TAGS) $(NOMYSQL_TAGS) $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS) $(NOETCD_TAGS)
+# CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
+# matrix), split by measured time: leg 1 the full set and MySQL off, leg 2
+# PostgreSQL, the SQL family and etcd off plus the codec_cbor run. Every set
+# is in exactly one leg, so the legs together run TEST_TAGS_SETS.
+TEST_TAGS_LEGS   := 1 2
+TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOMYSQL_TAGS)
+TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS) $(NOETCD_TAGS)
+TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
+# TEST_TAGS_LEG names the one leg `make test-tags` runs; unset, it runs every leg.
+TEST_TAGS_LEG ?=
+# TEST_TAGS_CBOR_LEG is the leg that runs the codec_cbor packages.
+TEST_TAGS_CBOR_LEG := 2
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
@@ -2009,11 +2020,23 @@ vet-tags:
 	eval "$${GOMODAUTH:-}"; \
 	GOVET="$(GOVET)" GOLIST="$(GO) list" ./scripts/vet-modules.sh --vet "$(SUPPORTED_TAG_SETS)" "$(GORM_TAGS)"
 
-# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS.
+# test-tags runs the daemon and CLI tests under every rung in TEST_TAGS_SETS,
+# or under the rungs of leg TEST_TAGS_LEG alone.
 .PHONY: test-tags
 test-tags:
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_SETS)" "$(TEST_TAGS_PKGS)"
-	$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS)
+	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
+	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)"
+	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
+
+# print-test-tags-legs prints the legs of test-tags, the names ci.yml's test-tags matrix runs.
+.PHONY: print-test-tags-legs
+print-test-tags-legs:
+	@printf '%s\n' $(TEST_TAGS_LEGS)
+
+# print-test-tags-sets prints the sets test-tags runs (of leg TEST_TAGS_LEG alone when set), one per line.
+.PHONY: print-test-tags-sets
+print-test-tags-sets:
+	@printf '%s\n' $(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))
 
 # print-tag-sets prints the declared combinations, one per line.
 .PHONY: print-tag-sets
