@@ -48,7 +48,11 @@ func Run(t *testing.T, target Target) {
 	var drawn sync.Map // name -> *atomic.Int32
 	source := func(_ context.Context, name, _ string) (*secure.Buffer, error) {
 		n, _ := drawn.LoadOrStore(name, new(atomic.Int32))
-		n.(*atomic.Int32).Add(1)
+		c, ok := n.(*atomic.Int32)
+		if !ok {
+			return nil, errors.New("credtest: draw counter for " + name + " is not an *atomic.Int32")
+		}
+		c.Add(1)
 		return secure.NewBufferFromBytes([]byte(name + "-rotated"))
 	}
 	nodes := target.Open(t, source)
@@ -60,7 +64,11 @@ func Run(t *testing.T, target Target) {
 		if !ok {
 			return 0
 		}
-		return n.(*atomic.Int32).Load()
+		c, ok := n.(*atomic.Int32)
+		if !ok {
+			t.Fatalf("credtest: draw counter for %s is not an *atomic.Int32", name)
+		}
+		return c.Load()
 	}
 
 	t.Run("descriptor", func(t *testing.T) { testDescriptor(t, target.Backend, nodes) })
