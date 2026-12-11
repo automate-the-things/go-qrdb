@@ -149,8 +149,10 @@ var (
 	imageRebuild      = regexp.MustCompile(`docker image inspect|docker (buildx )?build|make (-s )?docker-build|docker-build-(toolchain|it)`)
 	// registryAccess is every way a step reaches a registry with a
 	// credential: the script's push, which logs in, and the docker CLI's own
-	// login, push and pull.
-	registryAccess = regexp.MustCompile(`scripts/ci-image\.sh push\s|docker (login|push|pull)\s|docker/login-action`)
+	// login, push and pull, and ci-image-cache.sh publish, which writes
+	// main's `<hash>-main` tag (#2177: the publish job publishes the
+	// integration image under it on a push to main, never on another event).
+	registryAccess = regexp.MustCompile(`scripts/ci-image\.sh push\s|scripts/ci-image-cache\.sh publish(\s|$)|docker (login|push|pull)\s|docker/login-action`)
 )
 
 const (
@@ -197,6 +199,9 @@ func digestProblems(body []byte, floor int) (problems, consumers []string) {
 	}
 	if holdsRegistryToken(wf.Env) {
 		problems = append(problems, "ci.yml's workflow env holds the registry token: every step of every event would have it")
+	}
+	if !cacheClassOK(wf.Env) {
+		problems = append(problems, "ci.yml's workflow env sets "+cacheClassVar+" to "+strconv.Quote(wf.Env[cacheClassVar])+cacheClassWhy)
 	}
 	for _, k := range slices.Sorted(maps.Keys(wf.Env)) {
 		if v := wf.Env[k]; lanRegistryVar.MatchString(v) || strings.Contains(v, "secrets.CI_IMAGE_REGISTRY") {
@@ -429,6 +434,9 @@ func registryProblems(name string, job digestJob) []string {
 	if holdsRegistryToken(job.Env) {
 		problems = append(problems, name+"'s job env holds the registry token: every step of every event would have it")
 	}
+	if !cacheClassOK(job.Env) {
+		problems = append(problems, name+"'s job env sets "+cacheClassVar+" to "+strconv.Quote(job.Env[cacheClassVar])+cacheClassWhy)
+	}
 	problems = append(problems, lanLeakProblems(name, job)...)
 	for _, s := range job.Steps {
 		if lan, ok := lanRegistryProblems(name, job, s); ok {
@@ -466,6 +474,22 @@ const (
 	toolchainResolveRun = "scripts/ci-image-cache.sh resolve toolchain"
 	toolchainPullRun    = "scripts/ci-image-cache.sh pull"
 	toolchainRefExpr    = "${{ needs.preflight.outputs.toolchain_ref }}"
+	// #2177: the integration-image job's lookup of the integration image in the same
+	// cache. Its `<hash>-main` tag is keyed by `make -s it-hash`, the
+	// content hash of the integration image's inputs, and written only by
+	// the publish job's publish on a push to main. The lookup takes no handover
+	// (IMAGE_TAR, IMAGE_ID) and no digest (IMAGE_REF): it resolves main's tag
+	// itself and pulls by that digest.
+	itPullRun = "scripts/ci-image-cache.sh pull it"
+	// cacheClassVar is the trust class ci-image-cache.sh pull reads: a
+	// merge_group or main job untags an image the daemon holds unless it is
+	// main's published build (distrust). An env may set it only to
+	// cacheClassExpr, the class of the event; set to `pr` on another event,
+	// that job would run, and publish, whatever a pull request's job left on
+	// a shared daemon under the tag.
+	cacheClassVar  = "CI_CACHE_CLASS"
+	cacheClassExpr = "${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}"
+	cacheClassWhy  = "; want it unset or " + cacheClassExpr + ": ci-image-cache.sh pull takes the trust class from the event, so a merge_group or main run never uses an image a pull request's job left on the daemon"
 )
 
 // toolchainLookup reports whether step s of job name is one of the two
@@ -475,13 +499,40 @@ func toolchainLookup(name string, s digestStep) bool {
 	if registryAccess.MatchString(s.Run) || registryAccess.MatchString(s.Uses) || imagePush.MatchString(s.Run) {
 		return false
 	}
+	if !cacheClassOK(s.Env) {
+		return false
+	}
 	switch name {
 	case "preflight":
 		return strings.Contains(s.Run, toolchainResolveRun) && !strings.Contains(s.Run, toolchainPullRun)
 	case imageFamilies["toolchain"].producer:
-		return strings.Contains(s.Run, toolchainPullRun) && strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr
+		return strings.Contains(s.Run, toolchainPullRun) && strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr && !strings.Contains(s.Run, itPullRun)
+	case imageFamilies["it"].producer:
+		return itLookup(s)
 	}
 	return false
+}
+
+// itLookup reports whether s is the integration-image job's lookup of the integration
+// image (#2177): `ci-image-cache.sh pull it` alone, with no handover or digest
+// in its env, so it reads main's `<hash>-main` tag and nothing else.
+func itLookup(s digestStep) bool {
+	if s.Uses != "" || !strings.Contains(s.Run, itPullRun) {
+		return false
+	}
+	for _, k := range []string{"IMAGE_REF", "IMAGE_TAR", "IMAGE_ID"} {
+		if _, ok := s.Env[k]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+// cacheClassOK reports whether env leaves ci-image-cache.sh's trust class to
+// the event: CI_CACHE_CLASS unset, or set to the event's class alone.
+func cacheClassOK(env map[string]string) bool {
+	v, ok := env[cacheClassVar]
+	return !ok || strings.TrimSpace(v) == cacheClassExpr
 }
 
 // The LAN CI registry hand-off (#1593, rulings 682/687). On a self-hosted
@@ -1144,10 +1195,12 @@ jobs:
     needs: [preflight]
     permissions:
       contents: read
+      packages: read
     outputs:
       it_image: ${{ steps.build.outputs.it_image }}
       it_id: ${{ steps.save.outputs.it_id }}
       registry_it_tag: ${{ steps.registry.outputs.it_tag }}
+      it_cache_hit: ${{ steps.icache.outputs.hit }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
     steps:
@@ -1162,6 +1215,12 @@ jobs:
           path: ${{ runner.temp }}/ci-image-digests/${{ steps.names.outputs.it_record }}
           key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-image-digest-${{ steps.names.outputs.it_record }}-
+      - name: Pull the integration image from the registry cache
+        id: icache
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if scripts/ci-image-cache.sh pull it; then echo "hit=true" >> "$GITHUB_OUTPUT"; fi
       - name: Build the integration image
         id: build
         env:
@@ -1376,6 +1435,11 @@ jobs:
         run: |
           toolchain_ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$TOOLCHAIN_ID")
           it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")
+      - name: Publish the integration image to the registry cache
+        if: ${{ env.CI_PUBLISH == 'true' && needs.integration-image.outputs.it_cache_hit != 'true' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: IT_IMAGE=$own scripts/ci-image-cache.sh publish it
 `
 
 func TestCIImageDigest_FixtureIsValid(t *testing.T) {
@@ -1482,6 +1546,24 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 		{name: "a push under a widened condition", old: "        if: ${{ env.CI_PUBLISH == 'true' }}\n        env:\n          CI_REGISTRY_USER",
 			new: "        if: ${{ env.CI_PUBLISH == 'true' || github.event_name == 'pull_request' }}\n        env:\n          CI_REGISTRY_USER"},
 		{name: "a stored credential", old: "CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}", new: "CI_REGISTRY_TOKEN: ${{ secrets.GHCR_PAT }}"},
+		// #2177: main's `<hash>-main` integration tag is written by a push
+		// to main alone, and read only through ci-image-cache.sh's trust class.
+		{name: "an integration-image publish on every event", old: "        if: ${{ env.CI_PUBLISH == 'true' && needs.integration-image.outputs.it_cache_hit != 'true' }}\n",
+			new: "        if: ${{ needs.integration-image.outputs.it_cache_hit != 'true' }}\n"},
+		{name: "an integration-image publish from the merge queue", old: "        if: ${{ env.CI_PUBLISH == 'true' && needs.integration-image.outputs.it_cache_hit != 'true' }}\n",
+			new: "        if: ${{ github.event_name == 'merge_group' || env.CI_PUBLISH == 'true' }}\n"},
+		{name: "an integration-image publish with no token on every event",
+			old: "        if: ${{ env.CI_PUBLISH == 'true' && needs.integration-image.outputs.it_cache_hit != 'true' }}\n        env:\n          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: IT_IMAGE",
+			new: "        run: IT_IMAGE"},
+		{name: "an integration-image lookup that publishes", old: "if scripts/ci-image-cache.sh pull it; then",
+			new: "scripts/ci-image-cache.sh publish it; if scripts/ci-image-cache.sh pull it; then"},
+		{name: "an integration-image lookup under a pull request's trust class", old: "        id: icache\n        env:\n",
+			new: "        id: icache\n        env:\n          CI_CACHE_CLASS: pr\n"},
+		{name: "an integration-image lookup of a handed-over digest", old: "        id: icache\n        env:\n",
+			new: "        id: icache\n        env:\n          IMAGE_REF: ghcr.io/o/r/ci-it@sha256:0000000000000000000000000000000000000000000000000000000000000000\n"},
+		{name: "the trust class in the producer's env", old: "      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n    steps:\n      - name: Name the integration image\n",
+			new: "      CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}\n      CI_CACHE_CLASS: pr\n    steps:\n      - name: Name the integration image\n"},
+		{name: "the trust class in the workflow env", old: "env:\n  CI_PUBLISH:", new: "env:\n  CI_CACHE_CLASS: pr\n  CI_PUBLISH:"},
 		{name: "no push", old: `scripts/ci-image.sh push "$TOOLCHAIN_IMAGE"`, new: `scripts/ci-image.sh tag "$TOOLCHAIN_IMAGE"`},
 		{name: "no integration push", old: `scripts/ci-image.sh push "$IT_IMAGE"`, new: `scripts/ci-image.sh tag "$IT_IMAGE"`},
 		{name: "no push at all", old: "          toolchain_ref=$(scripts/ci-image.sh push \"$TOOLCHAIN_IMAGE\" go-qrdb-toolchain \"$TOOLCHAIN_ID\")\n          it_ref=$(scripts/ci-image.sh push \"$IT_IMAGE\" go-qrdb-ci-it \"$IT_ID\")\n",
