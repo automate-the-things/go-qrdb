@@ -36,7 +36,7 @@ A SQLite engine binding is a third-party dependency, not a lower project:
 `modernc.org/sqlite` (pure Go) for tier 1, or `mattn/go-sqlite3` (CGo) in a
 separate Go module. Adding it is a `go.mod` change made by the build lane,
 not by this record. Owner ruling 1234 approved `modernc.org/sqlite` (owner
-queue 288); it is in `go.mod` at v1.63.0.
+queue 288); it is in `go.mod` at v1.64.0.
 
 ## Q1. WAL-mode support
 
