@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -85,7 +84,7 @@ func authorizeDecision(err error) (*transport.AuthorizeDecision, error) {
 	if errors.As(err, &denied) {
 		return &transport.AuthorizeDecision{Allowed: false, Reason: denied.Reason}, nil
 	}
-	if errors.Is(err, auth.ErrUnauthorized) {
+	if errors.Is(err, transport.ErrAuthorizationDenied) {
 		return &transport.AuthorizeDecision{Allowed: false, Reason: err.Error()}, nil
 	}
 	return nil, err

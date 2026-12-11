@@ -17,6 +17,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -88,6 +89,24 @@ func TestRemoteRBACClient_AuthorizeDeniedIsUnauthorized(t *testing.T) {
 	}
 	if msg := (&AuthorizationDeniedError{Resource: "kv", Action: "put"}).Error(); msg != "transport: authorization denied for kv:put" {
 		t.Fatalf("Error() without reason = %q", msg)
+	}
+}
+
+// TestErrAuthorizationDenied_MatchesEveryClientsDenial pins the sentinel a
+// caller outside pkg/auth tests a denial with: the embedded client's wrapped
+// auth.ErrUnauthorized and a network client's *AuthorizationDeniedError match
+// it, and an unrelated failure does not.
+func TestErrAuthorizationDenied_MatchesEveryClientsDenial(t *testing.T) {
+	embedded := fmt.Errorf("no grant for kv:put: %w", auth.ErrUnauthorized)
+	if !errors.Is(embedded, ErrAuthorizationDenied) {
+		t.Fatalf("errors.Is(%v, ErrAuthorizationDenied) = false, want true", embedded)
+	}
+	remote := &AuthorizationDeniedError{Resource: "kv", Action: "put", Reason: "no grant"}
+	if !errors.Is(remote, ErrAuthorizationDenied) {
+		t.Fatalf("errors.Is(%v, ErrAuthorizationDenied) = false, want true", remote)
+	}
+	if other := errors.New("connection refused"); errors.Is(other, ErrAuthorizationDenied) {
+		t.Fatalf("errors.Is(%v, ErrAuthorizationDenied) = true, want false", other)
 	}
 }
 
