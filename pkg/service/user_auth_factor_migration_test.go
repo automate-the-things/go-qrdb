@@ -65,7 +65,7 @@ func claimUser(t *testing.T, owners tenant.IdentityIndex, userID uint64, tenantI
 func legacyClaimUser(t *testing.T, h *factorTenantHarness, owners tenant.IdentityIndex, userID uint64, tenantID string) {
 	t.Helper()
 	ctx := context.Background()
-	kv, _, err := owners.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
+	kvs, _, err := owners.PrepareClaim(tenant.IdentityUser, tenant.IdentityID(userID), tenantID)
 	if err != nil {
 		t.Fatalf("PrepareClaim(%d -> %s): %v", userID, tenantID, err)
 	}
@@ -73,8 +73,10 @@ func legacyClaimUser(t *testing.T, h *factorTenantHarness, owners tenant.Identit
 	if err != nil {
 		t.Fatalf("Resolve(system): %v", err)
 	}
-	if err := system.Put(ctx, kv.Key, kv.Value); err != nil {
-		t.Fatalf("Put(%s): %v", kv.Key, err)
+	for _, kv := range kvs {
+		if err := system.Put(ctx, kv.Key, kv.Value); err != nil {
+			t.Fatalf("Put(%s): %v", kv.Key, err)
+		}
 	}
 }
 

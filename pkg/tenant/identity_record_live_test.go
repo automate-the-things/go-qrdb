@@ -17,13 +17,13 @@ type gatedReleaser struct {
 	release chan struct{}
 }
 
-func (g *gatedReleaser) ReleaseTenantIdentities(ctx context.Context, tenantID string) (IdentityRelease, error) {
+func (g *gatedReleaser) RemoveTenantClaims(ctx context.Context, tenantID string) error {
 	if g.fenced != nil {
 		close(g.fenced)
 		g.fenced = nil
 		<-g.release
 	}
-	return g.inner.ReleaseTenantIdentities(ctx, tenantID)
+	return g.inner.RemoveTenantClaims(ctx, tenantID)
 }
 
 type liveRecordFixture struct {

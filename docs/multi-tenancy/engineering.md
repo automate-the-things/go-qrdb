@@ -546,10 +546,25 @@ The tenant's users and roles are removed by the delete itself; no caller lists
 and deletes them first. Their records and their name and email indexes are
 under `<tenant>/`, which the keyspace reclaim covers. The identity index that
 routes a by-id read (`system/__sys:identity_idx/tenant/{kind}/{id}`) is in the
-system tenant's namespace, so the reclaim never reaches it:
-`IdentityReleaser.ReleaseTenantIdentities` deletes each claim the tenant holds,
-each guarded on the token it read, so a claim another tenant holds is left
-alone. A failed release is a `*TeardownError` wrapping
+system tenant's namespace, so the reclaim never reaches it.
+`IdentityReleaser.RemoveTenantClaims` removes them by the tenant's own entries
+in the per-tenant index (`system/__sys:identity_idx/by-tenant/{tenant}/{kind}/{id}`,
+holding the claim's token): it lists that one prefix and, for each entry,
+deletes the claim if the tenant still holds it, guarded on the token it read,
+then the entry, guarded on its token. The cost is one prefix list plus one read
+and up to two guarded deletes per identity of the deleted tenant; no other
+tenant's claims or entries are read, however many the deployment holds. A claim
+another tenant now holds is left alone. The removal is idempotent: a re-issued
+delete lists what is left and finishes it. `Record` writes the entry before the
+claim and reads the tombstone after both, so a create racing the teardown is
+either refused (and removes its own claim and entry) or listed by it. The
+system tenant, which is never deleted, and an isolated tenant, which takes no
+claim, write no entry. Nor does an index built over a resolver that is not a
+`HomeLocator`: it cannot tell a tenant homed in the shared store from one routed
+to a store of its own, and an entry for the latter would put that tenant into
+the shared store. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
+existed have none, so a store must be created at or after this change. A
+failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
 only once the teardown is complete.
 
@@ -628,7 +643,7 @@ a requirement on the seams, not an accident:
 |---|---|
 | `BarrierRegistry.DestroyTenant` | returns `ErrTenantNotFound`, which `DeleteTenant` treats as success |
 | `KeyspaceReclaimer.ReclaimTenantKeyspace` | an already-empty keyspace is success |
-| `IdentityReleaser.ReleaseTenantIdentities` | a claim already gone is success; the count is what this pass removed |
+| `IdentityReleaser.RemoveTenantClaims` | a claim or entry already gone is success; a re-issue lists only the entries left |
 
 So re-issuing `DeleteTenant` over a partly finished teardown completes it.
 
@@ -1415,6 +1430,7 @@ Store key:
 | Invitations | DAO entity types `invites`, `invite_redemptions` (`pkg/invite/store.go`) | resolver (wired by the SDK only, `sdk/go/types_invite.go`) | — | — | **No**: home store |
 | DEK keyring | `__sys:dek/keyring` (`pkg/dek/keyring.go`) | home store, or `{t}/` for a shared tenant | `pkg/dek` | `pkg/dek` | **No**: in the home store |
 | Identity index | `system/__sys:identity_idx/tenant/{kind}/{id}` (`pkg/tenant/identity_index.go`) | SYS, plaintext; none for an isolated tenant | `pkg/tenant/identity_index.go` | `tenant.OwningTenant`, user/role/factor routing | **No: removed** |
+| Identity index, per-tenant entries | `system/__sys:identity_idx/by-tenant/{t}/{kind}/{id}` (`pkg/tenant/identity_index.go`), value = the claim's token | SYS, plaintext; none for an isolated tenant or the system tenant | `pkg/tenant/identity_index.go` (`Record`, `PrepareClaim`) | `RemoveTenantClaims` (tenant teardown) | **No: removed** |
 | Tenant CA key and certificate | `__sys:cert_ca/{t}/…` (`prefixCertCA`, `pkg/cert/default_provider.go`; key through `pkg/cakey`) | home store for an isolated tenant (`pkg/cert/home_routing.go`); SYS otherwise | `DefaultCertProvider.Initialize` | `DefaultCertProvider.getCAMaterial` | **No**: in the home store. The public certificate is published at `__sys:cert_ca_pub/{t}/` (`prefixCertCAPub`), which the trust path (`IsTenantIssuer`, `CACertPEMs`) reads |
 | Issued certificates | `__sys:certs/{t}/{serial}` (`prefixCerts`, `pkg/cert/default_provider.go`) | home store for an isolated tenant; SYS otherwise | `DefaultCertProvider.IssueClientCert` | `TenantForSerial` | **No**: in the home store |
 | Revocation markers | `__sys:certs_revoked/{serial}` (`prefixCertsRevoked`, `pkg/cert/default_provider.go`) | home store for a certificate an isolated tenant's CA issued; SYS otherwise | `RevokeCert` | `IsPeerRevoked`, `pkg/auth/mtls.go` | Tenant-issued: **No**, in the home store. Node and platform certificates: stay. |
