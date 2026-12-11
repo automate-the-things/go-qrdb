@@ -902,7 +902,7 @@ jobs:
           # more PRs, gives another tree and no proof. It returns 1 when a
           # reply is not 200 or lacks a field, and 0 with PROOF empty when no
           # run proves the tree.
-          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK + desktop frontend)|Integration (cluster)|Template Harness [hosted, python3]'
+          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags-leg |Test (TypeScript SDK + desktop frontend)|Integration (cluster)|Template Harness [hosted, python3]'
           # tree_of <token> <sha>: prints the commit's tree; 1 on a failed read.
           tree_of() {
             local tr
@@ -3883,12 +3883,31 @@ jobs:
           export GOPROXY="${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
           make -k coverage-fts GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
+  # make test-tags as parallel legs (#2248; sharded, not narrowed, ruling
+  # 1906): in series it was the longest job on the merge_group critical path
+  # (20.1 to 25.2 minutes). Each leg is `make test-tags-leg TEST_TAGS_LEG=<leg>`,
+  # one TEST_TAGS_SETS combination or the codec_cbor run; the Makefile's
+  # TEST_TAGS_LEGS is the one list of legs, and make test-objstore-cloud runs
+  # on the cbor leg alone. test/buildgates/test_tags_legs_test.go fails when
+  # this matrix is not TEST_TAGS_LEGS, the legs' union is not `make
+  # test-tags`, a combination is in two legs, or test-objstore-cloud does not
+  # run on exactly one leg.
   test-tags:
-    name: Unit [make test-tags]
+    name: Unit [make test-tags-leg ${{ matrix.leg }}]
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [preflight, docker-build]
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - lint
+          - nomysql
+          - nopgsql
+          - nosqlfamily
+          - noetcd
+          - cbor
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4000,14 +4019,17 @@ jobs:
       - name: Point the stages at the Go caches
         run: bash scripts/ci-cache-dir.sh >> "$GITHUB_ENV"
 
-      - name: make test-tags
+      - name: make test-tags-leg ${{ matrix.leg }}
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        env:
+          TEST_TAGS_LEG: ${{ matrix.leg }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-tags-leg TEST_TAGS_LEG='$TEST_TAGS_LEG' GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # CUSTOMIZE (go-qrdb, #1902): moved here from the retired test-sdk
-      # job (its sdk leg), the one step it ran that no other job runs.
+      # job (its sdk leg), the one step it ran that no other job runs; on
+      # the cbor leg alone (#2248), the shortest.
       - name: make test-objstore-cloud
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == 'cbor' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # v1.85.0: the save, on main's nightly schedule only (CI_CACHE_SAVE,

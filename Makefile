@@ -1955,8 +1955,24 @@ vet:
 # Supported build-tag combinations
 SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
-# TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
-TEST_TAGS_SETS := $(LINT_TAGS) $(NOMYSQL_TAGS) $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS) $(NOETCD_TAGS)
+# TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs, one
+# combination per TEST_TAGS_SET_LEGS leg (TEST_TAGS_SET_<leg>).
+TEST_TAGS_SET_lint        := $(LINT_TAGS)
+TEST_TAGS_SET_nomysql     := $(NOMYSQL_TAGS)
+TEST_TAGS_SET_nopgsql     := $(NOPGSQL_TAGS)
+TEST_TAGS_SET_nosqlfamily := $(NOSQLFAMILY_TAGS)
+TEST_TAGS_SET_noetcd      := $(NOETCD_TAGS)
+TEST_TAGS_SET_LEGS := lint nomysql nopgsql nosqlfamily noetcd
+TEST_TAGS_SETS := $(foreach l,$(TEST_TAGS_SET_LEGS),$(TEST_TAGS_SET_$(l)))
+
+# TEST_TAGS_LEGS shards `make test-tags` for CI (#2248; sharded, not narrowed, ruling 1906):
+# one leg per TEST_TAGS_SETS combination and the `cbor` leg, the codec_cbor run. Each is
+# `make test-tags-leg TEST_TAGS_LEG=<leg>`; ci.yml's test-tags matrix is this list, and
+# test/buildgates/test_tags_legs_test.go fails when the two differ or the legs' union is not
+# `make test-tags`.
+TEST_TAGS_LEGS := $(TEST_TAGS_SET_LEGS) cbor
+test-tags-leg-check = case " $(TEST_TAGS_LEGS) " in *" $(1) "*) ;; \
+	*) echo "TEST_TAGS_LEG must be one of: $(TEST_TAGS_LEGS)" >&2; exit 2 ;; esac
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
@@ -1977,6 +1993,22 @@ vet-tags:
 test-tags:
 	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_SETS)" "$(TEST_TAGS_PKGS)"
 	$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS)
+
+# test-tags-leg runs one TEST_TAGS_LEGS leg of test-tags: its one combination through
+# scripts/test-tags.sh, or, for `cbor`, the codec_cbor run.
+.PHONY: test-tags-leg
+test-tags-leg:
+	@$(call test-tags-leg-check,$(TEST_TAGS_LEG))
+ifeq ($(TEST_TAGS_LEG),cbor)
+	$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS)
+else
+	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(TEST_TAGS_SET_$(TEST_TAGS_LEG))" "$(TEST_TAGS_PKGS)"
+endif
+
+# print-test-tags-legs prints TEST_TAGS_LEGS, one per line.
+.PHONY: print-test-tags-legs
+print-test-tags-legs:
+	@printf '%s\n' $(TEST_TAGS_LEGS)
 
 # print-tag-sets prints the declared combinations, one per line.
 .PHONY: print-tag-sets
