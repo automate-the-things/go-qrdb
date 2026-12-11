@@ -1412,85 +1412,6 @@ jobs:
       - name: SPEC and ROADMAP check tests (ci-template v1.56)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py
-      # The code review template's regression tests, against a fake curl forge; nothing reaches the network.
-      - name: Code review workflow tests (v5.12.11)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py
-      # A cancelled review is no review, and the round limit (code-review v5.12.12).
-      - name: Code review round tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
-      # Codex round 3 P1 on #1709: the supersede job's cancel step (actions:write) ran in no test.
-      - name: Supersede job tests (#1708)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py
-      # Drafts are not reviewed, by job condition and by the live PR (code-review v5.12.13).
-      - name: Code review draft tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
-      # Only code is code reviewed, and only on a SPEC row PR (code-review v5.12.14).
-      - name: Code review code-only tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
-      # An incomplete review is not a finding (code-review v5.12.15).
-      - name: Code review incomplete-review tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
-      # The codex job owns scope, supersede and gate for this repository's heads (code-review v5.13.0).
-      - name: Code review workflow tests (v5.13.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
-      # The code review on hosted runners and the merge queue (code-review v5.14.0).
-      - name: Code review workflow tests (v5.14.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5140-tests.py .github/workflows/code-review.yml
-      # The code review template's regression tests for the re-arm that adds a clean PR to the merge queue (code-review v5.14.1).
-      - name: Code review workflow tests (v5.14.1)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
-      # Every attempt reader knows the folded job; the queue job reads re-reviews and carried approvals as the gates do (code-review v5.14.2).
-      - name: Code review workflow tests (v5.14.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
-      # A requested review whose folded job was cancelled before its guard started is a failed attempt (code-review v5.14.3).
-      - name: Code review workflow tests (v5.14.3)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
-      # A review is never parked; a Dependabot dependency update needs no Codex round (code-review v5.14.4).
-      - name: Code review workflow tests (v5.14.4)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
-      # code-review v5.14.5: five review rounds, no needs-coordinator, the gate names the true cause.
-      - name: Code review workflow tests (v5.14.5)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
-      # code-review v5.14.7: the config-only review class; removing needs-owner restarts the review.
-      - name: Code review workflow tests (v5.14.7)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
-      # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z): the
-      # carried suites run against the workflow.
-      - name: Code review workflow tests (v5.12.18)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.15.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5150-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.15.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.16.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.16.1)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
-      - name: Code review workflow tests (v5.18.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
-      - name: Code review workflow tests (v5.19.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
       # v1.70 / automerge v13.7: the hold step, the guard, CI Gate's held step
       # and automerge's restart of a held run (and go-qrdb's Signatures job).
       - name: Hold tests (v1.70)
@@ -1529,10 +1450,6 @@ jobs:
       - name: CI image and cache tests (v1.85.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
-      # A task:ready removal starts no review (code-review v5.15.2).
-      - name: Code review label-removal tests (v5.15.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
       # v1.63 (Tenant Agent order): preflight's runs-on, when it reads
       # vars.CI_MAIN_RUNNER_LABEL, is also checked with both main-only labels
       # set; [self-hosted, linux, x64, <CI_MAIN_RUNNER_LABEL>] passes there on
@@ -5152,6 +5069,103 @@ jobs:
           REPO: ${{ github.repository }}
         run: gh workflow run deps-bump.yml --repo "$REPO" --ref main
 
+  # CUSTOMIZE (go-qrdb, CI speed): the code review template's regression
+  # tests (code-review.yml's own, against a fake curl forge; nothing reaches
+  # the network) ran as 22 steps of preflight, 185 s of every run's critical
+  # path although no job needs their result. They run here, beside
+  # docker-build, on the same events: every run preflight does not hold.
+  # CI Gate requires the job on every event (pr tier).
+  code-review-tests:
+    name: Code Review Tests [hosted, python3]
+    needs: [preflight]
+    if: ${{ (needs.preflight.outputs.verdict != 'held') && !github.event.pull_request.draft }}   # ruling 214: a draft PR runs no CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Mask the LAN addresses
+        env:
+          # As in template-harness (v1.53): the guarded secret, empty on a
+          # GitHub-hosted runner.
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      # The code review template's regression tests, against a fake curl forge; nothing reaches the network.
+      - name: Code review workflow tests (v5.12.11)
+        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py
+      # A cancelled review is no review, and the round limit (code-review v5.12.12).
+      - name: Code review round tests
+        run: python3 -I .github/workflows/testdata/code-review-v51212-tests.py .github/workflows/code-review.yml
+      # Codex round 3 P1 on #1709: the supersede job's cancel step (actions:write) ran in no test.
+      - name: Supersede job tests (#1708)
+        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py
+      # Drafts are not reviewed, by job condition and by the live PR (code-review v5.12.13).
+      - name: Code review draft tests
+        run: python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
+      # Only code is code reviewed, and only on a SPEC row PR (code-review v5.12.14).
+      - name: Code review code-only tests
+        run: python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
+      # An incomplete review is not a finding (code-review v5.12.15).
+      - name: Code review incomplete-review tests
+        run: python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
+      # The codex job owns scope, supersede and gate for this repository's heads (code-review v5.13.0).
+      - name: Code review workflow tests (v5.13.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+      # The code review on hosted runners and the merge queue (code-review v5.14.0).
+      - name: Code review workflow tests (v5.14.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5140-tests.py .github/workflows/code-review.yml
+      # The code review template's regression tests for the re-arm that adds a clean PR to the merge queue (code-review v5.14.1).
+      - name: Code review workflow tests (v5.14.1)
+        run: python3 -I .github/workflows/testdata/code-review-v5141-tests.py .github/workflows/code-review.yml
+      # Every attempt reader knows the folded job; the queue job reads re-reviews and carried approvals as the gates do (code-review v5.14.2).
+      - name: Code review workflow tests (v5.14.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
+      # A requested review whose folded job was cancelled before its guard started is a failed attempt (code-review v5.14.3).
+      - name: Code review workflow tests (v5.14.3)
+        run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
+      # A review is never parked; a Dependabot dependency update needs no Codex round (code-review v5.14.4).
+      - name: Code review workflow tests (v5.14.4)
+        run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
+      # code-review v5.14.5: five review rounds, no needs-coordinator, the gate names the true cause.
+      - name: Code review workflow tests (v5.14.5)
+        run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
+      # code-review v5.14.7: the config-only review class; removing needs-owner restarts the review.
+      - name: Code review workflow tests (v5.14.7)
+        run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
+      # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z): the
+      # carried suites run against the workflow.
+      - name: Code review workflow tests (v5.12.18)
+        run: python3 -I .github/workflows/testdata/code-review-v51218-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.15.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5150-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.15.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.1)
+        run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.18.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
+      - name: Code review workflow tests (v5.19.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
+      # A task:ready removal starts no review (code-review v5.15.2).
+      - name: Code review label-removal tests (v5.15.2)
+        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
+
   # v1.78 (DS-11247, Tenant Agent order 2026-12-03 04:47Z): the template's
   # harness scripts, through the repository's Go wrappers, on a hosted
   # ubuntu-latest runner, which has python3. The toolchain image has none
@@ -5586,7 +5600,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, gitleaks]
+    needs: [preflight, row, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5634,6 +5648,7 @@ jobs:
           RESULT_CLUSTERPROOF_SOAK: ${{ needs.clusterproof-soak.result }}
           RESULT_SIGNATURES: ${{ needs.signatures.result }}
           RESULT_TEMPLATE_HARNESS: ${{ needs.template-harness.result }}   # v1.78
+          RESULT_CODE_REVIEW_TESTS: ${{ needs.code-review-tests.result }}
           RESULT_GITLEAKS: ${{ needs.gitleaks.result }}   # v1.80
           # The full tier is CI_FULL_TIER (v1.41): every event but a
           # workflow_dispatch off main and (v1.67) a PR not labelled ci:full; a
@@ -5770,6 +5785,7 @@ jobs:
           check clusterproof-soak "$RESULT_CLUSTERPROOF_SOAK" clusterproof
           check signatures "$RESULT_SIGNATURES" pr
           check template-harness "$RESULT_TEMPLATE_HARNESS" code   # v1.78
+          check code-review-tests "$RESULT_CODE_REVIEW_TESTS" pr
           check gitleaks "$RESULT_GITLEAKS" pr   # v1.80: scans on pull_request and merge_group, passes elsewhere
           exit $BAD
 
@@ -5783,7 +5799,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, gitleaks, signatures, row, ci-gate]
+    needs: [preflight, docker-build, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
