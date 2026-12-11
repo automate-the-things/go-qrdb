@@ -1058,6 +1058,20 @@ jobs:
       # bigdisk-docker); a push to main never takes it. Tests: part Q.
       # v1.82 (Tenant Agent order 2026-12-09 03:34Z): it is appended to each
       # self-hosted list instead, beside the pool label. Tests: part Q.
+      # v1.86.1 (owner order 12-11, ruling 1959; handbook ci-template
+      # v1.86.1): the repository variable CI_RUNNER_POOL picks the pool with
+      # no workflow change: `hosted` (every job that can run hosted runs
+      # hosted, no count), `self-hosted` (every job that can run self-hosted
+      # runs there, no count, the caps unread) or `balanced` (hosted first,
+      # overflow both ways: a hosted backlog at the share with the
+      # self-hosted pools under their caps goes self-hosted, a self-hosted
+      # backlog goes hosted, both pools full takes the shorter queue; RUN_D
+      # counts this run's bigdisk-docker jobs). Any other value, unset
+      # included, fails preflight with an ::error::; under `balanced` so does
+      # a cap or share that is unset, 0 or not a whole number (no HS=12). The
+      # use-ratio balance and the v1.62 WAIT_LIMIT overflow are replaced. A
+      # fork's pull request and an event the self-hosted runners refuse run
+      # hosted under every value.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1072,8 +1086,8 @@ jobs:
           JOB_TOKEN: ${{ github.token }}
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
-          WAIT_LIMIT: 600
           OW: 90                                              # v1.79 two-way overflow
+          RUN_D: 28   # v1.85.2 CUSTOMIZE (go-qrdb): a pull request run's bigdisk-docker legs, measured (a merge_group run: 41)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -1144,10 +1158,20 @@ jobs:
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
-          # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
-          # `balanced`; then the v1.63 selection below, unchanged.
-          if [ "${POOL:-}" != balanced ]; then
-            echo "::notice::runner selection: every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
+          # v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is the
+          # one switch, read here and nowhere in a runs-on: `hosted`,
+          # `self-hosted` or `balanced`. Any other value, unset or empty
+          # included, fails preflight: no pool is picked by default.
+          case "${POOL:-}" in
+            hosted | self-hosted | balanced) ;;
+            *)
+              shown=$(printf '%s' "${POOL:-}" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+              echo "::error::runner selection: CI_RUNNER_POOL='$shown' is not hosted, self-hosted or balanced; set the repository variable to one of the three (ci-template v1.86.1)"
+              exit 1 ;;
+          esac
+          # hosted: every job of the run on the GitHub-hosted default; no count.
+          if [ "$POOL" = hosted ]; then
+            echo "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.86.1)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
@@ -1195,17 +1219,29 @@ jobs:
               exit 0
             fi
           fi
+          # self-hosted (v1.86.1): every job that can run self-hosted runs
+          # on the pools, bigdisk and bigdisk-docker, whatever their load; no
+          # count, and the caps are not read. A fork's pull request and an
+          # event the self-hosted runners refuse stayed hosted above.
+          if [ "$POOL" = self-hosted ]; then
+            echo "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools (bigdisk, bigdisk-docker) and no count is made (ci-template v1.86.1)"
+            emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"
+            exit 0
+          fi
+          # balanced: the caps and the hosted share are required. v1.86.1: a
+          # value that is unset, 0 or not a whole number fails preflight; it
+          # no longer sends the run hosted (C1, C2) or reads as 150 (HS).
           # whole <value>: a whole number above 0, at most 6 digits.
           whole() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -gt 0 ]; }
-          whole "$C1" || hosted "CI_SELF_HOSTED_BIGDISK='$C1' is unset, 0 or not a whole number, so no bigdisk job can be placed (the Infra Department sets it)"
-          whole "$C2" || hosted "CI_SELF_HOSTED_BIGDISK_DOCKER='$C2' is unset, 0 or not a whole number, so no bigdisk-docker job can be placed (the Infra Department sets it)"
-          C1=$((10#$C1)) C2=$((10#$C2))
-          if whole "$HS"; then
-            HS=$((10#$HS))
-          else
-            echo "::warning::runner selection: CI_HOSTED_SHARE='$HS' is unset, 0 or not a whole number; HS=12 until the Infra Department sets it (ci-template v1.54, ruling 1137)"
-            HS=12
-          fi
+          bad=
+          for v in "CI_SELF_HOSTED_BIGDISK=${C1:-}" "CI_SELF_HOSTED_BIGDISK_DOCKER=${C2:-}" "CI_HOSTED_SHARE=${HS:-}"; do
+            whole "${v#*=}" && continue
+            shown=$(printf '%s' "${v#*=}" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+            echo "::error::runner selection: CI_RUNNER_POOL=balanced needs ${v%%=*}, a whole number above 0; it is '$shown' (ci-template v1.86.1)"
+            bad=1
+          done
+          [ -z "$bad" ] || exit 1
+          C1=$((10#$C1)) C2=$((10#$C2)) HS=$((10#$HS))
           # get <url> <file>: 0 on a 200 reply, saved in <file>; the answer in
           # CODE. The token reaches curl as a header from a file descriptor.
           get() {
@@ -1277,33 +1313,32 @@ jobs:
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
           pick=hosted hfull=0 sfull=0
           [ "$H" -lt "$HS" ] || hfull=1
-          { [ "$S1" -lt "$C1" ] && [ "$S2" -lt "$C2" ]; } || sfull=1
+          [[ "${RUN_D:-}" =~ ^[0-9]{1,3}$ ]] || RUN_D=1
+          { [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1
           # v1.79 two-way overflow: a backlog is a queued job of this
           # repository older than OW seconds. Public repositories only.
           [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
           hback=0 sback=0
-          [ "$HW" -gt "$OW" ] && hback=1
+          [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
           { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
           if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
             why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
           elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
+            # v1.86.1 (owner order 12-11): overflow both ways. A hosted
+            # backlog at this repository's share, with the self-hosted pools
+            # under their caps and nothing of this repository queued there,
+            # sends the run self-hosted (v1.86.0 kept it hosted).
             pick=self
-            why="two-way overflow (v1.79), hosted backlogged: the oldest queued hosted job waited ${HW}s, past ${OW}s, and no self-hosted job waits past it (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
+            why="hosted backlogged (v1.86.1): the oldest queued hosted job waited ${HW}s, past ${OW}s, at the hosted share (hosted $H of $HS), and the self-hosted pools are under their caps (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, none queued)"
           elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
             [ "$SQ" -le "$HQ" ] && pick=self
             why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
           elif [ "$hfull" = 1 ]; then
             pick=self; why="the hosted pool is full ($H of $HS)"
           elif [ "$sfull" = 1 ]; then
-            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
-          elif [ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }; then
-            # v1.62 overflow: a self-hosted wait past WAIT_LIMIT with a free
-            # hosted slot goes hosted (public repositories, no spend).
-            why="overflow: the oldest queued self-hosted job waited past ${WAIT_LIMIT}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and hosted has a free slot ($H of $HS) (ci-template v1.62)"
+            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, $SQ self-hosted queued)"
           else
-            # self-hosted use, max(S1/C1, S2/C2), at or below hosted use H/HS.
-            [ $((S1 * HS)) -le $((H * C1)) ] && [ $((S2 * HS)) -le $((H * C2)) ] && pick=self
-            why="use hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
+            why="hosted first (ruling 1914): hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
           fi
           if [ "$pick" = self ]; then
             echo "::notice::runner selection: $why; this run's jobs run on the Dells (bigdisk, bigdisk-docker) (ci-template v1.54, ruling 1137)"
