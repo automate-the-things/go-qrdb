@@ -24,7 +24,8 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { findFreePort, supervise, waitForHealthExported } from "./daemon-helpers.ts";
+import { findFreePort, supervise, waitForSealedWindow } from "./daemon-helpers.ts";
+import { initSystem } from "./officer-bootstrap.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -122,27 +123,44 @@ export const test = base.extend<AuthDaemonFixtures>({
     const sup = supervise(proc);
 
     const adminUrl = `https://127.0.0.1:${adminPort}`;
+    // The admin identity is the client's: `qrdb init --admin-generate`
+    // returns it to the caller once and the server keeps no copy, so it is
+    // saved outside the server's data dir.
+    const adminDir = mkdtempSync(join(tmpdir(), "qrdb-auth-admin-"));
     const info: AuthDaemonInfo = {
       adminUrl,
       adminPort,
       raftPort,
       grpcPort,
       dataDir,
-      adminCertPath: join(dataDir, "admin-cert.pem"),
-      adminKeyPath: join(dataDir, "admin-key.pem"),
+      adminCertPath: join(adminDir, "admin-cert.pem"),
+      adminKeyPath: join(adminDir, "admin-key.pem"),
       caCertPath: join(dataDir, "ca.pem"),
       nodeCertPath: join(dataDir, "node-cert.pem"),
       nodeKeyPath: join(dataDir, "node-key.pem"),
     };
 
+    const cleanup = (): void => {
+      for (const d of [dataDir, adminDir]) {
+        try {
+          rmSync(d, { recursive: true, force: true });
+        } catch {
+          // best effort
+        }
+      }
+    };
+
+    // A fresh node serves only its sealed window (/health is 503) until it
+    // is bootstrapped; `qrdb init` is the one bootstrap (go-qrdb#548).
     try {
-      await waitForHealthExported(adminUrl, undefined, sup.exitStatus);
+      await waitForSealedWindow(adminUrl, undefined, sup.exitStatus);
+      await initSystem(info, { strategy: "passphrase", passphrase: "auth-daemon-e2e-secret", adminDir });
     } catch (err) {
       const exit = sup.exitStatus() ?? "still running (stopped by fixture)";
       await sup.stop();
-      rmSync(dataDir, { recursive: true, force: true });
+      cleanup();
       throw new Error(
-        `[auth-daemon] health check failed.\nArgs: ${args.join(" ")}\nExit: ${exit}\nOutput tail:\n${sup.outputTail()}\nOriginal: ${err}`,
+        `[auth-daemon] bootstrap failed.\nArgs: ${args.join(" ")}\nExit: ${exit}\nOutput tail:\n${sup.outputTail()}\nOriginal: ${err}`,
         { cause: err },
       );
     }
@@ -152,11 +170,7 @@ export const test = base.extend<AuthDaemonFixtures>({
     // Wait for the exit (SIGKILL after the grace period) so the next
     // test's daemon never races this one for CPU, ports or files.
     await sup.stop();
-    try {
-      rmSync(dataDir, { recursive: true, force: true });
-    } catch {
-      // best effort
-    }
+    cleanup();
   },
 });
 

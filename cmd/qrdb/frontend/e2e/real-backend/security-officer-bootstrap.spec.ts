@@ -31,6 +31,7 @@ import {
   holderContext,
   quorum,
   waitForSealed,
+  DEFAULT_SO_PIN,
   type Holder,
 } from "./fixtures/officer-bootstrap.ts";
 
@@ -137,8 +138,15 @@ test.describe("Share-holder bootstrap", () => {
   test("a quorum of holders seals the barrier, and a direct seal is refused", async ({ request, shamirDaemon }) => {
     const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3);
 
-    const direct = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/seal`);
-    expect(direct.status()).toBeGreaterThanOrEqual(400);
+    // The direct seal carries the right SO PIN, so its refusal is the
+    // missing quorum (pkg/service/barrier_service.go BarrierSeal returns
+    // seal.ErrShamirBarrierRequiresQuorum on a Shamir barrier), not the PIN.
+    const direct = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/seal`, {
+      data: { so_pin: DEFAULT_SO_PIN },
+    });
+    const directText = await direct.text();
+    expect(direct.status(), directText).toBeGreaterThanOrEqual(400);
+    expect(directText).toContain("requires a seal quorum");
     await waitForSealed(request, shamirDaemon.adminUrl, false);
 
     const first = quorum(shamirDaemon, holders, 2, "seal");
