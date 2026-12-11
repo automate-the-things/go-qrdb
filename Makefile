@@ -2253,7 +2253,18 @@ DEVCONTAINER_COMPOSE := $(DEVCONTAINER_DIR)/compose.yaml
 DEVCONTAINER_MODULES := . sdk/go sdk/go/gorm/conformance test/clusterproof \
 	test/performance/cmd/kvcompare test/performance/etcd-benchmark \
 	test/performance/qrdb test/performance/tikv test/vanguardprobe
-TOOLCHAIN_TAG   = $(shell cat $(DEVCONTAINER_DIR)/Dockerfile $(TOOL_PINS) $(foreach m,$(DEVCONTAINER_MODULES),$(m)/go.mod $(m)/go.sum) | sha256sum | cut -c1-16)
+# #2177: the toolchain image's tag is the content hash of its inputs: every
+# file in build/docker/devcontainer/ and every build-context file the stages
+# the toolchain target descends from COPY (the tool pin file, which also
+# pins GO_IMAGE and TRIVY_IMAGE, the trivy version check and each
+# devcontainer module's go.mod and go.sum). CI pulls `<hash>-main` from
+# ghcr.io (scripts/ci-image-cache.sh) and builds only on a miss, so an input
+# missing here would hand out a stale image; test/buildgates
+# (toolchain_image_inputs_test.go) derives the COPY list from the Dockerfile
+# and fails on any it lacks. Each file's name joins the hash with its content.
+TOOLCHAIN_INPUTS = $(sort $(wildcard $(DEVCONTAINER_DIR)/*) $(TOOL_PINS) scripts/check-trivy-version.sh \
+	$(foreach m,$(DEVCONTAINER_MODULES),$(patsubst ./%,%,$(m)/go.mod $(m)/go.sum)))
+TOOLCHAIN_TAG   = $(shell sha256sum $(TOOLCHAIN_INPUTS) | sha256sum | cut -c1-16)
 TOOLCHAIN_IMAGE = qrdb-toolchain:$(TOOLCHAIN_TAG)
 
 # The integration image and its compose project; the tag is a hash of the build inputs.
