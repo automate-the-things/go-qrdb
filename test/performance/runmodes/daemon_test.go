@@ -92,6 +92,9 @@ func TestDaemonStartWarmAndRecovery(t *testing.T) {
 			if d.Startup <= 0 {
 				t.Fatalf("first boot duration %v, want > 0", d.Startup)
 			}
+			if d.BenchSetup <= 0 {
+				t.Fatalf("bench principal setup %v, want > 0 (timed apart from the first boot)", d.BenchSetup)
+			}
 			if d.Mode() != mode || d.Address() == "" || d.DataDir() != filepath.Join(nodeDir, "data") {
 				t.Fatalf("daemon reports mode %q, address %q, data dir %q", d.Mode(), d.Address(), d.DataDir())
 			}
@@ -315,10 +318,13 @@ func TestStartDaemonInitTimesOut(t *testing.T) {
 	}
 }
 
-// TestProvisionSQLStepFailures runs SQL provisioning on a real daemon with
-// a qrdb CLI that answers some verbs and refuses one: each refusal is
-// reported at its own step, and a CLI that only pretends to create the
-// tenant leaves the MySQL wire refusing the tenant user at ping.
+// TestProvisionSQLStepFailures runs each SQL provisioning step through the
+// Go SDK admin client on a real daemon, out of order and twice: the MySQL
+// wire refuses the tenant user before the tenant exists, a dial with an
+// absent key pair fails at a grpc step, a repeated tenant or database
+// create and a protocol update before the database exists are each
+// reported at their own step and leave no SQL pool, and creating the tenant
+// without an admin client reports errNotStarted.
 func TestProvisionSQLStepFailures(t *testing.T) {
 	bin := buildQrdbd(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

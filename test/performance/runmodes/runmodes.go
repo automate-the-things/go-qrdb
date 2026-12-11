@@ -504,6 +504,10 @@ func MeasureWarmStart(ctx context.Context, t Target) (time.Duration, error) {
 	return time.Since(start), nil
 }
 
+// MeasureRecovery writes n synced keys through t's KV client, kills the
+// process with SIGKILL, restarts it on the same data dir and returns the time
+// from the restart to the first answered read of the last write.
+
 func MeasureRecovery(ctx context.Context, t Target, n int) (time.Duration, error) {
 	last := ""
 	for i := 0; i < n; i++ {

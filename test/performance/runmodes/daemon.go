@@ -125,8 +125,12 @@ type Daemon struct {
 	client      *sdk.Client
 	db          *sql.DB
 	// Startup is the first boot: from process start on the empty data dir,
-	// through the first-boot init, to the first answered read.
+	// through the first-boot init, to the first answered read. It excludes
+	// BenchSetup, the harness's own provisioning in that span.
 	Startup time.Duration
+	// BenchSetup is the time the first boot spent creating the bench tenant
+	// and its operator (createBenchPrincipal), timed apart from Startup.
+	BenchSetup time.Duration
 }
 
 var _ Target = (*Daemon)(nil)
@@ -217,7 +221,9 @@ func StartDaemon(ctx context.Context, cfg DaemonConfig) (*Daemon, error) {
 		_ = d.Stop()
 		return nil, err
 	}
-	d.Startup = time.Since(start)
+	// The bench principal's creation is harness provisioning, not boot:
+	// launch times it into BenchSetup, and it is taken out of the span.
+	d.Startup = time.Since(start) - d.BenchSetup
 	if cfg.SQL {
 		if err := d.provisionSQL(ctx); err != nil {
 			_ = d.Stop()
@@ -270,11 +276,13 @@ func (d *Daemon) launch(ctx context.Context) error {
 		return err
 	}
 	if !d.benchCreated {
+		setup := time.Now()
 		if err := d.createBenchPrincipal(ctx, admin); err != nil {
 			_ = admin.Close()
 			_ = proc.Stop()
 			return err
 		}
+		d.BenchSetup = time.Since(setup)
 		d.benchCreated = true
 	}
 	client, err := d.dial(ctx, d.benchKP)
@@ -602,8 +610,10 @@ func (d *Daemon) Kill() error {
 	return proc.Kill()
 }
 
-// Restart implements Target: the same arguments on the same data dir. The
-// SQL pool, when open, reconnects on its own.
+// Restart implements Target: the same arguments on the same data dir, with
+// new gRPC clients. The SQL pool is not reopened: Stop closed it (SQL then
+// returns nil), while after Kill the pool is kept and dials the restarted
+// daemon on its next use.
 func (d *Daemon) Restart(ctx context.Context) error {
 	return d.launch(ctx)
 }

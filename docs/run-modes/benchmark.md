@@ -23,7 +23,9 @@ Each run starts a fresh node on an empty data directory, and measures:
 
 - **First boot**: process start, the first-boot init (the `qrdb init`
   ceremony with fixed test PINs, as the integration harness runs it), up to
-  the first answered KV read.
+  the first answered KV read. The harness's own setup in that span, the
+  bench tenant and its operator user (see below), is timed apart and
+  taken out of the first boot.
 - **Workloads**, each at 1, 8 and 64 concurrent clients sharing one cell's
   operations: `kv-put`, `kv-get`, `kv-range` (a prefix scan over ten
   consecutive keys) over gRPC; `sql-insert`, `sql-select` (by primary key)
@@ -37,6 +39,15 @@ Each run starts a fresh node on an empty data directory, and measures:
   of the last write.
 
 Modes alternate their order between runs so neither one always runs second.
+
+The KV and vector workloads, and the startup probe, run as a certificate-only
+user holding the built-in operator role in a tenant of its own (the bench
+tenant), not as the bootstrap admin: on a FIPS 140-only node the bootstrap
+admin is no data principal and the system tenant holds no vector namespace,
+so every posture uses the same principal. On first boot the bootstrap admin
+creates that tenant, its first admin creates the user, and the user's
+certificate binding is enrolled. The SQL workloads run as the first admin of
+the SQL tenant.
 
 ## How to run it
 
@@ -61,6 +72,11 @@ real `qrdbd` in both modes through first boot, warm restart and recovery
 after `SIGKILL`.
 
 ## Results (reduced scale)
+
+**Recorded with an earlier harness.** These results predate the bench
+tenant: the KV and vector workloads ran as the bootstrap admin in the system
+tenant, and the first boot had no principal creation to exclude. They have
+not been re-run with the current harness.
 
 Run on 2026-12-08 (13:50–13:55 UTC) at commit `bb535f069`, go1.27.4
 linux/amd64, 112 CPUs (`nproc`, Intel Xeon Gold 6258R @ 2.70GHz), in a lane
