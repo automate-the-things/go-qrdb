@@ -273,7 +273,7 @@ the longest rather than on their sum.
 `make coverage` stays one repo-wide gate, run as legs and a merge. Measured
 at 84.8 minutes on the fleet, it would plan at about 340 on a hosted runner,
 so the `coverage` job is a matrix over the Makefile's `COVER_LEGS`, the same
-twelve `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
+fourteen `UNIT_LEGS` the unit suites partition into: each leg runs `make coverage-leg
 COVER_LEG=<leg>` under a 180-minute limit and uploads its profile as the
 artifact `coverage-leg-<leg>`. `coverage-merge` needs every leg, downloads
 the profiles into `coverage/` and runs `make coverage-merge`, which merges
