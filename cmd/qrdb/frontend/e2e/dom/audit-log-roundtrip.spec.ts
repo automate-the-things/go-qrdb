@@ -360,7 +360,7 @@ test("audit log tenant filter: the picker lists the server's tenants and a cross
   await page.locator("#tenant-id").fill(TENANT_ID);
   await page.locator("#tenant-name").fill(TENANT_ID);
   await page.getByRole("textbox", { name: "Admin Username" }).fill("audit-admin");
-  await page.getByRole("textbox", { name: "Admin CSR PEM" }).fill(makeCSR("audit-admin"));
+  await page.getByTestId("create-tenant-admin-csr").fill(makeCSR("audit-admin"));
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.locator(".toast .alert").filter({ hasText: `Tenant "${TENANT_ID}" created.` }).first()).toBeVisible({
     timeout: LOAD_TIMEOUT,
