@@ -102,6 +102,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -179,6 +181,8 @@ import type {
     ListNamespacesRequest,
     ListNamespacesResponse,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
     PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
@@ -318,6 +322,12 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
 import {
     addUserAuthFactorResultFromWire,
     addUserAuthFactorWire,
@@ -1448,6 +1458,14 @@ export class WailsClient implements Client {
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
             },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                const wire = await b.Reconcile(toSnake(tenantId ? { tenantId } : {}));
+                return reconcileRolesFromWire(wire as ReconcileRolesWire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                const wire = await b.ReconcileAllTenants();
+                return reconcileAllTenantsRolesFromWire(wire as ReconcileAllTenantsRolesWire);
+            },
             listOwnPermissions: async (): Promise<PermissionInfo[]> => {
                 const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
                 return perms ?? [];
@@ -1565,6 +1583,19 @@ export class WailsClient implements Client {
             },
             list: async (tenantId: string): Promise<ListCertsResponse> => {
                 return b.List(tenantId) as Promise<ListCertsResponse>;
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                // transport.DelegationPolicyRequest's tags are literal
+                // (principal, scope, ttl); send verbatim, not toSnake().
+                return b.PutDelegationPolicy({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }) as Promise<DelegationPolicy>;
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                // A rejected binding promise propagates: a refusal is never [].
+                const out = (await b.ListDelegationPolicies()) as DelegationPolicy[] | null;
+                return out ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                await b.DeleteDelegationPolicy(principal);
             },
         };
     }
