@@ -627,13 +627,13 @@ profile.
 ### FIPS 140-3 legs
 
 The `fips` job's legs are `make -s print-fips-legs`, the Makefile's
-`FIPS_LEGS`: six shards, `shard-1` to `shard-6`, which together run every
-package of `make test` and `make test-sdk` once, whole, without `-race` (the
+`FIPS_LEGS`: eight shards, `shard-1` to `shard-8`, which together run every
+test of `make test` and `make test-sdk` once, without `-race` (the
 `coverage` legs run every package under race). Sharded, never narrowed
-(Tenant 12:55Z review of #1902): `make -s print-fips-packages` lists the
-packages in a fixed order, the slowest (`FIPS_SHARD_FIRST`: `pkg/tenant`,
-`pkg/seal`, `pkg/server`) first and the rest sorted, and the shards take them
-round-robin. Every shard's `timeout-minutes` is its matrix entry's `minutes`,
+(Tenant 12:55Z review of #1902): `pkg/server` and `sdk/go/node` run split by
+test name with their unit legs' filters on shards of their own
+(`FIPS_SHARD_<shard>`), and every other package runs whole, dealt by measured
+time (`FIPS_WEIGHTS`) to the least loaded of the other shards. Every shard's `timeout-minutes` is its matrix entry's `minutes`,
 120, and go test's per-package budget is that less 5 minutes, so a runaway
 package is named before the shard is killed. docs/seal/fips140-mode.md,
 "Scope", has the split.

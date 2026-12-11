@@ -503,13 +503,29 @@ UNIT_SDK_LEGS  := sdk-transport sdk-cluster sdk-node
 UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 
 # FIPS 140-3 shards (Tenant 12:55Z review of #1902): the FIPS legs test every package the unit legs
-# test, `make test` and `make test-sdk` (print-fips-packages), each package once and whole, split
-# into the FIPS_LEGS shards by a sorted round-robin. The order is the FIPS_SHARD_FIRST packages (the
-# slowest, each split by test name over two unit legs) first, then the rest of the root module
-# sorted by import path, then the SDK module sorted; shard-k takes positions k-1, k-1+N, k-1+2N, ...
-# for N shards. The last shard also runs test-clusterproof, as the `rest` leg did.
-FIPS_LEGS        := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6
-FIPS_SHARD_FIRST := ./pkg/tenant ./pkg/seal ./pkg/server
+# test, `make test` and `make test-sdk` (print-fips-packages), each test once, split into the FIPS_LEGS
+# shards by measured time. A package one shard cannot hold runs split by test name with its unit legs'
+# filters: FIPS_SHARD_<shard> names the split legs a shard runs, and that shard runs nothing else
+# (fips_split_test.go proves a split package's legs select each of its tests once, fips_legs_test.go
+# that every one of them is in a shard). Every other package runs whole on one of the shards that name
+# no split leg: heaviest first, each to the least loaded of them (longest processing time first), its
+# weight its FIPS_WEIGHTS seconds plus FIPS_PKG_COST for building and linking its test binary. The last
+# shard also runs test-clusterproof, as the `rest` leg did, and starts loaded with its
+# FIPS_CLUSTERPROOF_COST. The weights are the seconds go test reported under FIPS in merge_group run
+# 48823298640; a package not listed weighs FIPS_PKG_COST alone.
+FIPS_LEGS              := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6 shard-7 shard-8
+FIPS_SHARD_shard-1     := sdk-cluster
+FIPS_SHARD_shard-2     := server-raft
+FIPS_SHARD_shard-3     := server sdk-node
+FIPS_SPLIT             := $(foreach l,$(FIPS_LEGS),$(FIPS_SHARD_$(l)))
+FIPS_WEIGHTS           := sdk/go/conformance=178 pkg/server/lifecycle=168 pkg/tenant=149 pkg/service=104 \
+                          cmd/qrdb=101 sdk/go=100 pkg/seal=98 sdk/go/internal/apisurface=94 \
+                          pkg/util/fsync/powerloss=69 test/buildgates=60 cmd/qrdbd=59 \
+                          test/performance/runmodes=47 sdk/go/transport/embedded/internal/scopegen=45 \
+                          pkg/credentials=40 pkg/ceremony=35 pkg/auth=35 pkg/database=34 pkg/statemachine=29 \
+                          pkg/firstboot=26 sdk/go/transport/grpc=20
+FIPS_PKG_COST          := 3
+FIPS_CLUSTERPROOF_COST := 130
 fips-leg-check = case " $(FIPS_LEGS) " in *" $(1) "*) ;; \
 	*) echo "FIPS_LEG must be one of: $(FIPS_LEGS)" >&2; exit 2 ;; esac
 
@@ -521,29 +537,45 @@ unit-leg-filter = $(if $(UNIT_RUN_$(1)),-run '$(UNIT_RUN_$(1))') \
 	$(if $(UNIT_SKIP_$(1)),-skip '$(UNIT_SKIP_$(1))')
 unit-leg-taken = $(GO) list $(TAG_FLAG) $(foreach l,$(if $(filter $(1),sdk),$(UNIT_SDK_LEGS),$(UNIT_ROOT_LEGS)),$(UNIT_LEG_$(l)))
 
-# print-fips-packages prints every package the FIPS shards run, one `<module dir> <import path>`
-# per line in shard order: the packages of `make test` (dir .) and of `make test-sdk` ($(SDK_DIR)),
-# the packages every unit leg together runs.
+# print-fips-packages prints everything the FIPS shards run, one line each: `<module dir> <import path>`
+# for a package run whole, `<module dir> <import path> <unit leg>` for a FIPS_SPLIT leg's share of its
+# package. Together they are the packages of `make test` (dir .) and of `make test-sdk` ($(SDK_DIR)).
 .PHONY: print-fips-packages
 print-fips-packages:
 	@set -e; \
-	first=$$($(GO) list $(TAG_FLAG) $(FIPS_SHARD_FIRST)); \
-	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS)); \
-	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./...); \
-	rest=$$(printf '%s\n' "$$all" | LC_ALL=C sort -u | grep -vxF "$$first" || true); \
-	sdk=$$(printf '%s\n' "$$sdk" | LC_ALL=C sort -u); \
-	for p in $$first $$rest; do printf '. %s\n' "$$p"; done; \
-	for p in $$sdk; do printf '%s %s\n' '$(SDK_DIR)' "$$p"; done
+	split=; \
+	$(foreach l,$(FIPS_SPLIT),p=$$(cd $(call unit-leg-dir,$(l)) && $(GO) list $(TAG_FLAG) $(UNIT_LEG_$(l))); \
+		[ "$$(printf '%s\n' $$p | wc -w)" -eq 1 ] || { echo "print-fips-packages: split leg $(l) must name one package: $$p" >&2; exit 1; }; \
+		printf '%s %s %s\n' '$(call unit-leg-dir,$(l))' "$$p" '$(l)'; split="$$split$$p "; ) \
+	all=$$($(GO) list $(TAG_FLAG) $(TEST_PKGS) | LC_ALL=C sort -u); \
+	sdk=$$(cd $(SDK_DIR) && $(GO) list $(TAG_FLAG) ./... | LC_ALL=C sort -u); \
+	for p in $$all; do case " $$split" in *" $$p "*) ;; *) printf '. %s\n' "$$p" ;; esac; done; \
+	for p in $$sdk; do case " $$split" in *" $$p "*) ;; *) printf '%s %s\n' '$(SDK_DIR)' "$$p" ;; esac; done
 
-# print-fips-leg-packages prints FIPS_LEG's share of print-fips-packages, in the same format.
+# print-fips-leg-packages prints FIPS_LEG's share of print-fips-packages, in the same format: the split
+# legs FIPS_SHARD_$(FIPS_LEG) names, or the whole packages the longest-processing-time-first deal over
+# the shards that name none gives it.
 .PHONY: print-fips-leg-packages
 print-fips-leg-packages:
 	@$(call fips-leg-check,$(FIPS_LEG))
 	@set -e; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-packages); \
-	printf '%s\n' "$$list" | { i=0; while read -r d p; do \
-		if [ $$((i % $(words $(FIPS_LEGS)))) -eq $$(($(patsubst shard-%,%,$(FIPS_LEG)) - 1)) ]; then printf '%s %s\n' "$$d" "$$p"; fi; \
-		i=$$((i + 1)); done; }
+	printf '%s\n' "$$list" | awk -v mod='$(MODULE)/' -v weights='$(strip $(FIPS_WEIGHTS))' -v cost='$(FIPS_PKG_COST)' \
+		'BEGIN { n = split(weights, w, " "); for (i = 1; i <= n; i++) { split(w[i], kv, "="); wt[kv[1]] = kv[2] } } \
+		NF == 2 { k = substr($$2, 1, length(mod)) == mod ? substr($$2, length(mod) + 1) : $$2; \
+			printf "%d\t%d\t%s\n", (k in wt ? wt[k] : 0) + cost, NR, $$0; next } \
+		{ printf "split\t%d\t%s\n", NR, $$0 }' | \
+	LC_ALL=C sort -t "$$(printf '\t')" -k1,1nr -k2,2n | \
+	awk -F '\t' -v want='$(FIPS_LEG)' -v last='$(lastword $(FIPS_LEGS))' -v cp='$(FIPS_CLUSTERPROOF_COST)' \
+		-v pinned='$(foreach l,$(FIPS_LEGS),$(l)=$(subst $(space),$(comma),$(strip $(FIPS_SHARD_$(l)))))' \
+		'BEGIN { n = split(pinned, ps, " "); \
+			for (i = 1; i <= n; i++) { split(ps[i], kv, "="); \
+				if (kv[2] != "") { m = split(kv[2], ls, ","); for (j = 1; j <= m; j++) owner[ls[j]] = kv[1] } \
+				else { free[++f] = kv[1]; load[kv[1]] = 0 } } \
+			if (last in load) load[last] = cp } \
+		$$1 == "split" { split($$3, fs, " "); if (owner[fs[3]] == want) print $$3; next } \
+		{ best = free[1]; for (i = 2; i <= f; i++) if (load[free[i]] < load[best]) best = free[i]; \
+			load[best] += $$1; if (best == want) print $$3 }'
 
 # print-unit-leg-filter prints the -run and -skip patterns UNIT_LEG passes to go test.
 .PHONY: print-unit-leg-filter
@@ -554,6 +586,11 @@ print-unit-leg-filter:
 .PHONY: print-fips-legs
 print-fips-legs:
 	@printf '%s\n' $(FIPS_LEGS)
+
+# print-fips-weights prints FIPS_WEIGHTS, one `<package path>=<seconds>` per line.
+.PHONY: print-fips-weights
+print-fips-weights:
+	@printf '%s\n' $(FIPS_WEIGHTS)
 
 # print-test-pkgs prints the package patterns `make test` runs.
 .PHONY: print-test-pkgs
@@ -580,10 +617,12 @@ test-fips-leg:
 	$(if $(filter $(lastword $(FIPS_LEGS)),$(FIPS_LEG)),$(MAKE) --no-print-directory test-clusterproof)
 	@set -e; \
 	list=$$($(MAKE) -s --no-print-directory print-fips-leg-packages FIPS_LEG=$(FIPS_LEG)); \
-	root=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = . ]; then echo "$$p"; fi; done); \
-	sdk=$$(printf '%s\n' "$$list" | while read -r d p; do if [ "$$d" = '$(SDK_DIR)' ]; then echo "$$p"; fi; done); \
-	if [ -z "$$root$$sdk" ]; then echo "test-fips-leg: $(FIPS_LEG) runs no package" >&2; exit 1; fi; \
+	root=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = . ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	sdk=$$(printf '%s\n' "$$list" | while read -r d p l; do if [ "$$d" = '$(SDK_DIR)' ] && [ -z "$$l" ]; then echo "$$p"; fi; done); \
+	if [ -z "$${root}$${sdk}$(strip $(FIPS_SHARD_$(FIPS_LEG)))" ]; then echo "test-fips-leg: $(FIPS_LEG) runs no package" >&2; exit 1; fi; \
 	rc=0; \
+	$(foreach l,$(FIPS_SHARD_$(FIPS_LEG)),echo "cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))"; \
+		(cd $(call unit-leg-dir,$(l)) && $(GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(l)) $(UNIT_LEG_$(l))) || rc=$$?; ) \
 	if [ -n "$$root" ]; then echo "$(GOTEST) $(TAG_FLAG) $$root"; $(GOTEST) $(TAG_FLAG) $$root || rc=$$?; fi; \
 	if [ -n "$$sdk" ]; then echo "cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk"; (cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $$sdk) || rc=$$?; fi; \
 	exit $$rc

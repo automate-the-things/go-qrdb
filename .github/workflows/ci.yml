@@ -4555,13 +4555,17 @@ jobs:
   # The suites run as parallel shards (#1230; sharded, not narrowed: Tenant
   # 12:55Z review of #1902): each leg is `make test-fips-leg FIPS_LEG=<shard>`;
   # the Makefile's FIPS_LEGS is the one list of shards and
-  # print-fips-packages the packages, every package of `make test` and
-  # `make test-sdk`, each whole, dealt round-robin over a fixed sorted order
-  # so each lands in exactly one shard. test/buildgates/fips_legs_test.go
-  # fails when this matrix is not FIPS_LEGS, the shards' union is not both
-  # suites, a package is in two shards, or the step runs -race. No cache: the
-  # FIPS module's build is the leg's own, and the repository's cache storage
-  # is bounded.
+  # print-fips-leg-packages each shard's share of `make test` and
+  # `make test-sdk`, dealt by measured time: pkg/server and sdk/go/node split
+  # by test name with their unit legs' filters on shards of their own, every
+  # other package whole, so each test runs in exactly one shard.
+  # test/buildgates/fips_legs_test.go fails when this matrix is not FIPS_LEGS,
+  # the shards' union is not both suites, a package or split leg is in two
+  # shards, or the step runs -race. No cache across runs: the FIPS module's
+  # build is the leg's own, and the repository's cache storage is bounded. On
+  # a hosted runner the build step and the test step share one Go build cache
+  # in the job's own RUNNER_TEMP, empty at the start and never saved, so the
+  # tests do not compile again what the build step compiled.
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
@@ -4570,11 +4574,12 @@ jobs:
     strategy:
       fail-fast: false
       # DS-7377: the unit legs measured 7 to 14.3 minutes (run 76127) on the
-      # self-hosted runners under -race. A shard runs about two legs' worth of
-      # packages without -race, and the slowest packages (the Makefile's
-      # FIPS_SHARD_FIRST) open separate shards, so every shard keeps the
-      # legs' limit of 120. go test's per-package budget is the limit less 5
-      # minutes, so a runaway package is named before the leg is killed.
+      # self-hosted runners under -race. The shards are dealt by the time each
+      # package measured under FIPS (the Makefile's FIPS_WEIGHTS; the slowest
+      # two, split by test name, have shards of their own: FIPS_SHARD_<shard>),
+      # so every shard keeps the legs' limit of 120. go test's per-package
+      # budget is the limit less 5 minutes, so a runaway package is named
+      # before the leg is killed.
       matrix:
         include:
           - leg: shard-1
@@ -4589,11 +4594,17 @@ jobs:
             minutes: 120
           - leg: shard-6
             minutes: 120
+          - leg: shard-7
+            minutes: 120
+          - leg: shard-8
+            minutes: 120
     timeout-minutes: ${{ matrix.minutes }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       FIPS_ENV: GOFIPS140=latest GODEBUG=fips140=only
-      # No cache, as the comment above says: the legs mount no Go cache.
+      # No cache across runs, as the comment above says: off here, and on a
+      # hosted runner the build and test steps' own env points it at the
+      # job's RUNNER_TEMP alone.
       CI_CACHE: 'off'
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
@@ -4660,6 +4671,9 @@ jobs:
       # against the module first keeps a genuine build break from being
       # reported as a test failure.
       - name: Build all packages against the FIPS module
+        env:
+          CI_CACHE: ${{ runner.environment == 'github-hosted' && 'on' || 'off' }}
+          CI_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/fips-cache', runner.temp) || '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV go build ./..."
 
       # This shard's share of the packages the unit suites run, with the same
@@ -4679,6 +4693,8 @@ jobs:
         env:
           FIPS_LEG: ${{ matrix.leg }}
           FIPS_LEG_MINUTES: ${{ matrix.minutes }}
+          CI_CACHE: ${{ runner.environment == 'github-hosted' && 'on' || 'off' }}
+          CI_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/fips-cache', runner.temp) || '' }}
         run: |
           set -o pipefail
           scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "$FIPS_ENV make test-fips-leg FIPS_LEG='$FIPS_LEG' GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m' GO_BUILD_TAGS='$GO_BUILD_TAGS'" 2>&1 | tee fips-test.log
