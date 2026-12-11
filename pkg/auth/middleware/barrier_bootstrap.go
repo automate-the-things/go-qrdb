@@ -320,12 +320,11 @@ func WithPendingAdminCompleter(c PendingAdminCompleter) Option {
 	return func(m *AuthMiddleware) { m.pendingCompleter = c }
 }
 
-// completePendingAdmin reports whether it wrote tenantID's pending first
-// admin because the certificate on this request is the one that admin was
+// completePendingAdmin reports whether it ran the completion of tenantID's
+// pending first admin, so the caller reads the account once more, because the certificate on this request is the one that admin was
 // onboarded with, and the lookup that preceded it (u, err) found no account
 // for it or one without a certificate binding. Any other request, and every
-// system tenant one, leaves the record to onboarding's own completion. A
-// completion that fails reports false, so the preceding lookup stands.
+// system tenant one, leaves the record to onboarding's own completion.
 func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID string, u *user.User, err error) bool {
 	if m.pendingCompleter == nil || m.pendingAdmins == nil || tenantid.IsSystem(tenantID) {
 		return false
@@ -348,15 +347,16 @@ func (m *AuthMiddleware) completePendingAdmin(ctx context.Context, tenantID stri
 	if cerr := m.pendingCompleter.CompletePendingTenantAdminOnce(ctx, tenantID); cerr != nil {
 		// A node that does not lead the tenant's home group defers the
 		// completion to the one that does: expected until onboarding
-		// finishes, so it is not a warning. Either way the lookup that
-		// preceded it stands, and the request is refused as it was.
+		// finishes, so it is not a warning. A failed attempt may still have
+		// raced onboarding's own completion, which wrote the account, so the
+		// caller reads it once more either way; that read is judged like any
+		// other (binding policy included), so a failure admits nothing.
 		level := slog.LevelWarn
 		if errors.Is(cerr, tenant.ErrTenantAdminPending) {
 			level = slog.LevelDebug
 		}
 		slog.Log(ctx, level, "auth/middleware: completing a tenant's pending first admin on its first request failed",
 			"tenant", tenantID, "error", cerr)
-		return false
 	}
 	return true
 }

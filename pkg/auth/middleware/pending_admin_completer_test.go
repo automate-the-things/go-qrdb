@@ -208,6 +208,26 @@ func TestPendingAdminCompleter_CompleterErrorRefuses(t *testing.T) {
 	}
 }
 
+// A completion that fails because onboarding's own completion raced it and
+// wrote the account first: the account read once more is the bound admin's,
+// judged by the binding check like any other, so the admin is admitted with
+// its account (never without one).
+func TestPendingAdminCompleter_CompleterErrorAfterRacingCompletionAdmitsBoundAccount(t *testing.T) {
+	svc := newRealUserStore(t)
+	store := newPendingStore(t)
+	admin := mintCert(t, "alice", "acme", nil, "")
+	pendingFor(t, store, "acme", "alice", admin)
+	c := &recordingCompleter{write: writesAdmin(t, svc, "alice", admin), err: errors.New("user: not found")}
+
+	_, identity, err := completerMiddleware(svc, store, c).authenticate(mtlsContext(admin))
+	if err != nil {
+		t.Fatalf("admin refused although its bound account exists: %v", err)
+	}
+	if identity.TenantID != "acme" || identity.Username != "alice" || identity.Subject == "" {
+		t.Fatalf("identity = %+v, want acme/alice with its account", identity)
+	}
+}
+
 // (e) A pending store whose Get fails never runs the completion, and the
 // lookup's own error stands.
 func TestPendingAdminCompleter_PendingStoreErrorKeepsOriginalError(t *testing.T) {
@@ -305,9 +325,7 @@ func TestPendingAdminCompleter_DeferralLogsAtDebug(t *testing.T) {
 			admin := mintCert(t, "alice", "acme", nil, "")
 			pendingFor(t, store, "acme", "alice", admin)
 			m := completerMiddleware(newRealUserStore(t), store, &recordingCompleter{err: tc.err})
-			if m.completePendingAdmin(mtlsContext(admin), "acme", nil, &user.UserNotFoundError{}) {
-				t.Fatal("a failed completion reported that it wrote the admin")
-			}
+			_ = m.completePendingAdmin(mtlsContext(admin), "acme", nil, &user.UserNotFoundError{})
 			rec.mu.Lock()
 			defer rec.mu.Unlock()
 			if len(rec.levels) != 1 || rec.levels[0] != tc.want {
