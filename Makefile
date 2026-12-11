@@ -453,7 +453,8 @@ check-public-proto:
 # Unit tests
 
 # ./test/buildgates holds gates over properties of the repository rather than of the program.
-TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/...
+# ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
+TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
 
 .PHONY: test
 test: test-clusterproof
@@ -731,6 +732,18 @@ bench-sqlpk:
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdbd ./cmd/qrdbd
 	$(GOBUILD) -tags "$(SQLPK_TAGS)" -o $(SQLPK_BIN)/qrdb ./cmd/qrdb
 	$(GO) run -tags benchmark ./test/performance/sqlpk -qrdbd $(SQLPK_BIN)/qrdbd -qrdb $(SQLPK_BIN)/qrdb $(SQLPK_ARGS)
+
+# Run-modes benchmark: mode standalone against mode raft with one replica, the
+# same binary, flags and disk (docs/run-modes/benchmark.md). RUNMODES_ARGS
+# passes -clients, -runs, -ops, -duration, -work, -out, -workloads or -smoke.
+RUNMODES_TAGS := codec_json raft qrdb_sql qrdb_mysql qrdb_vector
+RUNMODES_BIN  := $(CURDIR)/bin/runmodes
+RUNMODES_ARGS ?=
+
+.PHONY: bench-run-modes
+bench-run-modes:
+	$(GOBUILD) -tags "$(RUNMODES_TAGS)" -o $(RUNMODES_BIN)/qrdbd ./cmd/qrdbd
+	$(GO) run ./test/performance/runmodes/cmd/benchrunmodes -qrdbd $(RUNMODES_BIN)/qrdbd -commit "$$(git rev-parse HEAD 2>/dev/null)" $(RUNMODES_ARGS)
 
 # bench-leasekeepalive measures LeaseKeepAlive round-trip latency against a 3-node cluster.
 LEASEKEEPALIVE_ARGS ?=
@@ -1769,6 +1782,7 @@ LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
+	gui-coverage-counts test-gui-coverage-counts \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
@@ -2111,6 +2125,16 @@ changelog-assemble:
 .PHONY: test-changelog-assemble
 test-changelog-assemble:
 	@./scripts/changelog-assemble_test.sh
+
+# The UI coverage matrix's row counts, computed from its Operations table; the
+# matrix stores none, and a stored `Rows: <n>` line fails this target.
+.PHONY: gui-coverage-counts
+gui-coverage-counts:
+	@./scripts/gui-coverage-counts.sh docs/gui/coverage-matrix.md
+
+.PHONY: test-gui-coverage-counts
+test-gui-coverage-counts:
+	@./scripts/gui-coverage-counts_test.sh
 
 # Tests for release-alpha; a published tag is immutable.
 .PHONY: test-release-alpha
