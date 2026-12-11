@@ -987,24 +987,26 @@ INT_PROJECT ?= $(shell printf '%s' "qrdb-int-$$(hostname | tr -cd '[:alnum:]' | 
 # Integration tests run in a docker compose stack with every protocol enabled.
 INT_COMPOSE := test/integration/api/docker-compose.yml
 
-# The image a run builds and its stack runs, namespaced like INT_PROJECT.
+# The image the stack runs, under a per-run name namespaced like INT_PROJECT.
 INT_IMAGE     := go-qrdb-int:$(INT_PROJECT)
 INT_GPU_IMAGE := go-qrdb-int-gpu:$(INT_PROJECT)
 export QRDB_INT_IMAGE     := $(INT_IMAGE)
 export QRDB_INT_GPU_IMAGE := $(INT_GPU_IMAGE)
 
-# integration-image builds the image the stack runs, with the code under test baked in.
+# integration-image names the integration image (docker-build-it; with
+# IT_PREBUILT=1 the one CI loaded) $(INT_IMAGE) for this run. It builds no
+# binary: the stack's qrdb-bin service compiles qrdbd and qrdb once per run,
+# from the source in that image, with BUILD_TAGS (QRDB_BUILD_TAGS).
+# integration-down removes the per-run name only; the image keeps its own.
 .PHONY: integration-image
 integration-image:
-	@$(stage-gomodauth) \
-	DOCKER_BUILDKIT=1 docker buildx build --load \
-	  --secret id=gomodauth,env=GOMODAUTH \
-	  $(SCANNER_BUILD_ARGS) \
-	  $(DEVCACHE_SECRETS) \
-	  --build-arg QRDB_BUILD_TAGS="$(strip $(BUILD_TAGS))" \
-	  --target dev-integration \
-	  -f build/docker/devcontainer/Dockerfile \
-	  -t $(INT_IMAGE) .
+	@$(it-image-step); \
+	docker tag '$(IT_IMAGE)' '$(INT_IMAGE)'
+
+# int-build-bins compiles qrdbd and qrdb into the project's fresh qrdb-bin
+# volume (run from test/integration/api, after the stage's `down -v`), so the
+# suites always run binaries built from the tree under test.
+int-build-bins = docker compose -p $(INT_PROJECT) run --rm qrdb-bin
 
 # integration-test runs IT_CMD in the integration image under its hardened compose service and tears the project down.
 IT_GOMAXPROCS ?=
@@ -1041,6 +1043,7 @@ integration-test-standalone: integration-image
 	@echo "==> Running STANDALONE integration tests (multi-protocol CLI vs single-node servers)..."
 	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
 		INTEGRATION_TAGS='$(INT_FEATURE_TAGS)' \
 		docker compose -p $(INT_PROJECT) up --abort-on-container-exit integration-tests; \
@@ -1082,6 +1085,7 @@ integration-test-cluster: integration-image
 	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cpus=$$(./scripts/cluster-cpus.sh '$(CLUSTER_CPUS)') || exit 1; \
 		cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/' \
 		INTEGRATION_TAGS='$(INT_FEATURE_TAGS)' \
 		INTEGRATION_RUN='$(INTEGRATION_RUN)' \
@@ -1111,12 +1115,13 @@ HAS_GPU := $(shell command -v nvidia-smi >/dev/null 2>&1 && echo 1 || echo 0)
 
 .PHONY: integration-test-gpu
 # Builds the gpu stage, so it needs the same credential prelude as every image build.
-integration-test-gpu:
+integration-test-gpu: integration-image
 	@echo "==> Running GPU integration tests (qrdbd + all protocols + NVIDIA GPU, build/docker/devcontainer/Dockerfile stage gpu)..."
 	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
+		$(int-build-bins) && \
 		docker compose -f docker-compose.yml -f docker-compose.gpu.yml -p $(INT_PROJECT) \
 			up --build --abort-on-container-exit integration-tests; \
 		rc=$$?; \
@@ -1713,6 +1718,7 @@ LINT_GATES := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-lean-standalone \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
+	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
 	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
@@ -2022,6 +2028,39 @@ check-version-reconciled:
 .PHONY: test-version-reconciled
 test-version-reconciled:
 	@./scripts/check-version-reconciled_test.sh
+
+# Changelog fragments (changelog.d/README.md): every fragment is well formed,
+# and BASE...HEAD adds no line to CHANGELOG.md's [Unreleased]. BASE defaults
+# to HEAD^1, the parent the lint-gates checkout (fetch-depth: 2) holds: on a
+# pull_request run that is the merge commit's first parent (the PR's base), on
+# a merge_group or push run the commit before the entry, so BASE...HEAD is the
+# change under test. `:=` keeps an environment BASE out; `BASE=<ref>` on the
+# command line checks another range and `BASE=` skips the [Unreleased] check.
+BASE := HEAD^1
+
+.PHONY: check-changelog-fragments
+check-changelog-fragments: override export CL_BASE := $(value BASE)
+check-changelog-fragments:
+	@./scripts/check-changelog-fragments.sh . "$$CL_BASE"
+
+.PHONY: test-changelog-fragments
+test-changelog-fragments:
+	@./scripts/check-changelog-fragments_test.sh
+
+# The release cut (docs/release/user.md, "Cutting a release" step 1): moves the
+# changelog.d fragments and the [Unreleased] entries into a new
+# `## [VERSION] - <UTC date>` section, writes VERSION, deletes the fragments
+# and runs check-version-reconciled. Commit the result as the bump that
+# release-alpha tags; this target never commits, tags or pushes.
+.PHONY: changelog-assemble
+changelog-assemble: override export CL_VERSION := $(value VERSION)
+changelog-assemble:
+	@test -n "$$CL_VERSION" || { echo 'ERROR: state the version explicitly: make changelog-assemble VERSION=X.Y.Z-alpha'; exit 1; }
+	@./scripts/changelog-assemble.sh . "$$CL_VERSION"
+
+.PHONY: test-changelog-assemble
+test-changelog-assemble:
+	@./scripts/changelog-assemble_test.sh
 
 # Tests for release-alpha; a published tag is immutable.
 .PHONY: test-release-alpha
@@ -2497,12 +2536,13 @@ coverage-rag-chunker: | _cover-dir ## Generate RAG chunker coverage
 EMBEDDING_COMPOSE := -f docker-compose.yml -f docker-compose.embedding.yml
 
 .PHONY: integration-test-embedding
-integration-test-embedding: ## Run embedding e2e tests (opt-in Ollama overlay)
+integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in Ollama overlay)
 	@echo "==> Running embedding integration tests (Ollama overlay)..."
 	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
 		INTEGRATION_RUN='Embedding' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
@@ -2512,12 +2552,13 @@ integration-test-embedding: ## Run embedding e2e tests (opt-in Ollama overlay)
 
 # Not named integration-test-rag, which would shadow the integration-test-% pattern rule.
 .PHONY: integration-test-rag-ollama
-integration-test-rag-ollama: ## Run RAG e2e tests (opt-in Ollama overlay)
+integration-test-rag-ollama: integration-image ## Run RAG e2e tests (opt-in Ollama overlay)
 	@echo "==> Running RAG integration tests (Ollama overlay)..."
 	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
+		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
 		INTEGRATION_RUN='RAG' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
@@ -2733,6 +2774,9 @@ help:
 	@echo "  fmt                    Check gofmt formatting"
 	@echo ""
 	@echo "Release (see the release-alpha comment block for the full contract):"
+	@echo "  changelog-assemble VERSION=X.Y.Z-alpha   Move changelog.d/ and [Unreleased]"
+	@echo "                         into a new release section and write VERSION; commit"
+	@echo "                         that bump on main before release-alpha"
 	@echo "  release-alpha VERSION=vX.Y.Z-alpha   Cut and publish a signed release"
 	@echo "                         Fetches tags from the release remote first (adds"
 	@echo "                         refs, prunes nothing), then cuts signed tags for"
