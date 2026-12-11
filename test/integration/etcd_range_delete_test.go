@@ -175,3 +175,95 @@ func TestEtcdRangeDelete_Range(t *testing.T) {
 		t.Fatalf("Get at a compacted revision: err = %v, want rpctypes.ErrCompacted", err)
 	}
 }
+
+// TestEtcdRangeDelete_DeleteRangeAndPut drives DeleteRange and Put through
+// the listener with the upstream etcd client: a ranged delete is one
+// revision and reports the keys it deleted, an absent key reports 0 and
+// moves nothing, put prev_kv comes from the write's own entry, and
+// ignore_value and ignore_lease keep the key's value or lease.
+func TestEtcdRangeDelete_DeleteRangeAndPut(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	for _, k := range []string{"/del/a", "/del/b", "/del/c", "/keep"} {
+		if _, err := cli.Put(ctx, k, "v"+k); err != nil {
+			t.Fatalf("Put %s: %v", k, err)
+		}
+	}
+	before, err := cli.Get(ctx, "/keep")
+	if err != nil {
+		t.Fatalf("Get /keep: %v", err)
+	}
+	rev := before.Header.Revision
+
+	del, err := cli.Delete(ctx, "/del/", clientv3.WithPrefix(), clientv3.WithPrevKV())
+	if err != nil {
+		t.Fatalf("Delete prefix: %v", err)
+	}
+	if del.Deleted != 3 || len(del.PrevKvs) != 3 {
+		t.Fatalf("Delete prefix: deleted=%d prev_kvs=%d, want 3 3", del.Deleted, len(del.PrevKvs))
+	}
+	if del.Header.Revision != rev+1 {
+		t.Fatalf("Delete prefix: header revision %d, want %d (one revision)", del.Header.Revision, rev+1)
+	}
+	left, err := cli.Get(ctx, "/del/", clientv3.WithPrefix(), clientv3.WithCountOnly())
+	if err != nil || left.Count != 0 {
+		t.Fatalf("after delete: count=%v err=%v, want 0", left, err)
+	}
+
+	absent, err := cli.Delete(ctx, "/absent")
+	if err != nil {
+		t.Fatalf("Delete absent: %v", err)
+	}
+	if absent.Deleted != 0 || absent.Header.Revision != del.Header.Revision {
+		t.Fatalf("Delete absent: deleted=%d at %d, want 0 at %d", absent.Deleted, absent.Header.Revision, del.Header.Revision)
+	}
+
+	// prev_kv comes from the put's own entry.
+	first, err := cli.Put(ctx, "/p", "v1")
+	if err != nil {
+		t.Fatalf("Put /p: %v", err)
+	}
+	second, err := cli.Put(ctx, "/p", "v2", clientv3.WithPrevKV())
+	if err != nil {
+		t.Fatalf("Put /p prev_kv: %v", err)
+	}
+	if second.PrevKv == nil || string(second.PrevKv.Value) != "v1" || second.PrevKv.ModRevision != first.Header.Revision {
+		t.Fatalf("prev_kv = %+v, want v1 at %d", second.PrevKv, first.Header.Revision)
+	}
+
+	// ignore_lease keeps the lease; ignore_value keeps the value.
+	grant, err := cli.Grant(ctx, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err = cli.Put(ctx, "/l", "v1", clientv3.WithLease(grant.ID)); err != nil {
+		t.Fatalf("Put /l leased: %v", err)
+	}
+	if _, err = cli.Put(ctx, "/l", "v2", clientv3.WithIgnoreLease()); err != nil {
+		t.Fatalf("Put /l ignore_lease: %v", err)
+	}
+	got, err := cli.Get(ctx, "/l")
+	if err != nil || len(got.Kvs) != 1 || string(got.Kvs[0].Value) != "v2" || got.Kvs[0].Lease != int64(grant.ID) {
+		t.Fatalf("after ignore_lease: %+v err=%v, want v2 with lease %d", got, err, grant.ID)
+	}
+	if _, err = cli.Put(ctx, "/p", "", clientv3.WithIgnoreValue(), clientv3.WithLease(grant.ID)); err != nil {
+		t.Fatalf("Put /p ignore_value: %v", err)
+	}
+	got, err = cli.Get(ctx, "/p")
+	if err != nil || len(got.Kvs) != 1 || string(got.Kvs[0].Value) != "v2" || got.Kvs[0].Lease != int64(grant.ID) {
+		t.Fatalf("after ignore_value: %+v err=%v, want v2 with lease %d", got, err, grant.ID)
+	}
+
+	if _, err = cli.Put(ctx, "/absent", "", clientv3.WithIgnoreValue()); !errors.Is(err, rpctypes.ErrKeyNotFound) {
+		t.Fatalf("ignore_value on an absent key: err = %v, want rpctypes.ErrKeyNotFound", err)
+	}
+	if _, err = cli.Put(ctx, "/p", "x", clientv3.WithIgnoreValue()); !errors.Is(err, rpctypes.ErrValueProvided) {
+		t.Fatalf("ignore_value with a value: err = %v, want rpctypes.ErrValueProvided", err)
+	}
+	if _, err = cli.Put(ctx, "/l", "x", clientv3.WithIgnoreLease(), clientv3.WithLease(grant.ID)); !errors.Is(err, rpctypes.ErrLeaseProvided) {
+		t.Fatalf("ignore_lease with a lease: err = %v, want rpctypes.ErrLeaseProvided", err)
+	}
+}

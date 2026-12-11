@@ -139,8 +139,8 @@ func TestRange_SingleKeyGetSuccess(t *testing.T) {
 	var capturedOpts []service.RangeOption
 	mvcc := &mockMVCCKVServicer{
 		rangeFn: func(_ context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
-			if string(start) != "foo" || end != nil {
-				t.Errorf("range [%q, %q), want the single key foo (end nil)", start, end)
+			if string(start) != "foo" || string(end) != "foo\x00" {
+				t.Errorf("range [%q, %q), want the single key foo as [foo, foo\\x00)", start, end)
 			}
 			capturedOpts = opts
 			return []*kv.KeyValue{{
