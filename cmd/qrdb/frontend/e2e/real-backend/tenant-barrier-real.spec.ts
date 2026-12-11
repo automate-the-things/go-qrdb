@@ -29,7 +29,7 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { b64, findFreePort, waitForSealedWindow } from "./fixtures/daemon-helpers.ts";
-import { enrolHolders, initSystem, mustClaim, newHolder, quorum, submitShare } from "./fixtures/officer-bootstrap.ts";
+import { enrolHolders, initSystem, mustClaim, newHolder, quorum, submitShare, tenantAdmin } from "./fixtures/officer-bootstrap.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -120,6 +120,9 @@ test.beforeAll(async () => {
   await waitForSealedWindow(adminUrl);
   // Initialize the system barrier, then wait for full bootstrap.
   await initSystem(daemon, { strategy: "passphrase", passphrase: "system-secret" });
+  // The catalog record of the pool the config maps (docs/volume-pools D2).
+  const pool = await https("POST", `${daemon.adminUrl}/v1/volume-pools`, { name: "default" });
+  expect(pool.status).toBe(201);
 });
 
 test.afterAll(async () => {
@@ -142,8 +145,9 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
       id: "acme",
       name: "Acme",
       isolation_type: "prefix",
+      ...tenantAdmin("acme"),
     });
-    expect(create.status).toBe(201);
+    expect(create.status, JSON.stringify(create.json)).toBe(201);
 
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/acme/barrier/init/complete`, {
       passphrase: b64("acme-tenant-secret"),
@@ -159,14 +163,14 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
   });
 
   test("init without a passphrase is rejected (400 empty passphrase)", async () => {
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "beta", name: "Beta", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "beta", name: "Beta", isolation_type: "prefix", ...tenantAdmin("beta") });
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/beta/barrier/init/complete`, { threshold: 3, shares: 5 });
     expect(init.status).toBe(400);
     expect(String(init.json?.error ?? "").toLowerCase()).toContain("passphrase");
   });
 
   test("per-tenant Shamir init without enrolled holders is refused, share-free", async () => {
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "gamma", name: "Gamma", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "gamma", name: "Gamma", isolation_type: "prefix", ...tenantAdmin("gamma") });
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/gamma/barrier/init/complete`, {
       threshold: 2,
       shares: 3,
@@ -180,7 +184,7 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
   test("per-tenant Shamir with enrolled holders: share-free init, CLI claims, quorum rekey and revocation", async () => {
     const tenantId = "delta";
     const scope = { tenantId };
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: tenantId, name: "Delta", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: tenantId, name: "Delta", isolation_type: "prefix", ...tenantAdmin(tenantId) });
 
     const holders = ["t-a", "t-b", "t-c"].map((n, i) => newHolder(n, i === 0 ? "so" : "custodian"));
     const { request: apiRequest } = await import("@playwright/test");
@@ -196,9 +200,25 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
       shares: 3,
       strategy: "shamir",
     });
-    expect(init.status).toBe(200);
-    expect(init.json).toMatchObject({ tenant_id: tenantId, strategy: "shamir", threshold: 2, total_shares: 3 });
+    expect(init.status, JSON.stringify(init.json)).toBe(200);
+    expect(init.json, JSON.stringify(init.json)).toMatchObject({ tenant_id: tenantId, strategy: "shamir", threshold: 2, total_shares: 3 });
     expect(JSON.stringify(init.json)).not.toMatch(/share_bytes|envelope/);
+    expect(init.json?.roster, JSON.stringify(init.json)).toBeTruthy();
+    expect(init.json?.unseal_key_check, JSON.stringify(init.json)).toBeTruthy();
+
+    // A Shamir init is two requests (pkg/tenant/service.go
+    // tenantBarrierInitShamir): the first splits a fresh unseal key and
+    // returns its roster and check value, leaving the barrier keyless; the
+    // second echoes exactly that split (WithPreparedShamir) and keys it.
+    const complete = await https("POST", `${daemon.adminUrl}/v1/tenants/${tenantId}/barrier/init/complete`, {
+      threshold: 2,
+      shares: 3,
+      strategy: "shamir",
+      roster: init.json?.roster,
+      unseal_key_check: init.json?.unseal_key_check,
+    });
+    expect(complete.status, JSON.stringify(complete.json)).toBe(200);
+    expect(JSON.stringify(complete.json)).not.toMatch(/share_bytes|envelope/);
 
     for (const h of holders) mustClaim(daemon, h, scope);
 

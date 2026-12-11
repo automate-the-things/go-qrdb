@@ -130,7 +130,10 @@ test.describe("Seal + restart persistence", () => {
     expect(statusResp.status()).toBe(200);
     const status = await statusResp.json() as Record<string, unknown>;
     expect(status["sealed"]).toBe(true);
-    // After restart the strategy field reflects the stored configuration.
-    expect(typeof status["initialized_at"]).toBe("string");
+    // The restarted node knows it is initialized from its stored barrier; a
+    // sealed node reports Sealed and Initialized and nothing else
+    // (pkg/service/barrier_service.go sealedStatus).
+    expect(status["initialized"]).toBe(true);
+    expect(status["initialized_at"]).toBeUndefined();
   });
 });
