@@ -13,6 +13,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -43,7 +44,7 @@ func TestStandaloneNode_BackupRestoreUnits(t *testing.T) {
 
 	createDefaultPool(t, src)
 	_, err = src.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	acme, err := src.tenantHosts.Services(ctx, "acme")
 	require.NoError(t, err)
@@ -152,7 +153,7 @@ func TestStandaloneNode_DatabaseRestoreCarriesCatalogRecord(t *testing.T) {
 	require.NoError(t, src.Services().KV.Put(ctx, sysKey, []byte("sv")))
 
 	_, err = src.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	acmeCtx := tenant.WithTenantID(ctx, "acme")
 	_, err = src.Services().Database.CreateForTenant(acmeCtx, database.DatabaseConfig{Name: "sales"})

@@ -5128,6 +5128,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReopenKeyed	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RollbackStagedRecords	method (*T)(ctx context.Context, recs []github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RootKeyPath	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ScanStored	method (*T)(ctx context.Context, prefix string, fn func(key string, stored []byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Seal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.SetCeremonyDistributor	method (*T)(d github.com/jeremyhahn/go-qrdb/pkg/seal.CeremonyDistributor)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.SetClock	method (*T)(c github.com/jeremyhahn/go-qrdb/pkg/clock.Clock)
@@ -5224,6 +5225,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Barrier	method (*T)() *github
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.CompareAndDelete	method (*T)(ctx context.Context, key string, expected []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.CompareAndSwap	method (*T)(ctx context.Context, key string, expected []byte, next []byte) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Decrypt	method (*T)(stored []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Delete	method (*T)(ctx context.Context, key string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Exists	method (*T)(ctx context.Context, key string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Get	method (*T)(ctx context.Context, key string) ([]byte, error)
@@ -5236,6 +5238,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Put	method (*T)(ctx context.C
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.PutAllIfAllUnchanged	method (*T)(ctx context.Context, guards []github.com/jeremyhahn/go-qrdb/pkg/kvstore.Guard, writes []github.com/jeremyhahn/go-qrdb/pkg/kvstore.KV) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.PutIfAbsent	method (*T)(ctx context.Context, key string, value []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.ScanStored	method (*T)(ctx context.Context, prefix string, fn func(key string, stored []byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Seal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Status	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierStatus
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.TenantID	method (*T)() string
@@ -5757,6 +5760,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.BackendUnsupportedOperationError.Op
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend	type = github.com/jeremyhahn/go-qrdb/pkg/backend.LocalBackend
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Drain	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Fence	method (*T)(ctx context.Context) (func(), error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.FollowerRead	method (*T)(ctx context.Context, shardID uint64, query interface{}) (interface{}, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.GetShardRaftState	method (*T)(_ uint64) (uint64, uint64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.HealthCheck	method (*T)() *github.com/jeremyhahn/go-quicraft/pkg.HealthStatus
@@ -5768,6 +5772,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.NodeIdentity	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ProposeWithMode	method (*T)(ctx context.Context, shardID uint64, cmd []byte, _ github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RaftAddress	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReadWithConsistency	method (*T)(ctx context.Context, shardID uint64, query interface{}, _ github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReloadIndexes	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReloadLeases	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReloadRevision	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestLeaderTransfer	method (*T)(_ context.Context, _ uint64, _ uint64) error
@@ -5985,6 +5992,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options	type = github.com/jer
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.Advertise	field github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.AdvertiseOptions
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.Bootstrap	field github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.BootstrapOptions
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.DataDir	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.DeferAdvertise	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.RaftAddress	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.ReplicaID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.SingleNode	field bool
@@ -6787,6 +6795,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.SeparationOfDuties	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ServerCertPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ShardPauser	field github.com/jeremyhahn/go-qrdb/pkg/service.ShardPauser
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.SignedInitTTL	field time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StandaloneUnits	field github.com/jeremyhahn/go-qrdb/pkg/service.StandaloneUnitProvider
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StateMachineFactory	field github.com/jeremyhahn/go-quicraft/pkg/sm.CreateFunc
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StoreBackendUnproven	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StrategyRegistry	field github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyRegistry
@@ -8142,12 +8151,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupPlaintextRestoreNotAllowedE
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupPlaintextRestoreNotAllowedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Compression	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.CompressionType `json:"compression,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Databases	field []string `json:"databases,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Destination	field string `json:"destination"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Encryption	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.EncryptionType `json:"encryption,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.KeyProviderID	field string `json:"key_provider_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.KeyRef	field string `json:"key_ref,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.ShardIDs	field []uint64 `json:"shard_ids,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Tenants	field []string `json:"tenants,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRestoreError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRestoreError.BackupID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRestoreError.Err	field error
@@ -10340,8 +10351,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreKeyChange.ValueBytes	field
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.AllowPlaintext	field bool `json:"allow_plaintext,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.BackupID	field string `json:"backup_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.Databases	field []string `json:"databases,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.DecryptionKeyRef	field string `json:"decryption_key_ref,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.TargetShards	field []uint64 `json:"target_shards,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.Tenants	field []string `json:"tenants,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.ValidateFirst	field bool `json:"validate_first,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreResult	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreResult.BackupID	field string `json:"backup_id"`
