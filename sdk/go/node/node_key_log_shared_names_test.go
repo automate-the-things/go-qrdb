@@ -10,6 +10,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // TestNode_NodeKeyLogIsolation_ReadsSharedDatabaseNames proves an SDK node
@@ -40,7 +41,7 @@ func TestNode_NodeKeyLogIsolation_ReadsSharedDatabaseNames(t *testing.T) {
 
 	svcs := n.Services()
 	for _, id := range []string{"sqlt", "regt", "clean"} {
-		_, err := svcs.Tenant.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true))
+		_, err := svcs.Tenant.CreateTenant(ctx, id, id, tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 		require.NoErrorf(t, err, "CreateTenant(%s)", id)
 	}
 	require.NoError(t, svcs.KV.Put(ctx, tenant.ComposeNamespace("sqlt", "sqldefault")+"k1", []byte("v")))

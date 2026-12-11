@@ -23,6 +23,7 @@ import (
 
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // A node run with authentication disabled has no authorizer and binds every
@@ -94,13 +95,13 @@ func TestNode_AuthDisabled_StrictTenantCreateRefused(t *testing.T) {
 			svc := n.Services().Tenant
 
 			_, err := svc.CreateTenant(ctx, "strictco", "strictco", mode.isolation,
-				tenant.WithBarrierAutoUnseal(true), tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict))
+				tenant.WithBarrierAutoUnseal(true), tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict), tenanttest.FirstAdmin())
 			requireAuthDisabledRefusal(t, err, "create")
 			_, err = svc.GetTenant(ctx, "strictco")
 			require.Error(t, err, "a refused create leaves no tenant")
 
 			// The same tenant without the opt-in is created as before.
-			_, err = svc.CreateTenant(ctx, "plainco", "plainco", mode.isolation, tenant.WithBarrierAutoUnseal(true))
+			_, err = svc.CreateTenant(ctx, "plainco", "plainco", mode.isolation, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 			require.NoError(t, err)
 		})
 	}
@@ -115,7 +116,7 @@ func TestNode_AuthDisabled_StrictTenantTightenRefused(t *testing.T) {
 			n := openStrictAuthNode(t, mode, cfg)
 			svc := n.Services().Tenant
 
-			_, err := svc.CreateTenant(ctx, "acme", "acme", mode.isolation, tenant.WithBarrierAutoUnseal(true))
+			_, err := svc.CreateTenant(ctx, "acme", "acme", mode.isolation, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 			require.NoError(t, err)
 			_, err = svc.UpdateTenant(ctx, "acme", tenant.TenantPatch{IsolationPolicy: tenant.TenantIsolationPolicyStrict})
 			requireAuthDisabledRefusal(t, err, "update")
@@ -168,7 +169,7 @@ func TestNode_AuthDisabled_PersistedStrictTenantRefusesStart(t *testing.T) {
 				createDefaultPool(t, n)
 			}
 			_, err = n.Services().Tenant.CreateTenant(ctx, "strictco", "strictco", mode.isolation,
-				tenant.WithBarrierAutoUnseal(true), tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict))
+				tenant.WithBarrierAutoUnseal(true), tenant.WithIsolationPolicy(tenant.TenantIsolationPolicyStrict), tenanttest.FirstAdmin())
 			require.NoError(t, err, "a node with authentication enabled creates a strict tenant")
 			require.NoError(t, n.Close())
 

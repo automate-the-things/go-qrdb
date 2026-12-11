@@ -49,7 +49,7 @@ func (p *markerSeeingProbe) NodeKeyLogDatabases(ctx context.Context, tenantID st
 func newRaftTenantForTightening(t *testing.T, id string) *TenantService {
 	t.Helper()
 	svc, _ := newPlatformService(t, &bookDouble{}, nil)
-	if _, err := svc.CreateTenant(context.Background(), id, id, IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), id, id, IsolationRaft, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(%s): %v", id, err)
 	}
 	return svc
@@ -180,7 +180,7 @@ func TestTightenToStrict_RefusedWhileTheAuditChainIsOnTheSystemShard(t *testing.
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc, _ := newPlatformService(t, &bookDouble{}, nil)
-			if _, err := svc.CreateTenant(ctx, "acme", "acme", IsolationBarrier); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "acme", IsolationBarrier, testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant(acme): %v", err)
 			}
 			svc.SetNodeKeyLogProbe(&fixedProbe{})
@@ -330,7 +330,7 @@ func setTighteningClock(t *testing.T, now *time.Time) {
 func TestTightenToStrict_RefusedWhileABarrierTenantHasNodeKeyedLogs(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	probe := &markerSeeingProbe{svc: svc, dbs: []string{"orders"}, sawMarker: map[string]bool{}}
@@ -362,7 +362,7 @@ func TestTightenToStrict_RefusedWhileABarrierTenantHasNodeKeyedLogs(t *testing.T
 func TestTightenToStrict_GuardJudgesTheRecordTheSwapCommits(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(ctx, "secure", "Secure", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	probe := &markerSeeingProbe{svc: svc, dbs: []string{"orders"}, sawMarker: map[string]bool{}}

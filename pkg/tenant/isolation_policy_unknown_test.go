@@ -26,7 +26,7 @@ func TestIsolationPolicy_UnknownStoredValueRefused(t *testing.T) {
 	for _, stored := range []string{"Strict", "strict ", "operator_access", "lockdown"} {
 		t.Run("standalone/"+stored, func(t *testing.T) {
 			svc, _ := newTestService(t)
-			info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+			info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
 			if err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
@@ -48,7 +48,7 @@ func TestIsolationPolicy_UnknownStoredValueRefused(t *testing.T) {
 		})
 		t.Run("kv/"+stored, func(t *testing.T) {
 			svc := &kvTenantService{store: newMemKVStore(), logger: slog.Default()}
-			info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+			info, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
 			if err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
@@ -125,7 +125,7 @@ func TestSetClusterIsolationPolicy_StrictRefusedOnAPartialTenantList(t *testing.
 	})
 	t.Run("standalone", func(t *testing.T) {
 		svc, _ := newTestService(t)
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 		if err := svc.store.Put(ctx, metadataPrefix+"ghost", []byte("{not a tenant record")); err != nil {
@@ -135,7 +135,7 @@ func TestSetClusterIsolationPolicy_StrictRefusedOnAPartialTenantList(t *testing.
 	})
 	t.Run("kv", func(t *testing.T) {
 		svc := &kvTenantService{store: newMemKVStore(), logger: slog.Default()}
-		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
 		if err := svc.store.Put(ctx, metadataPrefix+"ghost", []byte("{not a tenant record")); err != nil {
