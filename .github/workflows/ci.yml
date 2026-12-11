@@ -3909,6 +3909,7 @@ jobs:
         leg:
           - "1"
           - "2"
+          - "3"
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -4043,9 +4044,9 @@ jobs:
 
       # CUSTOMIZE (go-qrdb, #1902): moved here from the retired test-sdk
       # job (its sdk leg), the one step it ran that no other job runs. It
-      # runs in leg 1, the leg without the codec_cbor run.
+      # runs in leg 3, the leg the Makefile gives the fewest tag sets.
       - name: make test-objstore-cloud
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == '1' }}
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.leg == '3' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make -k test-objstore-cloud GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       # #2182: test-tags saves the `build` class (the plain, no -race build
