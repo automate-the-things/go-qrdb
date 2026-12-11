@@ -36,7 +36,7 @@ func TestTenantBarrierInitWithStrategy_DurableUnregisteredPath(t *testing.T) {
 
 	const tenantID = "durable-strategy"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Durable Strategy", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Durable Strategy", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Prefix tenants do not pre-register a barrier; clear any registration
@@ -99,7 +99,7 @@ func TestTenantBarrierInitWithStrategy_IdempotentRegistrationOnRegistered(t *tes
 
 	const tenantID = "idempotent-strategy"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Idempotent Strategy", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Idempotent Strategy", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {

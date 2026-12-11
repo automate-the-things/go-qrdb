@@ -349,6 +349,12 @@ func WithInvitationRedeemLimiter(l ratelimit.Limiter) NodeOption {
 	return func(o *nodeOptions) { o.invitationRedeemLimiter = l }
 }
 
+// WithRegistrationGate installs the composer's RegistrationGate on the
+// public Register verb. Equivalent to server.WithRegistrationGate.
+func WithRegistrationGate(g service.RegistrationGate) NodeOption {
+	return func(o *nodeOptions) { o.registrationGate = g }
+}
+
 // WithHolderActLimiter replaces the built-in token bucket that throttles
 // share-holder acts, on the ceremony and on the embedded transport.
 // Equivalent to server.WithHolderActLimiter; the caller closes it.
@@ -368,6 +374,7 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithDEKProvider(n.dekProvider),
 		server.WithHeadSignerProvider(n.headSignerProvider),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
+		server.WithRegistrationGate(n.registrationGate),
 		server.WithHolderActLimiter(n.holderActLimiter),
 		server.WithCertKeyProviderFactory(n.certKeyProviderFactory),
 	}
@@ -507,6 +514,7 @@ type nodeOptions struct {
 	credentialRotation      credentials.RotationValueSource
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
+	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
 	certKeyProviderFactory  cakey.ProviderFactory
 	certProvider            cert.CertProvider
@@ -631,6 +639,10 @@ type nodeOptions struct {
 	// clock is the clock the node's lessor measures lease time on. Nil keeps
 	// the real clock. See WithClock.
 	clock clock.Clock
+
+	// http3, when set, overrides cfg.Protocols.HTTP3 for the node's REST
+	// server. See WithHTTP3.
+	http3 *bool
 }
 
 // NodeOption is a functional option for NewStandaloneNode / NewClusteredNode.
@@ -742,6 +754,16 @@ func MemberIdentityFromPEM(certPEM []byte) (string, error) {
 // otherwise cause Raft proposal timeouts. Never use in production.
 func WithNoSyncWrites() NodeOption {
 	return func(o *nodeOptions) { o.noSyncWrites = true }
+}
+
+// WithHTTP3 turns the node's REST HTTP/3 listener on or off, overriding
+// cfg.Protocols.HTTP3 (protocols.http3, on by default). Off, the REST port is
+// TCP only: no UDP socket is bound on it and no response carries Alt-Svc.
+// WebTransport is served over HTTP/3, so a node built with
+// server.WithWebTransportHandler and WithHTTP3(false) fails to start with
+// *rest.HTTP3DisabledError.
+func WithHTTP3(enabled bool) NodeOption {
+	return func(o *nodeOptions) { o.http3 = &enabled }
 }
 
 // WithSessionIssuer injects the SessionIssuer that the unified-login
@@ -1006,6 +1028,7 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.DEKProvider = crypto.DEKProvider
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
+	infra.RegistrationGate = crypto.RegistrationGate
 	infra.HolderActLimiter = crypto.HolderActLimiter
 	// The login CA is built inside BuildServices, so its seams are forwarded
 	// here rather than to server.New, which would be too late.
@@ -1623,6 +1646,10 @@ type Node struct {
 	// clock is the clock the node's lessor and its lease-expiry sweeper run
 	// on. Nil keeps the real clock.
 	clock clock.Clock
+
+	// http3, when set, overrides cfg.Protocols.HTTP3 for the node's REST
+	// server. See WithHTTP3.
+	http3 *bool
 }
 
 // quicraftCloser is satisfied by *quicraft.Host and allows tests to inject
@@ -1950,6 +1977,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           pending.cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: pending.cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// Reuse the sealed-window ceremony service: holder registrations made
@@ -2090,9 +2118,32 @@ func (n *Node) startLeaseExpiryStandalone(lr *lease.Lessor, leaseSvc service.Lea
 // refused while sealed. The manager carries the node's database_defaults
 // (standaloneDatabaseDefaults), as the daemon's does.
 func (n *Node) newStandaloneDatabaseManager(dataDir string, cfg *qrdbconfig.Config) *database.Manager {
-	dbManager := database.NewManager(n.logger, dataDir, database.WithDefaults(standaloneDatabaseDefaults(cfg)))
+	dbManager := database.NewManager(n.logger, dataDir, database.WithDefaults(standaloneDatabaseDefaults(cfg)),
+		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 	return dbManager
+}
+
+// databaseObjstoreOpener serves the node's "objstore" databases from its
+// storage.objstore backend, an empty provider defaulting to "local" under
+// dataDir. The encryptor is resolved at each open from the node's barrier,
+// which a sealed boot installs only at unseal: an open while sealed fails
+// closed, and the database opens on its next access after unseal.
+func (n *Node) databaseObjstoreOpener(dataDir string, cfg *qrdbconfig.Config) database.ManagerOption {
+	var storageCfg qrdbconfig.StorageConfig
+	if cfg != nil {
+		storageCfg = cfg.Storage
+	}
+	return database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, storageCfg, n.atRestEncryptor))
+}
+
+// atRestEncryptor is the node's at-rest encryptor over its current barrier;
+// nil while the node has none.
+func (n *Node) atRestEncryptor() *atrest.Encryptor {
+	if barrier := n.barrier.Load(); barrier != nil {
+		return atrest.New(barrier)
+	}
+	return nil
 }
 
 // closeDatabaseManager closes the node's database catalog, if open.
@@ -2518,7 +2569,8 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// node owns the manager's lifetime; lifecycle does NOT add a closer for an
 	// externally-supplied manager.
 	dbManager := database.NewManager(n.logger, pending.cfg.Raft.DataDir,
-		database.WithDefaults(clusteredDatabaseDefaults(pending.cfg)))
+		database.WithDefaults(clusteredDatabaseDefaults(pending.cfg)),
+		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
 	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV)
@@ -2606,6 +2658,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           pending.cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: pending.cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// Reuse the sealed-window ceremony service: holder registrations made
@@ -3363,6 +3416,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		clusterCACertPEM:          nOpts.clusterCACertPEM,
 		clusterCAKeyPEM:           nOpts.clusterCAKeyPEM,
 		clock:                     server.ResolveCryptoOptions(serverOpts...).Clock,
+		http3:                     nOpts.http3,
 		embeddedCaller:            embeddedCaller,
 		servicePrincipal:          servicePrincipal,
 	}
@@ -3481,6 +3535,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// The tenant defaults qrdbd applies, read from the same configuration
@@ -3606,6 +3661,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		clusterCACertPEM:          nOpts.clusterCACertPEM,
 		clusterCAKeyPEM:           nOpts.clusterCAKeyPEM,
 		clock:                     server.ResolveCryptoOptions(serverOpts...).Clock,
+		http3:                     nOpts.http3,
 	}
 	if n.embeddedCaller, err = parseEmbeddedCaller(nOpts.embeddedCaller); err != nil {
 		return nil, err
@@ -3731,7 +3787,8 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	// database_defaults against the same manager. The node owns its
 	// lifetime; lifecycle adds no closer for a supplied manager.
 	dbManager := database.NewManager(n.logger, dataDir,
-		database.WithDefaults(clusteredDatabaseDefaults(cfg)))
+		database.WithDefaults(clusteredDatabaseDefaults(cfg)),
+		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 
 	infra, err := withCryptoInfra(lifecycle.Infra{
@@ -3756,6 +3813,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 	}, cfg, serverOpts)
@@ -4762,6 +4820,10 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 
 	// Build multi-protocol server.
 	serverCfg := buildNodeServerConfig(cfg)
+	if n.http3 != nil {
+		// A fresh pointer: serverCfg is a shallow copy of the caller's cfg.
+		serverCfg.Protocols.HTTP3 = qrdbconfig.BoolPtr(*n.http3)
+	}
 	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
 	fwdOpt, fwdErr := n.replicaForwardingOption(cfg, standalone, placementChangesOf(svcNode), featureClient)
 	if fwdErr != nil {
@@ -5079,6 +5141,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.Invitations != nil {
 		opts = append(opts, embedded.WithInvitations(svcNode.Invitations))
 	}
+	if svcNode.Registration != nil {
+		opts = append(opts, embedded.WithRegistration(svcNode.Registration))
+	}
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
@@ -5358,6 +5423,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	}
 	if svcNode.Invitations != nil {
 		opts = append(opts, server.WithInvitations(svcNode.Invitations))
+	}
+	if svcNode.Registration != nil {
+		opts = append(opts, server.WithRegistration(svcNode.Registration))
 	}
 	// The SO PIN store the SO gate verifies against is the one tenant create
 	// commits a tenant SO's PIN to, as cmd/qrdbd wires it. Without it a

@@ -81,7 +81,7 @@ func TestRefusalOf(t *testing.T) {
 func TestListTenants_ARefusedTenantDoesNotHideTheOthers(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := newReconcileService(t)
-	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	orphanedMetadata(t, svc, "orphan")
@@ -112,7 +112,7 @@ func TestListTenants_ARefusedTenantDoesNotHideTheOthers(t *testing.T) {
 func TestGetTenant_ARefusedTenantCarriesItsRefusal(t *testing.T) {
 	ctx := context.Background()
 	svc, _, _ := newReconcileService(t)
-	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	orphanedMetadata(t, svc, "orphan")
@@ -143,7 +143,7 @@ func TestGetTenant_ARefusedTenantCarriesItsRefusal(t *testing.T) {
 func TestDeleteTenant_RemovesARefusedRecordWithoutTouchingAnyPath(t *testing.T) {
 	ctx := context.Background()
 	svc, reg, _ := newReconcileService(t)
-	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "vlive", "Live", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	liveRoot, err := reg.LocalTenantDataRoot(ctx, "vlive")
