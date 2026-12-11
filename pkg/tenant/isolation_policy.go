@@ -171,7 +171,7 @@ func getRawClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBack
 // against a concurrent setter is reported as *IsolationPolicyChangeError,
 // identically to a disallowed transition: the store is unchanged either way,
 // and the caller re-reads to see what won.
-func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend, next ClusterIsolationPolicy) error {
+func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend, gate isolationFloorGate, next ClusterIsolationPolicy) error {
 	if !next.Valid() {
 		return &InvalidIsolationPolicyError{Value: string(next)}
 	}
@@ -184,6 +184,12 @@ func setClusterIsolationPolicy(ctx context.Context, backend clusterPolicyBackend
 	}
 	if !clusterIsolationTransitionAllowed(current, next) {
 		return &IsolationPolicyChangeError{From: string(current), To: string(next)}
+	}
+	// The gate sits after every check that refuses for good, so an invalid
+	// value or a loosening is refused as such whatever the gate says, and
+	// before the first write: a closed gate writes nothing.
+	if err := gate.isolationFloorOpen(); err != nil {
+		return err
 	}
 	if current == ClusterIsolationPolicyUnset {
 		stored, err := backend.PutIfAbsent(ctx, clusterIsolationPolicyKey, []byte(next))
@@ -254,7 +260,7 @@ func (s *TenantService) ClusterIsolationPolicy(ctx context.Context) (ClusterIsol
 // SetClusterIsolationPolicy tightens the cluster-wide isolation floor. See
 // clusterIsolationTransitionAllowed for the legal transitions.
 func (s *TenantService) SetClusterIsolationPolicy(ctx context.Context, next ClusterIsolationPolicy) error {
-	return setClusterIsolationPolicy(ctx, s.store, next)
+	return setClusterIsolationPolicy(ctx, s.store, s.isolationFloorGate, next)
 }
 
 // ClusterIsolationPolicy returns the cluster-wide isolation floor. A
@@ -277,5 +283,5 @@ func (s *kvTenantService) SetClusterIsolationPolicy(ctx context.Context, next Cl
 	if !ok {
 		return ErrTenantStoreNotAtomic
 	}
-	return setClusterIsolationPolicy(ctx, backend, next)
+	return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
 }
