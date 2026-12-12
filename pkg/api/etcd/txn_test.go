@@ -19,6 +19,7 @@ package etcd
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -639,6 +640,43 @@ func TestTxn_AllKeysPairIsNotRefusedAsReserved(t *testing.T) {
 	}
 	if got := s.get(t, "a"); len(got.Kvs) != 0 {
 		t.Fatalf("all-keys delete kept %q", got.Kvs[0].Key)
+	}
+}
+
+// A Txn read cannot carry a limit, so its reply is capped at
+// service.MaxReplyBytes; a read past the cap is refused as ResourceExhausted
+// and nothing in the transaction commits, even when the RangeRequest asks
+// for one key.
+func TestTxn_ReadPastMaxReplyBytesIsResourceExhausted(t *testing.T) {
+	s := newTxnStack(t)
+	value := strings.Repeat("v", 1<<20)
+	for i := 0; i*(1<<20) <= service.MaxReplyBytes; i++ {
+		s.put(t, fmt.Sprintf("big/%02d", i), value)
+	}
+	for _, limit := range []int64{0, 1} {
+		_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+			rangeOp(&pb.RangeRequest{Key: []byte("big/"), RangeEnd: []byte("big0"), Limit: limit}),
+			putOp("written", "v"),
+		}})
+		if status.Code(err) != codes.ResourceExhausted {
+			t.Fatalf("limit %d: err = %v, want ResourceExhausted", limit, err)
+		}
+	}
+	if got := s.get(t, "written"); len(got.Kvs) != 0 {
+		t.Fatalf("a refused txn wrote %q", got.Kvs[0].Value)
+	}
+}
+
+func TestTxn_ReadResultTooLargeMapsToResourceExhausted(t *testing.T) {
+	tx := &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+		return nil, &service.TxnReadResultTooLargeError{Limit: service.MaxReplyBytes, Read: service.MaxReplyBytes + 1}
+	}}
+	kv := newTestKVServer(&mockMVCCKVServicer{}, tx)
+	_, err := kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z")}),
+	}})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("err = %v, want ResourceExhausted", err)
 	}
 }
 
