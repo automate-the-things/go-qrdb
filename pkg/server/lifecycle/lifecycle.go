@@ -604,6 +604,10 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
+	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
+	hostRoleSeeder *BuiltInRoleSeeder
+
 	// Core data-plane services.
 	KV          service.KVServicer
 	Admin       service.AdminServicer
@@ -912,6 +916,18 @@ func (n *Node) Stop(_ context.Context) error {
 	return firstErr
 }
 
+// StopWork cancels what the node runs on its own behalf -- the tenant admin
+// completions and the barrier-init watcher -- and waits for it to return.
+// Shutdown calls it before it closes the Raft hosts, so none of that work
+// goes on retrying reads and writes against a host that is closing; Stop
+// calls it again, which is a no-op. The work it cancels is retried state,
+// not durability: a pending admin record is completed at the tenant's next
+// barrier unseal or status read, and an init statement is delivered by the
+// next start's watcher.
+func (n *Node) StopWork() {
+	n.work.stop()
+}
+
 // BuildServices constructs all service-layer objects from the provided
 // already-initialised infrastructure. It does not open storage, create
 // listeners, or initialize the seal barrier — those responsibilities remain
@@ -1134,14 +1150,21 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		}
 		// Infra carries no storage.objstore section: an "objstore" database
 		// is served from the "local" provider under DataDir, sealed under the
-		// node encryptor (or one over SealBarrier when only that is given).
+		// node encryptor (or one over SealBarrier when only that is given);
+		// a barrier-isolated tenant's under its tenant barrier, resolved at
+		// each open (the tenant service is built after this Manager).
 		dbObjstoreEnc := infra.Encryptor
 		if dbObjstoreEnc == nil && infra.SealBarrier != nil {
 			dbObjstoreEnc = atrest.New(infra.SealBarrier)
 		}
+		// Without a barrier registry a barrier-bound tenant's store is
+		// refused; a tenant placed on the node key still opens.
+		registry := infra.BarrierRegistry
+		tenantEnc := NewNodeObjstoreTenantEncryptor(infra.DataDir,
+			func() *Node { return n }, func() *seal.BarrierRegistry { return registry })
 		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
 			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
-				func() *atrest.Encryptor { return dbObjstoreEnc })))
+				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })
 	}
 
@@ -1486,6 +1509,9 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		if w, ok := kvTenantSvc.(tenant.UndoWiring); ok {
 			w.SetTenantUndoGate(tenantUndoRequired(infra.Host))
 			w.SetUndoCleanupRoster(nodeIdentity(infra.Host), undoCleanupRoster(infra.Host))
+		}
+		if w, ok := kvTenantSvc.(tenant.IsolationFloorWiring); ok {
+			w.SetIsolationFloorGate(isolationFloorRequired(infra.Host))
 		}
 		n.Tenant = kvTenantSvc
 
@@ -2279,6 +2305,9 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// tenant's own `roles list` can never see. See tenant.RoleSeeder's
 		// doc comment.
 		tenantOpts = append(tenantOpts, tenant.WithRoleSeeder(roleSeederAdapter{shared: authStore}))
+		// The in-process host's seeder (ruling 1957) writes through the
+		// same shared store, so its reconciles match first-boot seeding.
+		n.hostRoleSeeder = &BuiltInRoleSeeder{shared: authStore, audit: infra.AuditLogger}
 		// Every node serving an isolated tenant initializes its own key from
 		// the owner's signed epoch-1 init statement (startBarrierInitWatcher,
 		// startLocalBarrierInitWatcher), so an isolated tenant is admitted, and
@@ -2624,6 +2653,7 @@ func buildTenantServiceOpts(infra Infra) []tenant.TenantServiceOption {
 	opts := []tenant.TenantServiceOption{
 		tenant.WithNodeID(nodeIdentity(infra.Host)),
 		tenant.WithTenantUndoGate(tenantUndoRequired(infra.Host)),
+		tenant.WithIsolationFloorGate(isolationFloorRequired(infra.Host)),
 		tenant.WithUndoCleanupRoster(undoCleanupRoster(infra.Host)),
 	}
 	// Reserve the node's own data directory so an operator-supplied dedicated

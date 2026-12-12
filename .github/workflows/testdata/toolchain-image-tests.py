@@ -6,11 +6,11 @@ toolchain image on a hit; ci-image-cache.sh v5 keeps the token off every
 command line.
 
 CUSTOMIZE (go-qrdb): ci-image-cache.sh lives in scripts/ at the repository
-root. go-qrdb builds the toolchain image in docker-build alone (every other
-job loads its artifact), so the pull step is docker-build's (C3-C5), under
-CI_PUBLISH as only main's push reaches a registry (test/buildgates
-registryProblems); docker-build keeps packages: write for its own GHCR push
-(C2), and ci.yml has no publish-images job (C7). CI runs on github.com alone,
+root. go-qrdb builds the toolchain image in the toolchain job alone (every
+other job loads its artifact), so the pull step is the toolchain job's
+(C3-C5), read-only; the publish job alone holds packages: write, for its
+GHCR push on a push to main (C2, test/buildgates registryProblems), and
+ci.yml has no publish-images job (C7). CI runs on github.com alone,
 so the pull step passes GITHUB_TOKEN with no server_url test
 (test/buildgates TestCIServerURLAbsentFromCI).
 
@@ -65,12 +65,13 @@ check(not unpinned, f"T10 every action in ci.yml and toolchain-image.yml is pinn
 
 # ---- ci.yml -----------------------------------------------------------------
 check(re.match(r"# ci-template: v1\.(\d+)(?:\.\d+)? ", CI) is not None and int(re.match(r"# ci-template: v1\.(\d+)(?:\.\d+)? ", CI)[1]) >= 77, "C1 line 1 is v1.77 or later")
-# CUSTOMIZE (go-qrdb): docker-build alone writes a package, its own GHCR push.
-db = job(CI, "docker-build")
-check(code(CI).count("packages: write") == 1 and "packages: write" in code(db),
-      "C2 ci.yml writes a package from docker-build alone")
+# CUSTOMIZE (go-qrdb, mf2192a #2192): the publish job alone writes a package,
+# its GHCR push on a push to main; the toolchain job reads main's digest.
+db = job(CI, "toolchain")
+check(code(CI).count("packages: write") == 1 and "packages: write" in code(job(CI, "publish")),
+      "C2 ci.yml writes a package from publish alone")
 check(re.search(r"    permissions:.*\n      contents: read\n(?:      .*\n)*?      packages: (?:read|write)", db) is not None,
-      "C3 docker-build takes contents: read and a packages permission")
+      "C3 toolchain takes contents: read and a packages permission")
 pull = re.search(r"- name: Pull the toolchain image from the registry cache\n        id: tcache\n(.*?)\n      - name: ", db, re.S)
 check(pull is not None and "GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in pull.group(1)
       # v1.85.0: on every event, by the digest preflight resolved once.
@@ -79,11 +80,24 @@ check(pull is not None and "GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in pull.gro
       and "scripts/ci-image-cache.sh pull" in pull.group(1)
       and 'echo "hit=true" >> "$GITHUB_OUTPUT"' in pull.group(1) and "::notice" in pull.group(1)
       and "|| true" not in pull.group(1),
-      "C4 docker-build's pull step takes preflight's digest, reports a hit, notices a miss, and passes GITHUB_TOKEN")
-check(pull is not None and db.index("- name: Pull the toolchain image from the registry cache") < db.index("- name: Build the devcontainer images"),
-      "C5 docker-build pulls the cached toolchain image before it builds, so a hit builds no toolchain image")
+      "C4 toolchain's pull step takes preflight's digest, reports a hit, notices a miss, and passes GITHUB_TOKEN")
+check(pull is not None and db.index("- name: Pull the toolchain image from the registry cache") < db.index("- name: Build the toolchain image"),
+      "C5 toolchain pulls the cached toolchain image before it builds, so a hit builds no toolchain image")
 for name in ("lint", "image", "lint-gates"):
-    check("ci-image-cache.sh" not in code(job(CI, name)), f"C5 {name} reaches no registry; it loads docker-build's artifact")
+    check("ci-image-cache.sh" not in code(job(CI, name)), f"C5 {name} reaches no registry cache; it builds or loads its own job's image")
+# #2193: integration-image reaches the registry cache once, to pull main's
+# integration image (icache) before it builds; the publish job once, to
+# publish it on a push to main when integration-image missed.
+itj, pubj = code(job(CI, "integration-image")), code(job(CI, "publish"))
+check(itj.count("ci-image-cache.sh") == 1 and "scripts/ci-image-cache.sh pull it" in itj
+      and itj.index("- name: Pull the integration image from the registry cache\n        id: icache\n") < itj.index("- name: Build the integration image"),
+      "C5 integration-image reaches the registry cache only to pull main's integration image, before it builds")
+ipub = re.search(r"- name: Publish the integration image to the registry cache\n(.*?)(?:\n      - name: |\Z)", pubj, re.S)
+check(pubj.count("ci-image-cache.sh") == 1 and ipub is not None
+      and "scripts/ci-image-cache.sh publish it" in ipub.group(1)
+      and "if: ${{ env.CI_PUBLISH == 'true' && " in ipub.group(1)
+      and "needs.integration-image.outputs.it_cache_hit != 'true'" in ipub.group(1),
+      "C5 publish reaches the registry cache only to publish the integration image on a push to main after a miss")
 check("ci-image-cache.sh pull || true" not in CI, "C6 no pull step swallows its own result")
 check(job(CI, "publish-images") == "", "C7 ci.yml has no publish-images job")
 

@@ -79,6 +79,28 @@ func TestRun_CheckCatchesARegressionAgainstAWrittenBaseline(t *testing.T) {
 	}
 }
 
+// -scoped drops the repo-wide floor for a profile of a package subset: four
+// packages baselined at 90% pass under -min 91 with it and fail without it.
+func TestRun_ScopedDropsTheRepoWideFloor(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "baseline.txt")
+	profile := writeProfile(t, 4, 9)
+	if err := run([]string{"-tags", "t", "-profile", profile, "-baseline", base, "-write", "-discovery-floor", "4"}, io.Discard); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	err := run([]string{"-tags", "t", "-profile", profile, "-baseline", base, "-min", "91", "-discovery-floor", "1"}, io.Discard)
+	var ge *GateError
+	if !errors.As(err, &ge) || !ge.RepoBelow {
+		t.Fatalf("unscoped: err = %v, want the 90%% total below the 91%% floor", err)
+	}
+	var out strings.Builder
+	if err := run([]string{"-tags", "t", "-profile", profile, "-baseline", base, "-min", "91", "-discovery-floor", "1", "-scoped"}, &out); err != nil {
+		t.Fatalf("scoped: err = %v, want packages holding their baseline to pass", err)
+	}
+	if !strings.Contains(out.String(), "scoped, 4 packages checked") {
+		t.Errorf("scoped report does not say it is scoped:\n%s", out.String())
+	}
+}
+
 func TestRun_RejectsBadFlags(t *testing.T) {
 	prof := writeProfile(t, 1, 10)
 	for name, args := range map[string][]string{

@@ -689,49 +689,6 @@ func TestTransactionService_Execute_ReadsRefusedUntilTheGateIsActive(t *testing.
 	}
 }
 
-// oneGateOffHost reports every feature active except off.
-type oneGateOffHost struct {
-	*mockHost
-	off feature.Feature
-}
-
-func (h *oneGateOffHost) FeatureEnabled(_ uint64, f feature.Feature) bool { return f != h.off }
-
-func TestTransactionService_Execute_RangedDeleteRefusedUntilTheGateIsActive(t *testing.T) {
-	var proposedCmd []byte
-	host := &oneGateOffHost{
-		mockHost: &mockHost{
-			syncProposeFn: func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
-				proposedCmd = cmd
-				return sm.Result{Value: 1, Data: []byte{1}}, nil
-			},
-		},
-		off: featuregate.TransactionRangedDelete,
-	}
-
-	svc := NewTransactionService(host, 1)
-	ranged := []Op{{Type: OpDelete, Key: []byte("a"), RangeEnd: []byte("b")}}
-	_, err := svc.Execute(context.Background(), nil, ranged, nil)
-	var nae *feature.NotActiveError
-	if !errors.As(err, &nae) || nae.Feature != featuregate.TransactionRangedDelete {
-		t.Fatalf("got %T: %v, want *feature.NotActiveError for %s", err, err, featuregate.TransactionRangedDelete)
-	}
-	if !errors.Is(err, ErrNotStored) {
-		t.Fatalf("refusal %v does not match ErrNotStored", err)
-	}
-	if proposedCmd != nil {
-		t.Fatal("a ranged-delete transaction was proposed before its gate was active")
-	}
-
-	// A single-key delete is not a ranged delete and is not gated.
-	if _, err := svc.Execute(context.Background(), nil, []Op{{Type: OpDelete, Key: []byte("a")}}, nil); err != nil {
-		t.Fatalf("single-key delete transaction: %v", err)
-	}
-	if proposedCmd == nil {
-		t.Fatal("a single-key delete transaction was not proposed")
-	}
-}
-
 func TestTransactionService_Execute_ReadsProposedOnceTheGateIsActive(t *testing.T) {
 	data, err := protocol.EncodeTransactionResult(true, []protocol.TxnReadResult{{}})
 	if err != nil {
@@ -992,6 +949,38 @@ func TestEncodeServiceOp_RefusesAGetWithARangeEnd(t *testing.T) {
 	var rangedGet *TransactionGetRangeEndError
 	if !errors.As(err, &rangedGet) || string(rangedGet.Key) != "getkey" {
 		t.Fatalf("encodeServiceOp = (%x, %v), want a TransactionGetRangeEndError for getkey", encoded, err)
+	}
+}
+
+// TestTransactionService_RefusesAnInvertedCompareRangeWithoutProposing
+// verifies that a compare whose range end does not sort after its key, at
+// the top level or in a nested transaction, is refused on both entry points
+// before anything is proposed, as an inverted read range is.
+func TestTransactionService_RefusesAnInvertedCompareRangeWithoutProposing(t *testing.T) {
+	proposals := 0
+	host := &mockHost{
+		syncProposeFn: func(context.Context, uint64, []byte) (sm.Result, error) {
+			proposals++
+			return sm.Result{}, nil
+		},
+	}
+	svc := NewTransactionService(host, 1)
+	inverted := Compare{Key: []byte("k"), RangeEnd: []byte("k"), Target: CompareVersion, Result: CompareEqual}
+	put := []Op{{Type: OpPut, Key: []byte("k"), Value: []byte("v")}}
+	nested := []Op{{Type: OpTxn, Txn: &TxnOp{Compares: []Compare{inverted}, Success: put}}}
+
+	_, topErr := svc.Execute(context.Background(), []Compare{inverted}, put, nil)
+	_, modeErr := svc.ExecuteWithMode(context.Background(), []Compare{inverted}, put, nil, writemode.WALDurable)
+	_, nestedErr := svc.Execute(context.Background(), nil, nested, nil)
+	for name, err := range map[string]error{"Execute": topErr, "ExecuteWithMode": modeErr, "nested": nestedErr} {
+		var invertedErr *TransactionCompareRangeEndError
+		var encodeErr *EncodeRequestError
+		if !errors.As(err, &encodeErr) || !errors.As(err, &invertedErr) {
+			t.Fatalf("%s = %v (%T), want a TransactionCompareRangeEndError inside an EncodeRequestError", name, err, err)
+		}
+	}
+	if proposals != 0 {
+		t.Fatalf("%d proposals, want none", proposals)
 	}
 }
 

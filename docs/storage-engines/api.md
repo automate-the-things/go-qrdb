@@ -12,9 +12,12 @@ an engine; none of them expose the engine itself.
 What is observable over the wire is a database's configured backend, through
 [../databases/api.md](../databases/api.md): `DatabaseInfo.Backend`
 (`pebble | memory | file | raft`) and `DatabaseInfo.DataDir`. A per-database
-`objstore` backend passes config validation but is refused when the database
-opens (`database.InvalidBackendError`); `objstore` serves only as the
-standalone node's `storage.backend`.
+`objstore` backend opens a store of its own in the node's configured bucket,
+under a prefix of its own. A prefix- or barrier-isolated tenant, the system
+tenant included, may create one. It is refused with
+`database.BackendIsolationConflictError` for a volume- or raft-isolated
+tenant, and with `database.ObjstoreOpenerRequiredError` by an embedder that
+supplies no object-storage opener.
 
 ### Optional `GuardedStorage`
 
@@ -91,6 +94,30 @@ prefix the root already uses: `ObjStoreOption`, `ObjStoreCredentialFiles`,
 `ObjStoreProviderCredentials`, `ObjStoreProviderRegisteredError` and
 `ErrInvalidObjStoreProviderRegistration` are the `objstore` names above, so an
 embedder never imports `pkg/storage/objstore`.
+
+Four more names make the provider seam a consumer can drive without opening
+anything first:
+
+- `ObjStoreProviders() []ObjStoreProviderInfo` lists the providers this binary
+  opens, sorted by name: the go-objstore backends its build tags compile in
+  (the archive tiers left out) and every `RegisterObjStoreProvider`
+  registration. `ObjStoreProviderInfo` carries `Name`, `Credentials` (the
+  `ObjStoreProviderCredentials` it reads) and `Registered`.
+- `CheckObjStoreProvider(provider, settings, opts...)` makes the refusals
+  `NewObjStoreStorage` makes before reading a credential file, in its order:
+  empty provider, archive tier, inline credential, unknown provider
+  (`ObjStoreUnsupportedProviderError`), a credential file the provider does
+  not read (`ObjStoreCredentialIgnoredError`), a key file without a secret
+  file. It reads no file and opens nothing; a nil answer does not say the
+  files exist or the backend accepts the settings.
+- `ObjStoreArchiveTierUnsupportedError` is the refusal of `glacier` and
+  `azurearchive`, which cannot hold a store.
+
+A consumer's sequence: list (`ObjStoreProviders`) and pick a provider; check
+its configuration (`CheckObjStoreProvider`); open it
+(`NewObjStoreStorage` with `WithObjStoreCredentialFiles`); read the provider
+back from the engine (`Provider()`). `sdk/go/storage` imports no go-objstore
+package, so these names are go-qrdb types only.
 
 Two optional in-process seams sit beside `Storage`: `storage.Syncer` (flush on
 demand) and `storage.Exclusive` (`Exclusive(fn func(storage.ReadWriter) error)
@@ -172,11 +199,10 @@ The wire surface does not change shape:
 
 Shipped: the capability report's `unencryptedAtRest` list no longer names a
 standalone `objstore` store under the seal, because every remote object is
-encrypted through the barrier (OS-4). Two things a caller observes today
-would change:
+encrypted through the barrier (OS-4). Also shipped: a database's
+`backend: objstore` opens instead of being refused (phase 2 of the design).
+What stays:
 
-- **A database's `backend: objstore`** stops being refused when the database
-  opens (`database.InvalidBackendError`), in phase 2 of the design.
 - **`raft.sm_storage`/`state_storage: objstore`** stays refused (see
   [engineering.md](engineering.md)'s error table). Lifting the Raft
   hot-apply-path refusal is OS-7, deferred to a gated phase 3, and is called

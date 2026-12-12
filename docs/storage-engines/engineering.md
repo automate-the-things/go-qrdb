@@ -324,8 +324,9 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
 | Objstore configured as a hot apply path | validation error | **yes** |
 | Objstore provider credential inline in `storage.objstore.settings` or `credentials` | refused by `qrdbd start` at load (`config.ValidationError`, `config.UnknownFieldError`) and by `objstore.New` at open (`common.CredentialSettingError`), naming the key, never the value | **yes** |
 | Objstore `key_file` without `secret_file` | refused at load (`config.ValidationError` on `storage.objstore.credentials.secret_file`) and at open (`objstore.ErrCredentialKeyWithoutSecret`) | **yes** |
-| Objstore credential file referenced for a provider that does not read it (`key_file` on `azure`; either file on `gcs`, `local` or `memory`) | refused at open, before any file is read (`objstore.CredentialIgnoredError`), naming the provider and the file | **yes** |
-| Objstore provider `glacier` or `azurearchive` (an archive tier) | refused by `objstore.New`, `objstore.OpenStore` and `objstore.CheckProvider` alike (`objstore.ArchiveTierUnsupportedError`), before any setting is checked or file read | **yes** |
+| Objstore credential file referenced for a provider that does not read it (`key_file` on `azure`; either file on `gcs`, `local` or `memory`) | refused by `qrdbd start` and the SDK node constructors at load (`config.ValidationError` on `<section>.credentials.key_file` or `.secret_file`) and at open as before, before any file is read (`objstore.CredentialIgnoredError` under both), naming the provider and the file | **yes** |
+| Objstore provider `glacier` or `azurearchive` (an archive tier) | refused at load (`config.ValidationError` on `<section>.provider`) and by `objstore.New`, `objstore.OpenStore` and `objstore.CheckProvider` alike (`objstore.ArchiveTierUnsupportedError`), before any setting is checked or file read | **yes** |
+| Objstore provider this binary does not open (unknown name, or a cloud backend its build tags leave out) in `backup.destination` or in the `storage.objstore` of a standalone objstore node | refused by `qrdbd start` and the SDK node constructors at load (`config.ValidationError` on `<section>.provider`, `objstore.UnsupportedProviderError` under it), before any listener or store opens; at open as before. A `storage.objstore` section the node never opens is refused only for an inline credential | **yes** |
 | Objstore provider configuration checked before an open (`objstore.CheckProvider`) | the refusals `New` and `OpenStore` make before reading a credential file, in their order (empty provider, archive tier, inline credential, unknown provider, ignored credential reference, key without secret), from the one `preflight` all three call; reads no file and runs no creator; a nil answer does not say the files exist or the backend accepts the settings | **yes** |
 | Objstore credential file missing, not a regular file (a FIFO is refused without blocking), not owner-only, empty or too large | refused at open (`objstore.CredentialFileError` wrapping `secure.FileHandleError` / `FileModeError` / `FileOwnerError`) naming the file, never the value | **yes** |
 | Objstore credential handle unreadable inside go-objstore | refused at open (`objstore.CredentialUnavailableError`) naming the files | **yes** |
@@ -494,9 +495,11 @@ the same status.
 > `<dataDir>/objstore-lsm` and the read cache under
 > `<dataDir>/objstore-lsm-cache`, all encrypted under the seal barrier when seal
 > is on; a sealed barrier is refused with `ObjstoreBarrierSealedError`. Not
-> built: deleting the flat engine package (its code still exists), lifting the
-> per-database `backend: objstore` refusal (still refused, OS-7 open), and
-> OS-1/OS-3; no configuration key named below exists yet.
+> built: deleting the flat engine package (its code still exists) and the Raft
+> hot apply path (OS-7 phase 3); no configuration key named below exists yet.
+> Built since: a database's `backend: objstore` opens the same layout through
+> `lifecycle.DatabaseObjstoreOpener`, under the bucket prefix `db-<instance>`
+> (OS-7 A, phase 2; OS-1 A and OS-3 A).
 
 ### Exported surface (target)
 
