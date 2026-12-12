@@ -17,7 +17,60 @@ under a prefix of its own. A prefix- or barrier-isolated tenant, the system
 tenant included, may create one. It is refused with
 `database.BackendIsolationConflictError` for a volume- or raft-isolated
 tenant, and with `database.ObjstoreOpenerRequiredError` by an embedder that
-supplies no object-storage opener.
+supplies no object-storage opener. A database with its own
+`objstore` block instead opens the objstore engine from the database's own
+`objstore` settings (`provider`, `settings`, `key_file`, `secret_file`):
+`openStorage` calls the backend factory's object-storage opener,
+`objstoredb.Open` (`pkg/database/objstoredb`), which calls `objstore.New`
+with `objstore.WithCredentialFiles`, so each open (the create, the reopen at
+start, the drop's reclaim reopen) reads the block's `key_file` and
+`secret_file` into go-enclave handles, hands them to the provider and destroys
+them before it returns; go-qrdb never holds a plaintext copy. An open that
+fails returns `database.StorageCreateError` wrapping the objstore error
+(`objstore.CredentialFileError` naming the file,
+`objstore.ErrCredentialKeyWithoutSecret`, `objstore.CredentialIgnoredError`
+for a reference the provider does not read, `objstore.UnsupportedProviderError`),
+the provider's creator is not run, and no catalog record or data directory is
+left; no error carries a credential value.
+`pkg/database` does not link the engine: the opener and the settings
+validator are wired with
+`database.NewEmbeddedBackendFactory(database.WithObjectStorage(objstoredb.Open), database.WithObjectStorageValidator(objstoredb.ValidateSettings), database.WithObjectStorageNamespace(objstoredb.Namespace), database.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld))`
+(`objstoredb.NewBackendFactory`), which `qrdbd` and the server lifecycle do.
+`objstoredb.Open` opens each database as the owner of its provider namespace
+(`objstore.WithOwner`), so a second database on the same bucket or path fails
+with `database.StorageCreateError` wrapping `objstore.NamespaceOwnedError`,
+and a database created on a namespace that holds data with no owner marker
+fails with `database.StorageCreateError` wrapping
+`objstore.UnownedNamespaceError` (`Provider`, `Objects`); that refusal writes
+nothing to the namespace and leaves no catalog record.
+The namespacer, `objstoredb.Namespace`, returns `objstore.NamespaceKey` of a
+database's provider and settings; the manager uses it to tell whether a name
+dropped and re-created holds the dropped incarnation's namespace, and without
+it (a lean embedder, or a Go SDK node without
+`node.WithObjectStorageNamespace(objstoredb.Namespace)`) such a release stays
+pending rather than guessed.
+The owner-marker check, `objstoredb.OwnerMarkerHeld`, tells the release of a
+dropped database whether its namespace still holds that database's owner
+marker; without it (a lean embedder, or a Go SDK node without
+`node.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld)`) the release
+fails with `database.ErrObjectStorageMarkerCheckUnknown` on every drop and
+retry, so the owner marker, the release entry and the namespace claim stay and
+the name cannot be created again on that namespace.
+`Manager.Create` runs the validator on a database's `objstore` block, whatever
+its backend, before the catalog write, so an inline credential
+(`database.ObjstoreCredentialSettingError`) never reaches the replicated
+catalog record. A lean embedder — `pkg/database` or the Go SDK node without
+the seam — refuses such a database, and any `objstore` block, with
+`database.ObjectStorageNotWiredError`; a Go SDK standalone node serves it
+when built with `node.WithObjectStorage(objstoredb.Open)` and
+`node.WithObjectStorageValidator(objstoredb.ValidateSettings)`, and releases
+it on drop with `node.WithObjectStorageNamespace(objstoredb.Namespace)` and
+`node.WithObjectStorageMarkerCheck(objstoredb.OwnerMarkerHeld)`. A node running under the seal
+refuses such a database at create (`database.SealedNodeBackendError`),
+opener or not: the barrier never reaches that provider's objects (a
+database with no `objstore` block is served from the node's provider, sealed
+under the node barrier). `objstore`
+also serves as the standalone node's `storage.backend`.
 
 ### Optional `GuardedStorage`
 
@@ -172,7 +225,10 @@ Two things reach a caller:
 - **The capability report's `unencryptedAtRest` list** (`unencrypted_at_rest`
   in the protobuf) names each store that keeps data outside the barrier while
   the seal is on. This feature currently produces no entry: `pebble`, `file`
-  and a standalone `storage.backend: objstore` are all encrypted at rest.
+  and a standalone `storage.backend: objstore` are all encrypted at rest, and
+  a node under the seal refuses a database's `backend: objstore` with its own
+  `objstore` block (`database.SealedNodeBackendError`) and seals a block-less
+  one under the node barrier, so none is served outside the barrier.
 
 ## Error semantics
 
@@ -200,8 +256,10 @@ The wire surface does not change shape:
 Shipped: the capability report's `unencryptedAtRest` list no longer names a
 standalone `objstore` store under the seal, because every remote object is
 encrypted through the barrier (OS-4). Also shipped: a database's
-`backend: objstore` opens instead of being refused (phase 2 of the design).
-What stays:
+`backend: objstore` opens instead of being refused (phase 2 of the design);
+one with its own `objstore` block opens the one-object-per-key objstore engine
+from its own provider, settings and credential files (a sealed node refuses
+it, `database.SealedNodeBackendError`). What stays:
 
 - **`raft.sm_storage`/`state_storage: objstore`** stays refused (see
   [engineering.md](engineering.md)'s error table). Lifting the Raft
