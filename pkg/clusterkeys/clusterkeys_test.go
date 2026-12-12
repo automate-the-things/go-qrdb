@@ -561,68 +561,43 @@ func TestHandler_TamperedPayload(t *testing.T) {
 	}
 }
 
-// releaseGapFixture is a self-managed key delivery from a leader to a
-// follower whose sealing release and receiving release a test sets apart.
+// releaseGapFixture is a key delivery from a leader to a follower whose
+// sealing release and receiving release a test sets apart. The receiver is
+// registry-free: it imports no delivery mode, so an envelope that clears
+// every gate, the release check included, is answered with the mode
+// dispatch's "unknown delivery mode" refusal. That answer is what
+// "accepted" means here.
 type releaseGapFixture struct {
-	ctx         context.Context
-	srv         *httptest.Server
-	sender      *clusterkeys.Sender
-	leader      *seal.StorageBarrier
-	followerReg *seal.BarrierRegistry
-	replica     placement.Replica
-	meta        keydelivery.Meta
+	ctx    context.Context
+	tls    *realTLSFixture
+	client *http.Client
+	meta   keydelivery.Meta
 }
 
 func newReleaseGapFixture(t *testing.T) *releaseGapFixture {
 	t.Helper()
-	ctx := context.Background()
-	leaderReg, leaderAlloc := newTestRegistry(t)
-	initTestSystemBarrier(t, leaderReg)
-	leaderBarrier := initLeaderTenant(t, leaderReg, leaderAlloc, "tenant-gap")
-
-	ca := newTestCA(t)
-	follower := newTestNodeCert(t, ca, "cluster.local", "follower-node-1")
-	followerDataRoot := t.TempDir()
-	p := newTestPlacement("tenant-gap", "db-main", 1, 2, "follower-node-1", followerDataRoot)
-	followerReg, followerAlloc := newTestRegistry(t)
-	initTestSystemBarrier(t, followerReg)
-	sealtest.ReserveVolumeTenant(t, followerAlloc, "tenant-gap")
-	_, srv := newTestReceiverFull(t, ca, follower, "follower-node-1", followerReg, &staticPlacementGetter{p: p})
-
-	resolver := &staticURLResolver{raftAddr: "follower-node-1:9000", adminURL: srv.URL}
-	sender, err := clusterkeys.NewSender(resolver, srv.Client(), ca.pool, "cluster.local", nil, newTestLogger())
-	if err != nil {
-		t.Fatalf("NewSender: %v", err)
-	}
+	f := newRealTLSFixture(t)
 	return &releaseGapFixture{
-		ctx:         ctx,
-		srv:         srv,
-		sender:      sender,
-		leader:      leaderBarrier,
-		followerReg: followerReg,
-		replica:     placement.Replica{ReplicaID: 2, NodeID: "follower-node-1", RaftAddr: "follower-node-1:9000", DataRoot: followerDataRoot},
+		ctx:    context.Background(),
+		tls:    f,
+		client: f.nodeClient(t, keydelivery.Protocols, false),
 		meta: keydelivery.Meta{
-			TenantID:     "tenant-gap",
-			Database:     "db-main",
+			TenantID:     "tenant-tls",
+			DatabaseID:   "db-main",
 			ShardID:      1,
 			ReplicaID:    2,
 			TargetNodeID: "follower-node-1",
-			Mode:         keydelivery.ModeSelfManaged,
+			Mode:         testUnknownMode,
 		},
 	}
 }
 
-// seal seals the leader's tenant blob for the follower under the release
-// in force when it is called.
+// seal seals an envelope to the follower under the release currently set.
 func (f *releaseGapFixture) seal(t *testing.T) []byte {
 	t.Helper()
-	blob, err := f.leader.ExportSealedBlob(f.ctx)
+	env, err := keydelivery.Seal(&f.tls.follower.key.PublicKey, f.meta, []byte("not a tenant key"))
 	if err != nil {
-		t.Fatalf("ExportSealedBlob: %v", err)
-	}
-	env, err := f.sender.SealFor(f.ctx, f.replica, f.meta, blob)
-	if err != nil {
-		t.Fatalf("SealFor: %v", err)
+		t.Fatalf("Seal: %v", err)
 	}
 	body, err := json.Marshal(env)
 	if err != nil {
@@ -631,29 +606,25 @@ func (f *releaseGapFixture) seal(t *testing.T) []byte {
 	return body
 }
 
-// post sends a sealed envelope to the follower's key-delivery route and
-// returns the status and the decoded JSON body.
-func (f *releaseGapFixture) post(t *testing.T, body []byte) (int, map[string]string) {
+// post sends a sealed envelope to the follower's key-delivery route as the
+// leader node and returns the status, the decoded JSON body and the raw body.
+func (f *releaseGapFixture) post(t *testing.T, body []byte) (int, map[string]string, string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.srv.URL+"/v1/cluster/keydelivery", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.tls.srv.URL+"/v1/cluster/keydelivery", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
-	resp, err := f.srv.Client().Do(req)
+	resp, err := f.client.Do(req)
 	if err != nil {
 		t.Fatalf("POST keydelivery: %v", err)
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
 	out := map[string]string{}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	return resp.StatusCode, out
-}
-
-func (f *releaseGapFixture) imported() bool {
-	_, err := f.followerReg.GetTenant("tenant-gap")
-	return err == nil
+	_ = json.Unmarshal(raw, &out)
+	return resp.StatusCode, out, string(raw)
 }
 
 // TestHandler_ReleaseGapRefusedBeforeOpen pins SPEC rolling upgrades clauses
@@ -668,24 +639,20 @@ func TestHandler_ReleaseGapRefusedBeforeOpen(t *testing.T) {
 	body := f.seal(t)
 
 	t.Cleanup(releasetest.Set("0.60.0-alpha"))
-	code, out := f.post(t, body)
+	code, out, raw := f.post(t, body)
 	if code != http.StatusConflict {
-		t.Fatalf("delivery across a release gap: status %d, want 409", code)
+		t.Fatalf("delivery across a release gap: status %d (%s), want 409", code, raw)
 	}
 	if out["release_version"] != "0.60.0-alpha" {
 		t.Fatalf("refusal release_version = %q, want 0.60.0-alpha", out["release_version"])
 	}
-	if f.imported() {
-		t.Fatal("a refused delivery must not import the tenant barrier")
-	}
 
+	// The refusal came before Open, so the replay nonce is unconsumed: the
+	// same envelope to an adjacent receiver clears every gate and reaches
+	// the mode dispatch.
 	t.Cleanup(releasetest.Set("0.59.0-alpha"))
-	if code, _ := f.post(t, body); code != http.StatusOK {
-		t.Fatalf("same envelope to an adjacent receiver: status %d, want 200 (nonce must not be consumed by the refusal)", code)
-	}
-	if !f.imported() {
-		t.Fatal("the accepted delivery must import the tenant barrier")
-	}
+	code, _, raw = f.post(t, body)
+	assertUnknownDeliveryMode(t, code, raw)
 }
 
 // TestHandler_EnvelopeWithoutReleaseRefused pins ruling 1354 on the
@@ -712,24 +679,17 @@ func TestHandler_EnvelopeWithoutReleaseRefused(t *testing.T) {
 		t.Fatalf("Marshal: %v", err)
 	}
 
-	code, out := f.post(t, body)
+	code, out, raw := f.post(t, body)
 	if code != http.StatusConflict {
-		t.Fatalf("delivery without a sender release: status %d, want 409", code)
+		t.Fatalf("delivery without a sender release: status %d (%s), want 409", code, raw)
 	}
 	if out["release_version"] != "0.59.0-alpha" {
 		t.Fatalf("refusal release_version = %q, want 0.59.0-alpha", out["release_version"])
 	}
-	if f.imported() {
-		t.Fatal("a refused delivery must not import the tenant barrier")
-	}
 
 	// The same receiver accepts the envelope as sealed, release included.
-	if code, _ := f.post(t, sealed); code != http.StatusOK {
-		t.Fatalf("the sealed envelope: status %d, want 200", code)
-	}
-	if !f.imported() {
-		t.Fatal("the accepted delivery must import the tenant barrier")
-	}
+	code, _, raw = f.post(t, sealed)
+	assertUnknownDeliveryMode(t, code, raw)
 }
 
 // TestHandler_AdjacentReleaseAccepted pins that a sender one minor release
@@ -740,12 +700,8 @@ func TestHandler_AdjacentReleaseAccepted(t *testing.T) {
 	body := f.seal(t)
 
 	t.Cleanup(releasetest.Set("0.60.0-alpha"))
-	if code, out := f.post(t, body); code != http.StatusOK {
-		t.Fatalf("adjacent delivery: status %d (%v), want 200", code, out)
-	}
-	if !f.imported() {
-		t.Fatal("the adjacent delivery must import the tenant barrier")
-	}
+	code, _, raw := f.post(t, body)
+	assertUnknownDeliveryMode(t, code, raw)
 }
 
 // TestHandler_OversizedBody verifies that a request body exceeding

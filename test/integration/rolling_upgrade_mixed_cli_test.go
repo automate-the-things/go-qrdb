@@ -30,7 +30,6 @@ import (
 	quicgo "github.com/quic-go/quic-go"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -478,7 +477,7 @@ func runKeyDeliveryShape(t *testing.T, bins upgradeBinaries, cli string, next [3
 
 // keyDeliveryPeerPackage is the test peer that runs one half of a real
 // clusterkeys HPKE key delivery: a Receiver behind TLS, or a Sender that
-// ships an owner-sealed tenant barrier to it.
+// seals a fixed payload (never a tenant key) to it.
 const keyDeliveryPeerPackage = "./test/integration/internal/keydeliverypeer"
 
 // keyDeliveryPeerResult is the JSON line a keydeliverypeer process prints
@@ -500,8 +499,9 @@ type keyDeliveryPeerResult struct {
 // half: T7's auto-unseal tenants never ship a key (every node initializes
 // its own), so this test exchanges a real HPKE envelope between two
 // processes built at different release stamps. Each direction -- N sends
-// to N+1, N+1 sends to N -- must deliver an owner-sealed tenant barrier
-// the receiver imports byte for byte (equal sealed-blob fingerprints). A
+// to N+1, N+1 sends to N -- must carry an envelope through every
+// receiver gate to the mode dispatch, which registers no mode (no tenant
+// root key is ever shipped) and answers 400 "unknown delivery mode". A
 // sender two releases behind its receiver (the VersionGapRefused pair) is
 // refused with the release-gap answer, and nothing is imported.
 func TestRollingUpgrade_KeyEnvelopeAcrossVersions_CLI(t *testing.T) {
@@ -525,18 +525,16 @@ func TestRollingUpgrade_KeyEnvelopeAcrossVersions_CLI(t *testing.T) {
 			if sent.Release != dir.from || recv.Release != dir.to {
 				t.Fatalf("peer releases = %q -> %q, want %q -> %q", sent.Release, recv.Release, dir.from, dir.to)
 			}
-			switch seal.StrategyID(sent.Strategy) {
-			case seal.StrategyNone, seal.StrategyPassphrase, seal.StrategyShamir, "":
-				t.Fatalf("sender barrier strategy %q is one DistributeTenantKey never ships", sent.Strategy)
+			// The envelope clears the receiver's transport, wire-version,
+			// release, placement and HPKE gates and reaches the mode
+			// dispatch, which registers no mode: no tenant root key is ever
+			// shipped, so nothing is imported on either release.
+			if recv.Status != http.StatusBadRequest || !strings.Contains(recv.Body, "unknown delivery mode") ||
+				recv.Imported || recv.Error != "" {
+				t.Fatalf("receiver %s answer %+v, want 400 unknown delivery mode", dir.to, recv)
 			}
-			if sent.Error != "" || !sent.Imported {
-				t.Fatalf("send %s -> %s failed: %+v", dir.from, dir.to, sent)
-			}
-			if recv.Status != http.StatusOK || !recv.Imported || recv.Error != "" {
-				t.Fatalf("receiver %s did not import: %+v", dir.to, recv)
-			}
-			if sent.Fingerprint == "" || recv.Fingerprint != sent.Fingerprint {
-				t.Fatalf("imported fingerprint %q, want the sender's %q", recv.Fingerprint, sent.Fingerprint)
+			if sent.Imported || sent.Error == "" || sent.Fingerprint == "" {
+				t.Fatalf("send %s -> %s: %+v, want the dispatch refusal and nothing imported", dir.from, dir.to, sent)
 			}
 		})
 	}

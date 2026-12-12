@@ -28,9 +28,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
-	"log/slog"
 	"math/big"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -39,7 +39,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
-	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // writeTLSDir issues a CA and a SPIFFE node certificate for each peer
@@ -152,8 +151,11 @@ func TestRunDeliversAcrossPeers(t *testing.T) {
 	if code := run([]string{"send", "--to", listening["url"], "--tls-dir", dir}, &sendOut, io.Discard); code != 0 {
 		t.Fatalf("send exit %d: %s", code, sendOut.String())
 	}
+	// The receiver registers no delivery mode, so the envelope clears every
+	// gate and is refused by the mode dispatch: the sender reports a plain
+	// delivery failure and nothing is imported.
 	sent := decodeLast(t, sendOut.String())
-	if sent.Mode != "send" || !sent.Imported || sent.Error != "" || sent.Fingerprint == "" || sent.Strategy == "" {
+	if sent.Mode != "send" || sent.Imported || sent.Error == "" || sent.Fingerprint != fingerprint(payload) {
 		t.Fatalf("send result %+v", sent)
 	}
 	if sent.Release != release.Version() {
@@ -170,11 +172,9 @@ func TestRunDeliversAcrossPeers(t *testing.T) {
 	if code := <-recvCode; code != 0 {
 		t.Fatalf("receive exit %d: %+v", code, got)
 	}
-	if got.Mode != "receive" || !got.Imported || got.Error != "" || got.Status != 200 {
-		t.Fatalf("receive result %+v", got)
-	}
-	if got.Fingerprint != sent.Fingerprint {
-		t.Fatalf("receiver fingerprint %s, sender %s", got.Fingerprint, sent.Fingerprint)
+	if got.Mode != "receive" || got.Imported || got.Error != "" || got.Fingerprint != "" ||
+		got.Status != http.StatusBadRequest || !strings.Contains(got.Body, "unknown delivery mode") {
+		t.Fatalf("receive result %+v, want 400 unknown delivery mode and nothing imported", got)
 	}
 }
 
@@ -227,19 +227,6 @@ func TestRunFatal(t *testing.T) {
 				t.Fatalf("exit %d, result %+v, want error containing %q", code, got, tc.want)
 			}
 		})
-	}
-}
-
-// TestRunReportsHelperFailure makes the sealtest helpers fail (no usable
-// temp directory): the peerTB panic must come back as the fatal result.
-func TestRunReportsHelperFailure(t *testing.T) {
-	dir := writeTLSDir(t)
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
-	var out bytes.Buffer
-	code := run([]string{"send", "--to", "https://127.0.0.1:1", "--tls-dir", dir}, &out, io.Discard)
-	got := decodeLast(t, out.String())
-	if code != 2 || got.Mode != "fatal" || !strings.Contains(got.Error, "MkdirTemp") {
-		t.Fatalf("exit %d, result %+v", code, got)
 	}
 }
 
@@ -316,14 +303,10 @@ func TestLoadTLSErrors(t *testing.T) {
 	}
 }
 
-func TestFingerprintOfUninitializedBarrier(t *testing.T) {
-	b, err := seal.NewStorageBarrier(slog.New(slog.NewTextHandler(io.Discard, nil)), seal.NewMemoryBackend(),
-		seal.BarrierConfig{RootKeyPath: "tenant/root-key"}, seal.NewNoneStrategy())
-	if err != nil {
-		t.Fatalf("NewStorageBarrier: %v", err)
-	}
-	if fp, msg := fingerprint(context.Background(), b); fp != "" || !strings.HasPrefix(msg, "ExportSealedBlob: ") {
-		t.Fatalf("fingerprint = %q, %q", fp, msg)
+func TestFingerprintOfPayload(t *testing.T) {
+	const abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if fp := fingerprint([]byte("abc")); fp != abc {
+		t.Fatalf("fingerprint(abc) = %q, want %q", fp, abc)
 	}
 }
 

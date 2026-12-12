@@ -32,12 +32,26 @@ import (
 func followerMeta() keydelivery.Meta {
 	return keydelivery.Meta{
 		TenantID:     "t",
-		Database:     "db",
+		DatabaseID:   "db",
 		ShardID:      1,
 		ReplicaID:    2,
 		TargetNodeID: "follower",
-		Mode:         keydelivery.ModeSelfManaged,
+		Mode:         testUnknownMode,
 	}
+}
+
+// staticURLResolver resolves one raft address to one admin URL and every
+// other address to "" (unresolvable).
+type staticURLResolver struct {
+	raftAddr string
+	adminURL string
+}
+
+func (r *staticURLResolver) ResolveAdminURL(raftAddr string) string {
+	if raftAddr == r.raftAddr {
+		return r.adminURL
+	}
+	return ""
 }
 
 // TestSender_SealFor_ResolveURLFails verifies that sealing for a replica whose

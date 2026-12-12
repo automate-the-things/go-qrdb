@@ -202,7 +202,8 @@ func TestHandler_ModeDispatch(t *testing.T) {
 			raw, _ := json.Marshal(env)
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/v1/cluster/keydelivery", bytes.NewReader(raw))
-			req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{sender}}
+			req.TLS = &tls.ConnectionState{NegotiatedProtocol: keydelivery.ProtocolV1, PeerCertificates: []*x509.Certificate{sender}}
+			req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
 			recv.Handler().ServeHTTP(rec, req)
 			if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.body) {
 				t.Fatalf("status %d body %q; want %d containing %q", rec.Code, rec.Body.String(), tc.want, tc.body)
