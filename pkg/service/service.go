@@ -1275,8 +1275,13 @@ func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64,
 // -- see admin_join_token.go. An observer added this way is promoted to a
 // voter later with PromoteMember; it is caught up by replaying the group's
 // log exactly as a voter is, so the same feature-advertisement admission
-// check (admitReplica) applies.
+// check (admitReplica) applies. With a join-attestation gate set
+// (WithJoinAttestation) an observer joins the group's log as a voter does,
+// so it is refused as AddMember is: the call carries no attestation.
 func (s *AdminService) AddObserverMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, raftAddr, identity, nil)
+	}
 	if err := admitReplica(s.host, shardID, raftAddr); err != nil {
 		return err
 	}

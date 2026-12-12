@@ -32,8 +32,32 @@ type AttestedMemberAdder interface {
 var _ AttestedMemberAdder = (*AdminService)(nil)
 
 // WithJoinAttestation makes the AdminService admit a replica to a group only
-// with a fresh attestation: AddMember is refused (*cluster.JoinAttestationError,
-// reason missing) and AddMemberAttested admits what gate admits.
+// with a fresh attestation: AddMemberAttested admits what gate admits, and
+// every path that would add a member without one is refused. AddMember and
+// AddObserverMember are refused with *cluster.JoinAttestationError (reason
+// missing); MintJoinToken and ApproveJoinRequest, which enrol a node without
+// an attestation, are refused with *JoinAttestationRequiredError.
+//
+// It is library-only for now: no server sets it, and no RPC route carries
+// IssueJoinNonce or AddMemberAttested.
+// JoinAttestationRequiredError refuses a join path that cannot carry a join
+// attestation while the AdminService holds a join-attestation gate. It
+// matches cluster.ErrJoinAttestationRefused with errors.Is.
+type JoinAttestationRequiredError struct {
+	// Op names the refused path, e.g. "mint-join-token".
+	Op string
+}
+
+// Error returns a human-readable description.
+func (e *JoinAttestationRequiredError) Error() string {
+	return "service: " + e.Op + " refused: this node admits members only with a join attestation (AddMemberAttested)"
+}
+
+// Is matches cluster.ErrJoinAttestationRefused.
+func (e *JoinAttestationRequiredError) Is(target error) bool {
+	return target == cluster.ErrJoinAttestationRefused
+}
+
 func WithJoinAttestation(gate *cluster.JoinAttestationGate) AdminServiceOption {
 	return func(s *AdminService) { s.joinAttestation = gate }
 }

@@ -375,3 +375,42 @@ func TestJoinAttestation_WithoutGateAttestedJoinIsUnavailable(t *testing.T) {
 	requireJoinReason(t, err, cluster.JoinAttestationUnavailable)
 	requireJoinReason(t, s.AddMemberAttested(context.Background(), 1, 2, "a", "", &cluster.JoinAttestation{}), cluster.JoinAttestationUnavailable)
 }
+
+// With a gate set, no path adds a member, or enrols a node, around it.
+func TestJoinAttestation_GateCoversEveryJoinPath(t *testing.T) {
+	ctx := context.Background()
+	gated := func() *AdminService {
+		svc, ok := NewAdminService(nil, WithJoinAttestation(cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{}))).(*AdminService)
+		if !ok {
+			t.Fatal("NewAdminService did not return an *AdminService")
+		}
+		return svc
+	}
+
+	t.Run("AddMember", func(t *testing.T) {
+		requireJoinReason(t, gated().AddMember(ctx, 1, 2, "192.0.2.2:63001", "node-2"), cluster.JoinAttestationMissing)
+	})
+	t.Run("AddObserverMember", func(t *testing.T) {
+		requireJoinReason(t, gated().AddObserverMember(ctx, 1, 2, "192.0.2.2:63001", "node-2"), cluster.JoinAttestationMissing)
+	})
+	requireRequired := func(t *testing.T, err error, op string) {
+		t.Helper()
+		var re *JoinAttestationRequiredError
+		if !errors.As(err, &re) || re.Op != op {
+			t.Fatalf("err = %v; want *JoinAttestationRequiredError(%s)", err, op)
+		}
+		if !errors.Is(err, cluster.ErrJoinAttestationRefused) {
+			t.Fatalf("refusal %v does not match cluster.ErrJoinAttestationRefused", err)
+		}
+	}
+	t.Run("MintJoinToken", func(t *testing.T) {
+		tok, _, err := gated().MintJoinToken(ctx, "node-2", time.Minute)
+		requireRequired(t, err, "mint-join-token")
+		if tok != "" {
+			t.Fatalf("a refused mint returned token %q", tok)
+		}
+	})
+	t.Run("ApproveJoinRequest", func(t *testing.T) {
+		requireRequired(t, gated().ApproveJoinRequest(ctx, "req-1", "node-2"), "approve-join-request")
+	})
+}
