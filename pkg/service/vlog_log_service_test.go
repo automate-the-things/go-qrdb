@@ -2630,6 +2630,145 @@ func TestLogService_PreUpgradeDatabaseLogFenceIsInitializedAtFirstLogWrite(t *te
 	}
 }
 
+// homeGroupKV is a fenceGroup's store seen as the ReclaimKV a barrier
+// tenant's home group is to KeyspaceReclaimService: the log fence marker the
+// group's state machine reads (OpenGuarded) is the one the reclaim service
+// writes. The home group only ever holds the log marker, never a reclaim
+// target, so ListAll is refused rather than answered empty.
+type homeGroupKV struct {
+	mu    *sync.Mutex
+	store *memory.MemoryStorage
+}
+
+func (h homeGroupKV) get(key string) ([]byte, bool, error) {
+	ok, err := h.store.Exists([]byte(key))
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	v, err := h.store.Get([]byte(key))
+	return v, err == nil, err
+}
+
+func (h homeGroupKV) ListAll(context.Context, string) ([]string, error) {
+	return nil, errors.New("the home group holds only the log fence marker")
+}
+
+func (h homeGroupKV) Delete(_ context.Context, key string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.store.Delete([]byte(key))
+}
+
+func (h homeGroupKV) Put(_ context.Context, key string, value []byte) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.store.Set([]byte(key), value)
+}
+
+func (h homeGroupKV) Get(_ context.Context, key string) ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok, err := h.get(key)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, &KeyNotFoundError{Key: key}
+	}
+	return v, nil
+}
+
+func (h homeGroupKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok, err := h.get(key); err != nil || ok {
+		return false, err
+	}
+	return true, h.store.Set([]byte(key), value)
+}
+
+func (h homeGroupKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok, err := h.get(key)
+	if err != nil || !ok || string(v) != string(expected) {
+		return false, err
+	}
+	return true, h.store.Set([]byte(key), next)
+}
+
+func (h homeGroupKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok, err := h.get(key)
+	if err != nil || !ok || string(v) != string(expected) {
+		return false, err
+	}
+	return true, h.store.Delete([]byte(key))
+}
+
+// TestLogService_ObjstoreDatabaseOfABarrierTenantIsLogFencedInItsHomeGroup:
+// a barrier tenant's `backend: objstore` database has its data fence in the
+// system store, but the log service routes its logs to the tenant's home
+// group like any other database, so StoreResolver.LogFenceTarget answers the
+// home group for it. With the real KeyspaceReclaimService as both the
+// database manager's reclaimer and the log fence initializer, the home-group
+// marker carries the live incarnation (a log write is accepted), and the drop
+// tombstones it, so a write admitted before the drop is refused.
+func TestLogService_ObjstoreDatabaseOfABarrierTenantIsLogFencedInItsHomeGroup(t *testing.T) {
+	home := newFenceGroup(t)
+	system := newMemoryKVSvc()
+	reclaim := NewKeyspaceReclaimService(ReclaimTarget{KV: system})
+	// FenceTarget: the system store (an objstore database's data fence);
+	// LogFenceTarget: the home group its logs are proposed to.
+	reclaim.SetStoreResolver(&fixedStoreResolver{logKV: homeGroupKV{mu: &home.mu, store: home.store}})
+	mgr := databasetest.NewManager(nil, t.TempDir(), database.WithKeyspaceReclaimer(reclaim))
+	t.Cleanup(func() { _ = mgr.Close() })
+	svc, err := NewLogService(LogServiceConfig{
+		Resolver:  &fixedShardResolver{host: &gatedHost{mockHost: home.host(t), enabled: map[uint64]bool{1: true}}, shardID: 1},
+		Databases: mgr,
+		Signers:   newPausingSigners(),
+	})
+	if err != nil {
+		t.Fatalf("NewLogService: %v", err)
+	}
+	ls := svc.(*logService)
+	ls.SetLogFenceInitializer(reclaim)
+	mgr.SetLogReclaimer(ls)
+	ctx := acmeCtx()
+
+	live := createAcmeLedger(t, mgr)
+	if got := home.marker(t, "acme", "ledger"); string(got) != live {
+		t.Fatalf("home group log marker = %q, want the live incarnation %q", got, live)
+	}
+	created, err := svc.CreateLog(ctx, &CreateLogRequest{LogRef: testLogRef, Origin: "example.test/acme/events"})
+	if err != nil {
+		t.Fatalf("CreateLog in the live database: %v", err)
+	}
+	if _, err := svc.Append(ctx, &AppendRequest{LogRef: testLogRef, Entries: [][]byte{[]byte("e")}}); err != nil {
+		t.Fatalf("Append at the live incarnation: %v", err)
+	}
+	old, err := ls.admit(ctx, created.ID, nil)
+	if err != nil {
+		t.Fatalf("admit under the live incarnation: %v", err)
+	}
+
+	if err := mgr.DropForTenant(ctx, "ledger"); err != nil {
+		t.Fatalf("drop acme/ledger: %v", err)
+	}
+	if got := home.marker(t, "acme", "ledger"); !strings.HasPrefix(string(got), string(dropFenceTombstone)) {
+		t.Fatalf("home group log marker after the drop = %q, want the drop tombstone", got)
+	}
+	res, err := old.proposeCmd(ctx, []byte{protocol.OpVerifiableLog})
+	if err == nil {
+		err = checkResultError(res)
+	}
+	var dropping *database.DroppingError
+	if !errors.As(err, &dropping) || dropping.Name != "ledger" || dropping.TenantID != "acme" {
+		t.Fatalf("log write admitted before the drop = %v, want DroppingError for acme/ledger", err)
+	}
+}
+
 // The route remembers each incarnation whose log marker it has initialised,
 // so the initializer is asked once per incarnation. A drop of the database's
 // logs ends that incarnation: its entry leaves the route with it, so the
