@@ -72,7 +72,11 @@ func ParseTenantBundleSigner(encoded []byte) (*TenantBundleSigner, error) {
 		return nil, &TenantBundleKeyError{Reason: "the ML-DSA-65 half of the signing key is refused"}
 	}
 	ed := ed25519.NewKeyFromSeed(encoded[tenantBundleMLDSASeedSize:])
-	pub := append(pq.PublicKey().Bytes(), ed.Public().(ed25519.PublicKey)...)
+	edPub, ok := ed.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, &TenantBundleKeyError{Reason: "the Ed25519 half of the signing key has no Ed25519 public key"}
+	}
+	pub := append(pq.PublicKey().Bytes(), edPub...)
 	return &TenantBundleSigner{pq: pq, ed: ed, pub: pub}, nil
 }
 

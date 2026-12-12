@@ -113,16 +113,16 @@ func newTenantExportService(t *testing.T) *BackupService {
 var (
 	testTenantSignerOnce sync.Once
 	testTenantSigner     *TenantBundleSigner
-	testTenantSignerErr  error
+	errTestTenantSigner  error
 )
 
 // testTenantBundleSigner is the signing key of the test deployment that
 // exports and imports, generated once per test binary.
 func testTenantBundleSigner(t *testing.T) *TenantBundleSigner {
 	t.Helper()
-	testTenantSignerOnce.Do(func() { testTenantSigner, testTenantSignerErr = GenerateTenantBundleSigner() })
-	if testTenantSignerErr != nil {
-		t.Fatalf("GenerateTenantBundleSigner: %v", testTenantSignerErr)
+	testTenantSignerOnce.Do(func() { testTenantSigner, errTestTenantSigner = GenerateTenantBundleSigner() })
+	if errTestTenantSigner != nil {
+		t.Fatalf("GenerateTenantBundleSigner: %v", errTestTenantSigner)
 	}
 	return testTenantSigner
 }
