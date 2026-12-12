@@ -2311,9 +2311,18 @@ func runStart(f *startFlags) (err error) {
 			if standalone {
 				unitProvider = units.Provider(complianceAuditPath(f.dataDir))
 			}
+			// A raft node's backups carry each system-managed volume
+			// tenant's recovery keyring, so a wiped node's restore can
+			// register the tenant for its holders to recover (plan 1777
+			// F18, option (b)).
+			var raftKeyrings service.RaftTenantKeyringSource
+			if !standalone && barrierRegistry != nil {
+				raftKeyrings = server.RaftTenantKeyrings{Barriers: barrierRegistry}
+			}
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
 				StandaloneUnits:      unitProvider,
+				RaftTenantKeyrings:   raftKeyrings,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
