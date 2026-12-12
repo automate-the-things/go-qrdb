@@ -256,6 +256,9 @@ func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
 		if len(c.RangeEnd) != 0 {
 			return nil, status.Error(codes.Unimplemented, "txn compare with a range_end is not supported")
 		}
+		if err := refuseReservedTxnKey("compare", c.Key, nil); err != nil {
+			return nil, err
+		}
 		cmp := service.Compare{Key: c.Key}
 		switch c.Target {
 		case pb.Compare_VERSION:
@@ -307,6 +310,19 @@ type txnPlan struct {
 }
 
 // txnBranch translates one branch of an etcd Txn.
+// refuseReservedTxnKey refuses, as InvalidArgument, a Txn key or range in the
+// reserved 0x00 namespace (statemachine.IsReservedKey), before anything is
+// proposed. The one exception is etcd's all-keys pair ("\x00", "\x00"), which
+// etcdRangeBounds maps to the client keyspace above that namespace. A range
+// whose key is outside the namespace cannot reach into it: every reserved key
+// sorts below "\x01".
+func refuseReservedTxnKey(op string, key, rangeEnd []byte) error {
+	if len(key) == 0 || key[0] != 0 || isAllKeys(key, rangeEnd) {
+		return nil
+	}
+	return status.Errorf(codes.InvalidArgument, "txn %s: key %q is in the reserved 0x00 namespace", op, key)
+}
+
 func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 	p := &txnPlan{}
 	for _, op := range in {
@@ -320,11 +336,17 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			if r.Revision != 0 {
 				return nil, status.Error(codes.Unimplemented, "txn range at a past revision is not supported")
 			}
+			if err := refuseReservedTxnKey("range", r.Key, r.RangeEnd); err != nil {
+				return nil, err
+			}
 			step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
 		case *pb.RequestOp_RequestPut:
 			r := o.RequestPut
 			if len(r.Key) == 0 {
 				return nil, status.Error(codes.InvalidArgument, "txn put: key is required")
+			}
+			if err := refuseReservedTxnKey("put", r.Key, nil); err != nil {
+				return nil, err
 			}
 			if r.PrevKv {
 				step.read = p.add(txnReadOp(r.Key, nil))
@@ -335,6 +357,9 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			r := o.RequestDeleteRange
 			if len(r.Key) == 0 {
 				return nil, status.Error(codes.InvalidArgument, "txn delete: key is required")
+			}
+			if err := refuseReservedTxnKey("delete", r.Key, r.RangeEnd); err != nil {
+				return nil, err
 			}
 			if r.PrevKv {
 				step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
