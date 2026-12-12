@@ -11,7 +11,7 @@
 //   #/databases/volume-pools
 //   #/db/orders/sql                      a database's tool
 //   #/t/acme/db/orders/sql               the same, scoped to its tenant
-//   #/access/{tenants,users,roles,groups,factors,certificates}
+//   #/access/{tenants,users,roles,groups,factors,certificates,authorize}
 //   #/keys/{seal,credentials}
 //   #/cluster, #/cluster/{topology,rebalance}
 //   #/ops/{backups,audit,settings,daemon}
@@ -44,6 +44,7 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   policies: "/access/policies",
   "auth-factors": "/access/factors",
   certificates: "/access/certificates",
+  authorize: "/access/authorize",
   "seal-manager": "/keys/seal",
   credentials: "/keys/credentials",
   cluster: "/cluster",
@@ -55,6 +56,8 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   embeddings: "/ops/embeddings",
   settings: "/ops/settings",
   daemon: "/ops/daemon",
+  // Identity-gated: every authenticated caller may read its own grants.
+  "my-permissions": "/me/permissions",
 };
 
 const VIEW_BY_PATH: ReadonlyMap<string, AdminView> = new Map(
@@ -72,6 +75,7 @@ const DB_TOOLS: ReadonlySet<string> = new Set<DbTool>([
   "locks",
   "timeseries",
   "vector",
+  "rag",
   "vlog",
   "sql",
   "db-settings",

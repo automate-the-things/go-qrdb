@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 const (
@@ -101,10 +102,10 @@ func TestReattachRaftTenants_AutoStartsShard_SelfStaysSealed(t *testing.T) {
 	svc, reg := newRaftReattachFixture(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "rauto", "Auto", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "rauto", "Auto", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(auto raft): %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "rself", "Self", tenant.IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(ctx, "rself", "Self", tenant.IsolationRaft, tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(self raft): %v", err)
 	}
 
@@ -184,7 +185,7 @@ func TestReattachRaftTenants_AttachError(t *testing.T) {
 
 	// Create a system-managed (auto-unseal) raft tenant.
 	info, err := svc.CreateTenant(ctx, "rattach-err", "AttachErr",
-		tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(rattach-err): %v", err)
 	}

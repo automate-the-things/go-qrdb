@@ -39,7 +39,7 @@ func TestUpdateTenant_DescriptiveSetReplaceClear(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, _ := fx.new(t)
 			ctx := context.Background()
-			if _, err := svc.CreateTenant(ctx, "t-desc", "Desc", ""); err != nil {
+			if _, err := svc.CreateTenant(ctx, "t-desc", "Desc", "", testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 
@@ -148,7 +148,7 @@ func TestUpdateTenant_DescriptiveLimitsRefused(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			svc, _ := fx.new(t)
 			ctx := context.Background()
-			if _, err := svc.CreateTenant(ctx, "t-lim", "Lim", ""); err != nil {
+			if _, err := svc.CreateTenant(ctx, "t-lim", "Lim", "", testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			for _, tc := range cases {
@@ -176,7 +176,7 @@ func TestUpdateTenant_DescriptiveAtLimitsAccepted(t *testing.T) {
 	}
 	svc, _ := newTestService(t)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "t-max", "Max", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "t-max", "Max", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	got, err := svc.UpdateTenant(ctx, "t-max", TenantPatch{Description: strPtr(strings.Repeat("d", MaxDescriptionBytes)), Metadata: full})

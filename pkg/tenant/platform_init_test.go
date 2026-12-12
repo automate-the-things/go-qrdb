@@ -76,7 +76,7 @@ func TestCreateTenant_ClaimsThePlatformStatement(t *testing.T) {
 			book := &bookDouble{}
 			signer := &platformSignerDouble{raw: []byte("platform-signed")}
 			svc, _ := newPlatformService(t, book, signer)
-			if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", isolation, WithBarrierAutoUnseal(true)); err != nil {
+			if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", isolation, WithBarrierAutoUnseal(true), testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			want := initClaim{tenantID: "acme", strategy: seal.StrategySystemBarrier, statement: "platform-signed"}
@@ -114,7 +114,7 @@ func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 				wired = nil
 			}
 			svc, _ := newPlatformService(t, book, wired)
-			if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tc.isolation, WithBarrierAutoUnseal(tc.autoUnseal)); err != nil {
+			if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tc.isolation, WithBarrierAutoUnseal(tc.autoUnseal), testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			if got := book.claimed(); len(got) != 0 {
@@ -171,7 +171,7 @@ func TestCreateTenant_ARefusedPlatformClaimUndoesTheCreate(t *testing.T) {
 			t.Run(name+"/"+string(isolation), func(t *testing.T) {
 				svc, reg := newPlatformService(t, tc.book, tc.signer)
 				ctx := context.Background()
-				_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true))
+				_, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true), testFirstAdmin())
 				if !tc.check(err) {
 					t.Fatalf("CreateTenant = %v", err)
 				}
@@ -191,7 +191,7 @@ func TestCreateTenant_ARefusedPlatformClaimUndoesTheCreate(t *testing.T) {
 func TestTenantBarrierSelfInit_PlatformCustody(t *testing.T) {
 	svc, reg := newPlatformService(t, &bookDouble{}, &platformSignerDouble{raw: []byte("signed")})
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, WithBarrierAutoUnseal(true), testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// This node joins: it holds the record and the tenant's volume assignment,
@@ -227,7 +227,7 @@ func TestTenantBarrierSelfInit_PlatformCustody(t *testing.T) {
 func TestTenantBarrierSelfInit_PlatformStatementForAnOwnersBarrier(t *testing.T) {
 	svc, reg := newPlatformService(t, &bookDouble{}, nil)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var berr *BarrierError
@@ -259,7 +259,7 @@ func TestTenantBarrierUnseal_PlatformCustody(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				svc, reg := newPlatformService(t, &bookDouble{}, &platformSignerDouble{raw: []byte("signed")})
 				ctx := WithTenantID(context.Background(), "acme")
-				if _, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true)); err != nil {
+				if _, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true), testFirstAdmin()); err != nil {
 					t.Fatalf("CreateTenant: %v", err)
 				}
 				if joined {
@@ -292,7 +292,7 @@ func TestTenantBarrierUnseal_PlatformStatementForAnOwnersBarrier(t *testing.T) {
 	book := &bookDouble{recorded: map[string]BarrierInitTerms{"acme": {StrategyID: seal.StrategySystemBarrier, Epoch: 1}}}
 	svc, reg := newPlatformService(t, book, nil)
 	ctx := WithTenantID(context.Background(), "acme")
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationRaft, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var berr *BarrierError

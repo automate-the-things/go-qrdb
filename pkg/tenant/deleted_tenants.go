@@ -353,6 +353,7 @@ type residueGuards struct {
 // id whose removal failed keeps its records, so the next pass finds the
 // directory again. Every step is idempotent.
 func (s *TenantService) ReconcileDeletedTenants(ctx context.Context) (*ReconcileReport, error) {
+	reconcileProvisioningFirst(ctx, s.logger, s.ReconcileProvisioning)
 	ids, err := retiredIDs(ctx, s.store.List)
 	if err != nil {
 		return nil, &ResidueReconcileError{Op: "list-tombstones", Err: err}
@@ -679,6 +680,7 @@ func containsAny(path string, roots []string) bool {
 // isolation. It still reports how many retired ids it examined, so the verb
 // behaves the same on every node.
 func (s *kvTenantService) ReconcileDeletedTenants(ctx context.Context) (*ReconcileReport, error) {
+	reconcileProvisioningFirst(ctx, s.logger, s.ReconcileProvisioning)
 	ids, err := retiredIDs(ctx, s.store.List)
 	if err != nil {
 		return nil, &ResidueReconcileError{Op: "list-tombstones", Err: err}

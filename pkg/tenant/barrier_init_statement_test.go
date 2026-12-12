@@ -174,7 +174,7 @@ var _ BarrierInitBook = (*bookDouble)(nil)
 func newClaimService(t *testing.T, book *bookDouble, tenantID string) (*TenantService, *hookCapture) {
 	t.Helper()
 	svc, reg, hook := newHookService(t, WithBarrierInitBook(book))
-	if _, err := svc.CreateTenant(context.Background(), tenantID, tenantID, ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, tenantID, "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if err := reg.UnregisterTenant(tenantID); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
@@ -250,7 +250,7 @@ func newShamirClaimService(t *testing.T, book *bookDouble, tenantID string) (*Te
 		t.Fatalf("NewTenantService: %v", err)
 	}
 	ctx := tenantAdminCtx(tenantID)
-	if _, err := svc.CreateTenant(ctx, tenantID, tenantID, ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, tenantID, "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	return svc, ctx

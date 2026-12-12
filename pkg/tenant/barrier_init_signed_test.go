@@ -168,7 +168,7 @@ func TestTenantBarrierInitSigned_CompleteWithoutBegin(t *testing.T) {
 // A reference begun for one tenant does not complete another's init.
 func TestTenantBarrierInitSigned_ReferenceIsBoundToItsTenant(t *testing.T) {
 	svc, _ := newClaimService(t, &bookDouble{}, "acme")
-	if _, err := svc.CreateTenant(context.Background(), "other", "other", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "other", "other", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	begun := beginNone(t, svc, "acme", "")

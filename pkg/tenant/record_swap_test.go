@@ -166,7 +166,7 @@ func TestIncrementQuotaUsage_KeepsInheritedCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	lim, err := quota.NewService(svc, nil)
@@ -229,7 +229,7 @@ func TestIncrementQuotaUsage_InheritedCapBindsFirstWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTenantService: %v", err)
 	}
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	var over *QuotaExceededError
@@ -247,17 +247,16 @@ func TestIncrementQuotaUsage_InheritedCapBindsFirstWrite(t *testing.T) {
 
 func TestRecordWrites_StoreWithoutSwapRefused(t *testing.T) {
 	ctx := context.Background()
-	unguarded := unguardedSealStore{seal.NewMemoryBackend()}
+	mem := seal.NewMemoryBackend()
+	seedAcmeSeal(t, mem)
+	unguarded := unguardedSealStore{mem}
 	unguardedSvc, _ := newTestServiceWithStore(t, unguarded)
-	if _, err := unguardedSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
-		t.Fatalf("CreateTenant: %v", err)
-	}
 	kvInner := newMemKVStore()
 	kvSvc, err := NewKVTenantService(kvInner, slog.Default())
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
-	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := kvSvc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	services := map[string]TenantServicer{
