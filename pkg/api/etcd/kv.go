@@ -243,10 +243,14 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		executed = success
 	}
 	header := responseHeader(s.clusterID, s.memberID, resp.Revision, 0)
+	responses, err := executed.responses(resp, header)
+	if err != nil {
+		return nil, err
+	}
 	return &pb.TxnResponse{
 		Header:    header,
 		Succeeded: resp.Succeeded,
-		Responses: executed.responses(resp, header),
+		Responses: responses,
 	}, nil
 }
 
@@ -395,7 +399,12 @@ func (p *txnPlan) add(op service.Op) int {
 
 // responses builds the etcd answers of the executed branch from the service
 // response: every op answers at the transaction's one revision.
-func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.ResponseHeader) []*pb.ResponseOp {
+func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.ResponseHeader) ([]*pb.ResponseOp, error) {
+	// The service answers one OpResponse per op of the branch it ran; any
+	// other count means the reply cannot be matched to the request.
+	if len(resp.Responses) != len(p.ops) {
+		return nil, status.Errorf(codes.Internal, "txn: the service answered %d op responses for %d ops", len(resp.Responses), len(p.ops))
+	}
 	out := make([]*pb.ResponseOp, 0, len(p.steps))
 	for _, step := range p.steps {
 		var read service.OpResponse
@@ -424,7 +433,7 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // txnRangeResponse answers an etcd range op from the read the transaction
