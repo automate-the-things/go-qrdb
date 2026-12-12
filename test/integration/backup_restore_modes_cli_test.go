@@ -25,7 +25,9 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 
 	// --- raft: write, back up, refusals -------------------------------------
 	raftPool, saPool := t.TempDir(), t.TempDir()
-	raft := startMultiProtocolNodeWithConfig(t, "mvcc", standaloneBarrierTenantYAML(raftPool), "--backup-dir", backupDir)
+	// Self-issued TLS (ruling 109): the node's own cluster CA is the tenant
+	// ceremony CA armTenantRecovery's holder enrolment signs with.
+	raft := startSelfIssuedCAMultiProtocolNodeWithConfig(t, standaloneBarrierTenantYAML(raftPool), "--backup-dir", backupDir)
 	raftKey := writeIntegrationKeyFile(t, raft.backupKeyDir, 0x21)
 	raftSeed := seedEveryProto(t, raft, "raft-")
 	// A barrier tenant is placed on a catalog pool: register the node's
@@ -256,8 +258,22 @@ func expectRefused(t *testing.T, proto multiProtocol, what, out string, err erro
 // serves.
 func bootRestoreEmptied(t *testing.T, n *multiProtoNode, backupID string, raft bool) {
 	t.Helper()
+	tlsFiles := selfIssuedTLSFiles(t, n)
 	if err := os.RemoveAll(n.dataDir); err != nil {
 		t.Fatalf("wipe data dir: %v", err)
+	}
+	// A self-issued-TLS node keeps its cluster CA across the wipe, as an
+	// operator keeps a node's TLS identity when rebuilding it: a fresh CA
+	// would refuse the restore admin certificate n.ca signs.
+	if len(tlsFiles) > 0 {
+		if err := os.MkdirAll(n.dataDir, 0o700); err != nil {
+			t.Fatalf("recreate data dir: %v", err)
+		}
+		for name, data := range tlsFiles {
+			if err := os.WriteFile(filepath.Join(n.dataDir, name), data, 0o600); err != nil {
+				t.Fatalf("restore %s: %v", name, err)
+			}
+		}
 	}
 	bootstrap, certPath, keyPath := offlineBootstrapArgs(t, n.ca, n.passphrase)
 	args := append(append(append([]string{}, n.startArgs...), "--restore-backup-id", backupID), bootstrap...)
@@ -275,6 +291,31 @@ func bootRestoreEmptied(t *testing.T, n *multiProtoNode, backupID string, raft b
 	for _, proto := range multiProtocols {
 		waitForCLIProtoReady(t, n, proto, 60*time.Second)
 	}
+}
+
+// selfIssuedTLSFiles returns the TLS material a node started without
+// --tls-* files keeps in its data directory (clustertls.LoadFromDir's
+// cached path), keyed by file name; nil for an operator-TLS node. The CA
+// key is not among them: the daemon removed ca-key.pem once the key was in
+// its system store, which the restored backup carries.
+func selfIssuedTLSFiles(t *testing.T, n *multiProtoNode) map[string][]byte {
+	t.Helper()
+	for _, a := range n.startArgs {
+		if strings.HasPrefix(a, "--tls-") {
+			return nil
+		}
+	}
+	files := make(map[string][]byte, 4)
+	// enrollment-role is the node's own record that it generated this CA
+	// (clusterenroll refuses cached CA material without it).
+	for _, name := range []string{"ca.pem", "node-cert.pem", "node-key.pem", "enrollment-role"} {
+		data, err := os.ReadFile(filepath.Join(n.dataDir, name))
+		if err != nil {
+			t.Fatalf("self-issued TLS file %s: %v", name, err)
+		}
+		files[name] = data
+	}
+	return files
 }
 
 // tenantSeed is one value a tenant identity wrote before a backup.

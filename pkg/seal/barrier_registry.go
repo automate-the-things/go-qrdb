@@ -1036,15 +1036,23 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			continue // this node does not map (or cannot open) a.Pool; another node serves it
 		}
 
-		var autoUnseal bool
+		var autoUnseal, postureFound bool
 		perr := r.startupRead(ctx, "volume tenant restore: barrier posture", func(actx context.Context) error {
 			var lerr error
-			autoUnseal, _, lerr = r.loadTenantBarrierPosture(actx, tenantID)
+			autoUnseal, postureFound, lerr = r.loadTenantBarrierPosture(actx, tenantID)
 			return lerr
 		})
 		if perr != nil {
 			r.logger.Warn("registry: restore: failed to read tenant barrier posture; defaulting to self-managed",
 				slog.String("tenant", tenantID), slog.Any("error", perr))
+		}
+		// A raft boot restore's wiped node has a new system barrier, so the
+		// posture record is gone with the old one; a carried recovery
+		// keyring is the backup's authenticated record that the tenant was
+		// system-managed (only those carry one), and the keyring is what
+		// opens it here.
+		if perr == nil && !postureFound && r.hasCarriedKeyring(tenantID) {
+			autoUnseal = true
 		}
 
 		// The re-attach opens the tenant's store and persists its posture, so
@@ -1109,6 +1117,13 @@ func (r *BarrierRegistry) SetCarriedRecoveryKeyrings(keyrings map[string][]byte)
 			r.carriedKeyrings.Store(id, k)
 		}
 	}
+}
+
+// hasCarriedKeyring reports whether a raft boot restore carried a recovery
+// keyring for tenantID that installCarriedKeyring has not yet consumed.
+func (r *BarrierRegistry) hasCarriedKeyring(tenantID string) bool {
+	_, ok := r.carriedKeyrings.Load(tenantID)
+	return ok
 }
 
 // installCarriedKeyring installs tenantID's carried recovery keyring over its
