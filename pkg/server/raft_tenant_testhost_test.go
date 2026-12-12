@@ -111,11 +111,24 @@ func (k prefixCompactionActivated) ListStale(ctx context.Context, prefix string)
 	return k.ListAll(ctx, prefix)
 }
 
-// activatedGate returns host's feature gate with prefix compaction
-// activated cluster-wide: every member of the trio runs this binary.
-func activatedGate(t *testing.T, host *quicraft.Host, replicaID uint64) *featuregate.Gate {
+func (prefixCompactionActivated) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
+
+func (prefixCompactionActivated) Get(context.Context, string) ([]byte, error) {
+	return nil, nil
+}
+
+func (prefixCompactionActivated) Delete(context.Context, string) error {
+	return nil
+}
+
+// activatedGate returns host's feature gate, keeping its activation ledger
+// under dataDir, with prefix compaction activated cluster-wide: every
+// member of the trio runs this binary.
+func activatedGate(t *testing.T, host *quicraft.Host, replicaID uint64, dataDir string) *featuregate.Gate {
 	t.Helper()
-	gate, err := raftbackend.NewFeatureGate(host, replicaID, shard.ShardKV)
+	gate, err := raftbackend.NewFeatureGate(host, replicaID, shard.ShardKV, dataDir)
 	if err != nil || gate == nil {
 		t.Fatalf("NewFeatureGate(%d) = %v, %v; want a gate over a host with a transport", replicaID, gate, err)
 	}
@@ -152,7 +165,7 @@ func (r *raftTrio) start(t *testing.T) *raftTrioHosts {
 		}
 		h.hosts = append(h.hosts, host)
 		h.closes = append(h.closes, func() { _ = host.Close() })
-		h.gates = append(h.gates, activatedGate(t, host, uint64(i+1)))
+		h.gates = append(h.gates, activatedGate(t, host, uint64(i+1), dir))
 		if err := host.StartShard(r.members(), false, createFn, quicraftconfig.Config{
 			ShardID: shard.ShardKV, ReplicaID: uint64(i + 1), MemberIdentities: r.identities,
 		}); err != nil {
