@@ -142,11 +142,11 @@ test.describe("Transaction (real backend — bug #8)", () => {
   );
 
   test(
-    "a get op in a branch is refused (400) and the key is untouched",
+    "a get op in a branch reads the key (200) and leaves it untouched",
     async ({ request, daemon }) => {
-      // A transaction branch only writes: get and range ops are refused before
-      // anything is proposed, rather than defaulting to a write that would
-      // overwrite the key (docs/transactions/api.md).
+      // A branch's get op reads the key at the transaction's revision and
+      // answers it in the op's responses entry; it never writes
+      // (docs/transactions/api.md, branch reads since #1211).
       const api = new ApiClient(request, daemon.adminUrl);
       const k = key("get-op");
 
@@ -156,8 +156,16 @@ test.describe("Transaction (real backend — bug #8)", () => {
         data: { compares: [], success_ops: [{ type: "get", key: k }], failure_ops: [] },
         headers: { "Content-Type": "application/json" },
       });
-      expect(resp.status()).toBe(400);
-      expect(await resp.text()).toContain("transaction branches support only Put and Delete");
+      expect(resp.status(), await resp.text()).toBe(200);
+      const body = (await resp.json()) as {
+        succeeded: boolean;
+        responses: { kvs?: { key: string; value: string }[]; count?: number }[];
+      };
+      expect(body.succeeded).toBe(true);
+      expect(body.responses).toHaveLength(1);
+      expect(body.responses[0].count).toBe(1);
+      expect(body.responses[0].kvs?.[0]?.key).toBe(k);
+      expect(body.responses[0].kvs?.[0]?.value).toBe("get-me");
 
       const after = await request.get(`${daemon.adminUrl}/kv/${encodeURIComponent(k)}`);
       expect(await after.text()).toBe("get-me");
