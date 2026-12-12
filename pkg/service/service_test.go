@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
@@ -27,7 +28,9 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/raftadmin"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -1165,6 +1168,77 @@ func TestAdminService_PromoteMember_Success(t *testing.T) {
 	if len(host.addedIdentities) != 1 || host.addedIdentities[0] != "spki:abc" {
 		t.Fatalf("expected the observer's committed identity to be reused, got %v", host.addedIdentities)
 	}
+}
+
+// With a join-attestation gate set, an observer becomes a voter only with a
+// fresh attestation bound to its own committed identity and Raft address:
+// the plain path, a missing attestation and one made for another identity
+// or address are refused and propose nothing; a valid one promotes.
+func TestAdminService_PromoteMember_GatedNeedsAttestation(t *testing.T) {
+	const (
+		observerAddr = "127.0.0.1:5000"
+		observerID   = "spki:abc"
+	)
+	proposed := 0
+	host := &mockHost{
+		memberships: map[uint64]*quicraft.Membership{
+			1: {
+				Observers:  map[uint64]string{3: observerAddr},
+				Identities: map[uint64]string{3: observerID},
+			},
+		},
+		requestAddNodeFn: func(context.Context, uint64, uint64, string) (*quicraft.RequestState, error) {
+			proposed++
+			return newCompletedRequestState(quicraft.RequestResult{}), nil
+		},
+	}
+	gate := mustJoinGate(t, cluster.JoinAttestationConfig{
+		Verifier: cluster.JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att cluster.JoinAttestation) (auth.VerifiedAttestation, error) {
+			if string(att.Evidence) != "quote:"+string(att.Nonce) {
+				return auth.VerifiedAttestation{}, errors.New("evidence does not cover the nonce")
+			}
+			return auth.VerifiedAttestation{Level: auth.AttestationLevelHardware}, nil
+		}),
+	})
+	svc, ok := NewAdminService(host, WithJoinAttestation(gate)).(*AdminService)
+	if !ok {
+		t.Fatal("NewAdminService did not return *AdminService")
+	}
+	ctx := context.Background()
+	attest := func(identity, addr string) *cluster.JoinAttestation {
+		t.Helper()
+		nonce, err := svc.IssueJoinNonce(1, 3)
+		if err != nil {
+			t.Fatalf("IssueJoinNonce: %v", err)
+		}
+		return &cluster.JoinAttestation{
+			ReplicaID: 3, Identity: identity, RaftAddr: addr,
+			Nonce: nonce, IssuedAt: time.Now(), Evidence: []byte("quote:" + string(nonce)),
+		}
+	}
+
+	requireJoinReason(t, svc.PromoteMember(ctx, 1, 3), cluster.JoinAttestationMissing)
+	requireJoinReason(t, svc.PromoteMemberAttested(ctx, 1, 3, nil), cluster.JoinAttestationMissing)
+	requireJoinReason(t, svc.PromoteMemberAttested(ctx, 1, 3, attest("spki:other", observerAddr)), cluster.JoinAttestationIdentityMismatch)
+	requireJoinReason(t, svc.PromoteMemberAttested(ctx, 1, 3, attest(observerID, "127.0.0.1:5999")), cluster.JoinAttestationIdentityMismatch)
+	if proposed != 0 {
+		t.Fatalf("a refused promotion proposed %d config change(s)", proposed)
+	}
+
+	if err := svc.PromoteMemberAttested(ctx, 1, 3, attest(observerID, observerAddr)); err != nil {
+		t.Fatalf("PromoteMemberAttested(valid) = %v", err)
+	}
+	if proposed != 1 || len(host.addedIdentities) != 1 || host.addedIdentities[0] != observerID {
+		t.Fatalf("valid promotion proposed %d change(s) with identities %v; want one with %q", proposed, host.addedIdentities, observerID)
+	}
+}
+
+// Without a gate PromoteMember is unchanged (see
+// TestAdminService_PromoteMember_Success), and the attested promotion is
+// refused as unavailable rather than performed unchecked.
+func TestAdminService_PromoteMemberAttested_WithoutGateIsUnavailable(t *testing.T) {
+	s := &AdminService{}
+	requireJoinReason(t, s.PromoteMemberAttested(context.Background(), 1, 3, &cluster.JoinAttestation{}), cluster.JoinAttestationUnavailable)
 }
 
 func TestAdminService_PromoteMember_NotObserver(t *testing.T) {

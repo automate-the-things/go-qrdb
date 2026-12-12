@@ -23,23 +23,16 @@ import (
 // AttestedMemberAdder is the attested replica join an AdminService serves
 // when it holds a join-attestation gate (WithJoinAttestation). A caller
 // asks for a nonce, has the joining replica attest over it, and presents the
-// attestation with the membership change.
+// attestation with the membership change: AddMemberAttested to join as a
+// voter, PromoteMemberAttested to turn a committed observer into one.
 type AttestedMemberAdder interface {
 	IssueJoinNonce(shardID, replicaID uint64) ([]byte, error)
 	AddMemberAttested(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, att *cluster.JoinAttestation) error
+	PromoteMemberAttested(ctx context.Context, shardID, replicaID uint64, att *cluster.JoinAttestation) error
 }
 
 var _ AttestedMemberAdder = (*AdminService)(nil)
 
-// WithJoinAttestation makes the AdminService admit a replica to a group only
-// with a fresh attestation: AddMemberAttested admits what gate admits, and
-// every path that would add a member without one is refused. AddMember and
-// AddObserverMember are refused with *cluster.JoinAttestationError (reason
-// missing); MintJoinToken and ApproveJoinRequest, which enrol a node without
-// an attestation, are refused with *JoinAttestationRequiredError.
-//
-// It is library-only for now: no server sets it, and no RPC route carries
-// IssueJoinNonce or AddMemberAttested.
 // JoinAttestationRequiredError refuses a join path that cannot carry a join
 // attestation while the AdminService holds a join-attestation gate. It
 // matches cluster.ErrJoinAttestationRefused with errors.Is.
@@ -58,6 +51,19 @@ func (e *JoinAttestationRequiredError) Is(target error) bool {
 	return target == cluster.ErrJoinAttestationRefused
 }
 
+// WithJoinAttestation makes the AdminService admit a voter to a group only
+// with a fresh attestation: AddMemberAttested and PromoteMemberAttested
+// admit what gate admits, and every path that would make a voter or add a
+// member without one is refused. AddMember, AddObserverMember and
+// PromoteMember are refused with *cluster.JoinAttestationError (reason
+// missing); MintJoinToken and ApproveJoinRequest, which enrol a node without
+// an attestation, are refused with *JoinAttestationRequiredError.
+//
+// The gate covers this AdminService only: an observer added by another path
+// still cannot become a voter through it without an attestation.
+//
+// It is library-only for now: no server sets it, and no RPC route carries
+// IssueJoinNonce, AddMemberAttested or PromoteMemberAttested.
 func WithJoinAttestation(gate *cluster.JoinAttestationGate) AdminServiceOption {
 	return func(s *AdminService) { s.joinAttestation = gate }
 }
@@ -82,4 +88,18 @@ func (s *AdminService) AddMemberAttested(ctx context.Context, shardID, replicaID
 		return err
 	}
 	return s.addMember(ctx, shardID, replicaID, raftAddr, identity)
+}
+
+// PromoteMemberAttested promotes replicaID from a committed observer of
+// shardID to a voter, as PromoteMember does, once the gate admits att for
+// the observer's committed identity and Raft address. Without a gate it is
+// refused as unavailable rather than promoted unchecked.
+func (s *AdminService) PromoteMemberAttested(ctx context.Context, shardID, replicaID uint64, att *cluster.JoinAttestation) error {
+	if s.joinAttestation == nil {
+		return &cluster.JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationUnavailable}
+	}
+	if att == nil {
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, "", "", nil)
+	}
+	return s.promoteMember(ctx, shardID, replicaID, att)
 }

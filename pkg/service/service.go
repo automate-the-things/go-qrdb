@@ -1329,7 +1329,24 @@ func (s *AdminService) RemoveMember(ctx context.Context, shardID, replicaID uint
 // proposes an AddNode carrying the observer's own committed address and
 // identity -- go-quicraft applies that as a role change in place, without
 // restarting the replica.
+//
+// With a join-attestation gate set (WithJoinAttestation) promotion is
+// refused with *cluster.JoinAttestationError (reason missing): a voter is
+// admitted only with a fresh attestation, and an observer may predate the
+// gate or come from a path the gate does not see, so PromoteMemberAttested
+// is the only promotion then.
 func (s *AdminService) PromoteMember(ctx context.Context, shardID, replicaID uint64) error {
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, "", "", nil)
+	}
+	return s.promoteMember(ctx, shardID, replicaID, nil)
+}
+
+// promoteMember promotes replicaID to a voter of shardID. When att is
+// non-nil the gate must first admit it for the observer's own committed
+// identity and Raft address, so an attestation made for another node, or
+// for another address, promotes nothing.
+func (s *AdminService) promoteMember(ctx context.Context, shardID, replicaID uint64, att *cluster.JoinAttestation) error {
 	if err := s.awaitShardLeader(ctx, "promote", shardID); err != nil {
 		return err
 	}
@@ -1345,6 +1362,11 @@ func (s *AdminService) PromoteMember(ctx context.Context, shardID, replicaID uin
 		return &MemberNotObserverError{ShardID: shardID, ReplicaID: replicaID}
 	}
 	identity := m.Identities[replicaID]
+	if att != nil {
+		if err := s.joinAttestation.Admit(ctx, shardID, replicaID, addr, identity, att); err != nil {
+			return err
+		}
+	}
 
 	rs, err := s.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, 0)
 	if err != nil {
