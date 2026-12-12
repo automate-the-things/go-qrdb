@@ -105,7 +105,10 @@ func TestCLI_DatabaseObjstore_Lifecycle(t *testing.T) {
 	assertNoNewUnencryptedGap(t, cli, node.connArgs, gapsBefore, dbName)
 
 	// The store keeps its objects in the node's bucket under its own prefix.
-	prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, dbDir)
+	// dbDir already exists, so the node adopts it as the store's root and
+	// stores the database in its recorded entry, leaving the root itself.
+	storeDir := objstoreAdoptedStoreDir(dbDir, dbName)
+	prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, storeDir)
 	// A restart closes the store, which flushes its memtable to SSTable
 	// objects in the bucket.
 	node.restart(t, bin, "[db-objstore-r1] ")
@@ -137,9 +140,7 @@ func TestCLI_DatabaseObjstore_Lifecycle(t *testing.T) {
 	if objects := objstoreObjectsUnder(t, prefixDir); len(objects) != 0 {
 		t.Fatalf("objects under the dropped database's prefix: %v", objects)
 	}
-	if _, err := os.Stat(filepath.Join(dbDir, "QRDB-OBJSTORE-INSTANCE")); !os.IsNotExist(err) {
-		t.Fatalf("instance marker after drop: stat err = %v, want it absent", err)
-	}
+	assertAdoptedStoreDropped(t, dbDir, storeDir)
 }
 
 // TestCLI_DatabaseObjstore_PerTransport drives an objstore database's
@@ -173,7 +174,8 @@ func TestCLI_DatabaseObjstore_PerTransport(t *testing.T) {
 			if err != nil {
 				t.Fatalf("[%s] database create --backend objstore: %v\noutput: %s", proto.name, err, out)
 			}
-			prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, dbDir)
+			storeDir := objstoreAdoptedStoreDir(dbDir, dbName)
+			prefixDir := objstoreDatabasePrefixDir(t, node.dataDir, storeDir)
 
 			key, value := "k-"+proto.name, "v-"+proto.name
 			if out, err = runQRDB(t, node.cli, conn, "--database", dbName, "kv", "put", key, value); err != nil {
@@ -211,9 +213,7 @@ func TestCLI_DatabaseObjstore_PerTransport(t *testing.T) {
 			if objects := objstoreObjectsUnder(t, prefixDir); len(objects) != 0 {
 				t.Fatalf("[%s] objects under the dropped database's prefix: %v", proto.name, objects)
 			}
-			if _, err := os.Stat(filepath.Join(dbDir, "QRDB-OBJSTORE-INSTANCE")); !os.IsNotExist(err) {
-				t.Fatalf("[%s] instance marker after drop: stat err = %v, want it absent", proto.name, err)
-			}
+			assertAdoptedStoreDropped(t, dbDir, storeDir)
 		})
 	}
 }
@@ -382,6 +382,28 @@ func objstoreDatabasePrefixDir(t *testing.T, nodeDataDir, dbDir string) string {
 	return filepath.Join(nodeDataDir, "objstore", "db-"+instance)
 }
 
+// objstoreAdoptedStoreDir returns the directory a database named dbName
+// stores its data in when its create named root, an explicit data directory
+// that already existed: the node adopts root and makes the database's store
+// in its recorded entry qrdb-store-<dbName>, where the objstore opener
+// writes its instance marker (pkg/database/adopted_root.go).
+func objstoreAdoptedStoreDir(root, dbName string) string {
+	return filepath.Join(root, "qrdb-store-"+dbName)
+}
+
+// assertAdoptedStoreDropped fails t unless the drop removed the database's
+// store entry storeDir -- with the instance marker in it -- and left the
+// adopted root, which was not the database's, in place.
+func assertAdoptedStoreDropped(t *testing.T, root, storeDir string) {
+	t.Helper()
+	if _, err := os.Stat(storeDir); !os.IsNotExist(err) {
+		t.Fatalf("store entry %s after drop: stat err = %v, want it absent", storeDir, err)
+	}
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		t.Fatalf("adopted root %s after drop: stat err = %v, want the directory kept", root, err)
+	}
+}
+
 // objstoreInstanceDirOf returns the data directory the node placed database
 // dbName in -- the directory under nodeDataDir holding its objstore instance
 // marker, with dbName in its path -- for a create that could not name one.
@@ -500,8 +522,8 @@ func TestDatabaseObjstore_RaftMode(t *testing.T) {
 		"--barrier-passphrase", "objstore-raft-database-barrier-passphrase")
 	// The owner opened the database's objstore store: it recorded the
 	// store's instance, the name of its bucket prefix.
-	if raw, err := os.ReadFile(filepath.Join(dbDir, "QRDB-OBJSTORE-INSTANCE")); err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		t.Fatalf("objstore instance marker on the owner: %q, err %v", raw, err)
+	if raw, err := os.ReadFile(filepath.Join(objstoreAdoptedStoreDir(dbDir, db), "QRDB-OBJSTORE-INSTANCE")); err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		t.Fatalf("objstore instance marker in the owner's adopted store entry: %q, err %v", raw, err)
 	}
 
 	var listing string
