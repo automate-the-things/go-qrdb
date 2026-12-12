@@ -101,3 +101,11 @@ type TenantBarrierRekeyStartRequest = pb.TenantBarrierRekeyStartRequest
 
 // TenantBarrierOfficerRevokeRequest is the protobuf holder revocation request.
 type TenantBarrierOfficerRevokeRequest = pb.TenantBarrierOfficerRevokeRequest
+
+// TenantBarrierRecoveryGenerateRequest is the protobuf request that splits a
+// recovery key over a tenant barrier's recovery holders. The recovery holder
+// verbs reuse the tenant holder messages above.
+type TenantBarrierRecoveryGenerateRequest = pb.TenantBarrierRecoveryGenerateRequest
+
+// BarrierRecoveryKeysResponse is the protobuf recovery key generation result.
+type BarrierRecoveryKeysResponse = pb.BarrierRecoveryKeysResponse
