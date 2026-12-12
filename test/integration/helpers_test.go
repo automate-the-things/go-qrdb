@@ -3101,6 +3101,25 @@ func iraftAPIPost(t *testing.T, client *http.Client, rawURL string, body interfa
 	return respBody, resp.StatusCode
 }
 
+// iraftCreateDatabase posts a database create and posts it again while the
+// cluster answers 503 FEATURE_NOT_ACTIVE, until timeout. A fresh cluster
+// activates its features one at a time after it reports healthy, and an
+// IsolationRaft tenant's database waits for strict-isolation, which comes
+// late in that order. The refusal happens before anything is created, so
+// posting again is safe; any other answer is returned at once.
+func iraftCreateDatabase(t *testing.T, client *http.Client, rawURL string, body interface{}, timeout time.Duration) ([]byte, int) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		respBody, status := iraftAPIPost(t, client, rawURL, body)
+		notActive := status == http.StatusServiceUnavailable && bytes.Contains(respBody, []byte(`"FEATURE_NOT_ACTIVE"`))
+		if !notActive || time.Now().After(deadline) {
+			return respBody, status
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // createRaftTenant creates an IsolationRaft tenant with barrier_auto_unseal
 // through the real tenant-onboarding API (POST /v1/tenants), which now
 // requires every tenant's first admin -- admin_username plus admin_csr_pem

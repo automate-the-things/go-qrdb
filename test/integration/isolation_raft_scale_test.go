@@ -211,13 +211,13 @@ func TestIsolationRaft_Scale_Foundation(t *testing.T) {
 	// scale-up assertions (design §G step 3) will scale from.
 	// ---------------------------------------------------------------------
 	t.Logf("creating database %q as tenant %q (IsolationRaft, RF=1)", scaleFoundationDBName, scaleFoundationTenantID)
-	dbBody, dbStatus := iraftAPIPost(t, tenantClient,
+	dbBody, dbStatus := iraftCreateDatabase(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name":     scaleFoundationDBName,
 			"backend":  "pebble",
 			"replicas": 1,
-		},
+		}, time.Minute,
 	)
 	if dbStatus != http.StatusCreated && dbStatus != http.StatusOK {
 		t.Fatalf("create database: status %d, body: %s", dbStatus, dbBody)
@@ -788,11 +788,11 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 	// Create RF=1, write a small key set, then scale up to 3 -- exercising
 	// the join=true bootstrap path this feature fixes.
 	// ---------------------------------------------------------------------
-	dbBody, dbStatus := iraftAPIPost(t, tenantClient,
+	dbBody, dbStatus := iraftCreateDatabase(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name": restartSurvivalDBName, "backend": "pebble", "replicas": 1,
-		})
+		}, time.Minute)
 	if dbStatus != http.StatusCreated && dbStatus != http.StatusOK {
 		t.Fatalf("create database: status %d, body: %s", dbStatus, dbBody)
 	}

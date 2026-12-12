@@ -288,13 +288,13 @@ func TestIsolationRaft_EndToEnd(t *testing.T) {
 	tenantClient := mtlsHTTPClientFromFiles(t, ca, tenantCertPath, tenantKeyPath, 15*time.Second)
 
 	t.Logf("creating database %q as tenant %q (IsolationRaft, RF=3)", iraftDBName, iraftTenantID)
-	dbBody, dbStatus := iraftAPIPost(t, tenantClient,
+	dbBody, dbStatus := iraftCreateDatabase(t, tenantClient,
 		fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 		map[string]interface{}{
 			"name":     iraftDBName,
 			"backend":  "pebble",
 			"replicas": 3,
-		},
+		}, time.Minute,
 	)
 	if dbStatus != http.StatusCreated && dbStatus != http.StatusOK {
 		t.Fatalf("create database: status %d, body: %s", dbStatus, dbBody)
