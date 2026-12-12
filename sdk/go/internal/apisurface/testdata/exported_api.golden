@@ -9348,6 +9348,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.Metadata	field ma
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.RevokedAt	field *time.Time `json:"revoked_at,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.TenantID	field string `json:"tenant_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry.UserID	field string `json:"user_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrAuthorizationDenied	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrEmbeddedOnly	var error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ErrorResponse.Code	field string `json:"code,omitempty"`
