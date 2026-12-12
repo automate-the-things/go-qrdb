@@ -1,0 +1,481 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build integration
+
+package integration_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// Key file names inside each node's --backup-key-dir.
+const (
+	tenantBundleSigningKeyFile = "sign.key"
+	tenantBundleTrustFile      = "exporter.pub"
+)
+
+// TestTenantExportImport_CLI moves tenants between two deployments through
+// the CLI: node A exports, node B imports. A signs its bundles and trusts
+// nobody; B trusts A's public key. On B, a tampered bundle and a bundle B
+// signed itself are refused and leave nothing behind, then the good bundle
+// imports, on each isolation rung: prefix on a multi-protocol node, and
+// barrier, volume and raft on a volume-pool node. The imported tenant is
+// exported again from B and every database's key-value pairs are compared
+// with A's bundle.
+func TestTenantExportImport_CLI(t *testing.T) {
+	t.Parallel()
+
+	aSigner := generateTenantBundleSigner(t)
+	bSigner := generateTenantBundleSigner(t)
+
+	// Both deployments hold the same 32-byte KEK file, so B unwraps the
+	// bundle key A wrapped.
+	aDir := t.TempDir()
+	keyRef := writeIntegrationKeyFile(t, aDir, 7)
+	writeTenantBundleKeyFile(t, aDir, tenantBundleSigningKeyFile, aSigner.MarshalSigningKey())
+
+	bDir := t.TempDir()
+	if got := writeIntegrationKeyFile(t, bDir, 7); got != keyRef {
+		t.Fatalf("key file name on B = %q, want %q", got, keyRef)
+	}
+	writeTenantBundleKeyFile(t, bDir, tenantBundleSigningKeyFile, bSigner.MarshalSigningKey())
+	writeTenantBundleKeyFile(t, bDir, tenantBundleTrustFile, aSigner.PublicKey())
+
+	bArgs := []string{
+		"--backup-key-dir", bDir,
+		"--tenant-bundle-signing-key", tenantBundleSigningKeyFile,
+		"--tenant-bundle-trust", tenantBundleTrustFile,
+	}
+	nodeA := startMultiProtocolNodeWithArgs(t, "mvcc",
+		"--backup-key-dir", aDir,
+		"--tenant-bundle-signing-key", tenantBundleSigningKeyFile)
+	nodeB := startMultiProtocolNodeWithArgs(t, "mvcc", bArgs...)
+	poolB := startTenantEntitlementNodeWithArgs(t, nil, bArgs...)
+
+	x := &tenantTransfer{
+		a:        nodeA,
+		keyRef:   keyRef,
+		aPub:     aSigner.PublicKey(),
+		bPub:     bSigner.PublicKey(),
+		bSigned:  newTenantBundleService(t, bDir, bSigner, nil),
+		verifier: newTenantBundleService(t, aDir, nil, [][]byte{aSigner.PublicKey(), bSigner.PublicKey()}),
+	}
+
+	for i, rc := range []struct {
+		rung string
+		node *multiProtoNode
+	}{
+		{"prefix", nodeB},
+		{"barrier", poolB},
+		{"volume", poolB},
+		{"raft", poolB},
+	} {
+		// Each rung drives a different CLI transport.
+		proto := multiProtocols[i%len(multiProtocols)]
+		t.Run(rc.rung, func(t *testing.T) {
+			x.testRung(t, rc.node, proto, rc.rung)
+		})
+	}
+}
+
+// tenantTransfer is the state TestTenantExportImport_CLI's rungs share.
+type tenantTransfer struct {
+	a      *multiProtoNode
+	keyRef string
+	aPub   []byte
+	bPub   []byte
+	// bSigned exports in-process with B's signing key: a bundle B signed
+	// itself, which B's own trust set does not hold.
+	bSigned *service.BackupService
+	// verifier opens bundles signed by A or B in-process, to read the
+	// key-value pairs each database carries.
+	verifier *service.BackupService
+}
+
+func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiProtocol, rung string) {
+	t.Helper()
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("%s-%d", rung, time.Now().UnixNano())
+	tenantID := "xfer-" + suffix
+
+	// On A: a prefix tenant with two databases holding known pairs.
+	createTenant(t, x.a, proto, tenantID, "Transfer "+rung, "prefix", false)
+	certPath, keyPath := provisionTenantIdentity(t, x.a, tenantID, "kv-user", dataPlanePermissions)
+	conn := tenantCLIArgsForProto(x.a, proto, certPath, keyPath)
+	pairs := map[string]map[string]string{
+		"orders-" + suffix: {"order-1": "widget", "order-2": "gadget"},
+		"ledger-" + suffix: {"entry-1": "credit 10"},
+	}
+	for db, kvs := range pairs {
+		if out, err := runQRDB(t, x.a.cli, conn, "database", "create", db, "--backend", "pebble"); err != nil {
+			t.Fatalf("[%s] database create %s on A: %v\noutput: %s", proto.name, db, err, out)
+		}
+		for k, v := range kvs {
+			if out, err := runQRDBRetryingUnavailable(t, x.a.cli, conn, "--database", db, "kv", "put", k, v); err != nil {
+				t.Fatalf("[%s] kv put %s into %s on A: %v\noutput: %s", proto.name, k, db, err, out)
+			}
+		}
+	}
+	wantDBs := make([]string, 0, len(pairs))
+	for db := range pairs {
+		wantDBs = append(wantDBs, db)
+	}
+	slices.Sort(wantDBs)
+
+	// Export from A.
+	work := t.TempDir()
+	bundlePath := filepath.Join(work, "tenant.bundle")
+	out, err := runCLIProto(t, x.a, proto, "backup", "export-tenant",
+		"--tenant", tenantID, "--output", bundlePath, "--encryption-key-file", x.keyRef)
+	if err != nil {
+		t.Fatalf("[%s] export-tenant on A: %v\noutput: %s", proto.name, err, out)
+	}
+	if got := exportedDatabases(out); !slices.Equal(got, wantDBs) {
+		t.Fatalf("[%s] export-tenant databases = %v, want %v\noutput: %s", proto.name, got, wantDBs, out)
+	}
+	aBundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatalf("read A's bundle: %v", err)
+	}
+	decoded, err := service.DecodeTenantBundle(aBundle)
+	if err != nil {
+		t.Fatalf("DecodeTenantBundle(A's bundle): %v", err)
+	}
+	if decoded.TenantID != tenantID || !bytes.Equal(decoded.SignerPublicKey, x.aPub) {
+		t.Fatalf("A's bundle: tenant %q, signed by A = %v; want tenant %q signed by A",
+			decoded.TenantID, bytes.Equal(decoded.SignerPublicKey, x.aPub), tenantID)
+	}
+
+	// On B, first a tampered bundle: its last byte, inside the last
+	// database's ciphertext, is flipped.
+	tampered := append([]byte(nil), aBundle...)
+	tampered[len(tampered)-1] ^= 0x01
+	tamperedPath := filepath.Join(work, "tampered.bundle")
+	writeBundleFile(t, tamperedPath, tampered)
+	out, err = importTenantCLI(t, b, proto, tamperedPath, rung)
+	if err == nil {
+		t.Fatalf("[%s] import of a tampered bundle succeeded\noutput: %s", proto.name, out)
+	}
+	if strings.Contains(out, service.TenantBundleUntrustedSigner) {
+		t.Fatalf("[%s] tampered bundle refused as untrusted; A is trusted, the refusal must be the tampering\noutput: %s", proto.name, out)
+	}
+	assertTenantAbsent(t, b, proto, tenantID, "after the tampered bundle")
+
+	// Then a bundle B signed itself, for the same tenant: B's trust set
+	// holds only A.
+	selfSigned, err := x.bSigned.ExportTenant(ctx, &tenantBundleMemSource{
+		tenantID: tenantID,
+		dbs:      map[string][]byte{"orders-" + suffix: []byte("self-signed")},
+	}, service.ExportTenantOptions{
+		TenantID:   tenantID,
+		TenantName: "Transfer " + rung,
+		Isolation:  tenant.IsolationPrefix,
+		KeyRef:     x.keyRef,
+	})
+	if err != nil {
+		t.Fatalf("export a B-signed bundle in-process: %v", err)
+	}
+	selfSignedPath := filepath.Join(work, "self-signed.bundle")
+	writeBundleFile(t, selfSignedPath, selfSigned.Bundle)
+	out, err = importTenantCLI(t, b, proto, selfSignedPath, rung)
+	if err == nil {
+		t.Fatalf("[%s] import of a B-signed bundle succeeded\noutput: %s", proto.name, out)
+	}
+	if !strings.Contains(out, "not in the trust set") {
+		t.Fatalf("[%s] B-signed bundle: want a %q refusal\noutput: %s", proto.name, "not in the trust set", out)
+	}
+	assertTenantAbsent(t, b, proto, tenantID, "after the B-signed bundle")
+
+	// Then the good bundle imports on the rung.
+	out, err = importTenantCLI(t, b, proto, bundlePath, rung, "--output", "json")
+	if err != nil {
+		t.Fatalf("[%s] import-tenant on B (isolation %s): %v\noutput: %s", proto.name, rung, err, out)
+	}
+	var imported struct {
+		TenantID  string   `json:"tenant_id"`
+		Isolation string   `json:"isolation"`
+		Databases []string `json:"databases"`
+	}
+	if err := json.Unmarshal([]byte(out), &imported); err != nil {
+		t.Fatalf("[%s] import-tenant JSON: %v\noutput: %s", proto.name, err, out)
+	}
+	if imported.TenantID != tenantID || !strings.EqualFold(imported.Isolation, rung) || !slices.Equal(imported.Databases, wantDBs) {
+		t.Fatalf("[%s] import-tenant = tenant %q isolation %q databases %v; want %q %q %v",
+			proto.name, imported.TenantID, imported.Isolation, imported.Databases, tenantID, rung, wantDBs)
+	}
+
+	// Content: re-export the tenant from B and compare each database's
+	// pairs with A's bundle.
+	reexportPath := filepath.Join(work, "reexport.bundle")
+	out, err = runCLIProto(t, b, proto, "backup", "export-tenant",
+		"--tenant", tenantID, "--output", reexportPath, "--encryption-key-file", x.keyRef)
+	if err != nil {
+		t.Fatalf("[%s] export-tenant on B: %v\noutput: %s", proto.name, err, out)
+	}
+	bBundle, err := os.ReadFile(reexportPath)
+	if err != nil {
+		t.Fatalf("read B's bundle: %v", err)
+	}
+	reDecoded, err := service.DecodeTenantBundle(bBundle)
+	if err != nil {
+		t.Fatalf("DecodeTenantBundle(B's bundle): %v", err)
+	}
+	if reDecoded.TenantID != tenantID || !bytes.Equal(reDecoded.SignerPublicKey, x.bPub) {
+		t.Fatalf("B's bundle: tenant %q, signed by B = %v; want tenant %q signed by B",
+			reDecoded.TenantID, bytes.Equal(reDecoded.SignerPublicKey, x.bPub), tenantID)
+	}
+
+	aPairs := x.openBundle(t, aBundle)
+	bPairs := x.openBundle(t, bBundle)
+	if got := sortedKeys(aPairs); !slices.Equal(got, wantDBs) {
+		t.Fatalf("A's bundle databases = %v, want %v", got, wantDBs)
+	}
+	if got := sortedKeys(bPairs); !slices.Equal(got, wantDBs) {
+		t.Fatalf("B's re-export databases = %v, want %v", got, wantDBs)
+	}
+	for _, db := range wantDBs {
+		// The comparison is not vacuous: A's bundle carries every pair put.
+		for k, v := range pairs[db] {
+			if !snapshotHolds(aPairs[db], k, v) {
+				t.Fatalf("A's bundle database %s does not carry the pair put under %q", db, k)
+			}
+		}
+		if len(aPairs[db]) != len(bPairs[db]) {
+			t.Fatalf("database %s: A's bundle has %d pairs, B's re-export %d", db, len(aPairs[db]), len(bPairs[db]))
+		}
+		for i := range aPairs[db] {
+			if !bytes.Equal(aPairs[db][i].key, bPairs[db][i].key) || !bytes.Equal(aPairs[db][i].value, bPairs[db][i].value) {
+				t.Fatalf("database %s: pair %d differs between A's bundle and B's re-export (key %q vs %q)",
+					db, i, aPairs[db][i].key, bPairs[db][i].key)
+			}
+		}
+	}
+}
+
+// openBundle opens a bundle in-process and returns each database's pairs.
+func (x *tenantTransfer) openBundle(t *testing.T, bundle []byte) map[string][]tenantSnapshotPair {
+	t.Helper()
+	rec := &tenantBundleRecorder{dbs: map[string][]byte{}}
+	if _, err := x.verifier.ImportTenant(context.Background(), rec, service.ImportTenantOptions{
+		Bundle:    bundle,
+		Isolation: tenant.IsolationPrefix,
+	}); err != nil {
+		t.Fatalf("open bundle in-process: %v", err)
+	}
+	out := make(map[string][]tenantSnapshotPair, len(rec.dbs))
+	for db, snap := range rec.dbs {
+		out[db] = decodeTenantSnapshotPairs(t, db, snap)
+	}
+	return out
+}
+
+// importTenantCLI runs backup import-tenant on node over proto. A raft
+// rung starts the tenant's shard, so the request gets the tenant create's
+// response bound rather than the harness's default timeout.
+func importTenantCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, bundlePath, rung string, extra ...string) (string, error) {
+	t.Helper()
+	args := append(append([]string{}, node.cliArgsFor(proto)...), extra...)
+	args = append(args, "backup", "import-tenant", "--input", bundlePath, "--isolation", rung,
+		"--timeout", tenantCreateResponseBound.String())
+	return runCLIWithin(t, tenantCreateResponseBound+cliWaitDelay, node.cli, args...)
+}
+
+// assertTenantAbsent fails when node lists tenantID: a refused import
+// must leave nothing behind.
+func assertTenantAbsent(t *testing.T, node *multiProtoNode, proto multiProtocol, tenantID, when string) {
+	t.Helper()
+	out, err := runCLIProto(t, node, proto, "tenant", "list")
+	if err != nil {
+		t.Fatalf("[%s] tenant list %s: %v\noutput: %s", proto.name, when, err, out)
+	}
+	if strings.Contains(out, tenantID) {
+		t.Fatalf("[%s] tenant %s exists on B %s; a refused import must leave nothing behind\noutput: %s", proto.name, tenantID, when, out)
+	}
+}
+
+// exportedDatabases reads the "Databases:" line of export-tenant's table
+// output.
+func exportedDatabases(out string) []string {
+	for line := range strings.Lines(out) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Databases:")
+		if !ok {
+			continue
+		}
+		var dbs []string
+		for name := range strings.SplitSeq(rest, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				dbs = append(dbs, name)
+			}
+		}
+		return dbs
+	}
+	return nil
+}
+
+func generateTenantBundleSigner(t *testing.T) *service.TenantBundleSigner {
+	t.Helper()
+	s, err := service.GenerateTenantBundleSigner()
+	if err != nil {
+		t.Fatalf("GenerateTenantBundleSigner: %v", err)
+	}
+	return s
+}
+
+func writeTenantBundleKeyFile(t *testing.T, dir, name string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		t.Fatalf("write key file %s: %v", name, err)
+	}
+}
+
+func writeBundleFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write bundle %s: %v", filepath.Base(path), err)
+	}
+}
+
+// newTenantBundleService is an in-process BackupService over keyDir with
+// the given signer and trust set.
+func newTenantBundleService(t *testing.T, keyDir string, signer *service.TenantBundleSigner, trusted [][]byte) *service.BackupService {
+	t.Helper()
+	svc, err := service.NewBackupService(nil, service.WithKeyDir(keyDir), service.WithTenantBundleSigning(signer, trusted))
+	if err != nil {
+		t.Fatalf("NewBackupService: %v", err)
+	}
+	bs, ok := svc.(*service.BackupService)
+	if !ok {
+		t.Fatalf("NewBackupService returned %T, want *service.BackupService", svc)
+	}
+	return bs
+}
+
+// tenantBundleMemSource is an in-memory service.TenantDatabaseSource.
+type tenantBundleMemSource struct {
+	tenantID string
+	dbs      map[string][]byte
+}
+
+func (m *tenantBundleMemSource) ListTenantDatabases(_ context.Context, tenantID string) ([]string, error) {
+	if tenantID != m.tenantID {
+		return nil, nil
+	}
+	return sortedKeys(m.dbs), nil
+}
+
+func (m *tenantBundleMemSource) SnapshotTenantDatabase(_ context.Context, _, database string) ([]byte, error) {
+	return m.dbs[database], nil
+}
+
+// tenantBundleRecorder is a service.TenantImportTarget that keeps each
+// database's snapshot.
+type tenantBundleRecorder struct {
+	dbs map[string][]byte
+}
+
+func (r *tenantBundleRecorder) CreateImportedTenant(context.Context, string, string, tenant.IsolationType) error {
+	return nil
+}
+
+func (r *tenantBundleRecorder) RestoreTenantDatabase(_ context.Context, _, database string, data []byte) error {
+	r.dbs[database] = append([]byte(nil), data...)
+	return nil
+}
+
+func (r *tenantBundleRecorder) DeleteImportedTenant(context.Context, string) error { return nil }
+
+type tenantSnapshotPair struct {
+	key, value []byte
+}
+
+// decodeTenantSnapshotPairs reads a tenant database snapshot: a version
+// byte, a length-prefixed JSON header, a big-endian uint64 pair count,
+// then each pair's length-prefixed key and value (uint32 big-endian
+// lengths), in the backend's key order.
+func decodeTenantSnapshotPairs(t *testing.T, db string, data []byte) []tenantSnapshotPair {
+	t.Helper()
+	fail := func(what string) {
+		t.Helper()
+		t.Fatalf("database %s snapshot: %s", db, what)
+	}
+	if len(data) < 1 {
+		fail("empty")
+	}
+	rest := data[1:]
+	next := func() []byte {
+		t.Helper()
+		if len(rest) < 4 {
+			fail("truncated length")
+		}
+		n := binary.BigEndian.Uint32(rest)
+		if uint64(len(rest)-4) < uint64(n) {
+			fail("truncated field")
+		}
+		field := rest[4 : 4+n]
+		rest = rest[4+n:]
+		return field
+	}
+	_ = next() // header
+	if len(rest) < 8 {
+		fail("truncated count")
+	}
+	count := binary.BigEndian.Uint64(rest)
+	rest = rest[8:]
+	pairs := make([]tenantSnapshotPair, 0, min(count, 1024))
+	for range count {
+		k := next()
+		v := next()
+		pairs = append(pairs, tenantSnapshotPair{key: k, value: v})
+	}
+	if len(rest) != 0 {
+		fail("trailing bytes")
+	}
+	return pairs
+}
+
+// snapshotHolds reports whether a pair whose key ends in key carries
+// value: the backend's stored key may carry the tenant's prefix and the
+// stored value the database's encoding around it.
+func snapshotHolds(pairs []tenantSnapshotPair, key, value string) bool {
+	for _, p := range pairs {
+		if bytes.HasSuffix(p.key, []byte(key)) && bytes.Contains(p.value, []byte(value)) {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
