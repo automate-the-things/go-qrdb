@@ -605,6 +605,232 @@ func TestEtcd_WatchPut(t *testing.T) {
 	}
 }
 
+// nextWatchResponse returns the next response on ch, failing the test on a
+// timeout, a closed channel or a response carrying an error.
+func nextWatchResponse(t *testing.T, ch clientv3.WatchChan) clientv3.WatchResponse {
+	t.Helper()
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			t.Fatal("watch channel closed")
+		}
+		if err := resp.Err(); err != nil {
+			t.Fatalf("watch error: %v", err)
+		}
+		return resp
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for a watch response")
+	}
+	return clientv3.WatchResponse{}
+}
+
+// watchEventKeys renders events as "PUT key" / "DELETE key" for comparison.
+func watchEventKeys(events []*clientv3.Event) []string {
+	out := make([]string, 0, len(events))
+	for _, ev := range events {
+		out = append(out, fmt.Sprintf("%s %s", ev.Type, ev.Kv.Key))
+	}
+	return out
+}
+
+// TestEtcd_WatchRangePrevKv watches [key, range_end) with prev_kv: keys
+// outside the range are not delivered, and an update and a delete carry the
+// previous value.
+func TestEtcd_WatchRangePrevKv(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if _, err := cli.Put(ctx, "/range/b", "old"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	watchCh := cli.Watch(ctx, "/range/b", clientv3.WithRange("/range/d"), clientv3.WithPrevKV(), clientv3.WithCreatedNotify())
+	if resp := nextWatchResponse(t, watchCh); !resp.Created {
+		t.Fatalf("first response not created: %+v", resp)
+	}
+
+	for _, kv := range [][2]string{{"/range/a", "1"}, {"/range/b", "new"}, {"/range/d", "1"}, {"/range/c", "1"}, {"/range/e", "1"}} {
+		if _, err := cli.Put(ctx, kv[0], kv[1]); err != nil {
+			t.Fatalf("Put %s: %v", kv[0], err)
+		}
+	}
+	if _, err := cli.Delete(ctx, "/range/c"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	var events []*clientv3.Event
+	for len(events) < 3 {
+		events = append(events, nextWatchResponse(t, watchCh).Events...)
+	}
+	want := []string{"PUT /range/b", "PUT /range/c", "DELETE /range/c"}
+	if got := watchEventKeys(events); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("range [/range/b, /range/d) events = %v, want %v", got, want)
+	}
+	if events[0].PrevKv == nil || string(events[0].PrevKv.Value) != "old" {
+		t.Fatalf("update prev_kv = %v, want value old", events[0].PrevKv)
+	}
+	if events[1].PrevKv != nil {
+		t.Fatalf("create prev_kv = %v, want none", events[1].PrevKv)
+	}
+	if events[2].PrevKv == nil || string(events[2].PrevKv.Value) != "1" {
+		t.Fatalf("delete prev_kv = %v, want value 1", events[2].PrevKv)
+	}
+}
+
+// TestEtcd_WatchReplayOrder replays from a start revision: every response
+// carries all the events of one revision, in revision order, so a
+// transaction written at one revision arrives in one response, and the
+// watch then carries on live.
+func TestEtcd_WatchReplayOrder(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	before, err := cli.Get(ctx, "/replay/")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	txn, err := cli.Txn(ctx).Then(
+		clientv3.OpPut("/replay/a", "1"),
+		clientv3.OpPut("/replay/b", "1"),
+		clientv3.OpPut("/replay/c", "1"),
+	).Commit()
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	put, err := cli.Put(ctx, "/replay/a", "2")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if txn.Header.Revision <= before.Header.Revision {
+		t.Fatalf("transaction revision %d not past %d", txn.Header.Revision, before.Header.Revision)
+	}
+	startRev := before.Header.Revision + 1
+
+	watchCh := cli.Watch(ctx, "/replay/", clientv3.WithPrefix(), clientv3.WithRev(startRev))
+
+	// Every replayed response carries the events of exactly one revision,
+	// all of them, in ascending revision order: a revision never spans two
+	// responses, so the transaction's puts arrive together when they share
+	// its revision.
+	var (
+		events  []*clientv3.Event
+		lastRev int64
+	)
+	for len(events) < 4 {
+		resp := nextWatchResponse(t, watchCh)
+		if len(resp.Events) == 0 {
+			t.Fatalf("replayed response without events: %+v", resp)
+		}
+		rev := resp.Events[0].Kv.ModRevision
+		if rev <= lastRev {
+			t.Fatalf("revision %d after revision %d: a revision split over responses, or out of order", rev, lastRev)
+		}
+		for _, ev := range resp.Events {
+			if ev.Kv.ModRevision != rev {
+				t.Fatalf("one response carries revisions %d and %d: %v", rev, ev.Kv.ModRevision, watchEventKeys(resp.Events))
+			}
+		}
+		lastRev = rev
+		events = append(events, resp.Events...)
+	}
+	if got, want := watchEventKeys(events), []string{"PUT /replay/a", "PUT /replay/b", "PUT /replay/c", "PUT /replay/a"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("replayed events = %v, want %v", got, want)
+	}
+	if string(events[3].Kv.Value) != "2" || lastRev != put.Header.Revision {
+		t.Fatalf("last replayed event = %s at %d, want value 2 at %d", events[3].Kv.Value, lastRev, put.Header.Revision)
+	}
+
+	if _, err := cli.Put(ctx, "/replay/z", "live"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	live := nextWatchResponse(t, watchCh)
+	if len(live.Events) != 1 || string(live.Events[0].Kv.Key) != "/replay/z" {
+		t.Fatalf("live response = %v, want PUT /replay/z", watchEventKeys(live.Events))
+	}
+}
+
+// TestEtcd_WatchFilters drops puts with the NOPUT filter and deletes with
+// the NODELETE filter.
+func TestEtcd_WatchFilters(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	noPut := cli.Watch(ctx, "/filter/", clientv3.WithPrefix(), clientv3.WithFilterPut(), clientv3.WithCreatedNotify())
+	noDelete := cli.Watch(ctx, "/filter/", clientv3.WithPrefix(), clientv3.WithFilterDelete(), clientv3.WithCreatedNotify())
+	for _, ch := range []clientv3.WatchChan{noPut, noDelete} {
+		if resp := nextWatchResponse(t, ch); !resp.Created {
+			t.Fatalf("first response not created: %+v", resp)
+		}
+	}
+
+	if _, err := cli.Put(ctx, "/filter/k", "v"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := cli.Delete(ctx, "/filter/k"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	// A last put marks the end for the NODELETE watch.
+	if _, err := cli.Put(ctx, "/filter/end", "v"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	if got := watchEventKeys(nextWatchResponse(t, noPut).Events); fmt.Sprint(got) != fmt.Sprint([]string{"DELETE /filter/k"}) {
+		t.Fatalf("NOPUT watch delivered %v, want only the delete", got)
+	}
+	var got []string
+	for len(got) < 2 {
+		got = append(got, watchEventKeys(nextWatchResponse(t, noDelete).Events)...)
+	}
+	if want := []string{"PUT /filter/k", "PUT /filter/end"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("NODELETE watch delivered %v, want %v", got, want)
+	}
+}
+
+// TestEtcd_WatchCompacted cancels a watch whose start revision was
+// compacted away, with the compaction revision, which the client reports as
+// ErrCompacted.
+func TestEtcd_WatchCompacted(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var first, last int64
+	for i := range 4 {
+		resp, err := cli.Put(ctx, "/compacted/k", fmt.Sprintf("v%d", i))
+		if err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if i == 0 {
+			first = resp.Header.Revision
+		}
+		last = resp.Header.Revision
+	}
+	if _, err := cli.Compact(ctx, last); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	select {
+	case resp, ok := <-cli.Watch(ctx, "/compacted/k", clientv3.WithRev(first)):
+		if !ok {
+			t.Fatal("watch channel closed without a response")
+		}
+		if !errors.Is(resp.Err(), rpctypes.ErrCompacted) {
+			t.Fatalf("watch error = %v, want %v", resp.Err(), rpctypes.ErrCompacted)
+		}
+		if !resp.Canceled || resp.CompactRevision < first {
+			t.Fatalf("response canceled=%v compact_revision=%d, want canceled at or above %d", resp.Canceled, resp.CompactRevision, first)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the compacted cancel")
+	}
+}
+
 func TestEtcd_MemberList(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
