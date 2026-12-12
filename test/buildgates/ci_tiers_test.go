@@ -157,7 +157,12 @@ const (
 	// changesJob alone and tests preflight's verdict `run`, where
 	// codeTierImageJob ran (it waited 13 minutes for an
 	// image it never loaded).
-	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run'"
+	// ci-template v1.86.0: it also skips a pull request under the merge queue
+	// that touches neither the web nor the sdkts component (preflight's
+	// components, ",all," on every other run).
+	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && " +
+		"(contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || " +
+		"contains(needs.preflight.outputs.components, ',all,'))"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
@@ -267,10 +272,29 @@ const (
 // failure-issue (ci-template v1.81) needs every job, CI Gate included, and
 // only reports a failed schedule run as an issue; it gates nothing, and a
 // job that needs ci-gate cannot be in ci-gate's needs.
+//
+// ci-template v1.86.0: queue-sweep cancels a merge_group run's superseded
+// group runs and checks nothing; affected-audit judges the day's
+// selections on the nightly schedule, not this run.
 var outsideGate = map[string]string{
 	"deps-bump-dispatch": depsBumpDispatchIf,
 	failureIssueJob:      failureIssueIf,
+	queueSweepJob:        queueSweepIf,
+	affectedAuditJob:     affectedAuditIf,
 }
+
+// queueSweepJob and affectedAuditJob are ci-template v1.86.0's jobs outside
+// the gate; queueSweepIf and affectedAuditIf are their `if:`s: the
+// merge_group event alone, and the schedule event alone under the merge
+// queue. Neither ever runs on a pull request.
+const (
+	queueSweepJob    = "queue-sweep"
+	affectedAuditJob = "affected-audit"
+	queueSweepIf     = "${{ github.event_name == 'merge_group' }}"
+	affectedAuditIf  = "${{ !cancelled() && github.event_name == 'schedule' && needs.preflight.result == 'success' && " +
+		"needs.preflight.outputs.verdict == 'run' && vars.CI_MERGE_QUEUE == 'true' && " +
+		"(needs.coverage.result == 'success' || needs.coverage.result == 'failure') }}"
+)
 
 // scheduleAllowed names the workflows allowed a `schedule:`. ci.yml carries
 // ci-template v1.27.0's cron, nightly here (ciSchedule), the one scheduler under ruling 135,

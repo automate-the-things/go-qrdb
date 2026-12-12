@@ -18,6 +18,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sync"
@@ -32,6 +33,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -178,10 +181,72 @@ func TestStartFeatureGate_DegradesWhenLeaseIsUnavailable(t *testing.T) {
 
 	closer, advertising, err := startFeatureGate(context.Background(), g, svc, nil, nil)
 	require.NoError(t, err)
+	assert.Same(t, g, closer, "the closer does not close the admission gate")
 	assert.False(t, advertising, "a node without self-advertisement reports it does not advertise")
 	require.NoError(t, closer.Close())
 	assert.False(t, g.Activated(featuregate.GuardedWrites),
-		"a degraded gate never started, so it tracks no activation locally")
+		"an admission-only gate tracks no activation locally")
+}
+
+// TestStartFeatureGate_LeaselessNodeAdmitsAnAnnouncedMember covers a system
+// shard add on a state machine without leases: the joiner's unleased record
+// announces its release, and the gate admits it.
+func TestStartFeatureGate_LeaselessNodeAdmitsAnAnnouncedMember(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	joiner, err := json.Marshal(cluster.Member{NodeID: 2, Address: "127.0.0.1:63101", Features: featuregate.SupportedNames(), ReleaseVersion: "0.59.0-alpha"})
+	require.NoError(t, err)
+	store := map[string][]byte{featuregate.AdvertisementPrefix + "2": joiner}
+	svc := gateServices(store)
+	svc.Lease = &leaseUnsupportedServicer{}
+	g := soloGate(t)
+	t.Cleanup(func() { _ = g.Close() })
+
+	closer, _, err := startFeatureGate(context.Background(), g, svc, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closer.Close() })
+	_, err = g.AdmitReplicaAt(shard.ShardKV, "127.0.0.1:63101")
+	require.NoError(t, err)
+	_, err = g.AdmitReplicaAt(shard.ShardKV, "127.0.0.1:63102")
+	var unannounced *featuregate.UnannouncedCandidateError
+	require.ErrorAs(t, err, &unannounced)
+}
+
+// TestStartFeatureGate_LeaselessNodeEnforcesTheReleaseGap: a node on a
+// state machine without leases ("memory", "disk") boots without the
+// advertisement, but not without the release check: restarted across a
+// release gap it is refused, and on an adjacent release its release is
+// recorded.
+func TestStartFeatureGate_LeaselessNodeEnforcesTheReleaseGap(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
+	for name, tc := range map[string]struct {
+		last    string
+		refused bool
+	}{
+		"release gap":      {last: "0.58.0-alpha", refused: true},
+		"adjacent release": {last: "0.59.0-alpha"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := map[string][]byte{featuregate.ReleasePrefix + "1/" + tc.last: []byte("127.0.0.1:63100")}
+			svc := gateServices(store)
+			svc.Lease = &leaseUnsupportedServicer{}
+			g := soloGate(t)
+			t.Cleanup(func() { _ = g.Close() })
+
+			closer, _, err := startFeatureGate(context.Background(), g, svc, nil, nil)
+			_, recorded := store[featuregate.ReleasePrefix+"1/0.60.0-alpha"]
+			if tc.refused {
+				var gap *release.GapError
+				require.ErrorAs(t, err, &gap)
+				assert.Nil(t, closer)
+				require.ErrorAs(t, g.Refusal(), &gap)
+				assert.False(t, recorded, "a refused binary records no release")
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, closer.Close())
+			assert.True(t, recorded, "the leaseless node records its release")
+		})
+	}
 }
 
 // countingCloser counts withdrawals and fails each one with err.
@@ -335,4 +400,54 @@ func TestClientStartFeatureGate_FailsWhenItsContextEndsMidStart(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, adv)
 	assert.False(t, g.Activated(featuregate.GuardedWrites), "the gate started although its start failed")
+}
+
+// TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature proves owner
+// decision QR-4c Q6: a standalone node's start commits every feature this
+// build supports to its data directory's ledger, and is idempotent across
+// restarts.
+func TestCheckFeatureLedger_StandaloneRecordsEverySupportedFeature(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, checkFeatureLedger(dir, true))
+	got, err := featuregate.ReadLedger(dir)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, featuregate.Supported(), got)
+
+	require.NoError(t, checkFeatureLedger(dir, true), "a restart on the same build starts")
+	again, err := featuregate.ReadLedger(dir)
+	require.NoError(t, err)
+	assert.Equal(t, got, again)
+}
+
+// TestCheckFeatureLedger_ClusteredNodeRecordsNothing proves a clustered node
+// leaves the ledger to its gate: nothing is committed before the cluster
+// decides an activation.
+func TestCheckFeatureLedger_ClusteredNodeRecordsNothing(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, checkFeatureLedger(dir, false))
+	got, err := featuregate.ReadLedger(dir)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+// TestCheckFeatureLedger_OlderBinaryRefusesAStandaloneDataDir proves the
+// standalone downgrade refusal: a data directory whose ledger commits a
+// feature this binary lacks (as a newer standalone build leaves it) is
+// refused with the typed error naming the feature, standalone or clustered,
+// and the ledger is left as it was.
+func TestCheckFeatureLedger_OlderBinaryRefusesAStandaloneDataDir(t *testing.T) {
+	const newer feature.Feature = "feature-of-a-newer-release"
+	for _, standalone := range []bool{true, false} {
+		dir := t.TempDir()
+		require.NoError(t, featuregate.RecordCommitted(dir, newer))
+
+		err := checkFeatureLedger(dir, standalone)
+		var unsupported *featuregate.UnsupportedFeatureError
+		require.ErrorAs(t, err, &unsupported, "standalone=%v", standalone)
+		assert.Equal(t, newer, unsupported.Feature)
+
+		got, rerr := featuregate.ReadLedger(dir)
+		require.NoError(t, rerr)
+		assert.Equal(t, []feature.Feature{newer}, got, "a refused start records nothing")
+	}
 }
