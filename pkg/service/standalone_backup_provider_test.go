@@ -3,15 +3,25 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 )
@@ -1249,5 +1259,1035 @@ func assertSameStore(t *testing.T, name string, want, got storage.Storage) {
 	w, g := dumpStore(t, want), dumpStore(t, got)
 	if fmt.Sprint(w) != fmt.Sprint(g) {
 		t.Fatalf("%s: restored %v, want %v", name, g, w)
+	}
+}
+
+// renamingShard is a shard whose WriteKeys renames lease ownership records.
+type renamingShard struct{ *memShardUnit }
+
+func (renamingShard) RenamesLeaseOwners() bool { return true }
+
+// TestStandaloneBackup_ShardSelectionCarriesLeaseOwners: a database
+// selection of a shard that renames lease ownership records reads and
+// restores the selected databases' records with them, so a restored lease
+// still belongs to its database (#1777); a shard that does not rename them
+// is never given them.
+func TestStandaloneBackup_ShardSelectionCarriesLeaseOwners(t *testing.T) {
+	src := StandaloneUnitSource{
+		Unit:           BackupUnit{Databases: []string{"sales"}},
+		DatabasePrefix: func(db string) [][]byte { return [][]byte{[]byte("t1/" + db + "/")} },
+	}
+	owner := []byte(LeaseOwnerKeyPrefix + "t1/sales/")
+	other := []byte(LeaseOwnerKeyPrefix + "t1/hr/")
+
+	src.Shard = renamingShard{&memShardUnit{}}
+	got := shardPrefixes(src)
+	if !hasAnyKeyPrefix(append(bytes.Clone(owner), '7'), got) {
+		t.Fatalf("the selection %q leaves out the database's lease ownership records", got)
+	}
+	if hasAnyKeyPrefix(append(bytes.Clone(other), '7'), got) {
+		t.Fatalf("the selection %q carries another database's lease ownership records", got)
+	}
+
+	src.Shard = &memShardUnit{}
+	if got := shardPrefixes(src); hasAnyKeyPrefix(append(bytes.Clone(owner), '7'), got) {
+		t.Fatalf("a shard that does not rename ownership records is given them: %q", got)
+	}
+}
+
+// A database restored from a whole unit's dump brings that database's
+// compaction floor only: the dump holds every database's floors, and a floor
+// of a database the selection leaves out never reaches the target.
+func TestStandaloneBackup_SelectionFromWholeDumpStagesOnlyItsFloors(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	src := newLeaseSource(t)
+	mustSet(t, src.store, "floor/db1/", "5")
+	mustSet(t, src.store, "floor/db2/", "9")
+	whole, err := src.service(t, sink).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup(whole): %v", err)
+	}
+
+	dst := newLeaseTarget(t)
+	mustSet(t, dst.store, "floor/db2/", "3")
+	if _, err := dst.service(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: whole.ID, Databases: []string{"db1"}}); err != nil {
+		t.Fatalf("RestoreBackup(db1): %v", err)
+	}
+	if got, _ := getString(t, dst.store, "floor/db2/"); got != "3" {
+		t.Fatalf("floor/db2/ = %q after restoring db1 only, want the target's own 3", got)
+	}
+	if _, ok := getString(t, dst.store, "floor/db1/"); !ok {
+		t.Fatal("restoring db1 staged no floor for db1")
+	}
+}
+
+// trailNode serves n's system unit through a provider whose node keeps the
+// audit trail file at trail.
+func trailNode(t *testing.T, n *leaseNode, sink *mapSink, trail string) *BackupService {
+	t.Helper()
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	p := NewLocalUnitProvider(fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return []StandaloneUnitSource{{
+			Unit:           BackupUnit{Kind: BackupUnitSystem, Databases: []string{"db1", "db2"}},
+			Store:          n.store,
+			DatabasePrefix: leaseDBPrefix,
+			Watermark:      n.watermark(),
+			LeaseTable:     true,
+			LeaseRef:       n.leaseRef,
+		}}, nil
+	}, trail)
+	return mustNewBackupService(t, nil, WithStandaloneUnits(p), WithBackupSink(sink)).(*BackupService)
+}
+
+// A full restore of a source that kept no audit trail onto a target whose
+// trail holds records is refused, as one from a source with a trail is: the
+// target's unrelated trail never stays beside the restored data.
+func TestStandaloneBackup_FullRestoreWithoutSourceTrailRefusesTargetTrail(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	src := newLeaseSource(t)
+	info, err := src.service(t, sink).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	trail := filepath.Join(t.TempDir(), "audit-events.ndjson")
+	if err := os.WriteFile(trail, []byte("{\"event\":\"unrelated\"}\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	dst := &leaseNode{store: memory.NewStorage()}
+	var notEmpty *RestoreTargetNotEmptyError
+	for _, part := range []RestorePart{RestorePartAll, RestorePartAudit} {
+		_, err := trailNode(t, dst, sink, trail).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Part: part})
+		if !errors.As(err, &notEmpty) || notEmpty.Unit != "audit" {
+			t.Fatalf("part %v: RestoreBackup onto a written trail = %v, want RestoreTargetNotEmptyError for the audit trail", part, err)
+		}
+	}
+	if _, ok := getString(t, dst.store, "db1/plain"); ok {
+		t.Fatal("a refused restore imported the system unit")
+	}
+
+	// The same restore onto an empty trail goes through.
+	if err := os.Truncate(trail, 0); err != nil {
+		t.Fatalf("Truncate: %v", err)
+	}
+	if _, err := trailNode(t, dst, sink, trail).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); err != nil {
+		t.Fatalf("RestoreBackup onto an empty trail: %v", err)
+	}
+	if got, _ := getString(t, dst.store, "db1/plain"); got != "v" {
+		t.Fatalf("db1/plain = %q, want v", got)
+	}
+}
+
+// A tenant unit's catalog record is read at the cut: a settings change that
+// lands before the fence holds writes is in the capture, beside the data.
+func TestStandaloneBackup_TenantCatalogRecordReadUnderTheFence(t *testing.T) {
+	ctx := context.Background()
+	acme := BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}
+	home := memory.NewStorage()
+	mustSet(t, home, "k", "v")
+	catalog := &heldCatalog{record: []byte("settings-before")}
+	fenced := false
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		// The last settings write before the fence holds writes.
+		catalog.mu.Lock()
+		catalog.record = []byte("settings-at-cut")
+		catalog.mu.Unlock()
+		fenced = true
+		return func() { fenced = false }, nil
+	})
+	var readFenced []bool
+	catalog.onRead = func() { readFenced = append(readFenced, fenced) }
+	prov := NewLocalUnitProvider(fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return []StandaloneUnitSource{{Unit: acme, Store: home, Catalog: catalog}}, nil
+	}, "")
+	capt, err := prov.Capture(ctx, []BackupUnit{acme})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+	if len(capt.Units) != 1 {
+		t.Fatalf("captured %d units, want 1", len(capt.Units))
+	}
+	_, _, record, _, err := decodeUnitParts(capt.Units[0].Data)
+	if err != nil {
+		t.Fatalf("decodeUnitParts: %v", err)
+	}
+	if !bytes.Equal(record, []byte("settings-at-cut")) {
+		t.Fatalf("captured catalog record = %q, want the record at the cut", record)
+	}
+	if len(readFenced) != 1 || !readFenced[0] {
+		t.Fatalf("catalog reads under the fence = %v, want one fenced read", readFenced)
+	}
+}
+
+// strictTenantKeys is a node's tenant barriers as the backup sees them: a
+// strict tenant's key wraps and unwraps a unit DEK, a tenant absent from
+// the map is not strict.
+type strictTenantKeys map[string]*TenantUnitKey
+
+func (k strictTenantKeys) key(_ context.Context, tenantID string) (*TenantUnitKey, error) {
+	return k[tenantID], nil
+}
+
+// newTestTenantKey stands in for a tenant barrier: an AES-GCM key only the
+// tenant's unseal yields, never the operator's keywrap key.
+func newTestTenantKey(t *testing.T, id string) *TenantUnitKey {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, raw); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	block, err := aes.NewCipher(raw)
+	if err != nil {
+		t.Fatalf("aes: %v", err)
+	}
+	// A random-nonce AEAD, the only GCM FIPS 140-only mode allows: Seal
+	// generates the nonce and prefixes it, Open reads it back.
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		t.Fatalf("gcm: %v", err)
+	}
+	return &TenantUnitKey{
+		KeyID: id,
+		Wrap: func(p []byte) ([]byte, error) {
+			return gcm.Seal(nil, nil, p, nil), nil
+		},
+		Unwrap: func(c []byte) ([]byte, error) {
+			return gcm.Open(nil, nil, c, nil)
+		},
+	}
+}
+
+func newStrictService(t *testing.T, n *standaloneNode, sink BackupSink, keys strictTenantKeys) *BackupService {
+	t.Helper()
+	opts := []BackupServiceOption{WithStandaloneUnits(n.provider().WithTenantKeys(keys.key))}
+	if sink != nil {
+		opts = append(opts, WithBackupSink(sink))
+	}
+	return mustNewBackupService(t, nil, opts...).(*BackupService)
+}
+
+// DS-11434: a strict-isolation tenant's unit is held under the tenant's own
+// key, never under the operator's keywrap key alone, and restores only
+// through that tenant's key.
+func TestStandaloneTenantBackup_StrictTenantStaysUnderTenantKey(t *testing.T) {
+	ctx := context.Background()
+	const marker = "strict-marker-5c1e9a"
+	src := newStandaloneNode(t, "acme", "globex")
+	src.put(t, "default/a1", marker, src.tenants["acme"])
+	src.put(t, "default/g1", "globex", src.tenants["globex"])
+	keys := strictTenantKeys{"acme": newTestTenantKey(t, "acme/shamir")}
+	sink := newMapSink()
+	svc := newStrictService(t, src, sink, keys)
+	opts := standaloneOpts(t)
+	info, err := svc.CreateBackup(ctx, opts)
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	entry, err := svc.loadEntry(ctx, info.ID)
+	if err != nil {
+		t.Fatalf("loadEntry: %v", err)
+	}
+	for idx, stored := range entry.shards {
+		if bytes.Contains(stored, []byte(marker)) {
+			t.Fatalf("artifact %d carries the strict tenant's plaintext", idx)
+		}
+	}
+	_, manifest, err := svc.resolveManifest(ctx, entry, "")
+	if err != nil {
+		t.Fatalf("resolveManifest: %v", err)
+	}
+	var acme, globex backupManifestUnit
+	for _, mu := range manifest.Units {
+		switch mu.TenantID {
+		case "acme":
+			acme = mu
+		case "globex":
+			globex = mu
+		}
+	}
+	if acme.KeyHolder != UnitKeyHolderTenant || acme.KeyID != "acme/shamir" || len(acme.WrappedDEK) == 0 {
+		t.Fatalf("strict unit key holder = %q/%q, want %q naming the tenant key", acme.KeyHolder, acme.KeyID, UnitKeyHolderTenant)
+	}
+	if globex.KeyHolder != "" || globex.KeyID != "" {
+		t.Fatalf("non-strict unit key holder = %q/%q, want the operator envelope", globex.KeyHolder, globex.KeyID)
+	}
+
+	// The operator key alone cannot open the strict unit's DEK.
+	opEntry := *entry
+	env := *entry.envelope
+	env.WrappedDEK = acme.WrappedDEK
+	opEntry.envelope = &env
+	if _, err := svc.resolveDEK(ctx, &opEntry, ""); err == nil {
+		t.Fatal("the strict unit's DEK unwrapped under the operator key")
+	}
+
+	// Restore through the tenant's key round-trips, whole and selective.
+	full := newStandaloneNode(t)
+	if _, err := newStrictService(t, full, sink, keys).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID}); err != nil {
+		t.Fatalf("full RestoreBackup: %v", err)
+	}
+	assertSameStore(t, "acme", src.tenants["acme"], full.tenants["acme"])
+	assertSameStore(t, "globex", src.tenants["globex"], full.tenants["globex"])
+	sel := newStandaloneNode(t)
+	if _, err := newStrictService(t, sel, sink, keys).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Tenants: []string{"acme"}}); err != nil {
+		t.Fatalf("selective RestoreBackup: %v", err)
+	}
+	assertSameStore(t, "acme", src.tenants["acme"], sel.tenants["acme"])
+
+	// A node that does not hold the tenant's key (another key, or none)
+	// refuses the unit before any import.
+	for name, k := range map[string]strictTenantKeys{
+		"no key":    {},
+		"other key": {"acme": newTestTenantKey(t, "acme/shamir")},
+	} {
+		dst := newStandaloneNode(t)
+		_, err := newStrictService(t, dst, sink, k).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID})
+		var unavailable *BackupTenantKeyUnavailableError
+		if !errors.As(err, &unavailable) || unavailable.TenantID != "acme" {
+			t.Fatalf("%s: restore = %v, want *BackupTenantKeyUnavailableError for acme", name, err)
+		}
+		if len(dst.tenants) != 0 || len(dumpStore(t, dst.system)) != 0 {
+			t.Fatalf("%s: a refused restore imported a unit", name)
+		}
+	}
+}
+
+// TestStandaloneTenantBackup_PolicyTightenedBeforeTheCut proves a tenant
+// unit is sealed under the key its policy names at the capture's fenced
+// cut: a tenant made strict after the backup's first policy read, but
+// before its data is captured, is held under its own key, never under the
+// operator envelope a cached pre-capture read would pick (DS-11434).
+func TestStandaloneTenantBackup_PolicyTightenedBeforeTheCut(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	key := newTestTenantKey(t, "acme/shamir")
+	var strict atomic.Bool
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		// The policy write lands just before the fence holds writes.
+		strict.Store(true)
+		src.fence.Lock()
+		return src.fence.Unlock, nil
+	})
+	provider := NewLocalUnitProvider(fence, src.sources, src.audit).WithTenantKeys(func(_ context.Context, id string) (*TenantUnitKey, error) {
+		if id == "acme" && strict.Load() {
+			return key, nil
+		}
+		return nil, nil
+	})
+	sink := newMapSink()
+	svc := mustNewBackupService(t, nil, WithStandaloneUnits(provider), WithBackupSink(sink)).(*BackupService)
+	for name, opts := range map[string]BackupOptions{"whole": standaloneOpts(t), "tenant": func() BackupOptions {
+		o := standaloneOpts(t)
+		o.Tenants = []string{"acme"}
+		return o
+	}()} {
+		t.Run(name, func(t *testing.T) {
+			strict.Store(false)
+			info, err := svc.CreateBackup(ctx, opts)
+			if err != nil {
+				t.Fatalf("CreateBackup: %v", err)
+			}
+			entry, err := svc.loadEntry(ctx, info.ID)
+			if err != nil {
+				t.Fatalf("loadEntry: %v", err)
+			}
+			_, manifest, err := svc.resolveManifest(ctx, entry, "")
+			if err != nil {
+				t.Fatalf("resolveManifest: %v", err)
+			}
+			for _, mu := range manifest.Units {
+				if mu.TenantID == "acme" && (mu.KeyHolder != UnitKeyHolderTenant || mu.KeyID != "acme/shamir") {
+					t.Fatalf("acme unit key holder = %q/%q; want the tenant key its policy named at the cut", mu.KeyHolder, mu.KeyID)
+				}
+			}
+		})
+	}
+}
+
+// DS-11434: no request takes a strict tenant's unit to plaintext.
+func TestStandaloneTenantBackup_StrictTenantPlaintextRefused(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme", "globex")
+	src.put(t, "default/a1", "acme", src.tenants["acme"])
+	src.put(t, "default/g1", "globex", src.tenants["globex"])
+	keys := strictTenantKeys{"acme": newTestTenantKey(t, "acme/shamir")}
+	sink := newMapSink()
+	svc := newStrictService(t, src, sink, keys)
+
+	for name, opts := range map[string]BackupOptions{
+		"encryption none":    {Destination: "local", Encryption: EncryptionNone},
+		"no encryption":      {Destination: "local"},
+		"tenant scoped none": {Destination: "local", Encryption: EncryptionNone, Tenants: []string{"acme"}},
+	} {
+		_, err := svc.CreateBackup(ctx, opts)
+		var refused *BackupStrictTenantPlaintextError
+		if !errors.As(err, &refused) || refused.TenantID != "acme" {
+			t.Fatalf("%s: CreateBackup = %v, want *BackupStrictTenantPlaintextError for acme", name, err)
+		}
+	}
+	// A plaintext request that holds no strict tenant keeps its own error.
+	var required *BackupEncryptionRequiredError
+	if _, err := svc.CreateBackup(ctx, BackupOptions{Destination: "local", Encryption: EncryptionNone, Tenants: []string{"globex"}}); !errors.As(err, &required) {
+		t.Fatalf("non-strict plaintext CreateBackup = %v, want *BackupEncryptionRequiredError", err)
+	}
+
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	for name, ro := range map[string]RestoreOptions{
+		"whole":  {BackupID: info.ID, AllowPlaintext: true},
+		"tenant": {BackupID: info.ID, AllowPlaintext: true, Tenants: []string{"acme"}},
+	} {
+		dst := newStandaloneNode(t)
+		_, err := newStrictService(t, dst, sink, keys).RestoreBackup(ctx, ro)
+		var refused *BackupStrictTenantPlaintextError
+		if !errors.As(err, &refused) || refused.TenantID != "acme" {
+			t.Fatalf("%s: RestoreBackup = %v, want *BackupStrictTenantPlaintextError for acme", name, err)
+		}
+		if len(dst.tenants) != 0 {
+			t.Fatalf("%s: a refused restore imported a unit", name)
+		}
+	}
+	// A plaintext opt-in on a restore of non-strict units only is not the
+	// strict refusal.
+	dst := newStandaloneNode(t)
+	if _, err := newStrictService(t, dst, sink, keys).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, AllowPlaintext: true, Tenants: []string{"globex"}}); err != nil {
+		t.Fatalf("non-strict RestoreBackup with AllowPlaintext: %v", err)
+	}
+}
+
+// pinShard is a shard part whose writes take the capture's write fence,
+// as a tenant's writes do. Its export, pinned or not, reports that it is
+// streaming and then waits for proceed, so a test can write meanwhile.
+type pinShard struct {
+	mu        sync.Mutex
+	data      []byte
+	streaming chan struct{}
+	proceed   chan struct{}
+}
+
+func (s *pinShard) stream(ctx context.Context, data []byte) ([]byte, error) {
+	close(s.streaming)
+	select {
+	case <-s.proceed:
+		return data, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *pinShard) state() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.data...)
+}
+
+func (s *pinShard) ExportSnapshot(ctx context.Context) ([]byte, error) {
+	return s.stream(ctx, s.state())
+}
+
+func (s *pinShard) ImportSnapshot(context.Context, []byte) error { return nil }
+
+func (s *pinShard) PinExport(_ context.Context, _ bool) (StandaloneShardPin, error) {
+	return &pinnedShard{s: s, data: s.state()}, nil
+}
+
+type pinnedShard struct {
+	s    *pinShard
+	data []byte
+}
+
+func (p *pinnedShard) ExportSnapshot(ctx context.Context) ([]byte, error) {
+	return p.s.stream(ctx, p.data)
+}
+
+func (p *pinnedShard) ImportSnapshot(context.Context, []byte) error { return nil }
+
+func (p *pinnedShard) Close() error { return nil }
+
+// TestStandaloneBackup_FenceCoversOnlyThePin: a capture holds its write
+// fence only while it fixes its point, so a write proceeds while the
+// shard's export streams, and the backup holds no write made after the
+// point.
+func TestStandaloneBackup_FenceCoversOnlyThePin(t *testing.T) {
+	var writes sync.Mutex
+	fence := BackupFenceFunc(func(context.Context) (func(), error) {
+		writes.Lock()
+		return writes.Unlock, nil
+	})
+	shard := &pinShard{data: []byte("before-capture"), streaming: make(chan struct{}), proceed: make(chan struct{})}
+	provider := NewLocalUnitProvider(fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return []StandaloneUnitSource{{Unit: BackupUnit{Kind: BackupUnitTenant, TenantID: "acme"}, Shard: shard}}, nil
+	}, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	type result struct {
+		capture *StandaloneCapture
+		err     error
+	}
+	captured := make(chan result, 1)
+	go func() {
+		c, err := provider.Capture(ctx, []BackupUnit{{Kind: BackupUnitTenant, TenantID: "acme"}})
+		captured <- result{c, err}
+	}()
+	<-shard.streaming
+
+	wrote := make(chan struct{})
+	go func() {
+		writes.Lock()
+		shard.mu.Lock()
+		shard.data = []byte("after-capture")
+		shard.mu.Unlock()
+		writes.Unlock()
+		close(wrote)
+	}()
+	select {
+	case <-wrote:
+	case <-time.After(5 * time.Second):
+		close(shard.proceed)
+		<-captured
+		t.Fatal("a write waited on the fence while the export streamed")
+	}
+	close(shard.proceed)
+
+	r := <-captured
+	if r.err != nil {
+		t.Fatalf("Capture: %v", r.err)
+	}
+	data := r.capture.Units[0].Data
+	if !bytes.Contains(data, []byte("before-capture")) || bytes.Contains(data, []byte("after-capture")) {
+		t.Fatalf("capture = %q; want the state at the pin, without the later write", data)
+	}
+}
+
+func TestStandaloneBackupErrors_NameTheirSubject(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want []string
+	}{
+		{&BackupDedicatedStoreError{Unit: "tenant/acme", Database: "vault"}, []string{"tenant/acme", `"vault"`, "dedicated"}},
+		{&BackupRunModeMismatchError{BackupID: "b1", BackupMode: BackupRunModeRaft, NodeMode: BackupRunModeStandalone}, []string{"b1", "raft", "standalone"}},
+		{&RestoreTargetNotEmptyError{Unit: "system"}, []string{"system", "not empty"}},
+		{&BackupAddressingModeError{Field: "shard_ids", Mode: BackupRunModeStandalone}, []string{"shard_ids", "standalone"}},
+		{&BackupUnitNotFoundError{Unit: "tenant/gone"}, []string{"tenant/gone", "not found"}},
+	} {
+		msg := tc.err.Error()
+		for _, w := range tc.want {
+			if !strings.Contains(msg, w) {
+				t.Errorf("%T.Error() = %q; want it to name %q", tc.err, msg, w)
+			}
+		}
+	}
+}
+
+func TestBackupService_PlaintextRestoreGateAndSettleAreAudited(t *testing.T) {
+	logger := &spyAuditLogger{}
+	svc := mustNewBackupService(t, newMockSnapshotProvider(), WithAuditLogger(logger))
+	bs := svc.(*BackupService)
+	if err := bs.GatePlaintextRestore(context.Background(), "b1", "/backups/b1"); err != nil {
+		t.Fatalf("GatePlaintextRestore: %v", err)
+	}
+	bs.SettlePlaintextRestore(context.Background(), "b1", "/backups/b1", &BackupRestoreError{BackupID: "b1", Err: errors.New("boom")})
+	if logger.emitCalls != 2 {
+		t.Fatalf("audit records = %d; want gate + settle", logger.emitCalls)
+	}
+
+	logger.emitErr = errors.New("disk full")
+	var gateErr *audit.GateError
+	if err := bs.GatePlaintextRestore(context.Background(), "b2", "/backups/b2"); !errors.As(err, &gateErr) {
+		t.Fatalf("GatePlaintextRestore with an unrecordable audit = %v; want *audit.GateError", err)
+	}
+}
+
+func TestPlaintextAuditReason_ClassifiesTheFailure(t *testing.T) {
+	for want, err := range map[string]error{
+		"create-failed":       &BackupCreateError{Err: errors.New("x")},
+		"restore-failed":      &BackupRestoreError{Err: errors.New("x")},
+		"verification-failed": &BackupVerificationFailedError{Err: errors.New("x")},
+		"shard-not-found":     &BackupShardNotFoundError{},
+		"checksum-mismatch":   &BackupChecksumMismatchError{},
+		"metadata-mismatch":   &BackupMetadataMismatchError{},
+		"operation-failed":    errors.New("x"),
+	} {
+		if got := plaintextAuditReason(err); got != want {
+			t.Errorf("plaintextAuditReason(%T) = %q; want %q", err, got, want)
+		}
+	}
+}
+
+func TestLocalUnitProvider_WithSerialSharesTheLock(t *testing.T) {
+	var mu sync.Mutex
+	p := (&LocalUnitProvider{}).WithSerial(&mu)
+	if p.serial != &mu {
+		t.Fatal("WithSerial did not take the lock")
+	}
+}
+
+func TestStandaloneSelection_ExcludesOtherUnitsAndRefusesDedicated(t *testing.T) {
+	prefix := func(db string) [][]byte { return [][]byte{[]byte(db + "/")} }
+	src := StandaloneUnitSource{
+		Unit:           BackupUnit{Kind: BackupUnitSystem, Databases: []string{"orders"}},
+		DatabasePrefix: prefix,
+		Exclude:        [][]byte{[]byte("orders/tenant-x/")},
+	}
+	keep := leaseSelects(src)
+	if !keep([]byte("orders/a")) || keep([]byte("orders/tenant-x/a")) || keep([]byte("users/a")) {
+		t.Fatal("leaseSelects kept the wrong keys")
+	}
+
+	scan, sel := selection(src, false)
+	if len(scan) != 1 || string(scan[0]) != "orders/" {
+		t.Fatalf("scan = %q; want the database prefix", scan)
+	}
+	if !sel([]byte("orders/a")) || sel([]byte("orders/tenant-x/a")) || sel([]byte("users/a")) {
+		t.Fatal("selection kept the wrong keys")
+	}
+
+	// Through StoreKey: a stored record of no single key is kept by the
+	// exclusion, and selected only if the inner selection takes it.
+	src.StoreKey = func(stored []byte) ([]byte, bool) {
+		if len(stored) == 0 || stored[0] != '#' {
+			return nil, false
+		}
+		return stored[1:], true
+	}
+	scan, sel = selection(src, false)
+	if len(scan) != 1 || scan[0] != nil {
+		t.Fatalf("scan through StoreKey = %q; want the whole store", scan)
+	}
+	if !sel([]byte("#orders/a")) || sel([]byte("#orders/tenant-x/a")) || sel([]byte("orders/a")) {
+		t.Fatal("selection through StoreKey kept the wrong keys")
+	}
+
+	if err := refuseDedicated(src); err != nil {
+		t.Fatalf("refuseDedicated with no dedicated databases = %v", err)
+	}
+	src.Dedicated = []string{"vault", "ledger"}
+	if err := refuseDedicated(src); err != nil {
+		t.Fatalf("refuseDedicated outside the selection = %v", err)
+	}
+	src.Unit.Databases = nil
+	var ded *BackupDedicatedStoreError
+	if err := refuseDedicated(src); !errors.As(err, &ded) || ded.Database != "ledger" {
+		t.Fatalf("refuseDedicated over a whole unit = %v; want the first dedicated database refused", err)
+	}
+}
+
+func TestUnitParts_RoundTripAndRefuseMalformedEncodings(t *testing.T) {
+	enc := encodeUnitParts([]byte("store"), nil, []byte("catalog"), []byte("vectors"))
+	store, shard, catalog, vectors, err := decodeUnitParts(enc)
+	if err != nil || string(store) != "store" || len(shard) != 0 || string(catalog) != "catalog" || string(vectors) != "vectors" {
+		t.Fatalf("decodeUnitParts = %q, %q, %q, %q, %v", store, shard, catalog, vectors, err)
+	}
+	for name, data := range map[string][]byte{
+		"empty":            nil,
+		"length past data": {0x05, 'a'},
+		"missing shard":    {0x01, 'a'},
+		"missing catalog":  {0x00, 0x00},
+		"missing vectors":  {0x00, 0x00, 0x00},
+		"trailing bytes":   append(append([]byte(nil), enc...), 0x00),
+	} {
+		if _, _, _, _, err := decodeUnitParts(data); err == nil {
+			t.Errorf("decodeUnitParts(%s) accepted %x", name, data)
+		}
+	}
+}
+
+type databaseShard struct {
+	StandaloneShardUnit
+	StandaloneShardDatabases
+}
+
+func TestSelectsDatabases_NeedsPrefixesAndADatabaseAwareShard(t *testing.T) {
+	prefix := func(db string) [][]byte { return [][]byte{[]byte(db + "/")} }
+	for name, tc := range map[string]struct {
+		src  StandaloneUnitSource
+		want bool
+	}{
+		"no prefixes":          {StandaloneUnitSource{}, false},
+		"store only":           {StandaloneUnitSource{DatabasePrefix: prefix}, true},
+		"whole-unit shard":     {StandaloneUnitSource{DatabasePrefix: prefix, Shard: struct{ StandaloneShardUnit }{}}, false},
+		"database-aware shard": {StandaloneUnitSource{DatabasePrefix: prefix, Shard: databaseShard{}}, true},
+	} {
+		if got := selectsDatabases(tc.src); got != tc.want {
+			t.Errorf("selectsDatabases(%s) = %v; want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestWithTenantHost_MarksTheProvider(t *testing.T) {
+	p := NewHostShardSnapshotProvider(nil, WithTenantHost())
+	if hp, ok := p.(*hostShardSnapshotProvider); !ok || !hp.tenantHost {
+		t.Fatalf("provider %T not marked as a tenant host", p)
+	}
+}
+
+func TestStandaloneBackup_VerifyNamesATamperedOrMissingUnit(t *testing.T) {
+	ctx := context.Background()
+	src := newStandaloneNode(t, "acme")
+	src.put(t, "default/x", "1", src.system, src.tenants["acme"])
+	sink := newMapSink()
+	svc := newStandaloneService(t, src, sink)
+	info, err := svc.CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	artifacts := sink.shards[info.ID]
+	var id uint64
+	for k := range artifacts {
+		id = k
+		break
+	}
+	verifyFails := func(name, want string) {
+		t.Helper()
+		vr, err := svc.VerifyBackup(ctx, info.ID)
+		if err != nil {
+			t.Fatalf("%s: VerifyBackup: %v", name, err)
+		}
+		found := false
+		for _, e := range vr.Errors {
+			found = found || strings.Contains(e, want)
+		}
+		if vr.Valid || !found {
+			t.Fatalf("%s: VerifyBackup = %+v; want invalid naming %q", name, vr, want)
+		}
+	}
+
+	stored := artifacts[id]
+	artifacts[id] = append(append([]byte(nil), stored...), 0x00)
+	verifyFails("tampered unit", "digest mismatch")
+
+	delete(artifacts, id)
+	verifyFails("missing unit", "not found")
+	artifacts[id] = stored
+}
+
+// leaseNode is a standalone node whose system store holds two databases and
+// the lease table of the engine over it, with a revision watermark and
+// compaction floors beside them: the parts a database-selective backup
+// carries and restores besides the databases' own records.
+type leaseNode struct {
+	store   storage.Storage
+	reloads int
+
+	// Faults injected into the restore path, one per test case.
+	leaseRefErr   error
+	stageFloorErr error
+	stageErr      error
+	reloadErr     error
+	openErr       error
+
+	// opened lists the databases a restore brought into service.
+	opened []string
+}
+
+func leaseDBPrefix(db string) [][]byte { return [][]byte{[]byte(db + "/")} }
+
+func (n *leaseNode) watermark() *StandaloneStoreWatermark {
+	return &StandaloneStoreWatermark{
+		Of: func(key, _ []byte) (int64, bool) {
+			if bytes.HasPrefix(key, []byte("db")) {
+				return int64(len(key)), true
+			}
+			return 0, false
+		},
+		Stage: func(_ storage.Storage, batch storage.Batch, highest int64) error {
+			if n.stageErr != nil {
+				return n.stageErr
+			}
+			return batch.Set([]byte("meta/rev"), []byte(strconv.FormatInt(highest, 10)))
+		},
+		Reload: func() error {
+			n.reloads++
+			return n.reloadErr
+		},
+		Floors: func(_ storage.Reader, prefixes [][]byte, emit func(key, value []byte)) error {
+			for _, p := range prefixes {
+				emit(append([]byte("floor/"), p...), []byte("7"))
+			}
+			return nil
+		},
+		StageFloor: func(_ storage.Storage, batch storage.Batch, key, value []byte) (bool, error) {
+			if !bytes.HasPrefix(key, []byte("floor/")) {
+				return false, nil
+			}
+			if n.stageFloorErr != nil {
+				return false, n.stageFloorErr
+			}
+			return true, batch.Set(key, value)
+		},
+	}
+}
+
+// leaseRef rewrites a value "L:<id>" through rebind, as an engine rewrites
+// the lease id a stored key's metadata names.
+func (n *leaseNode) leaseRef(_, value []byte, rebind func(old int64) int64) ([]byte, error) {
+	if n.leaseRefErr != nil {
+		return nil, n.leaseRefErr
+	}
+	s := string(value)
+	if !strings.HasPrefix(s, "L:") {
+		return value, nil
+	}
+	id, err := strconv.ParseInt(strings.TrimPrefix(s, "L:"), 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	return []byte("L:" + strconv.FormatInt(rebind(id), 10)), nil
+}
+
+func (n *leaseNode) service(t *testing.T, sink *mapSink) *BackupService {
+	t.Helper()
+	fence := BackupFenceFunc(func(context.Context) (func(), error) { return func() {}, nil })
+	p := NewLocalUnitProvider(fence, func(context.Context, []BackupUnit) ([]StandaloneUnitSource, error) {
+		return []StandaloneUnitSource{{
+			Unit:           BackupUnit{Kind: BackupUnitSystem, Databases: []string{"db1", "db2"}},
+			Store:          n.store,
+			DatabasePrefix: leaseDBPrefix,
+			Watermark:      n.watermark(),
+			LeaseTable:     true,
+			LeaseRef:       n.leaseRef,
+			OpenDatabases: func(_ context.Context, dbs []string) error {
+				if n.openErr != nil {
+					return n.openErr
+				}
+				n.opened = append(n.opened, dbs...)
+				return nil
+			},
+		}}, nil
+	}, "")
+	return mustNewBackupService(t, nil, WithStandaloneUnits(p), WithBackupSink(sink)).(*BackupService)
+}
+
+func mustSet(t *testing.T, st storage.Storage, key, value string) {
+	t.Helper()
+	if err := st.Set([]byte(key), []byte(value)); err != nil {
+		t.Fatalf("Set(%s): %v", key, err)
+	}
+}
+
+func getString(t *testing.T, st storage.Storage, key string) (string, bool) {
+	t.Helper()
+	v, err := st.Get([]byte(key))
+	if err != nil || v == nil {
+		return "", false
+	}
+	return string(v), true
+}
+
+// newLeaseSource builds the source node: lease 1 binds db1/a, lease 2 binds
+// db2/b, and db1/c names a lease id the table does not hold.
+func newLeaseSource(t *testing.T) *leaseNode {
+	t.Helper()
+	st := memory.NewStorage()
+	lr := lease.NewLessor()
+	l1, err := lr.Grant(st, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	l2, err := lr.Grant(st, 60)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if err := lr.Bind(st, []byte("db1/a"), l1.ID); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if err := lr.Bind(st, []byte("db2/b"), l2.ID); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	mustSet(t, st, "db1/a", "L:"+strconv.FormatInt(l1.ID, 10))
+	mustSet(t, st, "db1/c", "L:9")
+	mustSet(t, st, "db1/plain", "v")
+	mustSet(t, st, "db2/b", "L:"+strconv.FormatInt(l2.ID, 10))
+	return &leaseNode{store: st}
+}
+
+// newLeaseTarget builds a target whose own lease table already holds lease
+// 1 (binding db2/x), so a restored lease must take a new id above it.
+func newLeaseTarget(t *testing.T) *leaseNode {
+	t.Helper()
+	st := memory.NewStorage()
+	lr := lease.NewLessor()
+	l, err := lr.Grant(st, 30)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if err := lr.Bind(st, []byte("db2/x"), l.ID); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	mustSet(t, st, "db2/x", "L:"+strconv.FormatInt(l.ID, 10))
+	return &leaseNode{store: st}
+}
+
+// TestStandaloneBackup_DatabaseSelectionCarriesLeasesAndFloors backs up one
+// database of a store that holds a lease table, a revision watermark and
+// compaction floors, and restores it onto a target with leases of its own:
+// the database's records, its keys' lease bindings (under new ids above the
+// target's sequence, every lease reference rewritten), its floors and the
+// watermark all arrive, and nothing of the other database does.
+func TestStandaloneBackup_DatabaseSelectionCarriesLeasesAndFloors(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	src := newLeaseSource(t)
+
+	sel := standaloneOpts(t)
+	sel.Databases = []string{"db1"}
+	selInfo, err := src.service(t, sink).CreateBackup(ctx, sel)
+	if err != nil {
+		t.Fatalf("CreateBackup(db1): %v", err)
+	}
+	whole, err := src.service(t, sink).CreateBackup(ctx, standaloneOpts(t))
+	if err != nil {
+		t.Fatalf("CreateBackup(whole): %v", err)
+	}
+
+	for name, id := range map[string]string{"selection backup": selInfo.ID, "whole backup": whole.ID} {
+		dst := newLeaseTarget(t)
+		if _, err := dst.service(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id, Databases: []string{"db1"}}); err != nil {
+			t.Fatalf("%s: RestoreBackup(db1): %v", name, err)
+		}
+		if got, _ := getString(t, dst.store, "db1/a"); got != "L:2" {
+			t.Fatalf("%s: db1/a = %q, want its lease under the new id L:2", name, got)
+		}
+		if got, _ := getString(t, dst.store, "db1/c"); got != "L:"+strconv.FormatInt(lease.NoLease, 10) {
+			t.Fatalf("%s: db1/c = %q, want a lease the restore did not bring to be no lease", name, got)
+		}
+		if got, _ := getString(t, dst.store, "db1/plain"); got != "v" {
+			t.Fatalf("%s: db1/plain = %q, want v", name, got)
+		}
+		if got, _ := getString(t, dst.store, "db2/x"); got != "L:1" {
+			t.Fatalf("%s: target's own db2/x = %q, want it untouched", name, got)
+		}
+		if _, ok := getString(t, dst.store, "db2/b"); ok {
+			t.Fatalf("%s: restore of db1 brought db2/b", name)
+		}
+		if got, ok := getString(t, dst.store, "floor/db1/"); name == "selection backup" && (!ok || got != "7") {
+			t.Fatalf("%s: floor/db1/ = %q (%v), want the selection's compaction floor", name, got, ok)
+		}
+		if _, ok := getString(t, dst.store, "meta/rev"); !ok {
+			t.Fatalf("%s: restore staged no revision watermark", name)
+		}
+		if dst.reloads != 1 {
+			t.Fatalf("%s: watermark reloads = %d, want 1", name, dst.reloads)
+		}
+		if len(dst.opened) != 1 || dst.opened[0] != "db1" {
+			t.Fatalf("%s: databases brought into service = %v, want [db1]", name, dst.opened)
+		}
+		recs, err := lease.SelectedRecords(dst.store, func(k []byte) bool { return bytes.HasPrefix(k, []byte("db1/")) })
+		if err != nil {
+			t.Fatalf("%s: SelectedRecords: %v", name, err)
+		}
+		if len(recs) == 0 {
+			t.Fatalf("%s: the target holds no lease binding for db1/a", name)
+		}
+
+		// The database is now in: a second restore of it is refused.
+		var notEmpty *RestoreTargetNotEmptyError
+		if _, err := dst.service(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: id, Databases: []string{"db1"}}); !errors.As(err, &notEmpty) {
+			t.Fatalf("%s: second restore = %v, want *RestoreTargetNotEmptyError", name, err)
+		}
+	}
+}
+
+// TestStandaloneBackup_DatabaseSelectionRestoreFaults: a fault in any of the
+// staged parts (lease reference, compaction floor, watermark, reload) fails
+// the restore with a BackupRestoreError, and a fault before the commit
+// leaves none of the database's records on the target.
+func TestStandaloneBackup_DatabaseSelectionRestoreFaults(t *testing.T) {
+	ctx := context.Background()
+	sink := newMapSink()
+	src := newLeaseSource(t)
+	sel := standaloneOpts(t)
+	sel.Databases = []string{"db1"}
+	info, err := src.service(t, sink).CreateBackup(ctx, sel)
+	if err != nil {
+		t.Fatalf("CreateBackup(db1): %v", err)
+	}
+	boom := errors.New("boom")
+	cases := []struct {
+		name      string
+		set       func(n *leaseNode)
+		committed bool
+	}{
+		{"lease reference", func(n *leaseNode) { n.leaseRefErr = boom }, false},
+		{"compaction floor", func(n *leaseNode) { n.stageFloorErr = boom }, false},
+		{"watermark stage", func(n *leaseNode) { n.stageErr = boom }, false},
+		{"watermark reload", func(n *leaseNode) { n.reloadErr = boom }, true},
+		{"open databases", func(n *leaseNode) { n.openErr = boom }, true},
+	}
+	for _, tc := range cases {
+		dst := newLeaseTarget(t)
+		tc.set(dst)
+		_, err := dst.service(t, sink).RestoreBackup(ctx, RestoreOptions{BackupID: info.ID, Databases: []string{"db1"}})
+		var rerr *BackupRestoreError
+		if !errors.As(err, &rerr) || !errors.Is(err, boom) {
+			t.Fatalf("%s: RestoreBackup = %v, want a *BackupRestoreError wrapping the fault", tc.name, err)
+		}
+		if _, ok := getString(t, dst.store, "db1/plain"); ok != tc.committed {
+			t.Fatalf("%s: db1/plain on the target = %v, want %v", tc.name, ok, tc.committed)
+		}
+	}
+}
+
+// TestBackupTenantKeyErrors pins the messages and wrapping of the strict
+// tenant's backup-key errors (DS-11434): the unit stays under the tenant's
+// key, never plaintext.
+func TestBackupTenantKeyErrors(t *testing.T) {
+	plain := (&BackupStrictTenantPlaintextError{TenantID: "acme"}).Error()
+	if !strings.Contains(plain, "acme") || !strings.Contains(plain, "never plaintext") {
+		t.Fatalf("BackupStrictTenantPlaintextError = %q", plain)
+	}
+	cause := errors.New("sealed")
+	unavail := &BackupTenantKeyUnavailableError{TenantID: "acme", Err: cause}
+	if !strings.Contains(unavail.Error(), "acme") || !strings.Contains(unavail.Error(), "sealed") {
+		t.Fatalf("BackupTenantKeyUnavailableError = %q", unavail.Error())
+	}
+	if !errors.Is(unavail, cause) {
+		t.Fatal("BackupTenantKeyUnavailableError does not unwrap to its cause")
+	}
+	if bare := (&BackupTenantKeyUnavailableError{TenantID: "acme"}).Error(); strings.Contains(bare, "sealed") {
+		t.Fatalf("BackupTenantKeyUnavailableError without a cause = %q", bare)
+	}
+}
+
+// TestStandaloneSelection_SystemEnvelopeLeavesOtherUnitsLeaseBindings: the
+// system unit's whole-store dump (StoreKey mvcc.StoredSelectionKey, the
+// lease table on) leaves out the lease binding of a key another unit
+// carries -- a strict barrier tenant's key name would otherwise sit under
+// the system envelope -- and keeps the binding of its own key and the
+// lease table's other records.
+func TestStandaloneSelection_SystemEnvelopeLeavesOtherUnitsLeaseBindings(t *testing.T) {
+	tenantKey := []byte("t/strict-a/default/secret-name")
+	ownKey := []byte("t/__sys/default/k")
+	src := StandaloneUnitSource{
+		Unit: BackupUnit{Kind: BackupUnitSystem},
+		// mvcc.StoredSelectionKey returns a lease-table key as stored (this
+		// package cannot import mvcc).
+		StoreKey:   func(stored []byte) ([]byte, bool) { return stored, true },
+		Exclude:    [][]byte{[]byte("t/strict-a/")},
+		LeaseTable: true,
+	}
+	_, keep := storeSelection(src)
+
+	binding := func(k []byte) []byte { return append([]byte(lease.TablePrefix+"b/"), k...) }
+	if keep(binding(tenantKey)) {
+		t.Fatal("the system unit kept the lease binding of a key the strict tenant's unit carries")
+	}
+	if !keep(binding(ownKey)) {
+		t.Fatal("the system unit dropped the lease binding of its own key")
+	}
+	if !keep([]byte(lease.TablePrefix + "l/\x00\x00\x00\x00\x00\x00\x00\x01")) {
+		t.Fatal("the system unit dropped a lease record")
+	}
+	if bound, ok := lease.BoundKey(binding(tenantKey)); !ok || string(bound) != string(tenantKey) {
+		t.Fatalf("BoundKey = %q, %v; want the bound key", bound, ok)
+	}
+	if _, ok := lease.BoundKey(ownKey); ok {
+		t.Fatal("BoundKey took a key outside the lease table for a binding")
 	}
 }
