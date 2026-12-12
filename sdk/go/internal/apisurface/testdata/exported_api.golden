@@ -593,6 +593,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.ClusterSeal	field *github
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.HardwareBacked	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.Initialized	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.InitializedAt	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.SealDisabled	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.Sealed	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.ShamirThreshold	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierStatusInfo.ShamirTotal	field int
