@@ -229,6 +229,11 @@ var operationPermissions = map[string]permission.Permission{
 	"CredentialRetrieveVersionBuffer":    permission.CredentialsRetrieveVersion,
 	"CredentialListVersions":             permission.CredentialsListVersions,
 	"CredentialGCExpired":                permission.CredentialsGCExpired,
+	"CredentialSoftDelete":               permission.CredentialsDelete,
+	"CredentialUndelete":                 permission.CredentialsDelete,
+	"CredentialDestroyVersions":          permission.CredentialsDelete,
+	"CredentialSetMetadata":              permission.CredentialsStore,
+	"CredentialDescribe":                 permission.CredentialsListVersions,
 	"CredentialStore":                    permission.CredentialsStore,
 	"CredentialRetrieveBuffer":           permission.CredentialsRetrieve,
 

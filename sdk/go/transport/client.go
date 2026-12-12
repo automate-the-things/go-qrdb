@@ -1239,6 +1239,24 @@ type CredentialClient interface {
 	// period has elapsed. Returns the count reaped.
 	CredentialGCExpired(ctx context.Context, req *CredentialGCRequest) (*CredentialGCResponse, error)
 
+	// CredentialSoftDelete marks a credential deleted and keeps every
+	// version. Reads of it are refused until it is undeleted or stored.
+	CredentialSoftDelete(ctx context.Context, req *CredentialSoftDeleteRequest) error
+
+	// CredentialUndelete makes a soft-deleted credential live again.
+	CredentialUndelete(ctx context.Context, req *CredentialUndeleteRequest) error
+
+	// CredentialDestroyVersions wipes the data of the named versions, or of
+	// every retained version when none is named, keeping their numbers.
+	CredentialDestroyVersions(ctx context.Context, req *CredentialDestroyVersionsRequest) error
+
+	// CredentialSetMetadata replaces a credential's metadata.
+	CredentialSetMetadata(ctx context.Context, req *CredentialSetMetadataRequest) error
+
+	// CredentialDescribe returns a credential's version, delete and destroy
+	// state and metadata. No value is returned.
+	CredentialDescribe(ctx context.Context, req *CredentialDescribeRequest) (*CredentialDescribeResponse, error)
+
 	// CredentialStore persists a credential value under the given name.
 	CredentialStore(ctx context.Context, name string, value []byte) error
 

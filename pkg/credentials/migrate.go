@@ -226,10 +226,10 @@ func (s *CredentialService) publishStore(ctx context.Context, st, from Store) er
 	// storage I/O.
 	s.layoutMu.Lock()
 	defer s.layoutMu.Unlock()
-	if err := s.store.bind(st); err != nil {
+	if err := s.store.bind(s.sealStore(st)); err != nil {
 		return err
 	}
-	s.layoutFrom = from
+	s.layoutFrom = s.sealStore(from)
 	if h := s.testHooks.bindPublished; h != nil {
 		h()
 	}

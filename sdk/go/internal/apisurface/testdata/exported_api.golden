@@ -1150,9 +1150,32 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CreateUserRequest.Username	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CreateUserRequest.WithoutEmailLoginKey	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialConfig	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.Config
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialConfig.Strategy	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeRequest	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeRequest.Name	field string `json:"name" yaml:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeResponse	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeResponse.CurrentVersion	field uint64 `json:"current_version" yaml:"current_version"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeResponse.DeletedAt	field *time.Time `json:"deleted_at,omitempty" yaml:"deleted_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeResponse.Destroyed	field []uint64 `json:"destroyed,omitempty" yaml:"destroyed,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeResponse.Metadata	field map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDescribeResponse.Name	field string `json:"name" yaml:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDestroyVersionsRequest	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDestroyVersionsRequest.Name	field string `json:"name" yaml:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialDestroyVersionsRequest.Versions	field []uint64 `json:"versions,omitempty" yaml:"versions,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialInfo	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialInfo
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialInfo.CurrentVersion	field uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialInfo.DeletedAt	field time.Time
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialInfo.Destroyed	field []uint64
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialInfo.Metadata	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialInfo.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialKey	var func(blob []byte) []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialKind	type = github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialKind.String	method (T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialLifecycleServicer	type = github.com/jeremyhahn/go-qrdb/pkg/service.CredentialLifecycleServicer
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialLifecycleServicer.CredentialDescribe	method(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialLifecycleServicer.CredentialDestroyVersions	method(ctx context.Context, name string, versions ...uint64) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialLifecycleServicer.CredentialSetMetadata	method(ctx context.Context, name string, md map[string]string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialLifecycleServicer.CredentialSoftDelete	method(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialLifecycleServicer.CredentialUndelete	method(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialMigrationConflictError
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialMigrationConflictError.Fields	method (*T)() []string
@@ -1169,6 +1192,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRotationPolicyStatus.WireInterval
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialRotationPolicyStatus.WireNextRotation	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService	type = github.com/jeremyhahn/go-qrdb/pkg/service.CredentialService
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialDelete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialDescribe	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialDestroyVersions	method (*T)(ctx context.Context, name string, versions ...uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialGCExpired	method (*T)(ctx context.Context, name string) (int, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialList	method (*T)(ctx context.Context) ([]string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialListVersions	method (*T)(ctx context.Context, name string) ([]github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialVersion, error)
@@ -1179,14 +1204,24 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialRetrieveVersion
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialRotate	method (*T)(ctx context.Context, name string, opts github.com/jeremyhahn/go-qrdb/pkg/credentials.RotateOptions) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.RotateResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialRotateDue	method (*T)(ctx context.Context, now time.Time) (int, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialRotationPolicy	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/service.CredentialRotationPolicyStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialSetMetadata	method (*T)(ctx context.Context, name string, md map[string]string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialSetRotationPolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialSoftDelete	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialStore	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialStrategy	method (*T)(ctx context.Context) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialSubmit	method (*T)(ctx context.Context, name string, value []byte) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.CredentialUndelete	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialService.SetTenantHomes	method (*T)(src github.com/jeremyhahn/go-qrdb/pkg/tenant.HomeStoreSource)
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialSetMetadataRequest	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialSetMetadataRequest.Metadata	field map[string]string `json:"metadata" yaml:"metadata"`
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialSetMetadataRequest.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialShares	const github.com/jeremyhahn/go-qrdb/pkg/seal.CredentialKind = 2
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialSoftDeleteRequest	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialSoftDeleteRequest.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialStrategyBarrier	const untyped string = "barrier"
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialStrategyManual	const untyped string = "manual"
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialUndeleteRequest	type = github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest
+github.com/jeremyhahn/go-qrdb/sdk/go.CredentialUndeleteRequest.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialVersion
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion.CreatedAt	field time.Time `json:"created_at"`
 github.com/jeremyhahn/go-qrdb/sdk/go.CredentialVersion.GraceUntil	field time.Time `json:"grace_until,omitempty"`
@@ -2369,9 +2404,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrClusterNotReady	const github.com/jeremyh
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrConfiguration	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 14
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrConflict	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 2
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCorruptRootKey	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrCredentialDeleted	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCredentialNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrCrossTenantAccess	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 34
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrDAOStopIteration	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrDataKeyMissing	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrDataLoss	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 23
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrDeadlineExceeded	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 16
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrDecryption	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 12
@@ -2405,6 +2442,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidCurrentPIN	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidFactor	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidGracePeriod	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidInput	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 5
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidMetadata	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidPassphrase	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidSecretName	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvalidStrategy	var error
@@ -2425,6 +2463,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrInvocationLimitExceeded	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVAtomicWriteUnsupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVIndexUnsupported	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrKVNotApplied	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrKeyWrapStrategyMismatch	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrLastFactor	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrLeaderNotAvailable	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 26
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrMigrationInProgress	var error
@@ -2474,6 +2513,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrSOPINRequired	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrSealStoreBarrierSealed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrSealStoreSecretNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrSealed	var error
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrSealedValueCorrupt	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrSecretNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrShamirCombineFailed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrShamirDuplicateShare	var error
@@ -2523,6 +2563,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ErrUnimplemented	const github.com/jeremyhah
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrUnknown	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 0
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrUserHasNoFactors	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrValidation	const github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode = 13
+github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionDestroyed	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionExpired	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrVersionNotFound	var error
 github.com/jeremyhahn/go-qrdb/sdk/go.ErrorAlreadyExists	var func(op string, resource string) error
@@ -3253,6 +3294,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.KeyNotFoundError.KeyNotFound	method (*T)() 
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyValue	type = github.com/jeremyhahn/go-qrdb/pkg/database.KeyValue
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyValue.Key	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.KeyValue.Value	field []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapper	type = github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapper.Name	method() string
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapper.UnwrapKey	method(ctx context.Context, wrapped []byte) ([]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.KeyWrapper.WrapKey	method(ctx context.Context, dataKey []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.LMStudioEmbeddingConfig	type = github.com/jeremyhahn/go-qrdb/pkg/embedding.LMStudioConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.LMStudioEmbeddingConfig.BaseURL	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.LMStudioEmbeddingConfig.Dimensions	field int
@@ -3741,6 +3786,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NewShamirShareSplitter	var func() github.co
 github.com/jeremyhahn/go-qrdb/sdk/go.NewShamirStrategy	var func(threshold int, total int) (*github.com/jeremyhahn/go-qrdb/pkg/seal.ShamirStrategy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewSoftwareAEADProvider	var func() *github.com/jeremyhahn/go-quicraft/pkg/seal.SoftwareAEADProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.NewSoftwareBackend	var func(store github.com/jeremyhahn/go-qrdb/pkg/pin.Storage, hashConfig github.com/jeremyhahn/go-qrdb/pkg/pin.HashConfig) (*github.com/jeremyhahn/go-qrdb/pkg/pin.SoftwareBackend, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.NewSoftwareKeyWrapper	var func(kek []byte) (github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewSoftwareStrategy	var func(ctx context.Context, passphrase []byte) (*github.com/jeremyhahn/go-quicraft/pkg/seal.SoftwareStrategy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewSoftwareStrategyFIPS	var func(ctx context.Context, passphrase []byte, iterations int) (*github.com/jeremyhahn/go-quicraft/pkg/seal.SoftwareStrategy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.NewSoftwareStrategyWithParams	var func(ctx context.Context, passphrase []byte, time uint32, memory uint32, threads uint8) (*github.com/jeremyhahn/go-quicraft/pkg/seal.SoftwareStrategy, error)
@@ -5569,6 +5615,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.AutoUnsealAvaila
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.BindStore	method (*T)(ctx context.Context, st github.com/jeremyhahn/go-qrdb/pkg/credentials.Store) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.BindStoreFrom	method (*T)(ctx context.Context, st github.com/jeremyhahn/go-qrdb/pkg/credentials.Store, from github.com/jeremyhahn/go-qrdb/pkg/credentials.Store) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.DeleteCredential	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.DescribeCredential	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.DestroyCredentialVersions	method (*T)(ctx context.Context, name string, versions ...uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ForTenant	method (*T)(ctx context.Context, home github.com/jeremyhahn/go-qrdb/pkg/credentials.Store, legacy *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier) (*github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialService, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.GCExpiredVersions	method (*T)(ctx context.Context, name string) (int, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.ListCredentialVersions	method (*T)(ctx context.Context, name string) ([]github.com/jeremyhahn/go-qrdb/pkg/credentials.CredentialVersion, error)
@@ -5584,10 +5632,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotateDue	method
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotationPolicy	method (*T)(ctx context.Context, name string) (github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.RotationStatus	method (*T)(ctx context.Context, name string) (github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy, time.Time, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetAuditLogger	method (*T)(logger github.com/jeremyhahn/go-qrdb/pkg/audit.AuditLogger)
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetCredentialMetadata	method (*T)(ctx context.Context, name string, md map[string]string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SetRotationPolicy	method (*T)(ctx context.Context, name string, policy github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationPolicy) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SoftDeleteCredential	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.StoreCredential	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.Strategy	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.SubmitCredential	method (*T)(ctx context.Context, name string, value []byte) error
+github.com/jeremyhahn/go-qrdb/sdk/go.VersionedCredentialService.UndeleteCredential	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError	type = github.com/jeremyhahn/go-qrdb/pkg/vlog.InvalidDescriptorError
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.VlogInvalidDescriptorError.Reason	field string
@@ -5659,6 +5710,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.WithDAOUnitOfWorkTimeout	func(d time.Durati
 github.com/jeremyhahn/go-qrdb/sdk/go.WithFirstAdmin	func(b github.com/jeremyhahn/go-qrdb/sdk/go.FirstAdminBinder) github.com/jeremyhahn/go-qrdb/sdk/go.CreateTenantOption
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIDGenerator	var func(gen github.com/jeremyhahn/go-qrdb/pkg/dao.IDGenerator) github.com/jeremyhahn/go-qrdb/pkg/dao.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithIdentity	var func(ctx context.Context, id *github.com/jeremyhahn/go-qrdb/pkg/auth.Identity) context.Context
+github.com/jeremyhahn/go-qrdb/sdk/go.WithKeyWrapper	var func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/pkg/credentials.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithPerTenantRegistry	var func(reg github.com/jeremyhahn/go-qrdb/pkg/storage/pebble.PerTenantRegistry) github.com/jeremyhahn/go-qrdb/pkg/seal.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithRBACCacheTTL	var func(ttl time.Duration) github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.Option
 github.com/jeremyhahn/go-qrdb/sdk/go.WithRBACRoleServiceFallback	var func(fallback github.com/jeremyhahn/go-qrdb/pkg/role.RoleServicer) github.com/jeremyhahn/go-qrdb/pkg/auth/rbac.Option
@@ -6396,6 +6448,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithClock	func(c github.com/jeremyhahn
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithClusterCAKeyProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/cakey.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithClusterCAMaterial	func(caCertPEM []byte, caKeyPEM []byte) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithContextBinder	func(b github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.ContextBinder) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialKeyWrapper	func(w github.com/jeremyhahn/go-qrdb/pkg/credentials.KeyWrapper) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithCredentialRotationValueSource	func(src github.com/jeremyhahn/go-qrdb/pkg/credentials.RotationValueSource) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDEKProvider	func(p github.com/jeremyhahn/go-qrdb/pkg/dek.Provider) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithDefaultTenantEntitlements	func(ent *github.com/jeremyhahn/go-qrdb/pkg/quota.Entitlements) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -8526,6 +8579,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CreateRole	method(ctx cont
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CreateTenant	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CreateUser	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialDelete	method(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialDescribe	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialDestroyVersions	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialGCExpired	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialList	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialListVersions	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -8535,10 +8590,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialRetrieveBuffer	m
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialRetrieveVersionBuffer	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialRotate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialRotationPolicy	method(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialSetMetadata	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialSetRotationPolicy	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialSoftDelete	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialStore	method(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialStrategy	method(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialSubmit	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CredentialUndelete	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.CurrentRevision	method(ctx context.Context) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.DatabaseBarrierOfficerList	method(ctx context.Context, name string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.DatabaseBarrierOfficerRegister	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
@@ -8975,6 +9033,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateVolumePoolRequest.Overcommi
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateVolumePoolRequest.Provider	field string `json:"provider,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialDelete	method(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialDescribe	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialDestroyVersions	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialGCExpired	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialList	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialListVersions	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -8984,12 +9044,27 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialRetrie
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialRetrieveVersionBuffer	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialRotate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialRotationPolicy	method(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialSetMetadata	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialSetRotationPolicy	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialSoftDelete	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialStore	method(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialStrategy	method(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialSubmit	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialClient.CredentialUndelete	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDeleteRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDeleteRequest.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeFromUnixNano	func(name string, current uint64, deletedAtUnixNano int64, destroyed []uint64, md map[string]string) *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest.Name	field string `json:"name" yaml:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse.CurrentVersion	field uint64 `json:"current_version" yaml:"current_version"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse.DeletedAt	field *time.Time `json:"deleted_at,omitempty" yaml:"deleted_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse.Destroyed	field []uint64 `json:"destroyed,omitempty" yaml:"destroyed,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse.Metadata	field map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse.Name	field string `json:"name" yaml:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest.Name	field string `json:"name" yaml:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest.Versions	field []uint64 `json:"versions,omitempty" yaml:"versions,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse	type struct
@@ -9034,16 +9109,23 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse.
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse.NextRotation	field string `json:"next_rotation,omitempty" yaml:"next_rotation,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse.RetainVersions	field int `json:"retain_versions" yaml:"retain_versions"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest.Metadata	field map[string]string `json:"metadata" yaml:"metadata"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest.Enabled	field bool `json:"enabled" yaml:"enabled"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest.Interval	field string `json:"interval" yaml:"interval"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest.RetainVersions	field int `json:"retain_versions" yaml:"retain_versions"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse.Strategy	field string `json:"strategy"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest.Name	field string `json:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest.Value	field []byte `json:"value"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest.Name	field string `json:"name" yaml:"name"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialVersionInfo	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialVersionInfo.CreatedAtUnix	field int64 `json:"created_at_unix,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialVersionInfo.GraceUntilUnix	field int64 `json:"grace_until_unix,omitempty"`
@@ -11622,6 +11704,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CreateRole	met
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CreateTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CreateUser	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialDelete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialDescribe	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialDestroyVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialGCExpired	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialList	method (*T)(ctx context.Context, _ *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialListVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -11631,10 +11715,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialRetr
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialRetrieveVersionBuffer	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialRotationPolicy	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialSetMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialSetRotationPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialSoftDelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialStore	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialStrategy	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CredentialUndelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.CurrentRevision	method (*T)(ctx context.Context) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.DatabaseBarrierOfficerList	method (*T)(ctx context.Context, name string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.DatabaseBarrierOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
@@ -12013,6 +12100,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CreateRole	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CreateTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CreateUser	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialDelete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialDescribe	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialDestroyVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialGCExpired	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialListVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -12022,10 +12111,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialRetrieve
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialRetrieveVersionBuffer	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialRotationPolicy	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialSetMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialSetRotationPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialSoftDelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialStore	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialStrategy	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CredentialUndelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.CurrentRevision	method (*T)(ctx context.Context) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.DatabaseBarrierOfficerList	method (*T)(ctx context.Context, name string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.DatabaseBarrierOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
@@ -12342,6 +12434,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CreateRole	method (
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CreateTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CreateUser	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialDelete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialDescribe	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialDestroyVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialGCExpired	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialListVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -12351,10 +12445,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialRetrieveB
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialRetrieveVersionBuffer	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialRotationPolicy	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialSetMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialSetRotationPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialSoftDelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialStore	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialStrategy	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CredentialUndelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.CurrentRevision	method (*T)(ctx context.Context) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.DatabaseBarrierOfficerList	method (*T)(ctx context.Context, name string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.DatabaseBarrierOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
@@ -12715,6 +12812,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CreateRole	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CreateTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CreateUser	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialDelete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialDescribe	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialDestroyVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialGCExpired	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialListVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -12724,10 +12823,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialRetrieve
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialRetrieveVersionBuffer	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialRotationPolicy	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialSetMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialSetRotationPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialSoftDelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialStore	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialStrategy	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CredentialUndelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.CurrentRevision	method (*T)(ctx context.Context) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.DatabaseBarrierOfficerList	method (*T)(ctx context.Context, name string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.DatabaseBarrierOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
@@ -13050,6 +13152,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CreateRole	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CreateTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CreateUser	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialDelete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialDescribe	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialDestroyVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialGCExpired	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialListVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -13059,10 +13163,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialRetrieve
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialRetrieveVersionBuffer	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialRotationPolicy	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialSetMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialSetRotationPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialSoftDelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialStore	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialStrategy	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CredentialUndelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.CurrentRevision	method (*T)(ctx context.Context) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.DatabaseBarrierOfficerList	method (*T)(ctx context.Context, name string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.DatabaseBarrierOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
@@ -13380,6 +13487,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CreateRole	method 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CreateTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateTenantResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CreateUser	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CreateUserRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialDelete	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialDescribe	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDescribeResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialDestroyVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialDestroyVersionsRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialGCExpired	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialGCResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialList	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialListVersions	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialListVersionsResponse, error)
@@ -13389,10 +13498,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialRetrieve
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialRetrieveVersionBuffer	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRetrieveVersionRequest) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialRotate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialRotationPolicy	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialRotationPolicyResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialSetMetadata	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetMetadataRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialSetRotationPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSetRotationPolicyRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialSoftDelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSoftDeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialStore	method (*T)(ctx context.Context, name string, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialStrategy	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialStrategyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialSubmitRequest) error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CredentialUndelete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.CredentialUndeleteRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.CurrentRevision	method (*T)(ctx context.Context) (int64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.DatabaseBarrierOfficerList	method (*T)(ctx context.Context, name string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.DatabaseBarrierOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.DatabaseOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
