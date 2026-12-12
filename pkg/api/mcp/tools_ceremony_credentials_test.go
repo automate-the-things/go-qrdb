@@ -28,6 +28,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -42,6 +44,8 @@ type mockCeremonyService struct {
 	signCSRFn        func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
 	statusFn         func(ctx context.Context) (*service.CeremonyStatusInfo, error)
 	capturedInitOpts *service.CeremonyInitializeOptions
+	capturedSOPIN    string // read at call time: the handler destroys opts after
+	capturedUserPIN  string
 }
 
 func newMockCeremonyService() *mockCeremonyService {
@@ -50,6 +54,8 @@ func newMockCeremonyService() *mockCeremonyService {
 
 func (m *mockCeremonyService) CeremonyInitialize(ctx context.Context, ca ceremony.CeremonyCA, opts *service.CeremonyInitializeOptions) (*service.CeremonyInitResult, error) {
 	m.capturedInitOpts = opts
+	m.capturedSOPIN = pintest.String(context.Background(), opts.SOPin)
+	m.capturedUserPIN = pintest.String(context.Background(), opts.UserPin)
 	if m.initializeFn != nil {
 		return m.initializeFn(ctx, ca)
 	}
@@ -60,9 +66,9 @@ func (m *mockCeremonyService) CeremonyInitialize(ctx context.Context, ca ceremon
 	}, nil
 }
 
-func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
+func (m *mockCeremonyService) CeremonySignCSR(ctx context.Context, username string, soPin *secure.Secret, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if m.signCSRFn != nil {
-		return m.signCSRFn(ctx, username, soPin, csrPEM, role)
+		return m.signCSRFn(ctx, username, pintest.String(ctx, soPin), csrPEM, role)
 	}
 	return &service.CeremonySignCSRResult{
 		CertPEM: []byte("-----BEGIN CERTIFICATE-----\nsigned-cert\n-----END CERTIFICATE-----"),
@@ -320,8 +326,8 @@ func TestHandleCeremonyInitialize_ForwardsAllFields(t *testing.T) {
 	if got == nil {
 		t.Fatal("expected CeremonyInitialize to be called with non-nil opts")
 	}
-	if got.SOPin != "pin" || got.UserPin != "upin" {
-		t.Errorf("SOPin/UserPin not forwarded: %+v", got)
+	if svc.capturedSOPIN != "pin" || svc.capturedUserPIN != "upin" {
+		t.Errorf("SOPin/UserPin not forwarded: %q, %q", svc.capturedSOPIN, svc.capturedUserPIN)
 	}
 	if got.CredentialSealStrategy != "shamir" {
 		t.Errorf("CredentialSealStrategy = %q, want %q", got.CredentialSealStrategy, "shamir")

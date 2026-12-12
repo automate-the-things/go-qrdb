@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
 // signCSRGuessBudget is far more SO PIN guesses than a caller should get
@@ -46,7 +47,7 @@ func TestCeremonySignCSR_SOPINGuessingIsThrottled(t *testing.T) {
 	ctx := context.Background()
 	h1, h2 := newSvcHolder(t, "officer-1"), newSvcHolder(t, "officer-2")
 	_, err := svc.CeremonyInitialize(adminCtx(), e.ca, &CeremonyInitializeOptions{
-		SOPin: svcSOPIN, UserPin: "user-pin-1234", Threshold: 2, Hostname: "db.example.com", AdminGenerate: true,
+		SOPin: pintest.Seal(t, svcSOPIN), UserPin: pintest.Seal(t, "user-pin-1234"), Threshold: 2, Hostname: "db.example.com", AdminGenerate: true,
 		Officers: []CeremonyOfficerConfig{
 			{Username: h1.name, CSRPEM: string(h1.csr)},
 			{Username: h2.name, CSRPEM: string(h2.csr)},
@@ -57,7 +58,7 @@ func TestCeremonySignCSR_SOPINGuessingIsThrottled(t *testing.T) {
 
 	throttled := 0
 	for i := 0; i < signCSRGuessBudget; i++ {
-		_, err := svc.CeremonySignCSR(ctx, "user-1", "wrong-pin", csrPEM, "so")
+		_, err := svc.CeremonySignCSR(ctx, "user-1", pintest.Seal(t, "wrong-pin"), csrPEM, "so")
 		switch {
 		case errors.Is(err, pin.ErrPINLocked):
 			throttled++
@@ -69,7 +70,7 @@ func TestCeremonySignCSR_SOPINGuessingIsThrottled(t *testing.T) {
 		t.Fatalf("%d SO PIN guesses in a row were all checked; want the endpoint throttled", signCSRGuessBudget)
 	}
 
-	_, err = svc.CeremonySignCSR(ctx, "user-1", svcSOPIN, csrPEM, "so")
+	_, err = svc.CeremonySignCSR(ctx, "user-1", pintest.Seal(t, svcSOPIN), csrPEM, "so")
 	if !errors.Is(err, pin.ErrPINLocked) {
 		t.Fatalf("the correct SO PIN while throttled: %v, want pin.ErrPINLocked", err)
 	}

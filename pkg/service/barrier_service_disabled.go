@@ -7,6 +7,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // sealDisabledRootKeyPath is where the seal-disabled barrier's root-key record
@@ -136,11 +137,11 @@ func (s *sealDisabledBarrierService) BarrierQuorumSubmit(context.Context, *Quoru
 }
 
 // BarrierRekeyStart implements BarrierServicer: refused.
-func (s *sealDisabledBarrierService) BarrierRekeyStart(context.Context, seal.QuorumDomain, int, seal.FactorPolicy, string) (*QuorumRoundInfo, error) {
+func (s *sealDisabledBarrierService) BarrierRekeyStart(context.Context, seal.QuorumDomain, int, seal.FactorPolicy, *secure.Secret) (*QuorumRoundInfo, error) {
 	return nil, &SealDisabledError{Op: "barrier rekey"}
 }
 
 // BarrierOfficerRevoke implements BarrierServicer: refused.
-func (s *sealDisabledBarrierService) BarrierOfficerRevoke(context.Context, seal.QuorumDomain, string, int, string) (*QuorumRoundInfo, error) {
+func (s *sealDisabledBarrierService) BarrierOfficerRevoke(context.Context, seal.QuorumDomain, string, int, *secure.Secret) (*QuorumRoundInfo, error) {
 	return nil, &SealDisabledError{Op: "barrier officer revoke"}
 }

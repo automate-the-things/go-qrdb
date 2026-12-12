@@ -29,10 +29,10 @@ import (
 
 // signCSRRequest is the JSON payload for POST /v1/ceremony/sign-csr.
 type signCSRRequest struct {
-	Username string `json:"username"`
-	SOPin    string `json:"so_pin"`
-	CSRPEM   string `json:"csr_pem"`
-	Role     string `json:"role"`
+	Username string           `json:"username"`
+	SOPin    transport.Secret `json:"so_pin"`
+	CSRPEM   string           `json:"csr_pem"`
+	Role     string           `json:"role"`
 }
 
 // ---------------------------------------------------------------------------
@@ -90,6 +90,10 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req transport.CeremonyInitializeRequest
+	// Zero the decoded PIN buffers on every return (go-qrdb#1809). A
+	// follower forwards the raw body, not req, so this cannot change what
+	// the leader receives.
+	defer func() { wipePIN(req.SOPin); wipePIN(req.UserPin) }()
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
@@ -98,12 +102,12 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 	// transport.BarrierInitializeRequest.Secret's existing convention) is
 	// consumed into a *secure.Buffer by CeremonyInitFrom, which this handler
 	// owns and destroys once the ceremony call below has finished with it.
-	opts, err := holderwire.CeremonyInitFrom(&req)
+	opts, err := holderwire.CeremonyInitFrom(r.Context(), &req)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
-	defer opts.Secret.Destroy()
+	defer opts.Destroy()
 
 	result, err := s.ceremonySvc.CeremonyInitialize(r.Context(), s.ceremonyCA, opts)
 	if err != nil {
@@ -154,12 +158,20 @@ func (s *Server) handleCeremonySignCSR(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req signCSRRequest
+	// Zero the decoded SO PIN buffer on every return (go-qrdb#1809).
+	defer func() { wipePIN(req.SOPin) }()
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return
 	}
+	soPIN, err := sealPIN(r.Context(), req.SOPin)
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	defer soPIN.Destroy()
 
-	result, err := s.ceremonySvc.CeremonySignCSR(r.Context(), req.Username, req.SOPin, req.CSRPEM, req.Role)
+	result, err := s.ceremonySvc.CeremonySignCSR(r.Context(), req.Username, soPIN, req.CSRPEM, req.Role)
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return

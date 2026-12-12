@@ -34,8 +34,9 @@ import (
 )
 
 // initOpts builds initialization options over holders.
-func initOpts(threshold int, holders ...*testHolder) *InitializeOptions {
-	opts := &InitializeOptions{SOPin: "so-pin-1234", UserPin: "user-pin-1234", Threshold: threshold, Enroller: "admin", Hostname: "db.example.com", AdminGenerate: true}
+func initOpts(t testing.TB, threshold int, holders ...*testHolder) *InitializeOptions {
+	t.Helper()
+	opts := &InitializeOptions{SOPin: pintest.Seal(t, "so-pin-1234"), UserPin: pintest.Seal(t, "user-pin-1234"), Threshold: threshold, Enroller: "admin", Hostname: "db.example.com", AdminGenerate: true}
 	for _, h := range holders {
 		opts.Officers = append(opts.Officers, OfficerConfig{Username: h.username, Role: h.role, CSRPEM: h.csrPEM})
 	}
@@ -49,7 +50,7 @@ func TestInitialize_ShamirEnrolsHoldersAndGoesOperationalOnceAllClaim(t *testing
 	e := newHolderEnv(t, 2, 3)
 	holders := []*testHolder{newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleSecurityOfficer), newHolder(t, "carol", seal.RoleCustodian)}
 
-	res, err := e.svc.Initialize(ctx, e.ca, initOpts(2, holders...))
+	res, err := e.svc.Initialize(ctx, e.ca, initOpts(t, 2, holders...))
 	require.NoError(t, err)
 	assert.Equal(t, StateEnrolling, res.State)
 	assert.Equal(t, 3, res.ShareCount)
@@ -63,7 +64,7 @@ func TestInitialize_ShamirEnrolsHoldersAndGoesOperationalOnceAllClaim(t *testing
 	assert.True(t, e.pins.SOPINSet(), "Initialize provisions the SO PIN")
 	assert.True(t, e.pins.UserPINSet())
 
-	_, err = e.svc.Initialize(ctx, e.ca, initOpts(2, holders...))
+	_, err = e.svc.Initialize(ctx, e.ca, initOpts(t, 2, holders...))
 	assert.ErrorIs(t, err, ErrAlreadyInitialized)
 
 	e.claim(seal.DomainUnseal, holders[0])
@@ -84,7 +85,7 @@ func TestInitialize_ShamirEnrolsHoldersAndGoesOperationalOnceAllClaim(t *testing
 // InitializeShamir.
 func TestInitialize_SingleAdmin(t *testing.T) {
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, noneStrategyBarrier(t))
-	res, err := svc.Initialize(context.Background(), testCA(t), initOpts(0))
+	res, err := svc.Initialize(context.Background(), testCA(t), initOpts(t, 0))
 	require.NoError(t, err)
 	assert.Equal(t, StateOperational, res.State)
 	assert.Empty(t, res.Holders)
@@ -105,7 +106,7 @@ func TestInitialize_RestoresStateAcrossRestart(t *testing.T) {
 	t.Run("single-admin: operational immediately", func(t *testing.T) {
 		barrier := noneStrategyBarrier(t)
 		svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, barrier)
-		_, err := svc.Initialize(context.Background(), testCA(t), initOpts(0))
+		_, err := svc.Initialize(context.Background(), testCA(t), initOpts(t, 0))
 		require.NoError(t, err)
 		require.Equal(t, StateOperational, svc.State())
 
@@ -125,7 +126,7 @@ func TestInitialize_RestoresStateAcrossRestart(t *testing.T) {
 		e := newHolderEnv(t, 2, 2)
 		alice := newHolder(t, "alice", seal.RoleSecurityOfficer)
 		bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
-		res, err := e.svc.Initialize(context.Background(), e.ca, initOpts(2, alice, bob))
+		res, err := e.svc.Initialize(context.Background(), e.ca, initOpts(t, 2, alice, bob))
 		require.NoError(t, err)
 		require.Equal(t, StateEnrolling, res.State)
 		alice.recordCert(t, res.Holders[0].CertPEM)
@@ -142,7 +143,7 @@ func TestInitialize_RestoresStateAcrossRestart(t *testing.T) {
 		e := newHolderEnv(t, 2, 2)
 		alice := newHolder(t, "alice", seal.RoleSecurityOfficer)
 		bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
-		res, err := e.svc.Initialize(context.Background(), e.ca, initOpts(2, alice, bob))
+		res, err := e.svc.Initialize(context.Background(), e.ca, initOpts(t, 2, alice, bob))
 		require.NoError(t, err)
 		alice.recordCert(t, res.Holders[0].CertPEM)
 		bob.recordCert(t, res.Holders[1].CertPEM)
@@ -161,7 +162,7 @@ func TestInitialize_FailsClosedWithoutAPINBackend(t *testing.T) {
 	svc, err := NewCeremonyService(&CeremonyConfig{DataDir: t.TempDir()}, shamirBarrier(t, seal.NewMemoryBackend(), 2, 2), testLogger())
 	require.NoError(t, err)
 	svc.SetTrustDomain(testTrustDomain)
-	_, err = svc.Initialize(context.Background(), testCA(t), initOpts(0))
+	_, err = svc.Initialize(context.Background(), testCA(t), initOpts(t, 0))
 	assert.ErrorIs(t, err, pin.ErrBackendNotConfigured)
 	assert.Equal(t, StateAwaitingInit, svc.State())
 }
@@ -172,13 +173,13 @@ func TestInitialize_FailsClosedWithoutAPINBackend(t *testing.T) {
 // and a mismatched PIN is refused.
 func TestInitialize_VerifiesPINsAlreadyProvisioned(t *testing.T) {
 	svc := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, noneStrategyBarrier(t))
-	require.NoError(t, pin.Provision(context.Background(), svc.pins, "so-pin-1234", "user-pin-1234"))
-	_, err := svc.Initialize(context.Background(), testCA(t), initOpts(0))
+	require.NoError(t, pin.Provision(context.Background(), svc.pins, pintest.Seal(t, "so-pin-1234"), pintest.Seal(t, "user-pin-1234")))
+	_, err := svc.Initialize(context.Background(), testCA(t), initOpts(t, 0))
 	require.NoError(t, err)
 
 	svc2 := newTestCeremonyService(t, &CeremonyConfig{DataDir: t.TempDir()}, noneStrategyBarrier(t))
-	require.NoError(t, pin.Provision(context.Background(), svc2.pins, "other-so-pin", "user-pin-1234"))
-	_, err = svc2.Initialize(context.Background(), testCA(t), initOpts(0))
+	require.NoError(t, pin.Provision(context.Background(), svc2.pins, pintest.Seal(t, "other-so-pin"), pintest.Seal(t, "user-pin-1234")))
+	_, err = svc2.Initialize(context.Background(), testCA(t), initOpts(t, 0))
 	assert.Error(t, err, "a different SO PIN is refused, never overwritten")
 }
 
@@ -198,12 +199,12 @@ func TestInitialize_ValidationRefusals(t *testing.T) {
 		want error
 	}{
 		"nil options":    {nil, ErrInvalidSOPIN},
-		"no SO PIN":      {&InitializeOptions{UserPin: "u"}, ErrInvalidSOPIN},
-		"no user PIN":    {&InitializeOptions{SOPin: "s"}, ErrInvalidUserPIN},
-		"no holders":     {initOpts(2), ErrNoOfficers},
-		"threshold > N":  {initOpts(3, a), ErrInvalidThreshold},
-		"empty username": {&InitializeOptions{SOPin: "s", UserPin: "u", Threshold: 2, Officers: []OfficerConfig{{}, {}}}, ErrMissingUsername},
-		"duplicate":      {&InitializeOptions{SOPin: "s", UserPin: "u", Threshold: 2, Officers: []OfficerConfig{{Username: "a"}, {Username: "a"}}}, ErrDuplicateUsername},
+		"no SO PIN":      {&InitializeOptions{UserPin: pintest.Seal(t, "u")}, ErrInvalidSOPIN},
+		"no user PIN":    {&InitializeOptions{SOPin: pintest.Seal(t, "s")}, ErrInvalidUserPIN},
+		"no holders":     {initOpts(t, 2), ErrNoOfficers},
+		"threshold > N":  {initOpts(t, 3, a), ErrInvalidThreshold},
+		"empty username": {&InitializeOptions{SOPin: pintest.Seal(t, "s"), UserPin: pintest.Seal(t, "u"), Threshold: 2, Officers: []OfficerConfig{{}, {}}}, ErrMissingUsername},
+		"duplicate":      {&InitializeOptions{SOPin: pintest.Seal(t, "s"), UserPin: pintest.Seal(t, "u"), Threshold: 2, Officers: []OfficerConfig{{Username: "a"}, {Username: "a"}}}, ErrDuplicateUsername},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -225,7 +226,7 @@ func TestInitialize_ValidationRefusals(t *testing.T) {
 	caBundle, berr := ca.CABundle()
 	require.NoError(t, berr)
 	_, err := svc.Initialize(ctx, nil, &InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin",
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"),
 		AdminCertPEM:     adminLeaf,
 		AdminCertPoolPEM: caBundle,
 	})
@@ -248,7 +249,7 @@ func TestInitialize_HolderRegistrationFailureAborts_NothingPersistedAndRetrySucc
 	e := newHolderEnv(t, 2, 2)
 	alice := newHolder(t, "alice", seal.RoleSecurityOfficer)
 	bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
-	opts := initOpts(2, alice, bob)
+	opts := initOpts(t, 2, alice, bob)
 	opts.Officers[1].CSRPEM = []byte("garbage")
 
 	_, err := e.svc.Initialize(ctx, e.ca, opts)
@@ -289,7 +290,7 @@ func TestInitialize_DuplicateOfficerKeyWithinBatchRefusedBeforeEitherPersists(t 
 	e := newHolderEnv(t, 2, 2)
 	alice := newHolder(t, "alice", seal.RoleSecurityOfficer)
 	bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
-	opts := initOpts(2, alice, bob)
+	opts := initOpts(t, 2, alice, bob)
 	opts.Officers[1].CSRPEM = alice.csrPEM // bob presents alice's own key
 
 	_, err := e.svc.Initialize(ctx, e.ca, opts)
@@ -345,7 +346,7 @@ func TestInitialize_SecondOfficerBadInputRefusesBeforeEitherPersists(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			e := newHolderEnv(t, 2, 2)
-			opts := initOpts(2, alice, bob)
+			opts := initOpts(t, 2, alice, bob)
 			tc.mutate(opts)
 
 			_, err := e.svc.Initialize(ctx, e.ca, opts)
@@ -365,7 +366,7 @@ func TestInitialize_SecondOfficerBadInputRefusesBeforeEitherPersists(t *testing.
 			// A corrected retry must succeed cleanly: the refusal above must
 			// not have left any state that would make this retry behave any
 			// differently from a genuinely first attempt.
-			retryOpts := initOpts(2, alice, bob)
+			retryOpts := initOpts(t, 2, alice, bob)
 			res, err := e.svc.Initialize(ctx, e.ca, retryOpts)
 			require.NoError(t, err, "a corrected retry must succeed")
 			assert.Equal(t, StateEnrolling, res.State)
@@ -403,7 +404,7 @@ func TestInitialize_OfficerSigningFaultRollsBackEarlierOfficersAndPIN(t *testing
 	e := newHolderEnv(t, 2, 2)
 	alice := newHolder(t, "alice", seal.RoleSecurityOfficer)
 	bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
-	opts := initOpts(2, alice, bob)
+	opts := initOpts(t, 2, alice, bob)
 
 	faultyCA := &failAfterNCA{CeremonyCA: e.ca, n: 1}
 	_, err := e.svc.Initialize(ctx, faultyCA, opts)
@@ -421,7 +422,7 @@ func TestInitialize_OfficerSigningFaultRollsBackEarlierOfficersAndPIN(t *testing
 	// A corrected retry, against a CA that actually works, must succeed
 	// cleanly -- including re-using alice's own username and certificate,
 	// which would be refused as already-taken had the rollback not run.
-	retryOpts := initOpts(2, alice, bob)
+	retryOpts := initOpts(t, 2, alice, bob)
 	res, err := e.svc.Initialize(ctx, e.ca, retryOpts)
 	require.NoError(t, err, "a corrected retry must succeed")
 	assert.Equal(t, StateEnrolling, res.State)
@@ -501,7 +502,7 @@ func TestInitialize_InitializeShamirFailureRollsBackEveryOfficerAndPIN(t *testin
 		newHolder(t, "bob", seal.RoleSecurityOfficer),
 		newHolder(t, "carol", seal.RoleCustodian),
 	}
-	_, err = e.svc.Initialize(ctx, e.ca, initOpts(2, holders...))
+	_, err = e.svc.Initialize(ctx, e.ca, initOpts(t, 2, holders...))
 	require.ErrorIs(t, err, wantErr, "InitializeShamir's own failure must propagate unchanged")
 	assert.Equal(t, StateAwaitingInit, e.svc.State(),
 		"a refused init must leave the ceremony awaiting, not partially initialized, even when every officer had already committed")
@@ -544,9 +545,9 @@ func TestInitialize_InitializeShamirFailureRollsBackEveryOfficerAndPIN(t *testin
 	restartedSvc.SetFactorRegistry(e.factors)
 	restartedSvc.SetPINBackend(restartedPins)
 
-	retryOpts := initOpts(2, holders...)
-	retryOpts.SOPin = "a-different-so-pin"
-	retryOpts.UserPin = "a-different-user-pin"
+	retryOpts := initOpts(t, 2, holders...)
+	retryOpts.SOPin = pintest.Seal(t, "a-different-so-pin")
+	retryOpts.UserPin = pintest.Seal(t, "a-different-user-pin")
 	res, err := restartedSvc.Initialize(ctx, e.ca, retryOpts)
 	require.NoError(t, err, "a cross-restart retry with a different PIN must succeed once the fault clears")
 	assert.Equal(t, StateEnrolling, res.State)
@@ -580,8 +581,8 @@ func TestInitialize_RollbackNeverWipesAPINThatPredatesThisCall(t *testing.T) {
 	// Simulate "barrier initialization already ran first" (Provision's own
 	// documented race): the PIN backend has the SO/User PIN set BEFORE this
 	// Initialize call is ever made, by something other than this call.
-	require.NoError(t, pins.SetSOPIN("", "pre-existing-so-pin"))
-	require.NoError(t, pins.SetUserPIN("pre-existing-so-pin", "pre-existing-user-pin"))
+	require.NoError(t, pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, "pre-existing-so-pin")))
+	require.NoError(t, pins.SetUserPIN(context.Background(), pintest.Seal(t, "pre-existing-so-pin"), pintest.Seal(t, "pre-existing-user-pin")))
 
 	e := &holderEnv{t: t, backend: backend, ca: testCA(t), pins: pins, factors: testFactors(t)}
 	e.barrier = barrier
@@ -600,9 +601,9 @@ func TestInitialize_RollbackNeverWipesAPINThatPredatesThisCall(t *testing.T) {
 	}
 	// Initialize's own pin.Provision call presents the SAME PIN already
 	// set, so it takes the verify branch, not the set branch.
-	opts := initOpts(2, holders...)
-	opts.SOPin = "pre-existing-so-pin"
-	opts.UserPin = "pre-existing-user-pin"
+	opts := initOpts(t, 2, holders...)
+	opts.SOPin = pintest.Seal(t, "pre-existing-so-pin")
+	opts.UserPin = pintest.Seal(t, "pre-existing-user-pin")
 	_, err = e.svc.Initialize(ctx, e.ca, opts)
 	require.ErrorIs(t, err, wantErr, "InitializeShamir's own failure must propagate unchanged")
 
@@ -619,7 +620,7 @@ func TestInitialize_RollbackNeverWipesAPINThatPredatesThisCall(t *testing.T) {
 
 	// The ORIGINAL PIN must still verify: it must not have been rotated or
 	// cleared by the aborted call.
-	require.NoError(t, e.pins.VerifySOPIN("pre-existing-so-pin"))
+	require.NoError(t, e.pins.VerifySOPIN(context.Background(), pintest.Seal(t, "pre-existing-so-pin")))
 }
 
 // TestSignCSRInit_CAAssignsTheHolderIdentity pins the §6 fix: the CA assigns
@@ -631,11 +632,11 @@ func TestInitialize_RollbackNeverWipesAPINThatPredatesThisCall(t *testing.T) {
 func TestSignCSRInit_CAAssignsTheHolderIdentity(t *testing.T) {
 	ctx := context.Background()
 	e := newHolderEnv(t, 2, 2)
-	_, err := e.svc.Initialize(ctx, e.ca, initOpts(2, newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleSecurityOfficer)))
+	_, err := e.svc.Initialize(ctx, e.ca, initOpts(t, 2, newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleSecurityOfficer)))
 	require.NoError(t, err)
 	h := newHolder(t, "ignored", "")
 
-	res, err := e.svc.SignCSRInit(ctx, "operator-1", "so-pin-1234", h.csrPEM, "so")
+	res, err := e.svc.SignCSRInit(ctx, "operator-1", pintest.Seal(t, "so-pin-1234"), h.csrPEM, "so")
 	require.NoError(t, err)
 	cert, err := mtls.ParseCertificatePEM(res.CertPEM)
 	require.NoError(t, err)
@@ -646,7 +647,7 @@ func TestSignCSRInit_CAAssignsTheHolderIdentity(t *testing.T) {
 	_, isHolder := auth.HolderProfile(cert)
 	assert.True(t, isHolder, "sign-csr issues HOLDER certificates only")
 
-	_, err = e.svc.SignCSRInit(ctx, "operator-2", "wrong-pin", h.csrPEM, "so")
+	_, err = e.svc.SignCSRInit(ctx, "operator-2", pintest.Seal(t, "wrong-pin"), h.csrPEM, "so")
 	assert.ErrorIs(t, err, pin.ErrPINInvalid)
 }
 
@@ -655,14 +656,14 @@ func TestSignCSRInit_Refusals(t *testing.T) {
 	ctx := context.Background()
 	e := newHolderEnv(t, 2, 2)
 	h := newHolder(t, "x", "")
-	_, err := e.svc.SignCSRInit(ctx, "u", "so-pin-1234", h.csrPEM, "so")
+	_, err := e.svc.SignCSRInit(ctx, "u", pintest.Seal(t, "so-pin-1234"), h.csrPEM, "so")
 	assert.ErrorIs(t, err, ErrNotInitializedOrEnrolling)
 	// sign-csr is pre-operational only: the refusal names the one state it
 	// runs in and never offers operational as an alternative.
 	assert.Contains(t, err.Error(), "enrolling state")
 	assert.NotContains(t, err.Error(), "operational state")
 
-	_, err = e.svc.Initialize(ctx, e.ca, initOpts(2, newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleSecurityOfficer)))
+	_, err = e.svc.Initialize(ctx, e.ca, initOpts(t, 2, newHolder(t, "alice", seal.RoleSecurityOfficer), newHolder(t, "bob", seal.RoleSecurityOfficer)))
 	require.NoError(t, err)
 	cases := map[string]struct {
 		user, pin, role string
@@ -678,7 +679,7 @@ func TestSignCSRInit_Refusals(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := e.svc.SignCSRInit(ctx, tc.user, tc.pin, tc.csr, tc.role)
+			_, err := e.svc.SignCSRInit(ctx, tc.user, pintest.Seal(t, tc.pin), tc.csr, tc.role)
 			assert.ErrorIs(t, err, tc.want)
 		})
 	}

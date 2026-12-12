@@ -15,10 +15,13 @@
 package pin
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"log/slog"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // FIDO2PINHashSize is the CTAP2-mandated PIN hash length (first 16 bytes
@@ -72,59 +75,61 @@ func (s *Service) Strategy() StrategyID { return s.backend.Strategy() }
 
 // SetSOPIN sets the Security Officer PIN after enforcing the minimum
 // length policy.
-func (s *Service) SetSOPIN(currentSOPIN, newSOPIN string) error {
-	if err := validatePINLength(newSOPIN); err != nil {
+func (s *Service) SetSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newSOPIN); err != nil {
 		return err
 	}
-	return s.backend.SetSOPIN(currentSOPIN, newSOPIN)
+	return s.backend.SetSOPIN(ctx, currentSOPIN, newSOPIN)
 }
 
 // SetUserPIN sets the user PIN and propagates the FIDO2 hash to the
 // authenticator.
-func (s *Service) SetUserPIN(soPIN, newUserPIN string) error {
-	if err := validatePINLength(newUserPIN); err != nil {
+func (s *Service) SetUserPIN(ctx context.Context, soPIN, newUserPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newUserPIN); err != nil {
 		return err
 	}
-	if err := s.backend.SetUserPIN(soPIN, newUserPIN); err != nil {
+	if err := s.backend.SetUserPIN(ctx, soPIN, newUserPIN); err != nil {
 		return err
 	}
-	s.pushFIDO2Hash(newUserPIN)
+	s.pushFIDO2Hash(ctx, newUserPIN)
 	return nil
 }
 
 // ChangeSOPIN changes the Security Officer PIN after enforcing the
 // minimum length policy on the new value.
-func (s *Service) ChangeSOPIN(currentSOPIN, newSOPIN string) error {
-	if err := validatePINLength(newSOPIN); err != nil {
+func (s *Service) ChangeSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newSOPIN); err != nil {
 		return err
 	}
-	return s.backend.ChangeSOPIN(currentSOPIN, newSOPIN)
+	return s.backend.ChangeSOPIN(ctx, currentSOPIN, newSOPIN)
 }
 
 // ChangeUserPIN changes the user PIN and propagates the new FIDO2 hash
 // to the authenticator.
-func (s *Service) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
-	if err := validatePINLength(newUserPIN); err != nil {
+func (s *Service) ChangeUserPIN(ctx context.Context, currentUserPIN, newUserPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newUserPIN); err != nil {
 		return err
 	}
-	if err := s.backend.ChangeUserPIN(currentUserPIN, newUserPIN); err != nil {
+	if err := s.backend.ChangeUserPIN(ctx, currentUserPIN, newUserPIN); err != nil {
 		return err
 	}
-	s.pushFIDO2Hash(newUserPIN)
+	s.pushFIDO2Hash(ctx, newUserPIN)
 	return nil
 }
 
 // VerifySOPIN verifies the SO PIN against the backend's native mechanism.
-func (s *Service) VerifySOPIN(pin string) error { return s.backend.VerifySOPIN(pin) }
+func (s *Service) VerifySOPIN(ctx context.Context, pin *secure.Secret) error {
+	return s.backend.VerifySOPIN(ctx, pin)
+}
 
 // VerifyUserPIN verifies the user PIN against the backend's native
 // mechanism and propagates the FIDO2 hash on success so the authenticator
 // can answer CTAP2 PIN verifications without a separate PIN change.
-func (s *Service) VerifyUserPIN(pin string) error {
-	if err := s.backend.VerifyUserPIN(pin); err != nil {
+func (s *Service) VerifyUserPIN(ctx context.Context, pin *secure.Secret) error {
+	if err := s.backend.VerifyUserPIN(ctx, pin); err != nil {
 		return err
 	}
-	s.pushFIDO2Hash(pin)
+	s.pushFIDO2Hash(ctx, pin)
 	return nil
 }
 
@@ -146,7 +151,9 @@ func (s *Service) GetLockoutStatus() *LockoutStatus { return s.backend.GetLockou
 
 // ResetLockout clears the backend's lockout counters using SO PIN
 // authorization.
-func (s *Service) ResetLockout(soPIN string) error { return s.backend.ResetLockout(soPIN) }
+func (s *Service) ResetLockout(ctx context.Context, soPIN *secure.Secret) error {
+	return s.backend.ResetLockout(ctx, soPIN)
+}
 
 // VerifyFIDO2Hash verifies a CTAP2 PIN hash via the backend's optional
 // FIDO2HashVerifier capability. Returns false when the hash length is
@@ -164,10 +171,25 @@ func (s *Service) VerifyFIDO2Hash(hash []byte) bool {
 // ComputeFIDO2PINHash returns SHA-256(pin)[:16] as required by CTAP2.
 // Callers using the result for in-memory operations should treat it as
 // secret and zero it after use.
-func ComputeFIDO2PINHash(pin string) []byte {
-	digest := sha256.Sum256([]byte(pin))
+func ComputeFIDO2PINHash(ctx context.Context, pin *secure.Secret) ([]byte, error) {
+	var out []byte
+	err := withPIN(ctx, pin, func(pb []byte) error {
+		out = fido2Digest(pb)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// fido2Digest is ComputeFIDO2PINHash over the opened PIN bytes: the first
+// FIDO2PINHashSize bytes of SHA-256(pin), with the full digest zeroed.
+func fido2Digest(pin []byte) []byte {
+	digest := sha256.Sum256(pin)
 	out := make([]byte, FIDO2PINHashSize)
 	copy(out, digest[:FIDO2PINHashSize])
+	zeroBytes(digest[:])
 	return out
 }
 
@@ -182,12 +204,16 @@ func VerifyFIDO2PINHash(expected, actual []byte) bool {
 
 // pushFIDO2Hash computes the FIDO2 hash from pin and invokes the
 // registered setter (when present). The hash is zeroed before return.
-func (s *Service) pushFIDO2Hash(pin string) {
+func (s *Service) pushFIDO2Hash(ctx context.Context, pin *secure.Secret) {
 	setter := s.fido2HashSetter.Load()
 	if setter == nil {
 		return
 	}
-	hash := ComputeFIDO2PINHash(pin)
+	hash, err := ComputeFIDO2PINHash(ctx, pin)
+	if err != nil {
+		s.log.Warn("FIDO2 PIN hash not pushed: the PIN could not be opened", "error", err)
+		return
+	}
 	defer zeroBytes(hash)
 	(*setter)(hash)
 	s.log.Debug("pushed FIDO2 PIN hash to authenticator")

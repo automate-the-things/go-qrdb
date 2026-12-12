@@ -123,9 +123,10 @@ func (c *soPINComposition) guessBySeal(t *testing.T) {
 // rekeyWithRightPIN starts a rekey with the right SO PIN through the barrier
 // service, the path every transport's rekey handler takes, under the same
 // source restRemoteAddr identifies every REST call in this file by.
-func (c *soPINComposition) rekeyWithRightPIN() error {
+func (c *soPINComposition) rekeyWithRightPIN(t testing.TB) error {
+	t.Helper()
 	ctx := auth.WithRemoteAddr(context.Background(), restRemoteAddr)
-	_, err := c.node.Barrier.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, "", lockoutRightPIN)
+	_, err := c.node.Barrier.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, "", pintest.Seal(t, lockoutRightPIN))
 	return err
 }
 
@@ -138,13 +139,13 @@ func TestSOPINLockout_DaemonComposition_SealGuessesLockRekey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))
 	c.guessBySeal(t)
 	var locked *pin.SOPINLockedError
-	if err := c.rekeyWithRightPIN(); !errors.As(err, &locked) {
+	if err := c.rekeyWithRightPIN(t); !errors.As(err, &locked) {
 		t.Fatalf("rekey with the right SO PIN after %d wrong seal guesses = %v, want *pin.SOPINLockedError", auth.SOPINFreeFailures, err)
 	}
 }
@@ -154,7 +155,7 @@ func TestSOPINLockout_DaemonComposition_SealGuessesLockRekey(t *testing.T) {
 // server.WithPINBackend and lifecycle receives the resolved one.
 func TestSOPINLockout_InjectedComposition_SealGuessesLockRekey(t *testing.T) {
 	injected := pintest.NewBackend(t)
-	if err := injected.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := injected.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	// The first decoration of a raw backend is the one every consumer shares;
@@ -166,7 +167,7 @@ func TestSOPINLockout_InjectedComposition_SealGuessesLockRekey(t *testing.T) {
 	c := composeSOPINSurface(t, server.ResolveCryptoOptions(opts...).PINBackend, opts...)
 	c.guessBySeal(t)
 	var locked *pin.SOPINLockedError
-	if err := c.rekeyWithRightPIN(); !errors.As(err, &locked) {
+	if err := c.rekeyWithRightPIN(t); !errors.As(err, &locked) {
 		t.Fatalf("rekey with the right SO PIN after %d wrong seal guesses = %v, want *pin.SOPINLockedError", auth.SOPINFreeFailures, err)
 	}
 }
@@ -182,7 +183,7 @@ func TestSOPINLockout_InitializeOnInitializedRefusedBeforePIN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))
@@ -199,7 +200,7 @@ func TestSOPINLockout_InitializeOnInitializedRefusedBeforePIN(t *testing.T) {
 			}
 		}
 	}
-	if err := c.rekeyWithRightPIN(); errors.Is(err, pin.ErrPINLocked) {
+	if err := c.rekeyWithRightPIN(t); errors.Is(err, pin.ErrPINLocked) {
 		t.Fatalf("initialize calls on an initialized barrier counted against the SO PIN lockout: %v", err)
 	}
 }
@@ -215,7 +216,7 @@ func TestSOPINLockout_AnonymousGuessesNeverLockAnAuthenticatedSO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))
@@ -223,12 +224,12 @@ func TestSOPINLockout_AnonymousGuessesNeverLockAnAuthenticatedSO(t *testing.T) {
 		_ = c.post("/v1/barrier/seal", `{"so_pin":"`+lockoutWrongPIN+`"}`)
 	}
 	so := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "officer", TenantID: tenantid.System})
-	_, err = c.node.Barrier.BarrierRekeyStart(so, seal.DomainUnseal, 2, "", lockoutRightPIN)
+	_, err = c.node.Barrier.BarrierRekeyStart(so, seal.DomainUnseal, 2, "", pintest.Seal(t, lockoutRightPIN))
 	if errors.Is(err, pin.ErrPINLocked) || errors.Is(err, pin.ErrPINInvalid) {
 		t.Fatalf("an authenticated SO's rekey after anonymous guesses = %v; anonymous guesses must not lock it out", err)
 	}
 	// The anonymous counter itself is locked.
-	if err := c.rekeyWithRightPIN(); !errors.Is(err, pin.ErrPINLocked) {
+	if err := c.rekeyWithRightPIN(t); !errors.Is(err, pin.ErrPINLocked) {
 		t.Fatalf("an anonymous rekey after the anonymous guesses = %v, want the lockout", err)
 	}
 }
@@ -240,14 +241,14 @@ func TestSOPINLockout_RightPINBeforeLockoutIsAdmitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pins.SetSOPIN("", lockoutRightPIN); err != nil {
+	if err := pins.SetSOPIN(context.Background(), nil, pintest.Seal(t, lockoutRightPIN)); err != nil {
 		t.Fatal(err)
 	}
 	c := composeSOPINSurface(t, pins, server.WithPINBackend(pins))
 	if code := c.post("/v1/barrier/seal", `{"so_pin":"`+lockoutWrongPIN+`"}`); code == http.StatusNoContent {
 		t.Fatal("a wrong SO PIN was admitted")
 	}
-	err = c.rekeyWithRightPIN()
+	err = c.rekeyWithRightPIN(t)
 	if errors.Is(err, pin.ErrPINLocked) || errors.Is(err, pin.ErrPINInvalid) {
 		t.Fatalf("rekey with the right SO PIN = %v; the SO PIN check must admit it", err)
 	}

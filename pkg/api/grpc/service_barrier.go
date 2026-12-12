@@ -49,7 +49,7 @@ func (s *qrdbServiceServer) BarrierInitialize(ctx context.Context, req *pb.Barri
 	// so a deferred wipe covers every exit path including the error ones.
 	defer secure.Wipe(req.GetSecret())
 
-	if err := service.ProvisionInitializePINs(ctx, s.barrierSvc, s.pinBackend, req.GetSoPin(), req.GetUserPin()); err != nil {
+	if err := s.provisionInitializePINs(ctx, req.GetSoPin(), req.GetUserPin()); err != nil {
 		return nil, mapServiceError(err)
 	}
 
@@ -86,7 +86,12 @@ func (s *qrdbServiceServer) BarrierChangePassphrase(ctx context.Context, req *pb
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "barrier"})
 	}
 
-	if err := pin.RequireSOPIN(ctx, s.pinBackend, req.GetSoPin()); err != nil {
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(ctx, s.pinBackend, soPIN); err != nil {
 		return nil, mapServiceError(err)
 	}
 
@@ -106,7 +111,12 @@ func (s *qrdbServiceServer) BarrierSeal(ctx context.Context, req *pb.BarrierSeal
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "barrier"})
 	}
 
-	if err := pin.RequireSOPIN(ctx, s.pinBackend, req.GetSoPin()); err != nil {
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(ctx, s.pinBackend, soPIN); err != nil {
 		return nil, mapServiceError(err)
 	}
 
@@ -161,7 +171,7 @@ func (s *qrdbServiceServer) BarrierShamirInitialize(ctx context.Context, req *pb
 	if s.barrierSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "barrier"})
 	}
-	if err := service.ProvisionInitializePINs(ctx, s.barrierSvc, s.pinBackend, req.GetSoPin(), req.GetUserPin()); err != nil {
+	if err := s.provisionInitializePINs(ctx, req.GetSoPin(), req.GetUserPin()); err != nil {
 		return nil, mapServiceError(err)
 	}
 	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, int(req.GetThreshold()), int(req.GetTotalShares()), seal.FactorPolicy(req.GetPolicy()))
@@ -321,7 +331,12 @@ func (s *qrdbServiceServer) BarrierRecoveryGenerate(ctx context.Context, req *pb
 	if s.barrierSvc == nil {
 		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "barrier"})
 	}
-	if err := pin.RequireSOPIN(ctx, s.pinBackend, req.GetSoPin()); err != nil {
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	defer soPIN.Destroy()
+	if err := pin.RequireSOPIN(ctx, s.pinBackend, soPIN); err != nil {
 		return nil, mapServiceError(err)
 	}
 	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, int(req.GetThreshold()), seal.FactorPolicy(req.GetPolicy()))

@@ -58,7 +58,7 @@ func TestInitialize_ShamirSystemSORecordSurvivesCrashAfterCommit(t *testing.T) {
 	bob := newHolder(t, "bob", seal.RoleSecurityOfficer)
 	carol := newHolder(t, "carol", seal.RoleSecurityOfficer)
 	soCSR, _ := generateCSRPEM(t, "ignored-cn")
-	opts := initOpts(2, alice, bob, carol)
+	opts := initOpts(t, 2, alice, bob, carol)
 	opts.SOUsername = "secofficer"
 	opts.SOCSRPEM = soCSR
 

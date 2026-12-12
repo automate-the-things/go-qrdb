@@ -194,7 +194,7 @@ func newShamirSOWriteFault(t *testing.T) *shamirSOWriteFault {
 	soCSR := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: soDER})
 	opts := func() *ceremony.InitializeOptions {
 		o := &ceremony.InitializeOptions{
-			SOPin: "so-pin-1234", UserPin: "user-pin-1234", Threshold: 2,
+			SOPin: pintest.Seal(t, "so-pin-1234"), UserPin: pintest.Seal(t, "user-pin-1234"), Threshold: 2,
 			Enroller: "admin", Hostname: "db.example.com", AdminGenerate: true,
 			SOUsername: "secofficer", SOCSRPEM: soCSR,
 		}

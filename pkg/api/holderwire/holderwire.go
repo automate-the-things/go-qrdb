@@ -20,9 +20,12 @@
 package holderwire
 
 import (
+	"context"
+
 	"bytes"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -262,7 +265,7 @@ func RoundTo(r *seal.QuorumRoundInfo) *transport.QuorumRound {
 // CeremonyInitialize exactly as the field it populates documents; the caller
 // of CeremonyInitFrom owns it and must Destroy it once the ceremony call
 // returns.
-func CeremonyInitFrom(req *transport.CeremonyInitializeRequest) (*service.CeremonyInitializeOptions, error) {
+func CeremonyInitFrom(ctx context.Context, req *transport.CeremonyInitializeRequest) (*service.CeremonyInitializeOptions, error) {
 	var holders []service.CeremonyOfficerConfig
 	if len(req.Officers) > 0 {
 		holders = make([]service.CeremonyOfficerConfig, len(req.Officers))
@@ -278,17 +281,33 @@ func CeremonyInitFrom(req *transport.CeremonyInitializeRequest) (*service.Ceremo
 			}
 		}
 	}
+	// The PINs are sealed straight from the decoded bytes: pin.Seal wipes
+	// req.SOPin and req.UserPin on every path, so no string copy is made.
+	// The caller owns the returned options and defers their Destroy.
+	soPIN, err := pin.Seal(ctx, req.SOPin)
+	if err != nil {
+		secure.Wipe(req.UserPin)
+		secure.Wipe(req.Secret)
+		return nil, err
+	}
+	userPIN, err := pin.Seal(ctx, req.UserPin)
+	if err != nil {
+		soPIN.Destroy()
+		secure.Wipe(req.Secret)
+		return nil, err
+	}
 	var secretBuf *secure.Buffer
 	if len(req.Secret) > 0 {
-		var err error
 		secretBuf, err = secure.NewBufferFromBytes(req.Secret)
 		if err != nil {
+			soPIN.Destroy()
+			userPIN.Destroy()
 			return nil, err
 		}
 	}
 	return &service.CeremonyInitializeOptions{
-		SOPin:                  string(req.SOPin),
-		UserPin:                string(req.UserPin),
+		SOPin:                  soPIN,
+		UserPin:                userPIN,
 		CredentialSealStrategy: req.CredentialSealStrategy,
 		Threshold:              req.Threshold,
 		Policy:                 seal.FactorPolicy(req.Policy),

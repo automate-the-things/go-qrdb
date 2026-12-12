@@ -181,7 +181,12 @@ func (s *qrdbServiceServer) BarrierRekeyStart(ctx context.Context, req *pb.Barri
 	if s.barrierSvc == nil {
 		return nil, barrierUnavailable()
 	}
-	round, err := s.barrierSvc.BarrierRekeyStart(ctx, seal.QuorumDomain(req.GetDomain()), int(req.GetThreshold()), seal.FactorPolicy(req.GetPolicy()), req.GetSoPin())
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	defer soPIN.Destroy()
+	round, err := s.barrierSvc.BarrierRekeyStart(ctx, seal.QuorumDomain(req.GetDomain()), int(req.GetThreshold()), seal.FactorPolicy(req.GetPolicy()), soPIN)
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
@@ -194,7 +199,12 @@ func (s *qrdbServiceServer) BarrierOfficerRevoke(ctx context.Context, req *pb.Ba
 	if s.barrierSvc == nil {
 		return nil, barrierUnavailable()
 	}
-	round, err := s.barrierSvc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(req.GetDomain()), req.GetUsername(), int(req.GetThreshold()), req.GetSoPin())
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	defer soPIN.Destroy()
+	round, err := s.barrierSvc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(req.GetDomain()), req.GetUsername(), int(req.GetThreshold()), soPIN)
 	if err != nil {
 		return nil, mapServiceError(err)
 	}

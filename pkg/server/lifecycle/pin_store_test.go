@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -35,7 +36,7 @@ func TestNewSealStorePINBackend_PersistsAcrossRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSealStorePINBackend: %v", err)
 	}
-	if err := pin.Provision(context.Background(), first, "so-pin-1234", "user-pin-1234"); err != nil {
+	if err := pin.Provision(context.Background(), first, pintest.Seal(t, "so-pin-1234"), pintest.Seal(t, "user-pin-1234")); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	second, err := lifecycle.NewSealStorePINBackend(store)
@@ -45,10 +46,10 @@ func TestNewSealStorePINBackend_PersistsAcrossRestarts(t *testing.T) {
 	if !second.SOPINSet() {
 		t.Fatal("the SO PIN must survive a restart")
 	}
-	if err := second.VerifySOPIN("so-pin-1234"); err != nil {
+	if err := second.VerifySOPIN(context.Background(), pintest.Seal(t, "so-pin-1234")); err != nil {
 		t.Errorf("VerifySOPIN: %v", err)
 	}
-	if err := second.VerifySOPIN("wrong"); err == nil {
+	if err := second.VerifySOPIN(context.Background(), pintest.Seal(t, "wrong")); err == nil {
 		t.Error("a wrong SO PIN must be refused")
 	}
 	keys, err := store.List(context.Background(), "__pin/")
@@ -68,7 +69,7 @@ func TestNewSealStorePINBackend_RollbackDeletesThePersistedRecord(t *testing.T) 
 	if err != nil {
 		t.Fatalf("NewSealStorePINBackend: %v", err)
 	}
-	if err := pin.Provision(context.Background(), b, "so-pin-1234", "user-pin-1234"); err != nil {
+	if err := pin.Provision(context.Background(), b, pintest.Seal(t, "so-pin-1234"), pintest.Seal(t, "user-pin-1234")); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 	rb, ok := b.(pin.ProvisionRollback)
@@ -121,7 +122,7 @@ func TestBuildSealServicesOnly_WiresHolderDeps(t *testing.T) {
 	if !ok {
 		t.Fatal("core ceremony service not exposed")
 	}
-	if err := core.AuthorizeSOPIN(context.Background(), "any-pin-0000"); !errors.Is(err, pin.ErrPINNotSet) {
+	if err := core.AuthorizeSOPIN(context.Background(), pintest.Seal(t, "any-pin-0000")); !errors.Is(err, pin.ErrPINNotSet) {
 		t.Errorf("AuthorizeSOPIN through the built ceremony = %v, want pin.ErrPINNotSet from the wired backend", err)
 	}
 }

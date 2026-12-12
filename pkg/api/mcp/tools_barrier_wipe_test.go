@@ -23,6 +23,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -232,24 +233,25 @@ func TestSecretArg_RefusesBothForms(t *testing.T) {
 // TestPINArg reads a PIN from either form and refuses both together.
 func TestPINArg(t *testing.T) {
 	text := buildCallToolRequest(t, "tool", map[string]any{"so_pin": "1234"})
-	if pin, err := pinArg(text, "so_pin"); err != nil || pin != "1234" {
-		t.Fatalf("pinArg(text) = %q, %v", pin, err)
+	ctx := context.Background()
+	if pin, err := pinArg(ctx, text, "so_pin"); err != nil || pintest.String(ctx, pin) != "1234" {
+		t.Fatalf("pinArg(text) = %q, %v", pintest.String(ctx, pin), err)
 	}
 	b64 := buildCallToolRequest(t, "tool", map[string]any{"so_pin_b64": base64.StdEncoding.EncodeToString([]byte("12\xff34"))})
-	if pin, err := pinArg(b64, "so_pin"); err != nil || pin != "12\xff34" {
-		t.Fatalf("pinArg(b64) = %q, %v", pin, err)
+	if pin, err := pinArg(ctx, b64, "so_pin"); err != nil || pintest.String(ctx, pin) != "12\xff34" {
+		t.Fatalf("pinArg(b64) = %q, %v", pintest.String(ctx, pin), err)
 	}
 	both := buildCallToolRequest(t, "tool", map[string]any{"so_pin": "1", "so_pin_b64": "MQ=="})
 	var conflict *SecretArgumentConflictError
-	if _, err := pinArg(both, "so_pin"); !errors.As(err, &conflict) {
+	if _, err := pinArg(ctx, both, "so_pin"); !errors.As(err, &conflict) {
 		t.Fatalf("pinArg(both) err = %v, want *SecretArgumentConflictError", err)
 	}
-	if _, _, err := initializePINArgs(buildCallToolRequest(t, "tool", map[string]any{"user_pin_b64": "%"})); err == nil {
+	if _, _, err := initializePINArgs(ctx, buildCallToolRequest(t, "tool", map[string]any{"user_pin_b64": "%"})); err == nil {
 		t.Fatal("initializePINArgs accepted an invalid user_pin_b64")
 	}
-	so, user, err := initializePINArgs(buildCallToolRequest(t, "tool", map[string]any{"so_pin": "so", "user_pin_b64": "dXNlcg=="}))
-	if err != nil || so != "so" || user != "user" {
-		t.Fatalf("initializePINArgs = %q, %q, %v", so, user, err)
+	so, user, err := initializePINArgs(ctx, buildCallToolRequest(t, "tool", map[string]any{"so_pin": "so", "user_pin_b64": "dXNlcg=="}))
+	if err != nil || pintest.String(ctx, so) != "so" || pintest.String(ctx, user) != "user" {
+		t.Fatalf("initializePINArgs = %q, %q, %v", pintest.String(ctx, so), pintest.String(ctx, user), err)
 	}
 }
 

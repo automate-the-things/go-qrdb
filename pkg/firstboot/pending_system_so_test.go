@@ -45,7 +45,7 @@ func soCeremonyCore(t *testing.T) *ceremony.CeremonyService {
 	ca, _ := ceremonytest.NewCA(t, "test-ca")
 	core.SetPINBackend(pintest.NewBackend(t))
 	_, err := core.Initialize(context.Background(), ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)
@@ -513,7 +513,7 @@ func TestWriteIssuedSystemSOIfAny_SurvivesACrashAfterInitialize(t *testing.T) {
 	ca, caPEM := ceremonytest.NewCA(t, "test-ca")
 	first.SetPINBackend(pintest.NewBackend(t))
 	_, err := first.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)
@@ -563,7 +563,7 @@ func retainedSOHarness(t *testing.T) (*soHarness, *memPendingAdminCertStore, str
 	ca, caPEM := ceremonytest.NewCA(t, "test-ca")
 	core.SetPINBackend(pintest.NewBackend(t))
 	_, err := core.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)
@@ -754,7 +754,7 @@ func TestWriteIssuedSystemSOIfAny_ReplicatedRecordWinsOverAnUndecryptableBarrier
 	ca, _ := ceremonytest.NewCA(t, "test-ca")
 	first.SetPINBackend(pintest.NewBackend(t))
 	_, err := first.Initialize(ctx, ca, &ceremony.InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 		SOUsername: "secofficer", SOCSRPEM: testCSR(t),
 	})
 	require.NoError(t, err)

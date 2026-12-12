@@ -222,7 +222,7 @@ func TestHolderCert_EveryEntryPointRefusesASubCA(t *testing.T) {
 		},
 		"initial ceremony": func(t *testing.T, ca CeremonyCA) error {
 			svc := systemHoldersWith(t, ca)
-			_, err := svc.Initialize(ctx, ca, initOpts(2, newHolder(t, "alice", ""), newHolder(t, "bob", "")))
+			_, err := svc.Initialize(ctx, ca, initOpts(t, 2, newHolder(t, "alice", ""), newHolder(t, "bob", "")))
 			officers, lerr := svc.ListOfficers(ctx, seal.DomainUnseal)
 			require.NoError(t, lerr)
 			require.Empty(t, officers, "a refused ceremony recorded a holder")

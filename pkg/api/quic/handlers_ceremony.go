@@ -49,11 +49,11 @@ func (s *Server) handleCeremonyInitialize(ctx context.Context, payload []byte) (
 	// req.Secret (the unmarshaled request's own bytes) is consumed into a
 	// *secure.Buffer by CeremonyInitFromPB, which this handler owns and
 	// destroys once the service call below has finished with it.
-	opts, err := holderpb.CeremonyInitFromPB(&req)
+	opts, err := holderpb.CeremonyInitFromPB(ctx, &req)
 	if err != nil {
 		return nil, err
 	}
-	defer opts.Secret.Destroy()
+	defer opts.Destroy()
 
 	result, err := s.ceremonySvc.CeremonyInitialize(ctx, s.ceremonyCA, opts)
 	if err != nil {
@@ -102,7 +102,13 @@ func (s *Server) handleCeremonySignCSR(ctx context.Context, payload []byte) ([]b
 		return nil, &UnmarshalError{Err: err}
 	}
 
-	result, err := s.ceremonySvc.CeremonySignCSR(ctx, req.GetUsername(), req.GetSoPin(), req.GetCsrPem(), req.GetRole())
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, err
+	}
+	defer soPIN.Destroy()
+
+	result, err := s.ceremonySvc.CeremonySignCSR(ctx, req.GetUsername(), soPIN, req.GetCsrPem(), req.GetRole())
 	if err != nil {
 		return nil, err
 	}

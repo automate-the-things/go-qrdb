@@ -23,6 +23,7 @@ import (
 
 	mcpapi "github.com/jeremyhahn/go-qrdb/pkg/api/mcp"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -61,7 +62,7 @@ func (m *mockCeremonySvc) CeremonyInitialize(_ context.Context, _ ceremony.Cerem
 	return &service.CeremonyInitResult{SPKIPin: "pin123", State: "initialized", ShareCount: 3}, nil
 }
 
-func (m *mockCeremonySvc) CeremonySignCSR(_ context.Context, username, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (m *mockCeremonySvc) CeremonySignCSR(_ context.Context, username string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastUsername = username

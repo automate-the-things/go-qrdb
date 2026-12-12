@@ -213,10 +213,11 @@ func defaultConfig() *CeremonyConfig {
 // defaultInitOpts returns single-admin InitializeOptions with the SO/User
 // PINs and TLS hostname/SANs the ceremony requires, for tests that do not
 // care about M-of-N or BYO-TLS specifics.
-func defaultInitOpts() *InitializeOptions {
+func defaultInitOpts(t testing.TB) *InitializeOptions {
+	t.Helper()
 	return &InitializeOptions{
-		SOPin:         "test-so-pin",
-		UserPin:       "test-user-pin",
+		SOPin:         pintest.Seal(t, "test-so-pin"),
+		UserPin:       pintest.Seal(t, "test-user-pin"),
 		Hostname:      "localhost",
 		SANs:          []string{"localhost", "127.0.0.1"},
 		AdminGenerate: true,
@@ -228,7 +229,7 @@ func defaultInitOpts() *InitializeOptions {
 // barrier's unseal key.
 func mofnInitOpts(t *testing.T, threshold, numOfficers int) (*InitializeOptions, []*ecdsa.PrivateKey) {
 	t.Helper()
-	opts := defaultInitOpts()
+	opts := defaultInitOpts(t)
 	opts.Threshold = threshold
 
 	officers := make([]OfficerConfig, numOfficers)

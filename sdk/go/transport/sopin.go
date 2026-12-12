@@ -19,6 +19,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -50,6 +52,23 @@ const SOPINMetadataKey = "x-qrdb-so-pin"
 // request's SOPin/UserPin is consumed: every transport zeroes it when the
 // call returns, whatever the outcome (see BarrierInitializeRequest).
 type Secret []byte
+
+// secretRedacted is all a Secret prints: fmt never shows a PIN's text, its
+// bytes or its length, whatever the verb (go-qrdb#1809).
+const secretRedacted = "transport.Secret(redacted)"
+
+// String returns the redaction marker, never the PIN.
+func (s Secret) String() string { return secretRedacted }
+
+// GoString returns the redaction marker for %#v, never the PIN.
+func (s Secret) GoString() string { return secretRedacted }
+
+// Format writes the redaction marker for every verb, ignoring flags, width
+// and precision, so %s, %q, %x, %d and the rest never print the PIN or its
+// length. A nil and an empty Secret print the same marker.
+func (s Secret) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, secretRedacted)
+}
 
 // MarshalJSON encodes the secret as a JSON string.
 func (s Secret) MarshalJSON() ([]byte, error) {

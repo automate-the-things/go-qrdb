@@ -541,6 +541,8 @@ func (s *CeremonyService) Initialize(ctx context.Context, ca CeremonyCA, opts *I
 		}
 	}
 
+	soPIN, userPIN := opts.SOPin, opts.UserPin
+
 	s.mu.Lock()
 	if s.state == StateRestoreFailed {
 		s.mu.Unlock()
@@ -553,7 +555,7 @@ func (s *CeremonyService) Initialize(ctx context.Context, ca CeremonyCA, opts *I
 	// PINs already provisioned (a retry after a failed single-admin init)
 	// are authenticated before any CA signing, so a wrong or locked-out PIN
 	// costs no issuance. Issuance itself stays before barrier initialization.
-	if err := pin.VerifyProvisioned(ctx, s.pins, opts.SOPin, opts.UserPin); err != nil {
+	if err := pin.VerifyProvisioned(ctx, s.pins, soPIN, userPIN); err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -581,7 +583,7 @@ func (s *CeremonyService) Initialize(ctx context.Context, ca CeremonyCA, opts *I
 	// that PIN back on a LATER failure in this same call would destroy a
 	// record this call never provisioned and does not own.
 	pinsProvisionedByThisCall := s.pins != nil && !s.pins.SOPINSet()
-	if err := pin.Provision(ctx, s.pins, opts.SOPin, opts.UserPin); err != nil {
+	if err := pin.Provision(ctx, s.pins, soPIN, userPIN); err != nil {
 		s.mu.Unlock()
 		return nil, err
 	}
@@ -1035,10 +1037,10 @@ func (s *CeremonyService) initializeSystemBarrierLocked(ctx context.Context, sec
 
 // validateInitOptions checks the request before any work is done.
 func validateInitOptions(opts *InitializeOptions) error {
-	if opts.SOPin == "" {
+	if opts.SOPin == nil {
 		return ErrInvalidSOPIN
 	}
-	if opts.UserPin == "" {
+	if opts.UserPin == nil {
 		return ErrInvalidUserPIN
 	}
 	if opts.Threshold < 2 {
@@ -1083,7 +1085,7 @@ func validateInitOptions(opts *InitializeOptions) error {
 // authenticated transport. A node restarted sealed after the ceremony
 // already completed cannot mint a fresh holder certificate through this
 // path -- there is nothing left here for it to enroll.
-func (s *CeremonyService) SignCSRInit(ctx context.Context, username, soPin string, csrPEM []byte, role string) (*SignCSRInitResult, error) {
+func (s *CeremonyService) SignCSRInit(ctx context.Context, username string, soPin *secure.Secret, csrPEM []byte, role string) (*SignCSRInitResult, error) {
 	s.mu.Lock()
 	state, deps, pins := s.state, s.deps, s.pins
 	s.mu.Unlock()
@@ -1098,7 +1100,7 @@ func (s *CeremonyService) SignCSRInit(ctx context.Context, username, soPin strin
 	if username == "" {
 		return nil, ErrMissingUsername
 	}
-	if soPin == "" {
+	if soPin == nil {
 		return nil, ErrInvalidSOPIN
 	}
 	if err := pin.RequireSOPIN(ctx, pins, soPin); err != nil {
@@ -1142,7 +1144,7 @@ func (s *CeremonyService) SignCSRInit(ctx context.Context, username, soPin strin
 // this check counts against the same counter as every other SO PIN check on
 // the node: once the free failures are spent, the right PIN included is
 // refused with *pin.SOPINLockedError until the backoff passes.
-func (s *CeremonyService) AuthorizeSOPIN(ctx context.Context, soPIN string) error {
+func (s *CeremonyService) AuthorizeSOPIN(ctx context.Context, soPIN *secure.Secret) error {
 	s.mu.Lock()
 	pins := s.pins
 	s.mu.Unlock()

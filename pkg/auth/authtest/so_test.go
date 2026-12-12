@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -72,7 +73,7 @@ func TestSOVerifier_VerifiesTheCommittedPIN(t *testing.T) {
 
 func TestBarrier_CountsRekeys(t *testing.T) {
 	b := &authtest.Barrier{PINs: authtest.BarrierPINBackend(t, "barrier-pin")}
-	info, err := b.BarrierRekeyStart(context.Background(), seal.DomainUnseal, 2, seal.FactorPolicyDesignated, "barrier-pin")
+	info, err := b.BarrierRekeyStart(context.Background(), seal.DomainUnseal, 2, seal.FactorPolicyDesignated, pintest.Seal(t, "barrier-pin"))
 	if err != nil || info.NewThreshold != 2 || info.Op != seal.OpRekey {
 		t.Fatalf("BarrierRekeyStart = %+v, %v", info, err)
 	}
@@ -96,10 +97,10 @@ func TestBarrier_ChecksTheSOPINAsTheServiceDoes(t *testing.T) {
 		"wrong PIN":       {authtest.BarrierPINBackend(t, "barrier-pin"), "nope-nope", pin.ErrPINInvalid},
 	} {
 		b := &authtest.Barrier{PINs: tc.pins}
-		if _, err := b.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, "", tc.pin); !errors.Is(err, tc.want) {
+		if _, err := b.BarrierRekeyStart(ctx, seal.DomainUnseal, 2, "", pintest.Seal(t, tc.pin)); !errors.Is(err, tc.want) {
 			t.Errorf("%s: rekey = %v, want %v", name, err, tc.want)
 		}
-		if _, err := b.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "bob", 2, tc.pin); !errors.Is(err, tc.want) {
+		if _, err := b.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "bob", 2, pintest.Seal(t, tc.pin)); !errors.Is(err, tc.want) {
 			t.Errorf("%s: revoke = %v, want %v", name, err, tc.want)
 		}
 		if b.Rekeys()+b.Revocations() != 0 {
@@ -135,13 +136,13 @@ func TestBarrierPINBackend_VerifiesTheCommittedPIN(t *testing.T) {
 	if !b.SOPINSet() {
 		t.Fatal("no SO PIN set")
 	}
-	if err := b.VerifySOPIN("barrier-1234"); err != nil {
+	if err := b.VerifySOPIN(context.Background(), pintest.Seal(t, "barrier-1234")); err != nil {
 		t.Fatalf("committed PIN refused: %v", err)
 	}
-	if err := b.VerifySOPIN("wrong"); err == nil {
+	if err := b.VerifySOPIN(context.Background(), pintest.Seal(t, "wrong")); err == nil {
 		t.Fatal("wrong PIN accepted")
 	}
-	if err := b.VerifySOPIN(""); err == nil {
+	if err := b.VerifySOPIN(context.Background(), nil); err == nil {
 		t.Fatal("empty PIN accepted")
 	}
 }
@@ -175,23 +176,23 @@ func TestEmptyBarrierPINBackend_HasNoPINUntilOneIsSet(t *testing.T) {
 	if b.SOPINSet() {
 		t.Fatal("an empty backend reports an SO PIN")
 	}
-	if err := b.SetSOPIN("", "barrier-1234"); err != nil {
+	if err := b.SetSOPIN(context.Background(), nil, pintest.Seal(t, "barrier-1234")); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	if err := b.VerifySOPIN("barrier-1234"); err != nil {
+	if err := b.VerifySOPIN(context.Background(), pintest.Seal(t, "barrier-1234")); err != nil {
 		t.Fatalf("set PIN refused: %v", err)
 	}
 }
 
 func TestCeremony_RecordsTheSOPINs(t *testing.T) {
 	c := &authtest.Ceremony{}
-	if _, err := c.CeremonyInitialize(context.Background(), &authtest.CeremonyCA{}, &service.CeremonyInitializeOptions{SOPin: "a"}); err != nil {
+	if _, err := c.CeremonyInitialize(context.Background(), &authtest.CeremonyCA{}, &service.CeremonyInitializeOptions{SOPin: pintest.Seal(t, "a")}); err != nil {
 		t.Fatalf("CeremonyInitialize: %v", err)
 	}
 	if _, err := c.CeremonyInitialize(context.Background(), &authtest.CeremonyCA{}, nil); err != nil {
 		t.Fatalf("CeremonyInitialize(nil opts): %v", err)
 	}
-	res, err := c.CeremonySignCSR(context.Background(), "officer", "b", "csr", "so")
+	res, err := c.CeremonySignCSR(context.Background(), "officer", pintest.Seal(t, "b"), "csr", "so")
 	if err != nil || len(res.CertPEM) == 0 {
 		t.Fatalf("CeremonySignCSR = %+v, %v", res, err)
 	}

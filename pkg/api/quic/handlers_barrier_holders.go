@@ -216,7 +216,12 @@ func (s *Server) handleBarrierRekeyStart(ctx context.Context, payload []byte) ([
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	round, err := s.barrierSvc.BarrierRekeyStart(ctx, seal.QuorumDomain(req.GetDomain()), int(req.GetThreshold()), seal.FactorPolicy(req.GetPolicy()), req.GetSoPin())
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, err
+	}
+	defer soPIN.Destroy()
+	round, err := s.barrierSvc.BarrierRekeyStart(ctx, seal.QuorumDomain(req.GetDomain()), int(req.GetThreshold()), seal.FactorPolicy(req.GetPolicy()), soPIN)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +237,12 @@ func (s *Server) handleBarrierOfficerRevoke(ctx context.Context, payload []byte)
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	round, err := s.barrierSvc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(req.GetDomain()), req.GetUsername(), int(req.GetThreshold()), req.GetSoPin())
+	soPIN, err := sealPIN(ctx, req.GetSoPin())
+	if err != nil {
+		return nil, err
+	}
+	defer soPIN.Destroy()
+	round, err := s.barrierSvc.BarrierOfficerRevoke(ctx, seal.QuorumDomain(req.GetDomain()), req.GetUsername(), int(req.GetThreshold()), soPIN)
 	if err != nil {
 		return nil, err
 	}

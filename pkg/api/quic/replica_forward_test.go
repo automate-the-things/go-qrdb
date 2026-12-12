@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward/replicaforwardtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -268,7 +269,7 @@ func (f fixedErrCeremonyService) CeremonyInitialize(context.Context, ceremony.Ce
 	return nil, f.err
 }
 
-func (f fixedErrCeremonyService) CeremonySignCSR(context.Context, string, string, string, string) (*service.CeremonySignCSRResult, error) {
+func (f fixedErrCeremonyService) CeremonySignCSR(context.Context, string, *secure.Secret, string, string) (*service.CeremonySignCSRResult, error) {
 	return nil, f.err
 }
 

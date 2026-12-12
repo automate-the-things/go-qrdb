@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -136,7 +137,7 @@ func (m *ceremonySvcMini) CeremonyInitialize(_ context.Context, _ ceremony.Cerem
 func (m *ceremonySvcMini) CeremonyStatus(_ context.Context) (*service.CeremonyStatusInfo, error) {
 	return m.statusResult, m.statusErr
 }
-func (m *ceremonySvcMini) CeremonySignCSR(_ context.Context, _, _, _, _ string) (*service.CeremonySignCSRResult, error) {
+func (m *ceremonySvcMini) CeremonySignCSR(_ context.Context, _ string, _ *secure.Secret, _, _ string) (*service.CeremonySignCSRResult, error) {
 	return m.signCSRResult, m.signCSRErr
 }
 
@@ -333,18 +334,20 @@ type pinBackendMini struct {
 	setUserErr error
 }
 
-func (m *pinBackendMini) Strategy() pin.StrategyID             { return "software" }
-func (m *pinBackendMini) SetSOPIN(_, newSO string) error       { return m.setSOErr }
-func (m *pinBackendMini) SetUserPIN(so, _ string) error        { return m.setUserErr }
-func (m *pinBackendMini) ChangeSOPIN(_, _ string) error        { return nil }
-func (m *pinBackendMini) ChangeUserPIN(_, _ string) error      { return nil }
-func (m *pinBackendMini) VerifySOPIN(_ string) error           { return m.verifyErr }
-func (m *pinBackendMini) VerifyUserPIN(_ string) error         { return nil }
-func (m *pinBackendMini) IsInitialized() bool                  { return true }
-func (m *pinBackendMini) SOPINSet() bool                       { return m.soPINSet }
-func (m *pinBackendMini) UserPINSet() bool                     { return false }
-func (m *pinBackendMini) GetLockoutStatus() *pin.LockoutStatus { return nil }
-func (m *pinBackendMini) ResetLockout(_ string) error          { return nil }
+func (m *pinBackendMini) Strategy() pin.StrategyID                              { return "software" }
+func (m *pinBackendMini) SetSOPIN(_ context.Context, _, _ *secure.Secret) error { return m.setSOErr }
+func (m *pinBackendMini) SetUserPIN(_ context.Context, _, _ *secure.Secret) error {
+	return m.setUserErr
+}
+func (m *pinBackendMini) ChangeSOPIN(_ context.Context, _, _ *secure.Secret) error   { return nil }
+func (m *pinBackendMini) ChangeUserPIN(_ context.Context, _, _ *secure.Secret) error { return nil }
+func (m *pinBackendMini) VerifySOPIN(_ context.Context, _ *secure.Secret) error      { return m.verifyErr }
+func (m *pinBackendMini) VerifyUserPIN(_ context.Context, _ *secure.Secret) error    { return nil }
+func (m *pinBackendMini) IsInitialized() bool                                        { return true }
+func (m *pinBackendMini) SOPINSet() bool                                             { return m.soPINSet }
+func (m *pinBackendMini) UserPINSet() bool                                           { return false }
+func (m *pinBackendMini) GetLockoutStatus() *pin.LockoutStatus                       { return nil }
+func (m *pinBackendMini) ResetLockout(_ context.Context, _ *secure.Secret) error     { return nil }
 
 // ---------------------------------------------------------------------------
 // Barrier handler tests
@@ -737,28 +740,28 @@ func TestMapPINError_AllSentinels(t *testing.T) {
 // TestApplyBarrierInitializePINs_NilBackend pins the fail-closed rule: PINs
 // with no backend to hold them are refused, never silently dropped.
 func TestApplyBarrierInitializePINs_NilBackend(t *testing.T) {
-	if err := pin.Provision(context.Background(), nil, "so", "user"); !errors.Is(err, pin.ErrBackendNotConfigured) {
+	if err := pin.Provision(context.Background(), nil, pintest.Seal(t, "so"), pintest.Seal(t, "user")); !errors.Is(err, pin.ErrBackendNotConfigured) {
 		t.Fatalf("expected ErrBackendNotConfigured for nil backend, got %v", err)
 	}
 }
 
 func TestApplyBarrierInitializePINs_EmptyPINs(t *testing.T) {
 	backend := &pinBackendMini{}
-	if err := pin.Provision(context.Background(), backend, "", ""); err != nil {
+	if err := pin.Provision(context.Background(), backend, nil, nil); err != nil {
 		t.Fatalf("expected nil error for empty PINs, got %v", err)
 	}
 }
 
 func TestApplyBarrierInitializePINs_SOPINError(t *testing.T) {
 	backend := &pinBackendMini{setSOErr: pin.ErrPINTooShort}
-	if err := pin.Provision(context.Background(), backend, "short", ""); err == nil {
+	if err := pin.Provision(context.Background(), backend, pintest.Seal(t, "short"), nil); err == nil {
 		t.Fatal("expected error from SetSOPIN, got nil")
 	}
 }
 
 func TestApplyBarrierInitializePINs_UserPINError(t *testing.T) {
 	backend := &pinBackendMini{setUserErr: pin.ErrPINTooShort}
-	if err := pin.Provision(context.Background(), backend, "", "x"); err == nil {
+	if err := pin.Provision(context.Background(), backend, nil, pintest.Seal(t, "x")); err == nil {
 		t.Fatal("expected error from SetUserPIN, got nil")
 	}
 }
@@ -766,21 +769,21 @@ func TestApplyBarrierInitializePINs_UserPINError(t *testing.T) {
 // TestVerifyBarrierSOPIN_NilBackend pins the fail-closed rule: with no PIN
 // backend a PIN-gated operation is refused.
 func TestVerifyBarrierSOPIN_NilBackend(t *testing.T) {
-	if err := pin.RequireSOPIN(context.Background(), nil, "pin"); !errors.Is(err, pin.ErrBackendNotConfigured) {
+	if err := pin.RequireSOPIN(context.Background(), nil, pintest.Seal(t, "pin")); !errors.Is(err, pin.ErrBackendNotConfigured) {
 		t.Fatalf("expected ErrBackendNotConfigured for nil backend, got %v", err)
 	}
 }
 
 func TestVerifyBarrierSOPIN_SOPINNotSet(t *testing.T) {
 	backend := &pinBackendMini{soPINSet: false}
-	if err := pin.RequireSOPIN(context.Background(), backend, "pin"); err != nil {
+	if err := pin.RequireSOPIN(context.Background(), backend, pintest.Seal(t, "pin")); err != nil {
 		t.Fatalf("expected nil when SO PIN not set, got %v", err)
 	}
 }
 
 func TestVerifyBarrierSOPIN_VerifyError(t *testing.T) {
 	backend := &pinBackendMini{soPINSet: true, verifyErr: pin.ErrPINInvalid}
-	err := pin.RequireSOPIN(context.Background(), backend, "wrong")
+	err := pin.RequireSOPIN(context.Background(), backend, pintest.Seal(t, "wrong"))
 	if err == nil {
 		t.Fatal("expected error from VerifySOPIN, got nil")
 	}

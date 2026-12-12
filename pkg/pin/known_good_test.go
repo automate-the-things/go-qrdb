@@ -110,11 +110,11 @@ func TestLockoutBackend_NodeKnownGoodRecordNamesNoPrincipal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := inner.SetSOPIN("", lockoutSOPIN); err != nil {
+	if err := inner.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	so := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "officer-jane", TenantID: "system"})
-	if err := ForCaller(so, newLockoutBackend(inner, nil)).VerifySOPIN(lockoutSOPIN); err != nil {
+	if err := ForCaller(so, newLockoutBackend(inner, nil)).VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	raw := storage.m[soKnownGoodStorageKeyPrefix+nodeSOPINKey]
@@ -142,7 +142,7 @@ type valueBackend struct {
 // instead of panicking in the registry.
 func TestNewLockoutBackend_RefusesANonPointerBackend(t *testing.T) {
 	inner := newProvisionBackend(t)
-	if err := inner.SetSOPIN("", lockoutSOPIN); err != nil {
+	if err := inner.SetSOPIN(context.Background(), sealPIN(t, ""), sealPIN(t, lockoutSOPIN)); err != nil {
 		t.Fatal(err)
 	}
 	for name, raw := range map[string]PINBackend{
@@ -161,14 +161,14 @@ func TestNewLockoutBackend_RefusesANonPointerBackend(t *testing.T) {
 			}()
 			var kind *LockoutBackendKindError
 			for _, b := range []PINBackend{decorated, NewLockoutBackend(raw)} {
-				if err := b.VerifySOPIN(lockoutSOPIN); !errors.As(err, &kind) || kind.Type != "pin.valueBackend" || kind.Error() == "" {
+				if err := b.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); !errors.As(err, &kind) || kind.Type != "pin.valueBackend" || kind.Error() == "" {
 					t.Fatalf("the right SO PIN through a value-typed backend = %v, want *LockoutBackendKindError", err)
 				}
-				if err := ForCaller(context.Background(), b).ChangeSOPIN(lockoutSOPIN, "so-pin-5678"); !errors.As(err, &kind) {
+				if err := ForCaller(context.Background(), b).ChangeSOPIN(context.Background(), sealPIN(t, lockoutSOPIN), sealPIN(t, "so-pin-5678")); !errors.As(err, &kind) {
 					t.Fatalf("ChangeSOPIN through a value-typed backend = %v, want *LockoutBackendKindError", err)
 				}
 			}
-			if err := inner.VerifySOPIN(lockoutSOPIN); err != nil {
+			if err := inner.VerifySOPIN(context.Background(), sealPIN(t, lockoutSOPIN)); err != nil {
 				t.Fatalf("the SO PIN changed through a refused decoration: %v", err)
 			}
 		})

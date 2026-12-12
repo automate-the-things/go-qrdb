@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
 // A single-admin init that fails after it unsealed a fresh barrier -- here
@@ -18,8 +20,8 @@ func TestInitialize_SingleAdminFaultAfterUnsealResealsAndRetryEnrolsSO(t *testin
 	soCSR, _ := generateCSRPEM(t, "ignored-cn")
 	opts := func() *InitializeOptions {
 		return &InitializeOptions{
-			SOPin:         "test-so-pin",
-			UserPin:       "test-user-pin",
+			SOPin:         pintest.Seal(t, "test-so-pin"),
+			UserPin:       pintest.Seal(t, "test-user-pin"),
 			AdminGenerate: true,
 			SOUsername:    "secofficer",
 			SOCSRPEM:      soCSR,

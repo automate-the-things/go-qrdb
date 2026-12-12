@@ -51,8 +51,8 @@ func TestInitialize_SystemSO_CSR(t *testing.T) {
 	soCSR, _ := generateCSRPEM(t, "ignored-too")
 
 	result, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: adminCSR,
 		SOUsername:  "secofficer",
 		SOCSRPEM:    soCSR,
@@ -96,8 +96,8 @@ func TestInitialize_SystemSO_PresentedCert(t *testing.T) {
 
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 	result, err := svc.Initialize(context.Background(), ca, &InitializeOptions{
-		SOPin:            "test-so-pin",
-		UserPin:          "test-user-pin",
+		SOPin:            pintest.Seal(t, "test-so-pin"),
+		UserPin:          pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM:      adminCSR,
 		AdminCertPoolPEM: poolPEM,
 		SOUsername:       "secofficer",
@@ -159,7 +159,7 @@ func TestInitialize_SystemSO_SharedKeyChangesNothing(t *testing.T) {
 			svc := newTestCeremonyService(t, defaultConfig(), barrier)
 			pins := pintest.NewBackend(t)
 			svc.SetPINBackend(pins)
-			opts.SOPin, opts.UserPin, opts.SOUsername, opts.AdminCertPoolPEM = "test-so-pin", "test-user-pin", "secofficer", poolPEM
+			opts.SOPin, opts.UserPin, opts.SOUsername, opts.AdminCertPoolPEM = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin"), "secofficer", poolPEM
 			_, err := svc.Initialize(context.Background(), ca, &opts)
 			var rejected *SystemSORejectedError
 			require.ErrorAs(t, err, &rejected)
@@ -195,7 +195,7 @@ func TestInitialize_SystemSO_MalformedUsernameChangesNothing(t *testing.T) {
 			svc.SetPINBackend(pins)
 			adminCSR, _ := generateCSRPEM(t, "ignored-cn")
 			opts.AdminCSRPEM, opts.AdminCertPoolPEM = adminCSR, poolPEM
-			opts.SOPin, opts.UserPin, opts.SOUsername = "test-so-pin", "test-user-pin", "bad/name"
+			opts.SOPin, opts.UserPin, opts.SOUsername = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin"), "bad/name"
 			_, err := svc.Initialize(context.Background(), ca, &opts)
 			var rejected *SystemSORejectedError
 			require.ErrorAs(t, err, &rejected)
@@ -218,7 +218,7 @@ func TestInitialize_SystemSO_Optional(t *testing.T) {
 	assert.Nil(t, svc.LastIssuedSystemSO())
 	adminCSR, _ := generateCSRPEM(t, "ignored-cn")
 	result, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminCSRPEM: adminCSR,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminCSRPEM: adminCSR,
 	})
 	require.NoError(t, err)
 	assert.Empty(t, result.SOCertPEM)
@@ -234,7 +234,7 @@ func TestInitialize_SystemSO_StrictAdminCSRWithoutSO(t *testing.T) {
 	svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 	svc.SetSeparationOfDuties(true)
 	_, err := svc.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminCSRPEM: adminCSR,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminCSRPEM: adminCSR,
 	})
 	require.NoError(t, err)
 	assert.Nil(t, svc.LastIssuedSystemSO())
@@ -243,7 +243,7 @@ func TestInitialize_SystemSO_StrictAdminCSRWithoutSO(t *testing.T) {
 	withSO.SetSeparationOfDuties(true)
 	soCSR, _ := generateCSRPEM(t, "ignored-too")
 	result, err := withSO.Initialize(context.Background(), newMockCA(t), &InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminCSRPEM: adminCSR,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminCSRPEM: adminCSR,
 		SOUsername: "secofficer", SOCSRPEM: soCSR,
 	})
 	require.NoError(t, err)
@@ -259,7 +259,7 @@ func TestInitialize_SystemSO_OptionalWhenStrict(t *testing.T) {
 	ca := newMockCA(t)
 
 	_, err := svc.Initialize(context.Background(), ca, &InitializeOptions{
-		SOPin: "test-so-pin", UserPin: "test-user-pin", AdminGenerate: true,
+		SOPin: pintest.Seal(t, "test-so-pin"), UserPin: pintest.Seal(t, "test-user-pin"), AdminGenerate: true,
 	})
 	require.NoError(t, err)
 	assert.Nil(t, svc.LastIssuedSystemSO())
@@ -306,7 +306,7 @@ func TestInitialize_SystemSO_Refusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := newTestCeremonyService(t, defaultConfig(), testBarrier(t))
 			opts := tc.opts
-			opts.SOPin, opts.UserPin = "test-so-pin", "test-user-pin"
+			opts.SOPin, opts.UserPin = pintest.Seal(t, "test-so-pin"), pintest.Seal(t, "test-user-pin")
 			if opts.AdminCertPEM == nil {
 				opts.AdminCSRPEM = adminCSR
 			} else {
@@ -341,8 +341,8 @@ func TestInitialize_SystemSO_AdminAsSOIsStrictOnlyRefusal(t *testing.T) {
 	adminCSR, _ := generateCSRPEM(t, "ignored-cn")
 	opts := func(soUsername string) *InitializeOptions {
 		return &InitializeOptions{
-			SOPin:       "test-so-pin",
-			UserPin:     "test-user-pin",
+			SOPin:       pintest.Seal(t, "test-so-pin"),
+			UserPin:     pintest.Seal(t, "test-user-pin"),
 			AdminCSRPEM: adminCSR,
 			SOUsername:  soUsername,
 			SOCSRPEM:    adminCSR,
@@ -385,8 +385,8 @@ func TestInitialize_SystemSO_SharedKeyNeedsExactAdminUsername(t *testing.T) {
 	pins := pintest.NewBackend(t)
 	svc.SetPINBackend(pins)
 	_, err := svc.Initialize(context.Background(), ca, &InitializeOptions{
-		SOPin:       "test-so-pin",
-		UserPin:     "test-user-pin",
+		SOPin:       pintest.Seal(t, "test-so-pin"),
+		UserPin:     pintest.Seal(t, "test-user-pin"),
 		AdminCSRPEM: adminCSR,
 		SOUsername:  "Admin",
 		SOCSRPEM:    adminCSR,

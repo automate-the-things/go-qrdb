@@ -16,11 +16,12 @@ package pin
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // Storage keys for the SO and User PIN records.
@@ -78,84 +79,76 @@ func (b *SoftwareBackend) Strategy() StrategyID { return StrategySoftware }
 // empty currentSOPIN. Subsequent calls require the currently configured
 // SO PIN; the call rejects with ErrPINAlreadySet when currentSOPIN is
 // empty and the SO PIN is already configured.
-func (b *SoftwareBackend) SetSOPIN(currentSOPIN, newSOPIN string) error {
-	if err := validatePINLength(newSOPIN); err != nil {
+func (b *SoftwareBackend) SetSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newSOPIN); err != nil {
 		return err
 	}
 	if b.soPINSet.Load() {
-		if currentSOPIN == "" {
+		if currentSOPIN == nil {
 			return ErrPINAlreadySet
 		}
-		if err := b.verifyRecord(currentSOPIN, b.soRecord.Load()); err != nil {
+		if err := b.verifySecret(ctx, currentSOPIN, b.soRecord.Load()); err != nil {
 			return ErrInvalidCurrentPIN
 		}
 	}
-	return b.hashAndStoreSOPIN(newSOPIN)
+	return b.hashAndStoreSOPIN(ctx, newSOPIN)
 }
 
 // SetUserPIN sets the user PIN. The SO PIN must already be configured
 // and the supplied soPIN must match.
-func (b *SoftwareBackend) SetUserPIN(soPIN, newUserPIN string) error {
-	if err := validatePINLength(newUserPIN); err != nil {
+func (b *SoftwareBackend) SetUserPIN(ctx context.Context, soPIN, newUserPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newUserPIN); err != nil {
 		return err
 	}
 	if !b.soPINSet.Load() {
 		return ErrSOPINRequired
 	}
-	if err := b.verifyRecord(soPIN, b.soRecord.Load()); err != nil {
+	if err := b.verifySecret(ctx, soPIN, b.soRecord.Load()); err != nil {
 		return ErrPINInvalid
 	}
 	if b.userPINSet.Load() {
 		return ErrPINAlreadySet
 	}
-	if err := b.hashAndStoreUserPIN(newUserPIN); err != nil {
-		return err
-	}
-	b.cacheFIDO2Hash([]byte(newUserPIN))
-	return nil
+	return b.hashAndStoreUserPIN(ctx, newUserPIN)
 }
 
 // ChangeSOPIN changes the SO PIN. The current SO PIN must verify before
 // the new one is persisted.
-func (b *SoftwareBackend) ChangeSOPIN(currentSOPIN, newSOPIN string) error {
-	if err := validatePINLength(newSOPIN); err != nil {
+func (b *SoftwareBackend) ChangeSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newSOPIN); err != nil {
 		return err
 	}
 	if !b.soPINSet.Load() {
 		return ErrPINNotSet
 	}
-	if err := b.verifyRecord(currentSOPIN, b.soRecord.Load()); err != nil {
+	if err := b.verifySecret(ctx, currentSOPIN, b.soRecord.Load()); err != nil {
 		return ErrInvalidCurrentPIN
 	}
-	return b.hashAndStoreSOPIN(newSOPIN)
+	return b.hashAndStoreSOPIN(ctx, newSOPIN)
 }
 
 // ChangeUserPIN changes the user PIN. The current user PIN must verify
 // before the new one is persisted; the cached FIDO2 hash is refreshed.
-func (b *SoftwareBackend) ChangeUserPIN(currentUserPIN, newUserPIN string) error {
-	if err := validatePINLength(newUserPIN); err != nil {
+func (b *SoftwareBackend) ChangeUserPIN(ctx context.Context, currentUserPIN, newUserPIN *secure.Secret) error {
+	if err := checkPINLength(ctx, newUserPIN); err != nil {
 		return err
 	}
 	if !b.userPINSet.Load() {
 		return ErrPINNotSet
 	}
-	if err := b.verifyRecord(currentUserPIN, b.userRecord.Load()); err != nil {
+	if err := b.verifySecret(ctx, currentUserPIN, b.userRecord.Load()); err != nil {
 		return ErrInvalidCurrentPIN
 	}
-	if err := b.hashAndStoreUserPIN(newUserPIN); err != nil {
-		return err
-	}
-	b.cacheFIDO2Hash([]byte(newUserPIN))
-	return nil
+	return b.hashAndStoreUserPIN(ctx, newUserPIN)
 }
 
 // VerifySOPIN re-derives the SO PIN hash and compares it to the stored
 // record in constant time.
-func (b *SoftwareBackend) VerifySOPIN(pin string) error {
+func (b *SoftwareBackend) VerifySOPIN(ctx context.Context, pin *secure.Secret) error {
 	if !b.soPINSet.Load() {
 		return ErrPINNotSet
 	}
-	return b.verifyRecord(pin, b.soRecord.Load())
+	return b.verifySecret(ctx, pin, b.soRecord.Load())
 }
 
 // VerifyUserPIN re-derives the user PIN hash and compares it to the
@@ -163,17 +156,20 @@ func (b *SoftwareBackend) VerifySOPIN(pin string) error {
 // process restart, the FIDO2 hash cache is repopulated so the
 // authenticator can answer CTAP2 PIN verifications without a separate
 // PIN change.
-func (b *SoftwareBackend) VerifyUserPIN(pin string) error {
+func (b *SoftwareBackend) VerifyUserPIN(ctx context.Context, pin *secure.Secret) error {
 	if !b.userPINSet.Load() {
 		return ErrPINNotSet
 	}
-	if err := b.verifyRecord(pin, b.userRecord.Load()); err != nil {
-		return err
-	}
-	if b.fido2Hash.Load() == nil {
-		b.cacheFIDO2Hash([]byte(pin))
-	}
-	return nil
+	record := b.userRecord.Load()
+	return withPIN(ctx, pin, func(pb []byte) error {
+		if err := b.verifyRecord(pb, record); err != nil {
+			return err
+		}
+		if b.fido2Hash.Load() == nil {
+			b.cacheFIDO2Hash(pb)
+		}
+		return nil
+	})
 }
 
 // IsInitialized reports whether the SO PIN has been set.
@@ -191,7 +187,7 @@ func (b *SoftwareBackend) UserPINSet() bool { return b.userPINSet.Load() }
 func (b *SoftwareBackend) GetLockoutStatus() *LockoutStatus { return nil }
 
 // ResetLockout is a no-op for the software backend.
-func (b *SoftwareBackend) ResetLockout(_ string) error { return nil }
+func (b *SoftwareBackend) ResetLockout(context.Context, *secure.Secret) error { return nil }
 
 // RollbackProvision implements ProvisionRollback: it un-sets the in-memory
 // SO and User PIN state, so a subsequent Provision call within the SAME
@@ -276,7 +272,7 @@ func (b *SoftwareBackend) loadRecord(key string, ptr *atomic.Pointer[PINRecord],
 // verifyRecord re-derives pin under record's stored parameters and
 // returns nil on a constant-time match. Returns ErrPINNotSet when
 // record is nil; ErrPINInvalid otherwise.
-func (b *SoftwareBackend) verifyRecord(pin string, record *PINRecord) error {
+func (b *SoftwareBackend) verifyRecord(pin []byte, record *PINRecord) error {
 	if record == nil {
 		return ErrPINNotSet
 	}
@@ -290,10 +286,42 @@ func (b *SoftwareBackend) verifyRecord(pin string, record *PINRecord) error {
 	return nil
 }
 
+// verifySecret opens pin and checks it against record. A record that is not
+// set refuses without opening pin.
+func (b *SoftwareBackend) verifySecret(ctx context.Context, pin *secure.Secret, record *PINRecord) error {
+	if record == nil {
+		return ErrPINNotSet
+	}
+	return withPIN(ctx, pin, func(pb []byte) error { return b.verifyRecord(pb, record) })
+}
+
+// hashSecret hashes the plaintext of pin under the backend's config, read
+// straight from the Secret's borrow. With fido2 set it also returns the FIDO2
+// digest of the same borrow, so a user PIN is opened once.
+func (b *SoftwareBackend) hashSecret(ctx context.Context, pin *secure.Secret, fido2 bool) (*PINRecord, []byte, error) {
+	var record *PINRecord
+	var digest []byte
+	err := withPIN(ctx, pin, func(pb []byte) error {
+		r, err := hashPINWithConfig(pb, b.hashConfig)
+		if err != nil {
+			return err
+		}
+		record = r
+		if fido2 {
+			digest = fido2Digest(pb)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return record, digest, nil
+}
+
 // hashAndStoreSOPIN derives the new SO PIN record, persists it (when a
 // storage is configured), and updates the in-memory atomic state.
-func (b *SoftwareBackend) hashAndStoreSOPIN(pin string) error {
-	record, err := hashPINWithConfig(pin, b.hashConfig)
+func (b *SoftwareBackend) hashAndStoreSOPIN(ctx context.Context, pin *secure.Secret) error {
+	record, _, err := b.hashSecret(ctx, pin, false)
 	if err != nil {
 		return err
 	}
@@ -309,11 +337,12 @@ func (b *SoftwareBackend) hashAndStoreSOPIN(pin string) error {
 
 // hashAndStoreUserPIN derives the new user PIN record, persists it (when
 // a storage is configured), and updates the in-memory atomic state.
-func (b *SoftwareBackend) hashAndStoreUserPIN(pin string) error {
-	record, err := hashPINWithConfig(pin, b.hashConfig)
+func (b *SoftwareBackend) hashAndStoreUserPIN(ctx context.Context, pin *secure.Secret) error {
+	record, digest, err := b.hashSecret(ctx, pin, true)
 	if err != nil {
 		return err
 	}
+	defer zeroBytes(digest)
 	if b.store != nil {
 		if err := b.persistRecord(userPINStorageKey, record); err != nil {
 			return err
@@ -321,6 +350,7 @@ func (b *SoftwareBackend) hashAndStoreUserPIN(pin string) error {
 	}
 	b.userRecord.Store(record)
 	b.userPINSet.Store(true)
+	b.storeFIDO2Hash(digest)
 	return nil
 }
 
@@ -339,10 +369,16 @@ func (b *SoftwareBackend) persistRecord(key string, record *PINRecord) error {
 // cacheFIDO2Hash computes SHA-256(pinBytes)[:16] and stores it in the
 // atomic pointer. The previous cache (if any) is zeroed.
 func (b *SoftwareBackend) cacheFIDO2Hash(pinBytes []byte) {
-	digest := sha256.Sum256(pinBytes)
+	digest := fido2Digest(pinBytes)
+	defer zeroBytes(digest)
+	b.storeFIDO2Hash(digest)
+}
+
+// storeFIDO2Hash caches a copy of digest (the caller still owns and zeroes
+// its own) and zeroes the digest it replaces.
+func (b *SoftwareBackend) storeFIDO2Hash(digest []byte) {
 	hash := make([]byte, FIDO2PINHashSize)
-	copy(hash, digest[:FIDO2PINHashSize])
-	zeroBytes(digest[:])
+	copy(hash, digest)
 	if old := b.fido2Hash.Swap(&hash); old != nil {
 		zeroBytes(*old)
 	}
