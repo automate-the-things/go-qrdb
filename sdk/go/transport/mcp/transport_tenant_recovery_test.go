@@ -48,6 +48,42 @@ func (h *recoveryTenant) TenantBarrierRecoveryGenerate(_ context.Context, tenant
 // TestMCP_TenantRecovery_ShareClaimNeedsHolderCertificate pins that the
 // tenant recovery share-claim verbs are refused as a RequestError naming the
 // verb when the client carries no holder certificate.
+func (h *recoveryTenant) TenantBarrierRecoveryShareClaimBegin(_ context.Context, tenantID, _, _ string) (*ceremony.ChallengeResponse, error) {
+	return nil, h.seen(tenantID)
+}
+
+func (h *recoveryTenant) TenantBarrierRecoveryShareClaimComplete(_ context.Context, tenantID, _, _ string, _ []byte, _ string) (*ceremony.ShareClaimResult, error) {
+	return nil, h.seen(tenantID)
+}
+
+// TestMCP_TenantRecovery_Verbs drives the recovery verbs through an
+// in-process MCP server and pins what reached the service and what came back.
+func TestMCP_TenantRecovery_Verbs(t *testing.T) {
+	svc := &recoveryTenant{&holderTenant{mockTenantSvc: newMockTenantSvc()}}
+	tr, cleanup := connectTenantInProcess(t, svc)
+	defer cleanup()
+	ctx := context.Background()
+
+	reg, err := tr.TenantBarrierRecoveryOfficerRegister(ctx, &transport.TenantOfficerRegisterRequest{TenantID: "acme", Username: "rec-1", CSRPEM: "c"})
+	if err != nil {
+		t.Fatalf("TenantBarrierRecoveryOfficerRegister: %v", err)
+	}
+	if string(reg.CertPEM) != "cert-rec-1" {
+		t.Fatalf("TenantBarrierRecoveryOfficerRegister = %+v", reg)
+	}
+	officers, err := tr.TenantBarrierRecoveryOfficerList(ctx, "globex")
+	if err != nil || len(officers) != 1 || officers[0].Username != "carol" {
+		t.Fatalf("TenantBarrierRecoveryOfficerList = %+v, %v", officers, err)
+	}
+	keys, err := tr.TenantBarrierRecoveryGenerate(ctx, &transport.TenantRecoveryGenerateRequest{TenantID: "acme", Threshold: 2})
+	if err != nil || keys.Threshold != 2 || keys.ShareCount != 3 {
+		t.Fatalf("TenantBarrierRecoveryGenerate = %+v, %v", keys, err)
+	}
+	if got := svc.tenants; len(got) != 3 || got[0] != "acme" || got[1] != "globex" || got[2] != "acme" {
+		t.Fatalf("service saw tenants %v", got)
+	}
+}
+
 func TestMCP_TenantRecovery_ShareClaimNeedsHolderCertificate(t *testing.T) {
 	svc := &recoveryTenant{&holderTenant{mockTenantSvc: newMockTenantSvc()}}
 	tr, cleanup := connectTenantInProcess(t, svc)
