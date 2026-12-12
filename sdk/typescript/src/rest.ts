@@ -2976,6 +2976,8 @@ export class RestClient implements Client {
                     readonly clusterSeal?: ClusterSeal;
                     // The node barrier's cluster migration while one is in progress.
                     readonly clusterMigration?: ClusterMigration;
+                    // True on a node started with seal.enabled: false.
+                    readonly sealDisabled?: boolean;
                 }
                 try {
                     const resp = await this.fetchJSON<BarrierStatusResponse>('/v1/barrier/status',
@@ -2992,6 +2994,7 @@ export class RestClient implements Client {
                         sharesTotal: resp.shamirTotal ?? 0,
                         ...(resp.clusterSeal ? { clusterSeal: resp.clusterSeal } : {}),
                         ...(resp.clusterMigration ? { clusterMigration: resp.clusterMigration } : {}),
+                        ...(resp.sealDisabled === true ? { sealDisabled: true } : {}),
                     };
                 } catch (err: unknown) {
                     if (err instanceof TransportError && err.statusCode === 404) {

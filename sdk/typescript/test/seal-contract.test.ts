@@ -370,6 +370,22 @@ describe('seal client – status mapping', () => {
         expect(status.sealed).toBe(true);
     });
 
+    it('carries seal_disabled from a seal-off node, and omits it otherwise', async () => {
+        const client = await connectedClient();
+        installRouter({
+            'GET /v1/barrier/status': { body: { sealed: false, initialized: true, strategy: 'none', hardware_backed: false, seal_disabled: true } },
+        });
+        const off = await client.seal.status();
+        expect(off.sealDisabled).toBe(true);
+        expect(off.strategy).toBe('none');
+
+        installRouter({
+            'GET /v1/barrier/status': { body: { sealed: false, initialized: true, strategy: 'none', hardware_backed: false } },
+        });
+        const on = await client.seal.status();
+        expect(on.sealDisabled).toBeUndefined();
+    });
+
     it('reports initialized for a sealed node whose answer carries no initialized_at', async () => {
         const client = await connectedClient();
         installRouter({
