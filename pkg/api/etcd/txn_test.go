@@ -701,6 +701,34 @@ func TestTxn_SingleKeyRangeCountsTheKey(t *testing.T) {
 	}
 }
 
+// A service reply whose op responses do not match the executed branch's ops
+// is answered as Internal, not indexed (which would panic or misreport).
+func TestTxn_ResponseCountMismatchIsInternal(t *testing.T) {
+	cases := []struct {
+		name      string
+		responses []service.OpResponse
+		req       *pb.TxnRequest
+	}{
+		{"range with no response", nil, &pb.TxnRequest{Success: []*pb.RequestOp{
+			rangeOp(&pb.RangeRequest{Key: []byte("k")})}}},
+		{"put with prev_kv short one response", []service.OpResponse{{}}, &pb.TxnRequest{Success: []*pb.RequestOp{
+			{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("k"), Value: []byte("v"), PrevKv: true}}}}}},
+		{"delete with no response", nil, &pb.TxnRequest{Success: []*pb.RequestOp{
+			deleteOp(&pb.DeleteRangeRequest{Key: []byte("k")})}}},
+		{"one response too many", []service.OpResponse{{}, {}}, &pb.TxnRequest{Success: []*pb.RequestOp{
+			rangeOp(&pb.RangeRequest{Key: []byte("k")})}}},
+	}
+	for _, tc := range cases {
+		tx := &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+			return &service.TransactionResponse{Succeeded: true, Responses: tc.responses}, nil
+		}}
+		kv := newTestKVServer(&mockMVCCKVServicer{}, tx)
+		if _, err := kv.Txn(context.Background(), tc.req); status.Code(err) != codes.Internal {
+			t.Errorf("%s: err = %v, want Internal", tc.name, err)
+		}
+	}
+}
+
 // TestTxn_WriteRefusesAStoreWithoutRevisionHistory: a txn that writes needs
 // a revision to answer with, as Put does, so a history-less store refuses it.
 func TestTxn_WriteRefusesAStoreWithoutRevisionHistory(t *testing.T) {
