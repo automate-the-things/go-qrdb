@@ -868,6 +868,17 @@ var backupRules = []rule{
 	// build cannot read, never a tamper this build could safely decode.
 	as(&service.BackupEnvelopeVersionError{}, InvalidArgument),
 	as(&service.BackupManifestAlgorithmError{}, InvalidArgument),
+	// Tenant export/import (row tenant-export-import): a request missing
+	// its tenant, key or isolation rung, and a bundle that does not
+	// decode, names an unknown format, or fails to authenticate. The
+	// operational wrappers (TenantExportError, TenantImportError) are
+	// left to classify by the store error they wrap.
+	as(&service.TenantExportEmptyTenantError{}, InvalidArgument),
+	as(&service.TenantExportKeyRequiredError{}, InvalidArgument),
+	as(&service.TenantImportIsolationError{}, InvalidArgument),
+	as(&service.TenantBundleMalformedError{}, InvalidArgument),
+	as(&service.TenantBundleVersionError{}, InvalidArgument),
+	as(&service.TenantBundleTamperedError{}, InvalidArgument),
 	// The artifact is not in a restorable state; retrying the same restore
 	// will not change that.
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),
