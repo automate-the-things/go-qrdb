@@ -147,6 +147,40 @@ func TestTenantIsolation_TenantAdminMayRenameItself(t *testing.T) {
 	}
 }
 
+// TestTenantRegistration_SetThenGet drives PUT and GET
+// /v1/tenants/{id}/registration through the authorizing server: acme's
+// admin opens acme's registration and reads it back, may not open
+// globex's, and a PUT with no mode is a bad request.
+func TestTenantRegistration_SetThenGet(t *testing.T) {
+	f := newIsolationFixture(t)
+	read := func(rec *httptest.ResponseRecorder) tenant.RegistrationSetting {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+		}
+		var s tenant.RegistrationSetting
+		if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return s
+	}
+	if s := read(f.do(http.MethodGet, "/v1/tenants/acme/registration", "")); s.Mode != tenant.RegistrationModeInherit || s.Effective != tenant.RegistrationModeInviteOnly {
+		t.Fatalf("initial = %+v, want inherit/invite_only", s)
+	}
+	if s := read(f.do(http.MethodPut, "/v1/tenants/acme/registration", `{"mode":"open"}`)); s.TenantID != "acme" || s.Mode != tenant.RegistrationModeOpen || s.Effective != tenant.RegistrationModeOpen {
+		t.Fatalf("after PUT = %+v, want acme open/open", s)
+	}
+	if rec := f.do(http.MethodPut, "/v1/tenants/acme/registration", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT with no mode = %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(http.MethodPut, "/v1/tenants/globex/registration", `{"mode":"open"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("acme admin opening globex = %d, want 403 (%s)", rec.Code, rec.Body.String())
+	}
+	if got, err := f.tenants.GetTenant(t.Context(), "globex"); err != nil || got.RegistrationMode != "" {
+		t.Fatalf("globex after a refused PUT: %+v, %v", got, err)
+	}
+}
+
 func TestTenantIsolation_PlatformOperatorSetsAPlan(t *testing.T) {
 	f := newIsolationFixture(t)
 	f.as(authtest.AdminIdentity(tenantid.System, "root"))

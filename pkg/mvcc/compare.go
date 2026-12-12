@@ -29,12 +29,14 @@ func Evaluate(cmp *service.Compare, kv *service.KeyValue) bool {
 		createRevision int64
 		modRevision    int64
 		value          []byte
+		leaseID        int64
 	)
 	if kv != nil {
 		version = kv.Version
 		createRevision = kv.CreateRevision
 		modRevision = kv.ModRevision
 		value = kv.Value
+		leaseID = kv.LeaseID
 	}
 
 	switch cmp.Target {
@@ -46,6 +48,9 @@ func Evaluate(cmp *service.Compare, kv *service.KeyValue) bool {
 		return compareInt64(modRevision, cmp.ModRevision, cmp.Result)
 	case service.CompareValue:
 		return compareBytes(value, cmp.Value, cmp.Result)
+	case service.CompareLease:
+		// An absent key, like a key without a lease, compares as lease 0.
+		return compareInt64(leaseID, cmp.Lease, cmp.Result)
 	default:
 		return false
 	}

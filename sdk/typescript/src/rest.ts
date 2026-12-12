@@ -131,6 +131,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -213,7 +215,11 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
     PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
@@ -369,6 +375,12 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
 import {
     addUserAuthFactorResultFromWire,
     addUserAuthFactorWire,
@@ -2496,10 +2508,50 @@ export class RestClient implements Client {
                     ...jsonBody({ userId, roleId }),
                 });
             },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                this.ensureConnected();
+                const body: {
+                    identity?: { subject: string; tenant_id: string; roles?: readonly string[] };
+                    resource: string;
+                    action: string;
+                } = { resource: req.resource, action: req.action };
+                if (req.identity) {
+                    body.identity = {
+                        subject: req.identity.subject,
+                        tenant_id: req.identity.tenant_id,
+                        ...(req.identity.roles && req.identity.roles.length > 0
+                            ? { roles: req.identity.roles }
+                            : {}),
+                    };
+                }
+                const decision = await this.fetchJSON<AuthorizeDecision>('/permissions/authorize', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+                return decision.reason
+                    ? { allowed: decision.allowed === true, reason: decision.reason }
+                    : { allowed: decision.allowed === true };
+            },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
                 );
+            },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileRolesWire>('/roles/reconcile', {
+                    method: 'POST',
+                    ...jsonBody(tenantId ? { tenantId } : {}),
+                });
+                return reconcileRolesFromWire(wire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                this.ensureConnected();
+                const wire = await this.fetchJSON<ReconcileAllTenantsRolesWire>(
+                    '/roles/reconcile/all-tenants',
+                    { method: 'POST', ...jsonBody({}) },
+                );
+                return reconcileAllTenantsRolesFromWire(wire);
             },
             listOwnPermissions: async (): Promise<PermissionInfo[]> => {
                 this.ensureConnected();
@@ -2564,6 +2616,27 @@ export class RestClient implements Client {
                 this.ensureConnected();
                 return this.fetchJSON<ListCertsResponse>(`/certs/list${buildQuery({ tenantID: tenantId })}`,
                 );
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                this.ensureConnected();
+                // Literal wire tags (principal, scope, ttl; tenantID on the
+                // answer), sent verbatim like issueCert above.
+                return this.fetchJSON<DelegationPolicy>('/certs/delegate/policies', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }),
+                });
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                this.ensureConnected();
+                const out = await this.fetchJSON<{ policies?: DelegationPolicy[] | null }>('/certs/delegate/policies');
+                return out.policies ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                this.ensureConnected();
+                await this.fetchVoid(`/certs/delegate/policies/${encodeURIComponent(principal)}`, {
+                    method: 'DELETE',
+                });
             },
         };
     }
