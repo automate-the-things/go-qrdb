@@ -283,12 +283,14 @@ func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
 // provisionDatabases itself does not re-check the capability -- that is
 // validateConfiguredDatabases's job (see above), and start.go always runs
 // it first -- so this is exercised the same way on every build.
+// The entry's backend is raft: the etcd protocol serves only a raft-backed
+// database, and Manager.create refuses it on any other backend.
 func TestProvisionDatabases_ConfiguredEntryCarriesEtcd(t *testing.T) {
 	mgr := databasetest.NewManager(nil, t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
 	f := &startFlags{
 		databases: []qrdbconfig.DatabaseConfig{
-			{Name: "locks", Backend: "memory", Etcd: &qrdbconfig.DatabaseEtcdConfig{
+			{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
 				Enabled: true, ListenAddr: "127.0.0.1:2379",
 			}},
 		},
