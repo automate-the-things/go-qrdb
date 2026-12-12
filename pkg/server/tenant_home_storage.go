@@ -379,6 +379,9 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 			// authenticated record for this tenant the posture cannot be
 			// reproduced, so the restore is refused.
 			var info tenant.TenantInfo
+			if seal.IsRecoveryKeyring(u.Keyring) {
+				return importRecoveryKeyring(ctx, barriers, u, discard)
+			}
 			switch {
 			case len(u.Record) == 0 && len(u.Keyring) > 0:
 				// A carried keyring is sealed under the tenant's own key:
@@ -387,7 +390,8 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 			case len(u.Record) == 0 || json.Unmarshal(u.Record, &info) != nil || info.ID != u.TenantID:
 				return &TenantPostureUnknownError{TenantID: u.TenantID}
 			case info.BarrierAutoUnseal && len(u.Keyring) > 0:
-				// A system-managed tenant never carries a keyring.
+				// A system-managed tenant carries a recovery keyring
+				// (above) or nothing, never its sealed root-key blob.
 				return &TenantPostureUnknownError{TenantID: u.TenantID}
 			}
 			if !info.BarrierAutoUnseal {
@@ -427,6 +431,30 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 		},
 		Discard: discard,
 	}
+}
+
+// importRecoveryKeyring registers a system-managed tenant from its carried
+// recovery keyring (plan 1777 F18, option (b)): the root key travels sealed
+// under the tenant's recovery domain only, so the barrier is registered
+// system-managed and imported still sealed, and only a recovery quorum of
+// the tenant's holders (OpRecover) opens it. Never InitializeTenant. A
+// record that comes with it must name the same tenant, system-managed; a
+// self-managed tenant carries its sealed blob, never a recovery keyring.
+func importRecoveryKeyring(ctx context.Context, barriers *seal.BarrierRegistry, u service.BackupUnit, discard func(context.Context, string) error) error {
+	if len(u.Record) > 0 {
+		var info tenant.TenantInfo
+		if json.Unmarshal(u.Record, &info) != nil || info.ID != u.TenantID || !info.BarrierAutoUnseal {
+			return &TenantPostureUnknownError{TenantID: u.TenantID}
+		}
+	}
+	tb, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, true)
+	if err != nil {
+		return err
+	}
+	if err := tb.Barrier().ImportRecoveryKeyring(ctx, u.Keyring); err != nil {
+		return errors.Join(err, discard(ctx, u.TenantID))
+	}
+	return nil
 }
 
 // TenantPostureUnknownError refuses to create a restored tenant whose
