@@ -206,8 +206,9 @@ The build targets are in [cli.md](cli.md#building-it).
 CI's `test-typescript` job, required by the CI gate, runs the TypeScript SDK's
 `tsc`, `npm test` (which typechecks the tests, then runs the vitest suites) and
 build, then `svelte-check` on this frontend against the built SDK. The job
-also runs the mocked Playwright tier (`playwright.config.ts`, no backend). The
-real-backend (`playwright.real.config.ts`) and DOM (`playwright.dom.config.ts`)
+also runs the mocked Playwright tier (`playwright.config.ts`, no backend), as
+two Playwright shards, one job each (`PLAYWRIGHT_SHARD=1/2` and `2/2`); the
+SDK checks and `svelte-check` run in the first. The real-backend (`playwright.real.config.ts`) and DOM (`playwright.dom.config.ts`)
 tiers need a live `qrdbd` and run through `make test-e2e` (all three tiers),
 `make test-e2e-real` or `make test-e2e-dom`.
 
