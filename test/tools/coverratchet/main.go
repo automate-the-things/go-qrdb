@@ -77,6 +77,7 @@ type config struct {
 	exclude        map[string]bool
 	discoveryFloor int
 	write          bool
+	scoped         bool
 	// tags is the normalised build-tag set the profile was measured under.
 	tags string
 }
@@ -93,6 +94,7 @@ func parseFlags(args []string, w io.Writer) (*config, error) {
 	fs.StringVar(&exclude, "exclude", "", "comma-separated import paths to leave out of every check (test helpers)")
 	fs.IntVar(&cfg.discoveryFloor, "discovery-floor", defaultDiscoveryFloor, "fewest packages the profile must measure")
 	fs.BoolVar(&cfg.write, "write", false, "regenerate the baseline from the profile instead of checking it")
+	fs.BoolVar(&cfg.scoped, "scoped", false, "the profile measures a subset of the packages: -min holds each package absent from the baseline, not the subset's total")
 	fs.StringVar(&cfg.tags, "tags", "", "space-separated build tags the caller ASSERTS the profile was measured under (a profile does not record them)")
 	if err := fs.Parse(args); err != nil {
 		return nil, &ConfigError{Reason: err.Error()}
@@ -158,7 +160,7 @@ func run(args []string, w io.Writer) error {
 		return &BuildTagsError{Path: cfg.baseline, Baseline: baseline.Tags, Profile: cfg.tags}
 	}
 
-	gate := Gate{RepoMin: cfg.min, Tolerance: cfg.tolerance, Exclude: cfg.exclude, DiscoveryFloor: cfg.discoveryFloor}
+	gate := Gate{RepoMin: cfg.min, Tolerance: cfg.tolerance, Exclude: cfg.exclude, DiscoveryFloor: cfg.discoveryFloor, Scoped: cfg.scoped}
 	res, evalErr := gate.Evaluate(measured, baseline.Held)
 	report(w, gate, res)
 	return evalErr
@@ -200,8 +202,13 @@ func report(w io.Writer, g Gate, res *Result) {
 	if res == nil {
 		return
 	}
-	fmt.Fprintf(w, "coverratchet: %d packages checked, repo-wide %.2f%% (floor %.2f%%, tolerance %.2fpp)\n",
-		res.Measured, res.RepoPct, g.RepoMin, g.Tolerance)
+	if g.Scoped {
+		fmt.Fprintf(w, "coverratchet: scoped, %d packages checked, their total %.2f%% (no repo-wide floor; unbaselined floor %.2f%%, tolerance %.2fpp)\n",
+			res.Measured, res.RepoPct, g.RepoMin, g.Tolerance)
+	} else {
+		fmt.Fprintf(w, "coverratchet: %d packages checked, repo-wide %.2f%% (floor %.2f%%, tolerance %.2fpp)\n",
+			res.Measured, res.RepoPct, g.RepoMin, g.Tolerance)
+	}
 	for _, p := range res.Excluded {
 		fmt.Fprintf(w, "  excluded   %s\n", p)
 	}

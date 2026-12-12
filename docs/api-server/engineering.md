@@ -528,7 +528,9 @@ The contract is the SPEC row `webtransport-session` ([SPEC.md](../SPEC.md)).
 `docs/reference/draft-ietf-webtrans-http3-16.txt`) on the HTTP/3 listener
 through `internal/webtransport`, a patched copy of
 `github.com/quic-go/webtransport-go` v0.13.0 that is a package of the go-qrdb
-module (its README.md lists the patches):
+module and the shipped library for alpha (ruling 1957); its README.md lists the
+patches, and its "Upstream watch" section records the upstream release last
+read against them:
 
 ```go
 type WebTransportSession = webtransport.Session
@@ -602,7 +604,8 @@ Invariants:
   to close; the handler's own `CancelRead` or `CancelWrite` also ends that
   wait. Opening a stream at the peer's limit while the session's capsule queue
   is full closes the session with H3_EXCESSIVE_LOAD instead of blocking.
-  `internal/webtransport/README.md` lists the patches.
+  `internal/webtransport/README.md` lists the patches, and its "Upstream
+  watch" records upstream.
 - **Same-origin by default.** `CheckOrigin` is left nil, so webtransport-go
   applies its default: a request carrying an `Origin` header must match the
   request's host. The REST authentication chain is the access control.
