@@ -5582,7 +5582,10 @@ jobs:
   test-webui-e2e:
     name: Test (web UI DOM + real-backend Playwright)
     runs-on: ubuntu-latest
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run') && !github.event.pull_request.draft }}   # #2054: web tier; v1.85.0 needs preflight alone
+    # v1.86.0: like test-e2e-desktop, a pull request under the merge queue
+    # that touches neither the web nor the sdkts component skips it
+    # (preflight's components; ",all," on every other run).
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && (contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,'))) && !github.event.pull_request.draft }}   # #2054: web tier; v1.85.0 needs preflight alone; v1.86.0 web/sdkts components
     needs: [preflight]
     timeout-minutes: 60
     env:
