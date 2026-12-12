@@ -126,12 +126,20 @@ func TestEtcdListener_TxnScopedToItsDatabase(t *testing.T) {
 		Success: []*pb.RequestOp{
 			{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("written"), Value: []byte("x")}}},
 			{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: all, RangeEnd: all}}},
-			{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: all, RangeEnd: all, PrevKv: true}}},
 		},
 	})
 	if err != nil {
 		t.Fatalf("Txn: %v", err)
 	}
+	// A branch may not put a key its own delete covers (etcd's duplicate
+	// key rule), so the all-keys delete is a second Txn.
+	del, err := kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: all, RangeEnd: all, PrevKv: true}}},
+	}})
+	if err != nil {
+		t.Fatalf("delete Txn: %v", err)
+	}
+	resp.Responses = append(resp.Responses, del.Responses...)
 
 	var read []string
 	for _, kv := range resp.Responses[1].GetResponseRange().Kvs {
@@ -153,6 +161,22 @@ func TestEtcdListener_TxnScopedToItsDatabase(t *testing.T) {
 	sort.Strings(left)
 	if want := "__sys:roles/hidden,acme/other/hidden,globex/app/hidden,system/system/hidden"; strings.Join(left, ",") != want {
 		t.Errorf("after the Txn the shared store holds %q, want %q", left, want)
+	}
+
+	// A put may attach only a lease acme/app owns: this database has no
+	// lease service, so it owns none, and a lease another database holds on
+	// the shared shard is refused before anything reaches the store.
+	_, err = kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("leased"), Value: []byte("x"), Lease: 7}}},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "lease not found") {
+		t.Errorf("Txn put with a foreign lease: err = %v, want lease not found", err)
+	}
+	shared.mu.Lock()
+	_, leased := shared.data["acme/app/leased"]
+	shared.mu.Unlock()
+	if leased {
+		t.Error("a Txn put with a foreign lease was stored")
 	}
 
 	tx.mu.Lock()

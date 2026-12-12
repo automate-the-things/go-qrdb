@@ -1032,14 +1032,14 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 		leases = newNamespacedLeaseService(svcs.Lease, svcs.MVCC, prefix)
 		out.Lease = leases
 	}
+	var owned leaseOwnership
+	switch {
+	case leases != nil:
+		owned = leases
+	case !wrapLease && svcs.Lease != nil:
+		owned = dedicatedShardLeases{}
+	}
 	if svcs.MVCC != nil {
-		var owned leaseOwnership
-		switch {
-		case leases != nil:
-			owned = leases
-		case !wrapLease && svcs.Lease != nil:
-			owned = dedicatedShardLeases{}
-		}
 		mvcc := newNamespacedMVCCService(svcs.MVCC, prefix, owned)
 		mvcc.dbGuard = g
 		mvcc.namespacedKVService.dbGuard = g
@@ -1054,6 +1054,7 @@ func (f databaseFence) apply(svcs *DatabaseServices, prefix string, wrapLease bo
 	if svcs.Transaction != nil {
 		txn := newNamespacedTransactionService(svcs.Transaction, prefix)
 		txn.dbGuard = g
+		txn.leases = owned
 		out.Transaction = txn
 	}
 	if svcs.TimeSeries != nil {

@@ -18,6 +18,7 @@ package etcd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -188,8 +190,15 @@ func TestTxn_AbsentKeyRevisionComparesReadZero(t *testing.T) {
 	}
 }
 
-func TestTxn_AbsentKeyValueCompareReadsEmpty(t *testing.T) {
+// TestTxn_ValueCompareOnAbsentKeyFails: etcd fails every value compare on
+// an absent key, equality with an empty value included, so a guarded write
+// never runs once its key is gone; a present key holding an empty value
+// compares as empty.
+func TestTxn_ValueCompareOnAbsentKeyFails(t *testing.T) {
 	s := newTxnStack(t)
+	if _, err := s.kv.Put(context.Background(), &pb.PutRequest{Key: []byte("empty"), Value: []byte{}}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
 	checks := []struct {
 		result pb.Compare_CompareResult
 		target string
@@ -202,11 +211,113 @@ func TestTxn_AbsentKeyValueCompareReadsEmpty(t *testing.T) {
 		{pb.Compare_GREATER, "", false},
 	}
 	for _, c := range checks {
-		resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{valueCmp("absent", c.result, c.target)}})
+		guarded := &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("guarded"), Value: []byte("v")}}}
+		resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{valueCmp("absent", c.result, c.target)}, Success: []*pb.RequestOp{guarded}})
+		if resp.Succeeded {
+			t.Errorf("value %v %q on absent key: Succeeded = true, want false", c.result, c.target)
+		}
+		resp = s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{valueCmp("empty", c.result, c.target)}})
 		if resp.Succeeded != c.want {
-			t.Errorf("value %v %q on absent key: Succeeded = %v, want %v",
+			t.Errorf("value %v %q on a key holding an empty value: Succeeded = %v, want %v",
 				c.result, c.target, resp.Succeeded, c.want)
 		}
+	}
+	if r, err := s.kv.Range(context.Background(), &pb.RangeRequest{Key: []byte("guarded")}); err != nil || r.Count != 0 {
+		t.Fatalf("guarded key after failed compares: count %v err %v, want absent", r.GetCount(), err)
+	}
+}
+
+// TestTxn_RangeLimitTakesKeysInByteOrder: the engine visits a range's keys
+// by length and then by bytes; a limited Txn range answers the first keys in
+// byte order, so "aa" comes before "b" and a client paging on from the last
+// key it saw skips none.
+func TestTxn_RangeLimitTakesKeysInByteOrder(t *testing.T) {
+	s := newTxnStack(t)
+	for _, k := range []string{"b", "aa", "c"} {
+		if _, err := s.kv.Put(context.Background(), &pb.PutRequest{Key: []byte(k), Value: []byte("v")}); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	var got []string
+	from := []byte("a")
+	for i := 0; i < 4 && from != nil; i++ {
+		resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: from, RangeEnd: []byte("d"), Limit: 1}}}}})
+		r := resp.Responses[0].GetResponseRange()
+		from = nil
+		for _, kv := range r.Kvs {
+			got = append(got, string(kv.Key))
+			if r.More {
+				from = append(append([]byte(nil), kv.Key...), 0)
+			}
+		}
+	}
+	if strings.Join(got, ",") != "aa,b,c" {
+		t.Fatalf("paged keys %q, want [aa b c]", got)
+	}
+}
+
+// TestTxn_DuplicateKeysInABranchAreRefused: as etcd, a branch that puts one
+// key twice, or puts a key a delete of the same branch covers, is refused
+// with ErrGRPCDuplicateKey before anything is written; distinct branches
+// may name the same key.
+func TestTxn_DuplicateKeysInABranchAreRefused(t *testing.T) {
+	s := newTxnStack(t)
+	put := func(k string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(k), Value: []byte("v")}}}
+	}
+	del := func(k, end string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte(k), RangeEnd: []byte(end)}}}
+	}
+	for name, ops := range map[string][]*pb.RequestOp{
+		"two puts":              {put("a"), put("a")},
+		"put then delete key":   {put("a"), del("a", "")},
+		"delete range then put": {del("a", "c"), put("b")},
+		"put then all keys":     {put("a"), del("\x00", "\x00")},
+	} {
+		for _, req := range []*pb.TxnRequest{{Success: ops}, {Failure: ops}} {
+			if _, err := s.kv.Txn(context.Background(), req); !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) {
+				t.Errorf("%s: Txn err = %v, want ErrGRPCDuplicateKey", name, err)
+			}
+		}
+	}
+	if _, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{put("a"), del("b", "")}, Failure: []*pb.RequestOp{put("a")}}); err != nil {
+		t.Fatalf("distinct keys per branch: %v", err)
+	}
+}
+
+// TestTxn_SQLiteKeysAreNotWritten: a Txn put of a SQLite database's key is
+// refused, as GuardedMVCC refuses a plain put, and a delete range spanning
+// the SQLite keyspace removes the keys around it and leaves the SQLite keys.
+func TestTxn_SQLiteKeysAreNotWritten(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	page := "sqlite/app/p/1"
+	if _, err := s.kv.mvccSvc.PutWithLease(ctx, page, []byte("page"), 0); err != nil {
+		t.Fatalf("seed page: %v", err)
+	}
+	for _, k := range []string{"a", "z"} {
+		if _, err := s.kv.Put(ctx, &pb.PutRequest{Key: []byte(k), Value: []byte("v")}); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	_, err := s.kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(page), Value: []byte("x")}}}}})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("put of a SQLite page: err = %v, want InvalidArgument", err)
+	}
+	_, err = s.kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte(page)}}}}})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("delete of a SQLite page: err = %v, want InvalidArgument", err)
+	}
+	resp, err := s.kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("a"), RangeEnd: []byte{0}, PrevKv: true}}}}})
+	if err != nil {
+		t.Fatalf("delete from a: %v", err)
+	}
+	d := resp.Responses[0].GetResponseDeleteRange()
+	if d.Deleted != 2 || len(d.PrevKvs) != 2 {
+		t.Fatalf("delete from a: Deleted %d, %d prev_kvs, want 2 and 2 (a, z)", d.Deleted, len(d.PrevKvs))
+	}
+	if kv, err := s.kv.mvccSvc.GetRevision(ctx, page); err != nil || string(kv.Value) != "page" {
+		t.Fatalf("SQLite page after the delete: %v %v, want it kept", kv, err)
 	}
 }
 
