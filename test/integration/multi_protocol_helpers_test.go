@@ -692,6 +692,66 @@ func startSelfIssuedCAMultiProtocolNode(t *testing.T) *selfIssuedCANode {
 	return &selfIssuedCANode{multiProtoNode: n, leafCertPath: leafCertPath, adminURL: adminURL}
 }
 
+// startSelfIssuedCAMultiProtocolNodeWithConfig boots a single raft node like
+// startMultiProtocolNodeWithConfig -- passphrase-strategy system barrier,
+// extraYAML appended to the config, extraArgs on the command line, a backup
+// key directory, every transport -- but with no --tls-* files, so qrdbd
+// self-issues its cluster CA and the node has a ceremony CA a tenant's
+// holder enrolment can sign with (an operator-TLS node has none and refuses
+// with "ceremony: CA not initialized"). The returned node carries what
+// stop, restart and a boot restore need.
+func startSelfIssuedCAMultiProtocolNodeWithConfig(t *testing.T, extraYAML string, extraArgs ...string) *multiProtoNode {
+	t.Helper()
+
+	bin := buildBinary(t)
+	cli := buildCLIBinary(t)
+	dataDir := t.TempDir()
+	cfgPath := writeMultiProtocolSealConfig(t, extraYAML)
+	backupKeyDir := t.TempDir()
+	dekKeyDir := t.TempDir()
+	writeDEKKeyFile(t, dekKeyDir, "system")
+	const passphrase = "multi-protocol-harness-passphrase"
+
+	l := allocateMultiProtoListeners(t, "qrdb-sicb-")
+	// Deliberately no --tls-*: the node self-issues its CA (see above).
+	args := append(l.startArgs(cfgPath, dataDir, fmt.Sprintf("1=%s", l.raftAddr()), 1),
+		"--backup-key-dir", backupKeyDir, "--dek-key-dir", dekKeyDir)
+	args = append(args, extraArgs...)
+	proc := startNode(t, bin, args, "[self-issued-ca raft] ")
+
+	// The daemon's ca-key.pem is on disk until the barrier below is unsealed
+	// (loadDaemonCA's doc comment), so the harness CA can sign with it.
+	ca := loadDaemonCA(t, dataDir)
+	waitForBarrierStatusReachable(t, ca, l.restPort, 90*time.Second)
+	clientCert, clientKey := initAndUnsealBarrierWith(t, ca, l.restPort, passphrase, nil)
+	waitForHealthy(t, dataDir, 60*time.Second)
+	waitForAdmin(t, ca.Pool, l.restPort, 90*time.Second)
+	waitForLeaderViaAdmin(t, ca, []int{l.restPort}, 60*time.Second)
+
+	n := &multiProtoNode{
+		cli:          cli,
+		ca:           ca,
+		dataDir:      dataDir,
+		backupKeyDir: backupKeyDir,
+		clientCert:   clientCert,
+		clientKey:    clientKey,
+		unixSocket:   l.unixSocket,
+		restPort:     l.restPort,
+		grpcPort:     l.grpcPort,
+		mcpPort:      l.mcpPort,
+		quicPort:     l.quicPort,
+		passphrase:   passphrase,
+		bin:          bin,
+		startArgs:    args,
+		proc:         proc,
+		configPath:   cfgPath,
+	}
+	for _, proto := range multiProtocols {
+		waitForCLIProtoReady(t, n, proto, 60*time.Second)
+	}
+	return n
+}
+
 // multiProtoListeners is one node's listener set for a node that serves
 // every transport: the Raft and QUIC (UDP) ports, the admin (REST), gRPC and
 // MCP (TCP) ports, and a Unix socket under a short private directory.
