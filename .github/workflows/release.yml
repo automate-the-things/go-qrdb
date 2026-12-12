@@ -13,7 +13,7 @@ permissions:
 
 env:
   # The go directive of go.mod; test/buildgates/release_workflow_test.go fails when the two differ.
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   GOLANGCI_LINT_VERSION: "v2.14.0"
   GOWORK: "off"
   GOFLAGS: "-buildvcs=false"
@@ -131,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [tenant-lifecycle, tenant, seal-barrier, seal, server-raft, server, auth, service, api-keys, vector, storage, rest, sdk-transport, sdk]
+        leg: [tenant-lifecycle, tenant, seal-barrier, seal, server-raft, server, auth, service, api-keys, vector, storage, rest, sdk-transport, sdk-cluster, sdk-node, sdk]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 

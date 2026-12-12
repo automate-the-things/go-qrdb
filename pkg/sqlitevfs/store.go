@@ -134,6 +134,10 @@ const (
 	// snapshotCacheBytes bounds the snapshot pages one transaction keeps
 	// (Txn.snap); a page read past it goes to the backend each time.
 	snapshotCacheBytes = 64 << 20
+	// readAheadBytes is how many bytes of pages one read-ahead asks a
+	// round-trip backend for: a cold scan of the file costs one request
+	// per readAheadBytes, not one per page.
+	readAheadBytes = 256 << 10
 	// TransportRequestBytes is the smallest default request limit of the
 	// transports a remote page store commits through (gRPC
 	// DefaultMaxMessageBytes, REST DefaultMaxBodyBytes, QUIC
@@ -1003,7 +1007,10 @@ type Txn struct {
 	// at most snapshotCacheBytes of page bytes; snapBytes is its total.
 	snap      map[uint32][]byte
 	snapBytes int
-	wrote     bool
+	// holes holds the pages a read-ahead found absent at rev, so a later
+	// read of one is zeros without another round trip.
+	holes map[uint32]bool
+	wrote bool
 	// rewrote is set once a page already in dirty is written again or the
 	// file shrinks (a cache spill, then the final write, or a journal
 	// played back over it and the file truncated to its old size); only
@@ -1185,23 +1192,24 @@ func (t *Txn) page(pgno uint32) ([]byte, error) {
 	if pgno > t.floor {
 		return make([]byte, t.meta.PageSize), nil
 	}
-	if page, ok := t.snap[pgno]; ok {
-		return page, nil
-	}
 	key, err := PageKey(t.store.db, pgno)
 	if err != nil {
 		return nil, err
 	}
-	value, found, err := t.snapshotPage(t.ctx, key, pgno)
+	if page, ok := t.snap[pgno]; ok {
+		// A read-ahead puts pages into snap that no read has served
+		// yet: the optimistic read set records each one when it is.
+		t.recordRead(key, true)
+		return page, nil
+	}
+	value, found, ahead, err := t.readAhead(t.ctx, pgno)
+	if err == nil && !ahead {
+		value, found, err = t.snapshotPage(t.ctx, key, pgno)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs: read page %d of %q at revision %d: %w", pgno, t.store.db, t.rev, err)
 	}
-	if t.store.optimistic {
-		if t.reads == nil {
-			t.reads = make(map[string]bool)
-		}
-		t.reads[string(key)] = found
-	}
+	t.recordRead(key, found)
 	if !found {
 		return make([]byte, t.meta.PageSize), nil
 	}
@@ -1209,6 +1217,18 @@ func (t *Txn) page(pgno uint32) ([]byte, error) {
 		return nil, fmt.Errorf("sqlitevfs: page %d of %q is %d bytes, want %d", pgno, t.store.db, len(value), t.meta.PageSize)
 	}
 	return value, nil
+}
+
+// recordRead adds a served page key to an optimistic transaction's read
+// set, which its commit checks against the pinned revision.
+func (t *Txn) recordRead(key []byte, found bool) {
+	if !t.store.optimistic {
+		return
+	}
+	if t.reads == nil {
+		t.reads = make(map[string]bool)
+	}
+	t.reads[string(key)] = found
 }
 
 // snapshotPage reads page pgno (key) from the backend at the transaction's
@@ -1228,6 +1248,86 @@ func (t *Txn) snapshotPage(ctx context.Context, key []byte, pgno uint32) ([]byte
 		t.snapBytes += len(value)
 	}
 	return value, found, nil
+}
+
+// rangeReader is a backend whose reads are round trips (ServiceBackend):
+// rangeAt returns, in key order, the keys in [start, end) with a live value
+// at revision rev and those values, at most limit of them.
+type rangeReader interface {
+	rangeAt(ctx context.Context, start, end []byte, rev, limit int64) (keys, values [][]byte, err error)
+}
+
+// readAhead serves page pgno (at most the truncation floor), when the
+// backend is a rangeReader, from one ranged read of readAheadBytes of pages
+// from pgno on, no further than the floor. The pages it brings back go into
+// snap and the absent ones into holes, so a scan of a file a fresh
+// connection has never read (an integrity check, a full-table query) costs
+// one round trip per batch rather than one per page. ahead is false when no
+// batch was read (another backend, snap full, a batch of one page): the
+// caller reads the page alone.
+func (t *Txn) readAhead(ctx context.Context, pgno uint32) (value []byte, found, ahead bool, err error) {
+	if t.holes[pgno] {
+		return nil, false, true, nil
+	}
+	r, ok := t.store.backend.(rangeReader)
+	if !ok {
+		return nil, false, false, nil
+	}
+	pageSize := int(t.meta.PageSize)
+	n := min(uint32(readAheadBytes)/t.meta.PageSize, t.floor-pgno+1)
+	if n <= 1 || t.snapBytes+int(n)*pageSize > snapshotCacheBytes {
+		return nil, false, false, nil
+	}
+	start, err := PageKey(t.store.db, pgno)
+	if err != nil {
+		return nil, false, true, err
+	}
+	var end []byte
+	if last := pgno + n; last <= pgno {
+		// The batch runs to the last page number there is.
+		prefix, err := PagePrefix(t.store.db)
+		if err != nil {
+			return nil, false, true, err
+		}
+		end = prefixEnd(prefix)
+	} else if end, err = PageKey(t.store.db, last); err != nil {
+		return nil, false, true, err
+	}
+	keys, values, err := r.rangeAt(ctx, start, end, t.rev, int64(n))
+	if err != nil {
+		return nil, false, true, err
+	}
+	present := make(map[uint32]bool, len(keys))
+	for i, key := range keys {
+		p, err := ParsePageKey(t.store.db, key)
+		if err != nil || p < pgno || p-pgno >= n {
+			return nil, false, true, fmt.Errorf("sqlitevfs: read-ahead of %d pages from page %d returned key %q outside them", n, pgno, key)
+		}
+		present[p] = true
+		if p == pgno {
+			value, found = values[i], true
+		}
+		if _, kept := t.snap[p]; kept || len(values[i]) != pageSize {
+			// page refuses a wrong-sized pgno; any other is read alone.
+			continue
+		}
+		if t.snap == nil {
+			t.snap = make(map[uint32][]byte)
+		}
+		t.snap[p] = values[i]
+		t.snapBytes += pageSize
+	}
+	p := pgno
+	for range n {
+		if !present[p] {
+			if t.holes == nil {
+				t.holes = make(map[uint32]bool)
+			}
+			t.holes[p] = true
+		}
+		p++
+	}
+	return value, found, true, nil
 }
 
 // WriteAt buffers a write of p at offset off. The first write to an empty

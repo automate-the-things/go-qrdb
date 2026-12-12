@@ -518,23 +518,10 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 		if err := cfg.ValidateCapabilities(); err != nil {
 			return err
 		}
-		if err := objstore.RejectCredentialSettings(cfg.Storage.Objstore.Settings); err != nil {
-			return &qrdbconfig.ValidationError{
-				Field:  "storage.objstore.settings",
-				Reason: "carries a credential inline; reference it by file under storage.objstore.credentials",
-				Err:    err,
-			}
-		}
-		if d := cfg.Backup.Destination; d != nil {
-			if err := objstore.RejectCredentialSettings(d.Settings); err != nil {
-				return &qrdbconfig.ValidationError{
-					Field:  "backup.destination.settings",
-					Reason: "carries a credential inline; reference it by file under backup.destination.credentials",
-					Err:    err,
-				}
-			}
-		}
 		applyConfigToFlags(cmd, f, cfg)
+		if err := checkObjstoreSections(f); err != nil {
+			return err
+		}
 		if err := checkBackupRepository(f); err != nil {
 			return err
 		}
@@ -1358,6 +1345,60 @@ func recordSecureMemoryWipe(err *error) {
 	}
 }
 
+// checkObjstoreSections refuses, at configuration load, an objstore section
+// the node would fail to open, with the typed refusal the open gives, as a
+// *config.ValidationError naming the key (lifecycle.CheckObjstoreConfig).
+// storage.objstore is checked in full only when it is the standalone node's
+// store (an empty provider is local); a section the node never opens does
+// not stop a start, and only an inline credential in it is refused. In raft
+// mode the node store is raft, so the provider seam is backup.destination,
+// checked in both modes whenever it is set.
+func checkObjstoreSections(f *startFlags) error {
+	storageInUse := false
+	if f.mode == capabilities.ModeStandalone {
+		// standaloneNodeBackend's own refusal is reported where the node
+		// store is chosen; here it only means the section is not opened.
+		backend, err := standaloneNodeBackend(f)
+		storageInUse = err == nil && backend == database.BackendObjstore
+	}
+	if storageInUse {
+		if err := lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreStorageField, f.storageConfig.Objstore, "local"); err != nil {
+			return err
+		}
+	} else if err := objstore.RejectCredentialSettings(f.storageConfig.Objstore.Settings); err != nil {
+		return &qrdbconfig.ValidationError{
+			Field:  "storage.objstore.settings",
+			Reason: "carries a credential inline; reference it by file under storage.objstore.credentials",
+			Err:    err,
+		}
+	}
+	if d := f.backupDestination; d != nil {
+		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
+	}
+	return nil
+}
+
+// standaloneNodeBackend returns the backend of a standalone node's store:
+// storage.backend alone selects it (empty = pebble); a databases[] entry's
+// backend records that database only and never picks the store. A standalone
+// node has no raft, so storage.backend "raft" and every databases[] entry
+// naming raft are refused with a *StandaloneRaftBackendError.
+func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
+	backend := database.BackendPebble
+	if f.storageConfig.Backend != "" {
+		backend = database.BackendType(f.storageConfig.Backend)
+	}
+	if backend == database.BackendRaft {
+		return "", &StandaloneRaftBackendError{}
+	}
+	for _, db := range f.databases {
+		if database.BackendType(db.Backend) == database.BackendRaft {
+			return "", &StandaloneRaftBackendError{Database: db.Name}
+		}
+	}
+	return backend, nil
+}
+
 // runStart executes the start command logic: load or generate TLS, build
 // config, create the host, start the shard, build service layer, create
 // the multi-protocol server, and block until a termination signal is
@@ -1388,27 +1429,6 @@ func recordSecureMemoryWipe(err *error) {
 // first (typically the RLIMIT-sized lazy default), which is exactly the
 // silent-budget-loss go-qrdb#114's review flagged (round 3) — so a mismatch
 // is fatal precisely because a MATCH is what makes the non-fatal case safe.
-// standaloneNodeBackend returns the backend of a standalone node's store:
-// storage.backend alone selects it (empty = pebble); a databases[] entry's
-// backend records that database only and never picks the store. A standalone
-// node has no raft, so storage.backend "raft" and every databases[] entry
-// naming raft are refused with a *StandaloneRaftBackendError.
-func standaloneNodeBackend(f *startFlags) (database.BackendType, error) {
-	backend := database.BackendPebble
-	if f.storageConfig.Backend != "" {
-		backend = database.BackendType(f.storageConfig.Backend)
-	}
-	if backend == database.BackendRaft {
-		return "", &StandaloneRaftBackendError{}
-	}
-	for _, db := range f.databases {
-		if database.BackendType(db.Backend) == database.BackendRaft {
-			return "", &StandaloneRaftBackendError{Database: db.Name}
-		}
-	}
-	return backend, nil
-}
-
 func runStart(f *startFlags) (err error) {
 	// Discovery/peer flag validation runs FIRST, before anything with a
 	// side effect -- the secure memory budget, TLS/bootstrap servers, and
@@ -1662,8 +1682,16 @@ func runStart(f *startFlags) (err error) {
 	// after it is set (lifecycle.BuildServices opens the catalog, and the
 	// configured databases are provisioned after that).
 	var dbObjstoreEnc atomic.Pointer[atrest.Encryptor]
+	// A tenant's objstore database is sealed under its tenant key when the
+	// tenant is barrier-bound: the service node and barrier registry are
+	// built after this Manager (and again at each boot iteration), so the
+	// resolver reads them at each open and fails closed until both exist.
+	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
+	var dbObjstoreBarriers atomic.Pointer[seal.BarrierRegistry]
 	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
-		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load)))
+		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load,
+			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.dataDir,
+				dbObjstoreNode.Load, dbObjstoreBarriers.Load)))))
 	defer func() { _ = dbManager.Close() }()
 
 	// Use default database configs when no YAML config was provided.
@@ -2235,6 +2263,8 @@ func runStart(f *startFlags) (err error) {
 				_ = shutdownNode(nodeCloser)
 				return err
 			}
+			dbObjstoreBarriers.Store(barrierRegistry)
+			dbObjstoreNode.Store(svcNode)
 			// The node's long-lived watchers (Key B cache eviction, undone
 			// tenant acknowledgement), composed in one place shared with
 			// sdk/go/node; see lifecycle.StartNodeWatchers. Unconditional --
@@ -3413,9 +3443,15 @@ func runStart(f *startFlags) (err error) {
 				// Wait for an in-flight tenant move step before any store,
 				// server or host closes; the step resumes at the next start.
 				stopMoveWorker()
+				// End the node's own retrying work -- admin completions and
+				// the barrier-init watcher -- before any host closes, so it
+				// does not go on retrying through a closing host.
+				if svcNode != nil {
+					svcNode.StopWork()
+				}
 
 				if memberRecord != nil {
-					if err := memberRecord.Close(); err != nil {
+					if err := closeWithin(memberRecord, shutdownWithdrawBudget); err != nil {
 						slog.Error("member record close failed", slog.Any("error", err))
 					}
 				}

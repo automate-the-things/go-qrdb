@@ -77,7 +77,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | Role | `listOwnPermissions` | views/user/MyPermissions.svelte (#/me/permissions, rail group "You", open to every authenticated user; REST `GET /permissions/own`, desktop `RoleBinding.ListOwnPermissions`) | my-permissions.spec.ts sdk own-permissions-contract.test.ts | *verified* |
 
-Rows: 68 operations, 57 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
+The row counts by status are not stored here: `make gui-coverage-counts` computes them from this table.
 
 ## No API
 

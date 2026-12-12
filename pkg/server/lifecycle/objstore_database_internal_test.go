@@ -18,7 +18,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -34,6 +36,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/objstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/pebble/remotelsm"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const (
@@ -53,8 +57,18 @@ func newDBObjstoreFixture(t *testing.T, enc *atrest.Encryptor) *dbObjstoreFixtur
 	nodeDir := t.TempDir()
 	return &dbObjstoreFixture{
 		nodeDir: nodeDir,
-		opener:  NewDatabaseObjstoreOpener(nodeDir, qrdbconfig.StorageConfig{}, func() *atrest.Encryptor { return enc }),
+		opener: NewDatabaseObjstoreOpener(nodeDir, qrdbconfig.StorageConfig{}, func() *atrest.Encryptor { return enc },
+			nodeKeyTenantEncryptor(nodeDir)),
 	}
+}
+
+// nodeKeyTenantEncryptor resolves every tenant to the node key, the
+// placement of a tenant that is not barrier-bound; a barrier lookup fails.
+func nodeKeyTenantEncryptor(nodeDir string) DatabaseObjstoreOption {
+	isolation := func(context.Context, string) (tenant.IsolationType, error) { return tenant.IsolationPrefix, nil }
+	return WithObjstoreTenantEncryptor(NewObjstoreTenantEncryptor(nodeDir, isolation, func(string) (*seal.TenantBarrier, error) {
+		return nil, errors.New("a node-key tenant's barrier was looked up")
+	}))
 }
 
 func (f *dbObjstoreFixture) bucketDir() string { return filepath.Join(f.nodeDir, "objstore") }
@@ -442,7 +456,8 @@ func TestDatabaseObjstore_ForeignBucketRefused(t *testing.T) {
 func TestDatabaseObjstore_ArchiveTierRefused(t *testing.T) {
 	cfg := qrdbconfig.StorageConfig{}
 	cfg.Objstore.Provider = "glacier"
-	o := NewDatabaseObjstoreOpener(t.TempDir(), cfg, nil)
+	nodeDir := t.TempDir()
+	o := NewDatabaseObjstoreOpener(nodeDir, cfg, nil, nodeKeyTenantEncryptor(nodeDir))
 	_, err := o.Open(dbObjstoreStore(t, dbObjstoreName))
 	var archive *objstore.ArchiveTierUnsupportedError
 	if !errors.As(err, &archive) {
@@ -654,5 +669,160 @@ func writeFile(t *testing.T, path, data string) {
 	}
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatalf("WriteFile %s: %v", path, err)
+	}
+}
+
+// newObjstoreTenantBarrier returns an initialised tenant barrier of
+// dbObjstoreTenant with a root key of its own, sealed or not.
+func newObjstoreTenantBarrier(t *testing.T, sealed bool) *seal.TenantBarrier {
+	t.Helper()
+	ctx := context.Background()
+	strategy, err := seal.NewSoftwareStrategy(ctx, []byte(objstoreLSMPassphrase))
+	if err != nil {
+		t.Fatalf("NewSoftwareStrategy: %v", err)
+	}
+	tb, err := seal.NewTenantBarrier(dbObjstoreTenant, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		seal.NewMemoryBackend(), seal.BarrierConfig{RootKeyPath: "tenants/" + dbObjstoreTenant + "/root", DeploymentID: 1}, strategy)
+	if err != nil {
+		t.Fatalf("NewTenantBarrier: %v", err)
+	}
+	creds := seal.MustCredentials(ctx, []byte(objstoreLSMPassphrase))
+	if err := tb.Initialize(ctx, creds); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	switch {
+	case sealed && !tb.IsSealed():
+		if err := tb.Seal(); err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+	case !sealed && tb.IsSealed():
+		if err := tb.Unseal(ctx, creds); err != nil {
+			t.Fatalf("Unseal: %v", err)
+		}
+	}
+	return tb
+}
+
+// tenantKeyOpener is an opener over nodeDir sealing tenant stores through
+// NewObjstoreTenantEncryptor with the given isolation and barrier lookups.
+func tenantKeyOpener(nodeDir string, node *atrest.Encryptor, iso tenant.IsolationType, barrier func(string) (*seal.TenantBarrier, error)) *DatabaseObjstoreOpener {
+	isolation := func(context.Context, string) (tenant.IsolationType, error) { return iso, nil }
+	return NewDatabaseObjstoreOpener(nodeDir, qrdbconfig.StorageConfig{}, func() *atrest.Encryptor { return node },
+		WithObjstoreTenantEncryptor(NewObjstoreTenantEncryptor(nodeDir, isolation, barrier)))
+}
+
+// assertNothingCreated fails unless a refused open left no data directory and
+// no bucket behind.
+func assertNothingCreated(t *testing.T, nodeDir string, s database.ObjstoreStore) {
+	t.Helper()
+	if _, err := os.Stat(s.DataDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("data dir after a refused open: stat err = %v; want it absent", err)
+	}
+	if _, err := os.Stat(filepath.Join(nodeDir, "objstore")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("bucket after a refused open: stat err = %v; want it absent", err)
+	}
+}
+
+func TestDatabaseObjstore_BarrierTenantSealedUnderTenantKey(t *testing.T) {
+	const n = 20
+	node := atrest.New(newObjstoreLSMBarrier(t, false))
+	tb := newObjstoreTenantBarrier(t, false)
+	f := newDBObjstoreFixture(t, node)
+	tenantOpener := tenantKeyOpener(f.nodeDir, node, tenant.IsolationBarrier,
+		func(string) (*seal.TenantBarrier, error) { return tb, nil })
+	s := dbObjstoreStore(t, dbObjstoreName)
+	writeDBObjstore(t, openDBObjstore(t, tenantOpener, s), n)
+
+	// The node key alone (f.opener places the tenant on it) cannot read it.
+	if stg, err := f.opener.Open(s); err == nil {
+		v, getErr := stg.Get(objstoreLSMKey(0))
+		_ = stg.Close()
+		if getErr == nil && string(v) == objstoreLSMValue(0) {
+			t.Fatal("a barrier tenant's objstore database opened and read under the node key alone")
+		}
+	}
+
+	reopened := openDBObjstore(t, tenantOpener, s)
+	defer func() { _ = reopened.Close() }()
+	readBackDBObjstore(t, reopened, n)
+}
+
+func TestDatabaseObjstore_SealedTenantBarrierRefused(t *testing.T) {
+	node := atrest.New(newObjstoreLSMBarrier(t, false))
+	tb := newObjstoreTenantBarrier(t, true)
+	nodeDir := t.TempDir()
+	o := tenantKeyOpener(nodeDir, node, tenant.IsolationBarrier, func(string) (*seal.TenantBarrier, error) { return tb, nil })
+	s := dbObjstoreStore(t, dbObjstoreName)
+	_, err := o.Open(s)
+	var sealedErr *ObjstoreBarrierSealedError
+	if !errors.As(err, &sealedErr) {
+		t.Fatalf("err = %v; want *ObjstoreBarrierSealedError", err)
+	}
+	assertNothingCreated(t, nodeDir, s)
+}
+
+func TestDatabaseObjstore_UnresolvedTenantKeyRefused(t *testing.T) {
+	node := atrest.New(newObjstoreLSMBarrier(t, false))
+	cases := map[string]*DatabaseObjstoreOpener{}
+	nodeDirs := map[string]string{}
+	for name, mk := range map[string]func(dir string) *DatabaseObjstoreOpener{
+		"barrier lookup fails": func(dir string) *DatabaseObjstoreOpener {
+			return tenantKeyOpener(dir, node, tenant.IsolationBarrier, func(string) (*seal.TenantBarrier, error) { return nil, seal.ErrTenantNotFound })
+		},
+		"no barrier": func(dir string) *DatabaseObjstoreOpener {
+			return tenantKeyOpener(dir, node, tenant.IsolationBarrier, func(string) (*seal.TenantBarrier, error) { return nil, nil })
+		},
+		"isolation lookup fails": func(dir string) *DatabaseObjstoreOpener {
+			isolation := func(context.Context, string) (tenant.IsolationType, error) { return "", tenant.ErrTenantNotFound }
+			return NewDatabaseObjstoreOpener(dir, qrdbconfig.StorageConfig{}, func() *atrest.Encryptor { return node },
+				WithObjstoreTenantEncryptor(NewObjstoreTenantEncryptor(dir, isolation, func(string) (*seal.TenantBarrier, error) {
+					t.Fatal("barrier looked up after the isolation lookup failed")
+					return nil, nil
+				})))
+		},
+		"volume isolation": func(dir string) *DatabaseObjstoreOpener {
+			return tenantKeyOpener(dir, node, tenant.IsolationVolume, func(string) (*seal.TenantBarrier, error) { return newObjstoreTenantBarrier(t, false), nil })
+		},
+	} {
+		dir := t.TempDir()
+		nodeDirs[name], cases[name] = dir, mk(dir)
+	}
+	for name, o := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := dbObjstoreStore(t, dbObjstoreName)
+			_, err := o.Open(s)
+			var keyErr *ObjstoreTenantKeyError
+			if !errors.As(err, &keyErr) || keyErr.TenantID != dbObjstoreTenant {
+				t.Fatalf("err = %v; want *ObjstoreTenantKeyError for %s", err, dbObjstoreTenant)
+			}
+			assertNothingCreated(t, nodeDirs[name], s)
+		})
+	}
+}
+
+func TestDatabaseObjstore_NodeKeyTenants(t *testing.T) {
+	const n = 10
+	node := atrest.New(newObjstoreLSMBarrier(t, false))
+	for name, c := range map[string]struct {
+		tenantID string
+		iso      tenant.IsolationType
+	}{
+		"system tenant": {tenantID: tenantid.System, iso: tenant.IsolationBarrier},
+		"prefix tenant": {tenantID: dbObjstoreTenant, iso: tenant.IsolationPrefix},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDBObjstoreFixture(t, node)
+			o := tenantKeyOpener(f.nodeDir, node, c.iso, func(string) (*seal.TenantBarrier, error) {
+				t.Fatal("a node-key tenant's barrier was looked up")
+				return nil, nil
+			})
+			s := dbObjstoreStore(t, dbObjstoreName)
+			s.TenantID = c.tenantID
+			writeDBObjstore(t, openDBObjstore(t, o, s), n)
+			// The node key alone reads it back.
+			reopened := openDBObjstore(t, f.opener, s)
+			defer func() { _ = reopened.Close() }()
+			readBackDBObjstore(t, reopened, n)
+		})
 	}
 }
