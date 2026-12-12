@@ -65,7 +65,6 @@ func connectToolRecorder(t *testing.T, rec *lifecycleToolRecorder, tools ...stri
 	t.Helper()
 	srv := mcpserver.NewMCPServer("qrdb-recorder", "1.0.0", mcpserver.WithToolCapabilities(false))
 	for _, name := range tools {
-		name := name
 		srv.AddTool(mcp.NewTool(name), func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			rec.mu.Lock()
 			defer rec.mu.Unlock()
