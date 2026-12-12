@@ -18,9 +18,16 @@ import (
 )
 
 // lockTestDeadline bounds a call that must not wait on another caller's
-// held read. It is far longer than any local start on an in-memory host, so
-// only a call queued behind the held read reaches it.
-const lockTestDeadline = 10 * time.Second
+// held read, and the wait for a start to reach its leader wait. Those calls
+// include an ordinary raft shard start, which on a loaded runner can take
+// many seconds, so the bound is long. A long bound still catches the defect:
+// a call queued behind the held read cannot return until unhold, and every
+// test calls unhold only after the call is judged, so a queued call never
+// returns within any deadline and fails here, however long the deadline is.
+// A blocker the test does not release (a start without quorum, which gives
+// up after tenantShardLeaderTimeout) is judged by order, not by this bound:
+// see requireStillStarting.
+const lockTestDeadline = 2 * time.Minute
 
 // shardOfa and shardOfb are the raft shards these tests give databases
 // "a" and "b": ListStarted and ListOnHost report them with each shard.
@@ -265,8 +272,23 @@ func TestRaftBackendFactory_StartWithoutQuorumBlocksNoOtherCaller(t *testing.T) 
 	a := resolveAsync(ctx, f, "rt", "a")
 	awaitStarting(t, f, "rt", "a")
 
+	// a's start gives up on its own after tenantShardLeaderTimeout, so a
+	// call queued behind it would return within any long deadline. Each call
+	// is judged by order instead: it must have got through while a's start
+	// was still waiting for a leader.
+	b := resolveAsync(context.Background(), f, "rt", "b")
+	awaitPlannedWhileStarting(t, f, raftShardKey{tenantID: "rt", database: "b"}, raftShardKey{tenantID: "rt", database: "a"})
+	within(t, "ListStarted", func() {
+		if got := f.ListStarted(); slices.Contains(got, StartedShard{TenantID: "rt", Database: "a"}) {
+			t.Errorf("ListStarted = %v, want no a: a has not served", got)
+		}
+	})
+	requireStillStarting(t, f, "rt", "a", "ListStarted")
+	within(t, "LeadsShard", func() { _ = f.LeadsShard("rt", "b") })
+	requireStillStarting(t, f, "rt", "a", "LeadsShard")
+
 	within(t, "Services for another database", func() {
-		if _, err := f.Services(context.Background(), "rt", "b"); err != nil {
+		if err := (<-b).err; err != nil {
 			t.Errorf("Services(b) = %v, want nil", err)
 		}
 	})
@@ -275,7 +297,6 @@ func TestRaftBackendFactory_StartWithoutQuorumBlocksNoOtherCaller(t *testing.T) 
 			t.Errorf("ListStarted = %v, want only b: a has not served", got)
 		}
 	})
-	within(t, "LeadsShard", func() { _ = f.LeadsShard("rt", "b") })
 
 	cancel()
 	requireAwaitLeader(t, "Services(a)", (<-a).err)
@@ -284,6 +305,49 @@ func TestRaftBackendFactory_StartWithoutQuorumBlocksNoOtherCaller(t *testing.T) 
 	}
 	if _, err := f.host.ShardInfo(1001); err == nil {
 		t.Fatal("a's failed start left its shard running on the host")
+	}
+}
+
+// requireStillStarting fails the test when the start of tenantID/db is no
+// longer in flight after what returned. The start is one the test holds in
+// its leader wait, which it leaves only by cancellation or by giving up after
+// tenantShardLeaderTimeout: a call that queued behind it returns only after
+// it left, so this catches the queued call whatever the deadline.
+func requireStillStarting(t *testing.T, f *RaftBackendFactory, tenantID, db, what string) {
+	t.Helper()
+	f.mu.Lock()
+	_, inFlight := f.starting[raftShardKey{tenantID: tenantID, database: db}]
+	f.mu.Unlock()
+	if !inFlight {
+		t.Fatalf("%s returned only after the start of %s/%s had ended: it waited on that start", what, tenantID, db)
+	}
+}
+
+// awaitPlannedWhileStarting waits until the start of key has passed its host
+// start (it is waiting for its leader, or serves) and fails the test unless
+// the start of blocker was still in flight at that moment. The judgement does
+// not wait for key's leader, which on a loaded runner can take longer than
+// blocker's own leader-wait budget.
+func awaitPlannedWhileStarting(t *testing.T, f *RaftBackendFactory, key, blocker raftShardKey) {
+	t.Helper()
+	deadline := time.Now().Add(lockTestDeadline)
+	for {
+		f.mu.Lock()
+		_, starting := f.starting[key]
+		_, served := f.shards[key]
+		_, blocked := f.starting[blocker]
+		f.mu.Unlock()
+		if starting || served {
+			if !blocked {
+				t.Fatalf("the start of %s/%s got the factory only after the start of %s/%s had ended: it waited on that start",
+					key.tenantID, key.database, blocker.tenantID, blocker.database)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the start of %s/%s never passed its host start", key.tenantID, key.database)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -427,7 +491,21 @@ func TestSealEnforcer_SealTenantStopsAStartInFlight(t *testing.T) {
 	if inFlight {
 		t.Fatal("SealTenant returned with the tenant's start still running on the host: the key was wiped under it")
 	}
-	requireAwaitLeader(t, "Services(a)", (<-started).err)
+	// The start is gone, but it may have left on its own: a start without
+	// quorum gives up after tenantShardLeaderTimeout, the seal's observer
+	// waits for it, and SealTenant then returns well inside lockTestDeadline
+	// without ever having reached it. Judge by who ended the start, not by
+	// the deadline: SealTenant must have closed it (endStartOnClose cancelled
+	// startCtx), so the start ended cancelled, not by its leader wait timing out.
+	if startCtx.Err() == nil {
+		t.Fatal("SealTenant returned without closing the tenant's start in flight: it never enumerated the start (ListOnHost), which ended only by its own leader timeout")
+	}
+	startErr := (<-started).err
+	requireAwaitLeader(t, "Services(a)", startErr)
+	var leaderTimeout *ShardLeaderWaitError
+	if !errors.Is(startErr, context.Canceled) || errors.As(startErr, &leaderTimeout) {
+		t.Fatalf("Services(a) = %v, want the start cancelled by SealTenant's Close, not its leader wait timing out", startErr)
+	}
 	if got := f.ListOnHost(); len(got) != 0 {
 		t.Fatalf("ListOnHost after SealTenant = %v, want none", got)
 	}
