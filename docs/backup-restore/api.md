@@ -14,16 +14,28 @@ service: gRPC, Unix and QUIC answer `Unimplemented`; REST answers 501
 
 ## Capability matrix
 
-| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | `scp` permission |
-|---|---|---|---|---|---|---|
-| Create | `POST /v1/backups` | `BackupCreate` | `backup.Create` | `qrdb_backup_create` | `BackupClient.CreateBackup` | `backup:create` |
-| List | `GET /v1/backups/list` | `BackupList` | `backup.List` | `qrdb_backup_list` | `ListBackups` | `backup:list` |
-| Get | `GET /v1/backups/{id}` | `BackupGet` | `backup.Get` | `qrdb_backup_get` | `GetBackup` | `backup:read` |
-| Delete | `DELETE /v1/backups/{id}` | `BackupDelete` | `backup.Delete` | `qrdb_backup_delete` | `DeleteBackup` | `backup:delete` |
-| Restore | `POST /v1/backups/restore` | `BackupRestore` | `backup.Restore` | `qrdb_backup_restore` | `RestoreBackup` | `backup:restore` |
-| Verify | `POST /v1/backups/{id}/verify` | `BackupVerify` | `backup.Verify` | `qrdb_backup_verify` | `VerifyBackup` | `backup:verify` |
+| Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded | CLI | `scp` permission |
+|---|---|---|---|---|---|---|---|
+| Create | `POST /v1/backups` | `BackupCreate` | `backup.Create` | `qrdb_backup_create` | `BackupClient.CreateBackup` | `qrdb backup create` | `backup:create` |
+| List | `GET /v1/backups/list` | `BackupList` | `backup.List` | `qrdb_backup_list` | `ListBackups` | `qrdb backup list` | `backup:list` |
+| Get | `GET /v1/backups/{id}` | `BackupGet` | `backup.Get` | `qrdb_backup_get` | `GetBackup` | `qrdb backup get` | `backup:read` |
+| Delete | `DELETE /v1/backups/{id}` | `BackupDelete` | `backup.Delete` | `qrdb_backup_delete` | `DeleteBackup` | `qrdb backup delete` | `backup:delete` |
+| Restore | `POST /v1/backups/restore` | `BackupRestore` | `backup.Restore` | `qrdb_backup_restore` | `RestoreBackup` | `qrdb backup restore` | `backup:restore` |
+| Verify | `POST /v1/backups/{id}/verify` | `BackupVerify` | `backup.Verify` | `qrdb_backup_verify` | `VerifyBackup` | `qrdb backup verify` | `backup:verify` |
+| Export tenant | `POST /v1/backups/tenant-export` | `BackupExportTenant` | `backup.ExportTenant` | `qrdb_backup_export_tenant` | `TenantTransferClient.ExportTenant` | `qrdb backup export-tenant` | `backup:create` |
+| Import tenant | `POST /v1/backups/tenant-import` | `BackupImportTenant` | `backup.ImportTenant` | `qrdb_backup_import_tenant` | `TenantTransferClient.ImportTenant` | `qrdb backup import-tenant` | `backup:restore` |
 
-All six are present on all six transports.
+All eight are present on all six transports. The SDK reaches the two tenant
+operations through `Client.TenantTransfer()`.
+
+Tenant export seals every database of one tenant into a bundle encrypted
+under the key `key_ref` names (a tenant bundle is never plaintext) and signed
+by the exporting server's tenant bundle signing key. Tenant import verifies
+the signature, refuses a signer outside the importing server's trust set and
+a bundle whose content does not match what was signed, and creates the
+tenant on the requested isolation rung (`prefix`, `barrier`, `volume` or
+`raft`). A refused or failed import leaves nothing behind. The whole bundle
+is held in memory on both sides.
 
 Restore is `POST /v1/backups/restore` rather than a method on the backup's own
 path, because the request selects target shards and carries a decryption key —
@@ -126,6 +138,38 @@ has already passed verification, named per shard.
   "expected_checksum": "9f2c…e41a", "actual_checksum": "9f2c…e41a" }
 ```
 
+`POST /v1/backups/tenant-export` — request and response (`bundle` is
+base64 in JSON):
+
+```json
+{ "tenant_id": "acme", "key_provider_id": "software", "key_ref": "tenant-bundle.key" }
+```
+
+```json
+{ "bundle_id": "…", "databases": ["orders", "users"], "bundle": "…" }
+```
+
+`POST /v1/backups/tenant-import` — request and response.
+`decryption_key_ref` is optional and overrides the key reference the bundle
+records:
+
+```json
+{ "bundle": "…", "isolation": "barrier", "decryption_key_ref": "tenant-bundle.key" }
+```
+
+```json
+{ "bundle_id": "…", "tenant_id": "acme", "isolation": "barrier",
+  "databases": ["orders", "users"] }
+```
+
+The CLI writes the exported bundle to a local file and reads it back for
+import:
+
+```sh
+qrdb backup export-tenant --tenant acme --encryption-key-file tenant-bundle.key --output acme.bundle
+qrdb backup import-tenant --input acme.bundle --isolation barrier
+```
+
 ## Compression and encryption
 
 `compression` accepts `none` (the default), `zstd` and `snappy`. The value is
@@ -151,6 +195,8 @@ The checksum provides **integrity**; authenticated encryption provides
 | Unregistered `key_provider_id`, or wrong key reference, on restore | 400 | `INVALID_ARGUMENT` — `BackupDecryptionFailedError`, **fail closed** (see [../key-wrapping/api.md](../key-wrapping/api.md)) |
 | Tampered shard ciphertext on restore | 400 | `INVALID_ARGUMENT` — `BackupVerificationFailedError` wrapping `BackupShardIntegrityError`, **fail closed** -- a DIFFERENT typed error from the row above; checked at a different layer (see [../key-wrapping/api.md](../key-wrapping/api.md)) |
 | Plaintext backup restored without `allow_plaintext` | 400 | `INVALID_ARGUMENT` — `BackupPlaintextRestoreNotAllowedError`, **fail closed** |
+| Tenant export without `key_ref` | 400 | `INVALID_ARGUMENT`, **fail closed** |
+| Tenant import of a tampered bundle, or of a bundle whose signer is not in the trust set | 400 | `INVALID_ARGUMENT`, **fail closed**: nothing is created |
 | Backup not found | 404 | `NOT_FOUND` |
 | Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
 | Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |
