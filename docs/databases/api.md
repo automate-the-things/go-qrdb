@@ -176,7 +176,9 @@ in `DatabaseCreateRequest` and `DatabaseInfoResponse` is
 `reserved 2; reserved "engine";` so there is no field to set (OD-13).
 `backend` is `memory`, `file`, `pebble`, `raft` or `objstore`. The backend
 does not decide where most databases' data lives, and
-`objstore` is refused when the store is opened — see
+`objstore` is open to a prefix- or barrier-isolated tenant (the system
+tenant included) and refused for a volume- or raft-isolated tenant
+(`BackendIsolationConflictError`) — see
 [architecture.md](architecture.md) "Current state".
 
 ### Target: create and info (remaining, unshipped)

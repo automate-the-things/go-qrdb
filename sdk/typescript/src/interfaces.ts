@@ -148,6 +148,8 @@ import type {
     UpdateRoleRequest,
     ListRolesRequest,
     ListRolesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
     ReconcileRolesResponse,
     ReconcileAllTenantsRolesResponse,
@@ -1648,6 +1650,18 @@ export interface RoleClient {
      * @param roleId - Role identifier.
      */
     unassign(userId: string, roleId: string): Promise<void>;
+
+    /**
+     * Asks the server whether an identity may perform an action on a
+     * resource. The decision is always the server's; the client never
+     * evaluates a permission itself.
+     *
+     * @param req - The identity (omitted = the caller), resource and action.
+     * @returns The decision: allowed, or denied with the server's reason.
+     * @throws When the server refuses the question (e.g. 401/403: asking
+     *   about another identity needs permissions:resolve in its tenant).
+     */
+    authorize(req: AuthorizeRequest): Promise<AuthorizeDecision>;
 
     /**
      * Returns all available permission categories for UI rendering.
