@@ -36,7 +36,10 @@ import (
 // The leader side of a rejoin is a membership change: remove the old replica
 // ID, then add the new one with a fresh attestation (JoinAttestationGate). A
 // fresh replica ID is what keeps the group safe: a wiped replica that came
-// back under its old ID could vote twice in a term it already voted in.
+// back under its old ID could vote twice in a term it already voted in. The
+// removal also bans the old replica's node identity from the group for good
+// (Membership.RemovedIdentities), so the rejoining replica attests and joins
+// under a fresh key and identity: an ephemeral replica.
 
 // RejoinHost is the part of a Raft host a rejoin uses.
 type RejoinHost interface {
@@ -55,7 +58,8 @@ var ErrRejoinSameReplicaID = errors.New("cluster: a rejoining replica needs a ne
 // of every replica ID in discard (the IDs this host ever held in the group),
 // and starts cfg.ReplicaID with join=true, so its state comes only from the
 // group. cfg.ReplicaID must already be admitted by the leader and must not be
-// in discard.
+// in discard, and cfg.MemberIdentities must name the group's other members,
+// the anchor a joining replica takes its bootstrap snapshot from.
 func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, create sm.CreateFunc, cfg quicraftconfig.Config) error {
 	for _, id := range discard {
 		if id == cfg.ReplicaID {
