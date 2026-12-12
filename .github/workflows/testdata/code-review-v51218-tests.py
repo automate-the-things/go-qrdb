@@ -10,6 +10,7 @@ here for each event:
   python3 -I software/templates/github-actions/testdata/code-review-v51218-tests.py
 """
 import os
+import pathlib
 import re
 import sys
 
@@ -63,7 +64,9 @@ def main():
     # requires the v5.12.18 entry).
     check(re.match(r"# code-review-template: (v5\.12\.(1[89]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+) --", text) is not None,
           "V1 the header names v5.12.18 or later")
-    check("# v5.12.18 (2026-11-29, Tenant Agent order 16:21Z (4)" in text, "V2 the header has the v5.12.18 entry")
+    # v5.20.0: the entry is in CHANGELOG-code-review.md, beside the workflow.
+    cl = pathlib.Path(CR).parent / "CHANGELOG-code-review.md"
+    check("# v5.12.18 (2026-11-29, Tenant Agent order 16:21Z (4)" in text + (cl.read_text() if cl.is_file() else ""), "V2 the header has the v5.12.18 entry")
 
     expr, cancel = workflow_group(text)
     check(expr is not None, "G0 the workflow-level concurrency group is not found")
