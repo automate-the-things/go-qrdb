@@ -84,6 +84,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-auth-factors** — the auth factors page enrols and manages factors — [#1897](../../issues/1897), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **audit** — compliance audit logging and query — [docs/audit/](docs/audit/) — done
 - **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
 - **rate-limit** — per-permission throttling on every transport — [docs/rate-limit/](docs/rate-limit/) — done
 - **attested-caller** — the attested-caller gate — [docs/attested-caller/](docs/attested-caller/) — done
 - **multi-tenancy** — isolation ladder, quotas, per-tenant barriers — [docs/multi-tenancy/](docs/multi-tenancy/) — done
@@ -151,7 +152,6 @@ The cluster engine and database system for every project in the stack: embedded,
 - **webui-access** — the Access pages run on the shared design system — [#1793](../../issues/1793), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance`; it never gates a release — [#1708](../../issues/1708) — in progress
 - **auth-factors** — the `Factor` framework, PIN custody — [#1809](../../issues/1809), [docs/auth-factors/](docs/auth-factors/) — in progress

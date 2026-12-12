@@ -89,6 +89,7 @@
   import AuthFactorsPage from "./admin/AuthFactorsPage.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
+  import AuthorizeInspector from "./admin/AuthorizeInspector.svelte";
   import AuditLog from "./ops/AuditPage.svelte";
   import DatabaseManager from "./admin/DatabaseManager.svelte";
   import BackupManager from "./ops/BackupsPage.svelte";
@@ -625,6 +626,8 @@
             <VolumePoolManager {client} />
           {:else if navStore.context.view === 'certificates'}
             <CertManager {client} />
+          {:else if navStore.context.view === 'authorize'}
+            <AuthorizeInspector {client} />
           {:else if navStore.context.view === 'databases'}
             <DatabaseManager {client} />
           {:else if navStore.context.view === 'backups'}
