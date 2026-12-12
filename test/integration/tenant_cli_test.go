@@ -488,6 +488,14 @@ tenant:
 // tenantKeys go to writeTenantEntitlementConfig.
 func startTenantEntitlementNode(t *testing.T, tenantKeys ...string) *multiProtoNode {
 	t.Helper()
+	return startTenantEntitlementNodeWithArgs(t, tenantKeys)
+}
+
+// startTenantEntitlementNodeWithArgs is startTenantEntitlementNode with
+// extra qrdbd start flags appended after the harness's own, the way
+// startMultiProtocolNodeWithArgs takes them.
+func startTenantEntitlementNodeWithArgs(t *testing.T, tenantKeys []string, extraArgs ...string) *multiProtoNode {
+	t.Helper()
 
 	bin := buildBinary(t)
 	cli := buildCLIBinary(t)
@@ -539,6 +547,7 @@ func startTenantEntitlementNode(t *testing.T, tenantKeys ...string) *multiProtoN
 		"--enable-unix", "--unix-socket-path", unixSocket,
 	}
 	args = append(args, ca.tlsFlags(t)...)
+	args = append(args, extraArgs...)
 
 	proc := startNode(t, bin, args, "[tenant-entitlement] ")
 
