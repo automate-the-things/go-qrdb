@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // Share-holder QUIC handlers. Frames carry the same protobuf messages as the
@@ -420,4 +421,123 @@ func (s *Server) handleTenantBarrierOfficerRevoke(ctx context.Context, payload [
 		return nil, err
 	}
 	return marshalReply(holderpb.RoundToPB(round))
+}
+
+// tenantRecoveryHolders returns the tenant service's recovery domain after
+// the same tenant_id and RBAC checks the tenant holder verbs make.
+func (s *Server) tenantRecoveryHolders(ctx context.Context, tenantID string, perm permission.Permission) (tenant.TenantRecoveryHolderServicer, error) {
+	if err := s.tenantHolderReady(tenantID); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeTenantBarrierOp(ctx, tenantID, perm); err != nil {
+		return nil, err
+	}
+	return tenant.RecoveryHolders(s.tenantSvc)
+}
+
+// handleTenantBarrierRecoveryOfficerRegister enrolls a holder in a tenant
+// barrier's recovery domain.
+func (s *Server) handleTenantBarrierRecoveryOfficerRegister(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantBarrierOfficerRegisterRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	rh, err := s.tenantRecoveryHolders(ctx, req.GetTenantId(), permission.TenantBarrierOfficerRegister)
+	if err != nil {
+		return nil, err
+	}
+	regReq, err := holderpb.TenantRegisterFromPB(&req)
+	if err != nil {
+		return nil, &InvalidArgumentError{Reason: err.Error()}
+	}
+	svcReq := service.HolderRegistration(ctx, regReq)
+	result, err := rh.TenantBarrierRecoveryOfficerRegister(ctx, req.GetTenantId(), &svcReq)
+	if err != nil {
+		return nil, err
+	}
+	return marshalReply(holderpb.TenantRegisterToPB(result))
+}
+
+// handleTenantBarrierRecoveryOfficerList lists a tenant barrier's recovery
+// holders.
+func (s *Server) handleTenantBarrierRecoveryOfficerList(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantBarrierOfficerListRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	rh, err := s.tenantRecoveryHolders(ctx, req.GetTenantId(), permission.TenantBarrierOfficerList)
+	if err != nil {
+		return nil, err
+	}
+	officers, err := rh.TenantBarrierRecoveryOfficerList(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	return marshalReply(&pb.TenantBarrierOfficerListResponse{Officers: holderpb.StatusesToPB(officers)})
+}
+
+// handleTenantBarrierRecoveryShareClaimBegin opens a recovery share claim;
+// the holder's mTLS certificate is the credential.
+func (s *Server) handleTenantBarrierRecoveryShareClaimBegin(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantBarrierShareClaimBeginRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	rh, err := s.tenantRecoveryHolders(ctx, req.GetTenantId(), permission.IdentityGated)
+	if err != nil {
+		return nil, err
+	}
+	thumbprint, err := quicCertThumbprint(ctx)
+	if err != nil {
+		return nil, err
+	}
+	challenge, err := rh.TenantBarrierRecoveryShareClaimBegin(ctx, req.GetTenantId(), req.GetUsername(), thumbprint)
+	if err != nil {
+		return nil, err
+	}
+	return marshalReply(&pb.TenantBarrierShareClaimBeginResponse{NonceHex: hex.EncodeToString(challenge.Nonce), Expires: challenge.ExpiresAt.Unix()})
+}
+
+// handleTenantBarrierRecoveryShareClaimComplete completes a recovery share
+// claim and returns the holder's envelope once.
+func (s *Server) handleTenantBarrierRecoveryShareClaimComplete(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantBarrierShareClaimCompleteRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	rh, err := s.tenantRecoveryHolders(ctx, req.GetTenantId(), permission.IdentityGated)
+	if err != nil {
+		return nil, err
+	}
+	thumbprint, err := quicCertThumbprint(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result, err := rh.TenantBarrierRecoveryShareClaimComplete(ctx, req.GetTenantId(), req.GetUsername(), req.GetNonceHex(), req.GetSignature(), thumbprint)
+	if err != nil {
+		return nil, err
+	}
+	return marshalReply(holderpb.ShareClaimToPB(result))
+}
+
+// handleTenantBarrierRecoveryGenerate splits a recovery key over a tenant
+// barrier's recovery holders (tenant_barrier:rekey).
+func (s *Server) handleTenantBarrierRecoveryGenerate(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.TenantBarrierRecoveryGenerateRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	rh, err := s.tenantRecoveryHolders(ctx, req.GetTenantId(), permission.TenantBarrierRekey)
+	if err != nil {
+		return nil, err
+	}
+	threshold, err := holderpb.RecoveryThreshold(req.GetThreshold())
+	if err != nil {
+		return nil, &InvalidArgumentError{Reason: err.Error()}
+	}
+	res, err := rh.TenantBarrierRecoveryGenerate(ctx, req.GetTenantId(), threshold, seal.FactorPolicy(req.GetPolicy()))
+	if err != nil {
+		return nil, err
+	}
+	return marshalReply(holderpb.RecoveryKeysToPB(res))
 }
