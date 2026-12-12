@@ -941,8 +941,8 @@ func TestCIOverflowJobGuardsCanFail(t *testing.T) {
 	cases := map[string]struct {
 		old, new, job, want string
 	}{
-		"docker-build's disk wipe": {"        if: runner.environment == 'github-hosted'\n", "        if: always()\n", "docker-build", rules[0]},
-		"lint's cache restore":     {"        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}\n        uses: actions/cache/restore@", "        if: ${{ steps.gocache.outputs.prefix != '' }}\n        uses: actions/cache/restore@", "lint", rules[1]},
+		"toolchain's disk wipe": {"        if: runner.environment == 'github-hosted'\n", "        if: always()\n", "toolchain", rules[0]},
+		"lint's cache restore":  {"        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}\n        uses: actions/cache/restore@", "        if: ${{ steps.gocache.outputs.prefix != '' }}\n        uses: actions/cache/restore@", "lint", rules[1]},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
