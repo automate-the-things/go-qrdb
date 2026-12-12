@@ -27,6 +27,8 @@ import (
 // Compile-time interface assertion.
 var _ transport.BackupClient = (*Transport)(nil)
 
+var _ transport.TenantTransferClient = (*Transport)(nil)
+
 // CreateBackup captures a new backup via the QUIC backup.Create handler.
 func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupRequest) (*transport.BackupInfo, error) {
 	if t.closed.Load() {
@@ -185,6 +187,59 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 		ActualChecksum:   resp.GetActualChecksum(),
 		Errors:           resp.GetErrors(),
 	}, nil
+}
+
+// ExportTenant seals every database of one tenant into a signed bundle.
+func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		req = &transport.TenantExportRequest{}
+	}
+	var resp pb.BackupExportTenantResponse
+	if err := t.backupCall(ctx, "ExportTenant", "backup.ExportTenant", &pb.BackupExportTenantRequest{
+		TenantId: req.TenantID, KeyProviderId: req.KeyProviderID, KeyRef: req.KeyRef,
+	}, &resp); err != nil {
+		return nil, err
+	}
+	return &transport.TenantExportResult{BundleID: resp.GetBundleId(), Databases: resp.GetDatabases(), Bundle: resp.GetBundle()}, nil
+}
+
+// ImportTenant creates the bundle's tenant on the requested isolation rung.
+func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		req = &transport.TenantImportRequest{}
+	}
+	var resp pb.BackupImportTenantResponse
+	if err := t.backupCall(ctx, "ImportTenant", "backup.ImportTenant", &pb.BackupImportTenantRequest{
+		Bundle: req.Bundle, Isolation: req.Isolation, DecryptionKeyRef: req.DecryptionKeyRef,
+	}, &resp); err != nil {
+		return nil, err
+	}
+	return &transport.TenantImportResult{
+		BundleID: resp.GetBundleId(), TenantID: resp.GetTenantId(), Isolation: resp.GetIsolation(), Databases: resp.GetDatabases(),
+	}, nil
+}
+
+// backupCall marshals req, calls the QUIC method and unmarshals the reply
+// into resp, wrapping every failure in a RequestError named for method.
+func (t *Transport) backupCall(ctx context.Context, method, quicMethod string, req, resp proto.Message) error {
+	payload, err := proto.Marshal(req)
+	if err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	respBytes, err := t.call(ctx, quicMethod, payload)
+	if err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	if err := proto.Unmarshal(respBytes, resp); err != nil {
+		return &transport.RequestError{Method: method, Err: err}
+	}
+	return nil
 }
 
 // quicProtoToBackupInfo converts a proto BackupInfo to its transport form.

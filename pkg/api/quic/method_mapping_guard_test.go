@@ -358,6 +358,8 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"backup.Delete":                       permission.BackupDelete,
 	"backup.Restore":                      permission.BackupRestore,
 	"backup.Verify":                       permission.BackupVerify,
+	"backup.ExportTenant":                 permission.BackupCreate,
+	"backup.ImportTenant":                 permission.BackupRestore,
 	"rebalance.GetShardStats":             permission.RebalanceStats,
 	"rebalance.CreatePlan":                permission.RebalancePlan,
 	"rebalance.Execute":                   permission.RebalanceExecute,

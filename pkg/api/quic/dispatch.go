@@ -524,6 +524,8 @@ func (s *Server) buildHandlers() {
 	s.handleIf(backupOn, "backup.Delete", permission.BackupDelete, s.handleBackupDelete)
 	s.handleIf(backupOn, "backup.Restore", permission.BackupRestore, s.handleBackupRestore)
 	s.handleIf(backupOn, "backup.Verify", permission.BackupVerify, s.handleBackupVerify)
+	s.handleIf(backupOn, "backup.ExportTenant", permission.BackupCreate, s.handleBackupExportTenant)
+	s.handleIf(backupOn, "backup.ImportTenant", permission.BackupRestore, s.handleBackupImportTenant)
 
 	// Cluster rebalance
 	rebalanceOn := s.rebalanceSvc != nil

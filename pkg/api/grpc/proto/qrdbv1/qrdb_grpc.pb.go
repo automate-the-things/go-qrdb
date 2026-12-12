@@ -289,6 +289,8 @@ const (
 	QRDBService_BackupDelete_FullMethodName                       = "/qrdb.v1.QRDBService/BackupDelete"
 	QRDBService_BackupRestore_FullMethodName                      = "/qrdb.v1.QRDBService/BackupRestore"
 	QRDBService_BackupVerify_FullMethodName                       = "/qrdb.v1.QRDBService/BackupVerify"
+	QRDBService_BackupExportTenant_FullMethodName                 = "/qrdb.v1.QRDBService/BackupExportTenant"
+	QRDBService_BackupImportTenant_FullMethodName                 = "/qrdb.v1.QRDBService/BackupImportTenant"
 	QRDBService_RebalanceGetShardStats_FullMethodName             = "/qrdb.v1.QRDBService/RebalanceGetShardStats"
 	QRDBService_RebalanceCreatePlan_FullMethodName                = "/qrdb.v1.QRDBService/RebalanceCreatePlan"
 	QRDBService_RebalanceExecute_FullMethodName                   = "/qrdb.v1.QRDBService/RebalanceExecute"
@@ -1021,6 +1023,13 @@ type QRDBServiceClient interface {
 	BackupRestore(ctx context.Context, in *BackupRestoreRequest, opts ...grpc.CallOption) (*BackupRestoreResponse, error)
 	// BackupVerify validates the integrity (checksum) of a stored backup.
 	BackupVerify(ctx context.Context, in *BackupVerifyRequest, opts ...grpc.CallOption) (*BackupVerifyResponse, error)
+	// BackupExportTenant seals every database of one tenant into a bundle
+	// signed by the deployment's tenant bundle signing key.
+	BackupExportTenant(ctx context.Context, in *BackupExportTenantRequest, opts ...grpc.CallOption) (*BackupExportTenantResponse, error)
+	// BackupImportTenant creates a bundle's tenant on the requested
+	// isolation rung and restores its databases. The bundle's signer must
+	// be in the deployment's trust set; a refused bundle leaves nothing.
+	BackupImportTenant(ctx context.Context, in *BackupImportTenantRequest, opts ...grpc.CallOption) (*BackupImportTenantResponse, error)
 	// RebalanceGetShardStats returns statistics for a single shard including
 	// key count, byte count, leader, and replica count.
 	RebalanceGetShardStats(ctx context.Context, in *RebalanceShardStatsRequest, opts ...grpc.CallOption) (*ShardStats, error)
@@ -3653,6 +3662,26 @@ func (c *qRDBServiceClient) BackupVerify(ctx context.Context, in *BackupVerifyRe
 	return out, nil
 }
 
+func (c *qRDBServiceClient) BackupExportTenant(ctx context.Context, in *BackupExportTenantRequest, opts ...grpc.CallOption) (*BackupExportTenantResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BackupExportTenantResponse)
+	err := c.cc.Invoke(ctx, QRDBService_BackupExportTenant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) BackupImportTenant(ctx context.Context, in *BackupImportTenantRequest, opts ...grpc.CallOption) (*BackupImportTenantResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BackupImportTenantResponse)
+	err := c.cc.Invoke(ctx, QRDBService_BackupImportTenant_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) RebalanceGetShardStats(ctx context.Context, in *RebalanceShardStatsRequest, opts ...grpc.CallOption) (*ShardStats, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ShardStats)
@@ -4608,6 +4637,13 @@ type QRDBServiceServer interface {
 	BackupRestore(context.Context, *BackupRestoreRequest) (*BackupRestoreResponse, error)
 	// BackupVerify validates the integrity (checksum) of a stored backup.
 	BackupVerify(context.Context, *BackupVerifyRequest) (*BackupVerifyResponse, error)
+	// BackupExportTenant seals every database of one tenant into a bundle
+	// signed by the deployment's tenant bundle signing key.
+	BackupExportTenant(context.Context, *BackupExportTenantRequest) (*BackupExportTenantResponse, error)
+	// BackupImportTenant creates a bundle's tenant on the requested
+	// isolation rung and restores its databases. The bundle's signer must
+	// be in the deployment's trust set; a refused bundle leaves nothing.
+	BackupImportTenant(context.Context, *BackupImportTenantRequest) (*BackupImportTenantResponse, error)
 	// RebalanceGetShardStats returns statistics for a single shard including
 	// key count, byte count, leader, and replica count.
 	RebalanceGetShardStats(context.Context, *RebalanceShardStatsRequest) (*ShardStats, error)
@@ -5445,6 +5481,12 @@ func (UnimplementedQRDBServiceServer) BackupRestore(context.Context, *BackupRest
 }
 func (UnimplementedQRDBServiceServer) BackupVerify(context.Context, *BackupVerifyRequest) (*BackupVerifyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BackupVerify not implemented")
+}
+func (UnimplementedQRDBServiceServer) BackupExportTenant(context.Context, *BackupExportTenantRequest) (*BackupExportTenantResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BackupExportTenant not implemented")
+}
+func (UnimplementedQRDBServiceServer) BackupImportTenant(context.Context, *BackupImportTenantRequest) (*BackupImportTenantResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BackupImportTenant not implemented")
 }
 func (UnimplementedQRDBServiceServer) RebalanceGetShardStats(context.Context, *RebalanceShardStatsRequest) (*ShardStats, error) {
 	return nil, status.Error(codes.Unimplemented, "method RebalanceGetShardStats not implemented")
@@ -10125,6 +10167,42 @@ func _QRDBService_BackupVerify_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_BackupExportTenant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BackupExportTenantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BackupExportTenant(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BackupExportTenant_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BackupExportTenant(ctx, req.(*BackupExportTenantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_BackupImportTenant_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BackupImportTenantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BackupImportTenant(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BackupImportTenant_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BackupImportTenant(ctx, req.(*BackupImportTenantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_RebalanceGetShardStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RebalanceShardStatsRequest)
 	if err := dec(in); err != nil {
@@ -11597,6 +11675,14 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BackupVerify",
 			Handler:    _QRDBService_BackupVerify_Handler,
+		},
+		{
+			MethodName: "BackupExportTenant",
+			Handler:    _QRDBService_BackupExportTenant_Handler,
+		},
+		{
+			MethodName: "BackupImportTenant",
+			Handler:    _QRDBService_BackupImportTenant_Handler,
 		},
 		{
 			MethodName: "RebalanceGetShardStats",

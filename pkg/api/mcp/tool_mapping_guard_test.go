@@ -225,6 +225,8 @@ var expectedToolPerms = map[string]permission.Permission{
 	"qrdb_backup_delete":                      permission.BackupDelete,
 	"qrdb_backup_restore":                     permission.BackupRestore,
 	"qrdb_backup_verify":                      permission.BackupVerify,
+	"qrdb_backup_export_tenant":               permission.BackupCreate,
+	"qrdb_backup_import_tenant":               permission.BackupRestore,
 	"qrdb_rebalance_shard_stats":              permission.RebalanceStats,
 	"qrdb_rebalance_plan":                     permission.RebalancePlan,
 	"qrdb_rebalance_execute":                  permission.RebalanceExecute,

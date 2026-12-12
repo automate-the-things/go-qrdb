@@ -22,6 +22,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // backupInfoToProto converts a service.BackupInfo to its protobuf representation.
@@ -204,6 +205,75 @@ func (s *Server) handleBackupVerify(ctx context.Context, payload []byte) ([]byte
 		ExpectedChecksum: result.ExpectedChecksum,
 		ActualChecksum:   result.ActualChecksum,
 		Errors:           result.Errors,
+	})
+	if err != nil {
+		return nil, &MarshalError{Err: err}
+	}
+	return resp, nil
+}
+
+// tenantTransfer returns the backup service's tenant export/import side.
+func (s *Server) tenantTransfer() (service.TenantTransferServicer, error) {
+	if s.backupSvc == nil {
+		return nil, &ServiceNotConfiguredError{Service: "backup"}
+	}
+	transfer, ok := s.backupSvc.(service.TenantTransferServicer)
+	if !ok {
+		return nil, &ServiceNotConfiguredError{Service: "tenant transfer"}
+	}
+	return transfer, nil
+}
+
+// handleBackupExportTenant seals every database of one tenant into a
+// signed bundle.
+func (s *Server) handleBackupExportTenant(ctx context.Context, payload []byte) ([]byte, error) {
+	transfer, err := s.tenantTransfer()
+	if err != nil {
+		return nil, err
+	}
+	var req pb.BackupExportTenantRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	result, err := transfer.ExportTenantBundle(ctx, service.ExportTenantOptions{
+		TenantID:      req.GetTenantId(),
+		KeyProviderID: req.GetKeyProviderId(),
+		KeyRef:        req.GetKeyRef(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := proto.Marshal(&pb.BackupExportTenantResponse{BundleId: result.BundleID, Databases: result.Databases, Bundle: result.Bundle})
+	if err != nil {
+		return nil, &MarshalError{Err: err}
+	}
+	return resp, nil
+}
+
+// handleBackupImportTenant creates a bundle's tenant on the requested
+// isolation rung and restores its databases.
+func (s *Server) handleBackupImportTenant(ctx context.Context, payload []byte) ([]byte, error) {
+	transfer, err := s.tenantTransfer()
+	if err != nil {
+		return nil, err
+	}
+	var req pb.BackupImportTenantRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
+		Bundle:           req.GetBundle(),
+		Isolation:        tenant.IsolationType(req.GetIsolation()),
+		DecryptionKeyRef: req.GetDecryptionKeyRef(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := proto.Marshal(&pb.BackupImportTenantResponse{
+		BundleId:  result.BundleID,
+		TenantId:  result.TenantID,
+		Isolation: string(result.Isolation),
+		Databases: result.Databases,
 	})
 	if err != nil {
 		return nil, &MarshalError{Err: err}

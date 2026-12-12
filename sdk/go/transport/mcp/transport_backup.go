@@ -16,6 +16,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 
 // Compile-time interface assertion.
 var _ transport.BackupClient = (*Transport)(nil)
+
+var _ transport.TenantTransferClient = (*Transport)(nil)
 
 // mcpBackupInfo mirrors the JSON emitted by the MCP backup tools, which
 // marshal the service-layer BackupInfo directly (PascalCase field names, no
@@ -198,4 +201,45 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 		ActualChecksum:   wire.ActualChecksum,
 		Errors:           wire.Errors,
 	}, nil
+}
+
+// ExportTenant seals every database of one tenant into a signed bundle.
+func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
+	if req == nil {
+		req = &transport.TenantExportRequest{}
+	}
+	args := map[string]any{"tenant_id": req.TenantID, "key_ref": req.KeyRef}
+	if req.KeyProviderID != "" {
+		args["key_provider_id"] = req.KeyProviderID
+	}
+	text, err := t.callTool(ctx, "qrdb_backup_export_tenant", args)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "ExportTenant", Err: err}
+	}
+	var result transport.TenantExportResult
+	if jsonErr := json.Unmarshal([]byte(text), &result); jsonErr != nil {
+		return nil, &transport.RequestError{Method: "ExportTenant", Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	return &result, nil
+}
+
+// ImportTenant creates the bundle's tenant on the requested isolation rung.
+// The tool takes the bundle base64-encoded.
+func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
+	if req == nil {
+		req = &transport.TenantImportRequest{}
+	}
+	args := map[string]any{"bundle": base64.StdEncoding.EncodeToString(req.Bundle), "isolation": req.Isolation}
+	if req.DecryptionKeyRef != "" {
+		args["decryption_key_ref"] = req.DecryptionKeyRef
+	}
+	text, err := t.callTool(ctx, "qrdb_backup_import_tenant", args)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "ImportTenant", Err: err}
+	}
+	var result transport.TenantImportResult
+	if jsonErr := json.Unmarshal([]byte(text), &result); jsonErr != nil {
+		return nil, &transport.RequestError{Method: "ImportTenant", Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	return &result, nil
 }

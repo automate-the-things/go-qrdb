@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // backupRequestTimeout bounds backup endpoints. Backup capture and restore
@@ -198,6 +199,113 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		ShardsRestored: result.ShardsRestored,
 		DurationMs:     result.Duration.Milliseconds(),
 		Errors:         errs,
+	})
+}
+
+// exportTenantRequest is the JSON payload for POST /v1/backups/tenant-export.
+// KeyRef names the KEK that wraps the bundle's data key; it is required
+// because a tenant bundle is never plaintext.
+type exportTenantRequest struct {
+	TenantID      string `json:"tenant_id"`
+	KeyProviderID string `json:"key_provider_id,omitempty"`
+	KeyRef        string `json:"key_ref"`
+}
+
+// exportTenantResponse is the JSON payload returned by
+// POST /v1/backups/tenant-export. Bundle is the sealed, signed bundle
+// (base64 in JSON).
+type exportTenantResponse struct {
+	BundleID  string   `json:"bundle_id"`
+	Databases []string `json:"databases"`
+	Bundle    []byte   `json:"bundle"`
+}
+
+// importTenantRequest is the JSON payload for POST /v1/backups/tenant-import.
+type importTenantRequest struct {
+	Bundle           []byte `json:"bundle"`
+	Isolation        string `json:"isolation"`
+	DecryptionKeyRef string `json:"decryption_key_ref,omitempty"`
+}
+
+// importTenantResponse is the JSON payload returned by
+// POST /v1/backups/tenant-import.
+type importTenantResponse struct {
+	BundleID  string   `json:"bundle_id"`
+	TenantID  string   `json:"tenant_id"`
+	Isolation string   `json:"isolation"`
+	Databases []string `json:"databases"`
+}
+
+// tenantTransfer returns the backup service's tenant export/import side,
+// or writes 501 and returns false when the server has none.
+func (s *Server) tenantTransfer(w http.ResponseWriter) (service.TenantTransferServicer, bool) {
+	if s.backupSvc == nil {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "backup"})
+		return nil, false
+	}
+	transfer, ok := s.backupSvc.(service.TenantTransferServicer)
+	if !ok {
+		writeErrorJSON(w, http.StatusNotImplemented, &ServiceNotImplementedError{Service: "tenant transfer"})
+		return nil, false
+	}
+	return transfer, true
+}
+
+// handleExportTenant handles POST /v1/backups/tenant-export -- seals every
+// database of one tenant into a signed bundle.
+func (s *Server) handleExportTenant(w http.ResponseWriter, r *http.Request) {
+	transfer, ok := s.tenantTransfer(w)
+	if !ok {
+		return
+	}
+	var req exportTenantRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), backupRequestTimeout)
+	defer cancel()
+	result, err := transfer.ExportTenantBundle(ctx, service.ExportTenantOptions{
+		TenantID:      req.TenantID,
+		KeyProviderID: req.KeyProviderID,
+		KeyRef:        req.KeyRef,
+	})
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, exportTenantResponse{BundleID: result.BundleID, Databases: result.Databases, Bundle: result.Bundle})
+}
+
+// handleImportTenant handles POST /v1/backups/tenant-import -- creates the
+// bundle's tenant on the requested isolation rung and restores its
+// databases. A refused bundle leaves nothing behind.
+func (s *Server) handleImportTenant(w http.ResponseWriter, r *http.Request) {
+	transfer, ok := s.tenantTransfer(w)
+	if !ok {
+		return
+	}
+	var req importTenantRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), backupRequestTimeout)
+	defer cancel()
+	result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
+		Bundle:           req.Bundle,
+		Isolation:        tenant.IsolationType(req.Isolation),
+		DecryptionKeyRef: req.DecryptionKeyRef,
+	})
+	if err != nil {
+		writeErrorJSON(w, mapHTTPError(err), err)
+		return
+	}
+	writeJSON(w, importTenantResponse{
+		BundleID:  result.BundleID,
+		TenantID:  result.TenantID,
+		Isolation: string(result.Isolation),
+		Databases: result.Databases,
 	})
 }
 

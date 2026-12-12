@@ -257,6 +257,8 @@ var operationPermissions = map[string]permission.Permission{
 	"DeleteBackup":  permission.BackupDelete,
 	"RestoreBackup": permission.BackupRestore,
 	"VerifyBackup":  permission.BackupVerify,
+	"ExportTenant":  permission.BackupCreate,
+	"ImportTenant":  permission.BackupRestore,
 
 	// Cluster rebalance (ScopeCross: moves and describes the cluster's shards).
 	"CreateRebalancePlan": permission.RebalancePlan,

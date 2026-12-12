@@ -21,6 +21,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // ---------------------------------------------------------------------------
@@ -164,5 +165,58 @@ func (s *qrdbServiceServer) BackupVerify(ctx context.Context, req *pb.BackupVeri
 		ExpectedChecksum: result.ExpectedChecksum,
 		ActualChecksum:   result.ActualChecksum,
 		Errors:           result.Errors,
+	}, nil
+}
+
+// tenantTransfer returns the backup service's tenant export/import side.
+func (s *qrdbServiceServer) tenantTransfer() (service.TenantTransferServicer, error) {
+	if s.backupSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "backup"})
+	}
+	transfer, ok := s.backupSvc.(service.TenantTransferServicer)
+	if !ok {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant transfer"})
+	}
+	return transfer, nil
+}
+
+// BackupExportTenant seals every database of one tenant into a signed
+// bundle.
+func (s *qrdbServiceServer) BackupExportTenant(ctx context.Context, req *pb.BackupExportTenantRequest) (*pb.BackupExportTenantResponse, error) {
+	transfer, err := s.tenantTransfer()
+	if err != nil {
+		return nil, err
+	}
+	result, err := transfer.ExportTenantBundle(ctx, service.ExportTenantOptions{
+		TenantID:      req.GetTenantId(),
+		KeyProviderID: req.GetKeyProviderId(),
+		KeyRef:        req.GetKeyRef(),
+	})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.BackupExportTenantResponse{BundleId: result.BundleID, Databases: result.Databases, Bundle: result.Bundle}, nil
+}
+
+// BackupImportTenant creates a bundle's tenant on the requested isolation
+// rung and restores its databases.
+func (s *qrdbServiceServer) BackupImportTenant(ctx context.Context, req *pb.BackupImportTenantRequest) (*pb.BackupImportTenantResponse, error) {
+	transfer, err := s.tenantTransfer()
+	if err != nil {
+		return nil, err
+	}
+	result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
+		Bundle:           req.GetBundle(),
+		Isolation:        tenant.IsolationType(req.GetIsolation()),
+		DecryptionKeyRef: req.GetDecryptionKeyRef(),
+	})
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.BackupImportTenantResponse{
+		BundleId:  result.BundleID,
+		TenantId:  result.TenantID,
+		Isolation: string(result.Isolation),
+		Databases: result.Databases,
 	}, nil
 }

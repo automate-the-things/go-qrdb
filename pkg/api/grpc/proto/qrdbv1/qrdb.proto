@@ -1617,6 +1617,19 @@ service QRDBService {
         option (qrdb.v1.permission) = "backup:verify";
     }
 
+    // BackupExportTenant seals every database of one tenant into a bundle
+    // signed by the deployment's tenant bundle signing key.
+    rpc BackupExportTenant(BackupExportTenantRequest) returns (BackupExportTenantResponse) {
+        option (qrdb.v1.permission) = "backup:create";
+    }
+
+    // BackupImportTenant creates a bundle's tenant on the requested
+    // isolation rung and restores its databases. The bundle's signer must
+    // be in the deployment's trust set; a refused bundle leaves nothing.
+    rpc BackupImportTenant(BackupImportTenantRequest) returns (BackupImportTenantResponse) {
+        option (qrdb.v1.permission) = "backup:restore";
+    }
+
     // -----------------------------------------------------------------------
     // Rebalance operations
     // -----------------------------------------------------------------------
@@ -6043,6 +6056,39 @@ message BackupVerifyResponse {
     string          expected_checksum = 3;
     string          actual_checksum   = 4;
     repeated string errors            = 5;
+}
+
+// BackupExportTenantRequest names the tenant to export and the KEK that
+// wraps the bundle's data key. key_ref is required: a tenant bundle is
+// never plaintext.
+message BackupExportTenantRequest {
+    string tenant_id       = 1;
+    string key_provider_id = 2;
+    string key_ref         = 3;
+}
+
+// BackupExportTenantResponse carries the sealed, signed bundle.
+message BackupExportTenantResponse {
+    string          bundle_id = 1;
+    repeated string databases = 2;
+    bytes           bundle    = 3;
+}
+
+// BackupImportTenantRequest carries a bundle and the isolation rung
+// ("prefix", "barrier", "volume" or "raft") to create its tenant on.
+// decryption_key_ref overrides the KEK reference the bundle records.
+message BackupImportTenantRequest {
+    bytes  bundle             = 1;
+    string isolation          = 2;
+    string decryption_key_ref = 3;
+}
+
+// BackupImportTenantResponse reports the imported tenant.
+message BackupImportTenantResponse {
+    string          bundle_id = 1;
+    string          tenant_id = 2;
+    string          isolation = 3;
+    repeated string databases = 4;
 }
 
 // ===========================================================================

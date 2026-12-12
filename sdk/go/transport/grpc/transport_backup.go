@@ -27,6 +27,8 @@ import (
 // Compile-time interface assertion.
 var _ transport.BackupClient = (*Transport)(nil)
 
+var _ transport.TenantTransferClient = (*Transport)(nil)
+
 // CreateBackup captures a new backup via the gRPC BackupCreate RPC.
 func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupRequest) (*transport.BackupInfo, error) {
 	if t.closed.Load() {
@@ -137,6 +139,42 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 		ExpectedChecksum: resp.GetExpectedChecksum(),
 		ActualChecksum:   resp.GetActualChecksum(),
 		Errors:           resp.GetErrors(),
+	}, nil
+}
+
+// ExportTenant seals every database of one tenant into a signed bundle.
+func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		req = &transport.TenantExportRequest{}
+	}
+	resp, err := t.client.BackupExportTenant(ctx, &pb.BackupExportTenantRequest{
+		TenantId: req.TenantID, KeyProviderId: req.KeyProviderID, KeyRef: req.KeyRef,
+	})
+	if err != nil {
+		return nil, mapGRPCError("ExportTenant", err)
+	}
+	return &transport.TenantExportResult{BundleID: resp.GetBundleId(), Databases: resp.GetDatabases(), Bundle: resp.GetBundle()}, nil
+}
+
+// ImportTenant creates the bundle's tenant on the requested isolation rung.
+func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		req = &transport.TenantImportRequest{}
+	}
+	resp, err := t.client.BackupImportTenant(ctx, &pb.BackupImportTenantRequest{
+		Bundle: req.Bundle, Isolation: req.Isolation, DecryptionKeyRef: req.DecryptionKeyRef,
+	})
+	if err != nil {
+		return nil, mapGRPCError("ImportTenant", err)
+	}
+	return &transport.TenantImportResult{
+		BundleID: resp.GetBundleId(), TenantID: resp.GetTenantId(), Isolation: resp.GetIsolation(), Databases: resp.GetDatabases(),
 	}, nil
 }
 

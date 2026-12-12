@@ -424,6 +424,8 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/v1/backups", permission.BackupCreate},
 		{"GET", "/v1/backups/list", permission.BackupList},
 		{"POST", "/v1/backups/restore", permission.BackupRestore},
+		{"POST", "/v1/backups/tenant-export", permission.BackupCreate},
+		{"POST", "/v1/backups/tenant-import", permission.BackupRestore},
 		{"GET", "/v1/backups/backup-1", permission.BackupRead},
 		{"DELETE", "/v1/backups/backup-1", permission.BackupDelete},
 		{"POST", "/v1/backups/backup-1/verify", permission.BackupVerify},

@@ -123,6 +123,8 @@ var quicToEmbeddedMethod = map[string]string{
 	"backup.List":                         "ListBackups",
 	"backup.Restore":                      "RestoreBackup",
 	"backup.Verify":                       "VerifyBackup",
+	"backup.ExportTenant":                 "ExportTenant",
+	"backup.ImportTenant":                 "ImportTenant",
 	"barrier.ClusterUnseal":               "BarrierClusterUnseal",
 	"barrier.OfficerList":                 "OfficerList",
 	"barrier.OfficerRevoke":               "BarrierOfficerRevoke",
