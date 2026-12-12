@@ -65,6 +65,9 @@ def head_env(src):
         out[k] = m.group(1) if m else ""
     # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
     out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
     return out
 
@@ -242,7 +245,7 @@ def main():
     check(re.search(r"\n    needs: (scope|\[scope, (review-opencode|runner)\])\n", review) is not None
           and "&& needs.scope.outputs.skip != 'true'" in review,
           "S4 the review job needs scope and does not run when the guard passed")
-    check(re.search(r"\n    needs: \[scope, review\]\n", gate) is not None, "S5 the gate needs scope")
+    check(re.search(r"\n    needs: \[scope, review(, runner)?\]\n", gate) is not None, "S5 the gate needs scope (v5.20.0: and the runner job's route)")
     # v5.13.0: the codex job carries a folded copy for a GitHub head in this
     # repository (the hosted scope job then skips); the two run bodies are
     # byte-identical (code-review-v5130-tests.py), and no other job has one.

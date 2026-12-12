@@ -66,6 +66,11 @@ const (
 	// tenant's registry record.
 	PermissionTenantsUpdateCross = permission.TenantsUpdateCross
 
+	// PermissionTenantsSetRegistrationCross
+	// ("tenants:set_registration:cross") sets another tenant's account
+	// registration mode.
+	PermissionTenantsSetRegistrationCross = permission.TenantsSetRegistrationCross
+
 	// PermissionTenantsApprove ("tenants:approve") approves a pending tenant
 	// registration.
 	PermissionTenantsApprove = permission.TenantsApprove

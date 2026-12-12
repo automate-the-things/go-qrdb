@@ -335,6 +335,8 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"tenant.Update":                       permission.TenantsUpdate,
 	"tenant.UpdateQuotas":                 permission.TenantsSetQuotas,
 	"tenant.UpdateEntitlements":           permission.TenantsSetEntitlements,
+	"tenant.SetRegistration":              permission.TenantsSetRegistration,
+	"tenant.GetRegistration":              permission.TenantsRead,
 	"tenant.ListDeleted":                  permission.TenantsListDeleted,
 	"tenant.ReconcileDeleted":             permission.TenantsReconcileDeleted,
 	"tenant.Delete":                       permission.TenantsDelete,

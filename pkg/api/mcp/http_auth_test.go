@@ -64,13 +64,14 @@ func TestMCP_UnauthenticatedRefusedBeforeMCPLayer(t *testing.T) {
 	s := &mcpSession{t: t, url: url, client: client}
 	s.initialize()
 
-	// qrdb_health is the one built-in no-login tool (pkg/api/publicverbs):
-	// an anonymous caller reaches the MCP layer for it, and sees nothing else.
+	// qrdb_health and qrdb_register are the built-in no-login tools this
+	// endpoint serves (pkg/api/publicverbs): an anonymous caller reaches the
+	// MCP layer for them, and sees nothing else.
 	status, body := s.post(toolsListBody)
-	if status != http.StatusOK || !strings.Contains(body, `"qrdb_health"`) {
+	if status != http.StatusOK || !strings.Contains(body, `"qrdb_health"`) || !strings.Contains(body, `"qrdb_register"`) {
 		t.Fatalf("anonymous tools/list: status %d, body %q", status, body)
 	}
-	if strings.Contains(strings.ReplaceAll(body, `"qrdb_health"`, ""), "qrdb_") {
+	if strings.Contains(strings.NewReplacer(`"qrdb_health"`, "", `"qrdb_register"`, "").Replace(body), "qrdb_") {
 		t.Errorf("anonymous tools/list disclosed a non-public tool: %q", body)
 	}
 	if status, body = s.post(callToolBody("qrdb_health")); status != http.StatusOK || strings.Contains(body, `"isError":true`) {

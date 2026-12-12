@@ -168,9 +168,10 @@ var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-ft
 const releaseLabel = "release"
 
 // hostWipeStep matches a step that frees a hosted runner's disk: a sudo rm
-// of the preinstalled SDKs, or a docker prune that would delete the images
+// of the preinstalled SDKs, scripts/ci-free-disk.sh (ci-template v1.86.0,
+// which deletes them), or a docker prune that would delete the images
 // other jobs on a shared self-hosted runner hold.
-var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bdocker\s+(image\s+|system\s+|container\s+|builder\s+)?prune\b`)
+var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bci-free-disk\.sh\s+start\b|\bdocker\s+(image\s+|system\s+|container\s+|builder\s+)?prune\b`)
 
 // giteaOnlyJobs speak the Gitea API (its issue queue, its merge endpoint) and
 // so do not run on github.com: the server_url guard is what keeps them off.
@@ -790,15 +791,17 @@ func TestCIRunnerLabelsStepPresent(t *testing.T) {
 // runs ci-template v1.55's Row job tests (R0 to R12); codeReviewTestsStep
 // runs code-review.yml v5.12.11's template tests (#1666), which load the
 // expression evaluator from code-review-v51210-tests.py; supersedeTestsStep
-// runs the supersede job's cancel-step tests (#1708).
+// runs the supersede job's cancel-step tests (#1708). The last two are steps
+// of the code-review-tests job, which carries the held-run skip as its own
+// `if:`, so they carry none.
 const (
 	runnerSelectTestsStep     = "- name: Runner select tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/runner-select-tests.py\n"
 	lanMaskTestsStep          = "- name: LAN mask tests (go-qrdb #1671)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/ci-mask-lan-tests.py\n"
 	jobOutputHandoffTestsStep = "- name: Job output handoff tests (ci-template v1.54)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/job-output-handoff-tests.py\n"
 	rowJobTestsStep           = "- name: Row job tests (ci-template v1.55)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/row-job-tests.py\n"
 	specRoadmapCheckTestsStep = "- name: SPEC and ROADMAP check tests (ci-template v1.56)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/spec-roadmap-check-tests.py\n"
-	codeReviewTestsStep       = "- name: Code review workflow tests (v5.12.11)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py\n"
-	supersedeTestsStep        = "- name: Supersede job tests (#1708)\n        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67\n        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py\n"
+	codeReviewTestsStep       = "- name: Code review workflow tests (v5.12.11)\n        run: python3 -I .github/workflows/testdata/code-review-v51211-tests.py\n"
+	supersedeTestsStep        = "- name: Supersede job tests (#1708)\n        run: python3 -I .github/workflows/testdata/code-review-supersede-tests.py\n"
 )
 
 func TestCIRunnerSelectAndMaskTestsPresent(t *testing.T) {
@@ -939,8 +942,8 @@ func TestCIOverflowJobGuardsCanFail(t *testing.T) {
 	cases := map[string]struct {
 		old, new, job, want string
 	}{
-		"docker-build's disk wipe": {"        if: runner.environment == 'github-hosted'\n", "        if: always()\n", "docker-build", rules[0]},
-		"lint's cache restore":     {"        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}\n        uses: actions/cache/restore@", "        if: ${{ steps.gocache.outputs.prefix != '' }}\n        uses: actions/cache/restore@", "lint", rules[1]},
+		"toolchain's disk wipe": {"        if: runner.environment == 'github-hosted'\n", "        if: always()\n", "toolchain", rules[0]},
+		"lint's cache restore":  {"        if: ${{ steps.gocache.outputs.prefix != '' && runner.environment == 'github-hosted' }}\n        uses: actions/cache/restore@", "        if: ${{ steps.gocache.outputs.prefix != '' }}\n        uses: actions/cache/restore@", "lint", rules[1]},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

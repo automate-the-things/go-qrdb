@@ -29,12 +29,21 @@ import (
 // key material without ever calling Get.
 func opsOrComparesTouchHardConfined(compares []Compare, opSets ...[]Op) bool {
 	for _, c := range compares {
-		if isHardConfinedKey(string(c.Key)) {
+		if len(c.RangeEnd) == 0 && isHardConfinedKey(string(c.Key)) {
+			return true
+		}
+		if len(c.RangeEnd) != 0 && hardConfinedRangeOverlaps(string(c.Key), string(c.RangeEnd)) {
 			return true
 		}
 	}
 	for _, ops := range opSets {
 		for _, op := range ops {
+			if op.Type == OpTxn {
+				if op.Txn != nil && opsOrComparesTouchHardConfined(op.Txn.Compares, op.Txn.Success, op.Txn.Failure) {
+					return true
+				}
+				continue
+			}
 			if len(op.RangeEnd) == 0 {
 				if isHardConfinedKey(string(op.Key)) {
 					return true
@@ -102,7 +111,7 @@ func NewHardConfinedTransaction(svc TransactionServicer) TransactionServicer {
 }
 
 func (h *hardConfinedTxn) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
-	if err := refuseRangedGets(successOps, failureOps); err != nil {
+	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	if opsOrComparesTouchHardConfined(compares, successOps, failureOps) {
@@ -112,7 +121,7 @@ func (h *hardConfinedTxn) Execute(ctx context.Context, compares []Compare, succe
 }
 
 func (h *hardConfinedTxn) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
-	if err := refuseRangedGets(successOps, failureOps); err != nil {
+	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	if opsOrComparesTouchHardConfined(compares, successOps, failureOps) {

@@ -76,6 +76,22 @@ var WithTenantBarrierKeyProvider = tenant.WithBarrierKeyProvider
 // BarrierKeyProvider for keys on behalf of. (Aliases pkg/tenant.WithNodeID.)
 var WithTenantNodeID = tenant.WithNodeID
 
+// WithTenantUndoGate injects the tenant-undo activation check: while required
+// returns an error, or when none is injected, UndoCreateTenant retires the id
+// as DeleteTenant does. (Aliases pkg/tenant.WithTenantUndoGate.)
+var WithTenantUndoGate = tenant.WithTenantUndoGate
+
+// TenantUndoCleanupRoster lists, by node identity, the serving nodes whose
+// cleanup acknowledgement a reuse of an undone tenant id waits on. (Aliases
+// pkg/tenant.UndoCleanupRoster.)
+type TenantUndoCleanupRoster = tenant.UndoCleanupRoster
+
+// WithTenantUndoCleanupRoster injects the serving-node roster an undone id's
+// reuse is counted against. The service acknowledges under its
+// WithTenantNodeID identity, which must be one the roster lists. (Aliases
+// pkg/tenant.WithUndoCleanupRoster.)
+var WithTenantUndoCleanupRoster = tenant.WithUndoCleanupRoster
+
 // TenantBarrierInitOption configures one tenant barrier initialization.
 // (Aliases pkg/tenant.TenantBarrierInitOption.)
 type TenantBarrierInitOption = tenant.TenantBarrierInitOption

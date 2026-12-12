@@ -554,9 +554,14 @@ func CompletePendingTenantAdminWithin(ctx context.Context, tenantID string, deps
 	var done bool
 	var prev error // the last attempt's error, for an attempt the budget cuts off
 	err := retry.Do(ctx, &retry.Config{
-		MaxAttempts:   math.MaxInt,
-		Backoff:       &retry.ExponentialBackoff{InitialDelay: b.Delay, MaxDelay: b.MaxDelay, Multiplier: 2},
-		RetryableFunc: adminCompletionRetryable,
+		MaxAttempts: math.MaxInt,
+		Backoff:     &retry.ExponentialBackoff{InitialDelay: b.Delay, MaxDelay: b.MaxDelay, Multiplier: 2},
+		RetryableFunc: func(err error) bool {
+			if deps.HostClosed != nil && deps.HostClosed(err) {
+				return false
+			}
+			return adminCompletionRetryable(err)
+		},
 		OnRetry: func(attempt int, err error, wait time.Duration) {
 			deps.Logger.Warn("bootstrap: tenant admin completion failed; retrying",
 				slog.String("tenant", tenantID), slog.Int("attempt", attempt+1),
@@ -597,11 +602,15 @@ func CompletePendingTenantAdminOnce(ctx context.Context, tenantID string, deps D
 
 // adminCompletionRetryable reports whether a failed
 // CompletePendingTenantAdmin attempt is worth repeating: everything but a
-// sealed tenant and an error no retry can change.
+// sealed tenant and an error no retry can change. A closed Raft host is
+// the other such error; CompletePendingTenantAdminWithin stops on it
+// through Dependencies.HostClosed, so a stopping node is not held
+// up for the whole budget.
 func adminCompletionRetryable(err error) bool {
 	var conflict *PendingAdminAccountConflictError
 	var seam *MissingProvisioningSeamError
-	return !errors.Is(err, tenant.ErrTenantSealed) && !errors.As(err, &conflict) && !errors.As(err, &seam)
+	return !errors.Is(err, tenant.ErrTenantSealed) &&
+		!errors.As(err, &conflict) && !errors.As(err, &seam)
 }
 
 // userResolver returns the username lookup provisioning should use: the
