@@ -88,10 +88,18 @@ type legWorkflow struct {
 	} `yaml:"jobs"`
 }
 
+// parseLegWorkflow reads a workflow's jobs: their needs, limits, strategies
+// and steps.
+func parseLegWorkflow(body []byte) (legWorkflow, error) {
+	var wf legWorkflow
+	err := yaml.Unmarshal(body, &wf)
+	return wf, err
+}
+
 // legJobProblems checks one sharded job in body against the Makefile's legs.
 func legJobProblems(body []byte, spec legJob, legs []string) []string {
-	var wf legWorkflow
-	if err := yaml.Unmarshal(body, &wf); err != nil {
+	wf, err := parseLegWorkflow(body)
+	if err != nil {
 		return []string{spec.workflow + ": not parseable YAML: " + err.Error()}
 	}
 	where := spec.workflow + "'s " + spec.job
@@ -170,8 +178,8 @@ func legMatrixProblems(where, legsTarget string, m yaml.Node, legs []string) []s
 
 // mergeJobProblems checks the coverage gate over the legs.
 func mergeJobProblems(body []byte, spec mergeJob) []string {
-	var wf legWorkflow
-	if err := yaml.Unmarshal(body, &wf); err != nil {
+	wf, err := parseLegWorkflow(body)
+	if err != nil {
 		return []string{spec.workflow + ": not parseable YAML: " + err.Error()}
 	}
 	where := spec.workflow + "'s " + spec.job

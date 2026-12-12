@@ -55,7 +55,7 @@ test.describe("Admin - Tenant barrier form", () => {
     });
 
     // The isolation <select> must default to the pool-free "prefix" strategy.
-    await expect(main.locator("select")).toHaveValue("prefix");
+    await expect(main.getByTestId("create-tenant-isolation-select")).toHaveValue("prefix");
   });
 
   test("Initialize Barrier form offers a strategy selector; fields adapt per strategy", async ({

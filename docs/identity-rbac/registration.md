@@ -1,8 +1,8 @@
 # Registration policy (design note)
 
-> **Status: PROPOSED — awaiting owner ruling** · Scope: go-qrdb
-> Last verified: 2026-11-22 at main 952b4057f2
-> SPEC row `registration-policy` (future) in [../SPEC.md](../SPEC.md). Nothing here is built. Each open question lists its options, a recommendation and the reason. The owner rules, and the Ruling section stays empty until then.
+> **Status: SHIPPED (#1861) — Q1 to Q5 ruled** · Scope: go-qrdb
+> Last verified: 2026-12-09 on row/1861-registration-policy
+> SPEC row `registration-policy` in [../SPEC.md](../SPEC.md). Built: `auth.registration_mode`, `qrdb tenant registration set|get`, and the public `Register` verb on REST, gRPC, QUIC, MCP and Unix (`transport.Client.Register`, `qrdb register`). The system tenant is always `invite_only` (Q5 B). The owner ruled every question as recommended; see Ruling.
 
 ## Problem
 
@@ -276,6 +276,19 @@ default of `open` set for customer tenants should not reach it by accident.
 
 ## Ruling
 
-None yet. The owner rules on Q1 to Q5. The Status line and this section
-record the ruling, and `docs/identity-rbac/` absorbs the ruled design when
-the row is built.
+The owner ruled each question as recommended (Tenant ruling 1873, item 461,
+and the SPEC row text approved under ruling 979):
+
+- Q1 A: `Register` creates a user account in an existing tenant; tenant
+  creation stays with the platform operator.
+- Q2 A: `tenants:set_registration`, self-scoped, plus
+  `tenants:set_registration:cross` for platform operators.
+- Q3 A: one `ErrRegistrationClosed` for an unknown, an inactive and an
+  `invite_only` tenant.
+- Q4 A: a gate-pending account is activated through the invitation path
+  (re-invite, then `RedeemInvitation`).
+- Q5 B: the system tenant is always `invite_only`;
+  `SetTenantRegistrationMode` refuses `open` on it and the node default never
+  applies to it.
+
+The code on this row implements these rulings.

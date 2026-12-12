@@ -82,11 +82,12 @@ func newObjstoreTenantService(t *testing.T, isolation tenant.IsolationType, defa
 }
 
 // TestDatabaseService_CreateForTenant_ObjstoreIsolationRefused pins plan
-// #1862 Q4 a: an objstore database is refused for a volume-, raft- or
-// barrier-isolated tenant with *database.BackendIsolationConflictError,
+// #1862 Q4 (rulings 1897, 1954): an objstore database is refused for a
+// volume- or raft-isolated tenant, whose databases are all served from the
+// tenant's own store, with *database.BackendIsolationConflictError,
 // before any quota check, store open or catalog write.
 func TestDatabaseService_CreateForTenant_ObjstoreIsolationRefused(t *testing.T) {
-	for _, isolation := range []tenant.IsolationType{tenant.IsolationVolume, tenant.IsolationRaft, tenant.IsolationBarrier} {
+	for _, isolation := range []tenant.IsolationType{tenant.IsolationVolume, tenant.IsolationRaft} {
 		t.Run(string(isolation), func(t *testing.T) {
 			svc, mgr, opener, quotaChecks := newObjstoreTenantService(t, isolation, database.Defaults{})
 			ctx := tenant.WithTenantID(context.Background(), "acme")
@@ -117,7 +118,7 @@ func TestDatabaseService_CreateForTenant_ObjstoreIsolationRefused(t *testing.T) 
 // TestDatabaseService_CreateForTenant_ObjstoreDefaultRefused: a backend the
 // node's database_defaults supply meets the same refusal as a named one.
 func TestDatabaseService_CreateForTenant_ObjstoreDefaultRefused(t *testing.T) {
-	svc, mgr, opener, _ := newObjstoreTenantService(t, tenant.IsolationBarrier,
+	svc, mgr, opener, _ := newObjstoreTenantService(t, tenant.IsolationVolume,
 		database.Defaults{Backend: database.BackendObjstore})
 	ctx := tenant.WithTenantID(context.Background(), "acme")
 	cfg := testDBConfig("objs-default")
@@ -136,11 +137,12 @@ func TestDatabaseService_CreateForTenant_ObjstoreDefaultRefused(t *testing.T) {
 	}
 }
 
-// TestDatabaseService_CreateForTenant_ObjstorePrefixTenantAccepted: a
-// prefix-isolated tenant (and one with no isolation recorded, which is
-// prefix) creates an objstore database through the node's opener.
-func TestDatabaseService_CreateForTenant_ObjstorePrefixTenantAccepted(t *testing.T) {
-	for _, isolation := range []tenant.IsolationType{tenant.IsolationPrefix, ""} {
+// TestDatabaseService_CreateForTenant_ObjstoreIsolatedTenantAccepted: a
+// barrier-isolated tenant, and the system tenant's isolation as recorded
+// today (prefix, or none recorded), creates an objstore database through the
+// node's opener (plan #1862 Q4, rulings 1897 and 1954).
+func TestDatabaseService_CreateForTenant_ObjstoreIsolatedTenantAccepted(t *testing.T) {
+	for _, isolation := range []tenant.IsolationType{tenant.IsolationBarrier, tenant.IsolationPrefix, ""} {
 		t.Run("isolation="+string(isolation), func(t *testing.T) {
 			svc, mgr, opener, _ := newObjstoreTenantService(t, isolation, database.Defaults{})
 			ctx := tenant.WithTenantID(context.Background(), "acme")
@@ -148,7 +150,7 @@ func TestDatabaseService_CreateForTenant_ObjstorePrefixTenantAccepted(t *testing
 			cfg.Backend = database.BackendObjstore
 
 			if _, err := svc.CreateForTenant(ctx, cfg); err != nil {
-				t.Fatalf("CreateForTenant(prefix tenant, objstore) error = %v", err)
+				t.Fatalf("CreateForTenant(%q tenant, objstore) error = %v", isolation, err)
 			}
 			if opener.count() != 1 {
 				t.Errorf("store opened %d times, want 1", opener.count())

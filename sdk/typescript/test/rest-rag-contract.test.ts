@@ -1,6 +1,6 @@
 /**
  * RestClient.rag wire contract: the requests docs/rag/api.md specifies for
- * ingest, query and list (pkg/api/rest/handlers_rag.go), and the mapping of
+ * ingest, query, list and delete (pkg/api/rest/handlers_rag.go), and the mapping of
  * the documented error statuses to the SDK's typed errors.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -9,6 +9,7 @@ import {
     DocumentTooLargeError,
     NamespaceNotFoundError,
     NotImplementedError,
+    RAGDocumentNotFoundError,
     RAGIngestError,
     TransportError,
 } from '../src/errors.js';
@@ -204,16 +205,54 @@ describe('RestClient.rag — REST wire', () => {
         expect((err as TransportError).statusCode).toBe(403);
     });
 
-    it('deleteDocument rejects with NotImplementedError and sends no request', async () => {
-        // The REST delete wire form is Owner question 2 of docs/plans/1885.md.
+    it('deleteDocument POSTs /v1/rag/documents/delete with the JSON body docs/rag/api.md specifies', async () => {
+        // Ruling 1888, QR-12a (a): the body carries document_id and namespace;
+        // nothing travels in the path or the query.
         const client = await connectedClient();
-        const calls = stubFetch(200, {});
+        const calls = stubFetch(200, { document_id: 'doc 1/a', chunks_removed: 37 });
+
+        const resp = await client.rag!.deleteDocument({ documentId: 'doc 1/a', namespace: 'kb' });
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.method).toBe('POST');
+        const url = new URL(calls[0]!.url);
+        expect(url.pathname).toBe('/v1/rag/documents/delete');
+        expect(url.search).toBe('');
+        expect(calls[0]!.headers.get('Content-Type')).toBe('application/json');
+        expect(calls[0]!.body).toEqual({ document_id: 'doc 1/a', namespace: 'kb' });
+        expect(resp).toEqual({ documentId: 'doc 1/a', chunksRemoved: 37 });
+    });
+
+    it('deleteDocument 404 is RAGDocumentNotFoundError', async () => {
+        const client = await connectedClient();
+        stubFetch(404, { error: 'rag document not found: gone' });
+
+        const err = await client.rag!.deleteDocument({ documentId: 'gone', namespace: 'kb' })
+            .catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(RAGDocumentNotFoundError);
+        expect((err as RAGDocumentNotFoundError).documentId).toBe('gone');
+    });
+
+    it('deleteDocument 501 is NotImplementedError', async () => {
+        const client = await connectedClient();
+        stubFetch(501, { error: 'rag service not implemented' });
 
         const err = await client.rag!.deleteDocument({ documentId: 'd', namespace: 'kb' })
             .catch((e: unknown) => e);
 
         expect(err).toBeInstanceOf(NotImplementedError);
-        expect(calls).toHaveLength(0);
+    });
+
+    it('deleteDocument 400 stays TransportError with the status', async () => {
+        const client = await connectedClient();
+        stubFetch(400, { error: 'read body' });
+
+        const err = await client.rag!.deleteDocument({ documentId: 'd', namespace: 'kb' })
+            .catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(TransportError);
+        expect((err as TransportError).statusCode).toBe(400);
     });
 
     it('an unscoped client sends no X-QRDB-Database on RAG calls', async () => {
@@ -230,14 +269,15 @@ describe('RestClient.rag — REST wire', () => {
 
     it('a databaseScoped client sends X-QRDB-Database on every RAG call', async () => {
         const client = await connectedClient();
-        const calls = stubFetch(200, { document_id: 'd', chunk_count: 1, namespace: 'kb', results: [], documents: [], total: 0 });
+        const calls = stubFetch(200, { document_id: 'd', chunk_count: 1, namespace: 'kb', results: [], documents: [], total: 0, chunks_removed: 1 });
         const rag = client.databaseScoped('db2').rag!;
 
         await rag.ingestDocument({ documentId: 'd', text: 'x', namespace: 'kb' });
         await rag.query({ query: 'q', namespace: 'kb' });
         await rag.listDocuments({ namespace: 'kb' });
+        await rag.deleteDocument({ documentId: 'd', namespace: 'kb' });
 
-        expect(calls).toHaveLength(3);
+        expect(calls).toHaveLength(4);
         for (const c of calls) {
             expect(c.headers.get('X-QRDB-Database')).toBe('db2');
         }
