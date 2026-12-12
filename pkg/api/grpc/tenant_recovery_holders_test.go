@@ -139,6 +139,10 @@ func TestGRPCTenantRecoveryHolders_Refusals(t *testing.T) {
 	}
 	_, err = configured.RecoveryGenerate(ctx, &pb.TenantBarrierRecoveryGenerateRequest{TenantId: "acme"})
 	requireCode(t, err, codes.InvalidArgument)
+	// A negative threshold goes through the service error mapper: the
+	// holderwire threshold error classifies itself as InvalidArgument.
+	_, err = configured.RecoveryGenerate(ctx, &pb.TenantBarrierRecoveryGenerateRequest{TenantId: "acme", Threshold: -1})
+	requireCode(t, err, codes.InvalidArgument)
 
 	// A tenant service without a recovery domain (the KV service) refuses.
 	noDomain := &tenantBarrierServer{svc: &holderTenantSvc{}}

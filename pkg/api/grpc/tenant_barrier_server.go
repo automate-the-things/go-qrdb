@@ -689,7 +689,7 @@ func (s *tenantBarrierServer) RecoveryGenerate(ctx context.Context, req *pb.Tena
 	}
 	threshold, err := holderpb.RecoveryThreshold(req.GetThreshold())
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, mapServiceError(err)
 	}
 	res, err := rh.TenantBarrierRecoveryGenerate(ctx, req.GetTenantId(), threshold, seal.FactorPolicy(req.GetPolicy()))
 	if err != nil {
