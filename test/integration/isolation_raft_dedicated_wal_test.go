@@ -208,12 +208,12 @@ func TestIsolationRaftDedicatedWAL_EndToEnd(t *testing.T) {
 	tenantClient := mtlsHTTPClientFromFiles(t, ca, tenantCertPath, tenantKeyPath, 15*time.Second)
 
 	createDB := func(name string, dedicated bool) {
-		body, status := iraftAPIPost(t, tenantClient,
+		body, status := iraftCreateDatabase(t, tenantClient,
 			fmt.Sprintf("https://127.0.0.1:%d/v1/databases", leaderPort),
 			map[string]interface{}{
 				"name": name, "backend": "pebble",
 				"replicas": 3, "dedicatedWal": dedicated,
-			})
+			}, time.Minute)
 		if status != http.StatusCreated && status != http.StatusOK {
 			t.Fatalf("create database %q: status %d, body: %s", name, status, body)
 		}
