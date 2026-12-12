@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -30,9 +31,11 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/backend"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
+	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
 
 // txnStack is a real kvServer over a real MVCC engine: every Txn below goes
@@ -385,6 +388,107 @@ func TestTxn_DeleteRangeCountsAndPrevKvs(t *testing.T) {
 	}
 	if len(s.get(t, "e").Kvs) != 1 {
 		t.Fatal("key outside the range was deleted")
+	}
+}
+
+// proposalRecorder is the local backend with every proposed command kept, so
+// a test can see the transaction entry a Txn proposed.
+type proposalRecorder struct {
+	*backend.LocalBackend
+	mu   sync.Mutex
+	cmds [][]byte
+}
+
+func (r *proposalRecorder) keep(cmd []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cmds = append(r.cmds, append([]byte(nil), cmd...))
+}
+
+func (r *proposalRecorder) SyncPropose(ctx context.Context, shardID uint64, cmd []byte) (sm.Result, error) {
+	r.keep(cmd)
+	return r.LocalBackend.SyncPropose(ctx, shardID, cmd)
+}
+
+func (r *proposalRecorder) ProposeWithMode(ctx context.Context, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
+	r.keep(cmd)
+	return r.LocalBackend.ProposeWithMode(ctx, shardID, cmd, mode)
+}
+
+// lastTxn decodes the last command proposed, which must be a transaction.
+func (r *proposalRecorder) lastTxn(t *testing.T) protocol.DecodedTransaction {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.cmds) == 0 {
+		t.Fatal("nothing was proposed")
+	}
+	cmd, err := protocol.DecodeCommand(r.cmds[len(r.cmds)-1])
+	if err != nil || cmd.Op != protocol.OpTransaction {
+		t.Fatalf("last proposal = op %d, %v; want a transaction", cmd.Op, err)
+	}
+	txn, err := protocol.DecodeTransaction(cmd.Payload)
+	if err != nil {
+		t.Fatalf("DecodeTransaction: %v", err)
+	}
+	return txn
+}
+
+// TestTxn_DeleteRangeIsOneExtendedTransaction proves a Txn delete with a
+// range_end goes to the engine as a ranged delete inside one extended
+// transaction entry (protocol.CmdFlagTxnExtended, #2218) and removes every
+// live key in [key, range_end) and nothing else, and that a single-key delete
+// of an absent key answers Deleted 0 without writing a tombstone.
+func TestTxn_DeleteRangeIsOneExtendedTransaction(t *testing.T) {
+	eng, err := engine.NewMVCCEngine(memory.NewStorage())
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = host.Close() })
+	rec := &proposalRecorder{LocalBackend: host}
+	s := &txnStack{kv: &kvServer{
+		mvccSvc: service.NewMVCCKVService(host, 1),
+		txSvc:   service.NewTransactionService(rec, 1),
+	}}
+	for _, k := range []string{"a", "b/1", "b/2", "b/3", "c"} {
+		s.put(t, k, "v")
+	}
+
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("b/"), RangeEnd: []byte("c")})}})
+	if d := resp.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 3 || len(d.PrevKvs) != 0 {
+		t.Fatalf("ranged delete = %+v, want Deleted 3 without prev_kvs", d)
+	}
+	txn := rec.lastTxn(t)
+	if txn.Flags&protocol.CmdFlagTxnExtended == 0 {
+		t.Fatalf("transaction flags = %#x, want CmdFlagTxnExtended", txn.Flags)
+	}
+	if len(txn.SuccessOps) != 1 || string(txn.SuccessOps[0].Key) != "b/" || string(txn.SuccessOps[0].RangeEnd) != "c" {
+		t.Fatalf("proposed ops = %+v, want one delete of [b/, c)", txn.SuccessOps)
+	}
+	for _, k := range []string{"b/1", "b/2", "b/3"} {
+		if got := s.get(t, k); len(got.Kvs) != 0 {
+			t.Fatalf("%s survived the ranged delete", k)
+		}
+	}
+	for _, k := range []string{"a", "c"} {
+		if got := s.get(t, k); len(got.Kvs) != 1 {
+			t.Fatalf("%s, outside [b/, c), was deleted", k)
+		}
+	}
+
+	before := s.get(t, "a").Header.Revision
+	absent := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("b/1")})}})
+	if d := absent.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 0 {
+		t.Fatalf("delete of an absent key = %+v, want Deleted 0", d)
+	}
+	if txn := rec.lastTxn(t); len(txn.SuccessOps) != 1 || string(txn.SuccessOps[0].RangeEnd) != "b/1\x00" {
+		t.Fatalf("single-key delete proposed %+v, want the range [b/1, b/1\\x00)", txn.SuccessOps)
+	}
+	if after := s.get(t, "a").Header.Revision; absent.Header.Revision != before || after != before {
+		t.Fatalf("delete of an absent key wrote revision %d (store %d -> %d), want no write", absent.Header.Revision, before, after)
 	}
 }
 
