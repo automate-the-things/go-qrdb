@@ -100,6 +100,12 @@ type multiProtoNode struct {
 	// cluster (startMultiProtocolCluster), where restart waits for a leader.
 	clusterRestPorts []int
 
+	// log is everything the node's first process logged, kept by
+	// startMultiProtocolClusterWithNodeConfig so a test can wait for a
+	// cluster feature's activation (waitForFeatureActive). Nil for a
+	// single-node fixture.
+	log *nodeLog
+
 	// configPath is the daemon's --config file when the fixture wrote one
 	// (startMultiProtocolNodeWithConfig); a test rewrites it before restart
 	// to restart the node under another setting.

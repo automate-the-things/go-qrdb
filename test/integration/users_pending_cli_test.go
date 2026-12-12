@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
@@ -207,6 +208,12 @@ func TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol(t *testing.T) {
 	t.Run("raft", func(t *testing.T) {
 		t.Parallel()
 		nodes, _ := startMultiProtocolCluster(t, 0)
+		// A fresh cluster refuses a pending TTL until its feature gate has
+		// activated featuregate.PendingUserTTL, which it decides on its
+		// refresh after every member has recorded its release; the cluster
+		// fixture does not wait for that, so wait here before the first
+		// create with a TTL.
+		waitForFeatureActive(t, []*nodeLog{nodes[0].log, nodes[1].log, nodes[2].log}, featuregate.PendingUserTTL, 12*featuregate.DefaultRefreshInterval)
 		for i, proto := range multiProtocols {
 			proto := proto
 			target := nodes[i%len(nodes)]
