@@ -40,7 +40,7 @@ package buildgates
 //     that should have executed it;
 //   - a job tagged `nightly` whose `if:` differs from NIGHTLY, the same way;
 //   - a job tagged `code` whose `if:` is not exactly codeTierIf, that does not
-//     need preflight and docker-build, or a DOCS_ONLY that is not preflight' docs_only output;
+//     need preflight and integration-image, or a DOCS_ONLY that is not preflight' docs_only output;
 //   - a job tagged `web` whose `if:` is not exactly webTierIf, a web job
 //     tagged code or pr, or a WEB_ONLY that is not preflight's web_only output;
 //   - a PR-tier job that gains an `if:`, so it skips on some event and either
@@ -97,6 +97,10 @@ const (
 	// so each full-tier job repeats it.
 	fullTierIf = fullTierEventIf + " && " + codeTierIf
 
+	// fullTierToolchainIf (mf2192a) is fullTierIf for a full-tier job that
+	// runs in the toolchain image alone: code_paths for it_image.
+	fullTierToolchainIf = fullTierEventIf + " && " + codeTierToolchainIf
+
 	// integrationTierIf is the full-tier condition an integration-* job
 	// carries from ci-template v1.76 (item 412): the full tier's, plus
 	// preflight's integration_paths, so a ci:full pull request with no
@@ -147,16 +151,29 @@ const (
 	codeTierIf        = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs." + codeTierImageJob + ".outputs.it_image != ''"
 
 	// webTierIf is the `if:` of every web-tier job (test-typescript): every
-	// event but a docs-only pull request, a web-only one included. It tests
-	// codeTierImageJob's toolchain_image, set on every run (v1.29.2).
-	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs." + codeTierImageJob + ".outputs.toolchain_image != ''"
+	// event but a docs-only pull request, a web-only one included. It tested
+	// codeTierImageJob's toolchain_image, set on every run (v1.29.2), until
+	// ci-template v1.85.0: a web-tier job reads no image, so it needs
+	// changesJob alone and tests preflight's verdict `run`, where
+	// codeTierImageJob ran (it waited 13 minutes for an
+	// image it never loaded).
+	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run'"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
 
 	// codeTierImageJob is the job that builds the images and whose output
 	// every code-tier `if:` tests, so every code-tier job needs it.
-	codeTierImageJob = "docker-build"
+	codeTierImageJob = "integration-image"
+
+	// codeTierToolchainJob (mf2192a, #2192) is the job that resolves or
+	// builds the toolchain image. A code-tier job that runs in the toolchain
+	// image alone needs it, never codeTierImageJob, and carries
+	// codeTierToolchainIf: preflight's code_paths stands in for it_image,
+	// which is empty exactly when codeTierImageJob skips on code_paths
+	// false, a docs-only or a web-only pull request.
+	codeTierToolchainJob = "toolchain"
+	codeTierToolchainIf  = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false'"
 
 	// codeTierGateEnv is ci-gate's DOCS_ONLY: the preflight job's output.
 	codeTierGateEnv = "${{ needs.preflight.outputs.docs_only }}"
@@ -178,6 +195,13 @@ const (
 	// tierPull (ci-template v1.55) is a job that runs on a ready pull
 	// request only, the Row job: CI Gate excuses its skip off pull_request.
 	tierPull = "pull"
+
+	// tierPublish (mf2192a, #2192) is the publish job's: it runs on a push
+	// to main alone, so ci-gate excuses its skip on every other run and
+	// fails it when it skips on one (CI_PUBLISH). publishTierIf is the
+	// push-to-main term its `if:` carries.
+	tierPublish   = "publish"
+	publishTierIf = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 
 	// pullTierIf is a pull job's `if:` and pullTierGateEnv ci-gate's PULL.
 	// v1.67: never on a held run (preflight's verdict `held`).
@@ -256,9 +280,13 @@ var outsideGate = map[string]string{
 // forbid host cron and timers, which stay banned, not this trigger.
 // nightly.yml runs on its own 04:45 UTC schedule by owner order
 // (go-qrdb#1683), which supersedes the 2026-10-11 rule for Nightly only.
+// codeql.yml runs its weekly scan on schedule by the handbook's
+// codeql-template (v1.1 under ci-template v1.81; v1.2 under ruling 1878),
+// whose failure-issue job runs on that schedule alone.
 var scheduleAllowed = map[string]bool{
 	ciWorkflowName: true,
 	"nightly.yml":  true,
+	"codeql.yml":   true,
 }
 
 // prTierJobs, codeTierJobs, fullTierJobs, nightlyTierJobs and fullTierJob pin
@@ -276,8 +304,8 @@ var scheduleAllowed = map[string]bool{
 // (#1619) is its own clusterproof tier: the nightly events run it, and so
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
-	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
-	webTierJobs          = []string{"test-typescript"}
+	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
+	webTierJobs          = []string{"test-typescript", "test-e2e-desktop"}
 	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
@@ -297,6 +325,11 @@ func fullTierJob(name string) bool {
 	// integration-cluster (#1749) is the one integration job in the code
 	// tier: every pull request forms a Raft cluster before it merges.
 	if name == featureClusterJob {
+		return false
+	}
+	// integration-image (mf2192a) builds the image the integration jobs
+	// load; it is a code-tier job, not an integration suite.
+	if name == codeTierImageJob {
 		return false
 	}
 	return strings.HasPrefix(name, "integration") || name == "trivy" || name == fipsJob
@@ -643,14 +676,23 @@ func ciTierProblems(wf ciWorkflow) []string {
 		switch c.tier {
 		case tierFull:
 			wantIf := fullTierIf
+			imageJob := codeTierImageJob
 			if strings.HasPrefix(name, integrationJobPrefix) {
 				wantIf = integrationTierIf
+			} else if tierCondition(job.If) == fullTierToolchainIf {
+				// mf2192a: a full-tier job that runs in the toolchain image
+				// alone (fips) needs toolchain, never the integration build.
+				wantIf, imageJob = fullTierToolchainIf, codeTierToolchainJob
+				if slices.Contains(needsList(job.Needs), codeTierImageJob) {
+					problems = append(problems, "full-tier job "+name+" reads code_paths but needs "+codeTierImageJob+
+						": a toolchain-only job would wait for the integration image build (mf2192a)")
+				}
 			}
 			if tierCondition(job.If) != wantIf {
 				problems = append(problems, "job "+name+" is tagged full in "+ciGateJob+
 					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the full-tier condition")
 			}
-			for _, dep := range []string{changesJob, codeTierImageJob} {
+			for _, dep := range []string{changesJob, imageJob} {
 				if !slices.Contains(needsList(job.Needs), dep) {
 					problems = append(problems, "full-tier job "+name+" does not need "+dep+
 						": its `if:` would read none of its outputs")
@@ -695,17 +737,38 @@ func ciTierProblems(wf ciWorkflow) []string {
 				}
 				break
 			}
-			if tierCondition(job.If) != codeTierIf {
+			cond := tierCondition(job.If)
+			switch {
+			case name == codeTierImageJob:
+				// mf2192a: the integration image build itself skips where
+				// the code tier does, on preflight's outputs alone.
+				if want := "(" + prProvenRunCondition + ") && " + codeTierToolchainIf; cond != want &&
+					cond != want+" && "+draftSkipCondition {
+					problems = append(problems, "job "+name+" is the integration image build but its `if:` is "+
+						strconv.Quote(cond)+", not ("+prProvenRunCondition+") && "+codeTierToolchainIf)
+				}
+			case cond == codeTierToolchainIf:
+				if !slices.Contains(needsList(job.Needs), codeTierToolchainJob) {
+					problems = append(problems, "code-tier job "+name+" does not need "+codeTierToolchainJob+
+						": it would load no toolchain image")
+				}
+				if slices.Contains(needsList(job.Needs), codeTierImageJob) {
+					problems = append(problems, "code-tier job "+name+" reads code_paths but needs "+codeTierImageJob+
+						": a toolchain-only job would wait for the integration image build (mf2192a)")
+				}
+			case cond == codeTierIf:
+				if !slices.Contains(needsList(job.Needs), codeTierImageJob) {
+					problems = append(problems, "code-tier job "+name+" does not need "+codeTierImageJob+
+						": its `if:` would read no it_image output")
+				}
+			default:
 				problems = append(problems, "job "+name+" is tagged code in "+ciGateJob+
-					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the code-tier condition "+strconv.Quote(codeTierIf))
+					" but its `if:` is "+strconv.Quote(cond)+", not the code-tier condition "+strconv.Quote(codeTierIf)+
+					" or the toolchain-only one "+strconv.Quote(codeTierToolchainIf))
 			}
 			if !slices.Contains(needsList(job.Needs), changesJob) {
 				problems = append(problems, "code-tier job "+name+" does not need "+changesJob+
 					": its `if:` would read no docs_only output")
-			}
-			if !slices.Contains(needsList(job.Needs), codeTierImageJob) {
-				problems = append(problems, "code-tier job "+name+" does not need "+codeTierImageJob+
-					": its `if:` would read no it_image output")
 			}
 			if slices.Contains(prTierJobs, name) || fullTierJob(name) {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged code: it would "+
@@ -724,9 +787,11 @@ func ciTierProblems(wf ciWorkflow) []string {
 				problems = append(problems, "web-tier job "+name+" does not need "+changesJob+
 					": its `if:` would read no docs_only output")
 			}
-			if !slices.Contains(needsList(job.Needs), codeTierImageJob) {
-				problems = append(problems, "web-tier job "+name+" does not need "+codeTierImageJob+
-					": its `if:` would read no toolchain_image output")
+			for _, img := range []string{codeTierImageJob, codeTierToolchainJob} {
+				if slices.Contains(needsList(job.Needs), img) {
+					problems = append(problems, "web-tier job "+name+" needs "+img+
+						": it reads no image, so it would wait for the image build for nothing (ci-template v1.85.0)")
+				}
 			}
 			if slices.Contains(prTierJobs, name) || fullTierJob(name) {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged web: it would "+
@@ -767,9 +832,20 @@ func ciTierProblems(wf ciWorkflow) []string {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged clusterproof: it would "+
 					"stop gating pull requests or main")
 			}
+		case tierPublish:
+			if !strings.Contains(job.If, publishTierIf) {
+				problems = append(problems, "job "+name+" is tagged publish in "+ciGateJob+
+					" but its `if:` lacks "+strconv.Quote(publishTierIf)+": it would push off main")
+			}
+			for _, dep := range []string{codeTierToolchainJob, codeTierImageJob} {
+				if !slices.Contains(needsList(job.Needs), dep) {
+					problems = append(problems, "publish-tier job "+name+" does not need "+dep+
+						": it would push no image that job built")
+				}
+			}
 		default:
 			problems = append(problems, "job "+name+"'s check line in "+ciGateJob+" has tier "+
-				strconv.Quote(c.tier)+"; want pr, code, web, full, pull, nightly or clusterproof")
+				strconv.Quote(c.tier)+"; want pr, code, web, full, pull, nightly, clusterproof or publish")
 		}
 	}
 
@@ -787,9 +863,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	// web-tier job no code, full or nightly one and a code-tier job no full
 	// or nightly one.
 	narrower := map[string][]string{
-		tierPR:   {tierWeb, tierCode, tierFull, tierPull, tierNightly, tierClusterproof},
-		tierWeb:  {tierCode, tierFull, tierPull, tierNightly, tierClusterproof},
-		tierCode: {tierFull, tierPull, tierNightly, tierClusterproof},
+		tierPR:   {tierWeb, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierWeb:  {tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierCode: {tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
 	}
 	for _, name := range names {
 		for _, dep := range needsList(wf.Jobs[name].Needs) {
@@ -798,7 +874,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 		}
 	}
-	// #1860: the integration jobs (one feature per integration-features job,
+	// #1860: the integration jobs (one feature group per integration-features job,
 	// integration-cluster, integration-standalone) start on the image alone;
 	// none waits on a web-tier job, which a web-only pull request runs and
 	// they skip.
@@ -891,22 +967,22 @@ jobs:
           echo "web_only=$web_only"
   test-tags:
     if: ` + codeTierIf + `
-    needs: [preflight, docker-build]
+    needs: [preflight, integration-image]
     steps:
       - run: make test-tags
   test-typescript:
     if: ` + webTierIf + `
-    needs: [preflight, docker-build]
+    needs: [preflight]
     steps:
       - run: make test-typescript
   integration-x:
     if: ` + integrationTierIf + `
-    needs: [preflight, docker-build]
+    needs: [preflight, integration-image]
     steps:
       - run: make integration-test-x
   fips:
     if: ` + fullTierIf + `
-    needs: [preflight, docker-build]
+    needs: [preflight, integration-image]
     steps:
       - run: make test
   soak-x:
@@ -965,9 +1041,9 @@ func TestCITierProblems_CanFail(t *testing.T) {
 		"pull_request with labeled":             replace("ready_for_review]", "ready_for_review, labeled]"),
 		"pull_request without reopened":         replace("reopened, ready_for_review]", "ready_for_review]"),
 		"pull_request without ready_for_review": replace("reopened, ready_for_review]", "reopened]"),
-		"full job with a different if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
-			"    if: github.event_name == 'push'\n    needs: [preflight, docker-build]"),
-		"full job with no if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]", "    needs: [preflight, docker-build]"),
+		"full job with a different if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, integration-image]",
+			"    if: github.event_name == 'push'\n    needs: [preflight, integration-image]"),
+		"full job with no if": replace("    if: "+integrationTierIf+"\n    needs: [preflight, integration-image]", "    needs: [preflight, integration-image]"),
 		"full job on the v1.23 label if": replace("    if: "+fullTierIf+"\n",
 			"    if: (github.event_name != 'pull_request' && ("+fullTierEventIf+")) || contains(github.event.pull_request.labels.*.name, 'ci:full')\n"),
 		"pr job with an if":    replace("  build:\n    steps:", "  build:\n    if: github.event_name == 'push'\n    steps:"),
@@ -1008,19 +1084,27 @@ func TestCITierProblems_CanFail(t *testing.T) {
 	// The code tier (DS-3160): each case names the problem its own guard
 	// reports, so a case another guard happens to catch does not stand in for
 	// a guard that has gone missing.
-	codeJob := "  test-tags:\n    if: " + codeTierIf + "\n    needs: [preflight, docker-build]\n"
+	codeJob := "  test-tags:\n    if: " + codeTierIf + "\n    needs: [preflight, integration-image]\n"
 	codeCases := map[string]struct{ body, want string }{
 		"code job with a different if": {replace(codeJob,
-			"  test-tags:\n    if: github.event_name == 'push'\n    needs: [preflight, docker-build]\n"),
+			"  test-tags:\n    if: github.event_name == 'push'\n    needs: [preflight, integration-image]\n"),
 			"is tagged code in " + ciGateJob + " but its `if:`"},
-		"code job with no if": {replace(codeJob, "  test-tags:\n    needs: [preflight, docker-build]\n"),
+		"code job with no if": {replace(codeJob, "  test-tags:\n    needs: [preflight, integration-image]\n"),
 			"is tagged code in " + ciGateJob + " but its `if:` is \"\""},
 		"code job without preflight in needs": {replace(codeJob,
 			"  test-tags:\n    if: "+codeTierIf+"\n    needs: [build]\n"),
 			"code-tier job test-tags does not need preflight"},
-		"code job without docker-build in needs": {replace(codeJob,
+		"code job without integration-image in needs": {replace(codeJob,
 			"  test-tags:\n    if: "+codeTierIf+"\n    needs: [preflight]\n"),
-			"code-tier job test-tags does not need docker-build"},
+			"code-tier job test-tags does not need integration-image"},
+		// mf2192a: a toolchain-only code job needs toolchain and never
+		// waits for the integration image build.
+		"toolchain-only code job without toolchain in needs": {replace(codeJob,
+			"  test-tags:\n    if: "+codeTierToolchainIf+"\n    needs: [preflight]\n"),
+			"code-tier job test-tags does not need toolchain"},
+		"toolchain-only code job waits for the integration image": {replace(codeJob,
+			"  test-tags:\n    if: "+codeTierToolchainIf+"\n    needs: [preflight, toolchain, integration-image]\n"),
+			"code-tier job test-tags reads code_paths but needs integration-image"},
 		"code job with no needs": {replace(codeJob, "  test-tags:\n    if: "+codeTierIf+"\n"),
 			"code-tier job test-tags does not need preflight"},
 		"DOCS_ONLY missing": {replace("          DOCS_ONLY: "+codeTierGateEnv+"\n", ""),
@@ -1029,9 +1113,9 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"'s DOCS_ONLY is "},
 		"pr job needs a code job": {replace("  build:\n    steps:", "  build:\n    needs: [test-tags]\n    steps:"),
 			"pr-tier job build needs code-tier job test-tags"},
-		"code job needs a full job": {replace("    needs: [preflight, docker-build]\n", "    needs: [preflight, docker-build, integration-x]\n"),
+		"code job needs a full job": {replace("    needs: [preflight, integration-image]\n", "    needs: [preflight, integration-image, integration-x]\n"),
 			"code-tier job test-tags needs full-tier job integration-x"},
-		"code job needs a nightly job": {replace("    needs: [preflight, docker-build]\n", "    needs: [preflight, docker-build, soak-x]\n"),
+		"code job needs a nightly job": {replace("    needs: [preflight, integration-image]\n", "    needs: [preflight, integration-image, soak-x]\n"),
 			"code-tier job test-tags needs nightly-tier job soak-x"},
 		// The full tier on every non-draft PR (v1.41, #1708 item 3).
 		"CI_FULL_LABEL missing": {replace("  CI_FULL_LABEL: "+fullLabelEnv+"\n", ""),
@@ -1041,12 +1125,12 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			changesJob + "'s diff step does not read CI_FULL_LABEL alone"},
 		"preflight has no diff step": {replace("          "+docsOnlyDiffTest+"\n            docs_only=true\n          fi\n", ""),
 			changesJob + " has no diff step"},
-		"full job without preflight in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
-			"    if: "+integrationTierIf+"\n    needs: [docker-build]"),
+		"full job without preflight in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, integration-image]",
+			"    if: "+integrationTierIf+"\n    needs: [integration-image]"),
 			"full-tier job integration-x does not need preflight"},
-		"full job without docker-build in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]",
+		"full job without docker-build in needs": {replace("    if: "+integrationTierIf+"\n    needs: [preflight, integration-image]",
 			"    if: "+integrationTierIf+"\n    needs: [preflight]"),
-			"full-tier job integration-x does not need docker-build"},
+			"full-tier job integration-x does not need integration-image"},
 		// The clusterproof tier (#1619).
 		"CLUSTERPROOF differs": {replace("CLUSTERPROOF: "+clusterproofGateEnv, "CLUSTERPROOF: ${{ github.event_name == 'pull_request' }}"),
 			"'s CLUSTERPROOF is "},
@@ -1084,22 +1168,22 @@ func TestCITierProblems_CanFail(t *testing.T) {
 			"job test-typescript is a web-tier job tagged code"},
 		"web job tagged pr": {replace(`"$RESULT_TEST_TYPESCRIPT" web`, `"$RESULT_TEST_TYPESCRIPT" pr`),
 			"job test-typescript is a web-tier job tagged pr"},
-		"web job without docker-build in needs": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
-			"    if: "+webTierIf+"\n    needs: [preflight]\n"),
-			"web-tier job test-typescript does not need docker-build"},
+		"web job waits for integration-image": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+			"    if: "+webTierIf+"\n    needs: [preflight, integration-image]\n"),
+			"web-tier job test-typescript needs integration-image"},
 		"pr job needs a web job": {replace("  build:\n    steps:", "  build:\n    needs: [test-typescript]\n    steps:"),
 			"pr-tier job build needs web-tier job test-typescript"},
-		"integration job needs a web job": {replace("  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]\n",
-			"  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, docker-build, test-typescript]\n"),
+		"integration job needs a web job": {replace("  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, integration-image]\n",
+			"  integration-x:\n    if: "+integrationTierIf+"\n    needs: [preflight, integration-image, test-typescript]\n"),
 			"integration job integration-x needs web-tier job test-typescript"},
-		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight, docker-build]\n",
-			"    if: "+webTierIf+"\n    needs: [preflight, docker-build, test-tags]\n"),
+		"web job needs a code job": {replace("    if: "+webTierIf+"\n    needs: [preflight]\n",
+			"    if: "+webTierIf+"\n    needs: [preflight, test-tags]\n"),
 			"web-tier job test-typescript needs code-tier job test-tags"},
 	}
 	// ci-template v1.80's pr-proven skip: fast tier only, and excused by
 	// name in the gate's PR_PROVEN_JOBS.
-	provenCode := "  test-tags:\n    if: (" + codeTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, docker-build]\n"
-	provenFull := "    if: (" + integrationTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, docker-build]"
+	provenCode := "  test-tags:\n    if: (" + codeTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, integration-image]\n"
+	provenFull := "    if: (" + integrationTierIf + ") && " + prProvenSkipCondition + "\n    needs: [preflight, integration-image]"
 	excuse := func(body, jobs string) string {
 		return strings.Replace(body, "          WEB_ONLY: "+webOnlyGateEnv+"\n",
 			"          WEB_ONLY: "+webOnlyGateEnv+"\n          PR_PROVEN_JOBS: "+jobs+"\n", 1)
@@ -1107,7 +1191,7 @@ func TestCITierProblems_CanFail(t *testing.T) {
 	codeCases["code job skips on pr-proven, not excused"] = struct{ body, want string }{replace(codeJob, provenCode),
 		"job test-tags skips on verdict pr-proven but " + ciGateJob + "'s PR_PROVEN_JOBS does not name it"}
 	codeCases["full job skips on pr-proven"] = struct{ body, want string }{
-		excuse(replace("    if: "+integrationTierIf+"\n    needs: [preflight, docker-build]", provenFull), "integration-x"),
+		excuse(replace("    if: "+integrationTierIf+"\n    needs: [preflight, integration-image]", provenFull), "integration-x"),
 		"job integration-x is tagged full and skips on verdict pr-proven"}
 	codeCases["PR_PROVEN_JOBS names a full job"] = struct{ body, want string }{excuse(tierFixture, "integration-x"),
 		"PR_PROVEN_JOBS names integration-x, tagged \"full\""}
@@ -1547,7 +1631,7 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	var problems []string
 	triggers := onTriggers(wf.On)
 	if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
-		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly and nightly.yml (#1683) are schedulers (rulings "+
+		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
 			"135, 216(1) and 633; host cron and timers stay banned); keep workflow_dispatch and dispatch it by hand")
 	}
 	if !slices.Contains(triggers, "pull_request") {
@@ -1738,6 +1822,10 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	// Owner order #1683: nightly.yml runs on its own schedule.
 	if p := workflowTriggerProblems("nightly.yml", parse("on:\n  schedule:\n    - cron: '45 4 * * *'\n  workflow_dispatch:\n")); len(p) != 0 {
 		t.Fatalf("nightly.yml may run on schedule (#1683), got %v", p)
+	}
+	// codeql-template v1.1+: codeql.yml runs its weekly scan on schedule.
+	if p := workflowTriggerProblems("codeql.yml", parse("on:\n  push:\n    branches: [main]\n  schedule:\n    - cron: '41 5 * * 1'\n  workflow_dispatch:\n")); len(p) != 0 {
+		t.Fatalf("codeql.yml may run on schedule (codeql-template v1.1), got %v", p)
 	}
 	// automerge v13.7 removed v13.6's 30-minute sweep: it runs on events
 	// only, so automerge.yml, like every workflow but ci.yml and

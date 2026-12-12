@@ -53,7 +53,34 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 _ENV = WORKFLOW.read_text()
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(_ENV)
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
 # v5.14.7: the paths never read as no-code, which the code step and the gates read with NON_CODE_PATHS.
 REVIEWED_ENV = {k: re.search(r"\n  " + k + r": '([^']*)'\n", _ENV).group(1) for k in ("REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE")}
@@ -169,7 +196,7 @@ def run(script, routes, run_id="77", forge="github", **env_over):
         (bin_dir / "curl").chmod(0o755)
         log = tmp / "requests.log"
         log.write_text("")
-        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ,
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log), "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, **HEAD_ENV,
                "FAKE_STATE": str(tmp / "state"), "FAKE_ROUTES": json.dumps(routes),
                "FAKE_BASE": API, "FORGE": forge, "REVIEWER": REVIEWER, "REPO_API": API, "PR_NUM": "7",
                "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": run_id,
@@ -205,15 +232,17 @@ def gate_routes(files, verdict="APPROVED", pr=None, reviews=None, gitea=False):
     """files: changed paths. pr: one body, or a list of bodies (in order).
     reviews: a list of (code, body) answers by page, after which [] ends."""
     pr = pr if pr is not None else pr_body()
+    # v5.19.0 (B1): the gate counts the changed files against changed_files.
+    cf = lambda b: json.dumps({**json.loads(b), "changed_files": len(files)}) if b.startswith("{") else b
+    pr = [cf(b) for b in pr] if isinstance(pr, list) else cf(pr)
     pr_route = ["GET /pulls/7", [[200, b] for b in pr]] if isinstance(pr, list) else ["GET /pulls/7", 200, pr]
     flist = [{"filename": f} for f in files]
     routes = [pr_route,
               [f"GET /compare/{BASE}...{HEAD}", 200, json.dumps({"files": flist})],
               ["GET /actions/runs/77", 200, json.dumps({"workflow_id": 5})],
               ["GET /actions/workflows/5/runs?*", 200, json.dumps({"workflow_runs": []})]]
-    if gitea:
-        routes += [["GET /pulls/7/files?*page=1", 200, json.dumps(flist)],
-                   ["GET /pulls/7/files?*", 200, "[]"]]
+    routes += [["GET /pulls/7/files?*&page=1", 200, json.dumps(flist)],
+               ["GET /pulls/7/files?*", 200, "[]"]]
     pages = reviews if reviews is not None else [(200, review_page(verdict))]
     for n, (code, body) in enumerate(pages, 1):
         routes.append([f"GET /pulls/7/reviews?*page={n}", code, body])
@@ -272,7 +301,7 @@ def main():
 
     # S. The text.
     check(re.fullmatch(r"v5\.12\.(1[1-9]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+|v([6-9]|\d\d)\.\d+\.\d+", version) is not None, f"S1 the version line ({version}), v5.12.11 or later")
-    check("\n# v5.12.11 (2026-11-21, Tenant Agent ruling 1079" in src, "S2 the header has the v5.12.11 entry")
+    check("\n# v5.12.11 (2026-11-21, Tenant Agent ruling 1079" in src + CHANGELOG, "S2 the header has the v5.12.11 entry")
     # v5.13.0: on GitHub the scope job runs for a fork head only (the codex
     # job folds it for a head in this repository), and the review job keeps
     # v5.12.9's `if:` on Gitea; the guard step's `if:` holds it on GitHub.
@@ -282,7 +311,11 @@ def main():
     # v5.14.7 to v5.15.1: an `unlabeled` event ran the scope job only when
     # needs-owner came off; v5.15.2 (go-xkms PR #2518) runs it on every removal.
     unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|15\.[01])\b", src, re.M) is not None else ""
-    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
+    # v5.20.0 (B2): the scope job also runs on the Claude route, after the runner job.
+    if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M):
+        hosted = hosted[:-1] + "\n|| needs.runner.outputs.route == 'claude')"
+        unl = unl
+    check(block(texts["scope"], "if") == ("!cancelled()\n&& " if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M) else "") + "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
           "S3 scope's if is the draft clause and the open state, no label filter" + (" (Gitea or a fork head)" if v5130 else ""))
     rv = block(texts["review"], "if")
     if v5130:

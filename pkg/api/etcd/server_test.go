@@ -287,8 +287,8 @@ func TestNewServerNoOptions(t *testing.T) {
 	if s.opts.memberID != 0 {
 		t.Errorf("memberID = %d, want 0", s.opts.memberID)
 	}
-	if s.opts.raftTerm != 0 {
-		t.Errorf("raftTerm = %d, want 0", s.opts.raftTerm)
+	if s.opts.shardID != 0 {
+		t.Errorf("shardID = %d, want 0", s.opts.shardID)
 	}
 }
 
@@ -349,17 +349,17 @@ func TestWithMemberIDZero(t *testing.T) {
 	}
 }
 
-func TestWithRaftTermSetsValue(t *testing.T) {
-	s := NewServer("db", ":0", WithRaftTerm(7))
-	if s.opts.raftTerm != 7 {
-		t.Errorf("raftTerm = %d, want 7", s.opts.raftTerm)
+func TestWithServingGroupSetsValue(t *testing.T) {
+	s := NewServer("db", ":0", WithServingGroup(7))
+	if s.opts.shardID != 7 {
+		t.Errorf("shardID = %d, want 7", s.opts.shardID)
 	}
 }
 
-func TestWithRaftTermZero(t *testing.T) {
-	s := NewServer("db", ":0", WithRaftTerm(0))
-	if s.opts.raftTerm != 0 {
-		t.Errorf("raftTerm = %d, want 0", s.opts.raftTerm)
+func TestWithServingGroupZero(t *testing.T) {
+	s := NewServer("db", ":0", WithServingGroup(0))
+	if s.opts.shardID != 0 {
+		t.Errorf("shardID = %d, want 0", s.opts.shardID)
 	}
 }
 
@@ -442,7 +442,7 @@ func TestMultipleOptionsAppliedInOrder(t *testing.T) {
 	s := NewServer("db", ":0",
 		WithClusterID(1),
 		WithMemberID(2),
-		WithRaftTerm(3),
+		WithServingGroup(3),
 	)
 	if s.opts.clusterID != 1 {
 		t.Errorf("clusterID = %d, want 1", s.opts.clusterID)
@@ -450,8 +450,8 @@ func TestMultipleOptionsAppliedInOrder(t *testing.T) {
 	if s.opts.memberID != 2 {
 		t.Errorf("memberID = %d, want 2", s.opts.memberID)
 	}
-	if s.opts.raftTerm != 3 {
-		t.Errorf("raftTerm = %d, want 3", s.opts.raftTerm)
+	if s.opts.shardID != 3 {
+		t.Errorf("shardID = %d, want 3", s.opts.shardID)
 	}
 }
 
@@ -562,6 +562,33 @@ func TestStopIdempotent(t *testing.T) {
 	s.Stop()
 	// Second Stop should not panic.
 	s.Stop()
+}
+
+// TestStopReleasesTheAddressAtOnce pins #2274: Start serves its listener on
+// a goroutine, and a Stop that ran before that goroutine reached gRPC left
+// the port bound, so a re-entry Start on the same address failed with
+// "address already in use". Stop must free the address before it returns.
+func TestStopReleasesTheAddressAtOnce(t *testing.T) {
+	addr := ""
+	for i := 0; i < 200; i++ {
+		target := addr
+		if target == "" {
+			target = "127.0.0.1:0"
+		}
+		s := newStartable("rebinddb", target)
+		if err := s.Start(); err != nil {
+			t.Fatalf("iteration %d: Start(%s) error: %v", i, target, err)
+		}
+		addr = s.Addr()
+		s.Stop()
+		lis, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatalf("iteration %d: listen on %s right after Stop: %v", i, addr, err)
+		}
+		if err := lis.Close(); err != nil {
+			t.Fatalf("iteration %d: close %s: %v", i, addr, err)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -678,7 +705,7 @@ func TestStartWithAllServices(t *testing.T) {
 		WithAdmin(&mockAdminSvc{}),
 		WithClusterID(100),
 		WithMemberID(200),
-		WithRaftTerm(5),
+		WithServingGroup(5),
 	)
 
 	if err := s.Start(); err != nil {

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -46,16 +47,20 @@ import (
 // boots and serves without advertising its own features or watching for
 // newly-activated ones -- exactly as if no gate had been built at all --
 // rather than exiting over an accelerator this build never required.
-func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycle.Node, leaders server.LeaderSource, nodeSeal cluster.SealProbe) (io.Closer, error) {
+//
+// advertising reports whether the node advertises its features: false for a
+// nil gate and when self-advertisement is unavailable. A node that does not
+// advertise never sees a feature activate, so its start does not wait for one.
+func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycle.Node, leaders server.LeaderSource, nodeSeal cluster.SealProbe) (closer io.Closer, advertising bool, err error) {
 	if gate == nil {
 		err := server.WhileSystemShardSettling(ctx, leaders, "feature gate activation check", func(actx context.Context) error {
 			return featuregate.CheckActivated(actx, svc.KV)
 		})
-		return nopCloser{}, err
+		return nopCloser{}, false, err
 	}
 	client, err := newEmbeddedClient(svc.KV, svc.Admin, svc.MVCC, svc.Lease, svc.Watch)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var adv *cluster.Advertiser
 	// The attempt's deadline bounds the start's reads, which a leader not yet
@@ -72,11 +77,11 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 			slog.Warn("feature-gate self-advertisement unavailable on this state machine; "+
 				"booting without it",
 				slog.String("reason", unsupported.Message))
-			return nopCloser{}, nil
+			return nopCloser{}, false, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
-	return featureGateCloser{adv: adv, gate: gate}, nil
+	return featureGateCloser{adv: adv, gate: gate}, true, nil
 }
 
 // withdrawFeatures withdraws this node's feature advertisement and stops the
@@ -84,9 +89,35 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 // once rather than left to expire. Shutdown and the migration recycle call it
 // before tearing the data plane down; closing again later is a no-op.
 func withdrawFeatures(gateCloser io.Closer) {
-	if err := gateCloser.Close(); err != nil {
+	if err := closeWithin(gateCloser, shutdownWithdrawBudget); err != nil {
 		slog.Error("feature advertisement withdrawal failed", slog.Any("error", err))
 	}
+}
+
+// shutdownWithdrawBudget bounds each best-effort record withdrawal a stopping
+// node makes through Raft: the feature advertisement and the member record.
+// A withdrawal needs a leader of the system shard, and when every node of the
+// cluster is stopping at once none is elected, so without a bound each one
+// waits out its whole settle budget (10 s) before the node goes on to close.
+// A withdrawal the bound cuts off costs no data: the record sits on a lease
+// the stopped refresh loop no longer renews, and peers drop it when that lease
+// expires (cluster.DefaultLeaseTTL, 10 s) instead of at once.
+const shutdownWithdrawBudget = 2 * time.Second
+
+// contextCloser is a closer whose close can be bounded by a context.
+type contextCloser interface {
+	CloseContext(ctx context.Context) error
+}
+
+// closeWithin closes c, bounding the close by d when c takes a context.
+func closeWithin(c io.Closer, d time.Duration) error {
+	cc, ok := c.(contextCloser)
+	if !ok {
+		return c.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return cc.CloseContext(ctx)
 }
 
 // featureGateCloser withdraws the advertisement, then stops the gate. Both
@@ -97,7 +128,13 @@ type featureGateCloser struct {
 }
 
 func (c featureGateCloser) Close() error {
-	err := c.adv.Close()
+	return c.CloseContext(context.Background())
+}
+
+// CloseContext is Close with the advertisement's withdrawal bounded by ctx;
+// the gate stops whatever the withdrawal returns.
+func (c featureGateCloser) CloseContext(ctx context.Context) error {
+	err := c.adv.CloseContext(ctx)
 	if gerr := c.gate.Close(); err == nil {
 		err = gerr
 	}

@@ -123,13 +123,13 @@ func TestStartFeatureGate_RefusesAnActivatedFeatureThisBinaryLacks(t *testing.T)
 	store := map[string][]byte{featuregate.ActivationPrefix + "future-opcode": []byte(`{}`)}
 	var unsupported *featuregate.UnsupportedFeatureError
 
-	_, err := startFeatureGate(context.Background(), nil, gateServices(store), nil, nil)
+	_, _, err := startFeatureGate(context.Background(), nil, gateServices(store), nil, nil)
 	require.ErrorAs(t, err, &unsupported)
 	assert.Equal(t, feature.Feature("future-opcode"), unsupported.Feature)
 
 	g := soloGate(t)
 	t.Cleanup(func() { _ = g.Close() })
-	_, err = startFeatureGate(context.Background(), g, gateServices(store), nil, nil)
+	_, _, err = startFeatureGate(context.Background(), g, gateServices(store), nil, nil)
 	require.ErrorAs(t, err, &unsupported)
 }
 
@@ -137,7 +137,7 @@ func TestStartFeatureGate_RefusesAnActivatedFeatureThisBinaryLacks(t *testing.T)
 // implements is no obstacle.
 func TestStartFeatureGate_WithoutAGateOnlyChecks(t *testing.T) {
 	store := map[string][]byte{featuregate.ActivationPrefix + string(featuregate.GuardedWrites): []byte(`{}`)}
-	closer, err := startFeatureGate(context.Background(), nil, gateServices(store), nil, nil)
+	closer, _, err := startFeatureGate(context.Background(), nil, gateServices(store), nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, closer.Close())
 }
@@ -147,7 +147,7 @@ func TestStartFeatureGate_WithoutAGateOnlyChecks(t *testing.T) {
 func TestStartFeatureGate_AdvertisesAndActivates(t *testing.T) {
 	store := map[string][]byte{}
 	g := soloGate(t)
-	closer, err := startFeatureGate(context.Background(), g, gateServices(store), nil, nil)
+	closer, _, err := startFeatureGate(context.Background(), g, gateServices(store), nil, nil)
 	require.NoError(t, err)
 	assert.True(t, g.Activated(featuregate.GuardedWrites))
 	_, recorded := store[featuregate.ActivationPrefix+string(featuregate.GuardedWrites)]
@@ -176,8 +176,9 @@ func TestStartFeatureGate_DegradesWhenLeaseIsUnavailable(t *testing.T) {
 	g := soloGate(t)
 	t.Cleanup(func() { _ = g.Close() })
 
-	closer, err := startFeatureGate(context.Background(), g, svc, nil, nil)
+	closer, advertising, err := startFeatureGate(context.Background(), g, svc, nil, nil)
 	require.NoError(t, err)
+	assert.False(t, advertising, "a node without self-advertisement reports it does not advertise")
 	require.NoError(t, closer.Close())
 	assert.False(t, g.Activated(featuregate.GuardedWrites),
 		"a degraded gate never started, so it tracks no activation locally")
@@ -227,6 +228,39 @@ func TestWithdrawFeatures_SuccessLogsNothing(t *testing.T) {
 	assert.Empty(t, logs.String())
 }
 
+// leaderlessCloser is a withdrawal whose delete never finds a leader: it
+// returns only when its context ends, as a settle does while every node of
+// the cluster is stopping.
+type leaderlessCloser struct{ closes int }
+
+func (c *leaderlessCloser) Close() error {
+	c.closes++
+	return errors.New("Close would wait out the whole settle budget")
+}
+
+func (c *leaderlessCloser) CloseContext(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestWithdrawFeatures_BoundedWithoutALeader: shutdown's withdrawal of the
+// feature advertisement gives up at shutdownWithdrawBudget when no leader can
+// commit it, logs that it failed, and lets the shutdown go on.
+func TestWithdrawFeatures_BoundedWithoutALeader(t *testing.T) {
+	logs := captureDefaultLog(t)
+	closer := &leaderlessCloser{}
+
+	began := time.Now()
+	withdrawFeatures(closer)
+	took := time.Since(began)
+
+	assert.Zero(t, closer.closes, "the bounded CloseContext is used, not Close")
+	assert.GreaterOrEqual(t, took, shutdownWithdrawBudget)
+	assert.Less(t, took, shutdownWithdrawBudget+5*time.Second)
+	assert.Contains(t, logs.String(), "feature advertisement withdrawal failed")
+	assert.Contains(t, logs.String(), context.DeadlineExceeded.Error())
+}
+
 // TestStartFeatureGate_BoundsEveryStartRead is the regression for a restarted
 // node that never served its API: the gate's activation read ran on the boot
 // context, which has no deadline, so a ReadIndex the leader dropped held the
@@ -249,7 +283,7 @@ func TestStartFeatureGate_BoundsEveryStartRead(t *testing.T) {
 		return list(ctx, prefix)
 	}
 
-	closer, err := startFeatureGate(context.Background(), soloGate(t), svc, nil, nil)
+	closer, _, err := startFeatureGate(context.Background(), soloGate(t), svc, nil, nil)
 	mu.Lock()
 	returned = true
 	got := unbounded
@@ -267,7 +301,7 @@ func TestStartFeatureGate_AdvertisementOutlivesTheAttempt(t *testing.T) {
 	leases := &countingLeaseServicer{}
 	svc.Lease = leases
 
-	closer, err := startFeatureGate(context.Background(), soloGate(t), svc, nil, nil)
+	closer, _, err := startFeatureGate(context.Background(), soloGate(t), svc, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = closer.Close() })
 	require.Eventually(t, func() bool { return leases.keepAlives.Load() > 0 },
@@ -279,7 +313,7 @@ func TestStartFeatureGate_AdvertisementOutlivesTheAttempt(t *testing.T) {
 // services are not wired fails at the embedded client rather than start an
 // advertisement it cannot write.
 func TestStartFeatureGate_RefusesANodeWithoutServices(t *testing.T) {
-	closer, err := startFeatureGate(context.Background(), soloGate(t), &lifecycle.Node{}, nil, nil)
+	closer, _, err := startFeatureGate(context.Background(), soloGate(t), &lifecycle.Node{}, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, closer)
 }

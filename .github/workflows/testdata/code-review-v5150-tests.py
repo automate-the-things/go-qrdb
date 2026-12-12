@@ -37,6 +37,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 GH = "https://github.com"
 GITEA = "https://gitea.example"
 REPO = "o/r"
@@ -114,7 +118,8 @@ def ctx(server=GH, fork=False, result="success", agent="codex", ran="true", unav
                        "event": {"action": "synchronize", "pull_request": pr}},
             "vars": {"CODEX_REVIEWER": "review-codex[bot]", "OLLAMA_URL": "http://ollama.example:11434",
                      "REVIEW_GPU": "on"},  # v5.16.2: the switch on
-            "needs": {"review": {"result": result, "outputs": {
+            # v5.20.0 (ruling 1900): the route's gpu output, the only switch.
+            "needs": {"runner": {"result": "success", "outputs": {"gpu": "true"}}, "review": {"result": result, "outputs": {
                 "agent": agent, "model": "m", "codex_ran": ran, "codex_unavailable": unavailable, "round": "1"}}}}
 
 
@@ -145,7 +150,10 @@ def section_a_f_b(src, ev):
     check("github.server_url != 'https://github.com'" not in cond,
           "A1 review-opencode's `if:` has no server_url != GitHub fence")
     check(runs(ev, cond, ctx()), "A2 on GitHub a same-repo head the codex job reviewed runs the pre-review")
-    check(runs(ev, cond, ctx(server=GITEA)), "A3 on Gitea the same head runs the pre-review")
+    c = ctx(server=GITEA); c["needs"]["runner"] = {"result": "skipped", "outputs": {}}
+    check(not runs(ev, cond, c), "A3 on Gitea (no route) the GPU job does not run (ruling 1900)")
+    c = ctx(); c["needs"]["runner"]["outputs"]["gpu"] = "false"
+    check(not runs(ev, cond, c), "A3b REVIEW_GPU=on without the route's gpu starts no GPU job (ruling 1900)")
     check(runs(ev, cond, ctx(agent="opencode", ran="false")), "A4 a head routed agent:opencode runs it on GitHub")
 
     check("&& github.event.pull_request.head.repo.full_name == github.repository" in cond,
@@ -288,7 +296,7 @@ def section_o(src):
 def section_v(src):
     check(re.match(r"# code-review-template: v5\.(15\.([1-9]\d*)|(1[6-9]|[2-9]\d)\.\d+) ", src) is not None,
           "V1 line 1 is v5.15.1 or later (v5.15.0 plus ci-template v1.81)")
-    head = src.split("\njobs:\n")[0]
+    head = src.split("\njobs:\n")[0] + "\n" + CHANGELOG
     check("\n# v5.15.0 (" in head and head.find("\n# v5.15.0 (") < head.find("\n# v5.14.8 ("),
           "V2 the v5.15.0 changelog entry comes before v5.14.8's")
     entry = head[head.find("\n# v5.15.0 ("):head.find("\n# v5.14.8 (")]
@@ -502,8 +510,12 @@ def section_k(src, ev):
 
 def section_x(src):
     rv = job(src, "review")
-    m = once(r"\[ \"\$FORGE\" = github \] (?:&& \[ \"\$\{frontier:-1\}\" = 1 \] )?&&\n\s+! jq -e '([^\n]*)' <<<\"\$mine\" >/dev/null; then\n\s+(?:: > \"\$WORK/fallback-approved\"|why=\"it is a GPU approval)",
+    m = once(r"\[ \"\$FORGE\" = github \] (?:&& \[ \"\$\{frontier:-1\}\" = 1 \] )?&&\n\s+! jq -e (?:\"\$HEAD_APPROVAL_JQ\")?'([^\n]*)' <<<\"\$mine\" >/dev/null; then\n\s+(?:: > \"\$WORK/fallback-approved\"|why=\"it is a GPU approval)",
              rv, "the fallback-approval test")
+    # v5.19.0 (B4): the test is cr_gpu, from the head approval's jq library.
+    if '! jq -e "$HEAD_APPROVAL_JQ"' in rv:
+        lib = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+        m = "".join(l[4:] + "\n" for l in lib.group(1).split("\n")) + m
     sha = "a" * 40
     fb = {"state": "APPROVED", "body": f"<!-- codex-review:verdict head={sha} round=2 -->\n<!-- opencode-review:verdict head={sha} -->\n## Fallback review: APPROVED\n"}
     cx = {"state": "APPROVED", "body": f"<!-- codex-review:verdict head={sha} patch={'b' * 40} round=1 -->\n## Codex review: Approve\n"}
@@ -538,7 +550,7 @@ def section_x(src):
     post = step(rv, "Post the verdict")
     v5170 or check(post.find('[ -e "$WORK/fallback-approved" ] && [ -s "$WORK/codex-unavailable" ]') < post.find('if [ "$NOCODE" = true ]; then'),
           "X4 the posting step posts nothing when the review step found Codex unavailable on a fallback-approved head")
-    head = src.split("\njobs:\n")[0]
+    head = src.split("\njobs:\n")[0] + "\n" + CHANGELOG
     entry = head[head.find("\n# v5.15.0 ("):head.find("\n# v5.14.8 (")]
     check("CODEX REVIEWS EVERY PR" in entry and "NOT YET BUILT" in entry,
           "X5 the entry documents the ruling and the missing post-merge path")

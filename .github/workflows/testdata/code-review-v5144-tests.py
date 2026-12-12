@@ -40,6 +40,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 FAILS = []
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -141,7 +145,9 @@ def run_fake(script, routes, env_extra):
         outf.write_text("")
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp), "FAKE_LOG": str(log),
                "FAKE_ROUTES": json.dumps(routes), "FAKE_BASE": API, "FORGE": "github",
-               "REPO_API": API, "PR_NUM": "7", "GITHUB_OUTPUT": str(outf), "GH_API_TOKEN": "fake"}
+               "REPO_API": API, "PR_NUM": "7", "GITHUB_OUTPUT": str(outf), "GH_API_TOKEN": "fake",
+               # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+               "SENSITIVE_REPO_SH": "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"}
         env.update(env_extra)
         r = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
         outputs = dict(l.split("=", 1) for l in outf.read_text().splitlines() if "=" in l)
@@ -225,7 +231,7 @@ def compare_route(files):
 def section_v(src):
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", src)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 4), "V1 line 1 is v5.14.4 or later")
-    head = src.split("\njobs:\n", 1)[0]
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     check("\n# v5.14.4 (" in head and "code-review-v5144-tests.py" in head, "V2 the header has the v5.14.4 changelog entry")
 
 

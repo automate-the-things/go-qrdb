@@ -21,6 +21,7 @@ package etcd
 
 import (
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 
@@ -52,7 +53,7 @@ type serverOptions struct {
 	tlsConfig *tls.Config
 	clusterID uint64
 	memberID  uint64
-	raftTerm  uint64
+	shardID   uint64
 	mvccSvc   service.MVCCKVServicer
 	txSvc     service.TransactionServicer
 	watchSvc  service.WatchServicer
@@ -94,9 +95,12 @@ func WithMemberID(id uint64) ServerOption {
 	return func(o *serverOptions) { o.memberID = id }
 }
 
-// WithRaftTerm sets the Raft term used in response headers.
-func WithRaftTerm(term uint64) ServerOption {
-	return func(o *serverOptions) { o.raftTerm = term }
+// WithServingGroup names the Raft group (shard) that serves the database.
+// Maintenance.Status reports that group's current term, applied index and
+// leader, and Cluster.MemberList lists its members; without it both refuse
+// with Unavailable rather than report a value that is not the group's.
+func WithServingGroup(shardID uint64) ServerOption {
+	return func(o *serverOptions) { o.shardID = shardID }
 }
 
 // WithMVCC configures the MVCC key-value service.
@@ -207,6 +211,7 @@ func (s *Server) Start() error {
 			adminSvc:  s.opts.adminSvc,
 			clusterID: s.opts.clusterID,
 			memberID:  s.opts.memberID,
+			shardID:   s.opts.shardID,
 		}
 		pb.RegisterClusterServer(s.grpcServer, clusterSrv)
 	}
@@ -217,6 +222,7 @@ func (s *Server) Start() error {
 		mvccSvc:   s.opts.mvccSvc,
 		clusterID: s.opts.clusterID,
 		memberID:  s.opts.memberID,
+		shardID:   s.opts.shardID,
 	}
 	pb.RegisterMaintenanceServer(s.grpcServer, maintenanceSrv)
 
@@ -242,6 +248,18 @@ func (s *Server) admissionChains() (grpc.UnaryServerInterceptor, grpc.StreamServ
 func (s *Server) Stop() {
 	if s.grpcServer != nil {
 		s.grpcServer.GracefulStop()
+	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has handed it to gRPC finds no listener for
+	// GracefulStop to close: the port would stay bound until Serve runs,
+	// and a Start on the same address right after Stop would fail with
+	// "address already in use". Closing it here frees the port before Stop
+	// returns; a listener gRPC already closed reports net.ErrClosed.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			s.logger.Warn("etcd listener close", "database", s.dbName, "error", err)
+		}
+		s.listener = nil
 	}
 	s.logger.Info("etcd server stopped", "database", s.dbName)
 }

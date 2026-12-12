@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build !integration
+
 package node
 
 import (
@@ -27,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/secret"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // consumerTenantKey is the embedding consumer's own context key for the
@@ -123,7 +126,7 @@ func TestNode_TenantScopedCredentialRetrieve_Standalone(t *testing.T) {
 	require.True(t, ok, "the node's StoreResolver must route tenant homes")
 	for _, id := range []string{"acme", "globex"} {
 		_, err := n.Services().Tenant.CreateTenant(ctx, id, id,
-			tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true))
+			tenant.IsolationBarrier, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 		require.NoErrorf(t, err, "CreateTenant(%s, IsolationBarrier)", id)
 		require.NoError(t, router.EnsureHome(ctx, id), "EnsureHome(%s)", id)
 	}

@@ -94,7 +94,7 @@ func registerSOGrants() {
 		UsersDisable, UsersSuspend, UsersUnsuspend, UsersInvite,
 		// Tenant management
 		TenantsCreate, TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList,
+		TenantsDelete, TenantsList, TenantsSetRegistration,
 		TenantsSetIsolation, TenantsSetEntitlements, TenantsSetStatus,
 		// Key lifecycle (infrastructure keys — delete any key; create infra keys)
 		KeysCreate, KeysDelete, KeysList, KeysGet,
@@ -196,7 +196,7 @@ func registerAdminGrants() {
 		CeremonyStatus,
 		// Tenant management (self-scope: act on own tenant)
 		TenantsRead, TenantsUpdate,
-		TenantsDelete, TenantsList,
+		TenantsDelete, TenantsList, TenantsSetRegistration,
 		// Per-tenant barrier management (tenant-only scope: a tenant admin
 		// may init/unseal/seal their OWN tenant's barrier and read its
 		// status; the system tenant is structurally denied these by the
@@ -309,6 +309,7 @@ func registerAdminGrants() {
 		// Cross-scope tenant management — only effective for system-tenant Admin.
 		TenantsListCross, TenantsCreateCross, TenantsApprove,
 		TenantsReadCross, TenantsDeleteCross, TenantsUpdateCross,
+		TenantsSetRegistrationCross,
 		// Cross-scope read of another tenant's roles and users (#1768) —
 		// read and list only, like the tenants:*:cross reads above.
 		RolesReadCross, RolesListCross, UsersReadCross, UsersListCross,
@@ -458,9 +459,13 @@ func registerOperatorGrants() {
 		// Index
 		IndexCreate, IndexDrop,
 		IndexQuery, IndexScan,
-		// TimeSeries
+		// TimeSeries. Write point, rich query, retention read and metric
+		// listing are the Operator's too, so the tenant-agent holds them
+		// within the rule that it holds nothing the tenant's Admin,
+		// Operator or Auditor lacks (owner ruling 1888, QR-10b).
 		TSWrite, TSWriteBatch,
 		TSQuery, TSAggregate,
+		TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
 		// Vector
 		VectorNamespaceCreate, VectorNamespaceUpdate, VectorNamespaceDelete,
 		VectorNamespaceList, VectorNamespaceInfo,
@@ -694,4 +699,71 @@ func init() {
 	registerOperatorGrants()
 	registerUserGrants()
 	registerAuditorGrants()
+	registerTenantAgentGrants()
+}
+
+// registerTenantAgentGrants registers the tenant-agent role's grant set
+// (row #1877, slice 1): read the tenant's users, roles, permissions and
+// audit, and read and write its data. Every member is held by the built-in
+// Admin, Operator or Auditor (owner ruling 1888, QR-10b), and none is cross-scope, tenant-only, seal, barrier,
+// cluster, volume-pool, tenant, ceremony or key permission.
+//
+// roles:assign and roles:unassign (slice 3, ruling 1876 item 436) let the
+// agent assign and unassign custom roles under role-grant-rule; a holder
+// without Admin is refused every built-in role, to and from any account
+// (pkg/role validateAssignable, pkg/auth/middleware AuthorizeRoleUnassignment).
+// roles:create/update/delete are never granted.
+//
+// Slice 4 (ruling 1873 item 464) adds groups reads and the data families
+// watch, lease, index query, time series and vector data; owner ruling 1888
+// (QR-10b) adds audit:stream and the time series write point, rich query,
+// retention read and metric listing. Schema, compaction, restore,
+// time-series retention and series deletion, permissions:resolve, locks and
+// mvcc:move_prefix stay out.
+func registerTenantAgentGrants() {
+	RegisterRoleGrant(RoleTenantAgent,
+		// Users, roles, permissions (read)
+		UsersRead, UsersList, RolesRead, RolesList, PermissionsList,
+		// Groups (read, slice 4, ruling 1873 item 464)
+		GroupsRead, GroupsList,
+		// Role assignment (slice 3, ruling 1876 item 436): custom roles
+		// only, under role-grant-rule. pkg/role and pkg/auth/middleware
+		// refuse every built-in role to a holder without Admin.
+		RolesAssign, RolesUnassign,
+		// Audit (read, and the stream the tenant's Auditor holds; owner
+		// ruling 1888, QR-10b)
+		AuditRead, AuditQuery, AuditStream,
+		// Data (read and write). SQL statements on tables need nothing
+		// more: the ad-hoc SQL surface is authorized as kv:range on every
+		// transport, and CREATE/DROP DATABASE need databases:create and
+		// databases:delete, which this role does not hold.
+		KVPut, KVGet, KVDelete, KVList, KVExists, KVRange,
+		MVCCGetRevision, MVCCGetAtRevision, MVCCRange, MVCCCurrentRevision,
+		TransactionExecute, BatchExecute,
+		// The database the holder reads and writes
+		DatabasesRead, DatabasesList,
+		// Slice 4 (ruling 1873 item 464): the further data families.
+		// Schema (index create/drop, vector namespaces), compaction,
+		// restore and time-series retention and series deletion stay out.
+		// Watch
+		WatchWatch, WatchWatchPrefix,
+		// Lease, and the put that attaches one
+		LeaseGrant, LeaseRevoke, LeaseKeepAlive, LeaseTTL, LeaseList,
+		MVCCPutWithLease,
+		// Index (query and scan)
+		IndexQuery, IndexScan,
+		// Time series (read and write); write point, rich query,
+		// retention read and metric listing (owner ruling 1888, QR-10b)
+		TSWrite, TSWriteBatch, TSQuery, TSAggregate,
+		TSWritePoint, TSRichQuery, TSGetRetention, TSListMetrics,
+		// Vector data: upsert, get, delete, metadata, search and list
+		VectorUpsert, VectorGet, VectorDelete,
+		VectorBatchUpsert, VectorBatchDelete, VectorList,
+		VectorUpdateMetadata, VectorSearchSimilar,
+		VectorSearchByMetadata, VectorHybridSearch, VectorSearchByID,
+		// Vector reads: namespaces, index stats, rebuild and compaction
+		// progress
+		VectorNamespaceList, VectorNamespaceInfo, VectorGetIndexStats,
+		VectorGetRebuildProg, VectorGetCompactProg,
+	)
 }

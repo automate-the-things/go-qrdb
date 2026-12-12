@@ -1039,7 +1039,7 @@ A tenant's `Status` (`pkg/tenant/status.go`) is enforced by the auth chain, not
 by each handler. `AuthMiddleware.finalizeIdentity` and `finalizeDelegated` call
 `checkTenantActive` (`pkg/auth/middleware/tenant_status.go`) once the identity's
 tenant is normalized, beside the account's own lifecycle gate, so every
-transport refuses a principal of a suspended or disabled tenant with
+transport refuses a principal of a suspended, disabled or provisioning tenant with
 `*TenantNotActiveError`, classed with `*UserDisabledError` (403 /
 `PermissionDenied`). The record is read through `WithTenantStatusReader` on
 every request, with no cache, so a token issued before a suspension is refused
@@ -1503,9 +1503,31 @@ Store key:
   - The floor permits only `unset → strict | operator-access` and
     `operator-access → strict` (`clusterIsolationTransitionAllowed`).
   - An unset floor reads as `operator-access` (`getClusterIsolationPolicy`).
-    Each node applies `tenant.isolation_policy` to the floor before it serves
-    (`cmd/qrdbd/isolation_floor.go`); a refused change is logged and the
-    stored floor stands.
+    Each node applies `tenant.isolation_policy` to the floor after its
+    feature gate starts and before first boot and before it serves
+    (`preBootOrder.run`, `cmd/qrdbd/start_order.go`). FIPS 140-3 mode forces
+    the wanted floor to `strict` (`lifecycle.ResolveIsolationFloor`). A
+    stored floor already at the wanted value is kept without waiting, which
+    is what a restart and a joining node see. Outside FIPS a floor not
+    confirmed in time is logged and written in the background; a refused
+    change is logged and the stored floor stands.
+  - **The floor gate.** A real change of the floor is refused until every
+    feature of `lifecycle.IsolationFloorFeatures()` is active cluster-wide
+    (`tenant.WithIsolationFloorGate`, `SetIsolationFloorGate` on
+    `kvTenantService`, wired from `isolationFloorRequired` in
+    `pkg/server/lifecycle/isolation_floor.go`). The refusal is
+    `*feature.NotActiveError` naming the inactive feature, and nothing is
+    written. FIPS mode is not exempt. A write of the value already stored
+    answers nil with the gate closed. A standalone node's gate is always
+    open; a service with no gate wired gates nothing. The list holds
+    `guarded-writes` today; `strict-isolation` joins it with row #1565,
+    which defines that feature.
+  - **A FIPS node starts with the floor `strict` or does not start.** The
+    activation wait and the write share `lifecycle.IsolationFloorWait` (30
+    seconds); past it `qrdbd start` exits with
+    `*lifecycle.IsolationFloorUnconfirmedError` and never serves.
+    The embedded node returns the same error from `FirstBoot` and
+    `FirstBootWithCeremony`.
   - The tenant setting permits only `inherit → strict`:
     `checkIsolationPolicyChangeFor` refuses any change away from `strict`
     with `tenant.IsolationPolicyChangeError`.
@@ -1553,6 +1575,16 @@ Store key:
     built-in roles and creates its first admin. It is reached only through
     the `ScopeCross` `tenants:create` gate. The identity in the context is a
     separate key and is untouched, so audit records name the real caller.
+  - `ProvisionTenant` passes those steps to `CreateTenant` as the
+    `tenant.WithFirstAdmin` binder, so they run inside the create, after the
+    record commits, and a failure undoes the create. `CreateTenant` refuses a
+    create with no binder (`tenant.FirstAdminRequiredError`) unless
+    `tenant.FirstAdminExempt` holds: an internal call creating a reserved
+    tenant. A `Dependencies.Tenants` that commits without running the binder
+    is refused and its record undone (`ProvisioningUndoneError` wrapping
+    `MissingProvisioningSeamError`). A test that is not about the first admin
+    passes `tenanttest.FirstAdmin()`; a `CreateTenant` double ends with
+    `tenanttest.Bind` (`pkg/tenant/tenanttest`).
   - `AuthMiddleware.finalizeIdentity` binds the context to the authenticating
     identity's tenant before `lookupUser` runs, because the routed user
     lookup requires the binding.
@@ -1627,6 +1659,8 @@ These conditions have a typed error today:
 | An isolated tenant's home store cannot be reached on this node | `*tenant.TenantHomeUnavailableError{TenantID, Err}`; matches `tenant.ErrTenantSealed` | 503 | `UNAVAILABLE` | yes |
 | An identity acts in another tenant on a non-cross permission | `*rbac.PermissionDeniedError` at the RBAC check; `*tenant.CrossTenantDeniedError` at the routing layer | 403 | `PERMISSION_DENIED` | no |
 | Loosening the floor or a tenant's policy, or losing a concurrent change | `*tenant.IsolationPolicyChangeError{From, To}`; not yet classified in `pkg/api/errclass` | 409 | `FAILED_PRECONDITION` | no |
+| A floor change before `lifecycle.IsolationFloorFeatures()` are active | `*feature.NotActiveError{Feature}`; nothing is written | 503 | `UNAVAILABLE` | yes, after activation |
+| A FIPS node cannot confirm the `strict` floor within `lifecycle.IsolationFloorWait` | `*lifecycle.IsolationFloorUnconfirmedError{Want, Current, Cause}`; `Cause` is the `*featuregate.NotActivatedError` naming the inactive features, or the write's error | — (the node does not start) | — | after operator action: start the absent members |
 | A CSR that does not parse | `*cert.InvalidCSRError` | 400 | `INVALID_ARGUMENT` | no |
 | Init proof of possession absent, stale, from another connection or by the wrong key | `*tenant.FirstAdminProofError{TenantID, Reason, Err}` | 401 | `UNAUTHENTICATED` | with a fresh nonce |
 | An isolated tenant's barrier is initialized before `per-node-barrier-keys` is activated | `*feature.NotActiveError{Feature: featuregate.PerNodeBarrierKeys}` | 503 | `UNAVAILABLE` | yes, after activation |

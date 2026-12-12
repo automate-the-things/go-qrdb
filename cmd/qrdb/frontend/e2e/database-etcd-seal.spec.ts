@@ -18,6 +18,7 @@ import {
   injectError,
   clearError,
   secondLaunchEmbeddedState,
+  raftClusterState,
   type MockState,
 } from "./fixtures/wails-mock.ts";
 import { webTest } from "./fixtures/web-mode-mock.ts";
@@ -30,6 +31,16 @@ const etcdState: MockState = {
     { name: "etcddb", backend: "pebble", status: "open", protocol: { mysql: false, postgresql: false } },
     { name: "vault", backend: "pebble", status: "open", data_dir: "/data/vault", barrier: { enabled: true, mode: "passphrase" } },
   ],
+  // vault's barrier is initialized: a barrier never initialized reports no
+  // strategy (StorageBarrier.Status), and its page offers no seal or unseal.
+  databaseBarrierInitializedAt: { vault: "2026-11-01T00:00:00Z" },
+};
+
+// The etcd controls show only on a raft server for a raft-backend database
+// (row #1886), so the etcd cases run there.
+const etcdRaftState: MockState = {
+  ...raftClusterState,
+  databases: [{ name: "etcddb", backend: "raft", status: "open", protocol: { mysql: false, postgresql: false } }],
 };
 
 async function openDatabase(page: Page, name: string): Promise<void> {
@@ -39,7 +50,7 @@ async function openDatabase(page: Page, name: string): Promise<void> {
 }
 
 test.describe("Database page - etcd listener", () => {
-  test.use({ mockState: etcdState });
+  test.use({ mockState: etcdRaftState });
 
   test("turning the listener on saves the listen address and advertised URLs", async ({ page }) => {
     await openDatabase(page, "etcddb");

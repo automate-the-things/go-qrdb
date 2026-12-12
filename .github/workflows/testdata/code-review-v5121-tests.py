@@ -52,6 +52,29 @@ REVIEWED_ENV = {k: re.search(r"\n  " + k + r": '([^']*)'\n", _ENV).group(1) for 
 ROW_BRANCH = re.search(r"\n  ROW_BRANCH: '([^']*)'\n", _ENV).group(1)
 TRUSTED_AUTHORS = re.search(r"\n  TRUSTED_AUTHORS: '([^']*)'\n", _ENV).group(1)
 TRUSTED_PR = re.search(r"\n  TRUSTED_PR: '([^']*)'\n", _ENV).group(1)
+
+
+# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# its inputs, read from the workflow; every approval_of reads it.
+def head_env(src):
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(_ENV)
+# The Tenant as GitHub's review API names it: its App's bot account, by id.
+TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 FAILS = []
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -178,11 +201,16 @@ def run_gate(src, files, scope_skip="", result="success", labels=(), approved=Tr
         tmp = pathlib.Path(d)
         reviews = [{"id": 1, "state": "APPROVED", "commit_id": HEAD, "user": {"login": REVIEWER},
                     "submitted_at": "2026-11-17T00:00:00Z"}] if approved else []
+        if approved == "tenant":
+            reviews.append({"id": 2, "state": "APPROVED", "commit_id": HEAD, "user": TENANT_USER,
+                            "submitted_at": "2026-11-17T00:00:01Z"})
         routes = [
             ["GET", f"/compare/{BASE}...{HEAD}", 200, json.dumps({"files": [{"filename": f} for f in files]})],
             ["GET", "/actions/runs/77", 200, json.dumps({"workflow_id": 5})],
             ["GET", "/actions/workflows/5/runs?*", 200, json.dumps({"workflow_runs": []})],
-            ["GET", "/pulls/7", 200, json.dumps({"user": {"login": "o-agent[bot]"}, "head": {"sha": HEAD, "repo": {"full_name": "o/r"}}, "base": {"repo": {"full_name": "o/r"}, "ref": "main"}, "labels": [{"name": n} for n in labels]})],
+            ["GET", "/pulls/7", 200, json.dumps({"user": {"login": "o-agent[bot]"}, "head": {"sha": HEAD, "repo": {"full_name": "o/r"}}, "base": {"repo": {"full_name": "o/r"}, "ref": "main"}, "labels": [{"name": n} for n in labels], "changed_files": len(files)})],
+            ["GET", "/pulls/7/files?*page=1", 200, json.dumps([{"filename": f} for f in files])],
+            ["GET", "/pulls/7/files?*", 200, "[]"],
             ["GET", "/pulls/7/reviews?*page=1", 200, json.dumps(reviews)],
             ["GET", "/pulls/7/reviews?*", 200, "[]"],
         ]
@@ -191,7 +219,7 @@ def run_gate(src, files, scope_skip="", result="success", labels=(), approved=Tr
             "EVENT_SHA": HEAD, "BASE_SHA": BASE, "BASE_REF": "main", "GITHUB_RUN_ID": "77",
             "GH_API_TOKEN": "<REDACTED>",
             "NON_CODE_PATHS": NON_CODE, **REVIEWED_ENV, "ROW_BRANCH": ROW_BRANCH, "HEAD_REF": "row/1-x", "TRUSTED_AUTHORS": TRUSTED_AUTHORS, "TRUSTED_PR": TRUSTED_PR,
-            "SCOPE_SKIP": scope_skip, "SCOPE_RESULT": scope_result, "REVIEW_RESULT": result})
+            "SCOPE_SKIP": scope_skip, "SCOPE_RESULT": scope_result, "REVIEW_RESULT": result, **HEAD_ENV})
         out = subprocess.run(["bash", "-c", gate_script], cwd=tmp, env=env,
                              capture_output=True, text=True, check=False, timeout=60)
         return out.returncode == 0, out.stdout + out.stderr
@@ -213,10 +241,11 @@ def main():
           "S2 the guard is InfoSec's (Y-1 to Y-10, PROTECTED, CI_FILE, GATE_JOB)")
     check("skip: ${{ steps.scope.outputs.skip }}" in scope, "S3 the scope job outputs skip")
     # v5.17.0: after the GPU review too (needs: [scope, review-opencode]).
-    check(re.search(r"\n    needs: (scope|\[scope, review-opencode\])\n", review) is not None
+    # v5.19.0: after the codex runner probe (needs: [scope, runner]).
+    check(re.search(r"\n    needs: (scope|\[scope, (review-opencode|runner)\])\n", review) is not None
           and "&& needs.scope.outputs.skip != 'true'" in review,
           "S4 the review job needs scope and does not run when the guard passed")
-    check(re.search(r"\n    needs: \[scope, review\]\n", gate) is not None, "S5 the gate needs scope")
+    check(re.search(r"\n    needs: \[scope, review(, runner)?\]\n", gate) is not None, "S5 the gate needs scope (v5.20.0: and the runner job's route)")
     # v5.13.0: the codex job carries a folded copy for a GitHub head in this
     # repository (the hosted scope job then skips); the two run bodies are
     # byte-identical (code-review-v5130-tests.py), and no other job has one.
@@ -240,7 +269,10 @@ def main():
     ok, log = gate_run([".github/workflows/release.yml"], scope_skip="false", approved=False)
     check(not ok, "G3 a workflow the guard refused, no approval: not exempt (v5.14.7)")
     ok, log = gate_run([wf], scope_skip="false", approved=True)
-    check(ok, "G4 CI config the guard refused, approved: passes")
+    check(not ok and "sensitive path" in log,
+          "G4 a workflow the guard refused, approved by Codex alone: fails (v5.19.0 B1: a sensitive path)")
+    ok, log = gate_run([wf], scope_skip="false", approved="tenant")
+    check(ok, "G4b ... and approved by Codex and by the Tenant (its user id) at the head: passes")
     ok, log = gate_run(["docs/a.md", "README.md"], scope_skip="", approved=False)
     check(ok, "G5 docs only, scope job not run: exempt")
     ok, log = gate_run(["pkg/x.go"], approved=True)

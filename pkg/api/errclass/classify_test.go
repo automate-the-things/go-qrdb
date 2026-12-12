@@ -451,6 +451,18 @@ func TestClassify_RoleBindingTenantIsInvalidArgument(t *testing.T) {
 	}
 }
 
+// TestClassify_TenantAgentScopeIsInvalidArgument pins row #1877: assigning
+// the tenant-agent role in the system tenant is a bad request, not a
+// permission denial.
+func TestClassify_TenantAgentScopeIsInvalidArgument(t *testing.T) {
+	err := &role.TenantAgentScopeError{RoleID: "r1", TenantID: "system"}
+	for name, e := range map[string]error{"bare": err, "wrapped": wrapped{err}} {
+		if got := Classify(e); got != InvalidArgument {
+			t.Errorf("%s: got %s, want %s", name, got, InvalidArgument)
+		}
+	}
+}
+
 // TestClassify_ResolveErrorDefinitiveCausesAreNotUnavailable is the re-review
 // companion to the parity sample authRule carries for a TRANSIENT
 // *rbac.ResolveError (authSamples, context.DeadlineExceeded): a DEFINITIVE
@@ -568,6 +580,10 @@ func TestClassify_OnboardingRows(t *testing.T) {
 		{"invitation field", &service.InvitationFieldError{Field: "token", Reason: "is required"}, InvalidArgument},
 		{"invitation key in use", &service.InvitationKeyInUseError{}, AlreadyExists},
 		{"invitation account active", &service.InvitationAccountActiveError{Username: "bob"}, FailedPrecondition},
+		{"registration closed", service.ErrRegistrationClosed, PermissionDenied},
+		{"registration denied", &service.RegistrationDeniedError{Err: errors.New("captcha")}, PermissionDenied},
+		{"registration mode invalid", tenant.ErrInvalidRegistrationMode, InvalidArgument},
+		{"registration open on system tenant", tenant.ErrSystemTenantRegistrationOpen, InvalidArgument},
 		{"account not pending", &user.AccountNotPendingError{ID: 1, Lifecycle: string(user.LifecycleActive)}, FailedPrecondition},
 		{"account not active", fmt.Errorf("record login: %w", &user.AccountNotActiveError{ID: 1, Lifecycle: user.LifecycleSuspended}), FailedPrecondition},
 	} {
