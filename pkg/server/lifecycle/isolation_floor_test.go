@@ -368,3 +368,45 @@ func TestIsolationFloorFeatures_AreSupported(t *testing.T) {
 		require.True(t, slices.Contains(supported, f), "%s is not a feature this binary advertises", f)
 	}
 }
+
+// A node with no host, or a host that negotiates no features, gates nothing:
+// the floor setter stays ungated, as the tenant-undo gate does.
+func TestIsolationFloorRequired_NilWithoutGatedHost(t *testing.T) {
+	if required := isolationFloorRequired(nil); required != nil {
+		t.Fatalf("isolationFloorRequired(nil) = %v, want nil", required())
+	}
+	if required := isolationFloorRequired(&membershipHost{}); required != nil {
+		t.Fatalf("isolationFloorRequired(ungated) = %v, want nil", required())
+	}
+}
+
+// A standalone node is its whole cluster: the gate is wired and always open.
+func TestIsolationFloorRequired_OpenOnStandaloneHost(t *testing.T) {
+	required := isolationFloorRequired(newStandaloneHost())
+	if required == nil {
+		t.Fatal("isolationFloorRequired(standalone) = nil, want an always-open check")
+	}
+	if err := required(); err != nil {
+		t.Fatalf("required() on a standalone node = %v, want nil", err)
+	}
+}
+
+// On a gated host the check names the first feature of
+// IsolationFloorFeatures the cluster has not activated; another active
+// feature does not stand in for it.
+func TestIsolationFloorRequired_NamesTheFirstInactiveFeature(t *testing.T) {
+	host := gatedHost{enabled: map[feature.Feature]bool{featuregate.TenantUndo: true}}
+	var notActive *feature.NotActiveError
+	err := isolationFloorRequired(host)()
+	require.ErrorAs(t, err, &notActive)
+	require.Equal(t, IsolationFloorFeatures()[0], notActive.Feature)
+	require.Zero(t, notActive.ShardID, "the floor is judged cluster-wide")
+}
+
+func TestIsolationFloorRequired_NilErrorWhenAllActive(t *testing.T) {
+	enabled := map[feature.Feature]bool{}
+	for _, f := range IsolationFloorFeatures() {
+		enabled[f] = true
+	}
+	require.NoError(t, isolationFloorRequired(gatedHost{enabled: enabled})())
+}

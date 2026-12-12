@@ -205,7 +205,7 @@ D=$(repo release-cut)
 printf '%s\n' "${CHANGELOG_BASE}" | sed 's/^## \[Unreleased\]$/## [Unreleased]\n\n## [0.3.0-alpha] - 2026-02-03\n\n### Added\n\n- pending entry/' > "${D}/CHANGELOG.md"
 rm "${D}/changelog.d/10-pending.md"
 commit "${D}"
-assert "a release cut that deletes fragments is exempt" 0 "ok       base...HEAD adds no line to CHANGELOG.md's [Unreleased] section" "${D}" base
+assert "a release cut that adds nothing to [Unreleased] passes" 0 "ok       base...HEAD adds no line to CHANGELOG.md's [Unreleased] section" "${D}" base
 
 D=$(repo delete-is-no-cut)
 git -C "${D}" rm -q changelog.d/10-pending.md

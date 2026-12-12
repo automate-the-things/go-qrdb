@@ -49,9 +49,9 @@ package buildgates
 //   - a job with no always() teardown, so a cancelled job leaves its compose
 //     project on the runner;
 //   - a job whose project name another job or run shares;
-//   - a job that runs any image but the one docker-build built (#813,
-//     DS-3516, DS-7377): every job of a run downloads docker-build's
-//     it-image artifact, loads it against docker-build's it_id, and runs the
+//   - a job that runs any image but the one integration-image built (#813,
+//     DS-3516, DS-7377): every job of a run downloads integration-image's
+//     it-image artifact, loads it against integration-image's it_id, and runs the
 //     tests with IT_PREBUILT=1, so make refuses to build an image of its own.
 //     ci_image_digest_test.go holds every consumer to the hand-off; this gate
 //     holds the job's steps to it exactly.
@@ -80,14 +80,16 @@ const (
 	// matrix entry.
 	featureJob = "integration-features"
 
-	// featureClusterJob is ci.yml's one-leg code-tier job for the multi-node
-	// suites (#1749): a pull request must form a Raft cluster before it
-	// merges, so these features run there and in no job of featureJob.
+	// featureClusterJob is ci.yml's code-tier job for the multi-node suites
+	// (#1749): a pull request must form a Raft cluster before it merges, so
+	// these features run there, one matrix leg each, and in no job of
+	// featureJob.
 	featureClusterJob = "integration-cluster"
 
 	// featureClusterProjectSuffix ends featureClusterJob's compose project,
-	// so it shares no stack with a feature job of the same run.
-	featureClusterProjectSuffix = "-cluster"
+	// so it shares no stack with a feature job or the other cluster leg of
+	// the same run.
+	featureClusterProjectSuffix = "-cluster-" + featureGroupPart
 
 	// featureJobLimit is each job's timeout-minutes ceiling. Hosted
 	// runners have 4 vCPUs (DS-7377), and every CI estimate is planned at a 4x
@@ -117,9 +119,11 @@ const (
 	// carries.
 	featureProjectPrefix = "qrdb-ci-"
 
-	// freeDiskStepName is the step every hosted job that runs a Docker stage
-	// opens with: it deletes the runner's preinstalled SDKs to make room for
-	// the images. Like the credential mask, it runs no make target.
+	// freeDiskStepName is the step a hosted job whose disk need is near the
+	// runner's free space opens with (ci_free_disk_test.go names the jobs):
+	// it deletes the runner's preinstalled SDKs when free space is under the
+	// job's need plus a margin. Like the credential mask, it runs no make
+	// target.
 	freeDiskStepName = "Free the runner's disk"
 
 	// lanMaskStepName and lanMaskRun are ci-template v1.53's LAN mask (ruling
@@ -129,8 +133,8 @@ const (
 	lanMaskRun      = "scripts/ci-mask-lan.sh"
 
 	// featureLoad is each job's first step after the artifact download: it
-	// loads docker-build's integration image, checks it against
-	// docker-build's image ID, and hands that verified ID, never the shared
+	// loads the integration-image job's image, checks it against
+	// integration-image's image ID, and hands that verified ID, never the shared
 	// content-hash tag another run on the daemon can move, to the tests as
 	// IT_IMAGE.
 	featureLoad = "[ \"$PULLED\" = true ] || scripts/ci-image.sh load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"\necho \"IT_IMAGE=$ID\" >> \"$GITHUB_ENV\""
@@ -152,10 +156,10 @@ const (
 	featureImageRepo = "qrdb-ci-it"
 
 	// featureLoadImage and featureLoadID are the load step's env:
-	// docker-build's integration image and its ID, one image for every job
+	// the integration-image job's image and its ID, one image for every job
 	// of the run.
-	featureLoadImage = "${{ needs.docker-build.outputs.it_image }}"
-	featureLoadID    = "${{ needs.docker-build.outputs.it_id }}"
+	featureLoadImage = "${{ needs.integration-image.outputs.it_image }}"
+	featureLoadID    = "${{ needs.integration-image.outputs.it_id }}"
 
 	// featureLegFloor is a discovery floor: 40 features map files today, and
 	// a parse that finds fewer than this has found too little to check.
@@ -169,7 +173,8 @@ type featureWorkflow struct {
 }
 
 // featureJobSpec is the part of a ci.yml job the feature gate reads: the
-// per-feature integration-features job and the one-leg integration-cluster job.
+// per-feature integration-features job and the per-suite integration-cluster
+// job.
 type featureJobSpec struct {
 	If             string            `yaml:"if"`
 	RunsOn         yaml.Node         `yaml:"runs-on"`
@@ -193,13 +198,13 @@ type featureJobSpec struct {
 // #2228 (Tenant 23:12Z): the Integration jobs run on a GitHub-hosted runner
 // on every event. On a merge_group run preflight's runner_docker could send
 // every shard to the shared self-hosted queue units, where they starved the
-// other repositories' queues; a hosted runner takes the image docker-build
+// other repositories' queues; a hosted runner takes the image integration-image
 // uploads as the it-image artifact and never reaches the LAN registry.
 const (
 	featureRunsOn          = "ubuntu-latest"
 	featureStandaloneJob   = "integration-standalone"
 	featureRunsOnWantProse = "; want " + featureRunsOn + " (#2228): the Integration jobs run GitHub-hosted on every event, " +
-		"the image handed over by docker-build's it-image artifact"
+		"the image handed over by integration-image's it-image artifact"
 )
 
 // featureRunsOnProblems holds one Integration job to the hosted runner.
@@ -263,8 +268,8 @@ func featureJobProblems(body []byte, want []string) []string {
 	}
 	problems = append(problems, featureLegProblems(featureJob, job, featureGroupPart)...)
 
-	// #1749: the multi-node suites run on every pull request, in one
-	// code-tier leg of their own, and still once per run.
+	// #1749: the multi-node suites run on every pull request, in code-tier
+	// legs of their own, and still once per run.
 	cluster, ok := wf.Jobs[featureClusterJob]
 	if !ok {
 		problems = append(problems, "ci.yml has no "+featureClusterJob+
@@ -295,11 +300,12 @@ func featureJobProblems(body []byte, want []string) []string {
 // feature belongs in a job of featureJob, and each of these in none.
 var featureClusterFeatures = []string{"clustering", "cluster-verification"}
 
-// featureClusterProblems checks the one-leg integration-cluster job: the
-// code tier, a literal feature list that is exactly featureClusterFeatures,
-// each a mapped feature that no job of integration-features also runs, and
-// the job's step layout, image hand-off, teardown and project-name rules.
-// It records each feature it runs in legOf.
+// featureClusterProblems checks the integration-cluster job: the code tier,
+// fail-fast off, a matrix of include entries (featureMatrixEntry's rules)
+// whose literal features together are exactly featureClusterFeatures, each in
+// one entry and no job of integration-features, handed to the tests through
+// featureListEnv, and the job's step layout, image hand-off, teardown and
+// project-name rules. It records each feature it runs in legOf.
 func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]string) []string {
 	var problems []string
 	// tierCondition also strips ci-template v1.80's pr-proven skip, which
@@ -308,15 +314,38 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 		problems = append(problems, featureClusterJob+"'s if: is "+strconv.Quote(got)+
 			"; want the code-tier condition "+strconv.Quote(codeTierIf)+": the cluster suites gate every pull request")
 	}
-	if job.Strategy.Matrix.Kind != 0 {
-		problems = append(problems, featureClusterJob+" has a matrix; want one leg, so each cluster suite runs once per run")
+	if ff := job.Strategy.FailFast; ff == nil || *ff {
+		problems = append(problems, featureClusterJob+" does not set fail-fast: false: one red leg would cancel the other")
 	}
-	list := job.Env["IT_FEATURES"]
-	if strings.Contains(list, "${{") || len(strings.Fields(list)) == 0 {
-		problems = append(problems, featureClusterJob+"'s IT_FEATURES is "+strconv.Quote(list)+
-			"; want a literal list of the cluster features it runs")
+	if v := job.Env["IT_FEATURES"]; v != featureListEnv {
+		problems = append(problems, featureClusterJob+"'s IT_FEATURES is "+strconv.Quote(v)+
+			"; want "+strconv.Quote(featureListEnv)+", the list featureStep runs")
 	}
-	for _, f := range strings.Fields(list) {
+	var listed []string
+	m := job.Strategy.Matrix
+	switch {
+	case m.Kind != yaml.MappingNode || len(m.Content) != 2 || m.Content[0].Value != "include":
+		problems = append(problems, featureClusterJob+"'s matrix is not one include: list of "+
+			featureGroupKey+"/"+featureListKey+" entries, one leg per cluster suite")
+	case m.Content[1].Kind != yaml.SequenceNode:
+		problems = append(problems, featureClusterJob+"'s matrix include is not a literal list")
+	default:
+		groups := map[string]bool{}
+		for _, e := range m.Content[1].Content {
+			group, features, p := featureMatrixEntry(featureClusterJob, e)
+			if p != "" {
+				problems = append(problems, p)
+				continue
+			}
+			if groups[group] {
+				problems = append(problems, featureClusterJob+" has two entries named "+strconv.Quote(group)+
+					"; fix: rename one: the group names the leg and its compose project")
+			}
+			groups[group] = true
+			listed = append(listed, features...)
+		}
+	}
+	for _, f := range listed {
 		if prev, dup := legOf[f]; dup {
 			if prev == featureClusterJob {
 				problems = append(problems, featureClusterJob+" lists "+f+" twice; fix: delete one")
@@ -337,9 +366,9 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 		}
 	}
 	for _, f := range featureClusterFeatures {
-		if !slices.Contains(strings.Fields(list), f) {
+		if !slices.Contains(listed, f) {
 			problems = append(problems, featureClusterJob+" does not run the cluster feature "+f+
-				"; fix: add it to "+featureClusterJob+"'s IT_FEATURES and delete it from its entry of "+featureJob)
+				"; fix: add an entry for it to "+featureClusterJob+"'s matrix and delete it from its entry of "+featureJob)
 		}
 	}
 	return append(problems, featureLegProblems(featureClusterJob, job, featureClusterProjectSuffix)...)
@@ -347,7 +376,7 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 
 // featureLegProblems checks what every integration leg shares: the time
 // limit, the steps (mask, disk, pull, download, load, tests, teardown,
-// prune), the one image docker-build built, and a compose project that
+// prune), the one image integration-image built, and a compose project that
 // carries the run, the attempt and legPart, so no other leg or run shares it.
 func featureLegProblems(name string, job featureJobSpec, legPart string) []string {
 	var problems []string
@@ -420,7 +449,7 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		if s.Env["IMAGE"] != featureLoadImage || s.Env["ID"] != featureLoadID {
 			problems = append(problems, name+"'s load step sets IMAGE "+strconv.Quote(s.Env["IMAGE"])+" and ID "+
 				strconv.Quote(s.Env["ID"])+"; want "+featureLoadImage+" and "+featureLoadID+
-				": every leg runs the one image docker-build built, checked by its ID")
+				": every leg runs the one image integration-image built, checked by its ID")
 		}
 	}
 	// The project the steps pass must be this leg's alone: legs of one run,
@@ -444,8 +473,8 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		problems = append(problems, name+" sets IT_IMAGE "+strconv.Quote(img)+
 			" at job level; want it set by the load step alone, which knows the image this leg loaded")
 	}
-	if !slices.Contains(job.Needs, "docker-build") {
-		problems = append(problems, name+" does not need docker-build: its IT_IMAGE output would be empty")
+	if !slices.Contains(job.Needs, "integration-image") {
+		problems = append(problems, name+" does not need integration-image: its IT_IMAGE output would be empty")
 	}
 	return problems
 }
@@ -478,7 +507,7 @@ func featureMatrixProblems(m yaml.Node, want []string) ([]string, map[string]str
 			continue
 		}
 		for _, e := range val.Content {
-			group, features, p := featureMatrixEntry(e)
+			group, features, p := featureMatrixEntry(featureJob, e)
 			if p != "" {
 				problems = append(problems, p)
 				continue
@@ -513,19 +542,19 @@ func featureMatrixProblems(m yaml.Node, want []string) ([]string, map[string]str
 	return problems, legOf, true
 }
 
-// featureMatrixEntry reads one include entry: exactly the keys
+// featureMatrixEntry reads one include entry of job's matrix: exactly the keys
 // featureGroupKey, a literal name fit for a compose project, and
 // featureListKey, a literal list of feature names, none twice. A
 // one-feature entry is named for its feature.
-func featureMatrixEntry(e *yaml.Node) (group string, features []string, problem string) {
+func featureMatrixEntry(job string, e *yaml.Node) (group string, features []string, problem string) {
 	if e.Kind != yaml.MappingNode {
-		return "", nil, featureJob + "'s matrix include has an entry that is not a mapping"
+		return "", nil, job + "'s matrix include has an entry that is not a mapping"
 	}
 	vals := map[string]*yaml.Node{}
 	for i := 0; i+1 < len(e.Content); i += 2 {
 		k := e.Content[i].Value
 		if k != featureGroupKey && k != featureListKey {
-			return "", nil, featureJob + "'s matrix entry has key " + strconv.Quote(k) +
+			return "", nil, job + "'s matrix entry has key " + strconv.Quote(k) +
 				"; want only " + featureGroupKey + " and " + featureListKey
 		}
 		vals[k] = e.Content[i+1]
@@ -533,23 +562,23 @@ func featureMatrixEntry(e *yaml.Node) (group string, features []string, problem 
 	for _, k := range []string{featureGroupKey, featureListKey} {
 		v := vals[k]
 		if v == nil || v.Kind != yaml.ScalarNode || strings.TrimSpace(v.Value) == "" {
-			return "", nil, featureJob + "'s matrix entry has no literal " + k
+			return "", nil, job + "'s matrix entry has no literal " + k
 		}
 		if strings.Contains(v.Value, "${{") {
-			return "", nil, featureJob + "'s matrix entry " + k + " " + strconv.Quote(v.Value) +
+			return "", nil, job + "'s matrix entry " + k + " " + strconv.Quote(v.Value) +
 				" is an expression; want it literal in ci.yml"
 		}
 	}
 	group = strings.TrimSpace(vals[featureGroupKey].Value)
 	if !composeProjectName.MatchString(group) || strings.ContainsAny(group, "_.") {
-		return "", nil, featureJob + "'s matrix entry " + featureGroupKey + " " + strconv.Quote(group) +
+		return "", nil, job + "'s matrix entry " + featureGroupKey + " " + strconv.Quote(group) +
 			" is not one lowercase name of letters, digits and dashes; it names the job and its compose project"
 	}
 	features = strings.Fields(vals[featureListKey].Value)
 	seen := map[string]bool{}
 	for _, f := range features {
 		if seen[f] {
-			return "", nil, featureJob + "'s entry " + group + " lists " + f + " twice; fix: delete one"
+			return "", nil, job + "'s entry " + group + " lists " + f + " twice; fix: delete one"
 		}
 		seen[f] = true
 	}
@@ -557,7 +586,7 @@ func featureMatrixEntry(e *yaml.Node) (group string, features []string, problem 
 	// feature, an entry of several for none of them, so no job's name
 	// claims a feature another job runs.
 	if len(features) == 1 && group != features[0] {
-		return "", nil, featureJob + "'s entry " + group + " runs only " + features[0] +
+		return "", nil, job + "'s entry " + group + " runs only " + features[0] +
 			"; fix: name the entry " + features[0]
 	}
 	return group, features, ""
@@ -790,8 +819,8 @@ const featureJobFixture = `on:
 jobs:
   integration-features:
     name: Integration (${{ matrix.group }})
-    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != ''
-    needs: [docker-build, preflight]
+    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != ''
+    needs: [integration-image, preflight]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -820,8 +849,8 @@ jobs:
           path: ${{ runner.temp }}/it-image
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
@@ -831,14 +860,22 @@ jobs:
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
   integration-cluster:
-    name: Integration (cluster)
-    if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''
-    needs: [docker-build, preflight]
+    name: Integration (cluster) [${{ matrix.group }}]
+    if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != ''
+    needs: [integration-image, preflight]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster
-      IT_FEATURES: clustering cluster-verification
+      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster-${{ matrix.group }}
+      IT_FEATURES: ${{ matrix.features }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: clustering
+            features: clustering
+          - group: cluster-verification
+            features: cluster-verification
     steps:
       - uses: actions/checkout@0000000000000000000000000000000000000000 # v6
       - name: Mask the forge credentials
@@ -852,14 +889,14 @@ jobs:
           path: ${{ runner.temp }}/it-image
       - name: Load the integration image (cluster)
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
-      - name: Integration tests (cluster)
+      - name: Integration tests (cluster ${{ matrix.group }})
         run: make integration-test-features IT_FEATURES="$IT_FEATURES" IT_FEATURES_IN=image IT_PROJECT="$IT_PROJECT" IT_PREBUILT=1
-      - name: Tear down (cluster)
+      - name: Tear down (cluster ${{ matrix.group }})
         if: always()
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
 `
@@ -891,8 +928,8 @@ func TestIntegrationFeatureCoverage_MatrixProblemsPrintTheFix(t *testing.T) {
 		{"unknown", "features: audit sql\n", "features: audit sql rate-limit\n", []string{`lists "rate-limit"`, "fix: delete its entry"}},
 		{"in a job and the cluster job", "features: audit sql\n", "features: audit sql clustering\n",
 			[]string{"runs clustering in an entry and again in integration-cluster", "fix: delete it from its entry of integration-features"}},
-		{"missing from the cluster job", "IT_FEATURES: clustering", "IT_FEATURES: sql", []string{"runs no job for clustering"}},
-		{"unknown in the cluster job", "IT_FEATURES: clustering", "IT_FEATURES: clustering soak",
+		{"missing from the cluster job", "          - group: clustering\n            features: clustering\n", "", []string{"runs no job for clustering"}},
+		{"unknown in the cluster job", "            features: clustering\n", "            features: clustering soak\n",
 			[]string{`integration-cluster lists "soak"`, "fix: delete it from integration-cluster"}},
 	}
 	for _, tc := range cases {
@@ -967,8 +1004,8 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "tests made conditional", old: "      - name: Integration tests (${{ matrix.group }})\n", new: "      - name: Integration tests (${{ matrix.group }})\n        if: always()\n"},
 		{name: "project shared by every job", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}\n"},
 		{name: "a per-job image tag", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}\n      IT_IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.group }}\n"},
-		{name: "a job-level IT_IMAGE", old: "matrix.features }}\n    strategy:", new: "matrix.features }}\n      IT_IMAGE: ${{ needs.docker-build.outputs.it_image }}\n    strategy:"},
-		{name: "docker-build not needed", old: "needs: [docker-build, preflight]", new: "needs: [preflight]"},
+		{name: "a job-level IT_IMAGE", old: "matrix.features }}\n    strategy:", new: "matrix.features }}\n      IT_IMAGE: ${{ needs.integration-image.outputs.it_image }}\n    strategy:"},
+		{name: "integration-image not needed", old: "needs: [integration-image, preflight]", new: "needs: [preflight]"},
 		{name: "no download", old: "      - name: Download the integration image\n        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n        with:\n          name: it-image\n          path: ${{ runner.temp }}/it-image\n", new: ""},
 		{name: "the toolchain artifact", old: "          name: it-image\n", new: "          name: toolchain-image\n"},
 		{name: "no load", old: "          [ \"$PULLED\" = true ] || scripts/ci-image.sh load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"\n", new: ""},
@@ -977,7 +1014,7 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "a load with no ID check", old: "load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"", new: "load \"$RUNNER_TEMP/it-image\" \"$IMAGE\""},
 		{name: "the retaggable tag handed on", old: "echo \"IT_IMAGE=$ID\"", new: "echo \"IT_IMAGE=$IMAGE\""},
 		{name: "loaded image not handed on", old: "          echo \"IT_IMAGE=$ID\" >> \"$GITHUB_ENV\"\n", new: ""},
-		{name: "a per-job image", old: "IMAGE: ${{ needs.docker-build.outputs.it_image }}", new: "IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.group }}"},
+		{name: "a per-job image", old: "IMAGE: ${{ needs.integration-image.outputs.it_image }}", new: "IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.group }}"},
 		{name: "the toolchain image", old: "outputs.it_image }}", new: "outputs.toolchain_image }}"},
 		{name: "the toolchain ID", old: "outputs.it_id }}", new: "outputs.toolchain_id }}"},
 		{name: "load made conditional", old: "      - name: Load the integration image\n", new: "      - name: Load the integration image\n        if: ${{ env.CI_PUBLISH == 'true' }}\n"},
@@ -989,28 +1026,42 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "no push trigger", old: "  push:\n    branches: [main]\n", new: ""},
 		{name: "no pull_request trigger", old: "  pull_request:\n    types: [opened, synchronize, reopened]\n", new: ""},
 		{name: "want grew", want: []string{"audit", "cluster-verification", "clustering", "key-value", "sql", "watch"}},
-		// #1749: the one-leg cluster job.
+		// #1749: the cluster job, one leg per cluster suite.
 		{name: "cluster job missing", old: "  integration-cluster:\n", new: "  integration-other:\n"},
 		{name: "a feature in a job and the cluster job", old: "features: audit sql\n", new: "features: audit sql clustering\n"},
-		{name: "a feature twice in the cluster job", old: "IT_FEATURES: clustering", new: "IT_FEATURES: clustering clustering"},
-		{name: "an empty cluster list", old: "      IT_FEATURES: clustering cluster-verification\n", new: ""},
+		{name: "a feature twice in the cluster job", old: "            features: cluster-verification\n", new: "            features: cluster-verification clustering\n"},
+		{name: "a cluster feature in two legs", old: "          - group: cluster-verification\n            features: cluster-verification\n",
+			new:  "          - group: cluster-verification\n            features: cluster-verification\n          - group: cluster-both\n            features: clustering cluster-verification\n",
+			text: []string{"integration-cluster lists clustering twice"}},
+		{name: "a cluster leg named for the other suite", old: "- group: cluster-verification\n", new: "- group: clustering\n",
+			text: []string{"integration-cluster's entry clustering runs only cluster-verification"}},
+		{name: "an empty cluster list", old: "      IT_FEATURES: ${{ matrix.features }}\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering", new: "    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering"},
+		{name: "a cluster list not the leg's", old: "      IT_FEATURES: ${{ matrix.features }}\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering", new: "      IT_FEATURES: clustering cluster-verification\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n          - group: clustering",
+			text: []string{"integration-cluster's IT_FEATURES is \"clustering cluster-verification\""}},
 		// #1752: the cluster job runs exactly the cluster features.
 		{name: "a cluster feature swapped for a job feature",
 			old: "- group: key-value\n            features: key-value\n", new: "- group: cluster-verification\n            features: cluster-verification\n",
-			then: [2]string{"IT_FEATURES: clustering cluster-verification", "IT_FEATURES: clustering key-value"},
+			then: [2]string{"            features: clustering\n          - group: cluster-verification\n            features: cluster-verification\n", "            features: clustering\n          - group: key-value\n            features: key-value\n"},
 			text: []string{
 				"integration-cluster runs key-value, which is not a cluster feature (want exactly clustering cluster-verification); fix: move it to an entry of integration-features",
-				"integration-cluster does not run the cluster feature cluster-verification; fix: add it to integration-cluster's IT_FEATURES and delete it from its entry of integration-features",
+				"integration-cluster does not run the cluster feature cluster-verification; fix: add an entry for it to integration-cluster's matrix and delete it from its entry of integration-features",
 			}},
-		{name: "a cluster feature dropped", old: "IT_FEATURES: clustering cluster-verification", new: "IT_FEATURES: clustering",
+		{name: "a cluster feature dropped", old: "          - group: cluster-verification\n            features: cluster-verification\n    steps:", new: "    steps:",
 			text: []string{"integration-cluster does not run the cluster feature cluster-verification"}},
-		{name: "a cluster list that is an expression", old: "IT_FEATURES: clustering", new: "IT_FEATURES: ${{ vars.CLUSTER }}"},
-		{name: "cluster job in the full tier", old: "    name: Integration (cluster)\n    if: ", new: "    name: Integration (cluster)\n    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && "},
-		{name: "cluster job sharded", old: "      IT_FEATURES: clustering cluster-verification\n    steps:", new: "      IT_FEATURES: clustering cluster-verification\n    strategy:\n      matrix:\n        include:\n          - shard: c\n    steps:"},
-		{name: "cluster project shared with a job", old: "github.run_attempt }}-cluster", new: "github.run_attempt }}"},
+		{name: "a cluster entry that is an expression", old: "            features: clustering\n", new: "            features: ${{ vars.CLUSTER }}\n",
+			text: []string{"integration-cluster's matrix entry features"}},
+		{name: "a cluster entry named for another feature", old: "- group: cluster-verification\n", new: "- group: verify\n",
+			text: []string{"integration-cluster's entry verify runs only cluster-verification"}},
+		{name: "cluster job in the full tier", old: "    name: Integration (cluster) [${{ matrix.group }}]\n    if: ", new: "    name: Integration (cluster) [${{ matrix.group }}]\n    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && "},
+		{name: "cluster job with a matrix axis", old: "        include:\n          - group: clustering", new: "        shard: [a, b]\n        include:\n          - group: clustering",
+			text: []string{"integration-cluster's matrix is not one include: list"}},
+		{name: "cluster job fail-fast", old: "      fail-fast: false\n      matrix:\n        include:\n          - group: clustering", new: "      matrix:\n        include:\n          - group: clustering",
+			text: []string{"integration-cluster does not set fail-fast: false"}},
+		{name: "cluster project shared with a job", old: "github.run_attempt }}-cluster-${{ matrix.group }}", new: "github.run_attempt }}-${{ matrix.group }}"},
+		{name: "cluster project shared by its legs", old: "github.run_attempt }}-cluster-${{ matrix.group }}", new: "github.run_attempt }}-cluster"},
 		{name: "cluster job without a limit", old: "    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster", new: "    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster"},
-		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster)\n        if: always()\n", new: "      - name: Tear down (cluster)\n"},
-		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster)\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster)\n        run: make integration-test-features IT_FEATURES=\"clustering\""},
+		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster ${{ matrix.group }})\n        if: always()\n", new: "      - name: Tear down (cluster ${{ matrix.group }})\n"},
+		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"clustering\""},
 		{name: "cluster job without the image", old: "          name: it-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)", new: "          name: toolchain-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)"},
 		// #2228: every Integration job runs GitHub-hosted, and a LAN pull
 		// skips a hosted runner.
@@ -1027,9 +1078,9 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "standalone on the pool selection", old: "  integration-cluster:\n", new: "  integration-standalone:\n    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n  integration-cluster:\n",
 			text: []string{"integration-standalone has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\""}},
 		{name: "a LAN pull on a hosted leg", old: "      - name: Download the integration image\n",
-			new: "      - name: Pull the integration image from the LAN CI registry\n        id: pull_it\n        if: ${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\n        run: |\n          " +
+			new: "      - name: Pull the integration image from the LAN CI registry\n        id: pull_it\n        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\n        run: |\n          " +
 				strings.ReplaceAll(lanPullRunFor(imageFamilies["it"]), "\n", "\n          ") + "\n      - name: Download the integration image\n",
-			text: []string{"integration-features's LAN CI registry pull runs under if: \"${{ needs.docker-build.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\"; want it to carry runner.environment != 'github-hosted' (#2228)"}},
+			text: []string{"integration-features's LAN CI registry pull runs under if: \"${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\"; want it to carry runner.environment != 'github-hosted' (#2228)"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

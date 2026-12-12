@@ -65,6 +65,9 @@ type kvTenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see SetTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 
 	// undoNode is this node's identity in its undo cleanup acknowledgements;
 	// see SetUndoCleanupRoster.

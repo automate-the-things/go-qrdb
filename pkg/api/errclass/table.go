@@ -52,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/rowlock"
@@ -700,6 +701,12 @@ var placementRules = []rule{
 	// uses: the request is well formed and conflicts with the node's release,
 	// which the operator resolves by upgrading it (go-qrdb#482).
 	as(&featuregate.UnsupportedReplicaError{}, FailedPrecondition),
+	// A system-shard candidate with no live advertisement: the operator enrols the node first.
+	as(&featuregate.UnannouncedCandidateError{}, FailedPrecondition),
+	// A peer runs a release that is not adjacent to this node's (SPEC row
+	// rolling-upgrades): the request is well formed and the operator
+	// resolves it by running an adjacent release.
+	as(&release.GapError{}, FailedPrecondition),
 	// A promote names a replica that is not a committed observer: absent,
 	// already a voter, or a witness.
 	as(&service.MemberNotObserverError{}, FailedPrecondition),
@@ -985,6 +992,7 @@ var identityRules = []rule{
 	// RoleNotFoundError, so it must precede that row.
 	as(&role.ReferenceError{}, InvalidArgument),
 	as(&role.NotAssignableError{}, InvalidArgument),
+	as(&role.TenantAgentScopeError{}, InvalidArgument),
 	// The role exists but its delete has begun: it can no longer be granted.
 	as(&role.RoleDeletingError{}, InvalidArgument),
 	// A role-assignment write named a role and the node has no role service
@@ -998,11 +1006,16 @@ var identityRules = []rule{
 	as(&role.RoleNotFoundError{}, NotFound),
 	as(&role.RoleNameExistsError{}, AlreadyExists),
 	as(&role.RoleIDExistsError{}, AlreadyExists),
+	// A built-in name held by a role with another id: the tenant is not in
+	// a state the reconcile can converge until an operator renames or
+	// deletes that role.
+	as(&role.BuiltInRoleIDConflictError{}, FailedPrecondition),
 	// Reserved whether or not anything holds it: malformed, not a collision.
 	as(&role.ReservedRoleNameError{}, InvalidArgument),
 	as(&role.SystemRoleImmutableError{}, PermissionDenied),
 	// A grantor may grant only permissions it holds (go-qrdb#1278).
 	as(&role.GrantExceedsHolderError{}, PermissionDenied),
+	as(&role.TenantAgentBuiltInRoleError{}, PermissionDenied),
 	as(&role.ValidationError{}, InvalidArgument),
 	// IAM groups map like their role equivalents.
 	as(&group.GroupNotFoundError{}, NotFound),

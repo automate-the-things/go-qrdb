@@ -212,6 +212,11 @@ export interface MockState {
    */
   databaseShamirCustody?: boolean;
   /**
+   * AdminBinding.Capabilities' `etcd`: whether the binary has the etcd v3
+   * protocol compiled in. Defaults to true.
+   */
+  capabilitiesEtcd?: boolean;
+  /**
    * When each database barrier was first initialized, keyed by database: a
    * passphrase barrier at its create, a Shamir barrier when its custody is
    * initialized. A database absent here has never been initialized, and
@@ -275,6 +280,30 @@ export interface MockState {
    * answers 501 when called with one of them.
    */
   noRevisionDatabases?: string[];
+  /**
+   * RoleBinding.Reconcile's report, in the Go binding's snake_case JSON
+   * (transport.ReconcileRolesResponse). Unset reports agreement: the
+   * requested tenant ("default" when none) with no changed role.
+   */
+  roleReconcileReport?: {
+    tenant_id: string;
+    roles?: { role_id: string; name: string; created: boolean; added?: string[]; removed?: string[] }[];
+  };
+  /**
+   * RoleBinding.ReconcileAllTenants's report
+   * (transport.ReconcileAllTenantsRolesResponse). Unset reports one tenant,
+   * "system", in agreement.
+   */
+  roleReconcileAllReport?: {
+    tenants?: MockState["roleReconcileReport"][];
+    skipped?: { tenant_id: string; reason: string; detail?: string }[];
+    failed?: { tenant_id: string; error: string }[];
+  };
+  /**
+   * Every reconcile call the mock received, in order: "Reconcile:<tenant>"
+   * (empty tenant = the caller's own) or "ReconcileAllTenants".
+   */
+  roleReconcileCalls?: string[];
   /**
    * The tenant the session's user belongs to. UserBinding.List with no
    * tenant lists it, as pkg/user ListUsers lists the caller's effective
@@ -1602,9 +1631,11 @@ let authFactorSetVersion = 0;
             maybeReject("AdminBinding.Capabilities");
             // The Go binding returns *transport.CapabilitiesResponse: one
             // boolean per feature, keyed by its JSON tag.
-            const raft = getState().serverMode === "raft";
+            const caps = getState();
+            const raft = caps.serverMode === "raft";
             return {
               mode: raft ? "raft" : "standalone",
+              etcd: caps.capabilitiesEtcd ?? true,
               kv: true,
               mvcc: true,
               transaction: true,
@@ -2632,9 +2663,54 @@ let authFactorSetVersion = 0;
             if (!user) throw new Error(`user "${userId}" not found`);
             user.roleIds = (user.roleIds ?? []).filter((id) => id !== roleId);
           },
+          // Authorize mirrors cmd/qrdb/bindings_authorize.go: without an
+          // identity the Go RBAC client refuses (InvalidIdentityError); an
+          // identity holding the "admin" role is allowed; any other is
+          // denied with the server's reason. A refused question (403) is
+          // simulated with injectError("RoleBinding.Authorize", ...).
+          Authorize: async (req: {
+            identity?: { subject: string; tenant_id: string; roles?: string[] };
+            resource: string;
+            action: string;
+          }) => {
+            maybeReject("RoleBinding.Authorize");
+            await maybeHold("RoleBinding.Authorize");
+            const id = req.identity;
+            if (!id || !id.subject || !id.tenant_id) {
+              throw "transport: invalid identity: subject and tenant are required";
+            }
+            if ((id.roles ?? []).includes("admin")) {
+              return { allowed: true };
+            }
+            return {
+              allowed: false,
+              reason: `unauthorized: ${id.subject} has no grant for ${req.resource}:${req.action}`,
+            };
+          },
           ListPermissions: async () => {
             maybeReject("RoleBinding.ListPermissions");
             return { categories: [] };
+          },
+          // The server decides what changed; the mock answers the report a
+          // test seeds (roleReconcileReport), agreement when none.
+          Reconcile: async (req?: { tenant_id?: string }) => {
+            const state = getState();
+            state.roleReconcileCalls = [
+              ...(state.roleReconcileCalls ?? []),
+              `Reconcile:${req?.tenant_id ?? ""}`,
+            ];
+            maybeReject("RoleBinding.Reconcile");
+            const seeded = state.roleReconcileReport;
+            if (seeded) return JSON.parse(JSON.stringify(seeded));
+            return { tenant_id: req?.tenant_id || "default" };
+          },
+          ReconcileAllTenants: async () => {
+            const state = getState();
+            state.roleReconcileCalls = [...(state.roleReconcileCalls ?? []), "ReconcileAllTenants"];
+            maybeReject("RoleBinding.ReconcileAllTenants");
+            const seeded = state.roleReconcileAllReport;
+            if (seeded) return JSON.parse(JSON.stringify(seeded));
+            return { tenants: [{ tenant_id: "system" }] };
           },
           ListOwnPermissions: async () => {
             maybeReject("RoleBinding.ListOwnPermissions");
@@ -3125,11 +3201,21 @@ let authFactorSetVersion = 0;
           Create: async (req: {
             name: string;
             backend: string;
-            protocol?: { mysql: boolean; postgresql: boolean };
+            protocol?: {
+              mysql: boolean;
+              postgresql: boolean;
+              etcd?: { enabled: boolean; listenAddr: string; advertiseClientUrls?: string[] };
+            };
             barrier?: { enabled: boolean; mode?: string; secret?: string; sharesRequired?: number; sharesTotal?: number };
           }) => {
             maybeReject("DatabaseBinding.Create");
             const s = getState();
+            // Mirrors ResolveBinding: the etcd protocol needs the raft backend.
+            if (req.protocol?.etcd?.enabled === true && req.backend !== "raft") {
+              throw new Error(
+                `database: the etcd protocol on database "${req.name}" requires backend "raft", not "${req.backend || "pebble"}"`,
+              );
+            }
             const db: Record<string, unknown> = {
               name: req.name,
               backend: req.backend || "pebble",
