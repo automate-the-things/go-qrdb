@@ -515,8 +515,9 @@ export function adminViewAllowed(profileId: string, view: string): boolean {
 /**
  * Admin views a delegated role may be granted on its own, without the
  * topology or the tenant list: the probe ids of {@link adminViewProbes} minus
- * dashboard, seal-manager and databases, whose read routes a plain user may
- * reach.
+ * dashboard, seal-manager, databases and tenant-keys, whose read routes a
+ * plain user may reach (the built-in operator role holds dek:status for its
+ * rotation runs, so the keyring status answers a plain operator).
  */
 const DELEGATED_ADMIN_VIEWS: readonly string[] = [
     'cluster',
@@ -528,7 +529,6 @@ const DELEGATED_ADMIN_VIEWS: readonly string[] = [
     'volume-pools',
     'certificates',
     'credentials',
-    'tenant-keys',
     'backups',
     'audit-log',
     'embeddings',
