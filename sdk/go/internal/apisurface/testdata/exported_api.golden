@@ -616,6 +616,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Binder	field github.c
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.CA	field github.com/jeremyhahn/go-qrdb/pkg/firstboot.CertProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.HomeLeader	field github.com/jeremyhahn/go-qrdb/pkg/bootstrap.HomeLeader
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Homes	field github.com/jeremyhahn/go-qrdb/pkg/bootstrap.HomeEnsurer
+github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.HostClosed	field func(error) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Logger	field *log/slog.Logger
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Now	field func() time.Time
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.PendingAdminSigner	field github.com/jeremyhahn/go-qrdb/pkg/firstboot.CertSigner
@@ -3774,6 +3775,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NoLeaderError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.NoLeaderError.ShardID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser	type = github.com/jeremyhahn/go-qrdb/pkg/cluster.Advertiser
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.CloseContext	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Deregister	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.KeepAlive	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Register	method (*T)(ctx context.Context) error
@@ -6859,6 +6861,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.ReplicatedAudit	field 
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Role	field github.com/jeremyhahn/go-qrdb/pkg/role.RoleServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.SOPINs	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/firstboot.SOPINSetter
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Stop	method (*T)(_ context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.StopWork	method (*T)()
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.StoreResolver	field github.com/jeremyhahn/go-qrdb/pkg/tenant.StoreResolver
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Tenant	field github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.TenantHomes	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/tenant.HomeStoreSource
