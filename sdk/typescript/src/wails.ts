@@ -181,6 +181,8 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
     ReconcileRolesResponse,
     ReconcileAllTenantsRolesResponse,
@@ -1458,6 +1460,9 @@ export class WailsClient implements Client {
             },
             unassign: async (userId: string, roleId: string): Promise<void> => {
                 await b.Unassign(userId, roleId);
+            },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                return b.Authorize(req) as Promise<AuthorizeDecision>;
             },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;

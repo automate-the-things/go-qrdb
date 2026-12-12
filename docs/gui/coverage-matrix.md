@@ -14,7 +14,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | Admin | `drain` | views/cluster/MembersSection.svelte (behind a ConfirmDialog) | admin-cluster.spec.ts admin-views.spec.ts | *verified* |
 | Admin | `getTopology` | stores/connection-manager.svelte.ts views/cluster/TopologyPage.svelte  | admin-topology.spec.ts real-backend/rebalance-real.spec.ts  |  |
 | Admin | `health` | homeData.ts (in views/home)  | setup-wizard.spec.ts admin-views.spec.ts  |  |
-| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop reads AdminBinding.Metrics) | admin-metrics.spec.ts (web and desktop) dom/metrics-roundtrip.spec.ts, sdk wails-metrics-contract.test.ts | *verified* |
+| Admin | `metrics` | views/ops/MetricsPage.svelte (#/ops/metrics: filter, a chart per family over 5 min / 15 min / 1 h, ?sheet=<family>; desktop reads AdminBinding.Metrics) | admin-metrics.spec.ts (web and mocked desktop) dom/metrics-roundtrip.spec.ts desktop/metrics.spec.ts (real desktop tier: `wails dev` on :34115, embedded pebble server, `make test-e2e-desktop`), sdk wails-metrics-contract.test.ts | *verified* |
 | Admin | `listJoinRequests` | homeData.ts (in views/home) (Home "Needs your action") views/cluster/JoinSection.svelte (raft only; desktop binding not implemented, the section says so) | admin-cluster.spec.ts sdk rest-contract.test.ts | *verified* |
 | Admin | `approveJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>) | sdk rest-contract.test.ts | REST only: the mocked tier is desktop, which has no join-request binding |
 | Admin | `rejectJoinRequest` | views/cluster/JoinSection.svelte (?sheet=join-<id>, behind a ConfirmDialog) | sdk rest-contract.test.ts | REST only, as above |
@@ -77,7 +77,7 @@ The UI reaches the backend only through the TypeScript SDK (`@qrdb/sdk`, `sdk/ty
 | UserAuthFactor | `rotate` | views/admin/AuthFactorsPage.svelte (?sheet=factor-<id>) | dom/auth-factors-roundtrip.spec.ts sdk user-auth-factors-contract.test.ts | *verified* |
 | Role | `listOwnPermissions` | views/user/MyPermissions.svelte (#/me/permissions, rail group "You", open to every authenticated user; REST `GET /permissions/own`, desktop `RoleBinding.ListOwnPermissions`) | my-permissions.spec.ts sdk own-permissions-contract.test.ts | *verified* |
 
-Rows: 68 operations, 57 *verified*, 7 by name match only (`capabilities`, `getTopology`, `health`, and the four KV rows from #1880), 2 REST only (`approveJoinRequest`, `rejectJoinRequest`: proved by the SDK contract test, since the mocked tier's desktop binding has no join-request call), 1 database row (`updateEtcd` gap none).
+The row counts by status are not stored here: `make gui-coverage-counts` computes them from this table.
 
 ## No API
 
