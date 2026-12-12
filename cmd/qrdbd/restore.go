@@ -180,6 +180,21 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 	// instead means a backup that was NOT observed as plaintext here
 	// never reaches DecryptBackupShard with permission to treat one as
 	// plaintext, closing that TOCTOU window.
+	// The backup's carried tenant recovery keyrings (plan 1777 F18, part
+	// 3), read from its authenticated manifest; the tenant barrier
+	// registry installs them over the pool's stale records once it exists.
+	carried, err := bs.CarriedTenantKeyrings(ctx, f.restoreBackupID, f.restoreDecryptionKeyRef)
+	if err != nil {
+		return &RestoreBackupError{Phase: "read-tenant-keyrings", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
+	}
+	for _, k := range carried {
+		if k.AutoUnseal && len(k.Keyring) > 0 {
+			if f.carriedKeyrings == nil {
+				f.carriedKeyrings = make(map[string][]byte, len(carried))
+			}
+			f.carriedKeyrings[k.TenantID] = k.Keyring
+		}
+	}
 	data, err := bs.DecryptBackupShard(ctx, f.restoreBackupID, shardCfg.ShardID, f.restoreDecryptionKeyRef,
 		f.allowPlaintextRestore && info.Encryption == service.EncryptionNone)
 	if err != nil {

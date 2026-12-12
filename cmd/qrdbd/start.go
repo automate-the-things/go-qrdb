@@ -326,6 +326,11 @@ type startFlags struct {
 	// directory; go-qrdb security review, backup-encrypt-default #B4).
 	restoreDecryptionKeyRef string
 
+	// carriedKeyrings is the offline restore's carried tenant recovery
+	// keyrings by tenant (restoreShardFromBackup), handed to the tenant
+	// barrier registry before it re-attaches the volume tenants.
+	carriedKeyrings map[string][]byte
+
 	// allowPlaintextRestore is the operator's explicit opt-in to restore
 	// --restore-backup-id's backup when its OWN stored state is
 	// plaintext (BackupInfo.Encryption == "none"). Left false (the
@@ -2168,6 +2173,9 @@ func runStart(f *startFlags) (err error) {
 				credCoreSvc = sealSub.CredCoreSvc
 				barrierRegistry = sealSub.BarrierRegistry
 				pinBackend = sealSub.PINBackend
+			}
+			if barrierRegistry != nil && len(f.carriedKeyrings) > 0 {
+				barrierRegistry.SetCarriedRecoveryKeyrings(f.carriedKeyrings)
 			}
 			// nodeSeal is the node barrier as the background proposers see it
 			// (go-qrdb#662): while it is sealed the node's log cannot take an
