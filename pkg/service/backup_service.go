@@ -441,6 +441,9 @@ type BackupService struct {
 	// from (WithTenantBundleSigning).
 	bundleSigner *TenantBundleSigner
 	bundleTrust  [][]byte
+	// transfer is the tenant store ExportTenantBundle and
+	// ImportTenantBundle use (SetTenantTransferStore).
+	transfer tenantTransfer
 }
 
 // Compile-time interface assertion.

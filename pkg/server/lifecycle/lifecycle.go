@@ -1740,6 +1740,15 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		}
 	}
 
+	// Tenant export and import (BackupService.ExportTenantBundle /
+	// ImportTenantBundle) read and write through the node's database
+	// manager and tenant service; a node without a tenant service serves
+	// neither (TenantTransferNotConfiguredError).
+	if n.Tenant != nil {
+		store := service.NewTenantTransferStore(dbManager, n.Tenant)
+		service.SetTenantTransferStore(n.Backup, store, store)
+	}
+
 	return n, nil
 }
 
