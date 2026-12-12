@@ -118,7 +118,7 @@ func (n *Node) FirstBoot(ctx context.Context, deps firstboot.Dependencies) (*fir
 	if err := n.ensureIsolationFloor(ctx); err != nil {
 		return nil, err
 	}
-	users := n.UserService()
+	users := n.bootUserService()
 	// A presented admin certificate is read under the trust domain this
 	// node's authenticator pins, so first boot adopts only one a login here
 	// can use (go-qrdb#777).
@@ -171,7 +171,7 @@ func (n *Node) FirstBootWithCeremony(ctx context.Context, store firstboot.Pendin
 		return nil, err
 	}
 	policy := auth.MTLSBindingPolicy(n.bindingPolicy.Load())
-	users := n.UserService()
+	users := n.bootUserService()
 	// The node's strict posture always wins: a caller can never relax it.
 	deps.SeparationOfDuties = deps.SeparationOfDuties || n.StrictSeparation()
 	if err := n.checkStrictSeparationHolders(ctx, deps.SeparationOfDuties); err != nil {

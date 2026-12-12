@@ -20,13 +20,20 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/holderprofile"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
+
+// releaseChannelReplicaForwarding names the replica-forwarding channel in a
+// release gap refusal (release.GapError.Channel).
+const releaseChannelReplicaForwarding = "replica-forwarding"
 
 // authSourceMetadataKey / authSourceOnBehalf mark an identity that arrived as
 // a forwarded on-behalf assertion rather than from a credential presented on
@@ -107,13 +114,23 @@ func (m *AuthMiddleware) authenticateOnBehalf(ctx context.Context, w http.Respon
 		return ctx, nil, gerr
 	}
 
+	// Rolling-upgrades clause (2): the wire version rides in the signed
+	// assertion and an unspoken one is refused before the body is read. The
+	// assertion's signature is verified first, so the refusal names only
+	// versions this cluster peer signed; any other failure falls through to
+	// the full verification below and its opaque refusal.
+	assertionB64, sigB64 := r.Header.Get(forward.HeaderAssertion), r.Header.Get(forward.HeaderSignature)
+	if wireV, relV, ok := forward.SignedVersions(assertionB64, sigB64, chains[0][0]); ok && !forward.SpeaksWireVersion(wireV) {
+		return ctx, nil, forwardWireRefusal(wireV, relV, "")
+	}
+
 	body, err := drainAndRestoreBody(w, r, forward.MaxBodyBytes)
 	if err != nil {
 		return ctx, nil, &auth.AuthError{Code: "unauthorized", Message: "cannot read request body for on-behalf binding"}
 	}
 
 	return m.authenticateOnBehalfBinding(ctx, chains[0][0],
-		r.Header.Get(forward.HeaderAssertion), r.Header.Get(forward.HeaderSignature),
+		assertionB64, sigB64,
 		forward.HTTPBinding(r.Method, r.URL.RequestURI(), body))
 }
 
@@ -191,6 +208,32 @@ func (m *AuthMiddleware) authenticateOnBehalfBinding(ctx context.Context, peerCe
 		return ctx, nil, &auth.AuthError{Code: "unauthorized", Message: "on-behalf assertion rejected"}
 	}
 
+	// Rolling-upgrades clauses (2) and (3) on the replica-forwarding channel:
+	// the forwarder negotiates its wire version inside the signed assertion
+	// (REST, gRPC and MCP listeners negotiate h2 / http/1.1 by ALPN, so the
+	// handshake cannot carry it). A wire version this node does not speak,
+	// or none, is refused with the same typed wire-version refusal key
+	// delivery returns, before the release check and before any handler:
+	// the two releases may be adjacent while the channel shares no wire
+	// version. Like the release check, it runs only after the signature,
+	// binding, peer and node-id checks passed.
+	if !forward.SpeaksWireVersion(assertion.WireVersion) {
+		return ctx, nil, forwardWireRefusal(assertion.WireVersion, assertion.ReleaseVersion, assertion.ForwarderNodeID)
+	}
+
+	// The forwarder announced its release inside the signed assertion, and a
+	// release that is not adjacent to this node's is refused with the typed
+	// gap rather than served. This runs only after the signature, binding,
+	// peer and node-id checks all passed, so naming both releases is no
+	// reconnaissance oracle.
+	if err := release.Check(releaseChannelReplicaForwarding, assertion.ReleaseVersion); err != nil {
+		slog.Warn("auth/middleware: refused a forward across a release gap",
+			"local_release", release.Version(),
+			"peer_release", assertion.ReleaseVersion,
+			"forwarder_node_id", assertion.ForwarderNodeID)
+		return ctx, nil, err
+	}
+
 	// A caller that authenticated with a tenant-issued delegation is rebuilt
 	// from the delegation certificate itself, verified again on this node.
 	if assertion.Delegation != "" {
@@ -231,6 +274,26 @@ func (m *AuthMiddleware) authenticateOnBehalfBinding(ctx context.Context, peerCe
 	// would be inventing one; passing none says so, and the account's
 	// permitted-method policy is enforced where the ceremony actually ran.
 	return m.finalizeIdentity(ctx, identity, unknownMethod())
+}
+
+// forwardWireRefusal is the typed refusal of a forward whose signed
+// assertion names a wire version this node does not speak (or none): the
+// same *clusterkeys.WireVersionError key delivery returns, naming both
+// releases and the versions each side offered, logged once.
+func forwardWireRefusal(peerWire, peerRelease, forwarderNodeID string) *clusterkeys.WireVersionError {
+	werr := &clusterkeys.WireVersionError{
+		Channel: releaseChannelReplicaForwarding,
+		Local:   release.Version(),
+		Peer:    peerRelease,
+		Offered: append([]string(nil), forward.WireVersions...),
+	}
+	if peerWire != "" {
+		werr.PeerProtocols = []string{peerWire}
+	}
+	slog.Warn("auth/middleware: refused a forward with no common wire version",
+		"error", werr.Error(),
+		"forwarder_node_id", forwarderNodeID)
+	return werr
 }
 
 // verifiedPeerCertificate returns the connection's peer certificate leaf,

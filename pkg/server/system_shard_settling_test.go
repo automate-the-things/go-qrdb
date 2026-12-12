@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -54,6 +55,48 @@ func TestWhileSystemShardSettling(t *testing.T) {
 	cancel()
 	calls = 0
 	err = WhileSystemShardSettling(ctx, nil, "test read", func(context.Context) error { calls++; return nil })
+	if !errors.Is(err, context.Canceled) || calls != 0 {
+		t.Fatalf("err = %v after %d calls, want context.Canceled before any call", err, calls)
+	}
+}
+
+// TestWhileSystemShardSettlingWrites: a startup write retries a proposal
+// that timed out while the system shard formed, which the read-only wait
+// treats as final; any other error stays final, and a done ctx runs nothing.
+func TestWhileSystemShardSettlingWrites(t *testing.T) {
+	timedOut := fmt.Errorf("service: propose failed: %w", quicraft.ErrTimeout)
+	calls := 0
+	err := WhileSystemShardSettling(context.Background(), nil, "test write", func(context.Context) error { calls++; return timedOut })
+	if !errors.Is(err, quicraft.ErrTimeout) || calls != 1 {
+		t.Fatalf("read-only wait: err = %v after %d calls, want the timeout after 1", err, calls)
+	}
+
+	calls = 0
+	err = WhileSystemShardSettlingWrites(context.Background(), nil, "test write", func(context.Context) error {
+		calls++
+		switch calls {
+		case 1:
+			return timedOut
+		case 2:
+			return quicraft.ErrReadIndexNotReady
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("err = %v after %d calls, want nil after 3", err, calls)
+	}
+
+	boom := errors.New("boom")
+	calls = 0
+	err = WhileSystemShardSettlingWrites(context.Background(), nil, "test write", func(context.Context) error { calls++; return boom })
+	if !errors.Is(err, boom) || calls != 1 {
+		t.Fatalf("err = %v after %d calls, want boom after 1", err, calls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	err = WhileSystemShardSettlingWrites(ctx, nil, "test write", func(context.Context) error { calls++; return nil })
 	if !errors.Is(err, context.Canceled) || calls != 0 {
 		t.Fatalf("err = %v after %d calls, want context.Canceled before any call", err, calls)
 	}

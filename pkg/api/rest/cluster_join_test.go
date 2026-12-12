@@ -20,10 +20,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -106,8 +108,16 @@ func newTestJoinCSR(t *testing.T, nodeURI string) []byte {
 func postClusterJoin(srv *Server, req clusterenroll.JoinRequest) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(req)
 	rec := httptest.NewRecorder()
-	srv.dispatch(rec, httptest.NewRequest(http.MethodPost, clusterenroll.JoinHTTPPath, bytes.NewReader(body)))
+	srv.dispatch(rec, enrolRequest(bytes.NewReader(body)))
 	return rec
+}
+
+// enrolRequest is a join POST carrying body on a TLS connection that
+// negotiated the enrolment protocol, as a joiner's connection does.
+func enrolRequest(body io.Reader) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, clusterenroll.JoinHTTPPath, body)
+	r.TLS = &tls.ConnectionState{NegotiatedProtocol: clusterenroll.ProtocolV1}
+	return r
 }
 
 func TestClusterJoin_SignsAValidCSR(t *testing.T) {
@@ -166,6 +176,60 @@ func TestClusterJoin_WrongTokenRefused(t *testing.T) {
 	}
 }
 
+// getClusterJoinRelease is the joiner's release read on a TLS connection that
+// negotiated the enrolment protocol.
+func getClusterJoinRelease(srv *Server) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, clusterenroll.JoinReleaseHTTPPath, nil)
+	r.TLS = &tls.ConnectionState{NegotiatedProtocol: clusterenroll.ProtocolV1}
+	rec := httptest.NewRecorder()
+	srv.dispatch(rec, r)
+	return rec
+}
+
+// TestClusterJoinRelease_RateLimitedLikeTheJoinRoute: the unauthenticated
+// release read answers within the join route's burst, is refused 429 past
+// it, and is refused 429 for a source the join route locked out.
+func TestClusterJoinRelease_RateLimitedLikeTheJoinRoute(t *testing.T) {
+	provider, store := newTestClusterCAProvider(t)
+	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
+		WithClusterJoin(provider, store, clusterJoinTestTrustDomain))
+
+	// The join route's burst: every source gets it before the 429.
+	allowed := 0
+	for {
+		rec := getClusterJoinRelease(srv)
+		if rec.Code == http.StatusTooManyRequests {
+			break
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("release read %d: status %d: %s", allowed+1, rec.Code, rec.Body.String())
+		}
+		allowed++
+		if allowed > 100 {
+			t.Fatal("release read never refused: not rate-limited")
+		}
+	}
+	if allowed == 0 {
+		t.Fatal("first release read of a fresh source refused")
+	}
+
+	// A source locked out by bad join tokens reads nothing either.
+	t.Cleanup(clusterenroll.ResetJoinAttemptGuardForTest())
+	mintTestJoinToken(t, store, "member-1")
+	for i := 0; ; i++ {
+		rec := postClusterJoin(srv, clusterenroll.JoinRequest{Token: "wrong-token", CSRDER: newTestJoinCSR(t, "")})
+		if rec.Code == http.StatusTooManyRequests {
+			break
+		}
+		if i > 100 {
+			t.Fatal("bad join tokens never locked the source out")
+		}
+	}
+	if rec := getClusterJoinRelease(srv); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("release read from a locked-out source: status %d, want 429", rec.Code)
+	}
+}
+
 func TestClusterJoin_InvalidCSRRefused(t *testing.T) {
 	provider, store := newTestClusterCAProvider(t)
 	srv := NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0",
@@ -184,7 +248,7 @@ func TestClusterJoin_MalformedBody(t *testing.T) {
 		WithClusterJoin(provider, store, clusterJoinTestTrustDomain))
 
 	rec := httptest.NewRecorder()
-	srv.dispatch(rec, httptest.NewRequest(http.MethodPost, clusterenroll.JoinHTTPPath, bytes.NewReader([]byte("not json"))))
+	srv.dispatch(rec, enrolRequest(bytes.NewReader([]byte("not json"))))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
 	}

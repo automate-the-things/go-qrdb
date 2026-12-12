@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
@@ -699,7 +700,8 @@ func (s *Server) handleKVScan(w http.ResponseWriter, r *http.Request) {
 
 // membershipChangeStatus is the HTTP status for a failed membership change
 // (add, add-observer, promote, remove): the status pkg/api/errclass gives a
-// member-identity refusal, a feature-gate admission refusal or a transient
+// member-identity refusal, a feature-gate admission refusal, a release-gap
+// refusal or a transient
 // (Unavailable) Raft condition when the failure is one of those, else 500. Deliberately
 // narrower than a blanket mapHTTPError(err): a membership change reaches
 // go-quicraft directly, and errclass's Unclassified default (500) is the
@@ -712,6 +714,14 @@ func membershipChangeStatus(err error) int {
 	}
 	var ure *featuregate.UnsupportedReplicaError
 	if errors.As(err, &ure) {
+		return mapHTTPError(err)
+	}
+	var uce *featuregate.UnannouncedCandidateError
+	if errors.As(err, &uce) {
+		return mapHTTPError(err)
+	}
+	var gap *release.GapError
+	if errors.As(err, &gap) {
 		return mapHTTPError(err)
 	}
 	var noe *service.MemberNotObserverError
@@ -1088,6 +1098,10 @@ func (s *Server) forwardToLeader(w http.ResponseWriter, r *http.Request, adminUR
 	}
 	fwdReq.Header.Set(headerForwardedBy, forwardedBy)
 	fwdReq.Header.Set(headerForwardHops, strconv.Itoa(hops+1))
+	// The forward marker: this node's release and forwarding wire version,
+	// which the leader checks (forwardVersionGate) whether or not an
+	// on-behalf assertion follows -- with authentication disabled none does.
+	setForwardVersions(fwdReq.Header)
 
 	// Attach a signed on-behalf-of assertion carrying the ORIGINAL caller's
 	// identity so the leader re-authorizes as the caller rather than as this

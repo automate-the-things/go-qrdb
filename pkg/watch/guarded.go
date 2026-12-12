@@ -64,6 +64,15 @@ func (w *Guarded) forward(ended <-chan struct{}) {
 			if !ok {
 				return
 			}
+			// The end wins over an event that is ready with it: select picks
+			// among ready cases at random, and an event published after the
+			// end (a write after a seal or quarantine) must not be forwarded.
+			select {
+			case <-ended:
+				w.end()
+				return
+			default:
+			}
 			select {
 			case w.events <- resp:
 			case <-w.stop:

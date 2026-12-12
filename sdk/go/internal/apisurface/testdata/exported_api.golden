@@ -1014,6 +1014,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ClusterNode.Address	field string `json:"add
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterNode.Features	field []string `json:"features,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterNode.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterNode.NodeID	field uint64 `json:"node_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go.ClusterNode.ReleaseVersion	field string `json:"release_version,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Code	var func(err error) github.com/jeremyhahn/go-qrdb/pkg/errors.ErrorCode
 github.com/jeremyhahn/go-qrdb/sdk/go.Codec	type = github.com/jeremyhahn/go-qrdb/pkg/dao.Codec[E]
 github.com/jeremyhahn/go-qrdb/sdk/go.Codec.Marshal	method(entity E) ([]byte, error)
@@ -5928,7 +5929,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.ExplicitFilesError	type = git
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.ExplicitFilesError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.ExtractHostFromPeer	var func(peer string) string
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.FeatureAdvertiser	type = github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.FeatureAdvertiser
-github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.FeatureAdvertiser.AdvertiseJoiner	method(ctx context.Context, replicaID uint64, raftAddress string, features []string) error
+github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.FeatureAdvertiser.AdvertiseJoiner	method(ctx context.Context, replicaID uint64, raftAddress string, features []string, releaseVersion string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.FetchAnchor	var func(ctx context.Context, opts *github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.Options, logger *log/slog.Logger) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.FetchError	type = github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.FetchError
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.FetchError.Err	field error
@@ -5944,6 +5945,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinCSR	var func(ctx context.
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinCSRHTTP	var func(ctx context.Context, opts *github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.JoinHTTPClientOptions, csrDER []byte, nodeURI string) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions	type = github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.JoinClientOptions
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions.Features	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions.RecordActivated	field func(activated []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions.ReplicaID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions.ServerAddr	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions.ServerKey	field []byte
@@ -5952,6 +5954,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions.Timeout	fie
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinClientOptions.Token	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinHTTPClientOptions	type = github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.JoinHTTPClientOptions
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinHTTPClientOptions.Features	field []string
+github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinHTTPClientOptions.RecordActivated	field func(activated []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinHTTPClientOptions.ReplicaID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinHTTPClientOptions.SPKIPin	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.JoinHTTPClientOptions.ServerURL	field string
@@ -6340,6 +6343,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.IssuerVerifier	method (*T)() (git
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.KVService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.KVServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.MintDelegation	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/service.MintDelegationRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.IssuedDelegation, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.RebalanceService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.RebalanceServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Refusal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Server	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server.Server
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ServiceContext	method (*T)(ctx context.Context) (context.Context, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Services	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle.Node
@@ -7771,6 +7775,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.RelayError.Err	field 
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.RelayError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.RelayError.Op	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.RelayError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.ReleaseVersionVar	const untyped string = "github.com/jeremyhahn/go-qrdb/pkg/release.version"
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.RemoveBuilds	func() error
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.RepoRoot	func() (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.RepoRootError	type struct
@@ -7818,6 +7823,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithCertOrganization	
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithCertValidity	func(validity time.Duration) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.CertOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithClusterTrustDomain	func(trustDomain string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.CertOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithOutput	func(w io.Writer) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.DaemonOption
+github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithReleaseVersion	func(v string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.BuildOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithRepoRoot	func(root string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.BuildOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithSPIFFEID	func(trustDomain string, path string) github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.CertOption
 github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.WithServerAuth	func() github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness.CertOption
