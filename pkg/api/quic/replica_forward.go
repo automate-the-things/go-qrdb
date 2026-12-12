@@ -30,8 +30,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/forward"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 )
 
@@ -123,7 +125,7 @@ func NewFrameForwarder(cfg replicaforward.Config, nodeTLS *tls.Config) *FrameFor
 			RootCAs:              cfg.RootCAs,
 			Certificates:         nodeTLS.Certificates,
 			GetClientCertificate: nodeTLS.GetClientCertificate,
-			NextProtos:           []string{wire.ProtocolV3},
+			NextProtos:           wire.Protocols(),
 			MinVersion:           tls.VersionTLS13,
 		},
 		conns: map[string]*targetConn{},
@@ -164,8 +166,12 @@ func (f *FrameForwarder) Forward(ctx context.Context, caller *auth.Identity, met
 		body   []byte
 	)
 	send := func(ctx context.Context, t replicaforward.Target) (replicaforward.Result, error) {
-		stream, ok := f.stream(ctx, t.Endpoint)
-		if !ok {
+		stream, err := f.stream(ctx, t.Endpoint)
+		if err != nil {
+			var refused *clusterkeys.WireVersionError
+			if errors.As(err, &refused) {
+				return replicaforward.Result{}, refused
+			}
 			return replicaforward.Result{Outcome: replicaforward.Unreachable}, nil
 		}
 		if dl, ok := ctx.Deadline(); ok {
@@ -244,9 +250,9 @@ func (f *FrameForwarder) ForwardToLeader(ctx context.Context, caller *auth.Ident
 		return 0, nil, false
 	}
 
-	stream, ok := f.stream(fctx, endpoint)
-	if !ok {
-		slog.Warn("admin forwarding: could not connect to leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint)
+	stream, err := f.stream(fctx, endpoint)
+	if err != nil {
+		slog.Warn("admin forwarding: could not connect to leader", "leader_raft_addr", leaderAddr, "endpoint", endpoint, "error", err)
 		return 0, nil, false
 	}
 	if dl, ok := fctx.Deadline(); ok {
@@ -272,61 +278,109 @@ func (f *FrameForwarder) ForwardToLeader(ctx context.Context, caller *auth.Ident
 // stream opens a request stream to endpoint, dialing when there is no live
 // connection. It returns false when none could be opened: the request then
 // never left this node.
-func (f *FrameForwarder) stream(ctx context.Context, endpoint string) (*quicgo.Stream, bool) {
+func (f *FrameForwarder) stream(ctx context.Context, endpoint string) (*quicgo.Stream, error) {
 	if cc, ok := f.cached(endpoint); ok {
 		if s, err := cc.conn.OpenStreamSync(ctx); err == nil {
-			return s, true
+			return s, nil
 		}
 		f.drop(endpoint, cc)
 	}
-	cc, ok := f.dial(ctx, endpoint)
-	if !ok || !f.keep(endpoint, cc) {
-		return nil, false
+	cc, err := f.dial(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if !f.keep(endpoint, cc) {
+		return nil, errForwardUnreached
 	}
 	s, err := cc.conn.OpenStreamSync(ctx)
 	if err != nil {
 		f.drop(endpoint, cc)
-		return nil, false
+		return nil, err
 	}
-	return s, true
+	return s, nil
 }
 
 // dial opens a connection to endpoint, within the connection budget
 // (Config.ConnectTimeout) so a target that never answers the handshake leaves
 // time for the one retry. A handshake that fails, as a restarting or loaded
 // target's does, is made again on the reconnect schedule until one passes.
-func (f *FrameForwarder) dial(ctx context.Context, endpoint string) (*targetConn, bool) {
+func (f *FrameForwarder) dial(ctx context.Context, endpoint string) (*targetConn, error) {
 	connect := f.cfg.ConnectTimeout()
 	dctx, cancel := context.WithTimeout(ctx, connect)
 	defer cancel()
-	var cc *targetConn
+	var (
+		cc      *targetConn
+		refused *clusterkeys.WireVersionError
+	)
 	reached := replicaforward.Reconnect(dctx, connect, func() bool {
-		var ok bool
-		cc, ok = f.dialOnce(dctx, endpoint)
-		return ok
+		c, err := f.dialOnce(dctx, endpoint)
+		if errors.As(err, &refused) {
+			// No common wire version: another attempt meets the same
+			// alert, so stop retrying.
+			return true
+		}
+		cc = c
+		return err == nil
 	})
-	return cc, reached
+	if refused != nil {
+		return nil, refused
+	}
+	if !reached || cc == nil {
+		return nil, errForwardUnreached
+	}
+	return cc, nil
 }
+
+// errForwardUnreached reports that no QUIC connection to the target was
+// established within the connect timeout.
+var errForwardUnreached = errors.New("replica forwarding: target unreachable")
 
 // dialOnce makes one handshake with endpoint, over a socket of its own
 // connected to it.
-func (f *FrameForwarder) dialOnce(ctx context.Context, endpoint string) (*targetConn, bool) {
+func (f *FrameForwarder) dialOnce(ctx context.Context, endpoint string) (*targetConn, error) {
 	raddr, err := net.ResolveUDPAddr("udp", endpoint)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	udp, err := net.DialUDP("udp", nil, raddr)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	tr := &quicgo.Transport{Conn: connectedPacketConn{udp: udp}}
 	conn, err := tr.Dial(ctx, raddr, f.clientTLS, &quicgo.Config{MaxIdleTimeout: 30 * time.Second, KeepAlivePeriod: forwardKeepAlive})
 	if err != nil {
 		_ = tr.Close()
 		_ = udp.Close()
-		return nil, false
+		if refused := alpnRefusal(err, f.clientTLS.NextProtos); refused != nil {
+			slog.Warn("replica forwarding: peer refused every QUIC wire version this node offers",
+				"endpoint", endpoint, "error", refused.Error())
+			return nil, refused
+		}
+		return nil, err
 	}
-	return &targetConn{conn: conn, tr: tr, udp: udp}, true
+	return &targetConn{conn: conn, tr: tr, udp: udp}, nil
+}
+
+// quicNoApplicationProtocol is the QUIC transport error a TLS
+// no_application_protocol alert (120) becomes: 0x100 + 120 (RFC 9001
+// section 4.8).
+const quicNoApplicationProtocol = quicgo.TransportErrorCode(0x100 + 120)
+
+// alpnRefusal maps a handshake that the peer ended with the
+// no_application_protocol alert to the typed wire-version refusal (SPEC row
+// rolling-upgrades clause (3)), channel "quic", naming the identifiers this
+// node offered and its release. The alert names neither the peer's
+// identifiers nor its release, so both stay empty. Any other error is nil.
+func alpnRefusal(err error, offered []string) *clusterkeys.WireVersionError {
+	var te *quicgo.TransportError
+	if !errors.As(err, &te) || te.ErrorCode != quicNoApplicationProtocol {
+		return nil
+	}
+	return &clusterkeys.WireVersionError{
+		Channel: "quic",
+		Local:   release.Version(),
+		Offered: append([]string(nil), offered...),
+	}
 }
 
 // cached returns the live connection to endpoint.

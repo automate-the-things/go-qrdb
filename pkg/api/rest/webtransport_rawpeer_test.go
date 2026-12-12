@@ -154,7 +154,17 @@ func (p *wtRawPeer) sessionID() uint64 { return uint64(p.connect.StreamID()) }
 // writeCapsule writes a capsule of type typ and body on the CONNECT stream.
 func (p *wtRawPeer) writeCapsule(typ uint64, body []byte) {
 	p.t.Helper()
-	p.writeConnect(append(quicvarint.Append(quicvarint.Append(nil, typ), uint64(len(body))), body...))
+	if err := p.tryWriteCapsule(typ, body); err != nil {
+		p.t.Fatalf("write on the CONNECT stream: %v", err)
+	}
+}
+
+// tryWriteCapsule writes a capsule of type typ and body on the CONNECT
+// stream and returns the write's error, for a test where the server may
+// end the session before the write.
+func (p *wtRawPeer) tryWriteCapsule(typ uint64, body []byte) error {
+	_, err := p.connect.Write(append(quicvarint.Append(quicvarint.Append(nil, typ), uint64(len(body))), body...))
+	return err
 }
 
 // writeConnect writes raw bytes on the CONNECT stream.

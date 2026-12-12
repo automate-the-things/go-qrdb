@@ -997,6 +997,13 @@ service QRDBService {
         option (qrdb.v1.permission) = "identity:public";
     }
 
+    // Register is PUBLIC: a caller with no account asks for one in an open
+    // tenant. RegistrationService enforces the tenant's registration mode;
+    // an invite_only, unknown or inactive tenant refuses with one error.
+    rpc Register(RegisterRequest) returns (RegisterResponse) {
+        option (qrdb.v1.permission) = "identity:public";
+    }
+
     // -----------------------------------------------------------------------
     // Collection operations
     // -----------------------------------------------------------------------
@@ -1314,6 +1321,19 @@ service QRDBService {
     // TenantUpdateEntitlements sets the feature entitlements for a tenant.
     rpc TenantUpdateEntitlements(TenantUpdateEntitlementsRequest) returns (TenantResponse) {
         option (qrdb.v1.permission) = "tenants:set_entitlements";
+    }
+
+    // TenantSetRegistration sets a tenant's account registration mode:
+    // invite_only, open, or inherit (follow auth.registration_mode). A
+    // tenant Admin may set its own tenant; the system tenant is never open.
+    rpc TenantSetRegistration(TenantSetRegistrationRequest) returns (TenantRegistrationResponse) {
+        option (qrdb.v1.permission) = "tenants:set_registration";
+    }
+
+    // TenantGetRegistration reports a tenant's own registration mode and
+    // the effective mode Register enforces.
+    rpc TenantGetRegistration(TenantGetRegistrationRequest) returns (TenantRegistrationResponse) {
+        option (qrdb.v1.permission) = "tenants:read";
     }
 
     // TenantListDeleted pages through retired tenant ids with their deletion
@@ -5534,6 +5554,50 @@ message TenantUpdateQuotasRequest {
 message TenantUpdateEntitlementsRequest {
     string             id           = 1;
     TenantEntitlements entitlements = 2;
+}
+
+// TenantSetRegistrationRequest sets a tenant's account registration mode.
+message TenantSetRegistrationRequest {
+    string id   = 1;
+    // mode is invite_only, open, or inherit.
+    string mode = 2;
+}
+
+// TenantGetRegistrationRequest names the tenant whose registration mode
+// is read.
+message TenantGetRegistrationRequest {
+    string id = 1;
+}
+
+// TenantRegistrationResponse is a tenant's registration setting.
+message TenantRegistrationResponse {
+    string tenant_id = 1;
+    // mode is the tenant's own value: invite_only, open, or inherit.
+    string mode      = 2;
+    // effective is the mode Register enforces: invite_only or open.
+    string effective = 3;
+}
+
+// RegisterRequest asks for a new account in an open tenant. It carries no
+// role or permission: the account gets the tenant's built-in user role.
+message RegisterRequest {
+    string tenant_id = 1;
+    string username  = 2;
+    string email     = 3;
+    string name      = 4;
+    string csr_pem   = 5;
+    string cert_pem  = 6;
+    string chain_pem = 7;
+}
+
+// RegisterResponse is the new account. certificate is unset when pending.
+message RegisterResponse {
+    uint64 user_id   = 1;
+    string username  = 2;
+    string tenant_id = 3;
+    // pending: a RegistrationGate held the account; no credential is bound.
+    bool pending     = 4;
+    EnrolledCertResponse certificate = 5;
 }
 
 // ===========================================================================

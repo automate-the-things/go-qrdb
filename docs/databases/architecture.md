@@ -78,8 +78,13 @@ Supporting facts:
   so: the data plane for a dedicated-raft database is the tenant's Raft shard,
   reached through the request resolver, not through the store the manager
   opened.
-- `backend: objstore` is accepted by validation and **refused by
-  `openStorage`** with `database.InvalidBackendError`.
+- `backend: objstore` opens through the node's `database.ObjstoreOpener`
+  (`lifecycle.DatabaseObjstoreOpener`): the Pebble engine over the node's
+  bucket under the prefix `db-<instance>`, its WAL and manifest in the
+  database's data directory. It is served on the same path as `pebble` and
+  `file`. A prefix- or barrier-isolated tenant, the system tenant included,
+  may create one; a volume- or raft-isolated tenant is refused
+  (`database.BackendIsolationConflictError`).
 - `backend: raft` on a **prefix or barrier** tenant is metered as a Raft group
   and gets a replicated placement record, yet `resolve` routes on the tenant's
   isolation mode, so the database's data is served from the shared system shard.
