@@ -6812,6 +6812,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.SignedInitTTL	field t
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StateMachineFactory	field github.com/jeremyhahn/go-quicraft/pkg/sm.CreateFunc
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StoreBackendUnproven	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StrategyRegistry	field github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyRegistry
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.TenantBundleSigningKey	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.TenantBundleTrust	field []string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.TimeSeries	field github.com/jeremyhahn/go-qrdb/pkg/config.TimeSeriesConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.TrustAnchors	field github.com/jeremyhahn/go-qrdb/pkg/trustanchor.Registry
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.WatchHub	field *github.com/jeremyhahn/go-qrdb/pkg/watch.Hub

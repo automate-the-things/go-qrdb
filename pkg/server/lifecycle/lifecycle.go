@@ -517,6 +517,19 @@ type Infra struct {
 	// KeyDir at all.
 	KeyDir string
 
+	// TenantBundleSigningKey names the key file, a bare file name inside
+	// KeyDir, holding this deployment's tenant bundle signing key
+	// (service.LoadTenantBundleSigning): every tenant export is signed
+	// with it. Empty refuses every tenant export
+	// (TenantExportSigningKeyRequiredError). The key never leaves this
+	// deployment; bundles carry only its public key.
+	TenantBundleSigningKey string
+
+	// TenantBundleTrust names the key files, bare file names inside
+	// KeyDir, holding the tenant bundle signers' public keys this
+	// deployment imports from. Empty refuses every tenant import.
+	TenantBundleTrust []string
+
 	// DEKKeyDir is KeyDir's counterpart for the tenant DEK keyring's own
 	// "software" provider instance (dek.WithKeyDir) -- a distinct
 	// directory from KeyDir because the keyring's key references default
@@ -1054,6 +1067,11 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		service.WithAuditLogger(infra.AuditLogger),
 		service.WithAuditFailurePolicy(infra.AuditFailurePolicy),
 	)
+	bundleSigner, bundleTrust, err := service.LoadTenantBundleSigning(infra.KeyDir, infra.TenantBundleSigningKey, infra.TenantBundleTrust)
+	if err != nil {
+		return nil, &BackupServiceError{Err: err}
+	}
+	backupOpts = append(backupOpts, service.WithTenantBundleSigning(bundleSigner, bundleTrust))
 	backupSvc, err := service.NewBackupService(service.NewHostShardSnapshotProvider(infra.Host), backupOpts...)
 	if err != nil {
 		return nil, &BackupServiceError{Err: err}
