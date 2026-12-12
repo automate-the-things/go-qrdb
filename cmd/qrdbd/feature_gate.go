@@ -46,7 +46,13 @@ import (
 // self-advertisement is ever attempted, so a node on such a state machine
 // boots and serves without advertising its own features or watching for
 // newly-activated ones -- exactly as if no gate had been built at all --
-// rather than exiting over an accelerator this build never required.
+// rather than exiting over an accelerator this build never required. The
+// release history and the joiners' records the enrolling member writes
+// (joinadvertise) are not leased on such a state machine, so the gate is
+// started for release admission alone (Gate.StartAdmission): it runs the
+// restart release check, records this node's release, and admits a
+// system-shard member add only from an announced, adjacent release, on
+// every state machine. The returned closer closes the gate.
 //
 // advertising reports whether the node advertises its features: false for a
 // nil gate and when self-advertisement is unavailable. A node that does not
@@ -66,7 +72,7 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 	// The attempt's deadline bounds the start's reads, which a leader not yet
 	// committed in its term drops unanswered; the advertisement and the gate
 	// it starts run on until featureGateCloser closes them.
-	err = server.WhileSystemShardSettling(ctx, leaders, "feature gate start", func(actx context.Context) error {
+	err = server.WhileSystemShardSettlingWrites(ctx, leaders, "feature gate start", func(actx context.Context) error {
 		var serr error
 		adv, serr = client.StartFeatureGate(actx, gate, svc.KV, cluster.WithAdvertiseSealProbe(nodeSeal))
 		return serr
@@ -77,11 +83,38 @@ func startFeatureGate(ctx context.Context, gate *featuregate.Gate, svc *lifecycl
 			slog.Warn("feature-gate self-advertisement unavailable on this state machine; "+
 				"booting without it",
 				slog.String("reason", unsupported.Message))
-			return nopCloser{}, false, nil
+			// The release history and the joiners' unleased records need
+			// no lease, so release admission still runs.
+			if err := server.WhileSystemShardSettlingWrites(ctx, leaders, "release admission start", func(actx context.Context) error {
+				return gate.StartAdmission(actx, svc.KV, client.NewMembershipStoreAt(featuregate.AdvertisementPrefix))
+			}); err != nil {
+				return nil, false, err
+			}
+			return gate, false, nil
 		}
 		return nil, false, err
 	}
 	return featureGateCloser{adv: adv, gate: gate}, true, nil
+}
+
+// checkFeatureLedger refuses a data directory whose activation ledger names a
+// feature this binary lacks (featuregate.CheckLedger), before any shard
+// starts. On a standalone node it then records every feature this build
+// supports as activated (owner decision QR-4c Q6, ruling 1888): a single node
+// has no cluster to activate a feature and uses each one from its first start
+// (its feature gate is nil), so the ledger is written before any shard can
+// apply an entry, and an older binary that lacks one of those features
+// refuses the data directory with *featuregate.UnsupportedFeatureError
+// instead of replaying entries it cannot apply. A clustered node leaves the
+// ledger to its gate, which commits a feature only once the cluster decides.
+func checkFeatureLedger(dataDir string, standalone bool) error {
+	if err := featuregate.CheckLedger(dataDir); err != nil {
+		return err
+	}
+	if !standalone {
+		return nil
+	}
+	return featuregate.RecordCommitted(dataDir, featuregate.Supported()...)
 }
 
 // withdrawFeatures withdraws this node's feature advertisement and stops the
