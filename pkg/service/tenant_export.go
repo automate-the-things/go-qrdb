@@ -55,6 +55,12 @@ type TenantImportTarget interface {
 	// RestoreTenantDatabase writes one database's snapshot into the
 	// tenant CreateImportedTenant created.
 	RestoreTenantDatabase(ctx context.Context, tenantID, database string, data []byte) error
+	// DeleteImportedTenant removes a tenant CreateImportedTenant created,
+	// with every database RestoreTenantDatabase wrote into it. ImportTenant
+	// calls it when the import fails after the tenant was created, so a
+	// failed import leaves nothing behind and the same bundle can be
+	// imported again.
+	DeleteImportedTenant(ctx context.Context, tenantID string) error
 }
 
 // ExportTenantOptions selects the tenant and the key a bundle is sealed under.
@@ -233,6 +239,20 @@ func (e *TenantImportError) Error() string {
 
 func (e *TenantImportError) Unwrap() error { return e.Err }
 
+// TenantImportRollbackError reports that undoing a failed import failed
+// too, so part of the tenant may remain on the target. ImportTenant joins
+// it to the error that made the import fail.
+type TenantImportRollbackError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *TenantImportRollbackError) Error() string {
+	return "service: undoing the failed import of tenant " + e.TenantID + " failed: " + e.Err.Error()
+}
+
+func (e *TenantImportRollbackError) Unwrap() error { return e.Err }
+
 // validImportIsolation reports whether iso is a rung of the tenant model.
 func validImportIsolation(iso tenant.IsolationType) bool {
 	switch iso {
@@ -369,13 +389,22 @@ func (s *BackupService) ImportTenant(ctx context.Context, dst TenantImportTarget
 	if err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation); err != nil {
 		return nil, &TenantImportError{TenantID: manifest.TenantID, Err: err}
 	}
+	// From here on every failure undoes the import: the tenant and the
+	// databases already written are deleted before the error returns.
+	fail := func(database string, cause error) (*TenantImportResult, error) {
+		// The rollback runs even when ctx is what failed.
+		if rbErr := dst.DeleteImportedTenant(context.WithoutCancel(ctx), manifest.TenantID); rbErr != nil {
+			cause = errors.Join(cause, &TenantImportRollbackError{TenantID: manifest.TenantID, Err: rbErr})
+		}
+		return nil, &TenantImportError{TenantID: manifest.TenantID, Database: database, Err: cause}
+	}
 	names := make([]string, 0, len(manifest.Databases))
 	for _, db := range manifest.Databases {
 		if err := ctx.Err(); err != nil {
-			return nil, &TenantImportError{TenantID: manifest.TenantID, Err: err}
+			return fail("", err)
 		}
 		if err := dst.RestoreTenantDatabase(ctx, manifest.TenantID, db.Name, plaintexts[db.Name]); err != nil {
-			return nil, &TenantImportError{TenantID: manifest.TenantID, Database: db.Name, Err: err}
+			return fail(db.Name, err)
 		}
 		names = append(names, db.Name)
 	}

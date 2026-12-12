@@ -43,6 +43,13 @@ type memTenantTarget struct {
 	dbs       map[string]map[string][]byte
 	writes    int
 	createErr error
+	// failOnRestore makes the n-th RestoreTenantDatabase call (1-based)
+	// fail with restoreErr; 0 never fails.
+	failOnRestore int
+	restoreErr    error
+	restores      int
+	deleteErr     error
+	deletes       int
 }
 
 func newMemTenantTarget() *memTenantTarget {
@@ -66,7 +73,22 @@ func (m *memTenantTarget) CreateImportedTenant(_ context.Context, tenantID, name
 
 func (m *memTenantTarget) RestoreTenantDatabase(_ context.Context, tenantID, database string, data []byte) error {
 	m.writes++
+	m.restores++
+	if m.failOnRestore != 0 && m.restores == m.failOnRestore {
+		return m.restoreErr
+	}
 	m.dbs[tenantID][database] = append([]byte(nil), data...)
+	return nil
+}
+
+func (m *memTenantTarget) DeleteImportedTenant(_ context.Context, tenantID string) error {
+	m.deletes++
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
+	delete(m.created, tenantID)
+	delete(m.names, tenantID)
+	delete(m.dbs, tenantID)
 	return nil
 }
 
@@ -339,4 +361,95 @@ func TestTenantImport_TargetFailureIsTyped(t *testing.T) {
 	if !errors.As(err, &importErr) || !errors.Is(err, boom) || importErr.TenantID != "acme" {
 		t.Fatalf("err = %v, want *TenantImportError wrapping the target error", err)
 	}
+}
+
+// TestTenantImport_FailedImportLeavesNothingBehind fails the target on the
+// second database: afterwards neither the tenant nor the first database
+// exists, and a retry of the same bundle succeeds.
+func TestTenantImport_FailedImportLeavesNothingBehind(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xCC)
+	res := exportAcme(t, keyRef)
+	svc := newTenantExportService(t)
+	boom := errors.New("disk full")
+	dst := newMemTenantTarget()
+	dst.failOnRestore = 2
+	dst.restoreErr = boom
+
+	_, err := svc.ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationBarrier})
+	var importErr *TenantImportError
+	if !errors.As(err, &importErr) || !errors.Is(err, boom) || importErr.Database != res.Databases[1] {
+		t.Fatalf("err = %v, want *TenantImportError for database %q wrapping the target error", err, res.Databases[1])
+	}
+	if dst.deletes != 1 {
+		t.Fatalf("DeleteImportedTenant called %d times, want 1", dst.deletes)
+	}
+	if _, ok := dst.created["acme"]; ok {
+		t.Fatal("tenant acme remains after the failed import")
+	}
+	if _, ok := dst.dbs["acme"]; ok {
+		t.Fatalf("databases of acme remain after the failed import: %v", dst.dbs["acme"])
+	}
+
+	dst.failOnRestore = 0
+	got, err := svc.ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationBarrier})
+	if err != nil {
+		t.Fatalf("retry ImportTenant: %v", err)
+	}
+	if len(got.Databases) != len(res.Databases) {
+		t.Fatalf("retry imported %v, want %v", got.Databases, res.Databases)
+	}
+	want := tenantExportFixture().dbs["acme"]
+	for name, data := range want {
+		if !bytes.Equal(dst.dbs["acme"][name], data) {
+			t.Fatalf("database %q after retry = %q, want %q", name, dst.dbs["acme"][name], data)
+		}
+	}
+}
+
+// TestTenantImport_RollbackFailureIsReported keeps the rollback's own
+// failure visible next to the failure that triggered it.
+func TestTenantImport_RollbackFailureIsReported(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xCD)
+	res := exportAcme(t, keyRef)
+	boom := errors.New("disk full")
+	stuck := errors.New("tenant busy")
+	dst := newMemTenantTarget()
+	dst.failOnRestore = 1
+	dst.restoreErr = boom
+	dst.deleteErr = stuck
+
+	_, err := newTenantExportService(t).ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationRaft})
+	var rbErr *TenantImportRollbackError
+	if !errors.Is(err, boom) || !errors.As(err, &rbErr) || !errors.Is(err, stuck) || rbErr.TenantID != "acme" {
+		t.Fatalf("err = %v, want the target error joined with *TenantImportRollbackError", err)
+	}
+}
+
+// TestTenantImport_CancelledImportRollsBack cancels the context after the
+// first database: the rollback still runs.
+func TestTenantImport_CancelledImportRollsBack(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xCE)
+	res := exportAcme(t, keyRef)
+	ctx, cancel := context.WithCancel(context.Background())
+	dst := &cancellingTarget{memTenantTarget: newMemTenantTarget(), cancel: cancel}
+
+	_, err := newTenantExportService(t).ImportTenant(ctx, dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationPrefix})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if dst.deletes != 1 || len(dst.created) != 0 || len(dst.dbs) != 0 {
+		t.Fatalf("after cancel: deletes=%d created=%v dbs=%d, want the import undone", dst.deletes, dst.created, len(dst.dbs))
+	}
+}
+
+// cancellingTarget cancels the import's context after its first restore.
+type cancellingTarget struct {
+	*memTenantTarget
+	cancel context.CancelFunc
+}
+
+func (c *cancellingTarget) RestoreTenantDatabase(ctx context.Context, tenantID, database string, data []byte) error {
+	err := c.memTenantTarget.RestoreTenantDatabase(ctx, tenantID, database, data)
+	c.cancel()
+	return err
 }
