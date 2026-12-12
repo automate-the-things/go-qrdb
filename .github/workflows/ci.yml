@@ -5267,6 +5267,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # CUSTOMIZE (go-qrdb): the desktop Playwright tier (row #1888, ruling 1881).
+  # `make test-e2e-desktop` builds the devcontainer e2e image and runs
+  # `wails dev` on :34115 under Xvfb inside it, so every spec in
+  # cmd/qrdb/frontend/e2e/desktop drives the REAL Wails bindings against a
+  # fresh embedded store; the mocked tier stays in test-typescript. Gated as
+  # test-typescript is (web tier): every run but a docs-only PR.
+  test-e2e-desktop:
+    name: Test (desktop e2e, real Wails bindings)
+    runs-on: ubuntu-latest
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven; v1.85.0 needs preflight alone
+    needs: [preflight]
+    timeout-minutes: 60
+    steps:
+      # No credential is left in the checkout (see test-typescript).
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Mask the forge credentials before any other step (see toolchain):
+      # the image build reads them as the gomodauth secret.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Desktop tier (wails dev under Xvfb)
+        run: make test-e2e-desktop
+
   # Soak (v1.23, owner item 101): one feature's suite, SOAK_FEATURE, looped in
   # the integration image until SOAK_MINUTES have passed, each iteration its
   # own compose stack, torn down before the next; the first red iteration
@@ -6098,7 +6130,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, test-webui-e2e, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, test-webui-e2e, test-e2e-desktop, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6141,6 +6173,7 @@ jobs:
           RESULT_TEST_TAGS: ${{ needs.test-tags.result }}
           RESULT_TEST_TYPESCRIPT: ${{ needs.test-typescript.result }}
           RESULT_TEST_WEBUI_E2E: ${{ needs.test-webui-e2e.result }}   # #2054
+          RESULT_TEST_E2E_DESKTOP: ${{ needs.test-e2e-desktop.result }}
           RESULT_INTEGRATION_CLUSTER: ${{ needs.integration-cluster.result }}
           RESULT_INTEGRATION_STANDALONE: ${{ needs.integration-standalone.result }}
           RESULT_INTEGRATION_FEATURES: ${{ needs.integration-features.result }}
@@ -6187,7 +6220,7 @@ jobs:
           # the queued PR recorded as tested (verdict `pr-proven`), these jobs skip and
           # their skip passes on the proving PR run. The full tier, the build
           # and every nightly or clusterproof rule are unchanged.
-          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript test-webui-e2e integration-cluster template-harness
+          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript test-webui-e2e test-e2e-desktop integration-cluster template-harness
           PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
@@ -6283,6 +6316,7 @@ jobs:
           check test-tags "$RESULT_TEST_TAGS" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" web
           check test-webui-e2e "$RESULT_TEST_WEBUI_E2E" web   # #2054
+          check test-e2e-desktop "$RESULT_TEST_E2E_DESKTOP" web
           check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
           check integration-features "$RESULT_INTEGRATION_FEATURES" full
@@ -6305,7 +6339,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, test-webui-e2e, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate]
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, test-webui-e2e, test-e2e-desktop, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

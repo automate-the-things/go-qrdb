@@ -61,7 +61,7 @@ var webOnlySkipJobs = []string{
 // web-only pull request runs them as any other does (soak and
 // clusterproof-soak have their own selection).
 var webOnlyRunJobs = []string{
-	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "signatures", "soak", "clusterproof-soak",
+	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "test-e2e-desktop", "signatures", "soak", "clusterproof-soak",
 	"template-harness", "code-review-tests", "test-webui-e2e",
 }
 
