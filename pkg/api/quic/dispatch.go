@@ -515,6 +515,11 @@ func (s *Server) buildHandlers() {
 	s.handleIf(tenantOn, "tenant.BarrierQuorumSubmit", permission.IdentityGated, s.handleTenantBarrierQuorumSubmit)
 	s.handleIf(tenantOn, "tenant.BarrierRekeyStart", permission.TenantBarrierRekey, s.handleTenantBarrierRekeyStart)
 	s.handleIf(tenantOn, "tenant.BarrierOfficerRevoke", permission.TenantBarrierOfficerRevoke, s.handleTenantBarrierOfficerRevoke)
+	s.handleIf(tenantOn, "tenant.BarrierRecoveryOfficerRegister", permission.TenantBarrierOfficerRegister, s.handleTenantBarrierRecoveryOfficerRegister)
+	s.handleIf(tenantOn, "tenant.BarrierRecoveryOfficerList", permission.TenantBarrierOfficerList, s.handleTenantBarrierRecoveryOfficerList)
+	s.handleIf(tenantOn, "tenant.BarrierRecoveryShareClaimBegin", permission.IdentityGated, s.handleTenantBarrierRecoveryShareClaimBegin)
+	s.handleIf(tenantOn, "tenant.BarrierRecoveryShareClaimComplete", permission.IdentityGated, s.handleTenantBarrierRecoveryShareClaimComplete)
+	s.handleIf(tenantOn, "tenant.BarrierRecoveryGenerate", permission.TenantBarrierRekey, s.handleTenantBarrierRecoveryGenerate)
 
 	// Backup management
 	backupOn := s.backupSvc != nil
