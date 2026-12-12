@@ -291,11 +291,14 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 	// The embedded server has no storage.objstore section: an "objstore"
 	// database is served from the "local" provider under dataDir, sealed
 	// under the embedded barrier as its data-plane store is.
+	// A barrier-bound tenant's objstore database is sealed under its tenant
+	// key: the service node is built after this Manager, so the resolver
+	// reads it at each open and fails closed until it exists.
 	dbObjstoreEnc := atrest.New(embeddedBarrier)
+	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
 	dbManager := database.NewManager(slog.Default(), dataDir,
 		database.WithDefaults(database.Defaults{RunMode: database.RunModeStandalone}),
-		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, qrdbconfig.StorageConfig{},
-			func() *atrest.Encryptor { return dbObjstoreEnc })))
+		database.WithObjstoreOpener(embeddedObjstoreOpener(dataDir, dbObjstoreEnc, dbObjstoreNode.Load, embeddedRegistry)))
 	b.dbManager = dbManager
 
 	// Build all services via the shared lifecycle package.
@@ -357,6 +360,7 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 		}
 		return &EmbeddedServerError{Op: "start", Err: svcErr}
 	}
+	dbObjstoreNode.Store(svcNode)
 
 	kvSvc := svcNode.KV
 	adminSvc := svcNode.Admin
@@ -531,6 +535,20 @@ func (b *EmbeddedServerBinding) StartEmbedded(cfg *EmbeddedConfig) error {
 // is the embedded barrier registry the node was built with (nil when the
 // barrier is unavailable); raftEnabled selects the shard the graph is served
 // by (zero for the engine-direct local backend).
+// embeddedObjstoreOpener is the embedded server's objstore database opener.
+// The embedded server has no storage.objstore section: an "objstore"
+// database is served from the "local" provider under dataDir. The system
+// tenant's stores are sealed under nodeEnc, as the data-plane store is; a
+// barrier-bound tenant's under its tenant key from barriers, its isolation
+// read from the service node node returns at each open (nil until the node
+// is built: such an open fails closed).
+func embeddedObjstoreOpener(dataDir string, nodeEnc *atrest.Encryptor, node func() *lifecycle.Node, barriers *seal.BarrierRegistry) *lifecycle.DatabaseObjstoreOpener {
+	return lifecycle.NewDatabaseObjstoreOpener(dataDir, qrdbconfig.StorageConfig{},
+		func() *atrest.Encryptor { return nodeEnc },
+		lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(dataDir, node,
+			func() *seal.BarrierRegistry { return barriers })))
+}
+
 func embeddedServiceRegistry(svcNode *lifecycle.Node, dbManager *database.Manager, barrierReg *seal.BarrierRegistry, raftEnabled bool) service.Registry {
 	var shardID uint64
 	if raftEnabled {
