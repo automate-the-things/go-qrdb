@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -555,7 +556,16 @@ func addObserverReplica(
 	current *placement.Placement,
 	r placement.Replica,
 	selfNodeID string,
+	joinGate *cluster.JoinAttestationGate,
 ) (updated *placement.Placement, keyDeliveryErr error, placementFailed bool, err error) {
+	// With a join-attestation gate set, refuse before anything is
+	// persisted: the reconciler promotes a placed observer to a voter on
+	// its own (raftPromoter), outside any AdminService, and placement
+	// carries no attestation, so admitting the observer here would admit a
+	// voter around the gate.
+	if joinGate != nil {
+		return current, nil, false, joinGate.Admit(ctx, current.ShardID, r.ReplicaID, r.RaftAddr, "", nil)
+	}
 	// Refuse a replica on a node that cannot apply what the group uses
 	// before anything is persisted: a refused add leaves the placement as
 	// it was, so no reconciler starts a shard there.
@@ -865,6 +875,9 @@ type DatabaseService struct {
 	dataRootResolver   TenantDataRootResolver
 	localNodeID        string
 	raftHost           RaftHost
+	// joinAttestation, when set, refuses placing a replica into a group
+	// (see addObserverReplica); nil admits as before.
+	joinAttestation *cluster.JoinAttestationGate
 	// logReclaimer deletes a dropped database's verifiable logs; nil
 	// without the verifiable-log service.
 	logReclaimer LogReclaimer
@@ -2961,7 +2974,7 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 			loopErr = err
 			break
 		}
-		updated, kerr, _, err := addObserverReplica(ctx, s.raftHost, s.placementStore, s.keyDistributor, s.barrierLookup, current, r, s.localNodeID)
+		updated, kerr, _, err := addObserverReplica(ctx, s.raftHost, s.placementStore, s.keyDistributor, s.barrierLookup, current, r, s.localNodeID, s.joinAttestation)
 		current = updated
 		if kerr != nil {
 			s.logger.Warn("clusterkeys: key distribution failed for scale-up replica, follower will reconcile",

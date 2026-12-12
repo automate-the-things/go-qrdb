@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
@@ -1807,7 +1808,7 @@ func TestAddObserverReplica_RejectsStaleCurrentSnapshot(t *testing.T) {
 	}
 
 	r := placement.Replica{ReplicaID: 3, NodeID: "node3", RaftAddr: "node3:1", State: placement.ReplicaStateObserver}
-	updated, kerr, placementFailed, err := addObserverReplica(context.Background(), host, store, nil, nil, current, r, "local")
+	updated, kerr, placementFailed, err := addObserverReplica(context.Background(), host, store, nil, nil, current, r, "local", nil)
 	if kerr != nil {
 		t.Fatalf("unexpected key-delivery error: %v", kerr)
 	}
@@ -1835,6 +1836,59 @@ func TestAddObserverReplica_RejectsStaleCurrentSnapshot(t *testing.T) {
 		if rep.ReplicaID == r.ReplicaID {
 			t.Error("the rejected observer replica must not appear in the stored placement")
 		}
+	}
+}
+
+// With a join-attestation gate set, placement cannot add an observer the
+// tenant shard reconciler would later promote to a voter: the add is refused
+// before the placement is written or Raft is touched. The gate reaches
+// DatabaseService and RebalanceService through their options.
+func TestAddObserverReplica_RefusedWithJoinAttestationGate(t *testing.T) {
+	t.Parallel()
+
+	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	host := &fakeRaftHost{}
+	store, err := placement.NewStore(newMemPlacementKV())
+	if err != nil {
+		t.Fatalf("placement.NewStore: %v", err)
+	}
+	current := transferPlacement()
+	if err := store.Put(context.Background(), current); err != nil {
+		t.Fatalf("initial Put: %v", err)
+	}
+
+	r := placement.Replica{ReplicaID: 3, NodeID: "node3", RaftAddr: "node3:1", State: placement.ReplicaStateObserver}
+	updated, kerr, placementFailed, err := addObserverReplica(context.Background(), host, store, nil, nil, current, r, "local", gate)
+	var je *cluster.JoinAttestationError
+	if !errors.As(err, &je) || je.Reason != cluster.JoinAttestationMissing {
+		t.Fatalf("err = %v; want *cluster.JoinAttestationError(missing)", err)
+	}
+	if kerr != nil || placementFailed || updated != current {
+		t.Errorf("refusal returned kerr=%v placementFailed=%v updated changed=%v; want nil, false, unchanged", kerr, placementFailed, updated != current)
+	}
+	if len(host.observerCalls) != 0 {
+		t.Errorf("AddObserver called %d times, want 0", len(host.observerCalls))
+	}
+	got, err := store.Get(context.Background(), current.TenantID, current.Database)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	for _, rep := range got.Replicas {
+		if rep.ReplicaID == r.ReplicaID {
+			t.Error("the refused replica appears in the stored placement")
+		}
+	}
+
+	ds, ok := NewDatabaseService(nil, WithDatabaseJoinAttestation(gate)).(*DatabaseService)
+	if !ok || ds.joinAttestation != gate {
+		t.Error("WithDatabaseJoinAttestation did not set the DatabaseService's gate")
+	}
+	rs, ok := NewRebalanceService(nil, WithRebalanceJoinAttestation(gate)).(*RebalanceService)
+	if !ok || rs.joinAttestation != gate {
+		t.Error("WithRebalanceJoinAttestation did not set the RebalanceService's gate")
 	}
 }
 

@@ -220,7 +220,10 @@ type RebalanceService struct {
 	moveFence      MoveFence
 	selfNodeID     string
 	raftHost       RaftHost
-	logger         *slog.Logger
+	// joinAttestation, when set, refuses a MOVE's destination replica
+	// (see addObserverReplica); nil admits as before.
+	joinAttestation *cluster.JoinAttestationGate
+	logger          *slog.Logger
 }
 
 // NewRebalanceService creates a new RebalanceServicer backed by the given host.
@@ -763,7 +766,7 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 
 	// Step 4: admit the destination, observer-first.
 	updated, kerr, placementFailed, err := addObserverReplica(
-		ctx, s.raftHost, s.placementStore, s.keyDeliverer, s.barrierLookup, p, dstReplica, s.selfNodeID)
+		ctx, s.raftHost, s.placementStore, s.keyDeliverer, s.barrierLookup, p, dstReplica, s.selfNodeID, s.joinAttestation)
 	if kerr != nil {
 		s.logger.Warn("clusterkeys: key distribution failed for rebalance MOVE destination, follower will reconcile",
 			slog.String("tenant", p.TenantID),

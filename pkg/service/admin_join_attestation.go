@@ -60,12 +60,34 @@ func (e *JoinAttestationRequiredError) Is(target error) bool {
 // an attestation, are refused with *JoinAttestationRequiredError.
 //
 // The gate covers this AdminService only: an observer added by another path
-// still cannot become a voter through it without an attestation.
+// still cannot become a voter through it without an attestation. Tenant-shard
+// placement adds observers that the tenant shard reconciler promotes without
+// an AdminService, so give DatabaseService and RebalanceService the same gate
+// (WithDatabaseJoinAttestation, WithRebalanceJoinAttestation).
 //
 // It is library-only for now: no server sets it, and no RPC route carries
 // IssueJoinNonce, AddMemberAttested or PromoteMemberAttested.
 func WithJoinAttestation(gate *cluster.JoinAttestationGate) AdminServiceOption {
 	return func(s *AdminService) { s.joinAttestation = gate }
+}
+
+// WithDatabaseJoinAttestation makes the DatabaseService refuse to place a
+// replica into a tenant shard's group (scale-up) with
+// *cluster.JoinAttestationError (reason missing). A placed replica joins as
+// an observer that the tenant shard reconciler promotes to a voter on its
+// own, and placement carries no attestation, so with the gate set placement
+// would otherwise admit a voter around it. The refusal comes before the
+// placement is written, so no reconciler starts the replica. Library-only,
+// as WithJoinAttestation is.
+func WithDatabaseJoinAttestation(gate *cluster.JoinAttestationGate) DatabaseServiceOption {
+	return func(s *DatabaseService) { s.joinAttestation = gate }
+}
+
+// WithRebalanceJoinAttestation makes the RebalanceService refuse a MOVE's
+// destination replica for the reason WithDatabaseJoinAttestation refuses a
+// scale-up replica. Library-only, as WithJoinAttestation is.
+func WithRebalanceJoinAttestation(gate *cluster.JoinAttestationGate) RebalanceServiceOption {
+	return func(r *RebalanceService) { r.joinAttestation = gate }
 }
 
 // IssueJoinNonce mints the nonce replicaID's attestation must cover to join
