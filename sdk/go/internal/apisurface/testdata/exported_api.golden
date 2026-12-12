@@ -5324,6 +5324,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.Metadata	field map[string]strin
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.RegistrationMode	field github.com/jeremyhahn/go-qrdb/pkg/tenant.RegistrationMode
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.Status	field *github.com/jeremyhahn/go-qrdb/pkg/tenant.Status
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantRecoveryClaimLabel	var func(tenantID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantScopeStore	type = github.com/jeremyhahn/go-qrdb/pkg/permission.TenantScopeStore
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantScopeStore.GetScope	method (*T)(ctx context.Context, tenantID string, p github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) (github.com/jeremyhahn/go-qrdb/pkg/permission.Scope, bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantScopeStore.ListScopes	method (*T)(ctx context.Context, tenantID string) (map[github.com/jeremyhahn/go-qrdb/pkg/permission.Permission]github.com/jeremyhahn/go-qrdb/pkg/permission.Scope, error)
