@@ -136,8 +136,16 @@ from a reading of its sources; and the result of go-qrdb's contract tests
    CONNECT stream closes the session like WT_CLOSE_SESSION with code 0 and an
    empty message, and the session answers with a FIN, not a reset. A FIN
    inside a capsule is still H3_DATAGRAM_ERROR. A known capsule whose body
-   ends before its field (`capsule.go`) is H3_DATAGRAM_ERROR too.
-   Upstream: none found (tracker read to #393). v0.14.0: absent. Run against
+   ends before its field (`capsule.go`) is H3_DATAGRAM_ERROR too. The
+   writer's `finishConnectStream`, which this patch adds, resets the CONNECT
+   stream with the code of the session's close error, not WT_SESSION_GONE:
+   `closeWithError` records that error before it cancels the stream's read
+   side, and the read loop it wakes can bring the writer there before
+   `closeWithError` resets the write side, so the peer reads the session's
+   own code (WT_FLOW_CONTROL_ERROR, say) whichever goroutine resets first.
+   Upstream: none found (tracker read to #393); issue
+   quic-go/webtransport-go#392 open, on session close, does not show this
+   race. v0.14.0: absent, and it has no `finishConnectStream`. Run against
    v0.14.0: `TestWebTransportLibrary_ConnectFINIsCleanClose` fails (reset
    0x33, H3_DATAGRAM_ERROR, for a FIN); `TestWebTransportLibrary_FINInsideCapsuleIsAnError`,
    the half v0.13.0 already had, passes.
@@ -177,8 +185,9 @@ deadline; its waits now fit inside one deadline.
 `TestIncomingStreamsMapConcurrentAcceptors` patch 7,
 `TestSendStreamCancelWriteThenCloseSessionAbortsHeader` patch 8,
 `TestConnectStreamFINClosesSessionCleanly`,
-`TestConnectStreamFINInsideCapsuleIsAnError` and
-`TestConnectStreamShortCapsuleBodyIsAnError` patch 9, and
+`TestConnectStreamFINInsideCapsuleIsAnError`,
+`TestConnectStreamShortCapsuleBodyIsAnError` and
+`TestSessionClosedOnOwnErrorResetsConnectStreamWithItsCode` patch 9, and
 `TestParseCloseSessionCapsuleRejectsMalformedMessage`,
 `TestParseCloseSessionCapsuleAcceptsLongestMessage` and
 `TestMalformedCloseSessionMessageClosesSessionWithMessageError` patch 10.
@@ -200,12 +209,73 @@ exported API only, so they run unchanged against an upstream release; each
 `TestWebTransportLibrary_ConnectFINIsCleanClose` and
 `TestWebTransportLibrary_FINInsideCapsuleIsAnError` patch 9, and
 `TestWebTransportLibrary_CloseSessionMessageValidated` patch 10.
+`TestWebTransportLibrary_StreamLimitExceededClosesSession` also holds patch
+9's close order: its peer reads WT_FLOW_CONTROL_ERROR on the CONNECT stream
+reset, never WT_SESSION_GONE.
 `TestWebTransportLibrary_StreamCreditReturned` holds a listener's stream
 credit, and `TestWebTransport_SessionStreamLimitsConfigured` holds the REST
 server to configured session limits. Patches 6, 7 and 8 have no contract
 test; their `Upstream:` lines name the evidence.
 
+## Upstream watch
+
+Watched release: v0.14.0
+
+Adapted to quic-go: v0.66.0
+
+Tracker read to: #393
+
+The watched release is the upstream webtransport-go release that every
+patch's `Upstream:` line was last read against; the quic-go version is the
+one this copy is adapted to, which go.mod requires; the tracker line names
+the last quic-go/webtransport-go issue or PR read. Nothing is filed or
+commented upstream (ruling 1957). `TestWebTransportCopy_WatchTracksGoMod`
+(`test/buildgates`, run by `make test`) reads only files in this repository
+and fails when (a) one of the three lines is missing, repeated or malformed;
+(b) the quic-go version differs from the one the root go.mod requires; (c)
+NOTICE does not name quic-go at that version; (d) a patch's `Upstream:` text
+does not name the watched release; or (e) the go.mod of `.`, `sdk/go`,
+`sdk/go/gorm/conformance` or `test/clusterproof` requires
+`github.com/quic-go/webtransport-go`, which would build this copy and
+upstream side by side. A quic-go bump therefore fails `make test` until this
+review is made.
+
+Review, whenever go.mod's quic-go changes, and at any time a newer upstream
+release or tracker read is handed over:
+
+1. Adapt this copy to the new quic-go, as #1927 did.
+2. Read upstream's changes from the watched release to the newest release,
+   and the tracker past the last item read. Lanes have no network: the
+   coordinator hands this read over.
+3. Rewrite every patch's `Upstream:` line against the newest release, in the
+   form above: the upstream items and their state, that release's audited
+   state of the patch, and the contract test result where a run was made.
+4. Update "Upstream changes not carried" below.
+5. Run `go test -count=1 -race ./internal/webtransport/...` (this copy's own
+   tests, outside `make test`) and the contract tests under "Tests".
+6. Set the three lines above and NOTICE.
+
+A release that meets the gate G1 to G4 of `docs/plans/1688.md` is reported to
+the coordinator as a candidate for the later swap ("Dropping this copy").
+
+### Upstream changes not carried
+
+From the audit of v0.14.0:
+
+- `ErrStreamClosed`, the changed error of a `Write` after `Close`, and the
+  changed `SendStream.Context` cause (upstream #390, #391). Not carried: they
+  change what an embedder reads, and belong to the swap.
+- The stream-credit release requirement (#382, #385, #389). Not carried: this
+  copy leaves stream credit to quic-go's default mode, where credit returns
+  without a release call, and `TestWebTransportLibrary_StreamCreditReturned`
+  holds the listener to it.
+- The legacy `webtransport` protocol token, which upstream accepts and this
+  copy refuses ("Protocol token").
+
 ## Dropping this copy
+
+The drop is post-alpha (ruling 1957): it is made under the gate G1 to G4 in
+`docs/plans/1688.md`, and no slice of row 1688 makes it.
 
 Condition: a tagged upstream webtransport-go release that builds against
 the quic-go version go-qrdb requires and covers every patch above, so that

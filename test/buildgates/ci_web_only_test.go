@@ -54,13 +54,14 @@ const webOnlyRead = "needs.preflight.outputs.web_only != 'true'"
 var webOnlySkipJobs = []string{
 	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags",
 	"integration-cluster", "integration-standalone", "integration-features", "fips",
+	"integration-image",
 }
 
 // webOnlyRunJobs are the jobs whose `if:` must never read web_only: a
 // web-only pull request runs them as any other does (soak and
 // clusterproof-soak have their own selection).
 var webOnlyRunJobs = []string{
-	"preflight", "row", "docker-build", "lint", "lint-gates", "test-typescript", "test-e2e-desktop", "signatures", "soak", "clusterproof-soak",
+	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "test-e2e-desktop", "signatures", "soak", "clusterproof-soak",
 	"template-harness", "code-review-tests",
 }
 

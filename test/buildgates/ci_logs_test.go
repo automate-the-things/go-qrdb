@@ -47,7 +47,7 @@ import (
 // credentials: a make target, a script, npm or curl. The runner injects the
 // credentials into every job (dependency-resolution.md §6), so each of these
 // masks them in its first step after the checkout.
-var credentialJobs = []string{"docker-build", "lint", "lint-gates", "image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-typescript", "test-e2e-desktop", "preflight", "integration-standalone", "integration-cluster", "integration-features", "fips", "soak", "clusterproof-soak", "template-harness", "code-review-tests", "gitleaks"}
+var credentialJobs = []string{"toolchain", "integration-image", "publish", "lint", "lint-gates", "image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", "test-typescript", "test-e2e-desktop", "preflight", "integration-standalone", "integration-cluster", "integration-features", "fips", "soak", "clusterproof-soak", "template-harness", "code-review-tests", "gitleaks"}
 
 // unmaskedJobs are the jobs that hold the credentials but run only inline
 // steps that cannot print them, each with the reason. Every job in ci.yml is
@@ -275,6 +275,8 @@ func TestEnvPrintProblems_CanFail(t *testing.T) {
 	for _, run := range []string{
 		`"$RUNNER_TEMP/devcache-env" env >> "$GITHUB_ENV" || true`,
 		`make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"`,
+		`make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IIDFILE="$iids/toolchain"`,
+		`make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IIDFILE="$iids/it"`,
 		`rm -f "$RUNNER_TEMP/gomodauth.env"`,
 		`echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"`,
 	} {

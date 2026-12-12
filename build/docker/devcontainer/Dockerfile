@@ -149,8 +149,9 @@ RUN set -eu; \
 ENV HOME=/tmp
 USER dev:dev
 
-# Go 1.27.4 is required by the module graph.
-FROM golang:1.27.4-bookworm AS dev
+# Go 1.27.5: the module graph needs 1.27.4; 1.27.5 carries the standard
+# library fixes govulncheck asks for (GO-2026-7037 to GO-2026-7052, #1908).
+FROM golang:1.27.5-bookworm AS dev
 
 # Optional dev-cache proxies (#2061): the apt cache and the npm registry
 # arrive as the devcache_apt and devcache_npm BuildKit secrets, mounted only
@@ -360,7 +361,7 @@ RUN --mount=type=secret,id=gomodauth \
 # Stage 1: download the Go distribution.
 FROM ubuntu:24.04 AS gpu-go
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG TARGETARCH=amd64
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -497,8 +498,8 @@ COPY sdk/go/go.mod sdk/go/go.sum* sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     mkdir -p /tmp/stubs/go-quicraft /tmp/stubs/go-truststrap; \
-    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.4\n' > /tmp/stubs/go-quicraft/go.mod; \
-    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.4\n' > /tmp/stubs/go-truststrap/go.mod; \
+    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.5\n' > /tmp/stubs/go-quicraft/go.mod; \
+    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.5\n' > /tmp/stubs/go-truststrap/go.mod; \
     cp go.mod go.mod.orig; \
     sed -i 's|=> \.\./go-quicraft|=> /tmp/stubs/go-quicraft|' go.mod; \
     sed -i 's|=> \.\./go-truststrap|=> /tmp/stubs/go-truststrap|' go.mod; \
