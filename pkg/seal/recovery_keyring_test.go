@@ -98,6 +98,95 @@ func TestRecoveryKeyring_RecoverySharesOpenTheCarriedKeyring(t *testing.T) {
 	}
 }
 
+// TestRecoveryKeyring_ReplaceInstallsOverAStaleSealedRecord covers the raft
+// boot restore's path: a carried keyring replaces a sealed barrier's stale
+// record, is refused while the barrier is unsealed, and a keyring the import
+// refuses puts the stale record back untouched.
+func TestRecoveryKeyring_ReplaceInstallsOverAStaleSealedRecord(t *testing.T) {
+	ctx := context.Background()
+	src := newRecoveryKeyringSource(t)
+	if _, err := src.b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	ct, err := src.b.Encrypt([]byte("tenant row"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := src.b.ExportRecoveryKeyring(ctx)
+	if err != nil {
+		t.Fatalf("ExportRecoveryKeyring: %v", err)
+	}
+
+	// The stale record: a barrier initialised under another root key, with
+	// its own recovery record, as the pool kept it.
+	stale := newRecoveryKeyringSource(t)
+	if _, err := stale.b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	dst := stale.b
+	paths := []string{dst.config.RootKeyPath, dst.wrappedKeyPath(DomainRecovery)}
+	before := make(map[string][]byte, len(paths))
+	for _, p := range paths {
+		v, err := dst.base.Get(ctx, p)
+		if err != nil {
+			t.Fatalf("stale record %s: %v", p, err)
+		}
+		before[p] = v
+	}
+
+	if err := dst.ReplaceRecoveryKeyring(ctx, blob); !errors.Is(err, ErrRecoveryKeyringReplaceUnsealed) {
+		t.Fatalf("replace on an unsealed barrier = %v, want ErrRecoveryKeyringReplaceUnsealed", err)
+	}
+	if err := dst.Seal(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertStale := func(what string) {
+		t.Helper()
+		for _, p := range paths {
+			v, err := dst.base.Get(ctx, p)
+			if err != nil || !bytes.Equal(v, before[p]) {
+				t.Fatalf("%s: record %s changed (err %v)", what, p, err)
+			}
+		}
+	}
+	if err := dst.ReplaceRecoveryKeyring(ctx, []byte(`{"version":1}`)); !errors.Is(err, ErrRecoveryKeyringInvalid) {
+		t.Fatalf("replace with a non-keyring = %v, want ErrRecoveryKeyringInvalid", err)
+	}
+	assertStale("non-keyring")
+	bad := []byte(`{"version":1,"sealed":{"epoch":0},"recovery":{}}`)
+	if !IsRecoveryKeyring(bad) {
+		t.Fatal("test keyring must pass IsRecoveryKeyring to reach the import")
+	}
+	if err := dst.ReplaceRecoveryKeyring(ctx, bad); !errors.Is(err, ErrRecoveryKeyringInvalid) {
+		t.Fatalf("replace with a bad keyring = %v, want ErrRecoveryKeyringInvalid", err)
+	}
+	assertStale("bad keyring")
+
+	if err := dst.ReplaceRecoveryKeyring(ctx, blob); err != nil {
+		t.Fatalf("ReplaceRecoveryKeyring: %v", err)
+	}
+	if !dst.IsSealed() {
+		t.Fatal("a replaced keyring left the barrier unsealed")
+	}
+	if v, err := dst.base.Get(ctx, dst.config.RootKeyPath); err != nil || bytes.Equal(v, before[dst.config.RootKeyPath]) {
+		t.Fatalf("the stale root-key record was not replaced (err %v)", err)
+	}
+
+	rf := &holderFixture{t: t, b: dst, dist: src.dist, verifier: src.verifier}
+	dst.SetHolderVerifier(src.verifier)
+	if o := rf.quorum(DomainRecovery, OpRecover, "r1", "r2"); !o.Complete {
+		t.Fatalf("recovery incomplete: %+v", o)
+	}
+	if dst.IsSealed() {
+		t.Fatal("the recovery quorum did not unseal the replaced barrier")
+	}
+	pt, err := dst.Decrypt(ct)
+	if err != nil || string(pt) != "tenant row" {
+		t.Fatalf("Decrypt after recovery = %q, %v", pt, err)
+	}
+}
+
 // TestRecoveryKeyring_WithoutRecoveryKeysNothingIsExported: a barrier with
 // no recovery keys has no recovery keyring.
 func TestRecoveryKeyring_WithoutRecoveryKeysNothingIsExported(t *testing.T) {
