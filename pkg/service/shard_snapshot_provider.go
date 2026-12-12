@@ -26,8 +26,124 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
+
+// StrictShardResolver names the Raft shards a platform (operator-keyed)
+// backup must never read: every group a strict tenant owns, its home group
+// included. A strict tenant's data is backed up only under the tenant's own
+// key (DS-11434; rulings 362/363: never read from outside).
+type StrictShardResolver interface {
+	// StrictTenantShards returns each excluded shard ID mapped to its
+	// owning tenant. An error refuses the backup: a platform backup that
+	// cannot tell which shards are strict reads none.
+	StrictTenantShards(ctx context.Context) (map[uint64]string, error)
+}
+
+// placementStrictShards is the production StrictShardResolver: the
+// replicated placement table lists every dedicated group (a tenant's home
+// group and its raft databases) with its owner, and the tenant record and
+// the cluster isolation floor decide whether that owner is strict, by the
+// same rule a strict tenant's database create uses
+// (DatabaseService.strictIsolation).
+type placementStrictShards struct {
+	placements *placement.Store
+	tenants    TenantInfoLookup
+	floor      tenant.ClusterIsolationPolicyReader
+}
+
+// NewPlacementStrictShards returns the StrictShardResolver over the
+// placement table, the tenant records and the cluster isolation floor (nil:
+// only each tenant's own policy counts).
+func NewPlacementStrictShards(placements *placement.Store, tenants TenantInfoLookup, floor tenant.ClusterIsolationPolicyReader) StrictShardResolver {
+	return &placementStrictShards{placements: placements, tenants: tenants, floor: floor}
+}
+
+// StrictTenantShards lists the strict tenants' shards. A placement whose
+// tenant record is gone is excluded too: a platform backup never reads a
+// group whose owner's policy it cannot establish. Any other read error is
+// returned.
+func (r *placementStrictShards) StrictTenantShards(ctx context.Context) (map[uint64]string, error) {
+	if r.placements == nil || r.tenants == nil {
+		return nil, &StrictShardResolverUnwiredError{}
+	}
+	list, err := r.placements.List(ctx)
+	if err != nil {
+		return nil, &StrictShardLookupError{Err: err}
+	}
+	floor := tenant.ClusterIsolationPolicyUnset
+	if r.floor != nil {
+		if floor, err = r.floor.ClusterIsolationPolicy(ctx); err != nil {
+			return nil, &StrictShardLookupError{Err: err}
+		}
+	}
+	strict := make(map[string]bool)
+	out := make(map[uint64]string)
+	for _, p := range list {
+		s, seen := strict[p.TenantID]
+		if !seen {
+			info, gerr := r.tenants.GetTenant(ctx, p.TenantID)
+			switch {
+			case errors.Is(gerr, tenant.ErrTenantNotFound):
+				s = true
+			case gerr != nil:
+				return nil, &StrictShardLookupError{Tenant: p.TenantID, Err: gerr}
+			default:
+				s = info != nil && info.EffectiveIsolationType() != tenant.IsolationPrefix &&
+					tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict
+			}
+			strict[p.TenantID] = s
+		}
+		if s {
+			out[p.ShardID] = p.TenantID
+		}
+	}
+	return out, nil
+}
+
+// StrictShardResolverUnwiredError is returned by a StrictShardResolver built
+// without its placement table or tenant records.
+type StrictShardResolverUnwiredError struct{}
+
+// Error returns a human-readable description.
+func (e *StrictShardResolverUnwiredError) Error() string {
+	return "service: strict shard resolver has no placement table or tenant records"
+}
+
+// StrictShardLookupError is returned when the strict tenants' shards cannot
+// be listed; Tenant names the tenant whose record could not be read, if any.
+type StrictShardLookupError struct {
+	Tenant string
+	Err    error
+}
+
+// Error returns a human-readable description.
+func (e *StrictShardLookupError) Error() string {
+	if e.Tenant != "" {
+		return "service: listing strict tenant shards: tenant " + strconv.Quote(e.Tenant) + ": " + e.Err.Error()
+	}
+	return "service: listing strict tenant shards: " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *StrictShardLookupError) Unwrap() error {
+	return e.Err
+}
+
+// StrictTenantShardBackupError refuses a platform backup that names a strict
+// tenant's shard: that shard is backed up only under the tenant's own key.
+type StrictTenantShardBackupError struct {
+	ShardID uint64
+	Tenant  string
+}
+
+// Error returns a human-readable description.
+func (e *StrictTenantShardBackupError) Error() string {
+	return "service: shard " + strconv.FormatUint(e.ShardID, 10) + " belongs to strict tenant " +
+		strconv.Quote(e.Tenant) + " and is never in a platform backup; back it up under the tenant's key"
+}
 
 // Default bounds for the ExportSnapshot poll loop in exportSavedSnapshot.
 // SyncRequestSnapshot normally makes the snapshot LogDB-durable before it

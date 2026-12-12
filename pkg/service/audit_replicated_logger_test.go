@@ -15,9 +15,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
@@ -407,5 +411,256 @@ func TestReplicatedLogger_Close_IsANoOp(t *testing.T) {
 	logger := NewReplicatedLogger(&fixedShardResolver{})
 	if err := logger.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+// guardedSystemShard is a system shard with guarded writes on whose
+// proposals apply an OpGuarded command's compares against kv, the state
+// standing in for the system KV the tenant's isolation epochs live in: a
+// compare that fails replies the guard refusal and applies nothing, as
+// every replica's state machine does. The first proposal waits on proceed
+// after closing proposing; applied holds the inner commands that applied.
+type guardedSystemShard struct {
+	*chainShard
+	mu sync.Mutex
+	kv map[string][]byte
+	// routes is the audit route store: it records into the same system KV
+	// (lifecycle wires both over Node.KV), so a compare on a route key
+	// reads what it holds.
+	routes    *memRouteStore
+	applied   [][]byte
+	proposing chan struct{}
+	proceed   chan struct{}
+	paused    sync.Once
+}
+
+func newGuardedSystemShard(kv map[string][]byte) *guardedSystemShard {
+	on := maps.Clone(auditActive())
+	on[featuregate.GuardedWrites] = true
+	s := &guardedSystemShard{
+		chainShard: newChainShard(0, on),
+		kv:         kv,
+		routes:     newMemRouteStore(),
+		proposing:  make(chan struct{}),
+		proceed:    make(chan struct{}),
+	}
+	s.host.syncProposeFn = func(_ context.Context, _ uint64, cmd []byte) (sm.Result, error) {
+		s.paused.Do(func() {
+			close(s.proposing)
+			<-s.proceed
+		})
+		return s.apply(cmd)
+	}
+	// A guard key's Get, as preflightGuard reads it before proposing.
+	chainRead := s.host.syncReadFn
+	s.host.syncReadFn = func(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+		key, ok := query.([]byte)
+		if !ok {
+			if chainRead == nil {
+				return nil, nil
+			}
+			return chainRead(ctx, shardID, query)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.value(string(key)), nil
+	}
+	return s
+}
+
+func (s *guardedSystemShard) apply(cmd []byte) (sm.Result, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(cmd) > 0 && cmd[0] == protocol.OpGuarded {
+		compares, inner, err := protocol.DecodeGuarded(cmd[1:])
+		if err != nil {
+			return sm.Result{}, err
+		}
+		for _, c := range compares {
+			if c.Target != byte(CompareValue) || c.Result != byte(CompareEqual) {
+				return sm.Result{}, errors.New("unexpected compare")
+			}
+			if !bytes.Equal(s.value(string(c.Key)), c.Value) {
+				return sm.Result{Data: protocol.EncodeGuardRefusal(c.Key)}, nil
+			}
+		}
+		cmd = inner
+	}
+	s.applied = append(s.applied, append([]byte(nil), cmd...))
+	return sm.Result{Value: 1}, nil
+}
+
+// value reads key from the system KV as a compare sees it at apply time.
+func (s *guardedSystemShard) value(key string) []byte {
+	if len(key) >= len(auditRoutePrefix) && key[:len(auditRoutePrefix)] == auditRoutePrefix {
+		v, _ := s.routes.Get(context.Background(), key)
+		return v
+	}
+	return s.kv[key]
+}
+
+// resolver is a resolver over this shard's system KV recording route as
+// widgets' audit route, appending home through homes.
+func (s *guardedSystemShard) resolver(t *testing.T, lookup AuditIsolationLookup, homes AuditHomeGroupSource, route string) *SystemShardAuditResolver {
+	t.Helper()
+	if route != "" {
+		if _, err := s.routes.PutIfAbsent(context.Background(), AuditRouteKey("widgets"), []byte(route)); err != nil {
+			t.Fatalf("PutIfAbsent: %v", err)
+		}
+	}
+	r := NewSystemShardAuditResolver(s.host, 1, lookup)
+	r.SetHomeGroupSource(homes, s.routes)
+	return r
+}
+
+func (s *guardedSystemShard) set(key string, value []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kv[key] = value
+}
+
+func (s *guardedSystemShard) appliedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.applied)
+}
+
+// TestReplicatedLogger_Emit_SystemRouteAppendInFlightAcrossTighteningIsRefused:
+// an append resolved on a recorded system route whose proposal is still in
+// flight when a tightening writes the tenant's isolation epoch is refused
+// at apply time by its epoch guard: reported as the strict refusal once the
+// tenant is strict, else as the retryable guard refusal, which a retry
+// clears. An append no tightening overtakes applies.
+func TestReplicatedLogger_Emit_SystemRouteAppendInFlightAcrossTighteningIsRefused(t *testing.T) {
+	ctx := context.Background()
+	epochKey := tenant.IsolationEpochKeys("widgets")[0]
+	for name, tc := range map[string]struct {
+		tighten bool
+		strict  bool
+	}{
+		"tightened to strict":       {tighten: true, strict: true},
+		"epoch changed, not strict": {tighten: true},
+		"no tightening":             {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			system := newGuardedSystemShard(map[string][]byte{epochKey: []byte("epoch-1")})
+			lookup := newEpochIsolationLookup(tenant.TenantIsolationPolicyInherit, tenant.ClusterIsolationPolicyOperatorAccess,
+				map[string][]byte{epochKey: []byte("epoch-1")})
+			homes, _ := homeShard()
+			logger := NewReplicatedLogger(system.resolver(t, lookup, homes, AuditRouteSystem))
+
+			done := make(chan error, 1)
+			go func() { done <- logger.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}) }()
+			<-system.proposing
+			if tc.tighten {
+				// The tightening writes the tenant's epoch, then commits.
+				system.set(epochKey, []byte("epoch-2"))
+				lookup.setEpoch(epochKey, []byte("epoch-2"))
+			}
+			if tc.strict {
+				lookup.tenants["widgets"] = &tenant.TenantInfo{ID: "widgets", IsolationType: tenant.IsolationBarrier, IsolationPolicy: tenant.TenantIsolationPolicyStrict}
+			}
+			close(system.proceed)
+			err := <-done
+
+			switch {
+			case tc.strict:
+				var refused *tenant.SystemAuditRouteError
+				if !errors.As(err, &refused) || refused.TenantID != "widgets" {
+					t.Fatalf("Emit = %v, want *tenant.SystemAuditRouteError for widgets", err)
+				}
+			case tc.tighten:
+				var refused *WriteGuardRefusedError
+				if !errors.As(err, &refused) {
+					t.Fatalf("Emit = %v, want *WriteGuardRefusedError", err)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("Emit: %v", err)
+				}
+			}
+			want := 0
+			if !tc.tighten {
+				want = 1
+			}
+			if got := system.appliedCount(); got != want {
+				t.Fatalf("applied %d audit commands, want %d", got, want)
+			}
+			if tc.tighten && !tc.strict {
+				// The retry reads the new epoch and applies.
+				if err := logger.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}); err != nil {
+					t.Fatalf("retried Emit: %v", err)
+				}
+				if got := system.appliedCount(); got != 1 {
+					t.Fatalf("applied %d audit commands after the retry, want 1", got)
+				}
+			}
+		})
+	}
+}
+
+// TestReplicatedLogger_Emit_SystemAppendRefusedOnceAnotherResolverRetiresTheRoute:
+// resolver B holds widgets' recorded system route with the current epoch
+// and its proposal is delayed. A tightening that fails before it writes an
+// epoch shows resolver A its marker: A, holding nothing itself, retires the
+// unchained system route; the marker goes and A records the home route and
+// appends home. B's delayed system append must not apply: its guard
+// compares the recorded route at apply time, so it is refused as retryable
+// and its retry appends home, keeping widgets one chain.
+func TestReplicatedLogger_Emit_SystemAppendRefusedOnceAnotherResolverRetiresTheRoute(t *testing.T) {
+	ctx := context.Background()
+	epochKey := tenant.IsolationEpochKeys("widgets")[0]
+	system := newGuardedSystemShard(map[string][]byte{epochKey: []byte("epoch-1")})
+	lookup := newEpochIsolationLookup(tenant.TenantIsolationPolicyInherit, tenant.ClusterIsolationPolicyOperatorAccess,
+		map[string][]byte{epochKey: []byte("epoch-1")})
+	homes, homeCmds := homeShard()
+	b := NewReplicatedLogger(system.resolver(t, lookup, homes, AuditRouteSystem))
+	a := NewReplicatedLogger(system.resolver(t, lookup, homes, ""))
+
+	done := make(chan error, 1)
+	go func() { done <- b.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}) }()
+	<-system.proposing
+
+	// A tightening writes its marker; A's append sees it and retires the
+	// system route B holds on its own resolver only.
+	lookup.tightening = true
+	var routeErr *tenant.SystemAuditRouteError
+	if err := a.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}); !errors.As(err, &routeErr) {
+		t.Fatalf("A Emit during the tightening = %v, want *tenant.SystemAuditRouteError", err)
+	}
+	if got := system.routes.route("widgets"); got != "" {
+		t.Fatalf("route after A's refusal = %q, want retired", got)
+	}
+	// The tightening fails before writing an epoch and removes its marker.
+	lookup.tightening = false
+	if err := a.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}); err != nil {
+		t.Fatalf("A Emit after the failed tightening: %v", err)
+	}
+	if got := system.routes.route("widgets"); got != AuditRouteHome {
+		t.Fatalf("route = %q, want %q", got, AuditRouteHome)
+	}
+	homeAppends := len(*homeCmds)
+	if homeAppends == 0 {
+		t.Fatal("A's append did not reach the home group")
+	}
+
+	close(system.proceed)
+	err := <-done
+	var refused *WriteGuardRefusedError
+	if !errors.As(err, &refused) || refused.Key != AuditRouteKey("widgets") {
+		t.Fatalf("B Emit = %v, want the retryable refusal on %q", err, AuditRouteKey("widgets"))
+	}
+	if got := system.appliedCount(); got != 0 {
+		t.Fatalf("applied %d audit commands on the system shard after the route moved home, want 0", got)
+	}
+	// B's retry follows the recorded home route.
+	if err := b.Emit(ctx, audit.AuditEvent{TenantID: "widgets", Action: "delete"}); err != nil {
+		t.Fatalf("B retried Emit: %v", err)
+	}
+	if got := system.appliedCount(); got != 0 {
+		t.Fatalf("applied %d audit commands on the system shard after B's retry, want 0", got)
+	}
+	if len(*homeCmds) <= homeAppends {
+		t.Fatal("B's retry did not reach the home group")
 	}
 }

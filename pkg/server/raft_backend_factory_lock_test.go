@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,13 @@ import (
 // up after tenantShardLeaderTimeout) is judged by order, not by this bound:
 // see requireStillStarting.
 const lockTestDeadline = 2 * time.Minute
+
+// shardOfa and shardOfb are the raft shards these tests give databases
+// "a" and "b": ListStarted and ListOnHost report them with each shard.
+const (
+	shardOfa uint64 = 1001
+	shardOfb uint64 = 1002
+)
 
 // heldRead is an identitiesOverride that holds the FIRST read of one shard's
 // member identities until unhold, as a system shard that has stopped
@@ -130,7 +138,7 @@ func TestRaftBackendFactory_HeldReadBlocksNoOtherCaller(t *testing.T) {
 		}
 	})
 	within(t, "ListStarted", func() {
-		if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b"}}) {
+		if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b", ShardID: shardOfb}}) {
 			t.Errorf("ListStarted = %v, want only b: a is still being planned", got)
 		}
 	})
@@ -209,7 +217,7 @@ func TestRaftBackendFactory_ShardStoppedDuringReadPlansAgain(t *testing.T) {
 	if n := held.calls.Load(); n != 2 {
 		t.Fatalf("identity reads for shard 1001 = %d, want 2: the stop during the read must send the start back to plan", n)
 	}
-	if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "a"}}) {
+	if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "a", ShardID: shardOfa}}) {
 		t.Fatalf("ListStarted = %v, want only a", got)
 	}
 }
@@ -218,7 +226,7 @@ func TestRaftBackendFactory_ShardStoppedDuringReadPlansAgain(t *testing.T) {
 // not exist, so the shard starts on the host but never elects a leader: a
 // founding start whose quorum never forms.
 func noQuorumPlacement(tenantID, db string, shardID uint64) *placement.Placement {
-	return &placement.Placement{TenantID: tenantID, Database: db, ShardID: shardID, Replicas: []placement.Replica{
+	return &placement.Placement{TenantID: tenantID, DatabaseID: db, Database: db, ShardID: shardID, Replicas: []placement.Replica{
 		{ReplicaID: 1, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
 		{ReplicaID: 2, NodeID: "127.0.0.1:9", RaftAddr: "127.0.0.1:9"},
 		{ReplicaID: 3, NodeID: "127.0.0.1:11", RaftAddr: "127.0.0.1:11"},
@@ -285,14 +293,14 @@ func TestRaftBackendFactory_StartWithoutQuorumBlocksNoOtherCaller(t *testing.T) 
 		}
 	})
 	within(t, "ListStarted", func() {
-		if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b"}}) {
+		if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b", ShardID: shardOfb}}) {
 			t.Errorf("ListStarted = %v, want only b: a has not served", got)
 		}
 	})
 
 	cancel()
 	requireAwaitLeader(t, "Services(a)", (<-a).err)
-	if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b"}}) {
+	if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b", ShardID: shardOfb}}) {
 		t.Fatalf("ListStarted after a's failed start = %v, want only b", got)
 	}
 	if _, err := f.host.ShardInfo(1001); err == nil {
@@ -422,18 +430,18 @@ func TestRaftBackendFactory_ListOnHostIncludesStartsInFlight(t *testing.T) {
 
 	a := resolveAsync(ctx, f, "rt", "a")
 	awaitStarting(t, f, "rt", "a")
-	if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b"}}) {
+	if got := f.ListStarted(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b", ShardID: shardOfb}}) {
 		t.Fatalf("ListStarted = %v, want only the serving b", got)
 	}
 	got := f.ListOnHost()
 	slices.SortFunc(got, func(x, y StartedShard) int { return strings.Compare(x.Database, y.Database) })
-	if want := []StartedShard{{TenantID: "rt", Database: "a"}, {TenantID: "rt", Database: "b"}}; !slices.Equal(got, want) {
+	if want := []StartedShard{{TenantID: "rt", Database: "a", ShardID: shardOfa}, {TenantID: "rt", Database: "b", ShardID: shardOfb}}; !slices.Equal(got, want) {
 		t.Fatalf("ListOnHost = %v, want %v: the start in flight runs on the host", got, want)
 	}
 
 	cancel()
 	requireAwaitLeader(t, "Services(a)", (<-a).err)
-	if got := f.ListOnHost(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b"}}) {
+	if got := f.ListOnHost(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "b", ShardID: shardOfb}}) {
 		t.Fatalf("ListOnHost after the failed start = %v, want only b", got)
 	}
 }
@@ -635,7 +643,7 @@ func TestRaftBackendFactory_StartSucceedsAgainAfterUnseal(t *testing.T) {
 	}
 	// A plan made while the barrier was unsealed, then started after the
 	// seal began: startPlanned refuses it.
-	plan, err := f.planStart(ctx, "su", "app", true, false)
+	plan, err := f.planStart(ctx, "su", "app", true, false, "")
 	if err != nil {
 		t.Fatalf("planStart: %v", err)
 	}
@@ -698,5 +706,223 @@ func TestRaftBackendFactory_PurgeDuringReadDropsThePlan(t *testing.T) {
 	}
 	if got := f.ListOnHost(); len(got) != 0 {
 		t.Fatalf("ListOnHost = %v, want none: the purged database was started", got)
+	}
+}
+
+// A predecessor's delayed teardown names its own shard; the successor
+// recreated under the same name runs another shard and is neither stopped
+// nor purged, the identity check and the teardown being one step.
+func TestRaftBackendFactory_CloseShardIfOwnedLeavesTheSuccessor(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	src.add("rt", "a", shardOfb, dataRoot)
+	ctx := context.Background()
+	svcs, err := f.Services(ctx, "rt", "a")
+	if err != nil {
+		t.Fatalf("Services(a) = %v, want the successor started", err)
+	}
+	f.mu.Lock()
+	dataDir := f.shards[raftShardKey{tenantID: "rt", database: "a"}].dataDir
+	f.mu.Unlock()
+
+	var other uint64
+	within(t, "the predecessor's CloseShardIfOwned", func() {
+		var err error
+		if other, err = f.CloseShardIfOwned("rt", "a", shardOfa, true); err != nil {
+			t.Errorf("CloseShardIfOwned(a, predecessor) = %v, want nil", err)
+		}
+	})
+	if other != shardOfb {
+		t.Fatalf("CloseShardIfOwned other = %d, want the successor's shard %d", other, shardOfb)
+	}
+	if got := f.ListOnHost(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "a", ShardID: shardOfb}}) {
+		t.Fatalf("ListOnHost = %v, want the successor still running", got)
+	}
+	if _, err := os.Stat(dataDir); err != nil {
+		t.Fatalf("successor data dir: %v, want it kept", err)
+	}
+	again, err := f.Services(ctx, "rt", "a")
+	if err != nil || again != svcs {
+		t.Fatalf("Services(a) after the predecessor's teardown = %v, %v, want the successor's services", again, err)
+	}
+
+	if other, err := f.CloseShardIfOwned("rt", "a", shardOfb, true); err != nil || other != 0 {
+		t.Fatalf("CloseShardIfOwned(a, own shard) = %d, %v, want 0, nil", other, err)
+	}
+	if got := f.ListOnHost(); len(got) != 0 {
+		t.Fatalf("ListOnHost = %v, want none after the owner's teardown", got)
+	}
+	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
+		t.Fatalf("data dir after the owner's purge: %v, want it removed", err)
+	}
+}
+
+// A predecessor start still in planStart when its teardown arrives holds
+// neither a cached shard nor a start in flight; the teardown still voids
+// the plan, which re-reads a placement that no longer names it.
+func TestRaftBackendFactory_CloseShardIfOwnedVoidsAPlanInFlight(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	src.add("rt", "a", shardOfa, dataRoot)
+	held := holdRead(t, f, shardOfa)
+
+	a := resolveAsync(context.Background(), f, "rt", "a")
+	held.awaitHeld(t)
+	delete(src.entries, raftShardKey{tenantID: "rt", database: "a"})
+	within(t, "CloseShardIfOwned of the database being planned", func() {
+		if other, err := f.CloseShardIfOwned("rt", "a", shardOfa, true); err != nil || other != 0 {
+			t.Errorf("CloseShardIfOwned(a) = %d, %v, want 0, nil", other, err)
+		}
+	})
+
+	held.unhold()
+	if r := <-a; !errors.Is(r.err, ErrRaftDatabaseUnknown) {
+		t.Fatalf("Services(a) = %v, want ErrRaftDatabaseUnknown: the teardown must void the plan made before it", r.err)
+	}
+	if got := f.ListOnHost(); len(got) != 0 {
+		t.Fatalf("ListOnHost = %v, want none: the torn-down database was started", got)
+	}
+}
+
+// A successor's start held in planStart when the predecessor's teardown
+// arrives is sent back to read the placement again, and starts the
+// successor's shard: the teardown voids the plan without harming it.
+func TestRaftBackendFactory_CloseShardIfOwnedReplansTheSuccessor(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	src.add("rt", "a", shardOfb, dataRoot)
+	held := holdRead(t, f, shardOfb)
+
+	a := resolveAsync(context.Background(), f, "rt", "a")
+	held.awaitHeld(t)
+	within(t, "the predecessor's CloseShardIfOwned during the successor's plan", func() {
+		if other, err := f.CloseShardIfOwned("rt", "a", shardOfa, true); err != nil || other != 0 {
+			t.Errorf("CloseShardIfOwned(a, predecessor) = %d, %v, want 0, nil", other, err)
+		}
+	})
+
+	held.unhold()
+	if r := <-a; r.err != nil {
+		t.Fatalf("Services(a) = %v, want the successor started after a re-plan", r.err)
+	}
+	if got := f.ListOnHost(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "a", ShardID: shardOfb}}) {
+		t.Fatalf("ListOnHost = %v, want the successor running", got)
+	}
+}
+
+// A predecessor's teardown that has stopped its shard and not yet removed
+// the directory the name maps to holds the name: the successor recreated
+// under it waits for the purge to end, and its directory survives, where
+// starting at once would have the purge delete the successor's state.
+func TestRaftBackendFactory_PurgeHoldsTheNameUntilTheDirectoryIsGone(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	src.add("rt", "a", shardOfa, dataRoot)
+	ctx := context.Background()
+	if _, err := f.Services(ctx, "rt", "a"); err != nil {
+		t.Fatalf("Services(a) = %v, want the predecessor started", err)
+	}
+
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	f.purgeHook = func() {
+		close(stopped)
+		<-release
+	}
+	waiting := make(chan struct{}, 1)
+	f.purgeWaitHook = func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}
+	teardown := make(chan error, 1)
+	go func() {
+		_, err := f.CloseShardIfOwned("rt", "a", shardOfa, true)
+		teardown <- err
+	}()
+	<-stopped
+
+	delete(src.entries, raftShardKey{tenantID: "rt", database: "a"})
+	src.add("rt", "a", shardOfb, dataRoot)
+	succ := resolveAsync(ctx, f, "rt", "a")
+	select {
+	case <-waiting:
+	case r := <-succ:
+		close(release)
+		t.Fatalf("Services(successor) = %v before the predecessor's purge ended, want it to wait for the purge", r.err)
+	}
+	close(release)
+	if err := <-teardown; err != nil {
+		t.Fatalf("CloseShardIfOwned(predecessor) = %v, want nil", err)
+	}
+	r := <-succ
+	if r.err != nil {
+		t.Fatalf("Services(successor) = %v, want it started after the purge", r.err)
+	}
+	f.mu.Lock()
+	dataDir := f.shards[raftShardKey{tenantID: "rt", database: "a"}].dataDir
+	f.mu.Unlock()
+	if _, err := os.Stat(dataDir); err != nil {
+		t.Fatalf("successor data dir: %v, want it kept by the predecessor's purge", err)
+	}
+	if got := f.ListOnHost(); !slices.Equal(got, []StartedShard{{TenantID: "rt", Database: "a", ShardID: shardOfb}}) {
+		t.Fatalf("ListOnHost = %v, want the successor running", got)
+	}
+}
+
+func TestRaftBackendFactory_PurgeWaitHonorsTheCallersContext(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	src.add("rt", "a", shardOfa, dataRoot)
+	if _, err := f.Services(context.Background(), "rt", "a"); err != nil {
+		t.Fatalf("Services(a) = %v, want the predecessor started", err)
+	}
+
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	f.purgeHook = func() {
+		close(stopped)
+		<-release
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	// The caller gives up once it is waiting on the purge.
+	f.purgeWaitHook = cancel
+	teardown := make(chan error, 1)
+	go func() {
+		_, err := f.CloseShardIfOwned("rt", "a", shardOfa, true)
+		teardown <- err
+	}()
+	<-stopped
+
+	key := raftShardKey{tenantID: "rt", database: "a"}
+	waiter := resolveAsync(ctx, f, "rt", "a")
+	select {
+	case r := <-waiter:
+		if !errors.Is(r.err, context.Canceled) {
+			close(release)
+			t.Fatalf("Services(cancelled) = %v, want context.Canceled", r.err)
+		}
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("Services(cancelled) still waits on the purge, want it to return the context's error")
+	}
+	f.mu.Lock()
+	fenced := f.purging[key] != nil
+	f.mu.Unlock()
+	if !fenced {
+		close(release)
+		t.Fatal("the purge fence was removed by the cancelled waiter, want it kept until the purge ends")
+	}
+
+	close(release)
+	if err := <-teardown; err != nil {
+		t.Fatalf("CloseShardIfOwned(predecessor) = %v, want the purge completed", err)
+	}
+	f.mu.Lock()
+	fenced = f.purging[key] != nil
+	f.mu.Unlock()
+	if fenced {
+		t.Fatal("the purge fence is still installed after the purge ended")
 	}
 }

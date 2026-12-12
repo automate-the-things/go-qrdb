@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // This file is the embedded transport's half of the identity surface (users
@@ -48,35 +49,108 @@ import (
 // also run through the helpers below.
 
 // authorizeUserTarget authorizes perm against the caller's own tenant for an
-// operation naming userID. userID plays no role in the decision; the routed
-// user service confines the lookup itself (see tenant.OwningTenant).
-func (t *Transport) authorizeUserTarget(ctx context.Context, userID uint64, perm permission.Permission) error {
+// operation naming userID, then admits the operator access the request's
+// tenant qualifier names (operatorAccess). userID plays no role in the
+// decision; the routed user service confines the lookup itself (see
+// tenant.OwningTenant). The returned context is the one the operation runs
+// under.
+func (t *Transport) authorizeUserTarget(ctx context.Context, userID uint64, perm permission.Permission) (context.Context, error) {
 	if t.authMW == nil {
-		return nil
+		return ctx, nil
 	}
-	return t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), perm)
+	if err := t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), perm); err != nil {
+		return ctx, err
+	}
+	return t.operatorAccess(ctx, "", perm)
 }
 
 // authorizeRoleTarget authorizes perm against the caller's own tenant for an
-// operation naming roleID. roleID plays no role in the decision; the routed
-// role service confines the lookup itself (see tenant.OwningTenant).
-func (t *Transport) authorizeRoleTarget(ctx context.Context, roleID string, perm permission.Permission) error {
+// operation naming roleID, then admits the operator access the request's
+// tenant qualifier names (operatorAccess). roleID plays no role in the
+// decision; the routed role service confines the lookup itself (see
+// tenant.OwningTenant). The returned context is the one the operation runs
+// under.
+func (t *Transport) authorizeRoleTarget(ctx context.Context, roleID string, perm permission.Permission) (context.Context, error) {
 	if t.authMW == nil {
-		return nil
+		return ctx, nil
 	}
-	return t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), perm)
+	if err := t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), perm); err != nil {
+		return ctx, err
+	}
+	return t.operatorAccess(ctx, "", perm)
 }
 
 // authorizeIdentityTenant authorizes perm against the caller's own tenant
 // for an operation naming tenantID directly (create, list,
-// get-by-username/email, reconcile-built-in). tenantID plays no role in the
-// decision; the routed service confines or trusts it (see
-// tenant.EffectiveTenant).
-func (t *Transport) authorizeIdentityTenant(ctx context.Context, tenantID string, perm permission.Permission) error {
+// get-by-username/email/name), then admits the operator access the
+// tenant tenantID, else the request's tenant qualifier, names
+// (operatorAccess). The returned context is the one
+// the operation runs under.
+func (t *Transport) authorizeIdentityTenant(ctx context.Context, tenantID string, perm permission.Permission) (context.Context, error) {
 	if t.authMW == nil {
-		return nil
+		return ctx, nil
 	}
-	return t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), perm)
+	if err := t.authMW.AuthorizeTenant(ctx, tenant.FromContext(ctx), perm); err != nil {
+		return ctx, err
+	}
+	return t.operatorAccess(ctx, tenantID, perm)
+}
+
+// operatorAccess is the embedded half of the tenant-qualified identity
+// surface every network transport serves (the REST tenantID parameter, the
+// gRPC and QUIC tenant_id field): a request carrying a tenant qualifier
+// (transport.WithTenantQualifier) names the tenant whose users or roles it
+// reaches -- explicit, the tenant the request itself names, else the
+// qualifier -- and runs under the context
+// AuthMiddleware.AuthorizeOperatorIdentityAccess returns for it, with the
+// tenant-qualified permission standing for perm. A caller acting on its own
+// tenant passes unchanged; a platform operator reaching another tenant is
+// admitted, recorded and bound to that tenant, or refused, as on every
+// other transport. The tenant the request itself names is a qualifier as
+// much as WithTenantQualifier's is: a ListUsers{TenantID: "acme"} with no
+// context qualifier is decided as the network transports decide it. A
+// request naming no tenant either way is not decided here.
+func (t *Transport) operatorAccess(ctx context.Context, explicit string, perm permission.Permission) (context.Context, error) {
+	target := qualifiedTenant(ctx, explicit)
+	if target == "" {
+		return ctx, nil
+	}
+	if err := tenant.ValidateTenantIDShape(target); err != nil {
+		return ctx, err
+	}
+	if t.authMW == nil {
+		return ctx, nil
+	}
+	return t.authMW.AuthorizeOperatorIdentityAccess(ctx, target, tenantQualifiedPermission(perm))
+}
+
+// qualifiedTenant is the tenant an operation naming explicit runs in: explicit
+// when set, else the request's tenant qualifier (operatorAccess admitted the
+// access to it), else empty -- the caller's own.
+func qualifiedTenant(ctx context.Context, explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	return transport.TenantQualifierFromContext(ctx)
+}
+
+// tenantQualifiedPermission is the tenant-qualified permission an operator
+// access to perm's records needs: users:read:tenant or users:write:tenant,
+// roles:read:tenant or roles:write:tenant.
+func tenantQualifiedPermission(perm permission.Permission) permission.Permission {
+	read := perm == permission.UsersRead || perm == permission.UsersList || perm == permission.UserAuthFactorsList ||
+		perm == permission.UsersGetByCertThumbprint ||
+		perm == permission.RolesRead || perm == permission.RolesList
+	switch {
+	case permission.Resource(perm) == permission.Resource(permission.RolesRead) && read:
+		return permission.RolesReadTenant
+	case permission.Resource(perm) == permission.Resource(permission.RolesRead):
+		return permission.RolesWriteTenant
+	case read:
+		return permission.UsersReadTenant
+	default:
+		return permission.UsersWriteTenant
+	}
 }
 
 // crossTenantRead admits a role or user read or list that names tenantID

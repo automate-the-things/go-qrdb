@@ -258,6 +258,34 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	return &transport.UpdateTenantEntitlementsResponse{Tenant: tenantconv.ToTenantInfo(resp)}, nil
 }
 
+// GetClusterIsolationPolicy returns the cluster-wide isolation floor via the
+// Unix GetClusterIsolationPolicy RPC.
+func (t *Transport) GetClusterIsolationPolicy(ctx context.Context) (string, error) {
+	if t.closed.Load() {
+		return "", &transport.ClosedError{}
+	}
+
+	resp, err := t.client.GetClusterIsolationPolicy(ctx, &pb.GetClusterIsolationPolicyRequest{})
+	if err != nil {
+		return "", mapGRPCError("GetClusterIsolationPolicy", err)
+	}
+	return resp.GetPolicy(), nil
+}
+
+// SetClusterIsolationPolicy sets the cluster-wide isolation floor via the
+// Unix SetClusterIsolationPolicy RPC and returns the stored floor.
+func (t *Transport) SetClusterIsolationPolicy(ctx context.Context, policy string) (string, error) {
+	if t.closed.Load() {
+		return "", &transport.ClosedError{}
+	}
+
+	resp, err := t.client.SetClusterIsolationPolicy(ctx, &pb.SetClusterIsolationPolicyRequest{Policy: policy})
+	if err != nil {
+		return "", mapGRPCError("SetClusterIsolationPolicy", err)
+	}
+	return resp.GetPolicy(), nil
+}
+
 // SetTenantRegistration sets a tenant's account registration mode.
 func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
 	if t.closed.Load() {
@@ -460,6 +488,7 @@ func (t *Transport) TenantBarrierStatus(ctx context.Context, req *transport.Tena
 		ClusterSeal:     sealconv.FromProto(resp.GetClusterSeal()),
 		KeyFingerprint:  resp.GetKeyFingerprint(),
 		Nodes:           holderconv.TenantBarrierNodesFromPB(resp.GetNodes()),
+		NodesUnreadable: resp.GetNodesUnreadable(),
 	}, nil
 }
 

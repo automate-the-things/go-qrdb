@@ -3286,17 +3286,19 @@ func (e *MVCCEngine) handleAuditAppend(_ *mvcc.Store, _ *lease.Lessor, batch sto
 		}
 		seq, appendErr := e.auditChain.Append(batch, tenantID, ev)
 		if appendErr != nil {
-			// A table-write fault is local to this replica and must halt
-			// apply, never be answered as a refusal its peers did not make --
-			// exactly the lease-table TableWriteError rule. Everything else
+			// A log-table fault -- a write or read fault, or a corrupt
+			// table (statemachine.IsLogTableFault) -- is local to this
+			// replica and must halt apply, never be answered as a refusal its
+			// peers did not make: a replica whose append-once lookup could
+			// not read the chain would otherwise skip a committed append.
+			// This is the lease-table TableWriteError rule. Everything else
 			// Append can return (a missing Timestamp, an event that will not
 			// re-marshal) is a deterministic consequence of the bytes in the
 			// committed entry: every replica reaches the identical refusal
 			// from the identical input, so it is encoded as an application
 			// result rather than returned as a Go error that would stall
 			// Raft on a command every replica is equally unable to apply.
-			var twe *vlog.TableWriteError
-			if errors.As(appendErr, &twe) {
+			if statemachine.IsLogTableFault(appendErr) {
 				return sm.Result{}, nil, appendErr
 			}
 			return statemachine.RefusalResult(appendErr), nil, nil

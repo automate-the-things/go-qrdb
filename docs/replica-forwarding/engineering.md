@@ -61,6 +61,7 @@ type Config struct {
 }
 func (c Config) ForwardTimeout() time.Duration
 func (c Config) ConnectTimeout() time.Duration // half of ForwardTimeout
+func (c Config) LeaderForwardTimeout() time.Duration // ForwardTimeout + service.MembershipLeaderWait
 
 // Reconnect makes attempt again, on a gRPC channel's backoff (100ms base,
 // x1.6, 20% jitter, 2s cap), until one reaches the target, ctx ends or budget
@@ -258,7 +259,7 @@ would react inside a rebalance MOVE's own steps and fail the MOVE.
 | Key | Default | Meaning |
 |---|---|---|
 | `replica_forwarding.enabled` | `true` | forward on a raft-mode node with a placement table; `false` refuses with the replica set |
-| `replica_forwarding.timeout` | `10s` | bound on one forward, leader lookup and connection included; a connection gets half of it, reconnects included, so an unanswered handshake leaves time for the retry |
+| `replica_forwarding.timeout` | `10s` | bound on one forward, leader lookup and connection included; a connection gets half of it, reconnects included, so an unanswered handshake leaves time for the retry. The leader hop of an admin write (gRPC, QUIC, MCP) allows `service.MembershipLeaderWait` (10s) on top: the leader may wait that long for a new shard to elect before it answers `no raft leader known`, and the follower relays that answer rather than giving up first |
 
 There is no setting for the hop limit or the retry count. Both are part of
 the contract.

@@ -79,9 +79,9 @@ func WithTenantUndoGate(required func() error) TenantServiceOption {
 // tenant-undo feature is not active it is DeleteTenant.
 func (s *TenantService) UndoCreateTenant(ctx context.Context, tenantID string) error {
 	if !s.undoActive() {
-		return s.DeleteTenant(ctx, tenantID)
+		return s.deleteTenant(ctx, tenantID, newTombstone, true)
 	}
-	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone); err != nil {
+	if err := s.deleteTenant(ctx, tenantID, newUndoneTombstone, true); err != nil {
 		return err
 	}
 	// This node acknowledges its own cleanup now rather than at its next

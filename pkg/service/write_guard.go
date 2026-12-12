@@ -17,8 +17,10 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -182,6 +184,103 @@ func WriteGuardFrom(ctx context.Context) WriteGuard {
 	return g
 }
 
+// writeCheckKey is the context key for the request's write checks.
+type writeCheckKey struct{}
+
+// WithWriteCheck returns a context whose writes first run check, after any
+// check ctx already carries; a check's error refuses the write before it is
+// proposed. Unlike a WriteGuard it is decided on the proposing node at
+// propose time, not by the state machine at apply time: it is for a policy
+// the log cannot compare, such as a tenant's effective isolation policy.
+// A nil check returns ctx unchanged.
+func WithWriteCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	if check == nil {
+		return ctx
+	}
+	existing, _ := ctx.Value(writeCheckKey{}).([]func(context.Context) error)
+	checks := append(append([]func(context.Context) error(nil), existing...), check)
+	return context.WithValue(ctx, writeCheckKey{}, checks)
+}
+
+// CheckWrite runs the write checks ctx carries (WithWriteCheck), in order,
+// and returns the first error. Every proposal runs it (guardCommand).
+func CheckWrite(ctx context.Context) error {
+	checks, _ := ctx.Value(writeCheckKey{}).([]func(context.Context) error)
+	for _, check := range checks {
+		if err := check(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// guardedWriteCheckKey is the context key for the request's guarded write
+// checks.
+type guardedWriteCheckKey struct{}
+
+// WithGuardedWriteCheck returns a context whose writes run check before they
+// are proposed, after any check ctx already carries, and carry the guard it
+// returns beside the context's own (WithWriteGuard); its error refuses the
+// write. The guard is read at propose time and decided at apply time: check
+// reads the values the write depends on, and the guard it returns compares
+// them, in the write's own Raft command, on every replica. It is for a
+// policy a concurrent change records in the log before it acts, such as a
+// tenant's isolation epoch. Like every guard it is enforced only once
+// featuregate.GuardedWrites is on (guardCommand). A nil check returns ctx
+// unchanged.
+func WithGuardedWriteCheck(ctx context.Context, check func(context.Context) (WriteGuard, error)) context.Context {
+	if check == nil {
+		return ctx
+	}
+	existing, _ := ctx.Value(guardedWriteCheckKey{}).([]func(context.Context) (WriteGuard, error))
+	checks := append(append([]func(context.Context) (WriteGuard, error)(nil), existing...), check)
+	return context.WithValue(ctx, guardedWriteCheckKey{}, checks)
+}
+
+// guardRefusalKey is the context key for the request's guard refusal
+// mappers.
+type guardRefusalKey struct{}
+
+// WithGuardRefusal returns a context whose writes report a refused guard
+// (*WriteGuardRefusedError) as the first non-nil error a mapper returns,
+// marked ErrNotStored; a mapper returning nil leaves the refusal to the
+// next, and the write reports it as before. It names the precondition a
+// WithGuardedWriteCheck guard records. A nil mapper returns ctx unchanged.
+func WithGuardRefusal(ctx context.Context, refused func(context.Context, *WriteGuardRefusedError) error) context.Context {
+	if refused == nil {
+		return ctx
+	}
+	existing, _ := ctx.Value(guardRefusalKey{}).([]func(context.Context, *WriteGuardRefusedError) error)
+	mappers := append(append([]func(context.Context, *WriteGuardRefusedError) error(nil), existing...), refused)
+	return context.WithValue(ctx, guardRefusalKey{}, mappers)
+}
+
+// mapGuardRefusal applies ctx's guard refusal mappers (WithGuardRefusal) to
+// a proposal's result.
+func mapGuardRefusal(ctx context.Context, result sm.Result, err error) (sm.Result, error) {
+	if err != nil {
+		return result, err
+	}
+	mappers, _ := ctx.Value(guardRefusalKey{}).([]func(context.Context, *WriteGuardRefusedError) error)
+	if len(mappers) == 0 {
+		return result, nil
+	}
+	key, refused := protocol.DecodeGuardRefusal(result.Data)
+	if !refused {
+		return result, nil
+	}
+	var wr *WriteGuardRefusedError
+	if !errors.As(guardRefusalError(key), &wr) {
+		return result, nil
+	}
+	for _, m := range mappers {
+		if mapped := m(ctx, wr); mapped != nil {
+			return sm.Result{}, markNotStored(mapped)
+		}
+	}
+	return result, nil
+}
+
 // containsFrame reports whether frames already holds an encoded compare
 // equal to f.
 func containsFrame(frames [][]byte, f []byte) bool {
@@ -198,7 +297,18 @@ func containsFrame(frames [][]byte, f []byte) bool {
 // gate has not enabled guarded writes for the group: a replica that cannot
 // apply OpGuarded would refuse it while its peers apply it.
 func guardCommand(ctx context.Context, host Host, shardID uint64, cmd []byte) ([]byte, error) {
+	if err := CheckWrite(ctx); err != nil {
+		return nil, err
+	}
 	g := WriteGuardFrom(ctx)
+	checks, _ := ctx.Value(guardedWriteCheckKey{}).([]func(context.Context) (WriteGuard, error))
+	for _, check := range checks {
+		checked, err := check(ctx)
+		if err != nil {
+			return nil, err
+		}
+		g = g.merge(checked)
+	}
 	if g.IsZero() {
 		return cmd, nil
 	}
@@ -218,20 +328,101 @@ func (s *KVService) GuardsEnforced() bool {
 
 // propose is the single path every synchronous Raft write in this package
 // takes: the command is wrapped with the context's WriteGuard, if any, and
-// proposed to shardID.
+// proposed to shardID. A guard that already fails is refused before the
+// command is proposed (preflightGuard).
 func propose(ctx context.Context, host Host, shardID uint64, cmd []byte) (sm.Result, error) {
-	guarded, err := guardCommand(ctx, host, shardID, cmd)
+	guarded, refusal, err := guardAndPreflight(ctx, host, shardID, cmd)
 	if err != nil {
 		return sm.Result{}, err
 	}
-	return host.SyncPropose(ctx, shardID, guarded)
+	if refusal != nil {
+		return mapGuardRefusal(ctx, sm.Result{Data: refusal}, nil)
+	}
+	result, err := host.SyncPropose(ctx, shardID, guarded)
+	return mapGuardRefusal(ctx, result, err)
 }
 
 // proposeWithMode is propose for a write with an explicit durability mode.
 func proposeWithMode(ctx context.Context, host Host, shardID uint64, cmd []byte, mode writemode.Mode) (sm.Result, error) {
-	guarded, err := guardCommand(ctx, host, shardID, cmd)
+	guarded, refusal, err := guardAndPreflight(ctx, host, shardID, cmd)
 	if err != nil {
 		return sm.Result{}, err
 	}
-	return host.ProposeWithMode(ctx, shardID, guarded, mode)
+	if refusal != nil {
+		return mapGuardRefusal(ctx, sm.Result{Data: refusal}, nil)
+	}
+	result, err := host.ProposeWithMode(ctx, shardID, guarded, mode)
+	return mapGuardRefusal(ctx, result, err)
+}
+
+// guardAndPreflight wraps cmd with ctx's guard (guardCommand) and, when it
+// is wrapped, evaluates the guard before the command is proposed
+// (preflightGuard). It returns the command to propose, or the refusal the
+// state machine would have returned for it.
+func guardAndPreflight(ctx context.Context, host Host, shardID uint64, cmd []byte) (guarded, refusal []byte, err error) {
+	guarded, err = guardCommand(ctx, host, shardID, cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(guarded) == 0 || guarded[0] != protocol.OpGuarded || bytes.Equal(guarded, cmd) {
+		return guarded, nil, nil
+	}
+	refusal, err = preflightGuard(ctx, host, shardID, guarded)
+	if err != nil {
+		return nil, nil, err
+	}
+	return guarded, refusal, nil
+}
+
+// errGuardKeyUnreadable refuses a guarded write whose group answers a guard
+// key's Get with something other than its value.
+var errGuardKeyUnreadable = errors.New("the state machine did not return a guard key's value")
+
+// preflightGuard evaluates a guarded command's compares against shardID's
+// committed state, read linearizably (Host.SyncRead of each key, the KV Get
+// every guarded state machine answers), and returns the refusal the state
+// machine would return for it, or nil when the guard holds.
+//
+// The apply-time check alone refuses a stale write on every replica, but
+// only after its payload is in the group's log: on a shared, node-keyed
+// group that is a strict tenant's data on the node-keyed WAL. A guard whose
+// compare already fails at the committed index -- a tightening whose epoch
+// is committed before the write is proposed -- is refused here, and the
+// payload is never proposed. The apply-time check stays: it decides a write
+// proposed concurrently with the change.
+func preflightGuard(ctx context.Context, host Host, shardID uint64, guarded []byte) ([]byte, error) {
+	var readErr error
+	read := func(key []byte) ([]byte, error) {
+		v, err := host.SyncRead(ctx, shardID, append([]byte(nil), key...))
+		// A key the shard does not hold is absent, as the state machine
+		// sees it when it applies the guard: the pebble state machine
+		// answers its lookup with *kv.KeyNotFoundError, not a nil value
+		// (KVService.Get translates the same error), and a create-if-absent
+		// guard (Value nil) must hold for it.
+		var absent *kv.KeyNotFoundError
+		if errors.As(err, &absent) {
+			return nil, nil
+		}
+		if err != nil {
+			readErr = err
+			return nil, err
+		}
+		switch b := v.(type) {
+		case nil:
+			return nil, nil
+		case []byte:
+			return b, nil
+		default:
+			readErr = &WriteGuardError{Err: errGuardKeyUnreadable}
+			return nil, readErr
+		}
+	}
+	_, refusal, err := protocol.OpenGuarded(guarded[1:], read)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if err != nil {
+		return nil, &WriteGuardError{Err: err}
+	}
+	return refusal, nil
 }

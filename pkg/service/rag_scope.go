@@ -132,6 +132,23 @@ func (b *RAGBinding) Vector(ctx context.Context) (VectorService, error) {
 	return reg.VectorService(tenantID, tenant.DatabaseFromContext(ctx))
 }
 
+// tenantVector is Vector for the RAG pipeline's vector store: it also
+// returns ctx with the tenant the call acts for bound to it, so the vector
+// service's own checks (a strict floor's CreateNamespace) see the tenant the
+// binding resolved, including the composition's tenant for a call on a node
+// without request authentication.
+func (b *RAGBinding) tenantVector(ctx context.Context) (context.Context, VectorService, error) {
+	reg, tenantID, err := b.resolve(ctx, "rag")
+	if err != nil {
+		return nil, nil, err
+	}
+	svc, err := reg.VectorService(tenantID, tenant.DatabaseFromContext(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	return tenant.WithTenantID(ctx, tenantID), svc, nil
+}
+
 // RAGRegistryBinder is implemented by a RAG service whose pipeline resolves
 // through a RAGBinding. The server binds its registry at start.
 type RAGRegistryBinder interface {

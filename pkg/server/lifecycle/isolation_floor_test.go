@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -84,13 +85,14 @@ func fastFloorRetries(t *testing.T) {
 }
 
 // realFloorService is the KV tenant service over an in-memory store, with
-// the store returned so a test can plant a floor value directly.
+// the store returned so a test can plant a floor value directly. The store
+// fences a batch on its keys, as a tightening to strict requires.
 func realFloorService(t *testing.T) (tenant.TenantServicer, *kvstore.MemoryKVStore) {
 	t.Helper()
-	store := kvstore.NewMemoryKVStore()
+	store := kvstoretest.NewGuardedMemoryStore()
 	svc, err := tenant.NewKVTenantService(store, slog.Default())
 	require.NoError(t, err)
-	return svc, store
+	return svc, store.MemoryKVStore
 }
 
 func TestEnsureIsolationFloor_SetsConfiguredFloor(t *testing.T) {
@@ -118,7 +120,7 @@ func TestEnsureIsolationFloor_EmptyIsNoOp(t *testing.T) {
 
 func TestEnsureIsolationFloor_ServiceWithoutFloorIsIgnored(t *testing.T) {
 	// A tenant service that cannot set the floor is logged and skipped.
-	require.NoError(t, EnsureIsolationFloor(context.Background(), struct{ tenant.TenantServicer }{}, "strict", false, time.Second))
+	require.NoError(t, EnsureIsolationFloor(context.Background(), struct{}{}, "strict", false, time.Second))
 }
 
 func TestEnsureIsolationFloor_RaceWonByAnotherNodeSucceeds(t *testing.T) {
@@ -252,23 +254,40 @@ func TestEnsureIsolationFloor_NotActiveIsRetriedThenSucceeds(t *testing.T) {
 
 func TestEnsureIsolationFloor_RequiredUnconfirmedReturnsTypedError(t *testing.T) {
 	fastFloorRetries(t)
-	svc, store := realFloorService(t)
-	// A stored floor no transition leads away from: every write is refused
-	// as a lost race, never as final, so only the bound ends the loop.
-	_, err := store.PutIfAbsent(context.Background(), "__sys:cluster/isolation_policy", []byte("bogus"))
-	require.NoError(t, err)
+	// A stored floor every write loses to: each refusal is a lost race,
+	// never final, so only the bound ends the loop.
+	change := &tenant.IsolationPolicyChangeError{
+		From: string(tenant.ClusterIsolationPolicyOperatorAccess),
+		To:   string(tenant.ClusterIsolationPolicyStrict),
+	}
+	svc := &fakeFloorService{
+		floor:   tenant.ClusterIsolationPolicyOperatorAccess,
+		setErrs: slices.Repeat([]error{change}, 1<<20),
+	}
 
 	start := time.Now()
-	err = EnsureIsolationFloor(context.Background(), svc, "strict", true, 100*time.Millisecond)
+	err := EnsureIsolationFloor(context.Background(), svc, "strict", true, 100*time.Millisecond)
 	require.Less(t, time.Since(start), 5*time.Second, "the required wait was not bounded")
 
 	var unconfirmed *IsolationFloorUnconfirmedError
 	require.ErrorAs(t, err, &unconfirmed)
 	require.Equal(t, "strict", unconfirmed.Want)
-	require.Equal(t, "bogus", unconfirmed.Current)
-	var change *tenant.IsolationPolicyChangeError
-	require.ErrorAs(t, err, &change, "the last setter error is the cause")
+	require.Equal(t, string(tenant.ClusterIsolationPolicyOperatorAccess), unconfirmed.Current)
+	var changeErr *tenant.IsolationPolicyChangeError
+	require.ErrorAs(t, err, &changeErr, "the last setter error is the cause")
 	require.Contains(t, err.Error(), "strict")
+
+	// A corrupt stored floor is refused by the real service's read: the
+	// write is refused for good, and a required floor reports it.
+	real, store := realFloorService(t)
+	_, err = store.PutIfAbsent(context.Background(), "__sys:cluster/isolation_policy", []byte("bogus"))
+	require.NoError(t, err)
+	err = EnsureIsolationFloor(context.Background(), real, "strict", true, 100*time.Millisecond)
+	require.ErrorAs(t, err, &unconfirmed)
+	require.Equal(t, "strict", unconfirmed.Want)
+	require.Equal(t, "bogus", unconfirmed.Current)
+	var invalid *tenant.InvalidIsolationPolicyError
+	require.ErrorAs(t, err, &invalid, "the refused read is the cause")
 }
 
 // stallingFloorService fails its first write with first, then holds every
@@ -324,7 +343,7 @@ func TestEnsureIsolationFloor_RequiredNeverContinuesInBackground(t *testing.T) {
 }
 
 func TestEnsureIsolationFloor_RequiredServiceWithoutFloorIsAnError(t *testing.T) {
-	err := EnsureIsolationFloor(context.Background(), struct{ tenant.TenantServicer }{}, "strict", true, time.Second)
+	err := EnsureIsolationFloor(context.Background(), struct{}{}, "strict", true, time.Second)
 	var unconfirmed *IsolationFloorUnconfirmedError
 	require.ErrorAs(t, err, &unconfirmed)
 	require.Equal(t, "strict", unconfirmed.Want)
