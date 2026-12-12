@@ -478,6 +478,10 @@ type orderKV struct {
 }
 
 func (k *orderKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if !strings.HasPrefix(key, ActivationPrefix) {
+		// Release, recorded and decision keys are not activation records.
+		return k.memKV.PutIfAbsent(ctx, key, value)
+	}
 	f := feature.Feature(strings.TrimPrefix(key, ActivationPrefix))
 	k.mu.Lock()
 	k.order = append(k.order, f)
@@ -534,12 +538,13 @@ func TestGate_FirstBootActivationOrder(t *testing.T) {
 		store := newLeaseStore()
 		store.advertise(t, 2, "n2:7000", SupportedNames()...)
 		g := newGate(t, threeNodes())
-		kv := &orderKV{memKV: newMemKV(), gate: g, before: map[feature.Feature]map[feature.Feature]bool{}, tracked: []feature.Feature{GuardedWrites, StrictIsolation}}
+		kv := &orderKV{memKV: peersRecordedKV(t), gate: g, before: map[feature.Feature]map[feature.Feature]bool{}, tracked: []feature.Feature{GuardedWrites, StrictIsolation}}
 		require.NoError(t, g.Start(context.Background(), kv, store))
 		require.False(t, g.Activated(GuardedWrites))
 		require.False(t, g.Activated(StrictIsolation))
 		store.advertise(t, 3, "n3:7000", SupportedNames()...)
-		eventually(t, func() bool { return g.Activated(IndexRescope) }, "the last supported feature was not activated once every node advertised")
+		last := Supported()[len(Supported())-1]
+		eventually(t, func() bool { return g.Activated(last) }, "the last supported feature was not activated once every node advertised")
 		check(t, kv)
 	})
 }
