@@ -977,12 +977,16 @@ func (t *Transport) tenantRecoveryHolders(ctx context.Context, method, tenantID 
 // TenantBarrierRecoveryOfficerRegister enrolls a holder in a tenant
 // barrier's recovery domain.
 func (t *Transport) TenantBarrierRecoveryOfficerRegister(ctx context.Context, req *transport.TenantOfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
-	if req == nil {
-		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryOfficerRegister", Err: &transport.NilRequestError{}}
+	var tenantID string
+	if req != nil {
+		tenantID = req.TenantID
 	}
-	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryOfficerRegister", req.TenantID, permission.TenantBarrierOfficerRegister)
+	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryOfficerRegister", tenantID, permission.TenantBarrierOfficerRegister)
 	if err != nil {
 		return nil, err
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryOfficerRegister", Err: &transport.NilRequestError{}}
 	}
 	reg := service.HolderRegistration(ctx, holderwire.TenantRegisterFrom(req))
 	result, err := rh.TenantBarrierRecoveryOfficerRegister(ctx, req.TenantID, &reg)
@@ -1008,12 +1012,16 @@ func (t *Transport) TenantBarrierRecoveryOfficerList(ctx context.Context, tenant
 // TenantBarrierRecoveryShareClaimBegin issues a claim nonce to a tenant
 // recovery holder.
 func (t *Transport) TenantBarrierRecoveryShareClaimBegin(ctx context.Context, req *transport.TenantShareClaimBeginRequest) (*transport.ShareClaimBeginResponse, error) {
-	if req == nil {
-		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimBegin", Err: &transport.NilRequestError{}}
+	var tenantID string
+	if req != nil {
+		tenantID = req.TenantID
 	}
-	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryShareClaimBegin", req.TenantID, "")
+	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryShareClaimBegin", tenantID, "")
 	if err != nil {
 		return nil, err
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimBegin", Err: &transport.NilRequestError{}}
 	}
 	ctx, thumbprint := claimContext(ctx)
 	challenge, err := rh.TenantBarrierRecoveryShareClaimBegin(ctx, req.TenantID, req.Username, thumbprint)
@@ -1026,12 +1034,16 @@ func (t *Transport) TenantBarrierRecoveryShareClaimBegin(ctx context.Context, re
 // TenantBarrierRecoveryShareClaimComplete delivers a tenant recovery
 // holder's sealed envelope exactly once.
 func (t *Transport) TenantBarrierRecoveryShareClaimComplete(ctx context.Context, req *transport.TenantShareClaimCompleteRequest) (*transport.ShareClaimCompleteResponse, error) {
-	if req == nil {
-		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimComplete", Err: &transport.NilRequestError{}}
+	var tenantID string
+	if req != nil {
+		tenantID = req.TenantID
 	}
-	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryShareClaimComplete", req.TenantID, "")
+	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryShareClaimComplete", tenantID, "")
 	if err != nil {
 		return nil, err
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimComplete", Err: &transport.NilRequestError{}}
 	}
 	ctx, thumbprint := claimContext(ctx)
 	result, err := rh.TenantBarrierRecoveryShareClaimComplete(ctx, req.TenantID, req.Username, req.NonceHex, req.Signature, thumbprint)
@@ -1046,12 +1058,16 @@ func (t *Transport) TenantBarrierRecoveryShareClaimComplete(ctx context.Context,
 // (tenant_barrier:rekey); the root key is wrapped only under the tenant's
 // recovery domain.
 func (t *Transport) TenantBarrierRecoveryGenerate(ctx context.Context, req *transport.TenantRecoveryGenerateRequest) (*transport.BarrierRecoveryKeysResponse, error) {
-	if req == nil {
-		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryGenerate", Err: &transport.NilRequestError{}}
+	var tenantID string
+	if req != nil {
+		tenantID = req.TenantID
 	}
-	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryGenerate", req.TenantID, permission.TenantBarrierRekey)
+	ctx, rh, err := t.tenantRecoveryHolders(ctx, "TenantBarrierRecoveryGenerate", tenantID, permission.TenantBarrierRekey)
 	if err != nil {
 		return nil, err
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryGenerate", Err: &transport.NilRequestError{}}
 	}
 	if err := holderwire.CheckRecoveryThreshold(req.Threshold); err != nil {
 		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryGenerate", Err: err}
