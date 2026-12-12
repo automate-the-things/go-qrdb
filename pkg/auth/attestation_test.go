@@ -42,6 +42,28 @@ func TestAttestationLevel_Valid(t *testing.T) {
 	}
 }
 
+func TestAttestationLevel_AtLeast(t *testing.T) {
+	cases := []struct {
+		level, minimum AttestationLevel
+		want           bool
+	}{
+		{AttestationLevelHardware, AttestationLevelSoftware, true},
+		{AttestationLevelHardware, AttestationLevelHardware, true},
+		{AttestationLevelSoftware, AttestationLevelSoftware, true},
+		{AttestationLevelSoftware, AttestationLevelHardware, false},
+		{AttestationLevelNone, AttestationLevelSoftware, false},
+		{AttestationLevelNone, AttestationLevelNone, true},
+		{"bogus", AttestationLevelNone, false},
+		{AttestationLevelHardware, "bogus", false},
+		{AttestationLevelHardware, "", false},
+	}
+	for _, c := range cases {
+		if got := c.level.AtLeast(c.minimum); got != c.want {
+			t.Errorf("%q.AtLeast(%q) = %v, want %v", c.level, c.minimum, got, c.want)
+		}
+	}
+}
+
 // TestMetadataKeys_AreInsideTheReservedNamespace pins the property the whole
 // design rests on: the keys the server writes are exactly the keys a caller
 // cannot. If either key ever moved outside the prefix, a caller could set it

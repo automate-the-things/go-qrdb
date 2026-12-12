@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
@@ -1128,6 +1129,10 @@ type AdminService struct {
 	// proposes.
 	leaderWaitTimeout  time.Duration
 	leaderWaitInterval time.Duration
+
+	// joinAttestation, when set, admits a replica to a group only with a
+	// fresh attestation (WithJoinAttestation, AddMemberAttested).
+	joinAttestation *cluster.JoinAttestationGate
 }
 
 // NewAdminService creates a new AdminServicer backed by the given host.
@@ -1233,6 +1238,14 @@ func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
 // by replaying the group's log, so a node whose binary cannot apply
 // something already active in the log must never be added to it.
 func (s *AdminService) AddMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, nil)
+	}
+	return s.addMember(ctx, shardID, replicaID, raftAddr, identity)
+}
+
+// addMember is AddMember past the join-attestation gate.
+func (s *AdminService) addMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
 	if err := admitReplica(s.host, shardID, raftAddr); err != nil {
 		return err
 	}

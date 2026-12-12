@@ -60,6 +60,27 @@ func (l AttestationLevel) Valid() bool {
 // String implements fmt.Stringer.
 func (l AttestationLevel) String() string { return string(l) }
 
+// rank orders the defined levels: none < software < hardware. An undefined
+// level ranks below none, so it satisfies no minimum.
+func (l AttestationLevel) rank() int {
+	switch l {
+	case AttestationLevelNone:
+		return 0
+	case AttestationLevelSoftware:
+		return 1
+	case AttestationLevelHardware:
+		return 2
+	default:
+		return -1
+	}
+}
+
+// AtLeast reports whether l is a defined level that proves at least as much
+// as minimum. An undefined l, or an undefined minimum, is never satisfied.
+func (l AttestationLevel) AtLeast(minimum AttestationLevel) bool {
+	return minimum.Valid() && l.rank() >= minimum.rank()
+}
+
 // Keys inside ReservedMetadataPrefix that the server writes. They are defined
 // here, beside the prefix that protects them, so the store and every reader
 // spell them identically.
