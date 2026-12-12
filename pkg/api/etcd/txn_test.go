@@ -680,6 +680,27 @@ func TestTxn_ReadResultTooLargeMapsToResourceExhausted(t *testing.T) {
 	}
 }
 
+// A single-key range in a Txn is a service get, which reports no count; the
+// etcd reply must still count the key, as Range does, including count_only.
+func TestTxn_SingleKeyRangeCountsTheKey(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "k", "v")
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("k")}),
+		rangeOp(&pb.RangeRequest{Key: []byte("k"), CountOnly: true}),
+		rangeOp(&pb.RangeRequest{Key: []byte("absent")}),
+	}})
+	want := []int64{1, 1, 0}
+	for i, w := range want {
+		if got := resp.Responses[i].GetResponseRange().Count; got != w {
+			t.Errorf("response %d: count = %d, want %d", i, got, w)
+		}
+	}
+	if kvs := resp.Responses[1].GetResponseRange().Kvs; len(kvs) != 0 {
+		t.Errorf("count_only returned %d kvs", len(kvs))
+	}
+}
+
 // TestTxn_WriteRefusesAStoreWithoutRevisionHistory: a txn that writes needs
 // a revision to answer with, as Put does, so a history-less store refuses it.
 func TestTxn_WriteRefusesAStoreWithoutRevisionHistory(t *testing.T) {

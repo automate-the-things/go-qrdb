@@ -433,6 +433,11 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
 	kvs := read.Kvs
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
+	if resp.Count == 0 {
+		// A get of one key (OpGet) reports no count; the count is the
+		// keys it found.
+		resp.Count = int64(len(kvs))
+	}
 	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
 		kvs = kvs[:req.Limit]
 		resp.More = true
