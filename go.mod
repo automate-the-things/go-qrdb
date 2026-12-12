@@ -34,14 +34,13 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
 	// go-enclave: v0.13.0-alpha, the newest tag (owner ruling 1978, #2299);
-	// go-quicraft v1.0.0-rc.2 (built on go-enclave v0.12.0-alpha),
-	// go-truststrap v0.7.1-alpha and go-objstore v0.9.2-alpha resolve to it by
+	// go-quicraft v1.0.0-rc.2, go-truststrap v0.7.1-alpha and go-objstore
+	// v0.9.2-alpha are built on older go-enclave tags and resolve to it by
 	// minimum version selection.
 	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.5-alpha
-	// go-quicraft: v1.0.0-rc.2, the newest tag (owner ruling 1978, #2299),
-	// built on go-enclave v0.12.0-alpha.
+	// go-quicraft: v1.0.0-rc.2, the newest tag (owner ruling 1978, #2299).
 	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeroenrinzema/psql-wire v0.20.0
