@@ -231,6 +231,10 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	}
 
 	resp, err := s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+	var tooLarge *service.TxnReadResultTooLargeError
+	if errors.As(err, &tooLarge) {
+		return nil, status.Error(codes.ResourceExhausted, "txn: "+err.Error())
+	}
 	if err != nil {
 		return nil, revisionStatus("txn", err)
 	}
@@ -447,6 +451,14 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 
 // txnReadOp is the service read of an etcd key and range end: a get of one
 // key when the range end is empty, else a range over etcdRangeBounds.
+//
+// A transaction op cannot carry a limit: service.Op and the replicated
+// transaction entry have no field for one, and adding it would change the
+// entry format. A Txn read therefore returns the whole range, and the engine
+// caps it at service.MaxReplyBytes: a read whose reply would pass that bound
+// is refused before the transaction commits (TxnReadResultTooLargeError,
+// answered as ResourceExhausted). A RangeRequest.Limit is applied to the
+// result afterwards, by txnRangeResponse.
 func txnReadOp(key, rangeEnd []byte) service.Op {
 	start, end := etcdRangeBounds(key, rangeEnd)
 	if end == nil {
