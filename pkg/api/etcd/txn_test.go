@@ -593,6 +593,20 @@ func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 		{"malformed failure branch", &pb.TxnRequest{
 			Success: []*pb.RequestOp{written},
 			Failure: []*pb.RequestOp{putOp("", "v")}}, codes.InvalidArgument},
+		{"compare on a reserved key", &pb.TxnRequest{
+			Compare: []*pb.Compare{versionCmp("\x00meta", pb.Compare_EQUAL, 0)},
+			Success: []*pb.RequestOp{written}}, codes.InvalidArgument},
+		{"range over reserved keys", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("\x00"), RangeEnd: []byte("\x01")})}}, codes.InvalidArgument},
+		{"get of a reserved key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, rangeOp(&pb.RangeRequest{Key: []byte("\x00meta")})}}, codes.InvalidArgument},
+		{"put of a reserved key", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, putOp("\x00meta", "v")}}, codes.InvalidArgument},
+		{"delete over reserved keys", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written, deleteOp(&pb.DeleteRangeRequest{Key: []byte("\x00"), RangeEnd: []byte("\x01")})}}, codes.InvalidArgument},
+		{"reserved key in the failure branch", &pb.TxnRequest{
+			Success: []*pb.RequestOp{written},
+			Failure: []*pb.RequestOp{putOp("\x00meta", "v")}}, codes.InvalidArgument},
 	}
 	for _, tc := range cases {
 		if _, err := s.kv.Txn(context.Background(), tc.req); status.Code(err) != tc.want {
@@ -601,6 +615,30 @@ func TestTxn_MalformedRequestsAreRefusedBeforeExecuting(t *testing.T) {
 	}
 	if got := s.get(t, "written"); len(got.Kvs) != 0 {
 		t.Fatalf("a refused txn wrote %q", got.Kvs[0].Value)
+	}
+}
+
+// The all-keys pair ("\x00", "\x00") starts with a reserved byte but means the
+// whole client keyspace; it must still be served, not refused.
+func TestTxn_AllKeysPairIsNotRefusedAsReserved(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "a", "1")
+	s.put(t, "b", "2")
+	allKeys := func() *pb.RequestOp {
+		return rangeOp(&pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}})
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{allKeys()}})
+	if got := resp.Responses[0].GetResponseRange(); got.Count != 2 || len(got.Kvs) != 2 {
+		t.Fatalf("all-keys range = count %d, %d kvs; want 2, 2", got.Count, len(got.Kvs))
+	}
+	resp = s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte{0}, RangeEnd: []byte{0}}),
+	}})
+	if got := resp.Responses[0].GetResponseDeleteRange().Deleted; got != 2 {
+		t.Fatalf("all-keys delete removed %d keys, want 2", got)
+	}
+	if got := s.get(t, "a"); len(got.Kvs) != 0 {
+		t.Fatalf("all-keys delete kept %q", got.Kvs[0].Key)
 	}
 }
 
