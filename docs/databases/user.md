@@ -63,9 +63,13 @@ is down, the database is unavailable. This holds for `pebble`, `memory`,
 is recorded but is not where the data goes: the tenant's isolation mode and the
 server's own settings decide that. Vector data from every database on a node
 goes to one node-local store. The design below fixes both. An `objstore`
-database stores its data in the provider named by its `objstore` config block
-([../storage-engines/cli.md](../storage-engines/cli.md)); one created without
-that block fails when it is opened.
+database keeps its store in the node's object-storage bucket
+([../storage-engines/user.md](../storage-engines/user.md)), the node's one
+object-storage provider, unless its node-config entry carries an `objstore`
+block naming a provider of its own
+([../storage-engines/cli.md](../storage-engines/cli.md)). Any isolated tenant,
+the system tenant included, may create one, except a volume- or raft-isolated
+tenant, whose databases are all served from the tenant's own store.
 
 ### Coming change: every database is multi-model
 

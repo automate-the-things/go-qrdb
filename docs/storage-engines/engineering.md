@@ -551,18 +551,16 @@ the same status.
 > "lsm" (locator "qrdb"); the WAL and MANIFEST live under
 > `<dataDir>/objstore-lsm` and the read cache under
 > `<dataDir>/objstore-lsm-cache`, all encrypted under the seal barrier when seal
-> is on; a sealed barrier is refused with `ObjstoreBarrierSealedError`. The
-> per-database `backend: objstore` refusal is gone (owner ruling 633(b); see
-> architecture.md, "Phase 2"): a database with its own `objstore` block opens
-> the flat engine through the factory's `objstoredb.Open` opener, and a
-> database without one opens this Pebble layout over the node's provider
-> through `lifecycle.DatabaseObjstoreOpener`; a sealed node refuses the
-> first (`database.SealedNodeBackendError`) and seals the second under the
-> node barrier, and `objstore` stays refused as a Raft
-> state machine. Not built:
-> deleting the flat engine package (its code still exists), moving a
-> database's own `objstore` block onto this layout, and OS-1/OS-3; no
-> configuration key named below exists yet.
+> is on; a sealed barrier is refused with `ObjstoreBarrierSealedError`. Not
+> built: deleting the flat engine package (its code still exists), moving a
+> database's own `objstore` block onto this layout, and the Raft hot apply
+> path (OS-7 phase 3); no configuration key named below exists yet.
+> Built since: a database's `backend: objstore` with no `objstore` block opens
+> the same layout through `lifecycle.DatabaseObjstoreOpener`, under the bucket
+> prefix `db-<instance>` (OS-7 A, phase 2; OS-1 A and OS-3 A), sealed under the
+> node barrier; a database with its own `objstore` block opens the flat engine
+> through the factory's `objstoredb.Open` opener, and a sealed node refuses it
+> (`database.SealedNodeBackendError`).
 
 ### Exported surface (target)
 

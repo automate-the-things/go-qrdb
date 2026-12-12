@@ -517,10 +517,12 @@ the model itself:
   not reach a provider's objects, so the flat engine's objects are plaintext;
   a sealed node refuses a database's `backend: objstore` with its own
   `objstore` block (`database.SealedNodeBackendError`).
-- **It is refused as a Raft hot apply path.** A database's
-  `backend: objstore` opens the flat engine from its own provider, settings
-  and credential files (`openStorage` through the `objstoredb.Open` opener),
-  but `objstore` is refused as a Raft state machine.
+- **It is refused as a Raft hot apply path.** A per-database `objstore`
+  backend with no `objstore` block no longer uses this engine: it opens the
+  LSM layout under a prefix of its own (phase 2 below). One with its own
+  `objstore` block opens the flat engine from its own provider, settings and
+  credential files (`openStorage` through the `objstoredb.Open` opener), but
+  `objstore` is refused as a Raft state machine.
 
 ### Direction this design proposes
 

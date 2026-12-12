@@ -78,15 +78,20 @@ Supporting facts:
   so: the data plane for a dedicated-raft database is the tenant's Raft shard,
   reached through the request resolver, not through the store the manager
   opened.
-- `backend: objstore` opens the **objstore engine** from the database's
-  `objstore` settings (provider, settings, key and secret files) through
-  the credential handle (`objstore.WithCredentialFiles`), via the factory's
+- `backend: objstore` with no `objstore` block opens through the node's
+  `database.ObjstoreOpener` (`lifecycle.DatabaseObjstoreOpener`): the Pebble
+  engine over the node's bucket under the prefix `db-<instance>`, its WAL and
+  manifest in the database's data directory. It is served on the same path as
+  `pebble` and `file`. A prefix- or barrier-isolated tenant, the system tenant
+  included, may create one; a volume- or raft-isolated tenant is refused
+  (`database.BackendIsolationConflictError`).
+- `backend: objstore` with its own `objstore` block (provider, settings, key
+  and secret files) opens the **objstore engine** through the credential
+  handle (`objstore.WithCredentialFiles`), via the factory's
   `database.WithObjectStorage` opener (`objstoredb.Open`); its data root is
   not used. A failed open is `database.StorageCreateError`; a factory with
   no opener refuses it (`database.ObjectStorageNotWiredError`); a sealed
-  node's manager refuses it at create (`database.SealedNodeBackendError`),
-  while a block-less `objstore` database is served from the node's provider
-  under the node barrier.
+  node's manager refuses it at create (`database.SealedNodeBackendError`).
   The database owns its provider namespace (`objstore.WithOwner`) until its
   drop completes: no other database opens the same bucket or path, the drop
   releases it after the catalog record is gone (retried from the

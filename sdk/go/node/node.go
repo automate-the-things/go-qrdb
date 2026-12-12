@@ -2216,13 +2216,18 @@ func (n *Node) newStandaloneDatabaseManager(dataDir string, cfg *qrdbconfig.Conf
 // storage.objstore backend, an empty provider defaulting to "local" under
 // dataDir. The encryptor is resolved at each open from the node's barrier,
 // which a sealed boot installs only at unseal: an open while sealed fails
-// closed, and the database opens on its next access after unseal.
+// closed, and the database opens on its next access after unseal. A
+// barrier-bound tenant's database is sealed under its tenant key: the
+// service node and barrier registry are read at each open, and while either
+// is missing the open fails closed, never under the node key.
 func (n *Node) databaseObjstoreOpener(dataDir string, cfg *qrdbconfig.Config) database.ManagerOption {
 	var storageCfg qrdbconfig.StorageConfig
 	if cfg != nil {
 		storageCfg = cfg.Storage
 	}
-	return database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, storageCfg, n.atRestEncryptor))
+	return database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, storageCfg, n.atRestEncryptor,
+		lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(dataDir,
+			n.svcNode.Load, n.barrierRegistry.Load))))
 }
 
 // atRestEncryptor is the node's at-rest encryptor over its current barrier;

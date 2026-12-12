@@ -53,10 +53,12 @@ wrap. Both refusals are `422` / `FAILED_PRECONDITION`.
 state and are refused for every database.
 
 `--backend` is recorded and, for most databases, not where the data
-lives. A `--backend objstore` database opens its object store from the
-`objstore` block of its node-config entry (`databases[].objstore`, see
-[../storage-engines/cli.md](../storage-engines/cli.md)); without that block
-it fails when the store is opened. See
+lives; `--backend objstore` is open to a prefix- or barrier-isolated tenant
+(the system tenant included) and refused for a volume- or raft-isolated
+tenant. It keeps its store in the node's bucket, unless its node-config entry
+carries an `objstore` block (`databases[].objstore`, see
+[../storage-engines/cli.md](../storage-engines/cli.md)) naming a provider of
+its own. See
 [architecture.md](architecture.md) "Current state".
 
 ### Target: `qrdb database create <name>` (remaining, unshipped)

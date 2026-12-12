@@ -11,8 +11,14 @@ an engine; none of them expose the engine itself.
 
 What is observable over the wire is a database's configured backend, through
 [../databases/api.md](../databases/api.md): `DatabaseInfo.Backend`
-(`pebble | memory | file | raft`) and `DatabaseInfo.DataDir`. A database's
-`backend: objstore` opens the objstore engine from the database's own
+(`pebble | memory | file | raft`) and `DatabaseInfo.DataDir`. A per-database
+`objstore` backend opens a store of its own in the node's configured bucket,
+under a prefix of its own. A prefix- or barrier-isolated tenant, the system
+tenant included, may create one. It is refused with
+`database.BackendIsolationConflictError` for a volume- or raft-isolated
+tenant, and with `database.ObjstoreOpenerRequiredError` by an embedder that
+supplies no object-storage opener. A database with its own
+`objstore` block instead opens the objstore engine from the database's own
 `objstore` settings (`provider`, `settings`, `key_file`, `secret_file`):
 `openStorage` calls the backend factory's object-storage opener,
 `objstoredb.Open` (`pkg/database/objstoredb`), which calls `objstore.New`
@@ -249,12 +255,11 @@ The wire surface does not change shape:
 
 Shipped: the capability report's `unencryptedAtRest` list no longer names a
 standalone `objstore` store under the seal, because every remote object is
-encrypted through the barrier (OS-4). A database's `backend: objstore` already
-opens, on the one-object-per-key objstore engine from its own provider,
-settings and credential files (a sealed node refuses it,
-`database.SealedNodeBackendError`; a block-less one is sealed under the node
-barrier). One refusal a caller observes today
-stays:
+encrypted through the barrier (OS-4). Also shipped: a database's
+`backend: objstore` opens instead of being refused (phase 2 of the design);
+one with its own `objstore` block opens the one-object-per-key objstore engine
+from its own provider, settings and credential files (a sealed node refuses
+it, `database.SealedNodeBackendError`). What stays:
 
 - **`raft.sm_storage`/`state_storage: objstore`** stays refused (see
   [engineering.md](engineering.md)'s error table). Lifting the Raft
