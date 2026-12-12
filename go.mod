@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-qrdb
 
-go 1.27.4
+go 1.27.5
 
 // This module builds against upstream-published versions of its SIBLING
 // dependencies (go-quicraft, go-objstore, go-truststrap); local development
@@ -59,9 +59,9 @@ require (
 	github.com/x448/float16 v0.8.4
 	go.etcd.io/etcd/api/v3 v3.7.4
 	go.etcd.io/etcd/client/v3 v3.7.4
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0

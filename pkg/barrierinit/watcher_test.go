@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/clock/clocktest"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 )
@@ -237,6 +239,40 @@ func TestWatcher_AnchorAndStoreFailuresAreReported(t *testing.T) {
 		t.Fatalf("Poll on a failing store = %v, want *StoreError", err)
 	}
 	wantEpochs(t, f)
+}
+
+// closedHostKV is a store whose Raft host has closed: every scan fails with
+// quicraft.ErrClosed, wrapped as the transport wraps it.
+type closedHostKV struct{ *memKV }
+
+func (closedHostKV) Scan(context.Context, string) (map[string][]byte, error) {
+	return nil, errors.Join(errors.New("scan barrier-init records"), quicraft.ErrClosed)
+}
+
+// TestWatcher_RunStopsOnClosedHost: once the host the watcher reads through
+// has closed, Run returns instead of polling it again every interval -- a
+// stopping node must not keep retrying through its closed host while its
+// shutdown waits.
+func TestWatcher_RunStopsOnClosedHost(t *testing.T) {
+	f := newWatchFixture(t)
+	cfg := f.config(t)
+	cfg.KV = closedHostKV{f.kv}
+	cfg.HostClosed = func(err error) bool { return errors.Is(err, quicraft.ErrClosed) }
+	cfg.PollInterval = time.Minute
+	w, err := NewWatcher(cfg)
+	if err != nil {
+		t.Fatalf("NewWatcher: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- w.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run on a closed host = %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run went on polling a closed host")
+	}
 }
 
 func TestWatcher_RunPollsOnTheClock(t *testing.T) {

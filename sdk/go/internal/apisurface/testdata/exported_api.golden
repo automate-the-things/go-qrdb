@@ -616,6 +616,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Binder	field github.c
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.CA	field github.com/jeremyhahn/go-qrdb/pkg/firstboot.CertProvider
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.HomeLeader	field github.com/jeremyhahn/go-qrdb/pkg/bootstrap.HomeLeader
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Homes	field github.com/jeremyhahn/go-qrdb/pkg/bootstrap.HomeEnsurer
+github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.HostClosed	field func(error) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Logger	field *log/slog.Logger
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.Now	field func() time.Time
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapDependencies.PendingAdminSigner	field github.com/jeremyhahn/go-qrdb/pkg/firstboot.CertSigner
@@ -3775,6 +3776,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.NoLeaderError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.NoLeaderError.ShardID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser	type = github.com/jeremyhahn/go-qrdb/pkg/cluster.Advertiser
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.CloseContext	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Deregister	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.KeepAlive	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.NodeAdvertiser.Register	method (*T)(ctx context.Context) error
@@ -6262,6 +6264,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.AuthMiddlewareWiringError.Error	method
 github.com/jeremyhahn/go-qrdb/sdk/go/node.AuthMiddlewareWiringError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.BackupDestinationConflictError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder.ReconcileBuiltInRoles	method (*T)(ctx context.Context, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/role.ReconcileReport, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError	type = github.com/jeremyhahn/go-qrdb/pkg/auth.CeremonyOperationRefusedError
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.CeremonyOperationRefusedError.Method	field string
@@ -6326,6 +6330,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AuthFactorService	method (*T)() g
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AuthMiddleware	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.AuthMiddleware
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Authorizer	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.BarrierRegistry	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierRegistry
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.BuiltInRoleSeeder	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go/node.BuiltInRoleSeeder
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ChangePassphrase	method (*T)(ctx context.Context, current github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials, next github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Client	method (*T)() *github.com/jeremyhahn/go-qrdb/sdk/go.Client
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Close	method (*T)() error
@@ -6826,6 +6831,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Backup	field github.co
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Barrier	field github.com/jeremyhahn/go-qrdb/pkg/service.BarrierServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.BarrierInit	field *github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle.BarrierInit
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Batch	field github.com/jeremyhahn/go-qrdb/pkg/service.BatchServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.BuiltInRoleSeeder	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle.BuiltInRoleSeeder
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Ceremony	field github.com/jeremyhahn/go-qrdb/pkg/service.CeremonyServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.CertEnrollment	field github.com/jeremyhahn/go-qrdb/pkg/service.CertEnrollmentServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.CertProv	field github.com/jeremyhahn/go-qrdb/pkg/cert.CertProvider
@@ -6863,6 +6869,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.ReplicatedAudit	field 
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Role	field github.com/jeremyhahn/go-qrdb/pkg/role.RoleServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.SOPINs	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/firstboot.SOPINSetter
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Stop	method (*T)(_ context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.StopWork	method (*T)()
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.StoreResolver	field github.com/jeremyhahn/go-qrdb/pkg/tenant.StoreResolver
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Tenant	field github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.TenantHomes	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/tenant.HomeStoreSource

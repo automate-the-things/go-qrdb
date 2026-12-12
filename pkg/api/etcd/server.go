@@ -21,6 +21,7 @@ package etcd
 
 import (
 	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
 
@@ -247,6 +248,18 @@ func (s *Server) admissionChains() (grpc.UnaryServerInterceptor, grpc.StreamServ
 func (s *Server) Stop() {
 	if s.grpcServer != nil {
 		s.grpcServer.GracefulStop()
+	}
+	// Start serves the listener on a goroutine, so a Stop that runs before
+	// that goroutine has handed it to gRPC finds no listener for
+	// GracefulStop to close: the port would stay bound until Serve runs,
+	// and a Start on the same address right after Stop would fail with
+	// "address already in use". Closing it here frees the port before Stop
+	// returns; a listener gRPC already closed reports net.ErrClosed.
+	if s.listener != nil {
+		if err := s.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			s.logger.Warn("etcd listener close", "database", s.dbName, "error", err)
+		}
+		s.listener = nil
 	}
 	s.logger.Info("etcd server stopped", "database", s.dbName)
 }

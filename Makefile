@@ -461,9 +461,24 @@ check-public-proto:
 # ./test/performance/runmodes smokes the run-modes benchmark harness in both modes at unit speed.
 TEST_PKGS := ./pkg/... ./cmd/... ./test/buildgates/... ./test/performance/runmodes/...
 
+# GO_TEST_PKGS scopes the unit, race, coverage and lint targets (test, test-sdk, coverage-leg and so
+# the unit legs, coverage-merge, coverage, lint) to the packages it names, as ./-relative package
+# paths; CI passes the packages a change affects. Empty, the default, every target runs its whole
+# package list, as before. A package under sdk/go runs in that module. A target or leg that runs
+# none of the named packages runs nothing and succeeds.
+GO_TEST_PKGS ?=
+# GO_SCOPE_ROOT and GO_SCOPE_SDK split GO_TEST_PKGS by module; SDK paths become relative to $(SDK_DIR).
+GO_SCOPE_ROOT = $(strip $(filter-out ./$(SDK_DIR) ./$(SDK_DIR)/%,$(GO_TEST_PKGS)))
+GO_SCOPE_SDK  = $(strip $(patsubst ./$(SDK_DIR)/%,./%,$(patsubst ./$(SDK_DIR),.,$(filter ./$(SDK_DIR) ./$(SDK_DIR)/%,$(GO_TEST_PKGS)))))
+# go-scope-in keeps the packages of $(1) that a pattern of $(2) (./dir or ./dir/...) takes.
+go-scope-in = $(strip $(foreach p,$(1),$(if $(filter $(foreach q,$(2),$(patsubst %/...,%,$(q)) $(patsubst %/...,%/%,$(q))),$(p)),$(p))))
+# go-scope-none is the recipe line of target $(1) when GO_TEST_PKGS names none of its packages.
+go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to run"
+TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
+
 .PHONY: test
 test: test-clusterproof test-upgrade-probe
-	$(GOTEST) $(TAG_FLAG) $(TEST_PKGS)
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
 
 # Unit legs: CI splits the unit suites into parallel legs by measured wall time; `rest` and `sdk` take every package no leg names.
 unit-skip = $(subst $(space),|,$(strip $(foreach l,$(1),$(UNIT_RUN_$(l)))))
@@ -986,7 +1001,7 @@ test-sql: test-sql-provider test-sql-engine test-sql-mysql test-sql-pgsql test-s
 # test-sdk needs TAG_FLAG because the SDK's DAO tests need a codec, and codecs are behind build tags.
 .PHONY: test-sdk
 test-sdk:
-	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(GO_SCOPE_SDK),cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $(GO_SCOPE_SDK),$(call go-scope-none,test-sdk)),cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) ./...)
 
 # update-public-surface regenerates the public-surface golden files (SPEC row
 # public-surface-stability): the sdk/go exported API and the REST route table.
@@ -1428,28 +1443,53 @@ print-coverage-leg-packages:
 	sdk) all=$$($(GO) list $(TAG_FLAG) ./...); taken=$$($(call unit-leg-taken,sdk)) ;; \
 	*) all=$$($(GO) list $(TAG_FLAG) $(UNIT_LEG_$(COVER_LEG))); taken= ;; \
 	esac; \
+	$(call go-scope-keep,$(COVER_LEG)) \
 	printf '%s\n' "$$all" | grep -v -e '/proto/' -e '/sdk/go/examples/' | grep -vxF -e "$$sub" -e "$$taken" || true
 
-# coverage-leg runs one leg under -race and writes its profile.
+# go-scope-keep, with GO_TEST_PKGS set, keeps in $$all the import paths of the packages GO_TEST_PKGS
+# names in leg $(1)'s module (go list -e: a package the change deleted selects nothing).
+go-scope-sel  = $(if $(filter $(1),$(UNIT_SDK_LEGS) sdk),$(GO_SCOPE_SDK),$(GO_SCOPE_ROOT))
+go-scope-keep = $(if $(strip $(GO_TEST_PKGS)),sel=$$($(if $(call go-scope-sel,$(1)),$(GO) list -e $(TAG_FLAG) $(call go-scope-sel,$(1)))); \
+	all=$$(printf '%s\n' "$$all" | grep -xF -e "$$sel" || true);)
+
+# print-coverage-subprocess-scope prints the packages of coverage-merge-subprocess.sh --list that
+# GO_TEST_PKGS names: with GO_TEST_PKGS set, the COVER_SUBPROCESS_LEG leg runs that script only if one is named.
+.PHONY: print-coverage-subprocess-scope
+print-coverage-subprocess-scope:
+	@set -e; \
+	sub=$$(./scripts/coverage-merge-subprocess.sh --list); \
+	sel=$$($(if $(GO_SCOPE_ROOT),$(GO) list -e $(TAG_FLAG) $(GO_SCOPE_ROOT))); \
+	printf '%s\n' "$$sub" | grep -xF -e "$$sel" || true
+
+# coverage-leg runs one leg under -race and writes its profile. With GO_TEST_PKGS set, a leg that
+# runs none of its packages writes a profile of the mode line alone and succeeds.
+# COVER_LEG_MAKE runs the leg's print targets. The recipe names it, not $(MAKE) itself, so that
+# `make -n coverage-leg` prints the recipe instead of running it (make runs a recipe line that
+# names $(MAKE) even under -n, and the nested print targets then print commands, not packages).
+COVER_LEG_MAKE = $(MAKE) -s --no-print-directory
 .PHONY: coverage-leg
 coverage-leg: | _cover-dir
 	@$(call unit-leg-check,$(COVER_LEG),COVER_LEG)
 	@set -e; \
-	pkgs=$$($(MAKE) -s --no-print-directory print-coverage-leg-packages COVER_LEG=$(COVER_LEG)); \
-	if [ -z "$$pkgs" ]; then echo "coverage-leg: leg $(COVER_LEG) names no package" >&2; exit 1; fi; \
+	pkgs=$$($(COVER_LEG_MAKE) print-coverage-leg-packages COVER_LEG=$(COVER_LEG)); \
+	sub=$(if $(filter $(COVER_SUBPROCESS_LEG),$(COVER_LEG)),$(if $(strip $(GO_TEST_PKGS)),$$($(COVER_LEG_MAKE) print-coverage-subprocess-scope),all)); \
 	out=$(CURDIR)/$(COVER_DIR)/leg-$(COVER_LEG).out; \
 	rm -f "$$out" "$$out.part"; \
+	$(if $(strip $(GO_TEST_PKGS)),if [ -z "$$pkgs$$sub" ]; then printf 'mode: atomic\n' > "$$out"; echo "coverage-leg: leg $(COVER_LEG) runs none of GO_TEST_PKGS; nothing to run"; exit 0; fi,if [ -z "$$pkgs" ]; then echo "coverage-leg: leg $(COVER_LEG) names no package" >&2; exit 1; fi); \
 	sub_rc=0; \
-	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then \
+	if [ -n "$$sub" ]; then \
 		COVERAGE_MERGE_TAGS="$(strip $(BUILD_TAGS))" COVERAGE_MERGE_TIMEOUT="$(GOTEST_TIMEOUT)" COVERAGE_MERGE_JOBS="$(COVER_SUBPROCESS_JOBS)" ./scripts/coverage-merge-subprocess.sh --run $(COVER_DIR)/subprocess.out > $(COVER_DIR)/subprocess.log 2>&1 & sub_pid=$$!; \
 	fi; \
-	rc=0; (cd $(call unit-leg-dir,$(COVER_LEG)) && $(COVER_GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(COVER_LEG)) -coverprofile="$$out.part" $$pkgs) || rc=$$?; \
-	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
+	rc=0; if [ -n "$$pkgs" ]; then (cd $(call unit-leg-dir,$(COVER_LEG)) && $(COVER_GOTEST) $(TAG_FLAG) $(call unit-leg-filter,$(COVER_LEG)) -coverprofile="$$out.part" $$pkgs) || rc=$$?; fi; \
+	if [ -n "$$sub" ]; then wait $$sub_pid || sub_rc=$$?; cat $(COVER_DIR)/subprocess.log; fi; \
 	if [ $$rc -ne 0 ] || [ $$sub_rc -ne 0 ]; then echo "coverage-leg $(COVER_LEG): test run exit $$rc, subprocess run exit $$sub_rc" >&2; exit 1; fi; \
-	if [ "$(COVER_LEG)" = "$(COVER_SUBPROCESS_LEG)" ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; fi; \
+	if [ -n "$$sub" ]; then \
+		if [ -s "$$out.part" ]; then tail -n +2 $(COVER_DIR)/subprocess.out >> "$$out.part"; else cp $(COVER_DIR)/subprocess.out "$$out.part"; fi; \
+	fi; \
 	mv "$$out.part" "$$out"
 
-# COVERAGE_CONCAT joins the leg profiles into total.out after checking each.
+# COVERAGE_CONCAT joins the leg profiles into total.out after checking each. With GO_TEST_PKGS set,
+# a leg that ran none of the packages has a profile of its mode line alone.
 define COVERAGE_CONCAT
 	set -e; mode=; \
 	rm -f $(COVER_DIR)/total.out $(COVER_DIR)/total.out.part; \
@@ -1462,14 +1502,23 @@ define COVERAGE_CONCAT
 		elif [ "$$m" != "$$mode" ]; then echo "coverage-merge: $$f is '$$m', not '$$mode'" >&2; exit 1; fi; \
 		tail -n +2 "$$f" >> $(COVER_DIR)/total.out.part; \
 	done; \
+	$(if $(strip $(GO_TEST_PKGS)),if [ "$$(wc -l < $(COVER_DIR)/total.out.part)" -le 1 ]; then rm -f $(COVER_DIR)/total.out.part; echo "coverage-merge: no leg ran a package of GO_TEST_PKGS; nothing to gate"; exit 0; fi;) \
 	mv $(COVER_DIR)/total.out.part $(COVER_DIR)/total.out
 endef
+
+# COVER_SCOPED_BASELINE is the baseline cut to the packages total.out measured: with GO_TEST_PKGS
+# set, the per-package floors apply to the packages that ran. COVER_RATCHET_SCOPED passes -scoped:
+# the total of a subset is not the repo-wide total, so COVER_MIN holds each package absent from the
+# baseline, not that total (a baselined package below COVER_MIN that holds its number passes).
+COVER_SCOPED_BASELINE := $(COVER_DIR)/baseline-scoped.txt
+COVER_SCOPE_BASELINE   = awk 'NR == FNR { if (FNR > 1) { p = $$1; sub(/:[^:]*$$/, "", p); sub(/\/[^\/]*$$/, "", p); ran[p] = 1 }; next } /^\#/ || NF == 0 || ($$1 in ran)' $(COVER_DIR)/total.out $(COVER_BASELINE) > $(COVER_SCOPED_BASELINE)
+COVER_RATCHET_SCOPED   = $(GO) run ./test/tools/coverratchet -profile $(COVER_DIR)/total.out -baseline $(COVER_SCOPED_BASELINE) -exclude "$(COVER_EXCLUDE_PKGS)" -tags "$(strip $(BUILD_TAGS))" -discovery-floor 1 -scoped
 
 # coverage-merge gates the merged leg profiles.
 .PHONY: coverage-merge
 coverage-merge: | _cover-dir
 	@$(COVERAGE_CONCAT)
-	$(COVER_RATCHET) -min $(COVER_MIN) -tolerance $(COVER_TOLERANCE)
+	$(if $(strip $(GO_TEST_PKGS)),@if [ -s $(COVER_DIR)/total.out ]; then $(COVER_SCOPE_BASELINE) && $(COVER_RATCHET_SCOPED) -min $(COVER_MIN) -tolerance $(COVER_TOLERANCE); fi,$(COVER_RATCHET) -min $(COVER_MIN) -tolerance $(COVER_TOLERANCE))
 
 # _coverage-legs runs every leg and fails if any did.
 .PHONY: _coverage-legs
@@ -1490,6 +1539,7 @@ coverage: | _cover-dir
 # Regenerate the baseline from a fresh `make coverage` profile.
 .PHONY: coverage-baseline
 coverage-baseline: | _cover-dir
+	$(if $(strip $(GO_TEST_PKGS)),@echo "coverage-baseline: the baseline is measured over every package; unset GO_TEST_PKGS" >&2; exit 1)
 	@$(MAKE) --no-print-directory _coverage-legs
 	@$(COVERAGE_CONCAT)
 	$(COVER_RATCHET) -write
@@ -1815,9 +1865,14 @@ lint-workflows:
 	@./scripts/require-tool.sh actionlint "$(ACTIONLINT_VERSION)" github.com/rhysd/actionlint/cmd/actionlint
 	actionlint -oneline $(WORKFLOW_FILES)
 
+# GO_LINT_PKGS is what lint lints: GO_TEST_PKGS when set, else ./... . Its sdk/go packages are left
+# to lint-sdk (./... does not cross the module boundary either).
+GO_LINT_PKGS ?= $(or $(GO_TEST_PKGS),./...)
+LINT_ROOT_PKGS = $(strip $(filter-out ./$(SDK_DIR) ./$(SDK_DIR)/%,$(GO_LINT_PKGS)))
+
 .PHONY: lint
 lint: lint-workflows
-	$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" ./...
+	$(if $(LINT_ROOT_PKGS),$(GOLINT) run --output.text.print-issued-lines=false --build-tags "$(LINT_TAGS)" $(LINT_ROOT_PKGS),$(call go-scope-none,lint))
 
 # ./... does not cross a module boundary, so sdk/go is linted separately.
 .PHONY: lint-sdk
