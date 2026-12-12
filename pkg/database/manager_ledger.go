@@ -269,7 +269,9 @@ func (m *Manager) recordKeptFence(db *Database) error {
 // pins it: the fence fails closed.
 func (m *Manager) keptFenceHolds(tenantID, name, incarnation string) bool {
 	path := m.keptFenceEntry(tenantID, name)
-	raw, err := os.ReadFile(path) //nolint:gosec // path is built from the data dir and a tenant-scoped name
+	// Read through the record's directory, as releaseEntries reads its
+	// ledger: the file name is the single element tenantScopedPath spells.
+	raw, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false
