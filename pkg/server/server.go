@@ -383,6 +383,11 @@ type serverOptions struct {
 	// when keyWrapRegistry is nil.
 	keyDir string
 
+	// tenantBundleSigningKey and tenantBundleTrust are the
+	// WithTenantBundleSigning key file names inside keyDir.
+	tenantBundleSigningKey string
+	tenantBundleTrust      []string
+
 	// dekKeyDir is keyDir's counterpart for the tenant DEK keyring's own
 	// "software" provider instance -- a distinct directory from keyDir
 	// because the keyring's key references default to tenant IDs, a
@@ -1370,6 +1375,20 @@ func WithKeyDir(dir string) ServerOption {
 	return func(o *serverOptions) { o.keyDir = dir }
 }
 
+// WithTenantBundleSigning mirrors qrdbd's --tenant-bundle-signing-key and
+// --tenant-bundle-trust: signingKey names the key file this deployment
+// signs every tenant export with, and trust names the signer public key
+// files it imports tenant bundles from. Each is a bare file name inside
+// the WithKeyDir directory. Like WithKeyDir it is read by
+// ResolveCryptoOptions and forwarded into lifecycle.Infra before the
+// Backup service is built.
+func WithTenantBundleSigning(signingKey string, trust []string) ServerOption {
+	return func(o *serverOptions) {
+		o.tenantBundleSigningKey = signingKey
+		o.tenantBundleTrust = append([]string(nil), trust...)
+	}
+}
+
 // WithDEKKeyDir configures the directory the built-in "software" key-wrap
 // provider's key files must live inside for the tenant DEK keyring --
 // WithKeyDir's counterpart for the Backup service. The two are distinct
@@ -1493,6 +1512,11 @@ type CryptoOptions struct {
 	// KeyDir's counterpart for the tenant DEK keyring's own "software"
 	// provider instance.
 	DEKKeyDir string
+	// TenantBundleSigningKey and TenantBundleTrust carry
+	// WithTenantBundleSigning into lifecycle.Infra.TenantBundleSigningKey /
+	// TenantBundleTrust: key file names inside KeyDir.
+	TenantBundleSigningKey string
+	TenantBundleTrust      []string
 	// AuthFactorService is the caller-supplied AuthFactorServicer, if any.
 	// When non-nil the caller passed server.WithAuthFactorService explicitly.
 	// When nil and FactorRegistry is non-nil, the server and SDK node builders
@@ -1547,6 +1571,8 @@ func ResolveCryptoOptions(opts ...ServerOption) CryptoOptions {
 		KeyWrapRegistry:        o.keyWrapRegistry,
 		KeyWrapProvider:        o.keyWrapProvider,
 		KeyDir:                 o.keyDir,
+		TenantBundleSigningKey: o.tenantBundleSigningKey,
+		TenantBundleTrust:      append([]string(nil), o.tenantBundleTrust...),
 		DEKKeyDir:              o.dekKeyDir,
 		AuthFactorService:      o.authFactorSvc,
 		CeremonyCA:             o.ceremonyCA,

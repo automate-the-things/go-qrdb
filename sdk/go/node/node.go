@@ -1034,6 +1034,8 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.KeyWrapRegistry = crypto.KeyWrapRegistry
 	infra.KeyWrapProvider = crypto.KeyWrapProvider
 	infra.KeyDir = crypto.KeyDir
+	infra.TenantBundleSigningKey = crypto.TenantBundleSigningKey
+	infra.TenantBundleTrust = crypto.TenantBundleTrust
 	infra.DEKKeyDir = crypto.DEKKeyDir
 	// The composition seams. Each is nil unless a composer set it, and nil
 	// keeps the software default inside lifecycle.BuildServices.
