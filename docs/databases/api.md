@@ -175,12 +175,14 @@ QUIC or MCP is refused as an unknown field, and on gRPC the field numbered 2
 in `DatabaseCreateRequest` and `DatabaseInfoResponse` is
 `reserved 2; reserved "engine";` so there is no field to set (OD-13).
 `backend` is `memory`, `file`, `pebble`, `raft` or `objstore`. The backend
-does not decide where most databases' data lives. `objstore` opens the
-database's own object store from the `objstore` block of its node-config
-entry (`databases[].objstore`, see
-[../storage-engines/cli.md](../storage-engines/cli.md)); a create request
-carries no such block, so an `objstore` database created through the API
-fails when its store is opened (`database.StorageCreateError`) — see
+does not decide where most databases' data lives, and
+`objstore` is open to a prefix- or barrier-isolated tenant (the system
+tenant included) and refused for a volume- or raft-isolated tenant
+(`BackendIsolationConflictError`). A create request carries no `objstore`
+block, so an `objstore` database created through the API keeps its store in
+the node's bucket; only a node-config entry (`databases[].objstore`, see
+[../storage-engines/cli.md](../storage-engines/cli.md)) names a provider of
+its own — see
 [architecture.md](architecture.md) "Current state".
 
 ### Target: create and info (remaining, unshipped)
