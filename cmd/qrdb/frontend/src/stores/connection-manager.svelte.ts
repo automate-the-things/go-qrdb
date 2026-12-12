@@ -444,6 +444,10 @@ async function detectWebServerMode(
             // An absent embedding service keeps its page (which says so) but
             // grants nothing: see hasAdminViews.
             else if (view === 'embeddings' && isEmbeddingServiceAbsent(r.reason)) refused.push(absentView(view));
+            // Any other error keeps the view too, and grants nothing either:
+            // a route that failed (a shard not ready yet after boot, say)
+            // proved no permission.
+            else refused.push(erroredView(view));
         });
         return refused;
     });
@@ -528,21 +532,44 @@ function absentView(view: string): string {
 }
 
 /**
+ * The marker a view probe records when the view's read route failed with
+ * anything but a refusal or an absent service. The view stays offered (its
+ * page shows its own error), but the failure is no grant.
+ */
+function erroredView(view: string): string {
+    return `${view}:error`;
+}
+
+/**
+ * The marker a profile's first view probe holds until it settles. A caller
+ * the server refused the topology is no admin until a probe of its own
+ * proves otherwise, so the rail offers it no admin view meanwhile.
+ */
+const VIEW_PROBES_PENDING = 'probes:pending';
+
+/** Whether a probe result proves no grant of view: refused, absent or failed. */
+function viewNotGranted(refused: readonly string[], view: string): boolean {
+    return refused.includes(view) || refused.includes(absentView(view)) || refused.includes(erroredView(view));
+}
+
+/**
  * Whether the caller administers anything on this server: a server
  * administrator reads the topology, a tenant administrator its tenant list,
  * and a delegated role (one allowed the user list or the audit log, say)
- * one of the {@link DELEGATED_ADMIN_VIEWS}. Only a caller refused the
- * topology, the tenant list and every delegated view is a plain user, who is
- * offered no admin view even where a read route (its own databases, the seal
- * status) is open to it. Each view the section shows is still filtered by
- * {@link adminViewAllowed}.
+ * one of the {@link DELEGATED_ADMIN_VIEWS}. A caller refused the topology
+ * is a plain user, offered no admin view even where a read route (its own
+ * databases, the seal status) is open to it, until a settled probe shows its
+ * tenant list or a delegated view answering: a refusal, an absent service or
+ * a failed read grants nothing. Each view the section shows is still
+ * filtered by {@link adminViewAllowed}.
  */
 export function hasAdminViews(profileId: string): boolean {
     const refused = connManagerStore.refusedAdminViews[profileId] ?? [];
+    if (!refused.includes('topology')) return true;
+    if (refused.includes(VIEW_PROBES_PENDING)) return false;
     return !(
-        refused.includes('topology') &&
-        refused.includes('tenants') &&
-        DELEGATED_ADMIN_VIEWS.every((view) => refused.includes(view) || refused.includes(absentView(view)))
+        viewNotGranted(refused, 'tenants') &&
+        DELEGATED_ADMIN_VIEWS.every((view) => viewNotGranted(refused, view))
     );
 }
 
@@ -587,10 +614,14 @@ async function applyWebServerMode(client: Client, profileId: string): Promise<vo
         p.id === profileId ? { ...p, serverMode, clusterNodeCount: nodeCount } : p,
     );
     // Views refused by an earlier probe stay hidden until this probe settles.
+    // With no earlier probe, the caller holds no admin view until this one
+    // settles (see hasAdminViews): a plain user is never shown the admin
+    // groups while its probes are still in flight.
     const earlierViews = (connManagerStore.refusedAdminViews[profileId] ?? []).filter((v) => v !== 'topology');
+    const pending = earlierViews.length === 0 ? [VIEW_PROBES_PENDING] : [];
     connManagerStore.refusedAdminViews = {
         ...connManagerStore.refusedAdminViews,
-        [profileId]: [...topologyViews, ...earlierViews],
+        [profileId]: [...topologyViews, ...earlierViews, ...pending],
     };
     if (connManagerStore.activeProfileId === profileId) {
         connManagerStore.activeServerMode = serverMode;
