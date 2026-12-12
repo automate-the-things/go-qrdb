@@ -143,10 +143,14 @@ test.describe("Transaction (real backend — bug #8)", () => {
 
   test(
     "a get op in a branch reads the key (200) and leaves it untouched",
-    async ({ request, daemon }) => {
+    async ({ request, mvccDaemon }) => {
       // A branch's get op reads the key at the transaction's revision and
       // answers it in the op's responses entry; it never writes
-      // (docs/transactions/api.md, branch reads since #1211).
+      // (docs/transactions/api.md, branch reads since #1211). A read in a
+      // branch needs the MVCC state machine, so this test runs on the
+      // raft.sm_type: mvcc daemon; the shared `daemon` stays on the default
+      // state machine, which has no MVCC read op.
+      const daemon = mvccDaemon;
       const api = new ApiClient(request, daemon.adminUrl);
       const k = key("get-op");
 
@@ -164,8 +168,10 @@ test.describe("Transaction (real backend — bug #8)", () => {
       expect(body.succeeded).toBe(true);
       expect(body.responses).toHaveLength(1);
       expect(body.responses[0].count).toBe(1);
-      expect(body.responses[0].kvs?.[0]?.key).toBe(k);
-      expect(body.responses[0].kvs?.[0]?.value).toBe("get-me");
+      // Keys and values are bytes, which the JSON answer carries as base64.
+      const decode = (b64?: string) => Buffer.from(b64 ?? "", "base64").toString("utf8");
+      expect(decode(body.responses[0].kvs?.[0]?.key)).toBe(k);
+      expect(decode(body.responses[0].kvs?.[0]?.value)).toBe("get-me");
 
       const after = await request.get(`${daemon.adminUrl}/kv/${encodeURIComponent(k)}`);
       expect(await after.text()).toBe("get-me");
