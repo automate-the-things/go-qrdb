@@ -53,8 +53,11 @@ import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-WF = (HERE.parent / "code-review.yml").read_text()
-CLL = (HERE.parent / "code-review-claude.yml").read_text()
+# v5.20.0: in a repository the suite runs from its testdata/ with the workflow's path as
+# the argument (as the other suites); code-review-claude.yml is beside it.
+WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+WF = WORKFLOW.read_text()
+CLL = (WORKFLOW.parent / "code-review-claude.yml").read_text()
 
 failed = 0
 
@@ -78,7 +81,13 @@ def run_block(jobtext):
 
 RUNNER, NORUNNER, REVIEW = job("runner"), job("norunner"), job("review")
 check("W the runner and norunner jobs exist", bool(RUNNER) and bool(NORUNNER))
-PROBE, GUARD = run_block(RUNNER), run_block(NORUNNER)
+def step_run(jobtext, step_id):
+    """The run block of the step with id step_id (v5.20.0: the runner job has the route step first)."""
+    m = re.search(rf"^        id: {step_id}\n(?:^        (?!run:).*\n)*", jobtext, re.M)
+    return run_block(jobtext[m.start():]) if m else ""
+
+
+PROBE, GUARD = step_run(RUNNER, "probe"), run_block(NORUNNER)
 m = re.search(r"^  CODEX_ATTEMPT_JQ: \|\n((?:^    .*\n|^\n)+)", WF, re.M)
 ATTEMPT_JQ = "".join(line[4:] for line in m.group(1).splitlines(True)) if m else ""
 # The head approval's library and inputs (workflow env, B1).
@@ -89,6 +98,19 @@ for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE
     HEAD[k] = m.group(1) if m else ""
 m = re.search(r"^  SENSITIVE_REPO_SH: \|\n((?:^    .*\n|^\n)+)", WF, re.M)
 REPO_SH = "".join(line[4:] for line in m.group(1).splitlines(True)) if m else ""
+# v5.20.0: norunner reads the notice library, the tier, the floor and the scope job's outputs too.
+V520 = {}
+# v5.20.1: and the fallback marker reader.
+for k in ("CR_NOTICE_SH", "DEEP_REVIEW_PATHS", "CLAUDE_FLOOR_JQ", "CR_FALLBACK_SH"):
+    m = re.search(rf"^  {k}: \|\n((?:^    .*\n|^\n)+)", WF, re.M)
+    if m:
+        V520[k] = "".join(line[4:] for line in m.group(1).splitlines(True))
+for k in ("REVIEW_TIER", "REVIEW_LARGE_FILES"):
+    m = re.search(rf"^  {k}: '(.*)'$", WF, re.M)
+    if m:
+        V520[k] = m.group(1).replace("''", "'")
+V520.update({"SCOPE_RESULT": "success", "GITHUB_REPOSITORY": "o/r", "CLAUDE_DEEP_MODEL": "claude-opus-5-5",
+             "SCOPE": json.dumps({"skip": "false", "code": "true", "row": "true", "trusted": "true", "deps": "false", "config": "false"})})
 check("W the probe, the guard, CODEX_ATTEMPT_JQ and the head approval's env are read",
       all([PROBE, GUARD, ATTEMPT_JQ, REPO_SH] + list(HEAD.values())))
 check("B2 the repository list is read from the default branch only",
@@ -142,7 +164,7 @@ def run(script, routes, env):
         e = {"PATH": b + os.pathsep + os.environ["PATH"], "ROUTES": rp, "CALLS": calls, "GITHUB_OUTPUT": out,
              "REPO_API": "https://api.test/repos/o/r", "GITHUB_RUN_ID": "500", "GH_API_TOKEN": "t",
              "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, "HOME": d, "TMPDIR": d, "SENSITIVE_REPO_SH": REPO_SH,
-             "CR_DEFAULT_BRANCH": "main", **HEAD}
+             "CR_DEFAULT_BRANCH": "main", **HEAD, **V520}
         e.update(env)
         r = subprocess.run(["bash", "-e", "-c", script], env=e, capture_output=True, text=True, cwd=d, timeout=120)
         return r.returncode, r.stdout + r.stderr, open(out).read(), [json.loads(x) for x in open(calls)]
@@ -238,13 +260,17 @@ seed_cases = {
     "go-qrdb": ["pkg/tenant/t.go", "pkg/user/u.go"],
     "go-quicbaas": ["pkg/iam/iam.go", "api/proto/iam/iam.proto", "pkg/tenantctx/ctx.go"],
 }
-# LOCAL (go-qrdb): outside the handbook there is no seed directory; the one
-# seed list is this repository's own .github/sensitive-paths.
-OWN = None if SEEDS.is_dir() else HERE.parent.parent / "sensitive-paths"
-if OWN is not None:
-    seed_cases = {"go-qrdb": seed_cases["go-qrdb"]}
+# v5.20.0: a repository's copy has no handbook seed directory; it reads its own list,
+# .github/sensitive-paths beside .github/workflows/, and checks its own case when the
+# list above names the repository (GITHUB_REPOSITORY, else the checkout's directory name).
+LOCAL_SEED = WORKFLOW.parent.parent / "sensitive-paths"
+if not SEEDS.is_dir():
+    _me = (os.environ.get("GITHUB_REPOSITORY") or "").rsplit("/", 1)[-1] or WORKFLOW.resolve().parents[2].name
+    seed_cases = {_me: seed_cases[_me]} if _me in seed_cases else {}
+    if not seed_cases:
+        print(f"skip B2 seed lists: {_me} has no Tenant-named paths in this suite")
 for repo, paths in seed_cases.items():
-    f = OWN if OWN is not None else SEEDS / repo
+    f = SEEDS / repo if SEEDS.is_dir() else LOCAL_SEED
     lines = [l.split("#", 1)[0].strip() for l in f.read_text().splitlines()] if f.exists() else []
     rx = "|".join(l for l in lines if l)
     got = sensitive_of(paths, SENSITIVE_REPO_PATHS=rx) if rx else None
@@ -317,7 +343,13 @@ def guard(reviews, files=("cmd/main.go",), action="synchronize", label="", ci="s
 
 
 def posts(calls):
-    return [c for c in calls if c["m"] == "POST"]
+    """POSTs, less v5.20.0's status notes (<!-- review-status:... -->), which code-review-v5200-tests.py checks."""
+    def note(c):
+        try:
+            return json.loads(c.get("d") or "{}").get("body", "").startswith("<!-- review-status:")
+        except ValueError:
+            return False
+    return [c for c in calls if c["m"] == "POST" and not note(c)]
 
 
 # B1 (norunner): the head approval, as the gates and the queue job decide it.
@@ -454,7 +486,8 @@ check("N a round event posts the marker and dispatches the Claude review, then f
 if len(p) == 2:
     body = json.loads(p[0]["d"])["body"]
     check("N the marker names the head, round 1, tier deep",
-          body.startswith(f"<!-- codex-review:unavailable head={SHA} round=1 tier=deep -->\n"), body)
+          # v5.20.1 (N5): and, after the tier, the run that carried the round.
+          re.match(rf"<!-- codex-review:unavailable head={SHA} round=1 tier=deep( run=[0-9]+)? -->\n", body) is not None, body)
     check("N the dispatch names the PR and head on the default branch",
           json.loads(p[1]["d"]) == {"ref": "main", "inputs": {"pr": "9", "head": SHA}}, p[1]["d"])
 marker = {"id": 1, "user": {"login": "github-actions[bot]"},
@@ -572,28 +605,33 @@ own = {"id": 1, "user": {"login": REV}, "body": MARK["body"]}
 st, log, calls = wait([], comments=(own,))
 check("B3 the reviewer's own marker needs no backing run", st == "unavailable", f"{st} {log[-300:]}")
 
-absent = "needs.runner.outputs.codex_runner != 'absent'"
+# v5.20.0: the route output (claude when the route chooses Claude or the probe reads absent).
+absent = "needs.runner.outputs.route != 'claude'"
 check("W the review job needs the probe", re.search(r"^    needs: \[scope, runner\]$", REVIEW, re.M) is not None)
 check("W the review job yields its name and runs only when the probe does not read absent",
       REVIEW.count(absent) == 2, str(REVIEW.count(absent)))
-check("W norunner carries the name only when absent",
-      "&& needs.runner.outputs.codex_runner == 'absent'\n      && 'Code Review (codex)' || " in NORUNNER)
+# v5.20.0 (B2): on the Claude route the hosted gate carries the required name; norunner never does.
+check("W norunner never carries the required name; the gate does on the Claude route",
+      "Code Review (codex)'" not in NORUNNER and "\n    name: Code Review (claude route)\n" in NORUNNER
+      and "|| needs.runner.outputs.route == 'claude')\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}" in job("gate"))
 for name, text in (("runner", RUNNER), ("norunner", NORUNNER)):
     check(f"W {name} skips merge_group and fork heads",
           "github.event_name != 'merge_group'" in text
           and "github.event.pull_request.head.repo.full_name == github.repository" in text)
     check(f"W {name} reads no secret", "secrets." not in text)
-check("W the probe reads actions only", re.search(r"permissions:\n      actions: read\n    outputs:", RUNNER) is not None)
-check("W norunner writes no contents or pull requests",
-      "contents: write" not in NORUNNER and "pull-requests: write" not in NORUNNER)
+# v5.20.0: and the route reads the PR and writes its one notice comment (v5.20.2: a PR comment needs pull-requests: write).
+check("W the probe reads actions; the route reads the pull request and writes its notice comment",
+      re.search(r"permissions:\n      actions: read\n      pull-requests: write[^\n]*\n    outputs:", RUNNER) is not None)
+check("W norunner writes no contents, and comments with pull-requests: write, not issues: write (v5.20.2)",
+      "contents: write" not in NORUNNER and "\n      pull-requests: write" in NORUNNER and "issues: write" not in NORUNNER)
 check("W the twin check needs the codex label", 'and ((.labels // []) | index("codex")) != null' in job("review"))
-check("W the workflow is v5.19.0", WF.startswith("# code-review-template: v5.19.0 "), WF[:40])
+check("W the workflow is v5.19.0 or later", re.match(r"# code-review-template: v5\.(19|[2-9]\d)\.\d+ ", WF) is not None, WF[:40])
 
-check("C code-review-claude.yml is v1.2.1", re.match(r"# code-review-claude-template: v1\.2\.1 ", CLL) is not None, CLL[:40])
+check("C code-review-claude.yml is v1.2.1 or later", re.match(r"# code-review-claude-template: v1\.(2\.[1-9]|[3-9]\.\d+) ", CLL) is not None, CLL[:40])
 FIN = job("finish", CLL)
 check("B5 the finish job posts a refused wait as the error comment",
       'success:refused) report "${WAIT_WHY:-' in FIN and 'gh_api POST "/issues/$PR_NUM/comments"' in FIN
-      and "needs.wait.outputs.state != 'stop'" in FIN and re.search(r"permissions:\n      actions: write\n      issues: write\n", FIN) is not None)
+      and "needs.wait.outputs.state != 'stop'" not in FIN and re.search(r"permissions:\n      actions: write\n      pull-requests: write[^\n]*\n    timeout", FIN) is not None)
 check("B5 the wait job stays read-only", "write" not in re.search(r"permissions:\n((?:      .*\n)+)", WAIT_JOB).group(1))
 check("C the marker reader takes github-actions[bot]", 'github-actions[bot]' in CLL)
 check("C a github-actions[bot] marker needs a hosted Code Review (codex) job on the head",
