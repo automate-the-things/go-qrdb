@@ -3,7 +3,9 @@ package tenanttest
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,33 +14,40 @@ import (
 // binds no admin and must never reach a production binary.
 const thisPackage = "github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 
+// The binaries the project ships.
+const (
+	qrdbdBinary = "github.com/jeremyhahn/go-qrdb/cmd/qrdbd"
+	qrdbBinary  = "github.com/jeremyhahn/go-qrdb/cmd/qrdb"
+)
+
 // productionBinaries are the binaries the project ships.
-var productionBinaries = []string{
-	"github.com/jeremyhahn/go-qrdb/cmd/qrdbd",
-	"github.com/jeremyhahn/go-qrdb/cmd/qrdb",
-}
+var productionBinaries = []string{qrdbdBinary, qrdbBinary}
 
 // productionTagSets are the Makefile's tag sets: REQUIRED_TAGS alone (every
 // WITH_* flag off) and every feature and cloud tag on. qrdbd_webui is left
 // out: it embeds webui_dist, which only a web UI build produces.
-var productionTagSets = []string{
-	"codec_json,raft",
-	"codec_json,raft,qrdb_ts,qrdb_vector,qrdb_vlog,qrdb_sql,qrdb_mysql,qrdb_pgsql,qrdb_etcd,qrdb_fts,gpu,qrdb_embedded,awss3,gcpstorage,azureblob,glacier,azurearchive",
-}
+var productionTagSets = []string{requiredTags, allFeatureTags}
+
+const (
+	requiredTags   = "codec_json,raft"
+	allFeatureTags = "codec_json,raft,qrdb_ts,qrdb_vector,qrdb_vlog,qrdb_sql,qrdb_mysql,qrdb_pgsql,qrdb_etcd,qrdb_fts,gpu,qrdb_embedded,awss3,gcpstorage,azureblob,glacier,azurearchive"
+)
+
+// The go list -f templates: an import path per line, and an import path
+// followed by its dependencies.
+const (
+	binaryDepsFormat  = "{{.ImportPath}}"
+	packageDepsFormat = "{{.ImportPath}} {{join .Deps \" \"}}"
+)
 
 func TestTenanttest_NotInAProductionBinary(t *testing.T) {
-	goBin, err := exec.LookPath("go")
-	if err != nil {
+	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatalf("the go tool is needed to list the production binaries' dependencies: %v", err)
 	}
 	for _, tags := range productionTagSets {
-		args := append([]string{"list", "-deps", "-tags", tags, "-f", "{{.ImportPath}}"}, productionBinaries...)
-		cmd := exec.Command(goBin, args...)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
+		out, err := listBinaryDeps(tags)
 		if err != nil {
-			t.Fatalf("go list -deps -tags %s: %v\n%s", tags, err, stderr.String())
+			t.Fatalf("go list -deps -tags %s: %v", tags, err)
 		}
 		var listed int
 		sc := bufio.NewScanner(bytes.NewReader(out))
@@ -55,6 +64,57 @@ func TestTenanttest_NotInAProductionBinary(t *testing.T) {
 	}
 }
 
+// listBinaryDeps runs `go list -deps` over both production binaries with one
+// of productionTagSets and returns its standard output; a failure carries
+// the go tool's standard error. Any other tag set is refused unrun, so each
+// command line is built from constants only.
+func listBinaryDeps(tags string) ([]byte, error) {
+	var cmd *exec.Cmd
+	switch tags {
+	case requiredTags:
+		cmd = exec.Command("go", "list", "-deps", "-tags", requiredTags, "-f", binaryDepsFormat, qrdbdBinary, qrdbBinary)
+	case allFeatureTags:
+		cmd = exec.Command("go", "list", "-deps", "-tags", allFeatureTags, "-f", binaryDepsFormat, qrdbdBinary, qrdbBinary)
+	default:
+		return nil, fmt.Errorf("tag set %q is not one of productionTagSets", tags)
+	}
+	return runGoList(cmd)
+}
+
+// listModuleDeps runs `go list ./...` in one of guardedModules with one of
+// productionTagSets, printing each package's import path and its
+// dependencies, and returns its standard output; a failure carries the go
+// tool's standard error. Any other module or tag set is refused unrun, so
+// each command line is built from constants only.
+func listModuleDeps(dir, tags string) ([]byte, error) {
+	if !slices.Contains(guardedModules, dir) {
+		return nil, fmt.Errorf("module %q is not one of guardedModules", dir)
+	}
+	var cmd *exec.Cmd
+	switch tags {
+	case requiredTags:
+		cmd = exec.Command("go", "list", "-tags", requiredTags, "-f", packageDepsFormat, "./...")
+	case allFeatureTags:
+		cmd = exec.Command("go", "list", "-tags", allFeatureTags, "-f", packageDepsFormat, "./...")
+	default:
+		return nil, fmt.Errorf("tag set %q is not one of productionTagSets", tags)
+	}
+	cmd.Dir = dir
+	return runGoList(cmd)
+}
+
+// runGoList runs cmd and returns its standard output, or an error that ends
+// with the command's standard error.
+func runGoList(cmd *exec.Cmd) ([]byte, error) {
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%w\n%s", err, stderr.String())
+	}
+	return out, nil
+}
+
 // guardedModules are the module roots, relative to this package, whose
 // packages a Go composer can import: go-qrdb itself and its Go SDK.
 var guardedModules = []string{"../../..", "../../../sdk/go"}
@@ -65,19 +125,14 @@ var guardedModules = []string{"../../..", "../../../sdk/go"}
 // tenanttest in would ship its no-op binder to them unseen. Only another
 // test helper package (one whose name ends in "test") may depend on it.
 func TestTenanttest_NoProductionPackageDependsOnIt(t *testing.T) {
-	goBin, err := exec.LookPath("go")
-	if err != nil {
+	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatalf("the go tool is needed to list the packages' dependencies: %v", err)
 	}
 	for _, dir := range guardedModules {
 		for _, tags := range productionTagSets {
-			cmd := exec.Command(goBin, "list", "-tags", tags, "-f", "{{.ImportPath}} {{join .Deps \" \"}}", "./...")
-			cmd.Dir = dir
-			var stderr bytes.Buffer
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
+			out, err := listModuleDeps(dir, tags)
 			if err != nil {
-				t.Fatalf("go list -tags %s ./... in %s: %v\n%s", tags, dir, err, stderr.String())
+				t.Fatalf("go list -tags %s ./... in %s: %v", tags, dir, err)
 			}
 			offenders, listed := productionDependents(out)
 			if listed == 0 {

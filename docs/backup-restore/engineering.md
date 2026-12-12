@@ -200,8 +200,13 @@ The durable sink an artifact is persisted to is a composition seam,
   `lifecycle.OpenBackupDestination` into a go-objstore-backed
   `backupsink.Sink`, in `cmd/qrdbd` and in `sdk/go/node` (both constructors;
   the node closes the store in `Close`). The provider is required and has no
-  data-directory default. An empty or unknown provider, or a provider that
-  fails to open (including an unreadable credential file), is
+  data-directory default. A provider this binary does not open (an unknown
+  name, or a backend its build tags leave out) is refused while the
+  configuration loads, by `qrdbd start` and by `NewStandaloneNode` and
+  `NewClusteredNode` alike, with `*config.ValidationError` on
+  `backup.destination.provider` wrapping `*objstore.UnsupportedProviderError`
+  (go-quicbaas: before #1863 this was `*lifecycle.BackupDestinationError`).
+  A provider that fails to open (including an unreadable credential file) is
   `lifecycle.BackupDestinationError`, which names the provider and wraps the
   cause. A credential pasted under `settings` is refused earlier, at
   configuration validation. A `local` destination's directory tree, including

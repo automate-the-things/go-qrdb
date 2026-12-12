@@ -64,6 +64,12 @@ const (
 	// 140-3 mode or auth.separation_of_duties=true). It therefore cannot
 	// weaken the security model of a compliant deployment.
 	RoleNameOwner = "owner"
+
+	// RoleNameTenantAgent is the tenant-agent role name (row #1877): the
+	// built-in role of a Tenant Agent principal. It is seeded in every
+	// non-system tenant only, is assignable only within its own tenant, and
+	// is not one of the five FIPS 140-3 roles.
+	RoleNameTenantAgent = "tenant-agent"
 )
 
 // Role represents an RBAC role entity in the system. Roles aggregate
