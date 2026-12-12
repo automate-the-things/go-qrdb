@@ -50,17 +50,34 @@ type RejoinHost interface {
 
 var _ RejoinHost = (*quicraft.Host)(nil)
 
-// ErrRejoinSameReplicaID refuses a rejoin under the replica ID whose state is
-// being discarded.
-var ErrRejoinSameReplicaID = errors.New("cluster: a rejoining replica needs a new replica ID")
+var (
+	// ErrRejoinSameReplicaID refuses a rejoin under the replica ID whose
+	// state is being discarded.
+	ErrRejoinSameReplicaID = errors.New("cluster: a rejoining replica needs a new replica ID")
+	// ErrRejoinNothingDiscarded refuses a rejoin that names no replica ID to
+	// discard: the local state it exists to drop would be kept.
+	ErrRejoinNothingDiscarded = errors.New("cluster: a rejoin must name the replica IDs whose local state it discards")
+	// ErrRejoinNoMemberIdentities refuses a rejoin whose config names no
+	// member identities, the anchor a joining replica takes its bootstrap
+	// snapshot from.
+	ErrRejoinNoMemberIdentities = errors.New("cluster: a rejoin needs the group's member identities")
+)
 
 // RejoinFromGroup stops cfg.ShardID on h if it runs, removes the local data
 // of every replica ID in discard (the IDs this host ever held in the group),
 // and starts cfg.ReplicaID with join=true, so its state comes only from the
 // group. cfg.ReplicaID must already be admitted by the leader and must not be
 // in discard, and cfg.MemberIdentities must name the group's other members,
-// the anchor a joining replica takes its bootstrap snapshot from.
+// the anchor a joining replica takes its bootstrap snapshot from. An empty
+// discard is refused (ErrRejoinNothingDiscarded), as is a cfg with no
+// MemberIdentities (ErrRejoinNoMemberIdentities), before h is touched.
 func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, create sm.CreateFunc, cfg quicraftconfig.Config) error {
+	if len(discard) == 0 {
+		return fmt.Errorf("%w: group %d", ErrRejoinNothingDiscarded, cfg.ShardID)
+	}
+	if len(cfg.MemberIdentities) == 0 {
+		return fmt.Errorf("%w: group %d", ErrRejoinNoMemberIdentities, cfg.ShardID)
+	}
 	for _, id := range discard {
 		if id == cfg.ReplicaID {
 			return fmt.Errorf("%w: %d", ErrRejoinSameReplicaID, id)

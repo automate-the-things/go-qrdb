@@ -369,9 +369,29 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 // TestRejoin_RefusesTheDiscardedReplicaID: a rejoin under the ID it discards
 // is refused before the host is touched.
 func TestRejoin_RefusesTheDiscardedReplicaID(t *testing.T) {
-	err := cluster.RejoinFromGroup(context.Background(), nil, []uint64{4}, nil, quicraftconfig.Config{ShardID: 1, ReplicaID: 4})
+	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 4, MemberIdentities: map[uint64]string{1: "node-1"}}
+	err := cluster.RejoinFromGroup(context.Background(), nil, []uint64{4}, nil, cfg)
 	if !errors.Is(err, cluster.ErrRejoinSameReplicaID) {
 		t.Fatalf("RejoinFromGroup(same id) = %v; want ErrRejoinSameReplicaID", err)
+	}
+}
+
+// A rejoin that discards nothing, or names no member identities to take
+// its snapshot from, is refused before it touches the host (nil here).
+func TestRejoin_RefusesEmptyDiscardAndNoMemberIdentities(t *testing.T) {
+	ctx := context.Background()
+	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 5, MemberIdentities: map[uint64]string{1: "node-1"}}
+	for _, discard := range [][]uint64{nil, {}} {
+		if err := cluster.RejoinFromGroup(ctx, nil, discard, nil, cfg); !errors.Is(err, cluster.ErrRejoinNothingDiscarded) {
+			t.Fatalf("RejoinFromGroup(discard %v) = %v; want ErrRejoinNothingDiscarded", discard, err)
+		}
+	}
+	for _, ids := range []map[uint64]string{nil, {}} {
+		bare := cfg
+		bare.MemberIdentities = ids
+		if err := cluster.RejoinFromGroup(ctx, nil, []uint64{4}, nil, bare); !errors.Is(err, cluster.ErrRejoinNoMemberIdentities) {
+			t.Fatalf("RejoinFromGroup(MemberIdentities %v) = %v; want ErrRejoinNoMemberIdentities", ids, err)
+		}
 	}
 }
 
