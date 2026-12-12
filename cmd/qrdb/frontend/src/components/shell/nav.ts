@@ -28,6 +28,7 @@ import {
   Settings as SettingsIcon,
   Shield,
   ShieldCheck,
+  ShieldQuestion,
   Users,
   UsersRound,
   ScrollText,
@@ -98,6 +99,7 @@ export function railGroups(
         { view: "policies", label: "Policies", icon: ScrollText },
         { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },
         { view: "certificates", label: "Certificates", icon: FileText },
+        { view: "authorize", label: "Authorize", icon: ShieldQuestion },
       ],
     },
     {
