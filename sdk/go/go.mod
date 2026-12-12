@@ -9,8 +9,8 @@ require (
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/google/uuid v1.6.0
 	// go-enclave: v0.13.0-alpha, the newest tag, in lockstep with the root
-	// module (owner ruling 1978, #2299); go-quicraft v1.0.0-rc.2 builds on
-	// go-enclave v0.12.0-alpha and resolves to it.
+	// module (owner ruling 1978, #2299); go-quicraft v1.0.0-rc.2 is built on
+	// an older go-enclave tag and resolves to it.
 	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb v0.58.0-alpha
