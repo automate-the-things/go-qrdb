@@ -1192,12 +1192,15 @@ func (t *Txn) page(pgno uint32) ([]byte, error) {
 	if pgno > t.floor {
 		return make([]byte, t.meta.PageSize), nil
 	}
-	if page, ok := t.snap[pgno]; ok {
-		return page, nil
-	}
 	key, err := PageKey(t.store.db, pgno)
 	if err != nil {
 		return nil, err
+	}
+	if page, ok := t.snap[pgno]; ok {
+		// A read-ahead puts pages into snap that no read has served
+		// yet: the optimistic read set records each one when it is.
+		t.recordRead(key, true)
+		return page, nil
 	}
 	value, found, ahead, err := t.readAhead(t.ctx, pgno)
 	if err == nil && !ahead {
@@ -1206,12 +1209,7 @@ func (t *Txn) page(pgno uint32) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlitevfs: read page %d of %q at revision %d: %w", pgno, t.store.db, t.rev, err)
 	}
-	if t.store.optimistic {
-		if t.reads == nil {
-			t.reads = make(map[string]bool)
-		}
-		t.reads[string(key)] = found
-	}
+	t.recordRead(key, found)
 	if !found {
 		return make([]byte, t.meta.PageSize), nil
 	}
@@ -1219,6 +1217,18 @@ func (t *Txn) page(pgno uint32) ([]byte, error) {
 		return nil, fmt.Errorf("sqlitevfs: page %d of %q is %d bytes, want %d", pgno, t.store.db, len(value), t.meta.PageSize)
 	}
 	return value, nil
+}
+
+// recordRead adds a served page key to an optimistic transaction's read
+// set, which its commit checks against the pinned revision.
+func (t *Txn) recordRead(key []byte, found bool) {
+	if !t.store.optimistic {
+		return
+	}
+	if t.reads == nil {
+		t.reads = make(map[string]bool)
+	}
+	t.reads[string(key)] = found
 }
 
 // snapshotPage reads page pgno (key) from the backend at the transaction's

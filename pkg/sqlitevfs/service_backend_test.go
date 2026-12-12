@@ -345,6 +345,38 @@ func TestServiceBackendReadAhead(t *testing.T) {
 	}
 }
 
+// A page an optimistic transaction is served from a read-ahead batch is in
+// its read set: another writer's commit to that page refuses its commit.
+func TestServiceBackendReadAheadOptimisticReadSet(t *testing.T) {
+	sb, d := newServiceBackend(t)
+	s, err := NewStore(sb, "app.db", WithOptimistic())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	seed(t, s, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08)
+	reader, writer := begin(t, s), begin(t, s)
+	d.calls = nil
+	if got := readPage(t, reader, 1); !bytes.Equal(got, pageOf(0x01)) {
+		t.Fatal("page 1 does not read the seeded bytes")
+	}
+	if got := readPage(t, reader, 2); !bytes.Equal(got, pageOf(0x02)) {
+		t.Fatal("page 2 does not read the seeded bytes")
+	}
+	if d.calls["GetAtRevision"] != 0 || d.calls["Range"] != 1 {
+		t.Fatalf("reading pages 1 and 2 made %d GetAtRevision and %d Range calls, want 0 and 1 (page 2 by read-ahead)",
+			d.calls["GetAtRevision"], d.calls["Range"])
+	}
+	writePage(t, reader, 8, 0x88)
+	writePage(t, writer, 2, 0x22)
+	commit(t, writer)
+	if _, err := reader.Commit(t.Context()); !errors.Is(err, ErrSnapshotChanged) {
+		t.Fatalf("Commit over a read-ahead page changed since = %v, want ErrSnapshotChanged", err)
+	}
+	if got := readAll(t, begin(t, s)); !bytes.Equal(got, pagesOf(0x01, 0x22, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08)) {
+		t.Fatal("a refused optimistic commit changed the pages")
+	}
+}
+
 func TestServiceBackendKeysPages(t *testing.T) {
 	sb, _ := newServiceBackend(t)
 	sb.keysPageSize = 2
