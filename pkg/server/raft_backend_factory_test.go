@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -61,6 +62,9 @@ func newSharedTestHost(t *testing.T) (*quicraft.Host, string) {
 		ListenAddress: sharedHostRaftAddr,
 		DeploymentID:  1,
 	}
+	// A host with no transport ticks as qrdbd's transport-less hosts do, so
+	// a shard elects itself in a fraction of the default timeout.
+	cluster.ApplyTransportlessHostTuning(&cfg)
 	host, err := quicraft.NewHost(cfg, quicraft.WithoutTransport(), quicraft.WithoutEncryption())
 	if err != nil {
 		t.Fatalf("NewHost: %v", err)
@@ -1075,6 +1079,7 @@ func newSharedTestHostAt(t *testing.T, hostDir string, sysBarrier *seal.StorageB
 		ListenAddress: sharedHostRaftAddr,
 		DeploymentID:  1,
 	}
+	cluster.ApplyTransportlessHostTuning(&cfg)
 	// The WAL is decided by database.NewRaftWAL, the path qrdbd and the SDK
 	// node share, on a host with no transport: a single node gets the
 	// multiplex exactly as a cluster does.
