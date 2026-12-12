@@ -149,7 +149,8 @@ RUN set -eu; \
 ENV HOME=/tmp
 USER dev:dev
 
-# Go 1.27.5 is required by the module graph.
+# Go 1.27.5: the module graph needs 1.27.4; 1.27.5 carries the standard
+# library fixes govulncheck asks for (GO-2026-7037 to GO-2026-7052, #1908).
 FROM golang:1.27.5-bookworm AS dev
 
 # Optional dev-cache proxies (#2061): the apt cache and the npm registry
