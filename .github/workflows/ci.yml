@@ -599,6 +599,12 @@ env:
   WEB_GO_PATTERN: '^(sdk/typescript/src/(wails|rest)\.ts$|sdk/typescript/test/fixtures/|cmd/qrdb/frontend/e2e/fixtures/wails-mock\.ts$)'
   # #1619: a PR changing any file that matches this runs clusterproof-soak.
   CLUSTERPROOF_PATTERN: '^(scripts/cluster-proof-ci\.sh|test/clusterproof/)'
+  # #2054: a PR changing any file that matches this runs the web UI's DOM and
+  # real-backend Playwright tiers (test-webui-e2e) against the head's qrdbd:
+  # the frontend, the TypeScript SDK, the REST handlers the UI calls
+  # (pkg/api/rest) and this workflow. Push, merge_group, schedule and
+  # dispatch always run them.
+  WEBUI_E2E_PATTERN: '^(cmd/qrdb/frontend/|sdk/typescript/|pkg/api/rest/|\.github/workflows/ci\.yml$)'
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request runs the `code` jobs only when a
   # changed file matches this extended regex; the merge_group run, a push to
@@ -731,6 +737,7 @@ jobs:
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       web_only: ${{ steps.diff.outputs.web_only }}
       clusterproof: ${{ steps.diff.outputs.clusterproof }}
+      webui_e2e: ${{ steps.diff.outputs.webui_e2e }}   # #2054
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
       verdict: ${{ steps.guard.outputs.verdict }}   # v1.67 held or run; v1.72 proven; v1.80 pr-proven
@@ -2253,6 +2260,20 @@ jobs:
           fi
           echo "clusterproof: $clusterproof"
           echo "clusterproof=$clusterproof" >> "$GITHUB_OUTPUT"
+          # #2054: a pull request runs the web UI's DOM and real-backend
+          # tiers when a changed file matches WEBUI_E2E_PATTERN or it carries
+          # ci:full; every other event runs them. A diff that fails, or an
+          # empty pattern, selects them (fail closed).
+          webui_e2e=true
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" != true ] && [ -n "$WEBUI_E2E_PATTERN" ]; then
+            if ui_files=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+              grep -qE "$WEBUI_E2E_PATTERN" <<<"$ui_files" || webui_e2e=false
+            else
+              echo "::warning::git diff --name-only --no-renames $BASE...$HEAD failed; the web UI e2e tiers run (fail closed)"
+            fi
+          fi
+          echo "web UI e2e: $webui_e2e"
+          echo "webui_e2e=$webui_e2e" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' && steps.diff.outputs.docs_only != 'true' }}   # v1.67
@@ -5142,6 +5163,110 @@ jobs:
           fi
           make test-typescript
 
+  # #2054 (Tenant Agent 16:02Z 12-07): the web UI's DOM tier
+  # (playwright.dom.config.ts: the Svelte UI on Vite, its API proxied to a
+  # live qrdbd each spec boots) and real-backend tier
+  # (playwright.real.config.ts: the SDK and the headless CLI against a live
+  # qrdbd), both built from the head. test-typescript runs the mocked tier
+  # only, so without this job a web UI change could break the live qrdbd
+  # round trip under a green Gate. A web-tier job: it runs on every event
+  # but a docs-only pull request where preflight's verdict is `run`; it needs
+  # preflight alone (ci-template v1.85.0: it reads no image). On a pr-proven
+  # merge_group run it skips, as test-typescript does: the green pull request
+  # run of the same tree proved it (PR_PROVEN_JOBS). On a pull request
+  # its steps run only when
+  # preflight's webui_e2e selects them (a changed file matches
+  # WEBUI_E2E_PATTERN, or ci:full); push, merge_group, schedule and dispatch
+  # always run them, and an unread selection runs them (fail closed).
+  # Natively on the hosted runner, as test-typescript: Go at GO_VERSION,
+  # Node 22, Chromium from Playwright. The reports upload on failure only.
+  test-webui-e2e:
+    name: Test (web UI DOM + real-backend Playwright)
+    runs-on: ubuntu-latest
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run') && !github.event.pull_request.draft }}   # #2054: web tier; v1.85.0 needs preflight alone
+    needs: [preflight]
+    timeout-minutes: 60
+    env:
+      WEBUI_E2E: ${{ needs.preflight.outputs.webui_e2e }}
+      # The toolchain image's settings: its own Go only, modules from the
+      # public proxy only, go.mod read-only.
+      GOTOOLCHAIN: local
+      GOPROXY: https://proxy.golang.org
+      GOFLAGS: -mod=readonly
+    steps:
+      # No credential is left in the checkout (InfoSec W-4 Q1).
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Mask the forge credentials before any other step (see toolchain):
+      # go, npm and make all run here with them in the environment.
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      - name: Is the web UI e2e selected?
+        run: |
+          if [ "$WEBUI_E2E" = false ]; then
+            echo "No changed file matches WEBUI_E2E_PATTERN: the DOM and real-backend tiers do not run on this pull request."
+          else
+            echo "web UI e2e selected (${WEBUI_E2E:-unread, fail closed})"
+          fi
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: env.WEBUI_E2E != 'false'
+        with:
+          cache: false
+          go-version: ${{ env.GO_VERSION }}
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: env.WEBUI_E2E != 'false'
+        with:
+          node-version: "22"
+
+      - name: Build qrdbd, the headless CLI, the SDK and the frontend
+        id: build
+        if: env.WEBUI_E2E != 'false'
+        run: make build-server build-cli-headless build-frontend
+
+      # `--with-deps` installs apt packages through sudo. Only the hosted
+      # runner allows that; anywhere else the runner image carries Chromium's
+      # libraries and the job installs the browser alone (InfoSec W-4 Q2).
+      - name: Install Chromium
+        if: env.WEBUI_E2E != 'false'
+        run: |
+          flags=--with-deps
+          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            flags=
+          fi
+          cd cmd/qrdb/frontend && npx playwright install $flags chromium
+
+      - name: DOM tier (make _test-e2e-dom)
+        if: env.WEBUI_E2E != 'false'
+        run: make _test-e2e-dom
+
+      # The real-backend tier runs after a red DOM tier too: one run reports both.
+      - name: Real-backend tier (make _test-e2e-real)
+        if: ${{ !cancelled() && env.WEBUI_E2E != 'false' && steps.build.outcome == 'success' }}
+        run: make _test-e2e-real
+
+      - name: Upload the Playwright reports
+        if: ${{ failure() && env.WEBUI_E2E != 'false' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: playwright-report-webui-e2e
+          path: |
+            cmd/qrdb/frontend/playwright-report-dom
+            cmd/qrdb/frontend/playwright-report-real
+            cmd/qrdb/frontend/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
   # CUSTOMIZE (go-qrdb): the desktop Playwright tier (row #1888, ruling 1881).
   # `make test-e2e-desktop` builds the devcontainer e2e image and runs
   # `wails dev` on :34115 under Xvfb inside it, so every spec in
@@ -6005,7 +6130,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, test-e2e-desktop, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, test-webui-e2e, test-e2e-desktop, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6047,6 +6172,7 @@ jobs:
           RESULT_COVERAGE_FTS: ${{ needs.coverage-fts.result }}
           RESULT_TEST_TAGS: ${{ needs.test-tags.result }}
           RESULT_TEST_TYPESCRIPT: ${{ needs.test-typescript.result }}
+          RESULT_TEST_WEBUI_E2E: ${{ needs.test-webui-e2e.result }}   # #2054
           RESULT_TEST_E2E_DESKTOP: ${{ needs.test-e2e-desktop.result }}
           RESULT_INTEGRATION_CLUSTER: ${{ needs.integration-cluster.result }}
           RESULT_INTEGRATION_STANDALONE: ${{ needs.integration-standalone.result }}
@@ -6094,7 +6220,7 @@ jobs:
           # the queued PR recorded as tested (verdict `pr-proven`), these jobs skip and
           # their skip passes on the proving PR run. The full tier, the build
           # and every nightly or clusterproof rule are unchanged.
-          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript test-e2e-desktop integration-cluster template-harness
+          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript test-webui-e2e test-e2e-desktop integration-cluster template-harness
           PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
@@ -6189,6 +6315,7 @@ jobs:
           check coverage-fts "$RESULT_COVERAGE_FTS" code
           check test-tags "$RESULT_TEST_TAGS" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" web
+          check test-webui-e2e "$RESULT_TEST_WEBUI_E2E" web   # #2054
           check test-e2e-desktop "$RESULT_TEST_E2E_DESKTOP" web
           check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
@@ -6212,7 +6339,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, test-e2e-desktop, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate]
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, test-webui-e2e, test-e2e-desktop, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

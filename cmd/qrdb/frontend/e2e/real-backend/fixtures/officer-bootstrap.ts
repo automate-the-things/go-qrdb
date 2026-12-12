@@ -114,6 +114,32 @@ export function newHolder(username: string, role: HolderRole = "so"): Holder {
   };
 }
 
+/**
+ * The admin account POST /v1/tenants onboards with the tenant: onboarding
+ * refuses a create without admin_username (pkg/service/tenant_onboarding.go
+ * OnboardTenant) and enrols the admin from its CSR. Spread into a create
+ * body: `{ id, name, ...tenantAdmin(id) }`.
+ */
+export function tenantAdmin(tenantId: string): { admin_username: string; admin_csr_pem: string } {
+  const admin = newHolder(`${tenantId}-admin`);
+  return { admin_username: admin.username, admin_csr_pem: admin.csrPem };
+}
+
+/**
+ * Registers a volume pool in the replicated catalog. A node's
+ * storage.volume_pools config only maps a mount to a catalog pool; the
+ * catalog record comes from an explicit create, never from config
+ * (docs/volume-pools decision D2), and a barrier tenant reserves its pool
+ * there. An "already exists" answer is accepted.
+ */
+export async function registerVolumePool(request: APIRequestContext, adminUrl: string, name = "default"): Promise<void> {
+  const resp = await request.post(`${adminUrl}/v1/volume-pools`, { data: { name } });
+  if (resp.ok()) return;
+  const text = await resp.text();
+  if (resp.status() === 409 && /already exists/i.test(text)) return;
+  throw new Error(`create volume pool ${name}: ${resp.status()} ${text}`);
+}
+
 // ---------------------------------------------------------------------------
 // Enrolment (REST, as the web UI does it)
 // ---------------------------------------------------------------------------
@@ -258,25 +284,126 @@ export interface ShamirBootstrap {
  * at initialization; rekey and revocation require it.
  */
 export async function bootstrapShamirBarrier(
-  request: APIRequestContext,
+  _request: APIRequestContext,
   daemon: HolderDaemon,
   n: number,
   threshold: number,
   soPin?: string,
 ): Promise<ShamirBootstrap> {
   const holders = Array.from({ length: n }, (_, i) => newHolder(`holder-${i + 1}`, i === 0 ? "so" : "custodian"));
-  await enrolHolders(request, daemon.adminUrl, holders);
-  const init = await request.post(`${daemon.adminUrl}/v1/barrier/shamir/initialize`, {
-    data: { threshold, total_shares: n, ...(soPin ? { so_pin: soPin } : {}) },
-  });
-  if (!init.ok()) {
-    throw new Error(`shamir/initialize: ${init.status()} ${await init.text()}`);
-  }
-  // Initialization unseals and swaps the sealed-window listener for the full
-  // server; wait out the swap before the holders connect.
-  await waitForHealthExported(daemon.adminUrl, 60_000);
+  await initSystem(daemon, { strategy: "shamir", holders, threshold, ...(soPin ? { soPin } : {}) });
   for (const h of holders) mustClaim(daemon, h);
   return { holders, threshold };
+}
+
+/** The SO and User PINs `initSystem` provisions unless the caller names its own. */
+export const DEFAULT_SO_PIN = "SOPIN12345";
+export const DEFAULT_USER_PIN = "USERPIN12345";
+
+export interface SystemInitOptions {
+  /** The system barrier's strategy (`qrdb init --barrier-strategy`). */
+  strategy: "passphrase" | "shamir" | "none";
+  /** The passphrase strategy's secret (`--passphrase`). */
+  passphrase?: string;
+  /**
+   * Shamir share holders, enrolled from their CSRs by the init call itself:
+   * role "so" as `--officers`, "custodian" as `--custodians`. Each holder's
+   * issued certificate is written to its certPath.
+   */
+  holders?: Holder[];
+  /** Shamir M-of-N threshold (`--threshold`). */
+  threshold?: number;
+  /** `--shares`; defaults to holders.length. */
+  shares?: number;
+  soPin?: string;
+  userPin?: string;
+  /**
+   * Directory the admin identity init returns is saved to as
+   * admin-{cert,key}.pem; defaults to the daemon's data dir.
+   */
+  adminDir?: string;
+}
+
+/** What `qrdb init --output json` answered, with the admin credential on disk. */
+export interface SystemInit {
+  response: Record<string, unknown>;
+  adminCertPath: string;
+  adminKeyPath: string;
+}
+
+/**
+ * initSystem brings a fresh node's system barrier up the one way the server
+ * allows (go-qrdb#548): `qrdb init` against the sealed-window listener,
+ * presenting no client certificate since no admin exists yet. `barrier
+ * init` and POST /v1/barrier/initialize refuse the system barrier
+ * (service.SystemBarrierInitRefusedError, pkg/service/errors.go), so this
+ * is what the fixtures use, exactly as test/integration's
+ * bootAdminIdentityVia does. The admin credential is generated
+ * (--admin-generate) and written next to the holders' material. Resolves
+ * once the full server answers /health after the sealed-window swap.
+ */
+export async function initSystem(daemon: HolderDaemon, opts: SystemInitOptions): Promise<SystemInit> {
+  const dir = mkdtempSync(join(tmpdir(), "qrdb-init-"));
+  const pinFile = (name: string, pin: string): string => {
+    const p = join(dir, name);
+    writeFileSync(p, pin, { mode: 0o600 });
+    return p;
+  };
+  const args = [
+    "--server", daemon.adminUrl,
+    "--ca-file", join(daemon.dataDir, "ca.pem"),
+    "--timeout", "30s",
+    "--output", "json",
+    "init",
+    "--so-pin-file", pinFile("so.pin", opts.soPin ?? DEFAULT_SO_PIN),
+    "--user-pin-file", pinFile("user.pin", opts.userPin ?? DEFAULT_USER_PIN),
+    "--admin-generate",
+    "--barrier-strategy", opts.strategy,
+  ];
+  if (opts.passphrase !== undefined) args.push("--passphrase", opts.passphrase);
+  const holders = opts.holders ?? [];
+  if (holders.length > 0 || opts.shares !== undefined) {
+    args.push("--shares", String(opts.shares ?? holders.length), "--threshold", String(opts.threshold ?? holders.length));
+    for (const h of holders) {
+      const csrPath = join(dir, `${h.username}.csr`);
+      writeFileSync(csrPath, h.csrPem);
+      args.push(h.role === "so" ? "--officers" : "--custodians", `${h.username}=${csrPath}`);
+    }
+  }
+
+  // The sealed-window listener is already up (the fixtures wait for it), so
+  // only a refused connection is retried: init is not idempotent.
+  let res = spawnSync(qrdbBin(), args, { encoding: "utf8" });
+  for (let i = 0; i < 20 && res.status !== 0 && /connection refused|sealed-window listener closed/i.test(res.stderr ?? ""); i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    res = spawnSync(qrdbBin(), args, { encoding: "utf8" });
+  }
+  if (res.status !== 0) {
+    throw new Error(`qrdb init: exit ${res.status}: ${res.stderr}${res.stdout}`);
+  }
+  const response = JSON.parse(res.stdout) as Record<string, unknown>;
+  const issued = new Map(
+    ((response["holders"] as { username: string; cert_pem: string }[] | undefined) ?? []).map((h) => [h.username, h.cert_pem]),
+  );
+  for (const h of holders) {
+    const certPem = issued.get(h.username);
+    if (!certPem) throw new Error(`qrdb init issued no certificate for holder ${h.username}: ${res.stdout}`);
+    writeFileSync(h.certPath, certPem);
+  }
+  // The sealed-daemon fixtures advertise <dataDir>/admin-{cert,key}.pem as
+  // the admin identity; init generated it, so it lands there unless the
+  // caller names another directory.
+  const adminDir = opts.adminDir ?? daemon.dataDir;
+  const adminCertPath = join(adminDir, "admin-cert.pem");
+  const adminKeyPath = join(adminDir, "admin-key.pem");
+  writeFileSync(adminCertPath, String(response["admin_cert_pem"] ?? ""), { mode: 0o600 });
+  // admin_key_pem is bytes on the wire: encoding/json renders it base64.
+  writeFileSync(adminKeyPath, Buffer.from(String(response["admin_key_pem"] ?? ""), "base64"), { mode: 0o600 });
+
+  // Init unseals and swaps the sealed-window listener for the full server;
+  // wait out the swap before anything connects.
+  await waitForHealthExported(daemon.adminUrl, 60_000);
+  return { response, adminCertPath, adminKeyPath };
 }
 
 /**

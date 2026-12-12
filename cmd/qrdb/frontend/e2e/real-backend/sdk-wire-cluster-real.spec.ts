@@ -93,7 +93,11 @@ test.describe("SDK database cluster fields (3-node cluster)", () => {
   test("updateRaft sets the cluster mode both ways", async () => {
     const db = ctx.client().database;
     await db.create({ name: "wire_r1", backend: "raft" });
-    expect((await db.get("wire_r1")).raft).toBeUndefined();
+    // Create records the resolved raft block: a cluster mode neither the
+    // request nor the node names is none, and the state storage falls back
+    // to pebble, "so a later change of the node's default never moves an
+    // existing database to another store" (pkg/database/defaults.go).
+    expect((await db.get("wire_r1")).raft).toEqual({ clusterMode: "none", stateStorage: "pebble" });
 
     const set = await db.updateRaft("wire_r1", {
       clusterMode: "local",

@@ -13,6 +13,11 @@
  * update body is {name, permissions}; list query parameters are
  * camelCase (tenantID, page, pageSize). POST returns 201, DELETE 204,
  * unknown role 404.
+ *
+ * The daemon fixture runs unauthenticated, so the caller is the system
+ * tenant, which may create roles only in its own tenant ("caller in tenant
+ * system is not permitted to create role in tenant default",
+ * pkg/tenant/errors.go); the roles here live in tenant system.
  */
 
 import { test, expect } from "./fixtures/daemon.ts";
@@ -45,25 +50,20 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("create");
 
     const resp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, tenant_id: "system", permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
-    if (resp.status() === 501) {
-      console.info("[role-crud-real] Role service not available (501). Skipping.");
-      return;
-    }
-
-    expect(resp.status()).toBe(201);
+    expect(resp.status(), await resp.text()).toBe(201);
     const role = await resp.json() as RoleResponse;
     expect(role.name).toBe(name);
     expect(typeof role.id).toBe("string");
-    expect(role.tenant_id).toBe("default");
+    expect(role.tenant_id).toBe("system");
     expect(role.system).toBe(false);
 
     // Verify in list (tenant-scoped query).
     const listResp = await request.get(
-      `${daemon.adminUrl}/roles/list?tenantID=default`,
+      `${daemon.adminUrl}/roles/list?tenantID=system`,
     );
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListRolesResponse;
@@ -78,7 +78,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, tenant_id: "system", permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -94,7 +94,7 @@ test.describe("Role CRUD (real backend)", () => {
     const fetched = await getResp.json() as RoleResponse;
     expect(fetched.id).toBe(role.id);
     expect(fetched.name).toBe(name);
-    expect(fetched.tenant_id).toBe("default");
+    expect(fetched.tenant_id).toBe("system");
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/roles/${role.id}`);
@@ -104,7 +104,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, tenant_id: "system", permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -129,7 +129,7 @@ test.describe("Role CRUD (real backend)", () => {
     const newName = roleName("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, tenant_id: "system", permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 

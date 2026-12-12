@@ -14,7 +14,7 @@
  */
 
 import { test as base } from "@playwright/test";
-import { spawn, type ChildProcess } from "child_process";
+import { spawn } from "child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
@@ -230,7 +230,8 @@ export async function stopDaemon(d: RunningDaemon): Promise<void> {
  * daemon's output tail.
  */
 async function spawnDaemonOnce(extraArgs: string[]): Promise<RunningDaemon> {
-  const [adminPort, raftPort, grpcPort] = await Promise.all([
+  const [adminPort, raftPort, grpcPort, noisePort] = await Promise.all([
+    findFreePort(),
     findFreePort(),
     findFreePort(),
     findFreePort(),
@@ -250,6 +251,10 @@ async function spawnDaemonOnce(extraArgs: string[]): Promise<RunningDaemon> {
     String(adminPort),
     "--grpc-port",
     String(grpcPort),
+    // Each daemon its own Noise bootstrap port: the default 63006 is
+    // shared, and the per-worker daemon holds it while a spec's own runs.
+    "--bootstrap-noise-port",
+    String(noisePort),
     "--auth-enabled=false",
     "--tls-client-auth=none",
     "--discovery",

@@ -81,20 +81,14 @@ async function deleteKey(key: string, database?: string): Promise<void> {
 async function createRaftDatabase(): Promise<number> {
   const resp = await api("/v1/databases", { method: "POST", body: JSON.stringify({ name: DB, backend: "raft" }) });
   expect(resp.status, resp.text).toBeLessThan(300);
-  // The node's raft host carries the database's own shard beside the system
-  // shard (1); GET /status lists both once the shard is up.
-  let shards: number[] = [];
-  await expect
-    .poll(
-      async () => {
-        const status = (await api("/status")).json() as { shards?: { shard_id: number }[] };
-        shards = (status.shards ?? []).map((s) => s.shard_id).filter((id) => id !== 1);
-        return shards.length;
-      },
-      { timeout: LOAD_TIMEOUT },
-    )
-    .toBe(1);
-  return shards[0];
+  // The server issues the database its own shard ID and records it on the
+  // database. That shard runs outside the node's main raft host, so GET
+  // /status (which lists only that host's shards) never names it.
+  const info = await api(`/v1/databases/${encodeURIComponent(DB)}`);
+  expect(info.status, info.text).toBe(200);
+  const shardId = (info.json() as { shardId?: number }).shardId;
+  expect(shardId, info.text).toBeGreaterThan(1);
+  return shardId!;
 }
 
 function toast(page: Page, text: string | RegExp) {

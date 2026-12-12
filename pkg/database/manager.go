@@ -323,6 +323,12 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	// The etcd revision counter needs a replicated log: enabling etcd on a
+	// non-raft database is refused here exactly as UpdateEtcd refuses it,
+	// before the catalog or a directory is written.
+	if cfg.Protocol.Etcd != nil && cfg.Protocol.Etcd.Enabled && cfg.Backend != BackendRaft {
+		return nil, &EtcdRequiresRaftBackendError{Name: cfg.Name, Backend: cfg.Backend}
+	}
 	cat, err := m.catalog("create database")
 	if err != nil {
 		return nil, err

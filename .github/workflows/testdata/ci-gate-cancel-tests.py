@@ -114,6 +114,16 @@ def pr_cancel_cases(text):
                   f"G8 a PR run with {job} cancelled (verdict {guard}) leaves a passing CI Gate")
     rc, out = run_gate(script, {j: "cancelled" for j in jobs})
     check(rc != 0, "G9 a PR run with every job cancelled leaves a passing CI Gate")
+    # CUSTOMIZE (go-qrdb, #2054): the gate reads the web UI DOM and
+    # real-backend tiers, and a red or skipped run of them fails it on a
+    # pull request that is not docs-only, a proven one too (the job has no
+    # pr-proven skip).
+    check("test-webui-e2e" in jobs, "G9w CI Gate does not read test-webui-e2e's result")
+    for res in ("failure", "skipped"):
+        for guard, proof in (("run", ""), ("proven", "12345")):
+            rc, out = run_gate(script, {"soak": "skipped", "test-webui-e2e": res}, guard, proof)
+            check(rc != 0 and f"FAIL test-webui-e2e ({res})" in out,
+                  f"G9w a PR run with test-webui-e2e {res} (verdict {guard}) leaves a passing CI Gate: {out}")
     # v1.70: the held step passes a held run only under the merge queue; the
     # fail-closed step runs only when it skipped and has no held branch.
     held = {j: "skipped" for j in jobs if j != "preflight"}

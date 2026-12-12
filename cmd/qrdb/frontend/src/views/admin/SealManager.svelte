@@ -1167,6 +1167,18 @@
               </button>
             </div>
           {/if}
+        {:else if sealStore.sealDisabled}
+          <!--
+            The node runs with seal.enabled: false. Its barrier answers
+            strategy "none", but there is no keyed barrier to migrate to: the
+            server refuses enable-encryption (501). Encryption needs a restart
+            with seal enabled, so no in-place control is offered.
+          -->
+          <p class="text-base-content/70 text-sm" data-testid="seal-disabled-note">
+            This server runs with sealing disabled (seal.enabled: false).
+            Encryption at rest cannot be enabled from here; restart the server
+            with sealing enabled to configure it.
+          </p>
         {:else}
           <!--
             Committed "none" barrier: enable at-rest encryption with an online

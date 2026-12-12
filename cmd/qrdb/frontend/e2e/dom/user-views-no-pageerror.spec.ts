@@ -27,7 +27,16 @@ const DATABASE = "userviews";
 let daemon: DomDaemon | null = null;
 
 test.beforeEach(async () => {
-  daemon = await startDaemon({ seal: "none-committed", tenantAdmin: { tenant: TENANT } });
+  // A tenant keeps its credential store under its own barrier (SPEC row
+  // credentials: a store per tenant), and the connect-time view probe reads
+  // /v1/credentials, so the tenant has one. A prefix tenant has none and the
+  // server answers that read 501 (ruling 1897 retires prefix isolation). The
+  // barrier registry keeps tenant barriers on a volume pool, so the node has one.
+  daemon = await startDaemon({
+    seal: "none-committed",
+    volumePools: ["fast"],
+    tenantAdmin: { tenant: TENANT, isolationType: "barrier", volumePool: "fast", barrierAutoUnseal: true },
+  });
 });
 
 test.afterEach(async () => {
@@ -123,6 +132,6 @@ test("every user view renders for a tenant admin on an empty database without a 
   await page.getByTestId("db-protocols").getByRole("switch", { name: "MySQL" }).click();
   await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(tabList.getByText("SQL browser")).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await visitTabs(page, errors, ["SQL Browser"]);
+  await visitTabs(page, errors, ["SQL browser"]);
   expect(errors).toEqual([]);
 });
