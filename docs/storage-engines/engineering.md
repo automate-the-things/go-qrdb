@@ -202,6 +202,54 @@ The volume pool surface is in
   system cannot unwrap a file's key, so the engine returns `seal.ErrSealed`.
   `Exists` and `Delete` fail the same way, because an encrypted store names
   its records under a record-name key that is read through the barrier.
+- **A database's object-storage namespace has one owner.** `objstore.New`
+  with `objstore.WithOwner` records the owner in the owner marker object
+  (`qrdb-objstore-owner`, beside the format marker, outside every key) on the
+  first open, and refuses every later open by a different owner with
+  `objstore.NamespaceOwnedError`, so two databases configured onto one bucket
+  or path cannot read, overwrite or reclaim each other's objects;
+  `objstoredb.Open` opens each database as its own owner, and the standalone
+  node's store opens as `objstore.NodeStoreOwner`, which no database may
+  open. Within one process a namespace is open by one owner at a time: an
+  open by another owner, or unowned, while it is held, or of a namespace
+  recorded as the node's, is refused with `objstore.NamespaceInUseError`; a
+  `local` root nested in, or holding, another open engine's root is refused
+  with `objstore.OverlappingRootError`, since each listing would walk into
+  the other's objects. The namespace identity (`objstore.NamespaceKey`) is the
+  provider and its location settings in canonical form: a `local` root is
+  its absolute, symlink-resolved path (a symlink and its target are one
+  namespace), an `s3` namespace is its bucket and its canonical endpoint, an
+  `azure` one its account, container and canonical endpoint, and a `gcs` one
+  its bucket alone, not its project; a setting that only tunes the provider
+  does not split a namespace. `Reclaim` deletes only the canonical record
+  names (`k/`, `h/`), the commit journal and the format marker, and keeps the
+  owner marker, so a drop that stops after reclamation reopens the namespace
+  as the same owner and no other database claims it meanwhile.
+  `ReleaseOwner` reclaims, then deletes the marker only when it names this
+  owner and nothing else remains (a namespace still holding foreign objects
+  keeps it). An owned open of a namespace with no owner marker that holds any
+  object besides the format marker is refused with
+  `objstore.UnownedNamespaceError` (its provider and object count) before
+  either marker is written, so the refusal writes and deletes nothing and
+  data no owner recorded is never adopted; a namespace holding only the
+  format marker (an owned open that stopped between the two markers) is
+  empty and is claimed. Every claim is therefore on an empty namespace, and
+  `ReleaseClaim` gives back a failed create's claim by releasing the
+  namespace the open claimed whole (`ReleaseOwner`); a namespace the open
+  found already its own is left as it was. A
+  database's owner (`objstoredb.Open`) names its tenant, its name and its
+  incarnation (`DatabaseConfig.Incarnation`, set by the manager before every
+  open, never persisted), so a database of the same tenant and name created
+  after a drop is refused the namespace while the dropped incarnation still
+  holds it, and the dropped incarnation's release, retried later, is refused
+  a namespace its successor owns and reclaims nothing of it. An `objstore.New`
+  that wrote its owner marker and then fails (commit journal recovery) gives
+  the claim back with `ReleaseClaim`'s rules before releasing its providers;
+  when that undo fails too it returns `objstore.ClaimUndoError` carrying both
+  causes, and the later release is `ReleaseOwner` of the empty namespace it
+  claimed. The markers are written without a conditional put, so the
+  ownership guarantee holds within one process or cluster: one deployment
+  per bucket or prefix, and no `local` root shared between nodes.
 
 ## Configuration
 
@@ -245,9 +293,10 @@ every failed-open path: go-objstore backends take what they need during
 configuration and retain no handle. Before reading any file, `objstore.New`
 refuses a reference the provider would ignore with an
 `objstore.CredentialIgnoredError` naming the provider, the credential and the
-file: at the pinned go-objstore v0.9.0-alpha, `s3` reads the key and the
-secret, `azure` reads only the secret (as the account key), and `gcs` (Google
-application default credentials), `local` and `memory` read none. Accepting
+file: at the go-objstore release `go.mod` pins (`v0.9.2-alpha`), `s3` reads
+the key and the secret, `azure` reads only the secret (as the account key),
+and `gcs` (Google application default credentials), `local` and `memory` read
+none (`TestProviderCredentials_MatchThePinnedProviders` holds that table). Accepting
 such a reference would open the store under the provider's ambient identity
 while the operator believes the configured credential is in use. A provider
 added through `objstore.RegisterProvider` declares its reads there instead;
@@ -330,7 +379,12 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
 | Objstore provider configuration checked before an open (`objstore.CheckProvider`) | the refusals `New` and `OpenStore` make before reading a credential file, in their order (empty provider, archive tier, inline credential, unknown provider, ignored credential reference, key without secret), from the one `preflight` all three call; reads no file and runs no creator; a nil answer does not say the files exist or the backend accepts the settings | **yes** |
 | Objstore credential file missing, not a regular file (a FIFO is refused without blocking), not owner-only, empty or too large | refused at open (`objstore.CredentialFileError` wrapping `secure.FileHandleError` / `FileModeError` / `FileOwnerError`) naming the file, never the value | **yes** |
 | Objstore credential handle unreadable inside go-objstore | refused at open (`objstore.CredentialUnavailableError`) naming the files | **yes** |
+| A database's own `objstore` block with an unusable credential file, a `key_file` without a `secret_file`, a credential in its `settings`, or a reference its provider does not read | the create fails before the provider's creator runs, with an error matching `objstore.CredentialFileError` (naming the file), `objstore.ErrCredentialKeyWithoutSecret`, `objstore.CredentialSettingError` (naming the setting) or `objstore.CredentialIgnoredError`; no catalog record, no data directory, no credential value in the error. A `databases:` entry so refused fails `qrdbd start`, and a later start does not list the database | **yes** |
 | Objstore opened on a non-empty store without its format marker, or with another version | refused at open (`objstore.FormatMarkerMissingError`, `objstore.FormatVersionMismatchError`) | **yes** |
+| Objstore opened onto a namespace whose owner marker names another owner (a second database on one bucket or path) | refused at open (`objstore.NamespaceOwnedError`), naming the recorded and the requesting owner; nothing read or written | **yes** |
+| Objstore opened in a process where another owner, or an unowned engine, holds the namespace open, or onto the node store's namespace (`objstore.NodeStoreOwner`) | refused at open (`objstore.NamespaceInUseError`) | **yes** |
+| Objstore `local` root nested in, or holding, the root of another open engine | refused at open (`objstore.OverlappingRootError`), naming both roots | **yes** |
+| An object-storage database's drop whose namespace release fails | the drop succeeds; one WARN; the `<data-dir>/releasing/` entry is retried at the end of `Manager.OpenAll` and before the next objstore create ([../databases/engineering.md](../databases/engineering.md)) | no |
 | Objstore `local` store holding a commit journal inside its data tree (the journal belongs in the sibling `<path>.journal` tree, derived from the physical root: absolute, cleaned and with every symlink resolved, so a symlink and its target open one data tree and one journal) | refused at open (`objstore.InTreeJournalError`); not recovered, restore from a backup | **yes** |
 | Objstore hashed record truncated, malformed, or holding a key other than its name's | refused on read and listing (`objstore.RecordCorruptError`, `objstore.KeyMismatchError`) | **yes** |
 | Non-pebble `sm_storage` with a state machine that carries its own storage (anything but `disk`, `fast`) | rejected (`SMStorageNotApplicableError`) | **yes** |
@@ -409,7 +463,10 @@ Cloud object-storage backends come from go-objstore and are build-tag gated:
   bytes), whatever its bytes, round-trips on every provider. `New` refuses a
   non-empty store lacking the `qrdb-objstore-format` marker for version `2`
   (`FormatMarkerMissingError`, `FormatVersionMismatchError`), so a store
-  written in any other layout is refused, not misread.
+  written in any other layout is refused, not misread. An owned open
+  (`WithOwner`) also writes the `qrdb-objstore-owner` marker, whose body is
+  the owner's name; it is outside every key, `Reclaim` keeps it and only
+  `ReleaseOwner` or `ReleaseClaim` deletes it (Invariants).
   There is no migration. See
   [architecture.md](architecture.md#the-objstore-engine-encoded-object-names).
   A batch commits through a single journal object (publish, apply, clear;
@@ -495,27 +552,38 @@ the same status.
 > `<dataDir>/objstore-lsm` and the read cache under
 > `<dataDir>/objstore-lsm-cache`, all encrypted under the seal barrier when seal
 > is on; a sealed barrier is refused with `ObjstoreBarrierSealedError`. Not
-> built: deleting the flat engine package (its code still exists) and the Raft
-> hot apply path (OS-7 phase 3); no configuration key named below exists yet.
-> Built since: a database's `backend: objstore` opens the same layout through
-> `lifecycle.DatabaseObjstoreOpener`, under the bucket prefix `db-<instance>`
-> (OS-7 A, phase 2; OS-1 A and OS-3 A).
+> built: deleting the flat engine package (its code still exists), moving a
+> database's own `objstore` block onto this layout, and the Raft hot apply
+> path (OS-7 phase 3); no configuration key named below exists yet.
+> Built since: a database's `backend: objstore` with no `objstore` block opens
+> the same layout through `lifecycle.DatabaseObjstoreOpener`, under the bucket
+> prefix `db-<instance>` (OS-7 A, phase 2; OS-1 A and OS-3 A), sealed under the
+> node barrier; a database with its own `objstore` block opens the flat engine
+> through the factory's `objstoredb.Open` opener, and a sealed node refuses it
+> (`database.SealedNodeBackendError`).
 
 ### Exported surface (target)
 
 `pkg/storage/objstore` stops exporting `Engine`/`Batch`/`Iterator`/`Snapshot`.
-It exports a `remote.Storage` adapter and nothing else that is KV-shaped:
+It exports a `remote.Storage` adapter and nothing else that is KV-shaped. As
+shipped, opening the provider and building the adapter are two steps, and only
+the first sees a credential:
 
 ```go
-// NewRemote constructs a Pebble remote.Storage backed by a go-objstore
-// provider, resolved exactly as New resolves it today. enc is the
-// barrier-driven encrypting wrapper (OS-4); a nil or disabled encryptor is a
-// no-op, matching pkg/atrest.Encryptor's convention.
-func NewRemote(provider string, settings map[string]string, enc *atrest.Encryptor) (remote.Storage, error)
+// OpenStore opens a go-objstore provider: the inline-credential, archive-tier
+// and ignored-reference refusals first, then the credential files (from
+// WithCredentialFiles) read into handles, delivered to the provider's
+// Configure, and destroyed before OpenStore returns. The caller owns the store
+// (CloseStore releases it).
+func OpenStore(provider string, settings map[string]string, opts ...Option) (Store, error)
 
-// Locator builds the remote.Locator for a (provider, prefix) pair qrdb
-// controls; it never embeds a qrdb key.
-func Locator(provider, prefix string) remote.Locator
+// NewRemote returns a Pebble remote.Storage over a store OpenStore opened,
+// with its objects under prefix. It takes no provider name, setting or
+// credential.
+func NewRemote(store objcommon.Storage, prefix string) (*Remote, error)
+
+// NewEncryptedRemote seals every object payload with the barrier AEAD (OS-4).
+func NewEncryptedRemote(inner remote.Storage, barrier ObjectBarrier) (*EncryptedRemote, error)
 ```
 
 `pkg/storage/pebble/remotelsm` provides one construction option for
@@ -585,10 +653,11 @@ panic.
   is OS-3's answer and is a correctness invariant, not a cost optimization: two
   live Pebble instances writing under one `CreatorID`/prefix would corrupt each
   other's manifest.
-- **`glacier` and `azurearchive` are refused at construction.** `NewRemote`
-  returns a typed error (`ArchiveTierUnsupportedError`, new) for a provider
-  go-objstore registers only as an `Archiver`, before any attempt to open a
-  Pebble store against it. These stay backup/archive destinations only (see
+- **`glacier` and `azurearchive` are refused at construction.** `OpenStore`
+  (and `New` and `CheckProvider`) returns a typed error
+  (`ArchiveTierUnsupportedError`) for a provider go-objstore registers only as
+  an `Archiver`, before any setting is checked or credential file read, so no
+  `NewRemote` and no Pebble store is ever built over one. These stay backup/archive destinations only (see
   [../backup-restore/architecture.md](../backup-restore/architecture.md)).
 - **No ranged read yet (OS-6).** Until go-objstore exposes one, `ReadObject`
   fetches the whole object once per open and serves `ReadAt` from a local
@@ -601,11 +670,51 @@ panic.
   is a documented performance limitation of
   phase 1, not a silent one: the adapter's doc comment says so, and the real
   fix is the ranged read requested from go-objstore.
-- **The provider credential crosses as go-objstore takes it.** `NewRemote`
-  passes the provider and its settings to go-objstore as `New` does today;
-  when the SPEC row `object-storage-credential-handle` lands, `NewRemote`
-  takes the same protected-memory credential handle and never holds a
-  plaintext copy.
+- **The provider credential crosses as a protected-memory handle.** The
+  adapter reads `storage.objstore.credentials.key_file` and `secret_file`
+  into go-enclave handles (`openCredentials`) and passes them to
+  go-objstore's `Storage.Configure(settings, common.Credentials{Key,
+  Secret})`; the backend copies the bytes out only for the call that builds
+  its SDK credential. Settings never carry a credential: an inline one is
+  refused by name, never by value (`RejectCredentialSettings`, at `qrdbd
+  start` and at every open). The adapter holds no plaintext copy and the
+  `Engine` no handle: `New` destroys both handles before it returns, on
+  success and on every error path, including a key handle already read when
+  the secret read fails (SPEC row `object-storage-credential-handle`).
+  `TestObjstoreCredentials_S3ReceivesBothCredentialsAndNeverEchoesThem`
+  proves the consumption end to end: a qrdbd built with `awss3` talks to an
+  in-test S3 endpoint that admits a request only when its SigV4 signature
+  recomputes with the key and secret generated for the run, and neither
+  value then appears in the node's output, its data or configuration
+  directory, or the bucket. The engine formats the empty bucket at open, so
+  the signed PUT of its format marker is the proof; the test then stops the
+  node. On this layout the handles go through `OpenStore` the same way:
+  `OpenStore` delivers them to the provider and destroys them before it
+  returns, and `NewRemote` receives the opened store and never sees a
+  credential. Every opener takes this route: the node-wide store
+  (`newObjstoreLSMStorage`) and a database without its own `objstore` block
+  (`lifecycle.DatabaseObjstoreOpener`) through `OpenStore` with the node's
+  `storage.objstore.credentials`; the backup destination
+  (`OpenBackupDestination`) and a database's own `objstore` block
+  (`openStorage` → `objstoredb.Open`, with that block's `key_file` and
+  `secret_file`) through `New`, on its create, its reopen at start and the
+  drop's reclaim reopen alike. The per-database proofs drive the production
+  opener with a provider registered through `RegisterProvider`
+  (`pkg/database/manager_objstore_credential_test.go`): each open is given
+  both handles and they are dead after it, including the reclaim reopen and a
+  provider that fails; each refusal in the error table leaves no catalog
+  record and no data directory, and no error carries a credential value.
+  `TestRESTServiceRegistry_ObjstoreDatabaseOpenDeliversCredentialHandles`
+  serves two tenants' same-named databases through the REST registry on a
+  standalone node and on raft and proves each open receives its own tenant's
+  handles only.
+- **The provider is released once, after the last call.** Every engine call
+  holds the engine's lifetime lock shared from its closed check to its
+  return, and checks closed again once it holds it. `Close` marks the engine
+  closed, waits for the calls already running, then closes each provider it
+  opened exactly once (a provider with a `Close` method); later calls are
+  refused with `storage.ClosedError` and a second `Close` releases nothing.
+  `New` releases every provider it created when the open fails.
 
 ### Configuration (target)
 
@@ -651,9 +760,9 @@ non-replicated binding, is decided with OS-7.
   on the local-provider backing directory are not the plaintext; barrier off,
   same round trip, object bytes equal the plaintext (today's documented
   behavior for `pebble`'s local files, now asserted for remote objects too).
-- **Provider refusal**: `NewRemote("glacier", ...)` and
-  `NewRemote("azurearchive", ...)` return `ArchiveTierUnsupportedError` before
-  any network call.
+- **Provider refusal**: `OpenStore("glacier", ...)` and
+  `OpenStore("azurearchive", ...)` return `ArchiveTierUnsupportedError` before
+  any network call, so no `NewRemote` is built over an archive tier.
 - **Crash safety**: kill `-9` mid-compaction and mid-flush; reopen must
   succeed with no corruption, matching the existing `pebble` engine's crash
   test, parametrized onto `pebble+remote`.
