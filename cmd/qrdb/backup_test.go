@@ -20,11 +20,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
@@ -536,6 +538,237 @@ func TestBackupVerifyCmd_MissingArg(t *testing.T) {
 	_, err := executeBackupCmd(t, svc, "verify")
 	if err == nil {
 		t.Fatal("expected error when ID argument is missing")
+	}
+}
+
+// mockTenantTransferService is a backup service that also exports and
+// imports tenants, recording the options each call received.
+type mockTenantTransferService struct {
+	mockBackupService
+	exportOpts service.ExportTenantOptions
+	importOpts service.ImportTenantOptions
+	exportErr  error
+	importErr  error
+}
+
+func (m *mockTenantTransferService) ExportTenantBundle(_ context.Context, opts service.ExportTenantOptions) (*service.TenantExportResult, error) {
+	m.exportOpts = opts
+	if m.exportErr != nil {
+		return nil, m.exportErr
+	}
+	return &service.TenantExportResult{BundleID: "tb-001", Databases: []string{"orders", "users"}, Bundle: []byte("sealed-bundle")}, nil
+}
+
+func (m *mockTenantTransferService) ImportTenantBundle(_ context.Context, opts service.ImportTenantOptions) (*service.TenantImportResult, error) {
+	m.importOpts = opts
+	if m.importErr != nil {
+		return nil, m.importErr
+	}
+	return &service.TenantImportResult{BundleID: "tb-001", TenantID: "acme", Isolation: opts.Isolation, Databases: []string{"orders", "users"}}, nil
+}
+
+func TestBackupExportTenantCmd_WritesBundle(t *testing.T) {
+	svc := &mockTenantTransferService{}
+	outFile := filepath.Join(t.TempDir(), "acme.bundle")
+	out, err := executeBackupCmd(t, svc, "export-tenant", "--tenant", "acme", "--output", outFile,
+		"--encryption-key-file", "bundle.key", "--key-provider", "software")
+	if err != nil {
+		t.Fatalf("backup export-tenant: %v", err)
+	}
+	want := service.ExportTenantOptions{TenantID: "acme", KeyProviderID: "software", KeyRef: "bundle.key"}
+	if svc.exportOpts != want {
+		t.Fatalf("export options = %+v, want %+v", svc.exportOpts, want)
+	}
+	got, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("read bundle: %v", err)
+	}
+	if string(got) != "sealed-bundle" {
+		t.Fatalf("bundle file holds %q, want the exported bundle", got)
+	}
+	info, err := os.Stat(outFile)
+	if err != nil {
+		t.Fatalf("stat bundle: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("bundle file mode = %o, want 600", perm)
+	}
+	for _, s := range []string{"tb-001", "orders, users", outFile} {
+		if !strings.Contains(out, s) {
+			t.Fatalf("expected %q in output, got: %s", s, out)
+		}
+	}
+	if strings.Contains(out, "sealed-bundle") {
+		t.Fatalf("export output printed the bundle bytes: %s", out)
+	}
+}
+
+func TestBackupExportTenantCmd_MissingFlags(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "acme.bundle")
+	cases := map[string][]string{
+		"tenant": {"export-tenant", "--output", outFile, "--encryption-key-file", "bundle.key"},
+		"output": {"export-tenant", "--tenant", "acme", "--encryption-key-file", "bundle.key"},
+		"key":    {"export-tenant", "--tenant", "acme", "--output", outFile},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc := &mockTenantTransferService{}
+			if _, err := executeBackupCmd(t, svc, args...); err == nil {
+				t.Fatal("expected an error for a missing required flag")
+			}
+			if svc.exportOpts.TenantID != "" {
+				t.Fatal("export reached the server despite a missing flag")
+			}
+		})
+	}
+}
+
+func TestBackupExportTenantCmd_ServiceError(t *testing.T) {
+	svc := &mockTenantTransferService{exportErr: errors.New("tenant not found")}
+	outFile := filepath.Join(t.TempDir(), "acme.bundle")
+	_, err := executeBackupCmd(t, svc, "export-tenant", "--tenant", "acme", "--output", outFile, "--encryption-key-file", "bundle.key")
+	if err == nil {
+		t.Fatal("expected the export error")
+	}
+	if _, statErr := os.Stat(outFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("a failed export left a bundle file behind: %v", statErr)
+	}
+}
+
+func TestBackupExportTenantCmd_NoTenantTransfer(t *testing.T) {
+	svc := &mockBackupService{}
+	outFile := filepath.Join(t.TempDir(), "acme.bundle")
+	_, err := executeBackupCmd(t, svc, "export-tenant", "--tenant", "acme", "--output", outFile, "--encryption-key-file", "bundle.key")
+	if err == nil {
+		t.Fatal("expected an error from a backup service with no tenant export")
+	}
+}
+
+func TestBackupImportTenantCmd_Success(t *testing.T) {
+	for _, rung := range []string{"prefix", "barrier", "volume", "raft"} {
+		t.Run(rung, func(t *testing.T) {
+			inFile := filepath.Join(t.TempDir(), "acme.bundle")
+			if err := os.WriteFile(inFile, []byte("sealed-bundle"), 0o600); err != nil {
+				t.Fatalf("write bundle: %v", err)
+			}
+			svc := &mockTenantTransferService{}
+			out, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile, "--isolation", strings.ToUpper(rung),
+				"--decryption-key-file", "moved.key")
+			if err != nil {
+				t.Fatalf("backup import-tenant: %v", err)
+			}
+			if string(svc.importOpts.Bundle) != "sealed-bundle" {
+				t.Fatalf("import sent bundle %q, want the file's bytes", svc.importOpts.Bundle)
+			}
+			if svc.importOpts.Isolation != tenant.IsolationType(rung) {
+				t.Fatalf("import isolation = %q, want %q", svc.importOpts.Isolation, rung)
+			}
+			if svc.importOpts.DecryptionKeyRef != "moved.key" {
+				t.Fatalf("import decryption key ref = %q, want moved.key", svc.importOpts.DecryptionKeyRef)
+			}
+			for _, s := range []string{"tb-001", "acme", rung, "orders, users"} {
+				if !strings.Contains(out, s) {
+					t.Fatalf("expected %q in output, got: %s", s, out)
+				}
+			}
+		})
+	}
+}
+
+func TestBackupImportTenantCmd_OutputJSON(t *testing.T) {
+	inFile := filepath.Join(t.TempDir(), "acme.bundle")
+	if err := os.WriteFile(inFile, []byte("sealed-bundle"), 0o600); err != nil {
+		t.Fatalf("write bundle: %v", err)
+	}
+	tr, err := embedded.New(&noopKVService{}, newMockAdminService(), embedded.WithBackupService(&mockTenantTransferService{}))
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	sdkClient, err := sdk.NewClient(tr)
+	if err != nil {
+		t.Fatalf("sdk.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = sdkClient.Close() })
+
+	oldClient, oldWriter, oldFormat := client, outputWriter, outputFormat
+	t.Cleanup(func() { client, outputWriter, outputFormat = oldClient, oldWriter, oldFormat })
+	client = sdkClient
+	outputFormat = "json"
+	var buf bytes.Buffer
+	outputWriter = &buf
+
+	cmd := newBackupCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(os.Stderr)
+	cmd.SetArgs([]string{"import-tenant", "--input", inFile, "--isolation", "barrier"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("backup import-tenant --output json: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `"tenant_id"`) || !strings.Contains(out, `"barrier"`) {
+		t.Fatalf("expected JSON import result, got: %s", out)
+	}
+}
+
+func TestBackupImportTenantCmd_InvalidIsolation(t *testing.T) {
+	inFile := filepath.Join(t.TempDir(), "acme.bundle")
+	if err := os.WriteFile(inFile, []byte("sealed-bundle"), 0o600); err != nil {
+		t.Fatalf("write bundle: %v", err)
+	}
+	svc := &mockTenantTransferService{}
+	_, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile, "--isolation", "shared")
+	var rungErr *InvalidIsolationRungError
+	if !errors.As(err, &rungErr) {
+		t.Fatalf("expected *InvalidIsolationRungError, got %v", err)
+	}
+	if svc.importOpts.Bundle != nil {
+		t.Fatal("import reached the server with an invalid rung")
+	}
+}
+
+func TestBackupImportTenantCmd_MissingFlags(t *testing.T) {
+	svc := &mockTenantTransferService{}
+	if _, err := executeBackupCmd(t, svc, "import-tenant", "--isolation", "prefix"); err == nil {
+		t.Fatal("expected an error when --input is missing")
+	}
+	inFile := filepath.Join(t.TempDir(), "acme.bundle")
+	if _, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile); err == nil {
+		t.Fatal("expected an error when --isolation is missing")
+	}
+}
+
+func TestBackupImportTenantCmd_MissingFile(t *testing.T) {
+	svc := &mockTenantTransferService{}
+	inFile := filepath.Join(t.TempDir(), "absent.bundle")
+	if _, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile, "--isolation", "prefix"); err == nil {
+		t.Fatal("expected an error for a bundle file that does not exist")
+	}
+	if svc.importOpts.Bundle != nil {
+		t.Fatal("import reached the server without a bundle")
+	}
+}
+
+func TestBackupImportTenantCmd_Refused(t *testing.T) {
+	inFile := filepath.Join(t.TempDir(), "acme.bundle")
+	if err := os.WriteFile(inFile, []byte("tampered"), 0o600); err != nil {
+		t.Fatalf("write bundle: %v", err)
+	}
+	svc := &mockTenantTransferService{importErr: errors.New("bundle signature does not verify")}
+	if _, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile, "--isolation", "prefix"); err == nil {
+		t.Fatal("expected the refused import's error")
+	}
+}
+
+func TestParseIsolationRung(t *testing.T) {
+	for _, in := range []string{"prefix", " Barrier ", "VOLUME", "raft"} {
+		if _, err := parseIsolationRung(in); err != nil {
+			t.Fatalf("parseIsolationRung(%q): %v", in, err)
+		}
+	}
+	for _, in := range []string{"", "shared", "prefixes"} {
+		if _, err := parseIsolationRung(in); err == nil {
+			t.Fatalf("parseIsolationRung(%q): expected an error", in)
+		}
 	}
 }
 
