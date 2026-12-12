@@ -866,3 +866,57 @@ func (t *Transport) TenantBarrierOfficerRevoke(ctx context.Context, req *transpo
 	}
 	return &resp, nil
 }
+
+// TenantBarrierRecoveryOfficerRegister enrolls a holder in a tenant
+// barrier's recovery domain.
+func (t *Transport) TenantBarrierRecoveryOfficerRegister(ctx context.Context, req *transport.TenantOfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
+	var resp transport.OfficerRegisterResponse
+	if err := t.callHolderTool(ctx, "TenantBarrierRecoveryOfficerRegister", "qrdb_tenant_barrier_recovery_officer_register", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantBarrierRecoveryOfficerList lists a tenant barrier's recovery holders.
+func (t *Transport) TenantBarrierRecoveryOfficerList(ctx context.Context, tenantID string) ([]*transport.OfficerStatus, error) {
+	var wire struct {
+		Officers []*transport.OfficerStatus `json:"officers"`
+	}
+	req := struct {
+		TenantID string `json:"tenant_id"`
+	}{TenantID: tenantID}
+	if err := t.callHolderTool(ctx, "TenantBarrierRecoveryOfficerList", "qrdb_tenant_barrier_recovery_officer_list", req, &wire); err != nil {
+		return nil, err
+	}
+	return wire.Officers, nil
+}
+
+// TenantBarrierRecoveryShareClaimBegin issues a claim nonce to a tenant
+// recovery holder.
+func (t *Transport) TenantBarrierRecoveryShareClaimBegin(ctx context.Context, req *transport.TenantShareClaimBeginRequest) (*transport.ShareClaimBeginResponse, error) {
+	var resp transport.ShareClaimBeginResponse
+	if err := t.callHolderTool(ctx, "TenantBarrierRecoveryShareClaimBegin", "qrdb_tenant_barrier_recovery_share_claim_begin", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantBarrierRecoveryShareClaimComplete delivers a tenant recovery
+// holder's sealed envelope exactly once.
+func (t *Transport) TenantBarrierRecoveryShareClaimComplete(ctx context.Context, req *transport.TenantShareClaimCompleteRequest) (*transport.ShareClaimCompleteResponse, error) {
+	var resp transport.ShareClaimCompleteResponse
+	if err := t.callHolderTool(ctx, "TenantBarrierRecoveryShareClaimComplete", "qrdb_tenant_barrier_recovery_share_claim_complete", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantBarrierRecoveryGenerate splits a fresh recovery key for a tenant
+// barrier over its recovery holders.
+func (t *Transport) TenantBarrierRecoveryGenerate(ctx context.Context, req *transport.TenantRecoveryGenerateRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	var resp transport.BarrierRecoveryKeysResponse
+	if err := t.callHolderTool(ctx, "TenantBarrierRecoveryGenerate", "qrdb_tenant_barrier_recovery_generate", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}

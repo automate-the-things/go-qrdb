@@ -914,6 +914,80 @@ func (t *Transport) TenantBarrierOfficerRevoke(ctx context.Context, req *transpo
 	return &resp, nil
 }
 
+// TenantBarrierRecoveryOfficerRegister enrolls a holder in the tenant
+// barrier's recovery domain:
+// POST /v1/tenants/{id}/barrier/recovery/officers.
+func (t *Transport) TenantBarrierRecoveryOfficerRegister(ctx context.Context, req *transport.TenantOfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryOfficerRegister", Err: &emptyTenantIDError{}}
+	}
+	var resp transport.OfficerRegisterResponse
+	if err := t.tenantHolderPost(ctx, "TenantBarrierRecoveryOfficerRegister", req.TenantID, "/recovery/officers", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantBarrierRecoveryOfficerList lists the tenant barrier's recovery
+// holders: GET /v1/tenants/{id}/barrier/recovery/officers.
+func (t *Transport) TenantBarrierRecoveryOfficerList(ctx context.Context, tenantID string) ([]*transport.OfficerStatus, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	path, err := tenantHolderPath("TenantBarrierRecoveryOfficerList", tenantID, "/recovery/officers")
+	if err != nil {
+		return nil, err
+	}
+	var wire struct {
+		Officers []*transport.OfficerStatus `json:"officers"`
+	}
+	if err := t.getJSONDecode(ctx, "TenantBarrierRecoveryOfficerList", path, &wire); err != nil {
+		return nil, err
+	}
+	return wire.Officers, nil
+}
+
+// TenantBarrierRecoveryShareClaimBegin opens a recovery holder's share claim:
+// POST /v1/tenants/{id}/barrier/recovery/officers/{username}/claim/begin.
+func (t *Transport) TenantBarrierRecoveryShareClaimBegin(ctx context.Context, req *transport.TenantShareClaimBeginRequest) (*transport.ShareClaimBeginResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimBegin", Err: &emptyTenantIDError{}}
+	}
+	var resp transport.ShareClaimBeginResponse
+	if err := t.tenantHolderPost(ctx, "TenantBarrierRecoveryShareClaimBegin", req.TenantID, "/recovery/officers/"+url.PathEscape(req.Username)+"/claim/begin", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantBarrierRecoveryShareClaimComplete completes a recovery holder's share
+// claim:
+// POST /v1/tenants/{id}/barrier/recovery/officers/{username}/claim/complete.
+func (t *Transport) TenantBarrierRecoveryShareClaimComplete(ctx context.Context, req *transport.TenantShareClaimCompleteRequest) (*transport.ShareClaimCompleteResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimComplete", Err: &emptyTenantIDError{}}
+	}
+	var resp transport.ShareClaimCompleteResponse
+	if err := t.tenantHolderPost(ctx, "TenantBarrierRecoveryShareClaimComplete", req.TenantID, "/recovery/officers/"+url.PathEscape(req.Username)+"/claim/complete", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// TenantBarrierRecoveryGenerate splits a fresh recovery key for the tenant
+// barrier over its recovery holders:
+// POST /v1/tenants/{id}/barrier/recovery/generate.
+func (t *Transport) TenantBarrierRecoveryGenerate(ctx context.Context, req *transport.TenantRecoveryGenerateRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryGenerate", Err: &emptyTenantIDError{}}
+	}
+	var resp transport.BarrierRecoveryKeysResponse
+	if err := t.tenantHolderPost(ctx, "TenantBarrierRecoveryGenerate", req.TenantID, "/recovery/generate", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // postJSONNoContent encodes payload as JSON, POSTs it to path, and accepts
 // 200 OK or 204 No Content as success. Any other status decodes the server
 // error response.

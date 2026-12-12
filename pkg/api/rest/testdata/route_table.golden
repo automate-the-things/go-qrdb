@@ -108,6 +108,7 @@ GET /v1/tenants/deleted/list
 GET /v1/tenants/list
 GET /v1/tenants/{id}
 GET /v1/tenants/{id}/barrier/officers
+GET /v1/tenants/{id}/barrier/recovery/officers
 GET /v1/tenants/{id}/barrier/status
 GET /v1/tenants/{id}/registration
 GET /v1/tenants/{id}/trust-anchors
@@ -275,6 +276,10 @@ POST /v1/tenants/{id}/barrier/officers/{username}/claim/begin
 POST /v1/tenants/{id}/barrier/officers/{username}/claim/complete
 POST /v1/tenants/{id}/barrier/quorum/begin
 POST /v1/tenants/{id}/barrier/quorum/submit
+POST /v1/tenants/{id}/barrier/recovery/generate
+POST /v1/tenants/{id}/barrier/recovery/officers
+POST /v1/tenants/{id}/barrier/recovery/officers/{username}/claim/begin
+POST /v1/tenants/{id}/barrier/recovery/officers/{username}/claim/complete
 POST /v1/tenants/{id}/barrier/rekey/start
 POST /v1/tenants/{id}/barrier/seal
 POST /v1/tenants/{id}/barrier/signed-init/begin

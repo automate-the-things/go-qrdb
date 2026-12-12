@@ -926,3 +926,73 @@ func (t *Transport) TenantBarrierOfficerRevoke(ctx context.Context, req *transpo
 	}
 	return holderconv.RoundFromPB(&resp), nil
 }
+
+// TenantBarrierRecoveryOfficerRegister enrolls a holder in a tenant
+// barrier's recovery domain.
+func (t *Transport) TenantBarrierRecoveryOfficerRegister(ctx context.Context, req *transport.TenantOfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
+	if err := tenantHolderRequest("TenantBarrierRecoveryOfficerRegister", req == nil); err != nil {
+		return nil, err
+	}
+	in, err := holderconv.TenantRegisterToPB(req)
+	if err != nil {
+		return nil, err
+	}
+	var resp pb.TenantBarrierOfficerRegisterResponse
+	if err := t.callPB(ctx, "tenant.BarrierRecoveryOfficerRegister", in, &resp); err != nil {
+		return nil, err
+	}
+	return holderconv.TenantRegisterFromPB(&resp), nil
+}
+
+// TenantBarrierRecoveryOfficerList lists a tenant barrier's recovery holders.
+func (t *Transport) TenantBarrierRecoveryOfficerList(ctx context.Context, tenantID string) ([]*transport.OfficerStatus, error) {
+	var resp pb.TenantBarrierOfficerListResponse
+	if err := t.callPB(ctx, "tenant.BarrierRecoveryOfficerList", &pb.TenantBarrierOfficerListRequest{TenantId: tenantID}, &resp); err != nil {
+		return nil, err
+	}
+	return holderconv.StatusesFromPB(resp.GetOfficers()), nil
+}
+
+// TenantBarrierRecoveryShareClaimBegin issues a claim nonce to a tenant
+// recovery holder.
+func (t *Transport) TenantBarrierRecoveryShareClaimBegin(ctx context.Context, req *transport.TenantShareClaimBeginRequest) (*transport.ShareClaimBeginResponse, error) {
+	if err := tenantHolderRequest("TenantBarrierRecoveryShareClaimBegin", req == nil); err != nil {
+		return nil, err
+	}
+	var resp pb.TenantBarrierShareClaimBeginResponse
+	if err := t.callPB(ctx, "tenant.BarrierRecoveryShareClaimBegin", &pb.TenantBarrierShareClaimBeginRequest{TenantId: req.TenantID, Username: req.Username}, &resp); err != nil {
+		return nil, err
+	}
+	return &transport.ShareClaimBeginResponse{NonceHex: resp.GetNonceHex(), ExpiresAt: time.Unix(resp.GetExpires(), 0)}, nil
+}
+
+// TenantBarrierRecoveryShareClaimComplete delivers a tenant recovery
+// holder's sealed envelope exactly once.
+func (t *Transport) TenantBarrierRecoveryShareClaimComplete(ctx context.Context, req *transport.TenantShareClaimCompleteRequest) (*transport.ShareClaimCompleteResponse, error) {
+	if err := tenantHolderRequest("TenantBarrierRecoveryShareClaimComplete", req == nil); err != nil {
+		return nil, err
+	}
+	var resp pb.TenantBarrierShareClaimCompleteResponse
+	in := &pb.TenantBarrierShareClaimCompleteRequest{TenantId: req.TenantID, Username: req.Username, NonceHex: req.NonceHex, Signature: req.Signature}
+	if err := t.callPB(ctx, "tenant.BarrierRecoveryShareClaimComplete", in, &resp); err != nil {
+		return nil, err
+	}
+	return &transport.ShareClaimCompleteResponse{ShareIndex: int(resp.GetShareIndex()), Envelope: resp.GetEnvelope()}, nil
+}
+
+// TenantBarrierRecoveryGenerate splits a fresh recovery key for a tenant
+// barrier over its recovery holders.
+func (t *Transport) TenantBarrierRecoveryGenerate(ctx context.Context, req *transport.TenantRecoveryGenerateRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	if err := tenantHolderRequest("TenantBarrierRecoveryGenerate", req == nil); err != nil {
+		return nil, err
+	}
+	in, err := holderconv.TenantRecoveryGenerateToPB(req)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryGenerate", Err: err}
+	}
+	var resp pb.BarrierRecoveryKeysResponse
+	if err := t.callPB(ctx, "tenant.BarrierRecoveryGenerate", in, &resp); err != nil {
+		return nil, err
+	}
+	return holderconv.RecoveryKeysFromPB(&resp), nil
+}

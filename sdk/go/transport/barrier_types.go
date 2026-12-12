@@ -578,6 +578,15 @@ type TenantRekeyStartRequest struct {
 	Policy    string `json:"policy,omitempty"`
 }
 
+// TenantRecoveryGenerateRequest splits a fresh recovery key for a tenant
+// barrier over its enrolled recovery holders, Threshold of them needed to
+// recover the tenant root key (seal OpRecover).
+type TenantRecoveryGenerateRequest struct {
+	TenantID  string `json:"tenant_id"`
+	Threshold int    `json:"threshold"`
+	Policy    string `json:"policy,omitempty"`
+}
+
 // TenantOfficerRevokeRequest revokes a tenant holder; see
 // OfficerRevokeRequest.
 type TenantOfficerRevokeRequest struct {

@@ -419,6 +419,11 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"POST", "/v1/tenants/t-1/barrier/quorum/submit", permission.IdentityGated},
 		{"POST", "/v1/tenants/t-1/barrier/rekey/start", permission.TenantBarrierRekey},
 		{"POST", "/v1/tenants/t-1/barrier/officers/revoke", permission.TenantBarrierOfficerRevoke},
+		{"GET", "/v1/tenants/t-1/barrier/recovery/officers", permission.TenantBarrierOfficerList},
+		{"POST", "/v1/tenants/t-1/barrier/recovery/officers", permission.TenantBarrierOfficerRegister},
+		{"POST", "/v1/tenants/t-1/barrier/recovery/officers/alice/claim/begin", permission.IdentityGated},
+		{"POST", "/v1/tenants/t-1/barrier/recovery/officers/alice/claim/complete", permission.IdentityGated},
+		{"POST", "/v1/tenants/t-1/barrier/recovery/generate", permission.TenantBarrierRekey},
 
 		// Backups + rebalance.
 		{"POST", "/v1/backups", permission.BackupCreate},

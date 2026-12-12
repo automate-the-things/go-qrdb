@@ -22,11 +22,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
-	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -259,26 +259,15 @@ func wireCount(n int) int32 {
 	return 0
 }
 
-// ThresholdError reports a recovery threshold that is not positive.
-type ThresholdError struct {
-	Threshold int32
-}
-
-// Error implements error.
-func (e *ThresholdError) Error() string {
-	return "holderpb: threshold must be positive, got " + strconv.Itoa(int(e.Threshold))
-}
-
-// ErrorClass classifies the error as an invalid argument.
-func (e *ThresholdError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
-
-// RecoveryThreshold validates a wire recovery threshold: it must be positive.
-// The service checks it against the enrolled recovery holders.
+// RecoveryThreshold validates a wire recovery threshold: it must be positive
+// (holderwire.CheckRecoveryThreshold). The service checks it against the
+// enrolled recovery holders.
 func RecoveryThreshold(t int32) (int, error) {
-	if t <= 0 {
-		return 0, &ThresholdError{Threshold: t}
+	n := int(t)
+	if err := holderwire.CheckRecoveryThreshold(n); err != nil {
+		return 0, err
 	}
-	return int(t), nil
+	return n, nil
 }
 
 // CeremonyInitFromPB converts a ceremony initialization request; see

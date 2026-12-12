@@ -2516,6 +2516,13 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodPost, "/v1/tenants/{id}/barrier/quorum/submit", permission.IdentityGated, s.handleTenantByID)
 	s.route(http.MethodPost, "/v1/tenants/{id}/barrier/rekey/start", permission.TenantBarrierRekey, s.handleTenantByID)
 	s.route(http.MethodPost, "/v1/tenants/{id}/barrier/officers/revoke", permission.TenantBarrierOfficerRevoke, s.handleTenantByID)
+	// The tenant barrier's recovery domain: the same permissions as its
+	// unseal holders; generating the recovery key is a rekey-class operation.
+	s.route(http.MethodGet, "/v1/tenants/{id}/barrier/recovery/officers", permission.TenantBarrierOfficerList, s.handleTenantByID)
+	s.route(http.MethodPost, "/v1/tenants/{id}/barrier/recovery/officers", permission.TenantBarrierOfficerRegister, s.handleTenantByID)
+	s.route(http.MethodPost, "/v1/tenants/{id}/barrier/recovery/officers/{username}/claim/begin", permission.IdentityGated, s.handleTenantByID)
+	s.route(http.MethodPost, "/v1/tenants/{id}/barrier/recovery/officers/{username}/claim/complete", permission.IdentityGated, s.handleTenantByID)
+	s.route(http.MethodPost, "/v1/tenants/{id}/barrier/recovery/generate", permission.TenantBarrierRekey, s.handleTenantByID)
 
 	// The legacy dispatcher routed the bare "/v1/tenants/" (trailing slash,
 	// empty id) to handleTenantByID, which reports 400 missing-parameter.
