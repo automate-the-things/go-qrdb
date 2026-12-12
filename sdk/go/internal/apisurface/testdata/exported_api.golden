@@ -920,6 +920,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Client.SealStore	method (*T)() github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.Sessions	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.StartFeatureGate	method (*T)(ctx context.Context, gate *github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate.Gate, activations github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate.ActivationKV, opts ...github.com/jeremyhahn/go-qrdb/pkg/cluster.AdvertiseOption) (*github.com/jeremyhahn/go-qrdb/pkg/cluster.Advertiser, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.SupportsInvitations	method (*T)() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.Client.TenantTransfer	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantTransferClient
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.Tenants	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.TimeSeries	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.TimeSeriesClient
 github.com/jeremyhahn/go-qrdb/sdk/go.Client.Transaction	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionClient
@@ -10956,6 +10957,23 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowVolumeSto
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowedBarrierModes	field []string `json:"allowed_barrier_modes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowedIsolationModes	field []string `json:"allowed_isolation_modes,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantEntitlements.AllowedVolumePools	field []string `json:"allowed_volume_pools,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest.KeyProviderID	field string `json:"key_provider_id,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest.KeyRef	field string `json:"key_ref"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest.TenantID	field string `json:"tenant_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult.Bundle	field []byte `json:"bundle"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult.BundleID	field string `json:"bundle_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult.Databases	field []string `json:"databases"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.Bundle	field []byte `json:"bundle"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.DecryptionKeyRef	field string `json:"decryption_key_ref,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.Isolation	field string `json:"isolation"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.BundleID	field string `json:"bundle_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.Databases	field []string `json:"databases"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.Isolation	field string `json:"isolation"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.TenantID	field string `json:"tenant_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.CreatedAt	field time.Time `json:"created_at"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantInfo.Description	field string `json:"description,omitempty"`
@@ -11058,6 +11076,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatusActive	const github.c
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatusDisabled	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatus = "disabled"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatusProvisioning	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatus = "provisioning"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatusSuspended	const github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantStatus = "suspended"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantTransferClient	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantTransferClient.ExportTenant	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantTransferClient.ImportTenant	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TimeSeriesClient	type interface
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TimeSeriesClient.TSAggregate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSAggregateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSAggregateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TimeSeriesClient.TSDeleteSeries	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TSDeleteResponse, error)
@@ -11674,6 +11695,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ExecuteBatch	m
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ExecuteRebalance	method (*T)(ctx context.Context, plan *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalancePlan) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalanceResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ExecuteTransaction	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionRequest, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.WriteOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.Exists	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ExportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.FactorClient	method (*T)() github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorClient
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.Get	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.GetABACPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
@@ -11714,6 +11736,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ImportAppend	m
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ImportBegin	method (*T)(ctx context.Context, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ImportCommit	method (*T)(ctx context.Context, sessionID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ImportFile	method (*T)(ctx context.Context, filename string, data io.Reader, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.ImportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexCreate	method (*T)(ctx context.Context, name string, fieldName string, config github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexDrop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.IndexList	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse, error)
@@ -12066,6 +12089,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ExecuteBatch	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ExecuteRebalance	method (*T)(ctx context.Context, plan *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalancePlan) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalanceResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ExecuteTransaction	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionRequest, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.WriteOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.Exists	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ExportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.Get	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetABACPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.GetAtRevision	method (*T)(ctx context.Context, key string, revision int64, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.MVCCKeyValue, error)
@@ -12104,6 +12128,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ImportAppend	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ImportBegin	method (*T)(ctx context.Context, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ImportCommit	method (*T)(ctx context.Context, sessionID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ImportFile	method (*T)(ctx context.Context, filename string, data io.Reader, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.ImportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.IndexCreate	method (*T)(ctx context.Context, name string, fieldName string, config github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.IndexDrop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.IndexList	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse, error)
@@ -12395,6 +12420,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ExecuteBatch	method
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ExecuteRebalance	method (*T)(ctx context.Context, plan *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalancePlan) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalanceResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ExecuteTransaction	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionRequest, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.WriteOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.Exists	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ExportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.Get	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetABACPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.GetAtRevision	method (*T)(ctx context.Context, key string, revision int64, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.MVCCKeyValue, error)
@@ -12433,6 +12459,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ImportAppend	method
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ImportBegin	method (*T)(ctx context.Context, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ImportCommit	method (*T)(ctx context.Context, sessionID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ImportFile	method (*T)(ctx context.Context, filename string, data io.Reader, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.ImportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.IndexCreate	method (*T)(ctx context.Context, name string, fieldName string, config github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.IndexDrop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.IndexList	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse, error)
@@ -12768,6 +12795,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ExecuteBatch	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ExecuteRebalance	method (*T)(ctx context.Context, plan *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalancePlan) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalanceResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ExecuteTransaction	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionRequest, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.WriteOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.Exists	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ExportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.Get	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetABACPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.GetAtRevision	method (*T)(ctx context.Context, key string, revision int64, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.MVCCKeyValue, error)
@@ -12806,6 +12834,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ImportAppend	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ImportBegin	method (*T)(ctx context.Context, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ImportCommit	method (*T)(ctx context.Context, sessionID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ImportFile	method (*T)(ctx context.Context, filename string, data io.Reader, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.ImportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.IndexCreate	method (*T)(ctx context.Context, name string, fieldName string, config github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.IndexDrop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.IndexList	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse, error)
@@ -13103,6 +13132,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ExecuteBatch	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ExecuteRebalance	method (*T)(ctx context.Context, plan *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalancePlan) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalanceResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ExecuteTransaction	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionRequest, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.WriteOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.Exists	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ExportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.Get	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetABACPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.GetAtRevision	method (*T)(ctx context.Context, key string, revision int64, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.MVCCKeyValue, error)
@@ -13141,6 +13171,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ImportAppend	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ImportBegin	method (*T)(ctx context.Context, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ImportCommit	method (*T)(ctx context.Context, sessionID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ImportFile	method (*T)(ctx context.Context, filename string, data io.Reader, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.ImportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.IndexCreate	method (*T)(ctx context.Context, name string, fieldName string, config github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.IndexDrop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.IndexList	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse, error)
@@ -13433,6 +13464,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ExecuteBatch	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ExecuteRebalance	method (*T)(ctx context.Context, plan *github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalancePlan) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.RebalanceResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ExecuteTransaction	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionRequest, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.WriteOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TransactionResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.Exists	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ExportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.Get	method (*T)(ctx context.Context, key string, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetABACPolicy	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.ABACPolicyRequest) (*github.com/jeremyhahn/go-qrdb/pkg/auth/abac.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.GetAtRevision	method (*T)(ctx context.Context, key string, revision int64, opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReadOption) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.MVCCKeyValue, error)
@@ -13471,6 +13503,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ImportAppend	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ImportBegin	method (*T)(ctx context.Context, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ImportCommit	method (*T)(ctx context.Context, sessionID string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ImportFile	method (*T)(ctx context.Context, filename string, data io.Reader, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportOptions) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ImportResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ImportTenant	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.IndexCreate	method (*T)(ctx context.Context, name string, fieldName string, config github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexConfig) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.IndexDrop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.IndexList	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.IndexListResponse, error)

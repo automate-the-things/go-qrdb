@@ -262,3 +262,47 @@ type BackupClient interface {
 	// and comparing checksums.
 	VerifyBackup(ctx context.Context, id string) (*VerifyResult, error)
 }
+
+// TenantExportRequest names the tenant to export and the key that wraps
+// the bundle's data key. KeyRef is required: a tenant bundle is never
+// plaintext. KeyProviderID defaults to the software provider, where KeyRef
+// is a bare key file name inside the server's key directory.
+type TenantExportRequest struct {
+	TenantID      string `json:"tenant_id"`
+	KeyProviderID string `json:"key_provider_id,omitempty"`
+	KeyRef        string `json:"key_ref"`
+}
+
+// TenantExportResult carries the sealed bundle, signed by the exporting
+// deployment's tenant bundle signing key.
+type TenantExportResult struct {
+	BundleID  string   `json:"bundle_id"`
+	Databases []string `json:"databases"`
+	Bundle    []byte   `json:"bundle"`
+}
+
+// TenantImportRequest carries a bundle and the isolation rung ("prefix",
+// "barrier", "volume" or "raft") its tenant is created on.
+// DecryptionKeyRef overrides the key reference the bundle records.
+type TenantImportRequest struct {
+	Bundle           []byte `json:"bundle"`
+	Isolation        string `json:"isolation"`
+	DecryptionKeyRef string `json:"decryption_key_ref,omitempty"`
+}
+
+// TenantImportResult reports the imported tenant.
+type TenantImportResult struct {
+	BundleID  string   `json:"bundle_id"`
+	TenantID  string   `json:"tenant_id"`
+	Isolation string   `json:"isolation"`
+	Databases []string `json:"databases"`
+}
+
+// TenantTransferClient moves a tenant between deployments: export seals
+// every database of one tenant into a signed bundle, import creates the
+// tenant on the chosen isolation rung of another deployment that trusts
+// the signer. A refused import leaves nothing behind.
+type TenantTransferClient interface {
+	ExportTenant(ctx context.Context, req *TenantExportRequest) (*TenantExportResult, error)
+	ImportTenant(ctx context.Context, req *TenantImportRequest) (*TenantImportResult, error)
+}

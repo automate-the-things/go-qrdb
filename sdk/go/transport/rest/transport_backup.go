@@ -27,6 +27,8 @@ import (
 // Compile-time interface assertion.
 var _ transport.BackupClient = (*Transport)(nil)
 
+var _ transport.TenantTransferClient = (*Transport)(nil)
+
 // restBackupInfo is the on-wire JSON shape returned by the REST backup
 // handlers. Timestamps are RFC3339 strings and durations are integer
 // milliseconds; we lift these into the transport.BackupInfo contract.
@@ -163,6 +165,36 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 	}
 	var result transport.VerifyResult
 	if err := t.postJSONDecode(ctx, "VerifyBackup", "/v1/backups/"+url.PathEscape(id)+"/verify", struct{}{}, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ExportTenant seals every database of one tenant into a signed bundle.
+func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		req = &transport.TenantExportRequest{}
+	}
+	var result transport.TenantExportResult
+	if err := t.postJSONDecode(ctx, "ExportTenant", "/v1/backups/tenant-export", req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ImportTenant creates the bundle's tenant on the requested isolation rung.
+func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		req = &transport.TenantImportRequest{}
+	}
+	var result transport.TenantImportResult
+	if err := t.postJSONDecode(ctx, "ImportTenant", "/v1/backups/tenant-import", req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil

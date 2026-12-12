@@ -19,6 +19,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -176,6 +177,66 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 		return nil, translateBackupError(err)
 	}
 	return toTransportVerifyResult(result), nil
+}
+
+// tenantTransfer admits and authorizes method and returns the backup
+// service's tenant export and import, or an error when it has none.
+var _ transport.TenantTransferClient = (*Transport)(nil)
+
+func (t *Transport) tenantTransfer(ctx context.Context, method string) (context.Context, service.TenantTransferServicer, error) {
+	ctx, err := t.admit(ctx, method)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if err := t.authorize(ctx, method); err != nil {
+		return ctx, nil, err
+	}
+	if t.backupSvc == nil {
+		return ctx, nil, &NilServiceError{Service: "BackupServicer"}
+	}
+	transfer, ok := t.backupSvc.(service.TenantTransferServicer)
+	if !ok {
+		return ctx, nil, &NilServiceError{Service: "TenantTransferServicer"}
+	}
+	return ctx, transfer, nil
+}
+
+// ExportTenant seals every database of one tenant into a signed bundle.
+func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
+	ctx, transfer, err := t.tenantTransfer(ctx, "ExportTenant")
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &transport.TenantExportRequest{}
+	}
+	result, err := transfer.ExportTenantBundle(ctx, service.ExportTenantOptions{
+		TenantID: req.TenantID, KeyProviderID: req.KeyProviderID, KeyRef: req.KeyRef,
+	})
+	if err != nil {
+		return nil, translateBackupError(err)
+	}
+	return &transport.TenantExportResult{BundleID: result.BundleID, Databases: result.Databases, Bundle: result.Bundle}, nil
+}
+
+// ImportTenant creates the bundle's tenant on the requested isolation rung.
+func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
+	ctx, transfer, err := t.tenantTransfer(ctx, "ImportTenant")
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		req = &transport.TenantImportRequest{}
+	}
+	result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
+		Bundle: req.Bundle, Isolation: tenant.IsolationType(req.Isolation), DecryptionKeyRef: req.DecryptionKeyRef,
+	})
+	if err != nil {
+		return nil, translateBackupError(err)
+	}
+	return &transport.TenantImportResult{
+		BundleID: result.BundleID, TenantID: result.TenantID, Isolation: string(result.Isolation), Databases: result.Databases,
+	}, nil
 }
 
 // ---------------------------------------------------------------------------
