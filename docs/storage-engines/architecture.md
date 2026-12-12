@@ -481,10 +481,9 @@ the model itself:
   so every hashed record is read for its key.
 - **It is outside the barrier.** The barrier's encrypting file system does
   not reach a provider's objects, so the flat engine's objects are plaintext.
-- **It is refused where a database needs it.** A per-database `objstore`
-  backend is refused when the database opens
-  (`database.InvalidBackendError`), and `objstore` is refused as a Raft hot
-  apply path.
+- **It is refused as a Raft hot apply path.** A per-database `objstore`
+  backend no longer uses this engine: it opens the LSM layout under a prefix
+  of its own (phase 2 below).
 
 ### Direction this design proposes
 

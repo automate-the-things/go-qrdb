@@ -23,7 +23,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,7 +74,7 @@ func startSPKIJoinFixture(t *testing.T, raftAddress string) (*x509.Certificate, 
 		}
 		_, _ = w.Write(respBody)
 	})
-	srv := httptest.NewTLSServer(mux)
+	srv := newEnrolTLSServer(mux)
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
 
@@ -237,7 +236,7 @@ func pinnedJoinHTTPServer(t *testing.T, handler http.HandlerFunc) *JoinHTTPClien
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc(JoinHTTPPath, handler)
-	srv := httptest.NewTLSServer(mux)
+	srv := newEnrolTLSServer(mux)
 	t.Cleanup(srv.Close)
 	sum := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
 	return &JoinHTTPClientOptions{ServerURL: srv.URL, SPKIPin: hex.EncodeToString(sum[:]), Token: "tok"}
