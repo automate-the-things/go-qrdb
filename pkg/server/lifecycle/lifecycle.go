@@ -714,6 +714,11 @@ type Node struct {
 	// are behind their own not-yet-initialized barrier (pkg/tenantadmin).
 	PendingAdmins tenantadmin.Store
 
+	// adminCompletion is the hook that writes a tenant's pending first admin
+	// (completePendingTenantAdmin), kept for CompletePendingTenantAdminOnce.
+	// Nil until the tenant service is built.
+	adminCompletion tenant.BarrierReadyHook
+
 	// PendingSOs holds the security officers of those same tenants, named at
 	// tenant create, until their barrier is up (the __sys:pending-so record).
 	PendingSOs tenantadmin.Store
@@ -2285,7 +2290,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		tenantOpts := buildTenantServiceOpts(infra)
 		// A tenant onboarded before its barrier existed gets its first admin's
 		// account as soon as the barrier is usable.
-		tenantOpts = append(tenantOpts, tenant.WithBarrierReadyHook(n.completePendingTenantAdmin(log)))
+		n.adminCompletion = n.completePendingTenantAdmin(log)
+		tenantOpts = append(tenantOpts, tenant.WithBarrierReadyHook(n.adminCompletion))
 		if n.Ceremony != nil {
 			if coreSvc, ok := service.CeremonyServiceCore(n.Ceremony); ok {
 				tenantOpts = append(tenantOpts, tenant.WithTenantHolderDeps(coreSvc.HolderDeps()))

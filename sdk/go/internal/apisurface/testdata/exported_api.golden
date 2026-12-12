@@ -6836,6 +6836,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.ClientTrustChanges	fie
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.ClusterCAProv	field github.com/jeremyhahn/go-qrdb/pkg/cakey.Provider
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.ClusterMigStore	field *github.com/jeremyhahn/go-qrdb/pkg/clustermig.Store
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Collection	field github.com/jeremyhahn/go-qrdb/pkg/service.CollectionServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.CompletePendingTenantAdminOnce	method (*T)(ctx context.Context, tenantID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Credential	field github.com/jeremyhahn/go-qrdb/pkg/service.CredentialServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.DEK	field github.com/jeremyhahn/go-qrdb/pkg/service.DEKServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleNode.Database	field github.com/jeremyhahn/go-qrdb/pkg/service.DatabaseServicer
