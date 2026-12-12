@@ -55,11 +55,24 @@ const (
 	// maxOutstandingJoinNonces bounds the leader's nonce table, so a caller
 	// minting nonces in a loop cannot grow it without limit.
 	maxOutstandingJoinNonces = 1024
+	// maxOutstandingJoinNoncesPerShard bounds one group's share of the
+	// table, so a caller minting nonces for one group cannot starve the
+	// joins of every other.
+	maxOutstandingJoinNoncesPerShard = 64
 )
 
-// ErrJoinAttestationRefused is the sentinel every *JoinAttestationError
-// matches with errors.Is.
-var ErrJoinAttestationRefused = errors.New("cluster: replica join refused: attestation")
+var (
+	// ErrJoinAttestationRefused is the sentinel every *JoinAttestationError
+	// matches with errors.Is.
+	ErrJoinAttestationRefused = errors.New("cluster: replica join refused: attestation")
+	// ErrJoinNonceOutstanding refuses a nonce for a group and replica that
+	// still hold an unexpired one: the earlier nonce stays the one to
+	// redeem, so a second request cannot invalidate a join in flight.
+	ErrJoinNonceOutstanding = errors.New("cluster: join nonce: an unexpired nonce is outstanding for this replica")
+	// ErrJoinNonceLimit refuses a nonce while the group, or the leader as a
+	// whole, holds as many outstanding nonces as it allows.
+	ErrJoinNonceLimit = errors.New("cluster: join nonce: too many nonces outstanding")
+)
 
 // JoinAttestationReason names why a join was refused.
 type JoinAttestationReason string
@@ -202,8 +215,10 @@ func NewJoinAttestationGate(cfg JoinAttestationConfig) *JoinAttestationGate {
 	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}}
 }
 
-// IssueNonce mints the one nonce replicaID may redeem to join shardID,
-// replacing any earlier one for that pair.
+// IssueNonce mints the one nonce replicaID may redeem to join shardID. While
+// an earlier nonce for that pair is unexpired and unredeemed it is refused
+// with ErrJoinNonceOutstanding; past the per-group or leader-wide bound on
+// outstanding nonces it is refused with ErrJoinNonceLimit.
 func (g *JoinAttestationGate) IssueNonce(shardID, replicaID uint64) ([]byte, error) {
 	b := make([]byte, joinNonceBytes)
 	if _, err := rand.Read(b); err != nil {
@@ -214,8 +229,20 @@ func (g *JoinAttestationGate) IssueNonce(shardID, replicaID uint64) ([]byte, err
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
 	key := joinNonceKey{shardID, replicaID}
-	if _, ok := g.nonces[key]; !ok && len(g.nonces) >= maxOutstandingJoinNonces {
-		return nil, fmt.Errorf("cluster: join nonce: %d nonces outstanding", len(g.nonces))
+	if _, ok := g.nonces[key]; ok {
+		return nil, fmt.Errorf("%w: group %d replica %d", ErrJoinNonceOutstanding, shardID, replicaID)
+	}
+	if len(g.nonces) >= maxOutstandingJoinNonces {
+		return nil, fmt.Errorf("%w: %d across all groups", ErrJoinNonceLimit, len(g.nonces))
+	}
+	perShard := 0
+	for k := range g.nonces {
+		if k.shardID == shardID {
+			perShard++
+		}
+	}
+	if perShard >= maxOutstandingJoinNoncesPerShard {
+		return nil, fmt.Errorf("%w: %d for group %d", ErrJoinNonceLimit, perShard, shardID)
 	}
 	g.nonces[key] = joinNonce{value: b, expires: now.Add(g.cfg.NonceTTL)}
 	return append([]byte(nil), b...), nil

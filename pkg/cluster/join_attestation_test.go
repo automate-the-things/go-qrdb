@@ -142,15 +142,20 @@ func TestJoinAttestation_NonceIsBoundToGroupAndReplica(t *testing.T) {
 	att := f.attest(t, 7, 4)
 	requireJoinRefused(t, f.admit(8, 4, att), JoinAttestationUnknownNonce)
 
-	att = f.attest(t, 7, 4)
 	other := *att
 	other.ReplicaID = 5
 	requireJoinRefused(t, f.admit(7, 5, &other), JoinAttestationUnknownNonce)
 	requireJoinRefused(t, f.admit(7, 5, att), JoinAttestationUnknownNonce)
 
-	forged := f.attest(t, 7, 4)
-	forged.Nonce = bytes.Repeat([]byte{1}, len(forged.Nonce))
-	requireJoinRefused(t, f.admit(7, 4, forged), JoinAttestationUnknownNonce)
+	forged := *att
+	forged.Nonce = bytes.Repeat([]byte{1}, len(att.Nonce))
+	requireJoinRefused(t, f.admit(7, 4, &forged), JoinAttestationUnknownNonce)
+
+	// None of those attempts presented the nonce issued for (7, 4), so it
+	// still admits that join.
+	if err := f.admit(7, 4, att); err != nil {
+		t.Fatalf("Admit(issued nonce) = %v", err)
+	}
 }
 
 // An attestation produced for one node identity cannot admit another: the
@@ -181,14 +186,28 @@ func TestJoinAttestation_AttestationIsBoundToTheAdmittedIdentity(t *testing.T) {
 	}
 }
 
-func TestJoinAttestation_ReissueReplacesEarlierNonce(t *testing.T) {
+// A nonce is not replaced while it is valid: a second request for the same
+// group and replica is refused, and the first nonce still admits the join.
+// Once it expires, a fresh one is issued and the expired one admits nothing.
+func TestJoinAttestation_ReissueWhileValidIsRefused(t *testing.T) {
 	f := newJoinGateFixture(t)
 	first := f.attest(t, 7, 4)
-	second := f.attest(t, 7, 4)
-	requireJoinRefused(t, f.admit(7, 4, first), JoinAttestationUnknownNonce)
-	// A wrong nonce does not burn the right one.
-	if err := f.admit(7, 4, second); err != nil {
-		t.Fatalf("Admit(latest nonce) = %v", err)
+	if _, err := f.gate.IssueNonce(7, 4); !errors.Is(err, ErrJoinNonceOutstanding) {
+		t.Fatalf("IssueNonce(outstanding) = %v; want ErrJoinNonceOutstanding", err)
+	}
+	if err := f.admit(7, 4, first); err != nil {
+		t.Fatalf("Admit(first nonce) = %v", err)
+	}
+
+	stale := f.attest(t, 7, 4)
+	f.now = f.now.Add(DefaultJoinNonceTTL + time.Second)
+	fresh := f.attest(t, 7, 4)
+	if bytes.Equal(stale.Nonce, fresh.Nonce) {
+		t.Fatal("the re-issued nonce equals the expired one")
+	}
+	requireJoinRefused(t, f.admit(7, 4, stale), JoinAttestationUnknownNonce)
+	if err := f.admit(7, 4, fresh); err != nil {
+		t.Fatalf("Admit(re-issued nonce) = %v", err)
 	}
 }
 
@@ -262,17 +281,35 @@ func TestJoinAttestation_LevelBelowMinimumIsRefused(t *testing.T) {
 
 func TestJoinAttestation_OutstandingNoncesAreBounded(t *testing.T) {
 	f := newJoinGateFixture(t)
-	for i := range maxOutstandingJoinNonces {
-		if _, err := f.gate.IssueNonce(7, uint64(i+1)); err != nil {
-			t.Fatalf("IssueNonce(%d): %v", i+1, err)
+	issue := func(shardID, replicaID uint64) error {
+		_, err := f.gate.IssueNonce(shardID, replicaID)
+		return err
+	}
+	// One group holds at most its share of the table.
+	for i := range maxOutstandingJoinNoncesPerShard {
+		if err := issue(1, uint64(i+1)); err != nil {
+			t.Fatalf("IssueNonce(1, %d): %v", i+1, err)
 		}
 	}
-	if _, err := f.gate.IssueNonce(7, maxOutstandingJoinNonces+1); err == nil {
-		t.Fatal("IssueNonce past the bound succeeded")
+	if err := issue(1, maxOutstandingJoinNoncesPerShard+1); !errors.Is(err, ErrJoinNonceLimit) {
+		t.Fatalf("IssueNonce past the group's bound = %v; want ErrJoinNonceLimit", err)
 	}
-	// Re-issuing for a pair already in the table does not grow it.
-	if _, err := f.gate.IssueNonce(7, 1); err != nil {
-		t.Fatalf("re-IssueNonce at the bound: %v", err)
+	// Another group is not starved by it, up to the leader-wide bound.
+	groups := uint64(maxOutstandingJoinNonces / maxOutstandingJoinNoncesPerShard)
+	for shardID := uint64(2); shardID <= groups; shardID++ {
+		for i := range maxOutstandingJoinNoncesPerShard {
+			if err := issue(shardID, uint64(i+1)); err != nil {
+				t.Fatalf("IssueNonce(%d, %d): %v", shardID, i+1, err)
+			}
+		}
+	}
+	if err := issue(groups+1, 1); !errors.Is(err, ErrJoinNonceLimit) {
+		t.Fatalf("IssueNonce past the leader-wide bound = %v; want ErrJoinNonceLimit", err)
+	}
+	// Expired nonces free their slots.
+	f.now = f.now.Add(DefaultJoinNonceTTL + time.Second)
+	if err := issue(groups+1, 1); err != nil {
+		t.Fatalf("IssueNonce once the table expired: %v", err)
 	}
 }
 
