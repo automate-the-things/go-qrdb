@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-qrdb/test/performance/tikv
 
-go 1.27.4
+go 1.27.5
 
 require (
 	// go-quicraft/test/performance: the newest tag, in lockstep with the root

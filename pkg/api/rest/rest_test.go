@@ -30,6 +30,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -475,6 +477,82 @@ func TestWithTLS_MinVersionFloorSurvivesDynamicTrustPoolHook(t *testing.T) {
 	}
 	if got.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("the config returned by the dynamic hook was NOT reasserted: MinVersion = %#x, want TLS 1.3", got.MinVersion)
+	}
+}
+
+// TestKeyDeliveryTLS_OffersProtocolsOnDynamicTrustPoolHook pins the REST
+// listener of a key-receiving node offering keydelivery.Protocols (SPEC
+// rolling upgrades clause (2)) on both TLS paths: the static config and the
+// Key B GetConfigForClient config, as WithTLS's floor is. A real handshake
+// through the dynamic path negotiates the key-delivery protocol, and one
+// offering only an unknown key-delivery version is refused with the
+// no_application_protocol alert.
+func TestKeyDeliveryTLS_OffersProtocolsOnDynamicTrustPoolHook(t *testing.T) {
+	cfg, pool := generateTestTLSConfig(t)
+	keyB := cfg.Clone()
+	keyB.NextProtos = []string{"h2", "http/1.1"}
+	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return keyB, nil
+	}
+
+	got := keyDeliveryTLS(cfg)
+	if want := append(slices.Clone(cfg.NextProtos), keydelivery.Protocols...); !slices.Equal(got.NextProtos, want) {
+		t.Fatalf("static NextProtos = %q, want %q", got.NextProtos, want)
+	}
+	dyn, err := got.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatalf("GetConfigForClient: %v", err)
+	}
+	if want := append([]string{"h2", "http/1.1"}, keydelivery.Protocols...); !slices.Equal(dyn.NextProtos, want) {
+		t.Fatalf("Key B NextProtos = %q, want %q", dyn.NextProtos, want)
+	}
+	if len(keyB.NextProtos) != 2 {
+		t.Fatalf("the Key B config was modified in place: %q", keyB.NextProtos)
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", got)
+	if err != nil {
+		t.Fatalf("tls.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.(*tls.Conn).Handshake()
+			_ = c.Close()
+		}
+	}()
+
+	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    pool,
+		ServerName: "localhost",
+		NextProtos: []string{keydelivery.ProtocolV1},
+	})
+	if err != nil {
+		t.Fatalf("handshake offering %s: %v", keydelivery.ProtocolV1, err)
+	}
+	negotiated := conn.ConnectionState().NegotiatedProtocol
+	_ = conn.Close()
+	if negotiated != keydelivery.ProtocolV1 {
+		t.Fatalf("negotiated %q, want %q", negotiated, keydelivery.ProtocolV1)
+	}
+
+	conn, err = tls.Dial("tcp", ln.Addr().String(), &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    pool,
+		ServerName: "localhost",
+		NextProtos: []string{"qrdb-keydelivery/0-test"},
+	})
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("handshake offering only an unknown key-delivery version succeeded")
+	}
+	if !strings.Contains(err.Error(), "no application protocol") {
+		t.Fatalf("handshake error = %v, want the no_application_protocol alert", err)
 	}
 }
 

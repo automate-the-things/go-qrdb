@@ -290,7 +290,12 @@ func (s *Session) writeToConnectStream() {
 // the writer exits: a FIN answers the peer's FIN, a pending WT_CLOSE_SESSION
 // is written and followed by a FIN (bounded by the write deadline
 // closeWithError set), and otherwise the write side is reset, so no exit
-// leaves it open.
+// leaves it open. The reset carries the code of the session's close error, as
+// closeWithError's own reset does: closeWithError cancels the read side first,
+// and the read loop it wakes can bring the writer here before closeWithError
+// resets the write side, so the first reset on the wire must carry the same
+// code whichever goroutine sends it. A session with no close error yet (the
+// parent context was cancelled) is reset with WT_SESSION_GONE.
 func (s *Session) finishConnectStream() {
 	s.capsuleQueueMx.Lock()
 	fin := s.pendingFIN
@@ -302,7 +307,10 @@ func (s *Session) finishConnectStream() {
 	case closeCapsule != nil:
 		_ = closeSessionStream(s.str, *closeCapsule)
 	default:
-		s.str.CancelWrite(WTSessionGoneErrorCode)
+		s.closeMx.Lock()
+		closeErr := s.closeErr
+		s.closeMx.Unlock()
+		s.str.CancelWrite(connectStreamResetCode(closeErr))
 	}
 }
 
@@ -563,15 +571,26 @@ func (s *Session) closeWithError(closeErr error, closeCapsule *closeSessionCapsu
 	s.pendingCloseCapsule = nil
 	s.capsuleQueueMx.Unlock()
 
-	code := WTSessionGoneErrorCode
-	if h3Err, ok := errors.AsType[*http3.Error](closeErr); ok {
-		code = quic.StreamErrorCode(h3Err.ErrorCode)
-	} else if strErr, ok := errors.AsType[*quic.StreamError](closeErr); ok {
-		code = strErr.ErrorCode
-	}
+	// markClosed set s.closeErr before this point, so the writer's
+	// finishConnectStream, which the CancelRead below can wake through the
+	// read loop, resets the write side with this same code.
+	code := connectStreamResetCode(closeErr)
 	s.str.CancelRead(code)
 	s.str.CancelWrite(code)
 	return true
+}
+
+// connectStreamResetCode is the code that resets the CONNECT stream of a
+// session closed with closeErr: an HTTP/3 error's code, a stream error's code,
+// or WT_SESSION_GONE for any other error, a nil one included.
+func connectStreamResetCode(closeErr error) quic.StreamErrorCode {
+	if h3Err, ok := errors.AsType[*http3.Error](closeErr); ok {
+		return quic.StreamErrorCode(h3Err.ErrorCode)
+	}
+	if strErr, ok := errors.AsType[*quic.StreamError](closeErr); ok {
+		return strErr.ErrorCode
+	}
+	return WTSessionGoneErrorCode
 }
 
 // SessionState returns the current state of the session.
