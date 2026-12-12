@@ -8,12 +8,14 @@ require (
 	github.com/dolthub/vitess v0.0.0-20260728212736-0542037326d7
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/google/uuid v1.6.0
-	// go-enclave: v0.11.1-alpha, in lockstep with the root module and with
-	// go-quicraft v0.24.3-alpha, which builds on it (#944).
+	// go-enclave: v0.13.0-alpha, the newest tag, in lockstep with the root
+	// module (owner ruling 1978, #2299); go-quicraft v1.0.0-rc.2 builds on
+	// go-enclave v0.12.0-alpha and resolves to it.
 	github.com/jeremyhahn/go-enclave v0.13.0-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-qrdb v0.58.0-alpha
-	// go-quicraft: the newest tag, in lockstep with the root module (#944).
+	// go-quicraft: v1.0.0-rc.2, the newest tag, in lockstep with the root
+	// module (owner ruling 1978, #2299).
 	github.com/jeremyhahn/go-quicraft v1.0.0-rc.2
 	github.com/mark3labs/mcp-go v1.7.0
 	github.com/prometheus/client_golang v1.25.0
