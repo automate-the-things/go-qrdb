@@ -1830,6 +1830,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Barrier	field *github.com/je
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.BarrierOnDataPath	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Connection	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConnectionConfig `yaml:"connection"              json:"connection,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.DataDir	field string `yaml:"data_dir,omitempty"      json:"data_dir,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.DataDirDefault	field bool `yaml:"-"                       json:"-"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.DedicatedWAL	field bool `yaml:"dedicated_wal,omitempty" json:"dedicated_wal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.HasDedicatedStore	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Mode	field github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseMode `yaml:"mode"                    json:"mode,omitempty"`
@@ -1868,6 +1869,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseErrorCode.String	method (T)() strin
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseInfo	type = github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseInfo
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseInfo.Backend	field github.com/jeremyhahn/go-qrdb/pkg/database.BackendType `json:"backend"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseInfo.Barrier	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierConfig `json:"barrier,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseInfo.Binding	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBinding `json:"binding,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseInfo.Compaction	field *github.com/jeremyhahn/go-qrdb/pkg/compaction.Policy `json:"compaction,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseInfo.CompactionUnavailable	field bool `json:"compaction_unavailable,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseInfo.Connection	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConnectionConfig `json:"connection,omitempty"`
@@ -1889,9 +1891,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Backend	field github.com/jerem
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Barrier	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierConfig `json:"barrier,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Connection	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConnectionConfig `json:"connection,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.DataDir	field string `json:"data_dir,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.DataDirDefault	field bool `json:"data_dir_default,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.DedicatedWAL	field bool `json:"dedicated_wal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.DropClaim	field string `json:"drop_claim,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Dropping	field bool `json:"dropping,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Generation	field uint64 `json:"generation,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Incarnation	field string `json:"incarnation,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Mode	field github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseMode `json:"mode,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Name	field string `json:"name"`
@@ -3486,7 +3490,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager	type = github.com/jeremyhahn/go-qrd
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.BarrierManager	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierManager
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.ClaimShardID	method (*T)(ctx context.Context) (uint64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Close	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CloseTenant	method (*T)(tenantID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CompactionOwnerForTenant	method (*T)(ctx context.Context, name string) (string, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.ConfiguredBackend	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/database.BackendType
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Create	method (*T)(cfg github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CreateForTenant	method (*T)(ctx context.Context, cfg github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CreateForTenantWithCredentials	method (*T)(ctx context.Context, cfg github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
@@ -3494,6 +3500,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CreateWithCredentials	method (*T)(c
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.DataDir	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Drop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.DropForTenant	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.FenceCreates	method (*T)() (release func())
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Get	method (*T)(name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.GetForTenant	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.GetForTenantIgnoringFence	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
@@ -3503,16 +3510,20 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager.GetOwnedIgnoringFence	method (*T)(n
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.KeyspaceReclaimer	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/database.KeyspaceReclaimer
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.List	method (*T)() []github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseInfo
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.ListForTenant	method (*T)(ctx context.Context) ([]github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.ListRecords	method (*T)(ctx context.Context) ([]github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseMeta, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Local	method (*T)(name string, tenantID string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.LocalNode	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Open	method (*T)(ctx context.Context, tenantID string, name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.OpenAll	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Provision	method (*T)(ctx context.Context, cfg github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.RecordBindings	method (*T)(ctx context.Context) ([]*github.com/jeremyhahn/go-qrdb/pkg/database.Binding, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.RecordShamirScheme	method (*T)(db *github.com/jeremyhahn/go-qrdb/pkg/database.Database, threshold int, total int) error
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.RecordedDataDir	method (*T)(ctx context.Context, tenantID string, name string) (dataDir string, ok bool, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.RecordedIncarnation	method (*T)(ctx context.Context, tenantID string, name string) (incarnation string, ok bool, err error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.RelocateTenantDataDirs	method (*T)(ctx context.Context, tenantID string, fromRoot string, toRoot string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.ResolveDefaults	method (*T)(cfg github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig) github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SealBarrierDatabases	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetBackendFactory	method (*T)(f github.com/jeremyhahn/go-qrdb/pkg/database.BackendFactory) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetBarrierManager	method (*T)(bm *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierManager)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetCatalog	method (*T)(c github.com/jeremyhahn/go-qrdb/pkg/database.Catalog)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetDropFencedHook	method (*T)(h github.com/jeremyhahn/go-qrdb/pkg/database.DropFencedHook)
@@ -3520,6 +3531,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetEtcdObserver	method (*T)(fn gith
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetKeyspaceReclaimer	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/database.KeyspaceReclaimer)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetLocalNode	method (*T)(id string)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetLogReclaimer	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseLogReclaimer)
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetRaftReplicaNodes	method (*T)(nodes github.com/jeremyhahn/go-qrdb/pkg/database.RaftReplicaNodes)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetShardIDClaimer	method (*T)(c github.com/jeremyhahn/go-qrdb/pkg/database.ShardIDClaimer)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.TenantDatabases	method (*T)(ctx context.Context, tenantID string) ([]string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.TenantRecords	method (*T)(ctx context.Context, tenantID string) ([]github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseMeta, error)
