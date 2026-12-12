@@ -45,8 +45,8 @@ func (s HubSource) CurrentRevision() int64 {
 
 // DefaultPositionKey is where a Shipper keeps its resume position in the
 // replica store when Config.PositionKey is empty. It sorts before every
-// printable key and is outside the shipped key space.
-const DefaultPositionKey = "\x00replica/position"
+// printable key and is under StateKeyPrefix, which is never shipped to.
+const DefaultPositionKey = StateKeyPrefix + "position"
 
 // Config configures a Shipper.
 type Config struct {
@@ -120,6 +120,12 @@ type Status struct {
 	// Promoted is true once the replica has been promoted: it is read-write
 	// and no longer shipped to.
 	Promoted bool
+	// RefusedKeys counts shipped changes skipped because their replica key
+	// is one of the replica's own state keys (PositionKey, EpochKey or a key
+	// under StateKeyPrefix). The rest of their batch is applied.
+	RefusedKeys int64
+	// LastRefusedKey is the last such key, empty if none.
+	LastRefusedKey string
 }
 
 // ErrResyncRequired wraps a source compaction past the replica's position:
@@ -151,6 +157,8 @@ type Shipper struct {
 	pending   []observation // ascending rev, each > applied
 	streaming bool
 	lastErr   error
+	refused   int64  // shipped keys skipped as replica state keys
+	lastRef   string // the last of them
 }
 
 // NewShipper validates cfg and loads the persisted position from the store.
@@ -168,9 +176,14 @@ func NewShipper(ctx context.Context, cfg Config) (*Shipper, error) {
 		return nil, fmt.Errorf("qrdb/replica: epoch key and position key are both %q", cfg.EpochKey)
 	}
 	for _, k := range []string{cfg.PositionKey, cfg.EpochKey} {
+		// An empty TargetPrefix covers every key; state keys are then kept
+		// apart at apply time (isStateKey), so the check is for a real prefix.
 		if cfg.TargetPrefix != "" && strings.HasPrefix(k, cfg.TargetPrefix) {
 			return nil, fmt.Errorf("qrdb/replica: state key %q falls under target prefix %q", k, cfg.TargetPrefix)
 		}
+	}
+	if cfg.TargetPrefix != "" && strings.HasPrefix(cfg.TargetPrefix, StateKeyPrefix) {
+		return nil, fmt.Errorf("qrdb/replica: target prefix %q falls under the reserved state prefix %q", cfg.TargetPrefix, StateKeyPrefix)
 	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 100 * time.Millisecond
@@ -218,6 +231,8 @@ func (s *Shipper) Status() Status {
 		MaxLag:          s.cfg.MaxLag,
 		Streaming:       s.streaming,
 		WithinBound:     true,
+		RefusedKeys:     s.refused,
+		LastRefusedKey:  s.lastRef,
 	}
 	if s.source > s.applied {
 		st.RevisionLag = s.source - s.applied
@@ -504,6 +519,10 @@ func (s *Shipper) applyBatch(ctx context.Context, rev int64, events []*watch.Eve
 		if !ok {
 			continue
 		}
+		if s.isStateKey(key) {
+			s.refuse(key)
+			continue
+		}
 		var err error
 		switch ev.Type {
 		case watch.EventPut:
@@ -527,6 +546,23 @@ func (s *Shipper) targetKey(src []byte) (string, bool) {
 		return "", false
 	}
 	return s.cfg.TargetPrefix + strings.TrimPrefix(k, s.cfg.SourcePrefix), true
+}
+
+// isStateKey reports whether key, a replica key, is in the replica's own
+// state keyspace: its PositionKey, its EpochKey or any key under
+// StateKeyPrefix. The shipper never writes or deletes such a key, whatever
+// SourcePrefix and TargetPrefix are: a source's state (on failback, the
+// promoted side's epoch) must never become the replica's.
+func (s *Shipper) isStateKey(key string) bool {
+	return key == s.cfg.PositionKey || key == s.cfg.EpochKey || strings.HasPrefix(key, StateKeyPrefix)
+}
+
+// refuse records a shipped change skipped because its key is a state key.
+func (s *Shipper) refuse(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refused++
+	s.lastRef = key
 }
 
 func (s *Shipper) resumeRevision() int64 {

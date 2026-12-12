@@ -11,9 +11,16 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
+// StateKeyPrefix is the reserved replica-store keyspace for the replica's
+// own state: DefaultEpochKey and DefaultPositionKey live under it. A Shipper
+// never ships a key into it, whatever its prefixes, so a source's state (a
+// promoted primary's epoch, say) never becomes the replica's.
+const StateKeyPrefix = "\x00replica/"
+
 // DefaultEpochKey is the store key holding a fence's epoch when none is
-// configured. Like DefaultPositionKey it sorts before any database key.
-const DefaultEpochKey = "\x00replica/epoch"
+// configured. It is under StateKeyPrefix and, like DefaultPositionKey,
+// sorts before any database key.
+const DefaultEpochKey = StateKeyPrefix + "epoch"
 
 // ErrFenced is matched (errors.Is) by every FenceError: a write, a ship or a
 // promote refused because of its fencing epoch.
