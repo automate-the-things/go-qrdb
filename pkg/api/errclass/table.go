@@ -888,6 +888,11 @@ var backupRules = []rule{
 	// configuration, not by the caller.
 	as(&service.TenantExportSigningKeyRequiredError{}, FailedPrecondition),
 	as(&service.TenantBundleKeyError{}, FailedPrecondition),
+	// A node without a tenant service serves no tenant export or import.
+	as(&service.TenantTransferNotConfiguredError{}, FailedPrecondition),
+	// A database snapshot inside an authenticated bundle that does not
+	// decode is the bundle's fault, not the node's.
+	as(&service.TenantDatabaseSnapshotError{}, InvalidArgument),
 	// The artifact is not in a restorable state; retrying the same restore
 	// will not change that.
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),

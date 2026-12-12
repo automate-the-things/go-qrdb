@@ -1,0 +1,330 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// TenantTransferTenants is the part of the tenant service the tenant
+// export/import store needs.
+type TenantTransferTenants interface {
+	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	CreateTenant(ctx context.Context, id, name string, isolationType tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error)
+	DeleteTenant(ctx context.Context, tenantID string) error
+}
+
+// TenantTransferDatabases is the part of the database manager the tenant
+// export/import store needs. *database.Manager implements it.
+type TenantTransferDatabases interface {
+	TenantDatabases(ctx context.Context, tenantID string) ([]string, error)
+	GetOwned(name, tenantID string) (*database.Database, error)
+	CreateForTenant(ctx context.Context, cfg database.DatabaseConfig) (*database.Database, error)
+	DropForTenant(ctx context.Context, name string) error
+}
+
+// tenantUndoer is the tenant service's UndoCreateTenant: a rollback of a
+// create that, where the tenant-undo feature is active, leaves the id
+// free to import again.
+type tenantUndoer interface {
+	UndoCreateTenant(ctx context.Context, tenantID string) error
+}
+
+// TenantTransferStore is the TenantDatabaseSource and TenantImportTarget
+// over a node's database manager and tenant service: a tenant database's
+// snapshot is its configuration and every key-value pair its backend
+// holds, and a restore creates the database for the tenant and writes
+// those pairs in one batch.
+type TenantTransferStore struct {
+	dbs     TenantTransferDatabases
+	tenants TenantTransferTenants
+}
+
+// NewTenantTransferStore returns the store over dbs and tenants.
+func NewTenantTransferStore(dbs TenantTransferDatabases, tenants TenantTransferTenants) *TenantTransferStore {
+	return &TenantTransferStore{dbs: dbs, tenants: tenants}
+}
+
+var (
+	_ TenantDatabaseSource = (*TenantTransferStore)(nil)
+	_ TenantImportTarget   = (*TenantTransferStore)(nil)
+)
+
+// DescribeTenant returns the tenant's name and isolation rung.
+func (s *TenantTransferStore) DescribeTenant(ctx context.Context, tenantID string) (string, tenant.IsolationType, error) {
+	info, err := s.tenants.GetTenant(ctx, tenantID)
+	if err != nil {
+		return "", "", err
+	}
+	return info.Name, info.IsolationType, nil
+}
+
+// ListTenantDatabases returns the names of every database tenantID owns.
+func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID string) ([]string, error) {
+	if _, err := s.tenants.GetTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	return s.dbs.TenantDatabases(ctx, tenantID)
+}
+
+// SnapshotTenantDatabase reads one of tenantID's databases whole.
+func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenantID, name string) ([]byte, error) {
+	db, err := s.dbs.GetOwned(name, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	kvs, err := db.Backend().Range(ctx, []byte{}, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	cfg := db.Config()
+	return encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{
+		Backend:      cfg.Backend,
+		Protocol:     cfg.Protocol,
+		Mode:         cfg.Mode,
+		StorageCodec: cfg.StorageCodec,
+	}, kvs)
+}
+
+// CreateImportedTenant creates the tenant on the given rung.
+func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType) error {
+	_, err := s.tenants.CreateTenant(ctx, tenantID, name, isolation)
+	return err
+}
+
+// RestoreTenantDatabase creates the database for tenantID and writes the
+// snapshot's pairs into it.
+func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantID, name string, data []byte) error {
+	cfg, kvs, err := decodeTenantDatabaseSnapshot(data)
+	if err != nil {
+		return err
+	}
+	db, err := s.dbs.CreateForTenant(tenant.WithTenantID(ctx, tenantID), database.DatabaseConfig{
+		Name:         name,
+		Backend:      cfg.Backend,
+		Protocol:     cfg.Protocol,
+		Mode:         cfg.Mode,
+		StorageCodec: cfg.StorageCodec,
+	})
+	if err != nil {
+		return err
+	}
+	if len(kvs) == 0 {
+		return nil
+	}
+	ops := make([]database.BatchOp, len(kvs))
+	for i, kv := range kvs {
+		ops[i] = database.BatchOp{Op: database.BatchOpPut, Key: kv.Key, Value: kv.Value}
+	}
+	return db.Backend().Batch(ctx, ops)
+}
+
+// DeleteImportedTenant drops every database of tenantID, then undoes the
+// tenant's create.
+func (s *TenantTransferStore) DeleteImportedTenant(ctx context.Context, tenantID string) error {
+	names, err := s.dbs.TenantDatabases(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	var errs []error
+	for _, name := range names {
+		if err := s.dbs.DropForTenant(tctx, name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	if u, ok := s.tenants.(tenantUndoer); ok {
+		return u.UndoCreateTenant(ctx, tenantID)
+	}
+	return s.tenants.DeleteTenant(ctx, tenantID)
+}
+
+// tenantDatabaseSnapshotVersion is the format version of a tenant
+// database snapshot.
+const tenantDatabaseSnapshotVersion = 1
+
+// tenantDatabaseSnapshotConfig is the part of a database's configuration
+// a snapshot carries. Node-local placement (data directory, owner node,
+// shard) is the importing node's to choose.
+type tenantDatabaseSnapshotConfig struct {
+	Backend      database.BackendType    `json:"backend,omitempty"`
+	Protocol     database.ProtocolConfig `json:"protocol"`
+	Mode         database.DatabaseMode   `json:"mode,omitempty"`
+	StorageCodec string                  `json:"storage_codec,omitempty"`
+}
+
+// encodeTenantDatabaseSnapshot frames a snapshot: version byte, the
+// length-prefixed JSON configuration, the pair count, then each key and
+// value length-prefixed.
+func encodeTenantDatabaseSnapshot(cfg tenantDatabaseSnapshotConfig, kvs []database.KeyValue) ([]byte, error) {
+	header, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	buf.WriteByte(tenantDatabaseSnapshotVersion)
+	writeLenPrefixed(&buf, header)
+	var n [8]byte
+	binary.BigEndian.PutUint64(n[:], uint64(len(kvs)))
+	buf.Write(n[:])
+	for _, kv := range kvs {
+		writeLenPrefixed(&buf, kv.Key)
+		writeLenPrefixed(&buf, kv.Value)
+	}
+	return buf.Bytes(), nil
+}
+
+// TenantDatabaseSnapshotError refuses a tenant database snapshot that
+// does not decode.
+type TenantDatabaseSnapshotError struct {
+	Reason string
+}
+
+func (e *TenantDatabaseSnapshotError) Error() string {
+	return "service: tenant database snapshot: " + e.Reason
+}
+
+func decodeTenantDatabaseSnapshot(data []byte) (tenantDatabaseSnapshotConfig, []database.KeyValue, error) {
+	var cfg tenantDatabaseSnapshotConfig
+	if len(data) < 1 || data[0] != tenantDatabaseSnapshotVersion {
+		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "unknown format version"}
+	}
+	rest := data[1:]
+	next := func() ([]byte, bool) {
+		if len(rest) < 4 {
+			return nil, false
+		}
+		n := binary.BigEndian.Uint32(rest)
+		if uint64(len(rest)-4) < uint64(n) {
+			return nil, false
+		}
+		field := rest[4 : 4+n]
+		rest = rest[4+n:]
+		return field, true
+	}
+	header, ok := next()
+	if !ok {
+		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "truncated configuration"}
+	}
+	if err := json.Unmarshal(header, &cfg); err != nil {
+		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "configuration does not decode"}
+	}
+	if len(rest) < 8 {
+		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "truncated pair count"}
+	}
+	count := binary.BigEndian.Uint64(rest)
+	rest = rest[8:]
+	// Every pair takes at least two 4-byte length prefixes.
+	if count > uint64(len(rest))/8 {
+		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "pair count exceeds the snapshot"}
+	}
+	kvs := make([]database.KeyValue, 0, count)
+	for i := uint64(0); i < count; i++ {
+		k, ok := next()
+		if !ok {
+			return cfg, nil, &TenantDatabaseSnapshotError{Reason: "truncated key"}
+		}
+		v, ok := next()
+		if !ok {
+			return cfg, nil, &TenantDatabaseSnapshotError{Reason: "truncated value"}
+		}
+		kvs = append(kvs, database.KeyValue{Key: append([]byte(nil), k...), Value: append([]byte(nil), v...)})
+	}
+	if len(rest) != 0 {
+		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "trailing bytes"}
+	}
+	return cfg, kvs, nil
+}
+
+// tenantTransfer is the store a BackupService exports from and imports
+// into on behalf of a transport (SetTenantTransferStore).
+type tenantTransfer struct {
+	mu  sync.RWMutex
+	src TenantDatabaseSource
+	dst TenantImportTarget
+}
+
+// TenantTransferServicer is the tenant export/import surface the wire
+// transports serve. *BackupService implements it over the store
+// SetTenantTransferStore installs; a transport whose BackupServicer does
+// not implement it refuses both verbs as unimplemented.
+type TenantTransferServicer interface {
+	// ExportTenantBundle seals every database of opts.TenantID into a
+	// signed bundle. TenantName and Isolation default to the tenant's own.
+	ExportTenantBundle(ctx context.Context, opts ExportTenantOptions) (*TenantExportResult, error)
+	// ImportTenantBundle verifies a bundle and creates its tenant, with
+	// its databases, on opts.Isolation.
+	ImportTenantBundle(ctx context.Context, opts ImportTenantOptions) (*TenantImportResult, error)
+}
+
+var _ TenantTransferServicer = (*BackupService)(nil)
+
+// tenantDescriber is a TenantDatabaseSource that also knows a tenant's
+// name and isolation rung (TenantTransferStore).
+type tenantDescriber interface {
+	DescribeTenant(ctx context.Context, tenantID string) (string, tenant.IsolationType, error)
+}
+
+// SetTenantTransferStore installs the source ExportTenantBundle reads and
+// the target ImportTenantBundle writes. A nil svc, a svc that is not a
+// *BackupService, or a nil src or dst leaves it unchanged.
+func SetTenantTransferStore(svc BackupServicer, src TenantDatabaseSource, dst TenantImportTarget) {
+	bs, ok := svc.(*BackupService)
+	if !ok || bs == nil || src == nil || dst == nil {
+		return
+	}
+	bs.transfer.mu.Lock()
+	bs.transfer.src, bs.transfer.dst = src, dst
+	bs.transfer.mu.Unlock()
+}
+
+// TenantTransferNotConfiguredError refuses a tenant export or import on
+// a node with no tenant service or database manager to serve it.
+type TenantTransferNotConfiguredError struct{}
+
+func (e *TenantTransferNotConfiguredError) Error() string {
+	return "service: tenant export and import are not configured on this node"
+}
+
+// ExportTenantBundle implements TenantTransferServicer.
+func (s *BackupService) ExportTenantBundle(ctx context.Context, opts ExportTenantOptions) (*TenantExportResult, error) {
+	s.transfer.mu.RLock()
+	src := s.transfer.src
+	s.transfer.mu.RUnlock()
+	if src == nil {
+		return nil, &TenantTransferNotConfiguredError{}
+	}
+	if d, ok := src.(tenantDescriber); ok && opts.TenantID != "" && (opts.TenantName == "" || opts.Isolation == "") {
+		name, isolation, err := d.DescribeTenant(ctx, opts.TenantID)
+		if err != nil {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+		}
+		if opts.TenantName == "" {
+			opts.TenantName = name
+		}
+		if opts.Isolation == "" {
+			opts.Isolation = isolation
+		}
+	}
+	return s.ExportTenant(ctx, src, opts)
+}
+
+// ImportTenantBundle implements TenantTransferServicer.
+func (s *BackupService) ImportTenantBundle(ctx context.Context, opts ImportTenantOptions) (*TenantImportResult, error) {
+	s.transfer.mu.RLock()
+	dst := s.transfer.dst
+	s.transfer.mu.RUnlock()
+	if dst == nil {
+		return nil, &TenantTransferNotConfiguredError{}
+	}
+	return s.ImportTenant(ctx, dst, opts)
+}
