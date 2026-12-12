@@ -498,6 +498,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.RunMoveCopyStep	method (*T)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealAll	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealTenant	method (*T)(tenantID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealTenants	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetCarriedRecoveryKeyrings	method (*T)(keyrings map[string][]byte)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetSystemBarrier	method (*T)(b *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetVolumeNodeID	method (*T)(nodeID string)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SubmitTenantHolderShare	method (*T)(ctx context.Context, tenantID string, sub *github.com/jeremyhahn/go-qrdb/pkg/seal.HolderSubmission, seal func() error) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOutcome, error)
@@ -5146,6 +5147,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAbsent	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAllAbsent	method (*T)(ctx context.Context, key string, value []byte, fences ...string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Quiesce	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce.Gate
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReopenKeyed	method (*T)(ctx context.Context, strategy github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) (*github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReplaceRecoveryKeyring	method (*T)(ctx context.Context, blob []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RollbackStagedRecords	method (*T)(ctx context.Context, recs []github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RootKeyPath	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
@@ -6810,6 +6812,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.PINBackend	field gith
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Profile	field *github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RAGConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.RAGConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RaftAddrToNodeID	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RaftTenantKeyrings	field github.com/jeremyhahn/go-qrdb/pkg/service.RaftTenantKeyringSource
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RegistrationGate	field github.com/jeremyhahn/go-qrdb/pkg/service.RegistrationGate
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RegistrationMode	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ReplicaID	field uint64
