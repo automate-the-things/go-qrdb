@@ -66,6 +66,15 @@ type Config struct {
 	// Empty means DefaultPositionKey. It must not fall under TargetPrefix.
 	PositionKey string
 
+	// Epoch is the source's fencing epoch, carried by every change this
+	// shipper applies. A promote must name a newer one.
+	Epoch int64
+
+	// EpochKey is the replica-store key holding the replica's fencing epoch,
+	// written by Promote. Empty means DefaultEpochKey. It must not fall under
+	// TargetPrefix.
+	EpochKey string
+
 	// MaxLag is the configured lag bound: Status reports WithinBound while
 	// the oldest unapplied change is younger than it. Zero means no bound.
 	MaxLag time.Duration
@@ -105,6 +114,12 @@ type Status struct {
 	Streaming bool
 	// LastError is the last stream or apply error, empty if none.
 	LastError string
+	// Epoch is the replica's fencing epoch: 0 until it is promoted, then the
+	// promotion's epoch.
+	Epoch int64
+	// Promoted is true once the replica has been promoted: it is read-write
+	// and no longer shipped to.
+	Promoted bool
 }
 
 // ErrResyncRequired wraps a source compaction past the replica's position:
@@ -121,6 +136,13 @@ type observation struct {
 // Shipper ships a source change stream into a replica store.
 type Shipper struct {
 	cfg Config
+
+	// fence is the replica's fencing epoch. Its lock is held for reading
+	// while a batch is applied and for writing by Promote, so a promote lands
+	// between batches, never inside one. Lock order: fence.mu, then mu.
+	fence    *Fence
+	promoted chan struct{} // closed when the replica is promoted
+	once     sync.Once
 
 	mu        sync.Mutex
 	applied   int64
@@ -139,8 +161,16 @@ func NewShipper(ctx context.Context, cfg Config) (*Shipper, error) {
 	if cfg.PositionKey == "" {
 		cfg.PositionKey = DefaultPositionKey
 	}
-	if cfg.TargetPrefix != "" && strings.HasPrefix(cfg.PositionKey, cfg.TargetPrefix) {
-		return nil, fmt.Errorf("qrdb/replica: position key %q falls under target prefix %q", cfg.PositionKey, cfg.TargetPrefix)
+	if cfg.EpochKey == "" {
+		cfg.EpochKey = DefaultEpochKey
+	}
+	if cfg.EpochKey == cfg.PositionKey {
+		return nil, fmt.Errorf("qrdb/replica: epoch key and position key are both %q", cfg.EpochKey)
+	}
+	for _, k := range []string{cfg.PositionKey, cfg.EpochKey} {
+		if cfg.TargetPrefix != "" && strings.HasPrefix(k, cfg.TargetPrefix) {
+			return nil, fmt.Errorf("qrdb/replica: state key %q falls under target prefix %q", k, cfg.TargetPrefix)
+		}
 	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 100 * time.Millisecond
@@ -151,7 +181,14 @@ func NewShipper(ctx context.Context, cfg Config) (*Shipper, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	s := &Shipper{cfg: cfg}
+	fence, err := OpenFence(ctx, cfg.Store, cfg.EpochKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Shipper{cfg: cfg, fence: fence, promoted: make(chan struct{})}
+	if fence.Epoch() > 0 {
+		s.once.Do(func() { close(s.promoted) })
+	}
 	raw, err := cfg.Store.Get(ctx, cfg.PositionKey)
 	if err != nil {
 		return nil, fmt.Errorf("qrdb/replica: read position: %w", err)
@@ -169,9 +206,12 @@ func NewShipper(ctx context.Context, cfg Config) (*Shipper, error) {
 // Status reports the shipper's lag, sampling the source revision first.
 func (s *Shipper) Status() Status {
 	s.observe(s.cfg.Source.CurrentRevision())
+	epoch := s.fence.Epoch()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{
+		Epoch:           epoch,
+		Promoted:        epoch > 0,
 		SourceRevision:  s.source,
 		AppliedRevision: s.applied,
 		ResumeRevision:  s.resume,
@@ -233,17 +273,26 @@ func (s *Shipper) setStreaming(on bool, err error) {
 	}
 }
 
-// Run ships until ctx ends or the source compacts past the replica position
-// (ErrResyncRequired). A stream that ends for any other reason is reopened
-// from the persisted position after RetryInterval.
+// Run ships until ctx ends, the source compacts past the replica position
+// (ErrResyncRequired) or the replica is promoted (a FenceError: the
+// shipper's epoch is fenced off). A stream that ends for any other reason is
+// reopened from the persisted position after RetryInterval. Run on a replica
+// already promoted returns the FenceError at once and applies nothing.
 func (s *Shipper) Run(ctx context.Context) error {
 	stop := make(chan struct{})
 	defer close(stop)
 	go s.poll(ctx, stop)
 	for {
+		if err := s.shipAllowed(); err != nil {
+			s.setStreaming(false, err)
+			return err
+		}
 		err := s.stream(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, ErrFenced) {
+			continue // the check above returns it
 		}
 		var ce *watch.CompactedError
 		if errors.As(err, &ce) {
@@ -254,9 +303,73 @@ func (s *Shipper) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-s.promoted:
 		case <-time.After(s.cfg.RetryInterval):
 		}
 	}
+}
+
+// shipAllowed returns a FenceError once the replica is promoted: from then on
+// nothing is shipped to it, whatever the shipper's epoch.
+func (s *Shipper) shipAllowed() error {
+	s.fence.mu.RLock()
+	defer s.fence.mu.RUnlock()
+	return s.shipAllowedLocked()
+}
+
+func (s *Shipper) shipAllowedLocked() error {
+	if s.fence.epoch.Load() > 0 {
+		return &FenceError{Op: "ship", Epoch: s.cfg.Epoch, Current: s.fence.epoch.Load()}
+	}
+	return nil
+}
+
+// Promotion is the outcome of a Promote.
+type Promotion struct {
+	// Epoch is the replica's new fencing epoch.
+	Epoch int64
+	// AppliedRevision is the source revision the replica holds: every
+	// batch received through it was applied whole, nothing after it was.
+	AppliedRevision int64
+}
+
+// Promote turns the replica into a writable database under a new fencing
+// epoch. It waits for the batch being applied, if any, to finish, persists
+// the applied position, stores epoch durably in the replica store and stops
+// shipping: Run returns a FenceError, and a shipper later opened on this
+// store applies nothing. Replica() then accepts writes.
+//
+// epoch must be above both the source's epoch (Config.Epoch) and the
+// replica's current one, so a second promote with the same or a lower epoch
+// is refused with a FenceError. Fencing the old source itself is a matter
+// of raising its Fence to epoch.
+func (s *Shipper) Promote(ctx context.Context, epoch int64) (Promotion, error) {
+	s.fence.mu.Lock()
+	defer s.fence.mu.Unlock()
+	if epoch <= s.cfg.Epoch || epoch <= s.fence.epoch.Load() {
+		cur := s.cfg.Epoch
+		if s.fence.epoch.Load() > cur {
+			cur = s.fence.epoch.Load()
+		}
+		return Promotion{}, &FenceError{Op: "promote", Epoch: epoch, Current: cur}
+	}
+	s.mu.Lock()
+	applied := s.applied
+	s.mu.Unlock()
+	if err := s.persist(ctx, applied); err != nil {
+		return Promotion{}, err
+	}
+	if err := s.fence.raiseLocked(ctx, "promote", epoch, s.cfg.Epoch); err != nil {
+		return Promotion{}, err
+	}
+	s.once.Do(func() { close(s.promoted) })
+	return Promotion{Epoch: epoch, AppliedRevision: applied}, nil
+}
+
+// Replica is the replica store as clients see it: read-only until Promote,
+// read-write after (including after a restart on a promoted store).
+func (s *Shipper) Replica() *Replica {
+	return &Replica{KVStore: s.cfg.Store, fence: s.fence}
 }
 
 // poll samples the source revision so lag is seen while the stream is quiet
@@ -288,6 +401,13 @@ func (s *Shipper) poll(ctx context.Context, stop <-chan struct{}) {
 // state at that revision, so applying it again in the same order leaves the
 // replica exactly as before. Nothing is lost and nothing is applied twice in
 // effect.
+//
+// Promote: each batch -- one response, with the Fragment responses before it
+// joined to it -- is applied under the fence's read lock, and Promote takes
+// it for writing, so a promote lands between batches. A replayed revision is
+// one batch, so it is applied whole or not at all. A live revision of
+// several keys comes one event per response, as said above, so a promote can
+// fall inside it; the hub gives no marker that shows a live revision whole.
 func (s *Shipper) stream(ctx context.Context) error {
 	s.mu.Lock()
 	start := s.resume + 1
@@ -295,6 +415,13 @@ func (s *Shipper) stream(ctx context.Context) error {
 
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	go func() {
+		select {
+		case <-s.promoted:
+			cancel()
+		case <-wctx.Done():
+		}
+	}()
 	w, err := s.cfg.Source.WatchFrom(wctx, start)
 	if err != nil {
 		s.setStreaming(false, err)
@@ -303,6 +430,7 @@ func (s *Shipper) stream(ctx context.Context) error {
 	defer func() { _ = w.Close() }()
 	s.setStreaming(true, nil)
 
+	var batch []*watch.Event
 	for resp := range w.Events() {
 		if resp.Canceled || resp.CompactRevision > 0 {
 			break
@@ -312,14 +440,20 @@ func (s *Shipper) stream(ctx context.Context) error {
 			continue
 		}
 		if resp.Progress {
-			if err := s.persist(ctx, resp.Revision); err != nil {
+			if err := s.applyProgress(ctx, resp.Revision); err != nil {
 				s.setStreaming(false, err)
 				return err
 			}
-			s.markApplied(resp.Revision)
 			continue
 		}
-		if err := s.applyResponse(ctx, resp); err != nil {
+		batch = append(batch, resp.Events...)
+		if resp.Fragment {
+			s.observe(resp.Revision)
+			continue
+		}
+		err := s.applyBatch(ctx, resp.Revision, batch)
+		batch = nil
+		if err != nil {
 			s.setStreaming(false, err)
 			return err
 		}
@@ -332,16 +466,37 @@ func (s *Shipper) stream(ctx context.Context) error {
 	return err
 }
 
-// applyResponse applies one response's events and advances the position.
-func (s *Shipper) applyResponse(ctx context.Context, resp watch.WatchResponse) error {
-	rev := resp.Revision
+// applyProgress persists a Progress watermark: every revision through rev
+// has been delivered and applied.
+func (s *Shipper) applyProgress(ctx context.Context, rev int64) error {
+	s.fence.mu.RLock()
+	defer s.fence.mu.RUnlock()
+	if err := s.shipAllowedLocked(); err != nil {
+		return err
+	}
+	if err := s.persist(ctx, rev); err != nil {
+		return err
+	}
+	s.markApplied(rev)
+	return nil
+}
+
+// applyBatch applies one batch's events, at revision rev, and advances the
+// position, all under the fence's read lock: a promote waits for it, and a
+// batch arriving after a promote is refused before it writes anything.
+func (s *Shipper) applyBatch(ctx context.Context, rev int64, events []*watch.Event) error {
 	s.observe(rev)
+	s.fence.mu.RLock()
+	defer s.fence.mu.RUnlock()
+	if err := s.shipAllowedLocked(); err != nil {
+		return err
+	}
 	if rev-1 > s.resumeRevision() {
 		if err := s.persist(ctx, rev-1); err != nil {
 			return err
 		}
 	}
-	for _, ev := range resp.Events {
+	for _, ev := range events {
 		if ev == nil || ev.Kv == nil {
 			continue
 		}
@@ -360,9 +515,7 @@ func (s *Shipper) applyResponse(ctx context.Context, resp watch.WatchResponse) e
 			return fmt.Errorf("qrdb/replica: apply revision %d key %q: %w", rev, key, err)
 		}
 	}
-	if !resp.Fragment {
-		s.markApplied(rev)
-	}
+	s.markApplied(rev)
 	return nil
 }
 

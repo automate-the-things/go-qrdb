@@ -9,8 +9,10 @@
 // store, persists the position it can resume from, and reports lag.
 //
 // A Replica refuses client writes while it is a replica: only the Shipper
-// writes to the store underneath. Promotion (making a replica writable under
-// a newer fencing epoch) is not part of this package yet.
+// writes to the store underneath. Shipper.Promote makes it writable under a
+// newer fencing epoch, kept durably in the replica store, and stops shipping
+// to it; a Fence on the old source, raised to that epoch, refuses the old
+// writers' writes.
 package replica
 
 import (
@@ -28,10 +30,11 @@ var ErrReadOnlyReplica = errors.New("qrdb/replica: database is a read-only repli
 
 // Replica is the client view of a replica database: every read of the
 // underlying store is served, every write is refused with
-// ErrReadOnlyReplica. It satisfies kvstore.KVStore, so it can stand wherever
-// a database store does.
+// ErrReadOnlyReplica until the replica is promoted (Shipper.Replica). It
+// satisfies kvstore.KVStore, so it can stand wherever a database store does.
 type Replica struct {
 	kvstore.KVStore
+	fence *Fence // nil: never writable
 }
 
 // NewReplica wraps store as a read-only replica view. The shipper keeps the
@@ -40,12 +43,27 @@ func NewReplica(store kvstore.KVStore) *Replica {
 	return &Replica{KVStore: store}
 }
 
-// Put refuses: a replica is written by its shipper only.
-func (r *Replica) Put(context.Context, string, []byte) error {
-	return ErrReadOnlyReplica
+// Put refuses until the replica is promoted: before, it is written by its
+// shipper only.
+func (r *Replica) Put(ctx context.Context, key string, value []byte) error {
+	return r.write(func() error { return r.KVStore.Put(ctx, key, value) })
 }
 
-// Delete refuses: a replica is written by its shipper only.
-func (r *Replica) Delete(context.Context, string) error {
-	return ErrReadOnlyReplica
+// Delete refuses until the replica is promoted.
+func (r *Replica) Delete(ctx context.Context, key string) error {
+	return r.write(func() error { return r.KVStore.Delete(ctx, key) })
+}
+
+// write runs op if the replica is promoted, holding the fence so a write is
+// never interleaved with a promote.
+func (r *Replica) write(op func() error) error {
+	if r.fence == nil {
+		return ErrReadOnlyReplica
+	}
+	r.fence.mu.RLock()
+	defer r.fence.mu.RUnlock()
+	if r.fence.epoch.Load() == 0 {
+		return ErrReadOnlyReplica
+	}
+	return op()
 }
