@@ -289,6 +289,26 @@ type startFlags struct {
 	// backupDestination. See restore.go.
 	restoreBackupID string
 
+	// unsealCredentialsFile is where a --restore-backup-id boot of a
+	// credential-sealed node reads the system barrier's unseal secret
+	// from, "-" for stdin: the boot unseals offline, before any listener
+	// opens, and never through the unseal listener (SPEC row 78, Tenant
+	// ruling 12-07 16:35Z). The secret is the one `qrdb barrier unseal
+	// --passphrase` sends. See offline_unseal.go.
+	unsealCredentialsFile string
+
+	// restoreAdminCertFile, restoreSOPINFile and restoreUserPINFile feed
+	// the bootstrap ceremony a --restore-backup-id boot runs offline when
+	// the system barrier is not initialized yet (an emptied data
+	// directory): the operator's own admin certificate (PEM, the
+	// bring-your-own-certificate path) and the SO and user PINs. The
+	// barrier is initialized from unsealCredentialsFile in the same step,
+	// before the restore and before any listener opens (docs/plans/1777.md
+	// Owner question 3). See bootstrapOffline.
+	restoreAdminCertFile string
+	restoreSOPINFile     string
+	restoreUserPINFile   string
+
 	// backupDestination, from the config file's backup.destination block,
 	// names the go-objstore provider the backup repository lives on. It and
 	// backupDir are exclusive (BackupDestinationConflictError). See
@@ -305,6 +325,11 @@ type startFlags struct {
 	// (keywrap.SoftwareProvider confines every key file to one configured
 	// directory; go-qrdb security review, backup-encrypt-default #B4).
 	restoreDecryptionKeyRef string
+
+	// carriedKeyrings is the offline restore's carried tenant recovery
+	// keyrings by tenant (restoreShardFromBackup), handed to the tenant
+	// barrier registry before it re-attaches the volume tenants.
+	carriedKeyrings map[string][]byte
 
 	// allowPlaintextRestore is the operator's explicit opt-in to restore
 	// --restore-backup-id's backup when its OWN stored state is
@@ -757,6 +782,14 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 		"Directory for a durable, file-backed backup repository; exclusive with the config file's backup.destination (object storage). Neither = in-memory only, lost on restart")
 	cmd.Flags().StringVar(&f.restoreBackupID, "restore-backup-id", "",
 		"Perform a one-shot OFFLINE restore of this backup ID into the system shard before serving traffic (requires --backup-dir or backup.destination)")
+	cmd.Flags().StringVar(&f.unsealCredentialsFile, "unseal-credentials-file", "",
+		"File holding the system barrier's unseal passphrase, or - for stdin; required by --restore-backup-id on a sealed node, which unseals offline before any listener opens (or, on an empty data directory, initializes the barrier with it)")
+	cmd.Flags().StringVar(&f.restoreAdminCertFile, "restore-admin-cert-file", "",
+		"PEM admin certificate (your own, chaining to the node's client CA) for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+	cmd.Flags().StringVar(&f.restoreSOPINFile, "restore-so-pin-file", "",
+		"File holding the SO PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
+	cmd.Flags().StringVar(&f.restoreUserPINFile, "restore-user-pin-file", "",
+		"File holding the user PIN for the bootstrap ceremony a --restore-backup-id boot runs offline on an empty data directory")
 	cmd.Flags().StringVar(&f.restoreDecryptionKeyRef, "restore-decryption-key-file", "",
 		"Name of the key file, inside --backup-key-dir, that overrides the key reference stored in the restored backup's own envelope (only needed if the backup's own key reference is not usable on this node)")
 	cmd.Flags().BoolVar(&f.allowPlaintextRestore, "allow-plaintext-restore", false,
@@ -1552,7 +1585,10 @@ func runStart(f *startFlags) (err error) {
 	//
 	// Stop is nil-safe and idempotent, so this is safe both when no advertiser
 	// was started and alongside the explicit Stop on the shutdown path.
-	defer bootServers.Stop()
+	//
+	// A closure, because a boot restore starts the advertiser only once the
+	// restore has ended (startAnchorAdvertisement below).
+	defer func() { bootServers.Stop() }()
 
 	// clusterJoin is the member-side CSR-sign (Noise_NK) listener started
 	// below once the cluster CA provider is confirmed persisted, mirroring
@@ -1576,6 +1612,45 @@ func runStart(f *startFlags) (err error) {
 	// in a closure because its final value is not known yet.
 	var memberAnchorAdv *clusterenroll.Advertiser
 	defer func() { memberAnchorAdv.Stop() }()
+
+	// startAnchorAdvertisement starts this node's trust-anchor
+	// advertisement. A boot restore runs it only once the restore has
+	// ended (SPEC row 78, Tenant ruling 12-07 16:35Z): resolveTLS deferred
+	// the first node's own listener (deferAnchorAdvertisement), which
+	// comes up here from the recorded role, and every other member starts
+	// the anchor-only listener as it always has.
+	anchorDeferred := deferAnchorAdvertisement(f)
+	startAnchorAdvertisement := func() error {
+		if anchorDeferred {
+			adv, err := resumeAnchorAdvertiser(f, bundle, slog.Default())
+			if err != nil {
+				return err
+			}
+			bootServers = adv
+			anchorDeferred = false
+		}
+		// Every admitted, unsealed member serves the trust anchor from
+		// here on, not only the node that generated it: once that node
+		// is gone for good, FetchAnchor/Join can still reach any
+		// surviving member. The node that generated the CA already
+		// advertises via bootServers (resolveTLS's first-node path);
+		// every other member -- joined, or restarted from a cached,
+		// non-generating data directory -- starts the identical
+		// listener here, from the same locally-cached certificate
+		// (bundle.CACertPEM) rather than a second copy of the cluster
+		// CA.
+		if bootServers == nil && servesAnchor(bundle) {
+			adv, err := startMemberAnchorAdvertiser(f, bundle.CACertPEM, slog.Default())
+			if err != nil {
+				return err
+			}
+			memberAnchorAdv = adv
+		}
+		if anchorAdvertised != nil {
+			anchorAdvertised()
+		}
+		return nil
+	}
 
 	// Enable TLS certificate hot-reload when certs are file-backed.
 	// The CertReloader watches the data directory for cert changes and
@@ -1746,11 +1821,36 @@ func runStart(f *startFlags) (err error) {
 	if err := os.MkdirAll(f.dataDir, 0o700); err != nil {
 		return &DataDirError{Path: f.dataDir, Err: err}
 	}
+	// A standalone boot restore brings the compliance trail back first: the
+	// trail file must hold the backup's records before this process opens
+	// it and appends its own (#1777). The data units follow after unseal.
+	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
+	units := server.NewStandaloneUnits(nil)
+	var restoreTrail *bootRestoreTrail
+	if bootRestore {
+		// A boot restore that does not complete takes back the trail it
+		// imported, so the same command can be retried. Deferred before
+		// the trail's Close, so it runs after it.
+		trail, err := beginBootRestoreTrail(complianceAuditPath(f.dataDir))
+		if err != nil {
+			return err
+		}
+		restoreTrail = trail
+		defer restoreTrail.undo()
+		if err := bootRestoreAudit(sigCtx, f, units, auditPolicy); err != nil {
+			return err
+		}
+	}
 	complianceAudit, err := openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = complianceAudit.Close() }()
+	if bootRestore && bootRestoreFault != nil {
+		if err := bootRestoreFault(); err != nil {
+			return err
+		}
+	}
 
 	// System-scope enable-encryption recycles the data plane IN-PROCESS: the
 	// migration handler enqueues onto migrateCh and the boot loop below tears the
@@ -1926,7 +2026,21 @@ func runStart(f *startFlags) (err error) {
 			// registrations and enclave-held shares from the sealed window
 			// survive into the post-unseal service graph.
 			var sealedWindowNode *lifecycle.Node
-			if sealSub != nil && sealSub.SealBarrier.IsSealed() {
+			// A pending boot restore (standalone's full restore, or raft's
+			// shard restore) unseals offline from --unseal-credentials-file
+			// and never opens the unseal listener: no listener binds before
+			// the restore ends (docs/plans/1777.md F18).
+			restorePending := bootRestore || (f.mode != capabilities.ModeStandalone && f.restoreBackupID != "")
+			if sealSub != nil && sealSub.SealBarrier.IsSealed() && restorePending {
+				sealNode, err := unsealOffline(sigCtx, f, bundle, sealSub, ceremonyCA, carriedCeremony, complianceAudit)
+				if err != nil {
+					return err
+				}
+				if barrierUnsealed != nil {
+					barrierUnsealed()
+				}
+				sealedWindowNode = sealNode
+			} else if sealSub != nil && sealSub.SealBarrier.IsSealed() {
 				sealedCfg, err := buildServerConfig(f)
 				if err != nil {
 					return err
@@ -1986,12 +2100,26 @@ func runStart(f *startFlags) (err error) {
 				if lerr != nil {
 					return lerr
 				}
-				eng, lerr := lifecycle.NewLocalEngine(localBackend, stg, watchHub, lr)
+				var restoreSystem func() error
+				if bootRestore {
+					// Unsealed, and nothing has written the system store
+					// yet: import the system unit before the catalog,
+					// users and roles are read or bootstrapped (#1777).
+					restoreSystem = func() error {
+						var present []string
+						if sealSub != nil && sealSub.BarrierRegistry != nil {
+							present = sealSub.BarrierRegistry.ListTenants()
+						}
+						units.BeginBootRestore(present)
+						return restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
+							service.RestorePartSystem, complianceAudit, auditPolicy)
+					}
+				}
+				local, lerr := composeStandaloneSystem(localBackend, stg, watchHub, lr, units, restoreSystem)
 				if lerr != nil {
 					_ = stg.Close()
 					return lerr
 				}
-				local := backend.NewLocalBackend(eng)
 				svcHost = local
 				rnode = local
 				nodeCloser = localDataPlaneCloser{local: local, storage: stg}
@@ -2053,6 +2181,9 @@ func runStart(f *startFlags) (err error) {
 				credCoreSvc = sealSub.CredCoreSvc
 				barrierRegistry = sealSub.BarrierRegistry
 				pinBackend = sealSub.PINBackend
+			}
+			if barrierRegistry != nil && len(f.carriedKeyrings) > 0 {
+				barrierRegistry.SetCarriedRecoveryKeyrings(f.carriedKeyrings)
 			}
 			// nodeSeal is the node barrier as the background proposers see it
 			// (go-qrdb#662): while it is sealed the node's log cannot take an
@@ -2190,8 +2321,24 @@ func runStart(f *startFlags) (err error) {
 				sealPauser = shardPauser
 			}
 
+			// A standalone node's backups are its units: the system store,
+			// each isolated tenant, the compliance trail (#1777).
+			var unitProvider service.StandaloneUnitProvider
+			if standalone {
+				unitProvider = units.Provider(complianceAuditPath(f.dataDir))
+			}
+			// A raft node's backups carry each system-managed volume
+			// tenant's recovery keyring, so a wiped node's restore can
+			// register the tenant for its holders to recover (plan 1777
+			// F18, option (b)).
+			var raftKeyrings service.RaftTenantKeyringSource
+			if !standalone && barrierRegistry != nil {
+				raftKeyrings = server.RaftTenantKeyrings{Barriers: barrierRegistry}
+			}
 			adminSMFactory, adminShardCfg := adminShardDefaults(f)
 			svcNode, err := lifecycle.BuildServices(sigCtx, lifecycle.Infra{
+				StandaloneUnits:      unitProvider,
+				RaftTenantKeyrings:   raftKeyrings,
 				ClusterSealer:        clusterSeal,
 				ShardPauser:          sealPauser,
 				AuthMethodVocabulary: authMethods.IsAuthMethod,
@@ -2323,19 +2470,11 @@ func runStart(f *startFlags) (err error) {
 				}
 			}()
 
-			// Every admitted, unsealed member serves the trust anchor from
-			// here on, not only the node that generated it: once that node
-			// is gone for good, FetchAnchor/Join can still reach any
-			// surviving member. The node that generated the CA already
-			// advertises via bootServers (resolveTLS's first-node path);
-			// every other member -- joined, or restarted from a cached,
-			// non-generating data directory -- starts the identical
-			// listener here, from the same locally-cached certificate
-			// (bundle.CACertPEM) rather than a second copy of the cluster
-			// CA.
-			if bootServers == nil && servesAnchor(bundle) {
-				memberAnchorAdv, err = startMemberAnchorAdvertiser(f, bundle.CACertPEM, slog.Default())
-				if err != nil {
+			// The trust anchor is advertised from here on; a standalone
+			// boot restore advertises it only once its tenant part has
+			// imported, below.
+			if !bootRestore {
+				if err := startAnchorAdvertisement(); err != nil {
 					_ = shutdownNode(nodeCloser)
 					return err
 				}
@@ -2419,6 +2558,17 @@ func runStart(f *startFlags) (err error) {
 			lockSvc := svcNode.Lock
 			collectionSvc := svcNode.Collection
 			dbSvc := svcNode.Database
+			if standalone && dbSvc != nil {
+				units.AttachDatabases(server.SystemDatabaseLister(dbSvc))
+				units.AttachDedicated(server.CatalogDedicatedDatabaseLister(dbManager))
+				units.AttachOpener(server.ManagerDatabaseOpener(dbManager))
+			}
+			if standalone && svcNode.Vector != nil {
+				units.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+				if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
+					units.AttachVectorPorter(porter)
+				}
+			}
 			vectorSvc := svcNode.Vector
 			barrierSvc := svcNode.Barrier
 			ceremonySvc := svcNode.Ceremony
@@ -2737,6 +2887,34 @@ func runStart(f *startFlags) (err error) {
 			}
 			if !homesAttached && barrierRegistry != nil {
 				slog.Warn("isolated tenants' home stores are not available on this node; their requests fail closed")
+			}
+			if standalone && barrierRegistry != nil {
+				units.AttachTenants(barrierRegistry, tenantHostReg)
+				if records, ok := svcNode.Tenant.(server.TenantCatalogRecords); ok {
+					units.AttachCatalog(records)
+				}
+			}
+			if standalone && bootRestore {
+				// The tenant units import once their barriers and hosts
+				// exist and before any listener opens; a failure stops
+				// the boot with its error (#1777).
+				err := restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
+					service.RestorePartTenants, complianceAudit, auditPolicy)
+				units.EndBootRestore()
+				if err != nil {
+					return err
+				}
+				// The restore ran; an in-process recycle of this body does
+				// not repeat it, and the trail it imported stays.
+				bootRestore = false
+				restoreTrail.complete()
+				if bootRestoreDone != nil {
+					bootRestoreDone()
+				}
+				if err := startAnchorAdvertisement(); err != nil {
+					_ = shutdownNode(nodeCloser)
+					return err
+				}
 			}
 			shardPauser.SetTenants(raftBackendReg, tenantHostReg)
 			// Security review item 4(a): publish the just-built registry to
@@ -3272,7 +3450,7 @@ func runStart(f *startFlags) (err error) {
 				// bootstrapUserRoleStores). No additional CreateTenant call is
 				// needed here; first-boot is idempotent across daemon restarts.
 			}
-			if svcNode.Backup != nil && !standalone {
+			if svcNode.Backup != nil {
 				serverOpts = append(serverOpts, server.WithBackupService(svcNode.Backup))
 			}
 			if svcNode.Rebalance != nil && !standalone {
@@ -4121,6 +4299,30 @@ func newEmbeddedClient(
 // the LocalBackend first (stops accepting applies), then the storage it
 // wraps. It satisfies the io.Closer contract shutdownNode expects from the
 // raft host in raft mode.
+// composeStandaloneSystem builds the standalone node's system engine over
+// stg and attaches it to units as the system backup unit. restoreSystem,
+// when set, is the boot restore of the system unit: it runs against the raw
+// store before the engine is built, so the engine's revision counter,
+// lessor table and index catalog are rebuilt from the restored data rather
+// than from the empty store they were opened over (#1777). Nothing writes
+// through an engine during that import, so the unit needs no write fence.
+// The caller owns stg and closes it on error.
+func composeStandaloneSystem(kind database.BackendType, stg storage.Storage, hub *watch.Hub, lr *lease.Lessor, units *server.StandaloneUnits, restoreSystem func() error) (*backend.LocalBackend, error) {
+	if restoreSystem != nil {
+		units.AttachSystem(stg, nil)
+		if err := restoreSystem(); err != nil {
+			return nil, err
+		}
+	}
+	eng, err := lifecycle.NewLocalEngine(kind, stg, hub, lr)
+	if err != nil {
+		return nil, err
+	}
+	local := backend.NewLocalBackend(eng)
+	units.AttachSystem(stg, local)
+	return local, nil
+}
+
 type localDataPlaneCloser struct {
 	local   *backend.LocalBackend
 	storage storage.Storage
@@ -5697,6 +5899,16 @@ var serverServing func()
 // satisfied by the sealed window and never reached full startup at all, while
 // being named for it (go-qrdb#83, #96).
 var barrierUnsealed func()
+
+// sealedWindowOpening is invoked by awaitUnseal just before it serves the
+// sealed-window (unseal) listener, and anchorAdvertised once this node's
+// trust-anchor advertisement has started (startAnchorAdvertisement). Both are
+// nil in production and set only by tests, which order them against a boot
+// restore's own milestones (bootRestoreFault, bootRestoreDone).
+var (
+	sealedWindowOpening func()
+	anchorAdvertised    func()
+)
 
 // volumePoolAttached is invoked once the volume pool has been attached to the
 // barrier registry. It is nil in production and set only by tests.

@@ -600,3 +600,95 @@ func (t *Transport) TenantBarrierOfficerRevoke(ctx context.Context, req *transpo
 	}
 	return holderconv.RoundFromPB(resp), nil
 }
+
+// TenantBarrierRecoveryOfficerRegister enrolls a holder in a tenant
+// barrier's recovery domain.
+func (t *Transport) TenantBarrierRecoveryOfficerRegister(ctx context.Context, req *transport.TenantOfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryOfficerRegister", Err: &transport.NilRequestError{}}
+	}
+	in, err := holderconv.TenantRegisterToPB(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := pb.NewTenantBarrierServiceClient(t.conn).RecoveryOfficerRegister(ctx, in)
+	if err != nil {
+		return nil, mapGRPCError("TenantBarrierRecoveryOfficerRegister", err)
+	}
+	return holderconv.TenantRegisterFromPB(resp), nil
+}
+
+// TenantBarrierRecoveryOfficerList lists a tenant barrier's recovery holders.
+func (t *Transport) TenantBarrierRecoveryOfficerList(ctx context.Context, tenantID string) ([]*transport.OfficerStatus, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	resp, err := pb.NewTenantBarrierServiceClient(t.conn).RecoveryOfficerList(ctx, &pb.TenantBarrierOfficerListRequest{TenantId: tenantID})
+	if err != nil {
+		return nil, mapGRPCError("TenantBarrierRecoveryOfficerList", err)
+	}
+	return holderconv.StatusesFromPB(resp.GetOfficers()), nil
+}
+
+// TenantBarrierRecoveryShareClaimBegin issues a claim nonce to a tenant
+// recovery holder.
+func (t *Transport) TenantBarrierRecoveryShareClaimBegin(ctx context.Context, req *transport.TenantShareClaimBeginRequest) (*transport.ShareClaimBeginResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimBegin", Err: &transport.NilRequestError{}}
+	}
+	resp, err := pb.NewTenantBarrierServiceClient(t.conn).RecoveryShareClaimBegin(ctx, &pb.TenantBarrierShareClaimBeginRequest{
+		TenantId: req.TenantID,
+		Username: req.Username,
+	})
+	if err != nil {
+		return nil, mapGRPCError("TenantBarrierRecoveryShareClaimBegin", err)
+	}
+	return &transport.ShareClaimBeginResponse{NonceHex: resp.GetNonceHex(), ExpiresAt: time.Unix(resp.GetExpires(), 0)}, nil
+}
+
+// TenantBarrierRecoveryShareClaimComplete delivers a tenant recovery
+// holder's sealed envelope exactly once.
+func (t *Transport) TenantBarrierRecoveryShareClaimComplete(ctx context.Context, req *transport.TenantShareClaimCompleteRequest) (*transport.ShareClaimCompleteResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryShareClaimComplete", Err: &transport.NilRequestError{}}
+	}
+	resp, err := pb.NewTenantBarrierServiceClient(t.conn).RecoveryShareClaimComplete(ctx, &pb.TenantBarrierShareClaimCompleteRequest{
+		TenantId:  req.TenantID,
+		Username:  req.Username,
+		NonceHex:  req.NonceHex,
+		Signature: req.Signature,
+	})
+	if err != nil {
+		return nil, mapGRPCError("TenantBarrierRecoveryShareClaimComplete", err)
+	}
+	return &transport.ShareClaimCompleteResponse{ShareIndex: int(resp.GetShareIndex()), Envelope: resp.GetEnvelope()}, nil
+}
+
+// TenantBarrierRecoveryGenerate splits a fresh recovery key for a tenant
+// barrier over its recovery holders.
+func (t *Transport) TenantBarrierRecoveryGenerate(ctx context.Context, req *transport.TenantRecoveryGenerateRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryGenerate", Err: &transport.NilRequestError{}}
+	}
+	in, err := holderconv.TenantRecoveryGenerateToPB(req)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "TenantBarrierRecoveryGenerate", Err: err}
+	}
+	resp, err := pb.NewTenantBarrierServiceClient(t.conn).RecoveryGenerate(ctx, in)
+	if err != nil {
+		return nil, mapGRPCError("TenantBarrierRecoveryGenerate", err)
+	}
+	return holderconv.RecoveryKeysFromPB(resp), nil
+}

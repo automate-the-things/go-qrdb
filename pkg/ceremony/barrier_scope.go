@@ -23,10 +23,11 @@ import (
 type scopeKind int
 
 const (
-	scopeSystem   scopeKind = iota
-	scopeTenant             // per-tenant barrier
-	scopeRecovery           // recovery key distribution
-	scopeDatabase           // per-database barrier
+	scopeSystem         scopeKind = iota
+	scopeTenant                   // per-tenant barrier
+	scopeRecovery                 // recovery key distribution
+	scopeDatabase                 // per-database barrier
+	scopeTenantRecovery           // a tenant barrier's recovery key distribution
 )
 
 // BarrierScope identifies which barrier a ceremony or officer registry entry
@@ -50,6 +51,13 @@ func ScopeTenant(tenantID string) BarrierScope {
 	return BarrierScope{kind: scopeTenant, tenantID: tenantID}
 }
 
+// ScopeTenantRecovery returns the barrier scope of the named tenant
+// barrier's recovery holders: the holders of the recovery shares of that
+// barrier's root key, kept apart from its unseal holders.
+func ScopeTenantRecovery(tenantID string) BarrierScope {
+	return BarrierScope{kind: scopeTenantRecovery, tenantID: tenantID}
+}
+
 // ScopeDatabase returns the barrier scope for database in tenantID.
 func ScopeDatabase(tenantID, database string) BarrierScope {
 	return BarrierScope{kind: scopeDatabase, tenantID: tenantID, database: database}
@@ -67,6 +75,8 @@ func (b BarrierScope) StoragePrefix() string {
 		return "ceremony/tenants/" + b.tenantID + "/officers/"
 	case scopeDatabase:
 		return "ceremony/tenants/" + b.tenantID + "/databases/" + b.database + "/officers/"
+	case scopeTenantRecovery:
+		return "ceremony/tenants/" + b.tenantID + "/recovery/officers/"
 	case scopeRecovery:
 		return "ceremony/recovery/officers/"
 	default:
@@ -81,6 +91,8 @@ func (b BarrierScope) String() string {
 		return "tenant:" + b.tenantID
 	case scopeDatabase:
 		return "database:" + b.tenantID + "/" + b.database
+	case scopeTenantRecovery:
+		return "tenant-recovery:" + b.tenantID
 	case scopeRecovery:
 		return "recovery"
 	default:
@@ -101,6 +113,11 @@ func (b BarrierScope) LogValue() slog.Value {
 			slog.String("kind", "database"),
 			slog.String("tenant_id", b.tenantID),
 			slog.String("database", b.database),
+		)
+	case scopeTenantRecovery:
+		return slog.GroupValue(
+			slog.String("kind", "tenant-recovery"),
+			slog.String("tenant_id", b.tenantID),
 		)
 	case scopeRecovery:
 		return slog.StringValue("recovery")

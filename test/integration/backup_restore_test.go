@@ -237,14 +237,17 @@ func (n *restoreDRNode) restartWithOfflineRestore(t *testing.T, bin, prefix, bac
 	// serves both the plaintext and encrypted disaster-recovery scenarios
 	// below without needing to know which backup it is restoring.
 	args := append(append([]string{}, n.startArgs...), "--restore-backup-id", backupID, "--allow-plaintext-restore")
+	if wipeDataDir {
+		// An emptied data directory has no barrier: the boot initializes
+		// the "none" barrier and binds the admin offline, before the
+		// restore and before any listener opens.
+		bootstrap, _, _ := offlineBootstrapArgs(t, n.ca, "")
+		args = append(args, bootstrap...)
+	}
 	n.proc = startNode(t, bin, args, prefix)
 
 	waitForBarrierStatusReachable(t, n.ca, n.adminPort, 90*time.Second)
-	if wipeDataDir {
-		initAndUnsealBarrier(t, n.ca, n.adminPort, "")
-	} else {
-		waitForSelfUnsealed(t, n.ca, n.adminPort)
-	}
+	waitForSelfUnsealed(t, n.ca, n.adminPort)
 	waitForHealthy(t, n.dataDir, 90*time.Second)
 	waitForAdmin(t, n.ca.Pool, n.adminPort, 90*time.Second)
 	waitForLeaderViaAdmin(t, n.ca, []int{n.adminPort}, 60*time.Second)
@@ -263,10 +266,39 @@ func waitForSelfUnsealed(t *testing.T, ca *testCA, port int) {
 	for !barrierUnsealedOn(ctx, client, port) {
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waitForSelfUnsealed: the none barrier on port %d never reported unsealed within %v", port, barrierBootTimeout)
+			t.Fatalf("waitForSelfUnsealed: the barrier on port %d never reported unsealed within %v", port, barrierBootTimeout)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// offlineBootstrapArgs returns the flags a --restore-backup-id boot onto an
+// emptied data directory reads to initialize its barrier and run the
+// bootstrap ceremony offline, before any listener opens: the harness admin
+// certificate (issued from ca, the node's CA), the harness SO and user PIN
+// files, and, for a node sealed by passphrase, --unseal-credentials-file
+// holding it ("" is the "none" strategy, which takes no secret). It returns
+// the admin certificate and key the ceremony binds.
+func offlineBootstrapArgs(t *testing.T, ca *testCA, passphrase string) (args []string, certPath, keyPath string) {
+	t.Helper()
+	_, certPath, keyPath = ca.adminIdentity(t, t.TempDir())
+	dir := t.TempDir()
+	files := map[string]string{
+		"--restore-so-pin-file":   harnessSOPIN,
+		"--restore-user-pin-file": harnessUserPIN,
+	}
+	if passphrase != "" {
+		files["--unseal-credentials-file"] = passphrase
+	}
+	args = []string{"--restore-admin-cert-file", certPath}
+	for flag, value := range files {
+		path := filepath.Join(dir, strings.TrimPrefix(flag, "--"))
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatalf("offlineBootstrapArgs: write %s: %v", path, err)
+		}
+		args = append(args, flag, path)
+	}
+	return args, certPath, keyPath
 }
 
 // unsealOnlyBarrierWithSecret unseals an ALREADY-INITIALIZED barrier sealed

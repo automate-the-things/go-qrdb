@@ -1577,6 +1577,13 @@ type Node struct {
 	// that do not opt in to tenant isolation.
 	tenantHosts *server.TenantHostRegistry
 
+	// standaloneUnits is a standalone node's backup units (the system store,
+	// and every tenant home once tenantHosts is built), the source of its
+	// backup service's capture and restore. It outlives a system-scope
+	// recycle, which attaches the rebuilt system store; nil on a clustered
+	// node.
+	standaloneUnits *server.StandaloneUnits
+
 	// raftBackend is the IsolationRaft factory. Non-nil on a clustered node
 	// that has WithTenantIsolation() set and a configured barrier registry.
 	// It is shared with wireClientAndServer (which adds
@@ -1963,11 +1970,19 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		return err
 	}
 
+	// The backup units: the system unit is this boot's store, fenced by its
+	// LocalBackend; a recycle keeps the units and attaches the rebuilt store.
+	if n.standaloneUnits == nil {
+		n.standaloneUnits = server.NewStandaloneUnits(nil)
+	}
+	n.standaloneUnits.AttachSystem(stg, localHost)
+
 	svcNode, err := n.buildServices(ctx, lifecycle.Infra{
-		Host:     localHost,
-		WatchHub: watchHub,
-		DataDir:  pending.dataDir,
-		Backend:  pending.backendType,
+		Host:            localHost,
+		StandaloneUnits: n.standaloneUnits.Provider(""),
+		WatchHub:        watchHub,
+		DataDir:         pending.dataDir,
+		Backend:         pending.backendType,
 		// An opaque factory store proves no durability: credentials stay
 		// under the seal barrier rather than move onto it.
 		StoreBackendUnproven: !backendProven,
@@ -2096,6 +2111,25 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		// one over the rebuilt catalog and tenant service, on the surviving
 		// tenant runtimes, so moves admitted after the recycle run.
 		n.startTenantMoves(svcNode, n.standaloneTenantInfra, nil, pending.cfg.Raft.ReplicaID, pending.cfg)
+	}
+	// Every unit lists its databases from the rebuilt catalog, and every
+	// tenant home is a unit once the tenant hosts exist.
+	n.standaloneUnits.AttachDatabases(server.SystemDatabaseLister(svcNode.Database))
+	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
+	if svcNode.Vector != nil {
+		n.standaloneUnits.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+		if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
+			n.standaloneUnits.AttachVectorPorter(porter)
+		}
+	}
+	if n.dbManager != nil {
+		n.standaloneUnits.AttachOpener(server.ManagerDatabaseOpener(n.dbManager))
+	}
+	if n.tenantHosts != nil {
+		n.standaloneUnits.AttachTenants(barrierRegistry, n.tenantHosts)
+		if records, ok := svcNode.Tenant.(server.TenantCatalogRecords); ok {
+			n.standaloneUnits.AttachCatalog(records)
+		}
 	}
 
 	if err := n.wireClientAndServer(ctx, svcNode, pending.cfg, pending.serverOpts, true); err != nil {
@@ -3541,11 +3575,17 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	profile := profileCfg.EffectiveCapabilities()
 	profile.WarnUnencryptedAtRest(n.logger)
 
+	// The backup units: this node has no barrier, so the system store is
+	// its one unit, fenced by its LocalBackend.
+	n.standaloneUnits = server.NewStandaloneUnits(nil)
+	n.standaloneUnits.AttachSystem(stg, localHost)
+
 	infra, err := withCryptoInfra(lifecycle.Infra{
-		Host:     localHost,
-		WatchHub: watchHub,
-		DataDir:  dataDir,
-		Backend:  backendType,
+		Host:            localHost,
+		StandaloneUnits: n.standaloneUnits.Provider(""),
+		WatchHub:        watchHub,
+		DataDir:         dataDir,
+		Backend:         backendType,
 		// An opaque factory store proves no durability (see
 		// completeStandaloneBoot).
 		StoreBackendUnproven: !backendProven,
@@ -3591,6 +3631,17 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		return nil, &ServicesCreateError{Err: err}
 	}
 	n.svcNode.Store(svcNode)
+	n.standaloneUnits.AttachDatabases(server.SystemDatabaseLister(svcNode.Database))
+	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
+	if svcNode.Vector != nil {
+		n.standaloneUnits.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
+		if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
+			n.standaloneUnits.AttachVectorPorter(porter)
+		}
+	}
+	if n.dbManager != nil {
+		n.standaloneUnits.AttachOpener(server.ManagerDatabaseOpener(n.dbManager))
+	}
 
 	if err := n.wireClientAndServer(ctx, svcNode, cfg, serverOpts, true); err != nil {
 		_ = svcNode.Stop(context.Background())

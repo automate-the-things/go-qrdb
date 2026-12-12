@@ -44,6 +44,11 @@ type BarrierRegistry struct {
 	system  *StorageBarrier
 	tenants sync.Map // map[string]*TenantBarrier
 
+	// carriedKeyrings holds a raft boot restore's carried recovery
+	// keyrings by tenant (SetCarriedRecoveryKeyrings), for
+	// RestoreVolumeTenants to install over a stale record.
+	carriedKeyrings sync.Map // map[string][]byte
+
 	// sealMu serializes a whole-node seal (SealAll) against the node
 	// unseal's re-unseal of the tenants it sealed and against the explicit
 	// tenant seal and unseal (SealTenant, UnsealTenant,
@@ -1031,15 +1036,23 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			continue // this node does not map (or cannot open) a.Pool; another node serves it
 		}
 
-		var autoUnseal bool
+		var autoUnseal, postureFound bool
 		perr := r.startupRead(ctx, "volume tenant restore: barrier posture", func(actx context.Context) error {
 			var lerr error
-			autoUnseal, _, lerr = r.loadTenantBarrierPosture(actx, tenantID)
+			autoUnseal, postureFound, lerr = r.loadTenantBarrierPosture(actx, tenantID)
 			return lerr
 		})
 		if perr != nil {
 			r.logger.Warn("registry: restore: failed to read tenant barrier posture; defaulting to self-managed",
 				slog.String("tenant", tenantID), slog.Any("error", perr))
+		}
+		// A raft boot restore's wiped node has a new system barrier, so the
+		// posture record is gone with the old one; a carried recovery
+		// keyring is the backup's authenticated record that the tenant was
+		// system-managed (only those carry one), and the keyring is what
+		// opens it here.
+		if perr == nil && !postureFound && r.hasCarriedKeyring(tenantID) {
+			autoUnseal = true
 		}
 
 		// The re-attach opens the tenant's store and persists its posture, so
@@ -1078,6 +1091,9 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			continue
 		}
 		if uerr := r.UnsealTenant(ctx, tenantID, Credentials{}); uerr != nil {
+			if r.installCarriedKeyring(ctx, tenantID) {
+				continue
+			}
 			r.logger.Warn("registry: restore: auto-unseal failed for restored tenant",
 				slog.String("tenant", tenantID),
 				slog.Any("error", uerr))
@@ -1088,6 +1104,53 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			slog.String("pool", a.Pool))
 	}
 	return nil
+}
+
+// SetCarriedRecoveryKeyrings hands RestoreVolumeTenants the recovery
+// keyrings a raft boot restore's backup carried, by tenant (plan 1777 F18,
+// part 3). A system-managed tenant whose pool record no longer auto-unseals
+// on this node gets its keyring installed over that stale record and waits,
+// sealed, for its recovery holders' quorum.
+func (r *BarrierRegistry) SetCarriedRecoveryKeyrings(keyrings map[string][]byte) {
+	for id, k := range keyrings {
+		if len(k) > 0 {
+			r.carriedKeyrings.Store(id, k)
+		}
+	}
+}
+
+// hasCarriedKeyring reports whether a raft boot restore carried a recovery
+// keyring for tenantID that installCarriedKeyring has not yet consumed.
+func (r *BarrierRegistry) hasCarriedKeyring(tenantID string) bool {
+	_, ok := r.carriedKeyrings.Load(tenantID)
+	return ok
+}
+
+// installCarriedKeyring installs tenantID's carried recovery keyring over its
+// sealed barrier's stale record and reports whether it did.
+func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string) bool {
+	v, ok := r.carriedKeyrings.LoadAndDelete(tenantID)
+	if !ok {
+		return false
+	}
+	keyring, isBytes := v.([]byte)
+	if !isBytes {
+		r.logger.Warn("registry: restore: carried recovery keyring not installed: stored value is not a keyring",
+			slog.String("tenant", tenantID))
+		return false
+	}
+	tb, err := r.GetTenant(tenantID)
+	if err == nil {
+		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, keyring)
+	}
+	if err != nil {
+		r.logger.Warn("registry: restore: carried recovery keyring not installed",
+			slog.String("tenant", tenantID), slog.Any("error", err))
+		return false
+	}
+	r.logger.Info("registry: restore: carried recovery keyring installed; waiting for the tenant's recovery quorum",
+		slog.String("tenant", tenantID))
+	return true
 }
 
 // RegisterVolumeTenant registers a durable, barrier-isolated tenant for the
@@ -1736,7 +1799,9 @@ func (r *BarrierRegistry) SubmitTenantHolderShare(ctx context.Context, tenantID 
 		}
 		return nil, err
 	}
-	if sub == nil || sub.Op != OpUnseal {
+	// An unseal or recovery round opens the barrier, so it runs under the
+	// registry's seal lock and clears the node's seal mark.
+	if sub == nil || !sub.Op.RunsSealed() {
 		return tb.Barrier().SubmitHolderShareWith(ctx, sub, seal)
 	}
 	r.sealMu.Lock()

@@ -77,7 +77,8 @@ func tenantBarrierTools(svc tenant.TenantServicer, authz tenantBarrierAuthorizer
 		{Tool: toolTenantBarrierSeal(), Perm: permission.TenantBarrierSeal, Handler: handleTenantBarrierSeal(svc, authorize)},
 		{Tool: toolTenantBarrierStatus(), Perm: permission.IdentityGated, Handler: handleTenantBarrierStatus(svc, authz.Sealed)},
 	}
-	return append(tools, tenantHolderTools(svc, authorize)...)
+	tools = append(tools, tenantHolderTools(svc, authorize)...)
+	return append(tools, tenantRecoveryHolderTools(svc, authorize)...)
 }
 
 // ---------------------------------------------------------------------------

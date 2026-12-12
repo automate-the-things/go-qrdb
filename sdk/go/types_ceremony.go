@@ -359,6 +359,10 @@ const (
 // TenantClaimLabel returns the claim label of a tenant's barrier.
 var TenantClaimLabel = ceremony.TenantClaimLabel
 
+// TenantRecoveryClaimLabel returns the claim label of a tenant barrier's
+// recovery domain.
+var TenantRecoveryClaimLabel = ceremony.TenantRecoveryClaimLabel
+
 // DatabaseClaimLabel returns the claim label of a database's barrier.
 var DatabaseClaimLabel = ceremony.DatabaseClaimLabel
 

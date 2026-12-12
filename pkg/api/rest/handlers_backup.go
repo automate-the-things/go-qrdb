@@ -43,6 +43,8 @@ type createBackupRequest struct {
 	KeyRef        string            `json:"key_ref,omitempty"`
 	Metadata      map[string]string `json:"metadata,omitempty"`
 	ShardIDs      []uint64          `json:"shard_ids,omitempty"`
+	Tenants       []string          `json:"tenants,omitempty"`
+	Databases     []string          `json:"databases,omitempty"`
 }
 
 // restoreBackupRequest is the JSON payload for POST /v1/backups/restore. An
@@ -53,6 +55,8 @@ type restoreBackupRequest struct {
 	ValidateFirst    bool     `json:"validate_first,omitempty"`
 	DecryptionKeyRef string   `json:"decryption_key_ref,omitempty"`
 	AllowPlaintext   bool     `json:"allow_plaintext,omitempty"`
+	Tenants          []string `json:"tenants,omitempty"`
+	Databases        []string `json:"databases,omitempty"`
 }
 
 // backupResponse is the JSON representation of a backup artifact's metadata.
@@ -128,6 +132,8 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 		KeyRef:        req.KeyRef,
 		Metadata:      req.Metadata,
 		ShardIDs:      req.ShardIDs,
+		Tenants:       req.Tenants,
+		Databases:     req.Databases,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
@@ -183,6 +189,8 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		ValidateFirst:    req.ValidateFirst,
 		DecryptionKeyRef: req.DecryptionKeyRef,
 		AllowPlaintext:   req.AllowPlaintext,
+		Tenants:          req.Tenants,
+		Databases:        req.Databases,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)

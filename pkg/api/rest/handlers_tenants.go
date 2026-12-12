@@ -469,6 +469,10 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 			s.handleTenantBarrierOfficerList(w, r, id)
 			return
 		}
+		if id, found := strings.CutSuffix(suffix, "/barrier/recovery/officers"); found && id != "" {
+			s.handleTenantBarrierRecoveryOfficerList(w, r, id)
+			return
+		}
 		if id, found := strings.CutSuffix(suffix, "/registration"); found && id != "" {
 			s.handleGetTenantRegistration(w, r, id)
 			return
@@ -519,6 +523,9 @@ func (s *Server) handleTenantByID(w http.ResponseWriter, r *http.Request) {
 		}
 		if id, found := strings.CutSuffix(suffix, "/barrier/quorum/submit"); found && id != "" {
 			s.handleTenantBarrierQuorumSubmit(w, r, id)
+			return
+		}
+		if s.routeTenantBarrierRecoveryPost(w, r, suffix) {
 			return
 		}
 		if id, found := strings.CutSuffix(suffix, "/barrier/rekey/start"); found && id != "" {

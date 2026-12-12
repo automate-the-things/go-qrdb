@@ -65,6 +65,8 @@ func (s *Server) handleBackupCreate(ctx context.Context, payload []byte) ([]byte
 		KeyRef:        req.GetKeyRef(),
 		Metadata:      req.GetMetadata(),
 		ShardIDs:      req.GetShardIds(),
+		Tenants:       req.GetTenants(),
+		Databases:     req.GetDatabases(),
 	})
 	if err != nil {
 		return nil, err
@@ -161,6 +163,8 @@ func (s *Server) handleBackupRestore(ctx context.Context, payload []byte) ([]byt
 		ValidateFirst:    req.GetValidateFirst(),
 		DecryptionKeyRef: req.GetDecryptionKeyRef(),
 		AllowPlaintext:   req.GetAllowPlaintext(),
+		Tenants:          req.GetTenants(),
+		Databases:        req.GetDatabases(),
 	})
 	if err != nil {
 		return nil, err

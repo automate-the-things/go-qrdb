@@ -46,6 +46,28 @@ import (
 // Keeping it here (the same package that composes the service graph over
 // the resulting engine) prevents the three roots from drifting.
 
+// The directories under a node's data dir its local stores live in.
+const (
+	// FileStoreDir holds the file backend's store.
+	FileStoreDir = "file"
+	// PebbleStoreDir holds the pebble backend's store.
+	PebbleStoreDir = "pebble"
+	// ObjstoreLocalDir is the local object store provider's default path,
+	// the remote the objstore backend's SSTables live in.
+	ObjstoreLocalDir = "objstore"
+	// VectorDir holds the vector store BuildServices opens beside the
+	// primary engine's store.
+	VectorDir = "vector"
+)
+
+// LocalStorageDirs returns the names of every directory under a node's data
+// dir a local store of this package writes: each backend's store (with the
+// objstore backend's local Pebble state and object cache), and the vector
+// store. A non-empty one means the data dir already holds node state.
+func LocalStorageDirs() []string {
+	return []string{PebbleStoreDir, FileStoreDir, ObjstoreLocalDir, objstoreLSMDir, objstoreLSMCacheDir, VectorDir}
+}
+
 // NewLocalStorage creates the node-local storage backend for a raft-free
 // composition and returns its storage interface. No raw Pebble handle leaves the store:
 // every read and write goes through the store's seal gate. enc is the at-rest encryption every on-disk backend writes
@@ -186,7 +208,7 @@ func openLocalBackend(backendType database.BackendType, dataDir string, enc *atr
 		return memory.NewStorage(), nil
 
 	case database.BackendFile:
-		stg, err := file.New(filepath.Join(dataDir, "file"), file.WithEncryptor(enc))
+		stg, err := file.New(filepath.Join(dataDir, FileStoreDir), file.WithEncryptor(enc))
 		if err != nil {
 			return nil, &LocalStorageError{Backend: backendType, Err: err}
 		}
@@ -200,7 +222,7 @@ func openLocalBackend(backendType database.BackendType, dataDir string, enc *atr
 		return stg, nil
 
 	case database.BackendPebble:
-		cfg := localPebbleConfig(filepath.Join(dataDir, "pebble"), enc, storageCfg)
+		cfg := localPebbleConfig(filepath.Join(dataDir, PebbleStoreDir), enc, storageCfg)
 		stg, err := pebbleStorage.New(cfg)
 		if err != nil {
 			return nil, &LocalStorageError{Backend: backendType, Err: err}
@@ -273,7 +295,7 @@ func resolveObjstoreSettings(objCfg qrdbconfig.ObjstoreConfig, dataDir string) (
 		settings[k] = v
 	}
 	if provider == "local" && settings["path"] == "" {
-		settings["path"] = filepath.Join(dataDir, "objstore")
+		settings["path"] = filepath.Join(dataDir, ObjstoreLocalDir)
 	}
 	return provider, settings
 }

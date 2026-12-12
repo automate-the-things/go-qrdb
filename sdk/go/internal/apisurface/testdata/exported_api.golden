@@ -498,6 +498,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.RunMoveCopyStep	method (*T)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealAll	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealTenant	method (*T)(tenantID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SealTenants	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetCarriedRecoveryKeyrings	method (*T)(keyrings map[string][]byte)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetSystemBarrier	method (*T)(b *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SetVolumeNodeID	method (*T)(nodeID string)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierRegistry.SubmitTenantHolderShare	method (*T)(ctx context.Context, tenantID string, sub *github.com/jeremyhahn/go-qrdb/pkg/seal.HolderSubmission, seal func() error) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOutcome, error)
@@ -5110,6 +5111,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Encrypt	method (*T)(plaintex
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Encryptor	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/seal.SymmetricEncrypter, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.EpochBarrier	method (*T)() *github.com/jeremyhahn/go-quicraft/pkg/seal.Barrier
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Exists	method (*T)(ctx context.Context, key string) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportRecoveryKeyring	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ExportSealedBlob	method (*T)(ctx context.Context) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.FinishMigration	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GenerateRecoveryKeys	method (*T)(ctx context.Context, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/seal.RecoveryKeyResult, error)
@@ -5118,6 +5120,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.GetMasterKey	method (*T)(ctx
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HasGuardedBatch	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HasRecoveryKeys	method (*T)(ctx context.Context) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.HolderRoster	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain) (*github.com/jeremyhahn/go-qrdb/pkg/seal.HolderRoster, []byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ImportRecoveryKeyring	method (*T)(ctx context.Context, blob []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ImportSealedBlob	method (*T)(ctx context.Context, blob []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Initialize	method (*T)(ctx context.Context, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.InitializeShamir	method (*T)(ctx context.Context, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/seal.ShamirInitParams, error)
@@ -5146,9 +5149,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAbsent	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.PutIfAllAbsent	method (*T)(ctx context.Context, key string, value []byte, fences ...string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Quiesce	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce.Gate
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReopenKeyed	method (*T)(ctx context.Context, strategy github.com/jeremyhahn/go-qrdb/pkg/seal.SealingStrategy, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials) (*github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ReplaceRecoveryKeyring	method (*T)(ctx context.Context, blob []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RollbackStagedRecords	method (*T)(ctx context.Context, recs []github.com/jeremyhahn/go-qrdb/pkg/seal.StagedRecords) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.RootKeyPath	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
+github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.ScanStored	method (*T)(ctx context.Context, prefix string, fn func(key string, stored []byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.Seal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.SetCeremonyDistributor	method (*T)(d github.com/jeremyhahn/go-qrdb/pkg/seal.CeremonyDistributor)
 github.com/jeremyhahn/go-qrdb/sdk/go.StorageBarrier.SetClock	method (*T)(c github.com/jeremyhahn/go-qrdb/pkg/clock.Clock)
@@ -5245,6 +5250,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Barrier	method (*T)() *github
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.CompareAndDelete	method (*T)(ctx context.Context, key string, expected []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.CompareAndSwap	method (*T)(ctx context.Context, key string, expected []byte, next []byte) (bool, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Decrypt	method (*T)(stored []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Delete	method (*T)(ctx context.Context, key string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Exists	method (*T)(ctx context.Context, key string) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Get	method (*T)(ctx context.Context, key string) ([]byte, error)
@@ -5257,6 +5263,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Put	method (*T)(ctx context.C
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.PutAllIfAllUnchanged	method (*T)(ctx context.Context, guards []github.com/jeremyhahn/go-qrdb/pkg/kvstore.Guard, writes []github.com/jeremyhahn/go-qrdb/pkg/kvstore.KV) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.PutIfAbsent	method (*T)(ctx context.Context, key string, value []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Scan	method (*T)(ctx context.Context, prefix string, fn func(key string, value []byte) error) error
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.ScanStored	method (*T)(ctx context.Context, prefix string, fn func(key string, stored []byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Seal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.Status	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierStatus
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantBarrier.TenantID	method (*T)() string
@@ -5321,6 +5328,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.Metadata	field map[string]strin
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.Name	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.RegistrationMode	field github.com/jeremyhahn/go-qrdb/pkg/tenant.RegistrationMode
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantPatch.Status	field *github.com/jeremyhahn/go-qrdb/pkg/tenant.Status
+github.com/jeremyhahn/go-qrdb/sdk/go.TenantRecoveryClaimLabel	var func(tenantID string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantScopeStore	type = github.com/jeremyhahn/go-qrdb/pkg/permission.TenantScopeStore
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantScopeStore.GetScope	method (*T)(ctx context.Context, tenantID string, p github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) (github.com/jeremyhahn/go-qrdb/pkg/permission.Scope, bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.TenantScopeStore.ListScopes	method (*T)(ctx context.Context, tenantID string) (map[github.com/jeremyhahn/go-qrdb/pkg/permission.Permission]github.com/jeremyhahn/go-qrdb/pkg/permission.Scope, error)
@@ -5781,6 +5789,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.BackendUnsupportedOperationError.Op
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend	type = github.com/jeremyhahn/go-qrdb/pkg/backend.LocalBackend
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Close	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Drain	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.Fence	method (*T)(ctx context.Context) (func(), error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.FollowerRead	method (*T)(ctx context.Context, shardID uint64, query interface{}) (interface{}, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.GetShardRaftState	method (*T)(_ uint64) (uint64, uint64, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.HealthCheck	method (*T)() *github.com/jeremyhahn/go-quicraft/pkg.HealthStatus
@@ -5792,6 +5801,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.NodeIdentity	method (*
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ProposeWithMode	method (*T)(ctx context.Context, shardID uint64, cmd []byte, _ github.com/jeremyhahn/go-qrdb/pkg/writemode.Mode) (github.com/jeremyhahn/go-quicraft/pkg/sm.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RaftAddress	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReadWithConsistency	method (*T)(ctx context.Context, shardID uint64, query interface{}, _ github.com/jeremyhahn/go-qrdb/pkg/consistency.ReadOptions) (interface{}, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReloadIndexes	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReloadLeases	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.ReloadRevision	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddNodeWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestAddObserverWithIdentity	method (*T)(_ context.Context, _ uint64, _ uint64, _ string, _ string, _ uint64) (*github.com/jeremyhahn/go-quicraft/pkg.RequestState, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/backend.LocalBackend.RequestLeaderTransfer	method (*T)(_ context.Context, _ uint64, _ uint64) error
@@ -6009,6 +6021,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options	type = github.com/jer
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.Advertise	field github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.AdvertiseOptions
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.Bootstrap	field github.com/jeremyhahn/go-qrdb/pkg/clusterenroll.BootstrapOptions
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.DataDir	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.DeferAdvertise	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.RaftAddress	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.ReplicaID	field uint64
 github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll.Options.SingleNode	field bool
@@ -6804,6 +6817,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.PINBackend	field gith
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.Profile	field *github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RAGConfig	field github.com/jeremyhahn/go-qrdb/pkg/config.RAGConfig
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RaftAddrToNodeID	field map[string]string
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RaftTenantKeyrings	field github.com/jeremyhahn/go-qrdb/pkg/service.RaftTenantKeyringSource
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RegistrationGate	field github.com/jeremyhahn/go-qrdb/pkg/service.RegistrationGate
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.RegistrationMode	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ReplicaID	field uint64
@@ -6814,6 +6828,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.SeparationOfDuties	fi
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ServerCertPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.ShardPauser	field github.com/jeremyhahn/go-qrdb/pkg/service.ShardPauser
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.SignedInitTTL	field time.Duration
+github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StandaloneUnits	field github.com/jeremyhahn/go-qrdb/pkg/service.StandaloneUnitProvider
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StateMachineFactory	field github.com/jeremyhahn/go-quicraft/pkg/sm.CreateFunc
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StoreBackendUnproven	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go/server.LifecycleInfra.StrategyRegistry	field github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyRegistry
@@ -8180,12 +8195,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupPlaintextRestoreNotAllowedE
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupPlaintextRestoreNotAllowedError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Compression	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.CompressionType `json:"compression,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Databases	field []string `json:"databases,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Destination	field string `json:"destination"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Encryption	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.EncryptionType `json:"encryption,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.KeyProviderID	field string `json:"key_provider_id,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.KeyRef	field string `json:"key_ref,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Metadata	field map[string]string `json:"metadata,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.ShardIDs	field []uint64 `json:"shard_ids,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRequest.Tenants	field []string `json:"tenants,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRestoreError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRestoreError.BackupID	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BackupRestoreError.Err	field error
@@ -8719,6 +8736,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierOfficerRegist
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierOfficerRevoke	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierQuorumBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierQuorumSubmit	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierRecoveryGenerate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierRecoveryOfficerList	method(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierRecoveryOfficerRegister	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierRecoveryShareClaimBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierRecoveryShareClaimComplete	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierRekeyStart	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierSeal	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Client.TenantBarrierShareClaimBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
@@ -10379,8 +10401,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreKeyChange.ValueBytes	field
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.AllowPlaintext	field bool `json:"allow_plaintext,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.BackupID	field string `json:"backup_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.Databases	field []string `json:"databases,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.DecryptionKeyRef	field string `json:"decryption_key_ref,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.TargetShards	field []uint64 `json:"target_shards,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.Tenants	field []string `json:"tenants,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreRequest.ValidateFirst	field bool `json:"validate_first,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreResult	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RestoreResult.BackupID	field string `json:"backup_id"`
@@ -10873,6 +10897,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierOfficer
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierOfficerRevoke	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierQuorumBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierQuorumSubmit	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierRecoveryGenerate	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierRecoveryOfficerList	method(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierRecoveryOfficerRegister	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierRecoveryShareClaimBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierRecoveryShareClaimComplete	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierRekeyStart	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierSeal	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantClient.TenantBarrierShareClaimBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
@@ -11031,6 +11060,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxTotalReplicas	fie
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxUsers	field int64 `json:"max_users"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.MaxVectorDims	field int64 `json:"max_vector_dims"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuotas.SystemBarrierQuota	field int64 `json:"system_barrier_quota"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest.Policy	field string `json:"policy,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest.TenantID	field string `json:"tenant_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest.Threshold	field int `json:"threshold"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRefusal	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRefusal.Code	field string `json:"code"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRefusal.Message	field string `json:"message"`
@@ -11852,6 +11885,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierO
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierOfficerRevoke	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierQuorumBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierQuorumSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierRecoveryGenerate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierRecoveryOfficerList	method (*T)(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierRecoveryOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierRecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierRecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierRekeyStart	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierSeal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.TenantBarrierShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
@@ -12240,6 +12278,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierOffic
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierOfficerRevoke	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierQuorumBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierQuorumSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierRecoveryGenerate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierRecoveryOfficerList	method (*T)(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierRecoveryOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierRecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierRecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierRekeyStart	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierSeal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.TenantBarrierShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
@@ -12569,6 +12612,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierOffice
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierOfficerRevoke	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierQuorumBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierQuorumSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierRecoveryGenerate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierRecoveryOfficerList	method (*T)(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierRecoveryOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierRecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierRecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierRekeyStart	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierSeal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.TenantBarrierShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
@@ -12942,6 +12990,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierOffic
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierOfficerRevoke	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierQuorumBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierQuorumSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierRecoveryGenerate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierRecoveryOfficerList	method (*T)(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierRecoveryOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierRecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierRecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierRekeyStart	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierSeal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.TenantBarrierShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
@@ -13278,6 +13331,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierOffic
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierOfficerRevoke	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierQuorumBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierQuorumSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierRecoveryGenerate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierRecoveryOfficerList	method (*T)(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierRecoveryOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierRecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierRecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierRekeyStart	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierSeal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.TenantBarrierShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
@@ -13607,6 +13665,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierOffic
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierOfficerRevoke	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRevokeRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierQuorumBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierQuorumSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantQuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumOutcome, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierRecoveryGenerate	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRecoveryGenerateRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierRecoveryOfficerList	method (*T)(ctx context.Context, tenantID string) ([]*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierRecoveryOfficerRegister	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.OfficerRegisterResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierRecoveryShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierRecoveryShareClaimComplete	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimCompleteRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimCompleteResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierRekeyStart	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantRekeyStartRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.QuorumRound, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierSeal	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantBarrierSealRequest) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.TenantBarrierShareClaimBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantShareClaimBeginRequest) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.ShareClaimBeginResponse, error)

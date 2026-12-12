@@ -118,10 +118,13 @@ func (s systemHolders) claimLabel() string {
 type tenantHolders struct {
 	cl       *sdk.Client
 	tenantID string
+	domain   string
 }
 
+func (s tenantHolders) recovery() bool { return s.domain == transport.DomainRecovery }
+
 func (s tenantHolders) register(ctx context.Context, req *transport.OfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
-	return s.cl.Tenants().TenantBarrierOfficerRegister(ctx, &transport.TenantOfficerRegisterRequest{
+	treq := &transport.TenantOfficerRegisterRequest{
 		TenantID:      s.tenantID,
 		Username:      req.Username,
 		Role:          req.Role,
@@ -130,23 +133,38 @@ func (s tenantHolders) register(ctx context.Context, req *transport.OfficerRegis
 		EncryptionKey: req.EncryptionKey,
 		Factors:       req.Factors,
 		Designated:    req.Designated,
-	})
+	}
+	if s.recovery() {
+		return s.cl.Tenants().TenantBarrierRecoveryOfficerRegister(ctx, treq)
+	}
+	return s.cl.Tenants().TenantBarrierOfficerRegister(ctx, treq)
 }
 
 func (s tenantHolders) list(ctx context.Context) ([]*transport.OfficerStatus, error) {
+	if s.recovery() {
+		return s.cl.Tenants().TenantBarrierRecoveryOfficerList(ctx, s.tenantID)
+	}
 	return s.cl.Tenants().TenantBarrierOfficerList(ctx, s.tenantID)
 }
 
 func (s tenantHolders) claimBegin(ctx context.Context, username string) (*transport.ShareClaimBeginResponse, error) {
-	return s.cl.Tenants().TenantBarrierShareClaimBegin(ctx, &transport.TenantShareClaimBeginRequest{TenantID: s.tenantID, Username: username})
+	req := &transport.TenantShareClaimBeginRequest{TenantID: s.tenantID, Username: username}
+	if s.recovery() {
+		return s.cl.Tenants().TenantBarrierRecoveryShareClaimBegin(ctx, req)
+	}
+	return s.cl.Tenants().TenantBarrierShareClaimBegin(ctx, req)
 }
 
 func (s tenantHolders) claimComplete(ctx context.Context, username, nonceHex string, signature []byte) (*transport.ShareClaimCompleteResponse, error) {
-	return s.cl.Tenants().TenantBarrierShareClaimComplete(ctx, &transport.TenantShareClaimCompleteRequest{
-		TenantID: s.tenantID, Username: username, NonceHex: nonceHex, Signature: signature,
-	})
+	req := &transport.TenantShareClaimCompleteRequest{TenantID: s.tenantID, Username: username, NonceHex: nonceHex, Signature: signature}
+	if s.recovery() {
+		return s.cl.Tenants().TenantBarrierRecoveryShareClaimComplete(ctx, req)
+	}
+	return s.cl.Tenants().TenantBarrierShareClaimComplete(ctx, req)
 }
 
+// The server picks a tenant quorum's domain from its op: OpRecover runs
+// against the recovery holders, every other op against the unseal holders.
 func (s tenantHolders) quorumBegin(ctx context.Context, op, username, factor string) (*transport.QuorumChallenge, error) {
 	return s.cl.Tenants().TenantBarrierQuorumBegin(ctx, &transport.TenantQuorumBeginRequest{TenantID: s.tenantID, Op: op, Username: username, Factor: factor})
 }
@@ -165,12 +183,23 @@ func (s tenantHolders) quorumSubmit(ctx context.Context, req *transport.QuorumSu
 }
 
 func (s tenantHolders) rekey(ctx context.Context, threshold int, policy string, _ transport.Secret) (*transport.QuorumRound, error) {
+	if s.recovery() {
+		return nil, &InvalidArgError{Arg: "--domain", Reason: "a tenant rekey is served for the unseal domain; 'tenant barrier recovery generate' splits the recovery key"}
+	}
 	return s.cl.Tenants().TenantBarrierRekeyStart(ctx, &transport.TenantRekeyStartRequest{TenantID: s.tenantID, Threshold: threshold, Policy: policy})
 }
 
-func (s tenantHolders) claimLabel() string { return sdk.TenantClaimLabel(s.tenantID) }
+func (s tenantHolders) claimLabel() string {
+	if s.recovery() {
+		return sdk.TenantRecoveryClaimLabel(s.tenantID)
+	}
+	return sdk.TenantClaimLabel(s.tenantID)
+}
 
 func (s tenantHolders) revoke(ctx context.Context, username string, threshold int, _ transport.Secret) (*transport.QuorumRound, error) {
+	if s.recovery() {
+		return nil, &InvalidArgError{Arg: "--domain", Reason: "a tenant revocation is served for the unseal domain"}
+	}
 	return s.cl.Tenants().TenantBarrierOfficerRevoke(ctx, &transport.TenantOfficerRevokeRequest{TenantID: s.tenantID, Username: username, Threshold: threshold})
 }
 
@@ -257,6 +286,8 @@ func (k holderKind) soPinGated() bool { return k == holderSystem }
 type holderScope struct {
 	kind  holderKind
 	value string
+	// domain is a tenant scope's quorum domain, unseal or recovery.
+	domain string
 }
 
 // holderScopeFlags registers each kind's scope flag.
@@ -267,6 +298,7 @@ var holderScopeFlags = map[holderKind]func(s *holderScope, cmd *cobra.Command){
 	holderTenant: func(s *holderScope, cmd *cobra.Command) {
 		cmd.Flags().StringVar(&s.value, "tenant-id", "", "Tenant whose barrier the holder belongs to")
 		_ = cmd.MarkFlagRequired("tenant-id")
+		cmd.Flags().StringVar(&s.domain, "domain", transport.DomainUnseal, "Quorum domain: unseal or recovery")
 	},
 	holderDatabase: func(s *holderScope, cmd *cobra.Command) {
 		cmd.Flags().StringVar(&s.value, "database", "", "Database whose barrier the holder belongs to")
@@ -283,7 +315,7 @@ var holderTargets = map[holderKind]func(cl *sdk.Client, value string) (holderTar
 		return systemHolders{cl: cl, domain: domain}, nil
 	},
 	holderTenant: func(cl *sdk.Client, tenantID string) (holderTarget, error) {
-		return tenantHolders{cl: cl, tenantID: tenantID}, nil
+		return newTenantHolders(cl, tenantID, transport.DomainUnseal)
 	},
 	holderDatabase: func(cl *sdk.Client, database string) (holderTarget, error) {
 		return databaseHolders{cl: cl, database: database}, nil
@@ -297,7 +329,23 @@ func (s *holderScope) bind(cmd *cobra.Command) {
 
 // target resolves the selected holderTarget.
 func (s *holderScope) target() (holderTarget, error) {
+	if s.kind == holderTenant {
+		return newTenantHolders(client, s.value, s.domain)
+	}
 	return holderTargets[s.kind](client, s.value)
+}
+
+// newTenantHolders is the tenant holder target in domain; an empty domain
+// is the unseal domain.
+func newTenantHolders(cl *sdk.Client, tenantID, domain string) (holderTarget, error) {
+	switch domain {
+	case "", transport.DomainUnseal:
+		return tenantHolders{cl: cl, tenantID: tenantID, domain: transport.DomainUnseal}, nil
+	case transport.DomainRecovery:
+		return tenantHolders{cl: cl, tenantID: tenantID, domain: domain}, nil
+	default:
+		return nil, &InvalidArgError{Arg: "--domain", Reason: "must be unseal or recovery"}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -997,7 +1045,114 @@ func newTenantBarrierHolderCmds() []*cobra.Command {
 		newHolderOfficerCmd("barrier-officer", "Manage a tenant barrier's share holders", holderTenant),
 		newHolderQuorumCmd("barrier-quorum", holderTenant),
 		newHolderRekeyCmd("barrier-rekey", holderTenant),
+		newTenantBarrierCmd(),
 	}
+}
+
+// newTenantBarrierCmd is `qrdb tenant barrier`, the tenant barrier's
+// recovery domain.
+func newTenantBarrierCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "barrier",
+		Short: "Tenant barrier recovery",
+	}
+	recovery := &cobra.Command{
+		Use:   "recovery",
+		Short: "Tenant barrier recovery key",
+		Long: `Generate and use a tenant barrier's recovery key.
+
+The recovery key is split to the holders enrolled in the tenant's recovery
+domain ('tenant barrier-officer register --domain recovery'). The tenant root
+key is wrapped only under the recovery domain's own key, never under the
+operator's or the system barrier's. Recovery is a quorum of those holders,
+each submitting its share with 'tenant barrier recovery recover'.`,
+	}
+	recovery.AddCommand(newTenantBarrierRecoveryGenerateCmd(), newTenantBarrierRecoverCmd())
+	cmd.AddCommand(recovery)
+	return cmd
+}
+
+// newTenantBarrierRecoveryGenerateCmd is `qrdb tenant barrier recovery
+// generate`, the tenant counterpart of `qrdb barrier recovery generate`.
+func newTenantBarrierRecoveryGenerateCmd() *cobra.Command {
+	var (
+		tenantID  string
+		threshold int
+		policy    string
+	)
+	cmd := &cobra.Command{
+		Use:   "generate",
+		Short: "Generate a tenant barrier's M-of-N recovery key",
+		Long: `Generate the tenant barrier's recovery key.
+
+It is split --threshold-of-N to the N holders enrolled in the tenant's
+recovery domain, each of whom claims a sealed envelope with
+'tenant barrier-officer claim --domain recovery'. The barrier must be
+unsealed.
+
+Example:
+  qrdb tenant barrier recovery generate --tenant-id acme --threshold 2`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if threshold < 2 {
+				return &InvalidArgError{Arg: "--threshold", Reason: "must be >= 2"}
+			}
+			resp, err := client.Tenants().TenantBarrierRecoveryGenerate(cmd.Context(), &transport.TenantRecoveryGenerateRequest{
+				TenantID: tenantID, Threshold: threshold, Policy: policy,
+			})
+			if err != nil {
+				return err
+			}
+			return renderRecoveryKeys(resp)
+		},
+	}
+	cmd.Flags().StringVar(&tenantID, "tenant-id", "", "Tenant whose barrier the recovery key is for")
+	cmd.Flags().IntVar(&threshold, "threshold", 0, "Minimum keys required for recovery (M)")
+	cmd.Flags().StringVar(&policy, "policy", "", "Factor policy: designated (default) or any-enrolled")
+	_ = cmd.MarkFlagRequired("tenant-id")
+	_ = cmd.MarkFlagRequired("threshold")
+	return cmd
+}
+
+// newTenantBarrierRecoverCmd is `qrdb tenant barrier recovery recover`: a
+// recovery holder submits its share to the tenant's OpRecover quorum
+// through TenantBarrierQuorumSubmit.
+func newTenantBarrierRecoverCmd() *cobra.Command {
+	var tenantID string
+	f := &quorumSubmitFlags{op: transport.OpRecover}
+	cmd := &cobra.Command{
+		Use:   "recover",
+		Short: "Submit a recovery holder's share to the tenant's recover quorum",
+		Long: `Open the recovery holder's envelope and submit its share to the tenant
+barrier's recover quorum. The barrier opens with the recovery key once
+--threshold holders have submitted.
+
+With --key and no --challenge-id the CLI answers the mtls factor itself. For
+any other factor, run 'tenant barrier-quorum begin --op recover', answer the
+challenge with the factor's own tool, and pass --challenge-id, --factor and
+--response-file.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			target, err := newTenantHolders(client, tenantID, transport.DomainRecovery)
+			if err != nil {
+				return err
+			}
+			return runQuorumSubmit(cmd.Context(), target, f)
+		},
+	}
+	cmd.Flags().StringVar(&tenantID, "tenant-id", "", "Tenant whose barrier is recovered")
+	cmd.Flags().StringVar(&f.username, "username", "", "Recovery holder username")
+	cmd.Flags().StringVar(&f.envelope, "envelope", "", "The holder's claimed recovery envelope file")
+	cmd.Flags().StringVar(&f.keyFile, "key", "", "PEM private key of the holder's certificate")
+	cmd.Flags().StringVar(&f.encKeyFile, "encryption-key-file", "", "Raw private key of a separately enrolled envelope key")
+	cmd.Flags().StringVar(&f.challengeID, "challenge-id", "", "Challenge answered outside this CLI")
+	cmd.Flags().StringVar(&f.factor, "factor", "", "Factor that answered --challenge-id")
+	cmd.Flags().StringVar(&f.responseFile, "response-file", "", "Raw factor response to --challenge-id")
+	cmd.Flags().StringVar(&f.metadata, "response-metadata", "", "JSON object of factor response metadata")
+	for _, name := range []string{"tenant-id", "username", "envelope"} {
+		_ = cmd.MarkFlagRequired(name)
+	}
+	return cmd
 }
 
 // newDatabaseBarrierHolderCmds returns the database-scoped holder verbs: the

@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sort"
@@ -115,6 +116,11 @@ type BackupOptions struct {
 
 	Metadata map[string]string
 	ShardIDs []uint64
+
+	// Tenants and Databases select standalone units by name. Refused on a
+	// raft node, as ShardIDs is on a standalone one.
+	Tenants   []string
+	Databases []string
 }
 
 // BackupInfo contains metadata about a backup.
@@ -209,6 +215,48 @@ type backupManifest struct {
 	BackupID      string                `json:"backup_id"`
 	Destination   string                `json:"destination"`
 	Shards        []backupManifestShard `json:"shards"` // sorted by ShardID
+
+	// RunMode is the mode the backup was taken in; a restore refuses the
+	// other mode with *BackupRunModeMismatchError.
+	RunMode BackupRunMode `json:"run_mode,omitempty"`
+	// Units is a standalone backup's unit set, each naming the artifact
+	// (Shards entry) that holds it. Empty for a raft backup.
+	Units []backupManifestUnit `json:"units,omitempty"`
+	// Tenants is a raft backup's carried tenant keyrings
+	// (WithRaftTenantKeyrings), authenticated with the manifest. Empty for
+	// a standalone backup, whose units carry their own.
+	Tenants []RaftTenantKeyring `json:"tenants,omitempty"`
+	// AuditOffset is the audit trail byte offset at the fence point.
+	AuditOffset int64 `json:"audit_offset,omitempty"`
+}
+
+// backupManifestUnit is one unit of a standalone backup. Artifact is the
+// storage index of its sealed bytes, never an address a caller uses.
+// WrappedDEK is set for a tenant unit, sealed under its own DEK; the system
+// and audit units are sealed under the backup's DEK.
+type backupManifestUnit struct {
+	Kind      BackupUnitKind `json:"kind"`
+	TenantID  string         `json:"tenant_id,omitempty"`
+	Databases []string       `json:"databases,omitempty"`
+	// SharedStore is BackupUnit.SharedStore: the tenant unit's databases
+	// were captured from the node's shared system store.
+	SharedStore bool   `json:"shared_store,omitempty"`
+	Artifact    uint64 `json:"artifact"`
+	Digest      string `json:"digest"`
+	WrappedDEK  []byte `json:"wrapped_dek,omitempty"`
+	// KeyHolder is UnitKeyHolderTenant when WrappedDEK is wrapped by the
+	// tenant's own barrier key (a strict-isolation tenant, DS-11434), empty
+	// when the operator's keywrap key wraps it. KeyID then names the
+	// tenant key (its sealing strategy), never key material.
+	KeyHolder string `json:"key_holder,omitempty"`
+	KeyID     string `json:"key_id,omitempty"`
+	// Keyring is the tenant barrier's sealed root-key blob for a unit whose
+	// tenant's own key material seals its barrier (a self-managed tenant,
+	// ruling 1888); KeyHolder is then UnitKeyHolderTenant. It sits inside
+	// the sealed manifest, so it is authenticated with the unit's entry,
+	// and stays sealed under the tenant's key: the operator key opens the
+	// manifest, never the keyring. Empty for any other unit.
+	Keyring []byte `json:"keyring,omitempty"`
 }
 
 // manifestAlgorithm is the sole algorithm backupManifest.Algorithm ever
@@ -217,10 +265,38 @@ type backupManifest struct {
 const manifestAlgorithm = "aes-256-gcm"
 
 // RestoreOptions contains parameters for restoring a backup.
+// RestorePart names the part of a standalone backup a restore imports.
+type RestorePart int
+
+const (
+	// RestorePartAll restores the audit trail (on a full restore) and every
+	// selected unit.
+	RestorePartAll RestorePart = iota
+	// RestorePartAudit restores only the audit trail prefix.
+	RestorePartAudit
+	// RestorePartSystem restores only the system unit.
+	RestorePartSystem
+	// RestorePartTenants restores only the tenant units.
+	RestorePartTenants
+)
+
 type RestoreOptions struct {
 	BackupID      string
 	TargetShards  []uint64
 	ValidateFirst bool
+
+	// Tenants and Databases select the standalone units a selective
+	// restore imports. Refused on a raft node, as TargetShards is on a
+	// standalone one.
+	Tenants   []string
+	Databases []string
+
+	// Part limits a standalone restore to one part of the backup, for a
+	// boot restore that imports each part at its own point of the boot:
+	// the audit trail before the trail opens, the system unit once the
+	// node is unsealed, the tenant units once the tenant hosts exist.
+	// RestorePartAll (the zero value) restores everything selected.
+	Part RestorePart
 
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
@@ -372,10 +448,16 @@ type backupEntry struct {
 // for shard data access and an in-memory backup registry.
 type BackupService struct {
 	provider ShardSnapshotProvider
-	sink     BackupSink
-	mu       sync.RWMutex
-	backups  map[string]*backupEntry
-	idGen    func() string
+	// units is set on a standalone node (WithStandaloneUnits); the
+	// service then captures and restores units, never shards.
+	units StandaloneUnitProvider
+	// raftKeyrings is the raft backup's tenant keyring source
+	// (WithRaftTenantKeyrings); nil carries none.
+	raftKeyrings RaftTenantKeyringSource
+	sink         BackupSink
+	mu           sync.RWMutex
+	backups      map[string]*backupEntry
+	idGen        func() string
 
 	// keyWrap resolves the keywrap.Provider a backup's KeyProviderID names.
 	// Defaults to keywrap.NewDefaultRegistry() (pre-populated with
@@ -455,6 +537,15 @@ func WithIDGenerator(gen func() string) BackupServiceOption {
 func WithBackupSink(sink BackupSink) BackupServiceOption {
 	return func(s *BackupService) {
 		s.sink = sink
+	}
+}
+
+// WithStandaloneUnits makes the service a standalone node's backup service:
+// it captures and restores the provider's units (system store, tenant
+// stores, audit trail) instead of shards.
+func WithStandaloneUnits(units StandaloneUnitProvider) BackupServiceOption {
+	return func(s *BackupService) {
+		s.units = units
 	}
 }
 
@@ -1018,6 +1109,16 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 		return nil, &BackupInvalidCompressionError{Compression: string(compression)}
 	}
 
+	if s.units != nil {
+		return s.createStandaloneBackup(ctx, opts, compression)
+	}
+	if len(opts.Tenants) > 0 {
+		return nil, &BackupAddressingModeError{Field: "tenants", Mode: BackupRunModeRaft}
+	}
+	if len(opts.Databases) > 0 {
+		return nil, &BackupAddressingModeError{Field: "databases", Mode: BackupRunModeRaft}
+	}
+
 	// A caller that names neither an encryption choice nor a key gets
 	// refused, not a silently-minted key and not silent plaintext: the
 	// default below is EncryptionAES256, so the very next check (missing
@@ -1167,6 +1268,18 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			BackupID:      id,
 			Destination:   opts.Destination,
 			Shards:        buildManifestShards(shardIDs, shardData),
+			RunMode:       BackupRunModeRaft,
+		}
+		if s.raftKeyrings != nil {
+			tenants, krErr := s.raftKeyrings.RaftTenantKeyrings(ctx)
+			if krErr != nil {
+				info.Status = BackupStatusFailed
+				info.ErrorMessage = krErr.Error()
+				info.Duration = time.Since(start)
+				s.storeBackup(id, &backupEntry{info: info})
+				return &info, &BackupCreateError{Err: krErr}
+			}
+			manifest.Tenants = tenants
 		}
 		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion)
 		sealedManifest, sealErr := sealManifest(envSetup.gcm, manifest, manifestAAD)
@@ -1488,6 +1601,16 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		return nil, &BackupEmptyIDError{}
 	}
 
+	if s.units != nil {
+		return s.restoreStandaloneBackup(ctx, opts)
+	}
+	if len(opts.Tenants) > 0 {
+		return nil, &BackupAddressingModeError{Field: "tenants", Mode: BackupRunModeRaft}
+	}
+	if len(opts.Databases) > 0 {
+		return nil, &BackupAddressingModeError{Field: "databases", Mode: BackupRunModeRaft}
+	}
+
 	entry, err := s.loadEntry(ctx, opts.BackupID)
 	if err != nil {
 		return nil, err
@@ -1568,6 +1691,9 @@ func (s *BackupService) RestoreBackup(ctx context.Context, opts RestoreOptions) 
 		gcm, manifest, err = s.resolveManifest(ctx, entry, opts.DecryptionKeyRef)
 		if err != nil {
 			return nil, err
+		}
+		if manifest.RunMode != BackupRunModeRaft {
+			return nil, &BackupRunModeMismatchError{BackupID: opts.BackupID, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
 		}
 		digests = manifestDigests(manifest)
 	}
@@ -1762,6 +1888,12 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 	if err != nil {
 		return nil, err
 	}
+	// The offline restore bootstraps Raft shards: a standalone backup has no
+	// shard to give it, so refuse it as RestoreBackup does, before any
+	// artifact is returned. (Only a raft node stores a plaintext backup.)
+	if manifest.RunMode != BackupRunModeRaft {
+		return nil, &BackupRunModeMismatchError{BackupID: id, BackupMode: manifest.RunMode, NodeMode: BackupRunModeRaft}
+	}
 	plaintext, err := s.verifyAndDecryptShard(entry, manifestDigests(manifest), gcm, shardID)
 	if err != nil {
 		return nil, err
@@ -1772,6 +1904,15 @@ func (s *BackupService) DecryptBackupShard(ctx context.Context, id string, shard
 // VerifyBackup verifies the integrity of a backup by recomputing the
 // checksum and comparing it to the stored value.
 func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyResult, error) {
+	return s.VerifyBackupWithKeyRef(ctx, id, "")
+}
+
+// VerifyBackupWithKeyRef verifies a backup like VerifyBackup, opening a
+// standalone manifest with keyRef in place of the key reference the backup
+// records when keyRef is not empty. A restore that names a decryption key
+// reference verifies under that same reference, so a recovery node that holds
+// the backup key under another name can verify what it is about to restore.
+func (s *BackupService) VerifyBackupWithKeyRef(ctx context.Context, id, keyRef string) (*VerifyResult, error) {
 	if id == "" {
 		return nil, &BackupEmptyIDError{}
 	}
@@ -1781,7 +1922,43 @@ func (s *BackupService) VerifyBackup(ctx context.Context, id string) (*VerifyRes
 		return nil, err
 	}
 
-	return s.verifyEntry(entry)
+	result, err := s.verifyEntry(entry)
+	if err != nil {
+		return nil, err
+	}
+	if s.units != nil && entry.envelope != nil {
+		s.verifyStandaloneManifest(ctx, entry, result, keyRef)
+	}
+	return result, nil
+}
+
+// verifyStandaloneManifest authenticates a standalone backup's envelope
+// and sealed manifest, which the stored checksum does not cover: it
+// opens the manifest under the backup's DEK and checks every unit's
+// recorded digest against its stored artifact. A failure marks result
+// invalid with the reason, as a checksum mismatch does.
+func (s *BackupService) verifyStandaloneManifest(ctx context.Context, entry *backupEntry, result *VerifyResult, keyRef string) {
+	_, manifest, err := s.resolveManifest(ctx, entry, keyRef)
+	if err != nil {
+		result.Valid = false
+		result.Errors = append(result.Errors, "manifest: "+err.Error())
+		return
+	}
+	if manifest.RunMode != BackupRunModeStandalone {
+		return
+	}
+	for _, mu := range manifest.Units {
+		stored, ok := entry.shards[mu.Artifact]
+		if !ok {
+			result.Valid = false
+			result.Errors = append(result.Errors, (&BackupShardNotFoundError{BackupID: entry.info.ID, ShardID: mu.Artifact}).Error())
+			continue
+		}
+		if actual := shardDigest(stored); actual != mu.Digest {
+			result.Valid = false
+			result.Errors = append(result.Errors, fmt.Sprintf("unit %d digest mismatch: expected %s, got %s", mu.Artifact, mu.Digest, actual))
+		}
+	}
 }
 
 // verifyEntry performs the actual checksum verification on a backup entry.
@@ -1814,8 +1991,17 @@ func (s *BackupService) verifyEntry(entry *backupEntry) (*VerifyResult, error) {
 		errs = append(errs, "backup status is failed: "+entry.info.ErrorMessage)
 	}
 
+	// An encrypted backup whose envelope is gone has no authenticated
+	// manifest: the artifact checksum alone proves nothing, and a restore
+	// would refuse it, so verify refuses it too.
+	consistent := true
+	if err := checkEncryptionConsistency(entry); err != nil {
+		consistent = false
+		errs = append(errs, "envelope: "+err.Error())
+	}
+
 	return &VerifyResult{
-		Valid:            checksumMatch && entry.info.Status == BackupStatusComplete,
+		Valid:            consistent && checksumMatch && entry.info.Status == BackupStatusComplete,
 		ChecksumMatch:    checksumMatch,
 		ExpectedChecksum: entry.info.Checksum,
 		ActualChecksum:   actualChecksum,
