@@ -57,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
@@ -604,6 +605,10 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
+	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
+	hostRoleSeeder *BuiltInRoleSeeder
+
 	// Core data-plane services.
 	KV          service.KVServicer
 	Admin       service.AdminServicer
@@ -709,6 +714,11 @@ type Node struct {
 	// PendingAdmins holds the first admins of tenants whose identity records
 	// are behind their own not-yet-initialized barrier (pkg/tenantadmin).
 	PendingAdmins tenantadmin.Store
+
+	// adminCompletion is the hook that writes a tenant's pending first admin
+	// (completePendingTenantAdmin), kept for CompletePendingTenantAdminOnce.
+	// Nil until the tenant service is built.
+	adminCompletion tenant.BarrierReadyHook
 
 	// PendingSOs holds the security officers of those same tenants, named at
 	// tenant create, until their barrier is up (the __sys:pending-so record).
@@ -910,6 +920,18 @@ func (n *Node) Stop(_ context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// StopWork cancels what the node runs on its own behalf -- the tenant admin
+// completions and the barrier-init watcher -- and waits for it to return.
+// Shutdown calls it before it closes the Raft hosts, so none of that work
+// goes on retrying reads and writes against a host that is closing; Stop
+// calls it again, which is a no-op. The work it cancels is retried state,
+// not durability: a pending admin record is completed at the tenant's next
+// barrier unseal or status read, and an init statement is delivered by the
+// next start's watcher.
+func (n *Node) StopWork() {
+	n.work.stop()
 }
 
 // BuildServices constructs all service-layer objects from the provided
@@ -1147,6 +1169,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		tenantEnc := NewNodeObjstoreTenantEncryptor(infra.DataDir,
 			func() *Node { return n }, func() *seal.BarrierRegistry { return registry })
 		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
+			database.WithSealedNode(infra.SealBarrier != nil), database.WithBackendFactory(objstoredb.NewBackendFactory()),
 			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
 				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })
@@ -2269,7 +2292,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		tenantOpts := buildTenantServiceOpts(infra)
 		// A tenant onboarded before its barrier existed gets its first admin's
 		// account as soon as the barrier is usable.
-		tenantOpts = append(tenantOpts, tenant.WithBarrierReadyHook(n.completePendingTenantAdmin(log)))
+		n.adminCompletion = n.completePendingTenantAdmin(log)
+		tenantOpts = append(tenantOpts, tenant.WithBarrierReadyHook(n.adminCompletion))
 		if n.Ceremony != nil {
 			if coreSvc, ok := service.CeremonyServiceCore(n.Ceremony); ok {
 				tenantOpts = append(tenantOpts, tenant.WithTenantHolderDeps(coreSvc.HolderDeps()))
@@ -2289,6 +2313,9 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// tenant's own `roles list` can never see. See tenant.RoleSeeder's
 		// doc comment.
 		tenantOpts = append(tenantOpts, tenant.WithRoleSeeder(roleSeederAdapter{shared: authStore}))
+		// The in-process host's seeder (ruling 1957) writes through the
+		// same shared store, so its reconciles match first-boot seeding.
+		n.hostRoleSeeder = &BuiltInRoleSeeder{shared: authStore, audit: infra.AuditLogger}
 		// Every node serving an isolated tenant initializes its own key from
 		// the owner's signed epoch-1 init statement (startBarrierInitWatcher,
 		// startLocalBarrierInitWatcher), so an isolated tenant is admitted, and

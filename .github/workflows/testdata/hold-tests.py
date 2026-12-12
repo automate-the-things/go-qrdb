@@ -304,7 +304,7 @@ def main():
         return r.returncode, r.stdout + r.stderr
 
     def run_gate(results, guard_v, pull):
-        body = re.sub(r"\$\{\{ needs\.([a-z-]+)\.result \}\}", lambda m: results.get(m.group(1), "skipped"), gate)
+        body = re.sub(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}", lambda m: results.get(m.group(1), "skipped"), gate)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DRAFT": "false", "FULL_TIER": "false",
                "NIGHTLY": "false", "SCHEDULE": "false", "SCHEDULE_GUARD": guard_v, "PROOF": "",
                "DOCS_ONLY": "false", "LINT_GATES_SEL": "true", "PULL": pull,

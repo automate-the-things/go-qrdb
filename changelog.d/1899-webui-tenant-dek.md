@@ -1,0 +1,3 @@
+Added:
+
+- **The web UI and desktop app manage the tenant DEK keyring (#1899).** Tenant keys (`#/keys/tenant`, under Keys and seal) shows each key version as current, active or retired, rotates in a new version, rewraps a ciphertext under the current one and retires an old version after a confirm; the TypeScript SDK gains `client.dek` (status, rotate, retire, rewrap) over REST and the desktop `TenantBinding`. The desktop's embedded server wraps tenant DEK versions under the built-in software key-wrap provider, its key files in `dek-keys` under the profile's data directory (`EmbeddedConfig.dekKeyDir`), and Tenant keys is hidden from a caller refused `dek:status`. A failed Refresh shows its error and clears the keyring last read rather than leaving it on screen as current.

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Build stage: the QRDB binary with etcd and the benchmark test binary.
-FROM golang:1.27.4-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 
 WORKDIR /src
 COPY . .
