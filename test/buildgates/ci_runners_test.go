@@ -168,9 +168,10 @@ var ruling862Jobs = []string{"coverage-merge", "test-clusterproof", "coverage-ft
 const releaseLabel = "release"
 
 // hostWipeStep matches a step that frees a hosted runner's disk: a sudo rm
-// of the preinstalled SDKs, or a docker prune that would delete the images
+// of the preinstalled SDKs, scripts/ci-free-disk.sh (ci-template v1.86.0,
+// which deletes them), or a docker prune that would delete the images
 // other jobs on a shared self-hosted runner hold.
-var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bdocker\s+(image\s+|system\s+|container\s+|builder\s+)?prune\b`)
+var hostWipeStep = regexp.MustCompile(`\bsudo\s+rm\b|\bci-free-disk\.sh\s+start\b|\bdocker\s+(image\s+|system\s+|container\s+|builder\s+)?prune\b`)
 
 // giteaOnlyJobs speak the Gitea API (its issue queue, its merge endpoint) and
 // so do not run on github.com: the server_url guard is what keeps them off.

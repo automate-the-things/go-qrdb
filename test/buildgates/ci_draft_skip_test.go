@@ -71,6 +71,15 @@ func TestCIDraftSkip_EveryJobButGateSkipsOnDraft(t *testing.T) {
 			}
 			continue
 		}
+		if want, ok := outsideGate[name]; ok && (name == queueSweepJob || name == affectedAuditJob) {
+			// ci-template v1.86.0: the queue sweep runs on merge_group alone
+			// and the audit on the schedule alone, so no pull_request run,
+			// draft or not, runs either. ci_tiers_test.go pins both if:s.
+			if job.If != want || strings.Contains(job.If, "pull_request") {
+				t.Errorf("job %s: if: %q; want %q, never a pull_request run (ruling 214)", name, job.If, want)
+			}
+			continue
+		}
 		if name == failureIssueJob {
 			// ci-template v1.81: failure-issue runs only on a schedule run
 			// (the handbook template's if: carries no draft clause), so a

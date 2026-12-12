@@ -358,7 +358,9 @@ check(rc == 0 and not builds(log), "T6 a handed-over integration image loads and
 gate = job_block("ci-gate")
 gneeds = [n.strip() for n in re.search(r"\n    needs: \[([^\]]*)\]", gate).group(1).split(",")]
 # CUSTOMIZE (go-qrdb): deps-bump-dispatch is a schedule-only dispatcher.
-want = [j for j in jobs() if j not in ("ci-gate", "failure-issue", "deps-bump-dispatch")]
+# v1.86.0: queue-sweep (merge_group API calls) and affected-audit (the
+# nightly audit judges the day, not this run) are outside CI Gate.
+want = [j for j in jobs() if j not in ("ci-gate", "failure-issue", "deps-bump-dispatch", "queue-sweep", "affected-audit")]
 check(sorted(gneeds) == sorted(want), f"T7 CI Gate needs every job: {sorted(set(want) ^ set(gneeds))}")
 for n in gneeds:
     v = "RESULT_" + n.upper().replace("-", "_")
