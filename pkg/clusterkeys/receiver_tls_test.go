@@ -77,7 +77,13 @@ func TestHandler_RealTLS_AuthOff_NodeCertPasses(t *testing.T) {
 		t.Fatalf("marshal envelope: %v", err)
 	}
 	nodeClient := f.nodeClient(t, keydelivery.Protocols, false)
-	resp, err = nodeClient.Post(f.srv.URL+"/v1/cluster/keydelivery", "application/json", bytes.NewReader(raw))
+	req, err := http.NewRequest(http.MethodPost, f.srv.URL+"/v1/cluster/keydelivery", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(keydelivery.HeaderWireVersions, keydelivery.HeaderValue())
+	resp, err = nodeClient.Do(req)
 	if err != nil {
 		t.Fatalf("POST with node certificate: %v", err)
 	}
@@ -116,6 +122,7 @@ func newRealTLSFixture(t *testing.T) *realTLSFixture {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/cluster/keydelivery", recv.Handler())
+	mux.HandleFunc("/v1/cluster/nodekey", recv.NodeKeyHandler())
 	srv := httptest.NewUnstartedServer(mux)
 	srv.TLS = &tls.Config{
 		MinVersion: tls.VersionTLS13,
