@@ -325,6 +325,9 @@ func (s *Server) checkPreboundSockets() error {
 	if !s.config.Protocols.REST && (s.opts.restListener != nil || s.opts.restPacketConn != nil) {
 		return &PreboundSocketError{Protocol: "rest", Reason: "the REST protocol is disabled"}
 	}
+	if !s.config.Protocols.HTTP3Enabled() && s.opts.restPacketConn != nil {
+		return &PreboundSocketError{Protocol: "http3", Reason: "HTTP/3 is disabled (protocols.http3)"}
+	}
 	if !s.config.Protocols.GRPC && s.opts.grpcListener != nil {
 		return &PreboundSocketError{Protocol: "grpc", Reason: "the gRPC protocol is disabled"}
 	}

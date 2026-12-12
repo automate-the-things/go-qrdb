@@ -148,6 +148,11 @@ The typed errors behind each row are listed in
 [engineering.md](engineering.md#error-semantics). The embedded transport
 returns them as is.
 
+A node with no volume service (no volume-pool allocator, for example a
+daemon started without `storage.volume_pools`) does not register the REST
+volume-pool routes, nor `GET`/`DELETE /v1/tenants/{tenant}/volume-move`: they
+answer `404`, like every other service the node does not run.
+
 ## Versioning
 
 All routes are `v1`. Field numbers 5 and 8 are `reserved`, so an old client's

@@ -78,13 +78,13 @@ func newMockCache() *mockCache {
 	return &mockCache{store: make(map[string][]float32)}
 }
 
-func (c *mockCache) Get(model, text string) ([]float32, bool) {
-	v, ok := c.store[model+"\x00"+text]
+func (c *mockCache) Get(tenantID, model, text string) ([]float32, bool) {
+	v, ok := c.store[tenantID+"\x00"+model+"\x00"+text]
 	return v, ok
 }
 
-func (c *mockCache) Put(model, text string, embedding []float32) {
-	c.store[model+"\x00"+text] = embedding
+func (c *mockCache) Put(tenantID, model, text string, embedding []float32) {
+	c.store[tenantID+"\x00"+model+"\x00"+text] = embedding
 }
 
 // ---------------------------------------------------------------------------

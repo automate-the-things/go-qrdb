@@ -59,6 +59,20 @@
     }
   }
 
+  /**
+   * Re-reads the database after a seal or unseal attempt, without the
+   * skeleton, so the Database info status agrees with the seal section.
+   */
+  async function refresh(): Promise<void> {
+    try {
+      const next = await client.database.get(databaseName);
+      db = next;
+      updateDatabase(next);
+    } catch (err: unknown) {
+      showToast("error", errMessage(err, "Failed to reload database"));
+    }
+  }
+
   async function drop(): Promise<void> {
     if (dropping) return;
     dropping = true;
@@ -141,7 +155,7 @@
         </div>
         <div>
           <dt class="text-xs text-lichen">Status</dt>
-          <dd><StatusDot tone={STATUS_TONES[db.status] ?? "info"} label={db.status} /></dd>
+          <dd data-testid="db-info-status"><StatusDot tone={STATUS_TONES[db.status] ?? "info"} label={db.status} /></dd>
         </div>
         {#if db.dataDir}
           <div>
@@ -165,7 +179,7 @@
     </section>
 
     {#if db.barrier?.enabled}
-      <DatabaseSealControls {client} database={db.name} mode={db.barrier.mode ?? ""} />
+      <DatabaseSealControls {client} database={db.name} mode={db.barrier.mode ?? ""} onchange={refresh} />
     {/if}
 
     {#if db.barrier?.enabled && db.barrier.mode === "shamir"}

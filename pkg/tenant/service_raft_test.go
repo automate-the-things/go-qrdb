@@ -62,7 +62,7 @@ func TestCreateTenant_Raft_AllocatesDataRootAndBarrier(t *testing.T) {
 	// while the system barrier is sealed; this test is about the tenant's own
 	// (self-managed, left sealed) barrier, not the system barrier's state.
 
-	info, err := svc.CreateTenant(ctx, "rtenant", "Raft Tenant", IsolationRaft)
+	info, err := svc.CreateTenant(ctx, "rtenant", "Raft Tenant", IsolationRaft, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(raft): %v", err)
 	}
@@ -101,7 +101,7 @@ func TestCreateTenant_Raft_DeniedWithoutEntitlement(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	_, err = svc.CreateTenant(context.Background(), "denied", "Denied", IsolationRaft)
+	_, err = svc.CreateTenant(context.Background(), "denied", "Denied", IsolationRaft, testFirstAdmin())
 	if err == nil {
 		t.Fatal("CreateTenant(raft) without entitlement must fail")
 	}
@@ -132,7 +132,7 @@ func TestCreateTenant_Raft_PoolMissingFromCatalogIsRefused(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	_, err = svc.CreateTenant(ctx, "nopool", "No Pool", IsolationRaft)
+	_, err = svc.CreateTenant(ctx, "nopool", "No Pool", IsolationRaft, testFirstAdmin())
 	var reserveErr *VolumePoolReserveError
 	if !errors.As(err, &reserveErr) || reserveErr.Pool != "unregistered" {
 		t.Fatalf("CreateTenant = %v; want *VolumePoolReserveError for pool unregistered", err)
@@ -163,7 +163,7 @@ func TestCreateTenant_Raft_NoEntitledPoolIsRefused(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	_, err = svc.CreateTenant(context.Background(), "unentitled", "Unentitled", IsolationRaft)
+	_, err = svc.CreateTenant(context.Background(), "unentitled", "Unentitled", IsolationRaft, testFirstAdmin())
 	var entErr *quota.EntitlementError
 	if !errors.As(err, &entErr) || entErr.Feature != "volume_pool:<none>" {
 		t.Fatalf("CreateTenant = %v; want *quota.EntitlementError naming volume_pool:<none>", err)
@@ -192,7 +192,7 @@ func TestCreateTenant_Raft_SystemManaged_AutoUnsealed(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	info, err := svc.CreateTenant(context.Background(), "rauto", "Auto Raft", IsolationRaft, WithBarrierAutoUnseal(true))
+	info, err := svc.CreateTenant(context.Background(), "rauto", "Auto Raft", IsolationRaft, WithBarrierAutoUnseal(true), testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(raft, auto-unseal): %v", err)
 	}
@@ -212,7 +212,7 @@ func TestCreateTenant_Raft_SystemManaged_AutoUnsealed(t *testing.T) {
 // opting into system-managed auto-unseal without the entitlement is rejected.
 func TestCreateTenant_Raft_SystemManaged_DeniedWithoutEntitlement(t *testing.T) {
 	svc, _ := newRaftService(t) // permits raft, but NOT system-managed barrier
-	_, err := svc.CreateTenant(context.Background(), "rnope", "No Auto", IsolationRaft, WithBarrierAutoUnseal(true))
+	_, err := svc.CreateTenant(context.Background(), "rnope", "No Auto", IsolationRaft, WithBarrierAutoUnseal(true), testFirstAdmin())
 	if err == nil {
 		t.Fatal("system-managed raft tenant without entitlement must fail")
 	}
@@ -226,7 +226,7 @@ func TestCreateTenant_Raft_SystemManaged_DeniedWithoutEntitlement(t *testing.T) 
 // prefix-only system tenant cannot use raft isolation.
 func TestCreateTenant_Raft_SystemTenantRejected(t *testing.T) {
 	svc, _ := newRaftService(t)
-	_, err := svc.CreateTenant(context.Background(), tenantid.System, "System", IsolationRaft)
+	_, err := svc.CreateTenant(context.Background(), tenantid.System, "System", IsolationRaft, testFirstAdmin())
 	if err == nil {
 		t.Fatal("expected error creating system tenant with raft isolation, got nil")
 	}

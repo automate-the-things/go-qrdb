@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -604,6 +605,232 @@ func TestEtcd_WatchPut(t *testing.T) {
 	}
 }
 
+// nextWatchResponse returns the next response on ch, failing the test on a
+// timeout, a closed channel or a response carrying an error.
+func nextWatchResponse(t *testing.T, ch clientv3.WatchChan) clientv3.WatchResponse {
+	t.Helper()
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			t.Fatal("watch channel closed")
+		}
+		if err := resp.Err(); err != nil {
+			t.Fatalf("watch error: %v", err)
+		}
+		return resp
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for a watch response")
+	}
+	return clientv3.WatchResponse{}
+}
+
+// watchEventKeys renders events as "PUT key" / "DELETE key" for comparison.
+func watchEventKeys(events []*clientv3.Event) []string {
+	out := make([]string, 0, len(events))
+	for _, ev := range events {
+		out = append(out, fmt.Sprintf("%s %s", ev.Type, ev.Kv.Key))
+	}
+	return out
+}
+
+// TestEtcd_WatchRangePrevKv watches [key, range_end) with prev_kv: keys
+// outside the range are not delivered, and an update and a delete carry the
+// previous value.
+func TestEtcd_WatchRangePrevKv(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if _, err := cli.Put(ctx, "/range/b", "old"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	watchCh := cli.Watch(ctx, "/range/b", clientv3.WithRange("/range/d"), clientv3.WithPrevKV(), clientv3.WithCreatedNotify())
+	if resp := nextWatchResponse(t, watchCh); !resp.Created {
+		t.Fatalf("first response not created: %+v", resp)
+	}
+
+	for _, kv := range [][2]string{{"/range/a", "1"}, {"/range/b", "new"}, {"/range/d", "1"}, {"/range/c", "1"}, {"/range/e", "1"}} {
+		if _, err := cli.Put(ctx, kv[0], kv[1]); err != nil {
+			t.Fatalf("Put %s: %v", kv[0], err)
+		}
+	}
+	if _, err := cli.Delete(ctx, "/range/c"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	var events []*clientv3.Event
+	for len(events) < 3 {
+		events = append(events, nextWatchResponse(t, watchCh).Events...)
+	}
+	want := []string{"PUT /range/b", "PUT /range/c", "DELETE /range/c"}
+	if got := watchEventKeys(events); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("range [/range/b, /range/d) events = %v, want %v", got, want)
+	}
+	if events[0].PrevKv == nil || string(events[0].PrevKv.Value) != "old" {
+		t.Fatalf("update prev_kv = %v, want value old", events[0].PrevKv)
+	}
+	if events[1].PrevKv != nil {
+		t.Fatalf("create prev_kv = %v, want none", events[1].PrevKv)
+	}
+	if events[2].PrevKv == nil || string(events[2].PrevKv.Value) != "1" {
+		t.Fatalf("delete prev_kv = %v, want value 1", events[2].PrevKv)
+	}
+}
+
+// TestEtcd_WatchReplayOrder replays from a start revision: every response
+// carries all the events of one revision, in revision order, so a
+// transaction written at one revision arrives in one response, and the
+// watch then carries on live.
+func TestEtcd_WatchReplayOrder(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	before, err := cli.Get(ctx, "/replay/")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	txn, err := cli.Txn(ctx).Then(
+		clientv3.OpPut("/replay/a", "1"),
+		clientv3.OpPut("/replay/b", "1"),
+		clientv3.OpPut("/replay/c", "1"),
+	).Commit()
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	put, err := cli.Put(ctx, "/replay/a", "2")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if txn.Header.Revision <= before.Header.Revision {
+		t.Fatalf("transaction revision %d not past %d", txn.Header.Revision, before.Header.Revision)
+	}
+	startRev := before.Header.Revision + 1
+
+	watchCh := cli.Watch(ctx, "/replay/", clientv3.WithPrefix(), clientv3.WithRev(startRev))
+
+	// Every replayed response carries the events of exactly one revision,
+	// all of them, in ascending revision order: a revision never spans two
+	// responses, so the transaction's puts arrive together when they share
+	// its revision.
+	var (
+		events  []*clientv3.Event
+		lastRev int64
+	)
+	for len(events) < 4 {
+		resp := nextWatchResponse(t, watchCh)
+		if len(resp.Events) == 0 {
+			t.Fatalf("replayed response without events: %+v", resp)
+		}
+		rev := resp.Events[0].Kv.ModRevision
+		if rev <= lastRev {
+			t.Fatalf("revision %d after revision %d: a revision split over responses, or out of order", rev, lastRev)
+		}
+		for _, ev := range resp.Events {
+			if ev.Kv.ModRevision != rev {
+				t.Fatalf("one response carries revisions %d and %d: %v", rev, ev.Kv.ModRevision, watchEventKeys(resp.Events))
+			}
+		}
+		lastRev = rev
+		events = append(events, resp.Events...)
+	}
+	if got, want := watchEventKeys(events), []string{"PUT /replay/a", "PUT /replay/b", "PUT /replay/c", "PUT /replay/a"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("replayed events = %v, want %v", got, want)
+	}
+	if string(events[3].Kv.Value) != "2" || lastRev != put.Header.Revision {
+		t.Fatalf("last replayed event = %s at %d, want value 2 at %d", events[3].Kv.Value, lastRev, put.Header.Revision)
+	}
+
+	if _, err := cli.Put(ctx, "/replay/z", "live"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	live := nextWatchResponse(t, watchCh)
+	if len(live.Events) != 1 || string(live.Events[0].Kv.Key) != "/replay/z" {
+		t.Fatalf("live response = %v, want PUT /replay/z", watchEventKeys(live.Events))
+	}
+}
+
+// TestEtcd_WatchFilters drops puts with the NOPUT filter and deletes with
+// the NODELETE filter.
+func TestEtcd_WatchFilters(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	noPut := cli.Watch(ctx, "/filter/", clientv3.WithPrefix(), clientv3.WithFilterPut(), clientv3.WithCreatedNotify())
+	noDelete := cli.Watch(ctx, "/filter/", clientv3.WithPrefix(), clientv3.WithFilterDelete(), clientv3.WithCreatedNotify())
+	for _, ch := range []clientv3.WatchChan{noPut, noDelete} {
+		if resp := nextWatchResponse(t, ch); !resp.Created {
+			t.Fatalf("first response not created: %+v", resp)
+		}
+	}
+
+	if _, err := cli.Put(ctx, "/filter/k", "v"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := cli.Delete(ctx, "/filter/k"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	// A last put marks the end for the NODELETE watch.
+	if _, err := cli.Put(ctx, "/filter/end", "v"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	if got := watchEventKeys(nextWatchResponse(t, noPut).Events); fmt.Sprint(got) != fmt.Sprint([]string{"DELETE /filter/k"}) {
+		t.Fatalf("NOPUT watch delivered %v, want only the delete", got)
+	}
+	var got []string
+	for len(got) < 2 {
+		got = append(got, watchEventKeys(nextWatchResponse(t, noDelete).Events)...)
+	}
+	if want := []string{"PUT /filter/k", "PUT /filter/end"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("NODELETE watch delivered %v, want %v", got, want)
+	}
+}
+
+// TestEtcd_WatchCompacted cancels a watch whose start revision was
+// compacted away, with the compaction revision, which the client reports as
+// ErrCompacted.
+func TestEtcd_WatchCompacted(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var first, last int64
+	for i := range 4 {
+		resp, err := cli.Put(ctx, "/compacted/k", fmt.Sprintf("v%d", i))
+		if err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if i == 0 {
+			first = resp.Header.Revision
+		}
+		last = resp.Header.Revision
+	}
+	if _, err := cli.Compact(ctx, last); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	select {
+	case resp, ok := <-cli.Watch(ctx, "/compacted/k", clientv3.WithRev(first)):
+		if !ok {
+			t.Fatal("watch channel closed without a response")
+		}
+		if !errors.Is(resp.Err(), rpctypes.ErrCompacted) {
+			t.Fatalf("watch error = %v, want %v", resp.Err(), rpctypes.ErrCompacted)
+		}
+		if !resp.Canceled || resp.CompactRevision < first {
+			t.Fatalf("response canceled=%v compact_revision=%d, want canceled at or above %d", resp.Canceled, resp.CompactRevision, first)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the compacted cancel")
+	}
+}
+
 func TestEtcd_MemberList(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
@@ -636,6 +863,272 @@ func TestEtcd_Status(t *testing.T) {
 		t.Fatal("Status: response header is nil")
 	}
 	t.Logf("Status: revision=%d, raftTerm=%d", resp.Header.Revision, resp.RaftTerm)
+}
+
+// TestEtcd_StatusFields checks Status against a real node with the upstream
+// client: the pinned server version, the database's size, and the serving
+// group's term, applied index and leader, each moving as the group does.
+func TestEtcd_StatusFields(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("https://127.0.0.1:%d", etcdPort)
+
+	before, err := cli.Status(ctx, endpoint)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if before.Version != "3.5.13" {
+		t.Errorf("Version = %q, want %q", before.Version, "3.5.13")
+	}
+	if before.RaftTerm == 0 {
+		t.Error("RaftTerm = 0, want the serving group's current term")
+	}
+	if before.Header.RaftTerm != before.RaftTerm {
+		t.Errorf("Header.RaftTerm = %d, want RaftTerm %d", before.Header.RaftTerm, before.RaftTerm)
+	}
+	if before.Leader == 0 || before.Leader != before.Header.MemberId {
+		t.Errorf("Leader = %d, want this single node's replica %d", before.Leader, before.Header.MemberId)
+	}
+	if before.RaftAppliedIndex == 0 || before.RaftIndex != before.RaftAppliedIndex {
+		t.Errorf("RaftIndex, RaftAppliedIndex = %d, %d, want an equal non-zero applied index", before.RaftIndex, before.RaftAppliedIndex)
+	}
+	if before.IsLearner {
+		t.Error("IsLearner = true on a voting replica")
+	}
+
+	key, value := "status-fields/key", "a value of twenty-four"
+	put, err := cli.Put(ctx, key, value)
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	after, err := cli.Status(ctx, endpoint)
+	if err != nil {
+		t.Fatalf("Status after put: %v", err)
+	}
+	if grew, want := after.DbSize-before.DbSize, int64(len(key)+len(value)); grew != want {
+		t.Errorf("DbSize grew by %d after a put, want %d (%d to %d)", grew, want, before.DbSize, after.DbSize)
+	}
+	if after.DbSizeInUse != after.DbSize {
+		t.Errorf("DbSizeInUse = %d, want DbSize %d", after.DbSizeInUse, after.DbSize)
+	}
+	if after.RaftAppliedIndex <= before.RaftAppliedIndex {
+		t.Errorf("RaftAppliedIndex = %d after a put, want above %d", after.RaftAppliedIndex, before.RaftAppliedIndex)
+	}
+	if after.Header.Revision < put.Header.Revision {
+		t.Errorf("Header.Revision = %d, want at least the put's %d", after.Header.Revision, put.Header.Revision)
+	}
+	if after.RaftTerm != before.RaftTerm || after.Leader != before.Leader {
+		t.Errorf("term, leader = %d, %d after a put, want unchanged %d, %d", after.RaftTerm, after.Leader, before.RaftTerm, before.Leader)
+	}
+}
+
+// TestEtcd_MemberListServingGroup checks that MemberList lists the database's
+// serving group, which on one node is that node's replica alone, and that the
+// member is the one Status names as leader.
+func TestEtcd_MemberListServingGroup(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	list, err := cli.MemberList(ctx)
+	if err != nil {
+		t.Fatalf("MemberList: %v", err)
+	}
+	st, err := cli.Status(ctx, fmt.Sprintf("https://127.0.0.1:%d", etcdPort))
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	// The database is served by the system group, on this single node a
+	// group of one voting member: the node itself.
+	if len(list.Members) != 1 {
+		t.Fatalf("len(Members) = %d, want the serving group's 1 member: %v", len(list.Members), list.Members)
+	}
+	m := list.Members[0]
+	if m.ID != st.Leader || m.ID != list.Header.MemberId {
+		t.Errorf("member ID = %d, want the group's leader %d and the header's member %d", m.ID, st.Leader, list.Header.MemberId)
+	}
+	if len(m.PeerURLs) != 1 || m.PeerURLs[0] == "" {
+		t.Errorf("PeerURLs = %v, want the replica's Raft address", m.PeerURLs)
+	}
+}
+
+// startThreeNodesWithEtcd starts a three-node cluster on the etcd-enabled
+// binary and creates database "etcd-test" with its etcd listener on the
+// returned port. It returns the nodes' admin ports.
+func startThreeNodesWithEtcd(t *testing.T) (adminPorts []int, etcdPort int, ca *testCA) {
+	t.Helper()
+	bin := buildBinaryWithEtcd(t)
+	ca = generateTestCA(t)
+	cfgPath := writeNoneSealConfig(t)
+	ports := allocatePorts(t, 3)
+	adminPorts = allocateTCPPorts(t, 3)
+	grpcPorts := allocateTCPPorts(t, 3)
+	etcdPort = allocateTCPPorts(t, 1)[0]
+	peersFlag := buildPeersFlag(ports)
+	nodeTLS, memberIDs := ca.clusterNodeTLS(t, len(ports))
+	dataDirs := make([]string, 3)
+
+	for i := range 3 {
+		dataDirs[i] = t.TempDir()
+		args := []string{
+			"start",
+			"--config", cfgPath,
+			"--listen", fmt.Sprintf("0.0.0.0:%d", ports[i]),
+			"--raft-address", fmt.Sprintf("127.0.0.1:%d", ports[i]),
+			"--data-dir", dataDirs[i],
+			"--sm", "mvcc",
+			"--discovery", "static",
+			"--peers", peersFlag,
+			"--member-identities", memberIDs,
+			"--shard-id", "1",
+			"--replica-id", fmt.Sprintf("%d", i+1),
+			"--admin-port", fmt.Sprintf("%d", adminPorts[i]),
+			"--grpc-port", fmt.Sprintf("%d", grpcPorts[i]),
+		}
+		args = append(args, nodeTLS[i]...)
+		startNode(t, bin, args, fmt.Sprintf("[etcd-node%d] ", i+1))
+	}
+
+	var sealWg sync.WaitGroup
+	sealWg.Add(3)
+	for i := range 3 {
+		go func(idx int) {
+			defer sealWg.Done()
+			waitForBarrierStatusReachable(t, ca, adminPorts[idx], 90*time.Second)
+			initAndUnsealBarrier(t, ca, adminPorts[idx], "")
+		}(i)
+	}
+	sealWg.Wait()
+	for i, dir := range dataDirs {
+		waitForHealthy(t, dir, 60*time.Second)
+		waitForAdmin(t, ca.Pool, adminPorts[i], 90*time.Second)
+	}
+	leaderPort := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
+	warmupWrite(t, ca, leaderPort, 15*time.Second)
+
+	createDatabaseWithEtcd(t, ca, leaderPort, "etcd-test", etcdPort)
+	waitForEtcdReady(t, ca, etcdPort, 60*time.Second)
+	return adminPorts, etcdPort, ca
+}
+
+// systemGroup is the system Raft group (--shard-id 1). A database of a tenant
+// that is not raft-isolated is a keyspace of the shared store this group
+// replicates, whatever backend it names, so this group serves it.
+const systemGroup = 1
+
+// databaseGroup returns the Raft group that serves the test database, the
+// system group, after checking the node on adminPort holds it.
+func databaseGroup(t *testing.T, client *http.Client, adminPort int) uint64 {
+	t.Helper()
+	nodeStatus, raw := httpStatusRaw(t, client, adminPort)
+	shards, _ := nodeStatus["shards"].([]interface{})
+	for _, s := range shards {
+		shard, ok := s.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if id, _ := shard["shard_id"].(float64); id == systemGroup {
+			return systemGroup
+		}
+	}
+	t.Fatalf("node on admin port %d does not report the system group %d that serves the database: %s", adminPort, systemGroup, raw)
+	return 0
+}
+
+// TestEtcd_StatusLeaderAfterTransfer moves the serving group's leadership to
+// another member and checks that Status reports the new leader in a newer
+// term, as the group itself does, and that MemberList still lists the group.
+func TestEtcd_StatusLeaderAfterTransfer(t *testing.T) {
+	adminPorts, etcdPort, ca := startThreeNodesWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	endpoint := fmt.Sprintf("https://127.0.0.1:%d", etcdPort)
+	httpc := mtlsHTTPClient(t, ca, 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	var before *clientv3.StatusResponse
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		st, err := cli.Status(ctx, endpoint)
+		if err == nil && st.Leader != 0 {
+			before = st
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Status never named a leader: %v, %v", st, err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	list, err := cli.MemberList(ctx)
+	if err != nil {
+		t.Fatalf("MemberList: %v", err)
+	}
+	if len(list.Members) != 3 {
+		t.Fatalf("len(Members) = %d, want the serving group's 3 members", len(list.Members))
+	}
+	var target uint64
+	for _, m := range list.Members {
+		if m.ID != before.Leader {
+			target = m.ID
+			break
+		}
+	}
+	group := databaseGroup(t, httpc, adminPorts[0])
+
+	body, err := json.Marshal(map[string]uint64{"shard_id": group, "replica_id": target})
+	if err != nil {
+		t.Fatalf("marshal transfer request: %v", err)
+	}
+	transferred := false
+	var lastBody string
+	for _, port := range adminPorts {
+		resp, err := httpc.Post(fmt.Sprintf("https://127.0.0.1:%d/membership/transfer-leadership", port), "application/json", bytes.NewReader(body))
+		if err != nil {
+			lastBody = err.Error()
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			transferred = true
+			break
+		}
+		lastBody = fmt.Sprintf("status %d: %s", resp.StatusCode, b)
+	}
+	if !transferred {
+		t.Fatalf("transfer group %d to replica %d: %s", group, target, lastBody)
+	}
+
+	var after *clientv3.StatusResponse
+	deadline = time.Now().Add(60 * time.Second)
+	for {
+		st, err := cli.Status(ctx, endpoint)
+		if err == nil && st.Leader == target {
+			after = st
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Status never named replica %d leader after the transfer: %v, %v", target, st, err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if after.RaftTerm <= before.RaftTerm {
+		t.Errorf("RaftTerm = %d after the transfer, want above %d", after.RaftTerm, before.RaftTerm)
+	}
+	if after.Header.MemberId != before.Header.MemberId {
+		t.Errorf("Header.MemberId = %d, want the serving host's replica %d", after.Header.MemberId, before.Header.MemberId)
+	}
+	again, err := cli.MemberList(ctx)
+	if err != nil {
+		t.Fatalf("MemberList after the transfer: %v", err)
+	}
+	if len(again.Members) != 3 {
+		t.Errorf("len(Members) = %d after the transfer, want 3", len(again.Members))
+	}
 }
 
 func TestEtcd_AuthStatus(t *testing.T) {

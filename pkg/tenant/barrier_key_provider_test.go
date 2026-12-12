@@ -56,7 +56,7 @@ func newKeyProviderService(t *testing.T, tenantID string, provider seal.BarrierK
 	opts = append([]TenantServiceOption{WithBarrierKeyProvider(provider)}, opts...)
 	svc, err := NewTenantService(seal.NewMemoryBackend(), newTestBarrierRegistry(t), testLogger(), opts...)
 	require.NoError(t, err)
-	_, err = svc.CreateTenant(context.Background(), tenantID, tenantID, "")
+	_, err = svc.CreateTenant(context.Background(), tenantID, tenantID, "", testFirstAdmin())
 	require.NoError(t, err)
 	return svc
 }

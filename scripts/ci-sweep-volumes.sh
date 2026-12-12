@@ -54,8 +54,9 @@ if [ "$own" = 1 ] && [ -n "${IT_PROJECT:-}" ]; then
 fi
 
 # The soak job runs each iteration as project "$IT_PROJECT-<i>".
-# Integration legs are named by their feature (integration-features, one
-# feature per job), cluster or standalone; older runs named numbered shards.
+# Integration legs are named by their feature group, each feature of a group
+# under "<leg>-<feature>" (integration-features, #2180), cluster or
+# standalone; older runs named numbered shards.
 stale_re='^(qrdb-ci-[0-9]+-[0-9]+-([0-9]+|[a-z][a-z0-9-]*)_[a-z0-9-]+|go-qrdb-ci-tc-[0-9]+-[0-9]+-mcast)$'
 
 # is_own <name>: the volume belongs to "$IT_PROJECT" or "$IT_PROJECT-<i>".

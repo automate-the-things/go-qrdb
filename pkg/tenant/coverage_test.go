@@ -60,7 +60,7 @@ func TestKVUpdateEntitlements(t *testing.T) {
 		t.Errorf("missing tenant: got %v, want ErrTenantNotFound", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	ents := &quota.Entitlements{
@@ -99,7 +99,7 @@ func TestKVCheckIsolation(t *testing.T) {
 		t.Errorf("missing tenant CheckIsolation: got %v, want ErrTenantNotFound", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Default entitlements allow prefix only.
@@ -138,7 +138,7 @@ func TestKVCheckFeature(t *testing.T) {
 		t.Errorf("missing tenant CheckFeature: got %v, want ErrTenantNotFound", err)
 	}
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{
@@ -174,7 +174,7 @@ func TestWithDefaultQuotas(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -213,7 +213,7 @@ const invalidResource = quota.Resource(999)
 func TestKVQuotaUsage_InvalidResource(t *testing.T) {
 	ctx := context.Background()
 	svc := newKVService(t).(*kvTenantService)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Give the tenant a non-nil Quotas so GetQuotaUsage reaches the dispatch.
@@ -243,7 +243,7 @@ func TestKVQuotaUsage_InvalidResource(t *testing.T) {
 func TestTenantServiceQuotaUsage_InvalidResource(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{}); err != nil {
@@ -291,7 +291,7 @@ func TestTenantServiceQuotaUsage_StorePutFaults(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewTenantService: %v", err)
 			}
-			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix); err != nil {
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
 				t.Fatalf("CreateTenant: %v", err)
 			}
 			svc.store = &failingBackend{inner: store, failPut: true}
@@ -309,7 +309,7 @@ func TestTenantServiceQuotaUsage_StorePutFaults(t *testing.T) {
 func TestCreateTenant_AutoUnsealFeatureDenied(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
-	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithBarrierAutoUnseal(true))
+	_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationBarrier, WithBarrierAutoUnseal(true), testFirstAdmin())
 	var entErr *quota.EntitlementError
 	if !errors.As(err, &entErr) {
 		t.Fatalf("error = %v, want *quota.EntitlementError", err)
@@ -330,7 +330,7 @@ func TestCreateTenant_StorePutRollback(t *testing.T) {
 	}
 	svc.store = &failingBackend{inner: store, failPut: true}
 	ctx := context.Background()
-	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix)
+	_, err = svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
 	var se *StoreError
 	if !errors.As(err, &se) {
 		t.Fatalf("error = %v, want *StoreError", err)
@@ -372,7 +372,7 @@ func TestKVPutFaultBranches(t *testing.T) {
 		t.Fatalf("NewKVTenantService: %v", err)
 	}
 	svc := base.(*kvTenantService)
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "acme", &quota.Quotas{MaxKeys: 5}); err != nil {

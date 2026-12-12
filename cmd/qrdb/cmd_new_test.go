@@ -254,14 +254,18 @@ func (m *mockTransactionService) ExecuteEntity(_ context.Context, _ *service.Tra
 // ---------------------------------------------------------------------------
 
 // mockBatchService implements service.BatchServicer for testing.
-type mockBatchService struct{}
+type mockBatchService struct {
+	// revision is the BatchResponse.Revision every Execute answers; zero
+	// (the default) is what a read-only batch commits at.
+	revision int64
+}
 
 func (m *mockBatchService) Execute(_ context.Context, ops []service.Op) (*service.BatchResponse, error) {
 	responses := make([]service.OpResponse, len(ops))
 	for i := range ops {
 		responses[i] = service.OpResponse{Succeeded: true}
 	}
-	return &service.BatchResponse{Responses: responses}, nil
+	return &service.BatchResponse{Responses: responses, Revision: m.revision}, nil
 }
 
 func (m *mockBatchService) ExecuteWithMode(_ context.Context, ops []service.Op, _ writemode.Mode) (*service.BatchResponse, error) {
@@ -269,7 +273,7 @@ func (m *mockBatchService) ExecuteWithMode(_ context.Context, ops []service.Op, 
 	for i := range ops {
 		responses[i] = service.OpResponse{Succeeded: true}
 	}
-	return &service.BatchResponse{Responses: responses}, nil
+	return &service.BatchResponse{Responses: responses, Revision: m.revision}, nil
 }
 
 func (m *mockBatchService) ExecuteEntity(_ context.Context, _ *service.BatchEntityRequest) (*service.BatchEntityResponse, error) {

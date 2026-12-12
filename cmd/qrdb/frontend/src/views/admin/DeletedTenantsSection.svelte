@@ -26,6 +26,11 @@
   let listError = $state("");
   /** True once a first page has been read: only then may the list say it is empty. */
   let listed = $state(false);
+  /**
+   * True while the last first-page read answered 404/501: the server has no
+   * tenant service, so there is nothing to reconcile and Reconcile is hidden.
+   */
+  let noTenantService = $state(false);
 
   let confirmReconcile = $state(false);
   let reconciling = $state(false);
@@ -55,6 +60,7 @@
       nextPageToken = page.nextPageToken ?? "";
       listError = "";
       listed = true;
+      noTenantService = false;
     } catch (err: unknown) {
       // A server without the tenant service (404/501) has no deleted
       // tenants to list: the empty state says so, as the tenant list does.
@@ -63,6 +69,7 @@
         nextPageToken = "";
         listError = "";
         listed = true;
+        noTenantService = true;
         return;
       }
       if (!more) listed = false;
@@ -126,12 +133,14 @@
         onclick={() => void load(false)}
         data-testid="deleted-tenants-refresh">Refresh</Button
       >
-      <Button
-        variant="danger"
-        icon={Trash2}
-        onclick={() => (confirmReconcile = true)}
-        data-testid="deleted-tenants-reconcile">Reconcile</Button
-      >
+      {#if !noTenantService}
+        <Button
+          variant="danger"
+          icon={Trash2}
+          onclick={() => (confirmReconcile = true)}
+          data-testid="deleted-tenants-reconcile">Reconcile</Button
+        >
+      {/if}
     </div>
   </div>
 

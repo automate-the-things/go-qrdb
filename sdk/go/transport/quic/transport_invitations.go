@@ -85,3 +85,36 @@ func (t *Transport) RedeemInvitation(ctx context.Context, req *transport.RedeemI
 	}
 	return &out, nil
 }
+
+// methodRegister is the PUBLIC user.Register verb.
+const methodRegister = "user.Register"
+
+// Register asks for a new account in an open tenant via the PUBLIC
+// user.Register method; it needs no credential.
+func (t *Transport) Register(ctx context.Context, req *transport.RegisterRequest) (*transport.RegisterResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &transport.NilRequestError{}}
+	}
+	if err := t.ensureConn(ctx); err != nil {
+		return nil, err
+	}
+
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &MarshalError{Err: err}}
+	}
+
+	data, err := t.call(ctx, methodRegister, payload)
+	if err != nil {
+		return nil, &transport.RequestError{Method: "Register", Err: err}
+	}
+
+	var out transport.RegisterResult
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &UnmarshalError{Err: err}}
+	}
+	return &out, nil
+}

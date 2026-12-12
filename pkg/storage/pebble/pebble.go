@@ -83,8 +83,16 @@ type pebbleCore struct {
 	// Delete, DeleteRange and batch commits hold it shared, CompareAndSwap
 	// exclusive.
 	// Lock order is gate, then casMu.
-	casMu    sync.RWMutex
-	closed   atomic.Bool
+	casMu  sync.RWMutex
+	closed atomic.Bool
+	// iters holds every open store and snapshot iterator over the
+	// database, so Close can release them before it
+	// closes the database: an iterator held across Close (a hub replay)
+	// must not touch the database after it is gone, and Pebble reports an
+	// iterator still open at DB.Close as leaked. itersMu guards it; lock
+	// order is gate, then itersMu.
+	itersMu  sync.Mutex
+	iters    map[*pebbleIterator]struct{}
 	readSem  chan struct{}
 	writeSem chan struct{}
 	// syncs times every write committed with pebble.Sync.
@@ -800,6 +808,11 @@ func (s *PebbleStorage) Snapshot() (storage.Snapshot, error) {
 // the DB, so an operation that has already passed its closed check always
 // completes against a live DB.
 //
+// An iterator its holder keeps open across Close (a hub replay) is not waited
+// for: Close waits only for an iterator call in progress, then closes the
+// iterator itself before the DB, and the holder's later calls report
+// *storage.ClosedError (Error) and its Close is a no-op.
+//
 // The closed flag is set BEFORE db.Close and is never rolled back if db.Close
 // reports an error: PebbleDB closes the database regardless and returns the
 // leaked-handle report as a value, so the store really is closed either way.
@@ -810,11 +823,57 @@ func (s *PebbleStorage) Close() error {
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	s.releaseIterators()
 	s.seals.Close()
 	if err := s.db.Close(); err != nil {
 		return &storage.OpError{Op: "close", Err: err}
 	}
 	return nil
+}
+
+// track registers it, a new iterator over the database, so Close can
+// release it. The caller holds the gate shared and has seen the store open,
+// so Close has not yet run releaseIterators. A nil store (an iterator with
+// no seal check) tracks nothing.
+func (s *PebbleStorage) track(it *pebbleIterator) *pebbleIterator {
+	if s == nil {
+		return it
+	}
+	s.itersMu.Lock()
+	defer s.itersMu.Unlock()
+	if s.iters == nil {
+		s.iters = make(map[*pebbleIterator]struct{})
+	}
+	s.iters[it] = struct{}{}
+	return it
+}
+
+// forget drops it, an iterator its holder is closing, from the open set.
+// The caller holds the gate shared.
+func (s *PebbleStorage) forget(it *pebbleIterator) {
+	if s == nil {
+		return
+	}
+	s.itersMu.Lock()
+	defer s.itersMu.Unlock()
+	delete(s.iters, it)
+}
+
+// releaseIterators closes every iterator still open over the database and
+// marks it released, so its holder's later calls report
+// *storage.ClosedError instead of touching a closed database. Close calls it
+// with the gate held exclusive, so no iterator method is inside a call: each
+// holds the gate shared across its use of the Pebble iterator. An error a
+// released iterator reports on close is its own, not the store's, and is
+// dropped with the iterator.
+func (s *PebbleStorage) releaseIterators() {
+	s.itersMu.Lock()
+	defer s.itersMu.Unlock()
+	for it := range s.iters {
+		it.released = true
+		_ = it.iter.Close()
+	}
+	s.iters = nil
 }
 
 // Compact triggers a manual compaction over the given key range [start, end].

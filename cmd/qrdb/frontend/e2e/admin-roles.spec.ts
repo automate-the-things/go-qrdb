@@ -499,6 +499,193 @@ test.describe("Admin - Role Management", () => {
   });
 });
 
+/** Every reconcile call the Wails mock received, in order. */
+async function reconcileCalls(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const state = w.__QRDB_MOCK_STATE__ as { roleReconcileCalls?: string[] };
+    return [...(state.roleReconcileCalls ?? [])];
+  });
+}
+
+// Built-in roles are immutable on main (requireCanonicalSystemRole refuses
+// an update of a built-in role's permissions), so a live daemon never has a
+// drifted built-in role. The "created" and "updated" rows of the report are
+// therefore proven here, in the mocked desktop tier, over seeded reports.
+test.describe("Reconcile built-in roles", () => {
+  test.describe("a report with changes", () => {
+    test.use({
+      mockState: {
+        ...secondLaunchEmbeddedState,
+        roleReconcileReport: {
+          tenant_id: "default",
+          roles: [
+            {
+              role_id: "role-auditor",
+              name: "auditor",
+              created: true,
+              added: ["audit:read", "audit:export"],
+            },
+            {
+              role_id: "role-operator",
+              name: "operator",
+              created: false,
+              added: ["kv:watch"],
+              removed: ["kv:legacy"],
+            },
+          ],
+        },
+      },
+    });
+
+    test("confirm runs the reconcile and shows created and updated roles", async ({ page }) => {
+      await navigateToRoles(page);
+
+      await page.getByTestId("role-reconcile-tenant-btn").click();
+      const dialog = page.getByTestId("role-reconcile-confirm");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("Converge the built-in roles of");
+      await page.getByTestId("role-reconcile-confirm-confirm").click();
+
+      const report = page.getByTestId("role-reconcile-report");
+      await expect(report).toBeVisible({ timeout: LOAD_TIMEOUT });
+      const created = report.locator('[data-role-id="role-auditor"]');
+      await expect(created).toContainText("auditor");
+      await expect(created).toContainText("created");
+      await expect(created).toContainText("audit:read, audit:export");
+      const updated = report.locator('[data-role-id="role-operator"]');
+      await expect(updated).toContainText("updated");
+      await expect(updated).toContainText("kv:watch");
+      await expect(updated).toContainText("kv:legacy");
+      await expect(report.getByTestId("role-reconcile-agree")).toHaveCount(0);
+      expect(await reconcileCalls(page)).toHaveLength(1);
+      expect((await reconcileCalls(page))[0]).toMatch(/^Reconcile:/);
+
+      await page.getByTestId("role-reconcile-report-close").click();
+      await expect(report).toHaveCount(0);
+    });
+
+    test("the role list is re-fetched after a success", async ({ page }) => {
+      await navigateToRoles(page);
+      await expect(page.getByText("No roles found.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+      // A role the server now holds but the page has not fetched yet.
+      await seedRole(page, "auditor", ["audit:read", "audit:export"]);
+      await expect(page.getByText("No roles found.")).toBeVisible();
+
+      await page.getByTestId("role-reconcile-tenant-btn").click();
+      await page.getByTestId("role-reconcile-confirm-confirm").click();
+      await expect(page.getByTestId("role-reconcile-report")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      await expect(page.getByRole("cell", { name: "auditor", exact: true }).first()).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      await expect(page.getByText("No roles found.")).toHaveCount(0);
+    });
+  });
+
+  test.describe("agreement and cancel", () => {
+    test.use({ mockState: secondLaunchEmbeddedState });
+
+    test("cancel calls nothing", async ({ page }) => {
+      await navigateToRoles(page);
+
+      await page.getByTestId("role-reconcile-all-btn").click();
+      const dialog = page.getByTestId("role-reconcile-confirm");
+      await expect(dialog).toContainText("every tenant");
+      await page.getByTestId("role-reconcile-confirm-cancel").click();
+      await expect(dialog).not.toBeVisible();
+
+      expect(await reconcileCalls(page)).toEqual([]);
+      await expect(page.getByTestId("role-reconcile-report")).toHaveCount(0);
+    });
+
+    test("an empty report reads as agreement, not an error", async ({ page }) => {
+      await navigateToRoles(page);
+
+      await page.getByTestId("role-reconcile-tenant-btn").click();
+      await page.getByTestId("role-reconcile-confirm-confirm").click();
+
+      const report = page.getByTestId("role-reconcile-report");
+      await expect(report).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(report.getByTestId("role-reconcile-agree")).toHaveText(
+        "Built-in roles already agree with this server",
+      );
+      await expect(report.getByTestId("role-reconcile-row")).toHaveCount(0);
+      await expect(page.locator(".alert-error")).toHaveCount(0);
+    });
+
+    test("a refused pass shows the server's error and no report", async ({ page }) => {
+      await navigateToRoles(page);
+      await injectError(
+        page,
+        "RoleBinding.ReconcileAllTenants",
+        "permission denied: roles:reconcile_all",
+      );
+
+      await page.getByTestId("role-reconcile-all-btn").click();
+      await page.getByTestId("role-reconcile-confirm-confirm").click();
+
+      const alert = page.locator('[role="alert"]').last();
+      await expect(alert).toContainText("permission denied: roles:reconcile_all", {
+        timeout: LOAD_TIMEOUT,
+      });
+      await expect(page.getByTestId("role-reconcile-report")).toHaveCount(0);
+      expect(await reconcileCalls(page)).toEqual(["ReconcileAllTenants"]);
+      await clearError(page, "RoleBinding.ReconcileAllTenants");
+    });
+  });
+
+  test.describe("a partial pass", () => {
+    test.use({
+      mockState: {
+        ...secondLaunchEmbeddedState,
+        roleReconcileAllReport: {
+          tenants: [
+            { tenant_id: "system" },
+            {
+              tenant_id: "acme",
+              roles: [{ role_id: "role-acme-admin", name: "admin", created: true, added: ["*"] }],
+            },
+          ],
+          skipped: [{ tenant_id: "vault", reason: "sealed", detail: "tenant store sealed" }],
+          failed: [{ tenant_id: "broken", error: "storage unavailable" }],
+        },
+      },
+    });
+
+    test("shows each tenant, the skipped and failed tenants and the partial-pass header", async ({
+      page,
+    }) => {
+      await navigateToRoles(page);
+
+      await page.getByTestId("role-reconcile-all-btn").click();
+      await page.getByTestId("role-reconcile-confirm-confirm").click();
+
+      const report = page.getByTestId("role-reconcile-report");
+      await expect(report).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(report.getByTestId("role-reconcile-partial")).toHaveText(
+        "Partial pass: 1 tenant failed",
+      );
+      await expect(
+        report.locator('[data-testid="role-reconcile-tenant"][data-tenant-id="system"]'),
+      ).toContainText("Built-in roles already agree with this server");
+      await expect(
+        report.locator('[data-testid="role-reconcile-tenant"][data-tenant-id="acme"]'),
+      ).toContainText("created");
+      const skipped = report.getByTestId("role-reconcile-skipped");
+      await expect(skipped).toContainText("vault");
+      await expect(skipped).toContainText("sealed");
+      await expect(skipped).toContainText("tenant store sealed");
+      const failed = report.getByTestId("role-reconcile-failed");
+      await expect(failed).toContainText("broken");
+      await expect(failed).toContainText("storage unavailable");
+      expect(await reconcileCalls(page)).toEqual(["ReconcileAllTenants"]);
+    });
+  });
+});
+
 webTest.describe("Admin - Role Management (web mode)", () => {
   webTest(
     "role creation failure shows the server's error text",
