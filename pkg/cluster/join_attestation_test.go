@@ -1,0 +1,243 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+)
+
+type joinGateFixture struct {
+	gate *JoinAttestationGate
+	now  time.Time
+	// level is what the verifier proves; err, when set, is its refusal.
+	level auth.AttestationLevel
+	err   error
+	// seen is the nonce the verifier was handed last.
+	seen []byte
+}
+
+func newJoinGateFixture(t *testing.T) *joinGateFixture {
+	t.Helper()
+	f := &joinGateFixture{now: time.Unix(1_800_000_000, 0), level: auth.AttestationLevelHardware}
+	f.gate = NewJoinAttestationGate(JoinAttestationConfig{
+		Verifier: JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att JoinAttestation) (auth.VerifiedAttestation, error) {
+			f.seen = att.Nonce
+			if f.err != nil {
+				return auth.VerifiedAttestation{}, f.err
+			}
+			return auth.VerifiedAttestation{Level: f.level}, nil
+		}),
+		Now: func() time.Time { return f.now },
+	})
+	return f
+}
+
+// attest issues a nonce for (shard, replica) and returns the attestation a
+// joiner would present over it, produced now.
+func (f *joinGateFixture) attest(t *testing.T, shardID, replicaID uint64) *JoinAttestation {
+	t.Helper()
+	nonce, err := f.gate.IssueNonce(shardID, replicaID)
+	if err != nil {
+		t.Fatalf("IssueNonce: %v", err)
+	}
+	return &JoinAttestation{ReplicaID: replicaID, Nonce: nonce, IssuedAt: f.now, Evidence: []byte("quote")}
+}
+
+func requireJoinRefused(t *testing.T, err error, want JoinAttestationReason) {
+	t.Helper()
+	var je *JoinAttestationError
+	if !errors.As(err, &je) {
+		t.Fatalf("Admit = %v; want *JoinAttestationError(%s)", err, want)
+	}
+	if je.Reason != want {
+		t.Fatalf("Admit refused for %s; want %s (%v)", je.Reason, want, err)
+	}
+	if !errors.Is(err, ErrJoinAttestationRefused) {
+		t.Fatalf("refusal %v does not match ErrJoinAttestationRefused", err)
+	}
+	if !strings.Contains(err.Error(), string(want)) {
+		t.Fatalf("refusal text %q does not name the reason %s", err, want)
+	}
+}
+
+func TestJoinAttestation_FreshAttestationIsAdmitted(t *testing.T) {
+	f := newJoinGateFixture(t)
+	att := f.attest(t, 7, 4)
+	if err := f.gate.Admit(context.Background(), 7, 4, att); err != nil {
+		t.Fatalf("Admit(fresh) = %v", err)
+	}
+	if !bytes.Equal(f.seen, att.Nonce) {
+		t.Fatal("verifier was not handed the issued nonce")
+	}
+}
+
+func TestJoinAttestation_MissingIsRefused(t *testing.T) {
+	f := newJoinGateFixture(t)
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, nil), JoinAttestationMissing)
+}
+
+func TestJoinAttestation_NoVerifierRefusesEveryJoin(t *testing.T) {
+	g := NewJoinAttestationGate(JoinAttestationConfig{})
+	nonce, err := g.IssueNonce(7, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att := &JoinAttestation{ReplicaID: 4, Nonce: nonce, IssuedAt: time.Now()}
+	requireJoinRefused(t, g.Admit(context.Background(), 7, 4, att), JoinAttestationUnavailable)
+}
+
+func TestJoinAttestation_NonceIsOneShot(t *testing.T) {
+	f := newJoinGateFixture(t)
+	att := f.attest(t, 7, 4)
+	if err := f.gate.Admit(context.Background(), 7, 4, att); err != nil {
+		t.Fatalf("first Admit = %v", err)
+	}
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnknownNonce)
+}
+
+func TestJoinAttestation_RefusedAttemptConsumesNonce(t *testing.T) {
+	f := newJoinGateFixture(t)
+	f.err = errors.New("bad quote")
+	att := f.attest(t, 7, 4)
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnverified)
+	f.err = nil
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnknownNonce)
+}
+
+func TestJoinAttestation_NonceIsBoundToGroupAndReplica(t *testing.T) {
+	f := newJoinGateFixture(t)
+	att := f.attest(t, 7, 4)
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 8, 4, att), JoinAttestationUnknownNonce)
+
+	att = f.attest(t, 7, 4)
+	other := *att
+	other.ReplicaID = 5
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 5, &other), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 5, att), JoinAttestationUnknownNonce)
+
+	forged := f.attest(t, 7, 4)
+	forged.Nonce = bytes.Repeat([]byte{1}, len(forged.Nonce))
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, forged), JoinAttestationUnknownNonce)
+}
+
+func TestJoinAttestation_ReissueReplacesEarlierNonce(t *testing.T) {
+	f := newJoinGateFixture(t)
+	first := f.attest(t, 7, 4)
+	second := f.attest(t, 7, 4)
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, first), JoinAttestationUnknownNonce)
+	// A wrong nonce does not burn the right one.
+	if err := f.gate.Admit(context.Background(), 7, 4, second); err != nil {
+		t.Fatalf("Admit(latest nonce) = %v", err)
+	}
+}
+
+func TestJoinAttestation_ExpiredNonceIsRefused(t *testing.T) {
+	f := newJoinGateFixture(t)
+	att := f.attest(t, 7, 4)
+	f.now = f.now.Add(DefaultJoinNonceTTL + time.Second)
+	att.IssuedAt = f.now
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationNonceExpired)
+}
+
+func TestJoinAttestation_ExpiredNonceIsSweptOnIssue(t *testing.T) {
+	f := newJoinGateFixture(t)
+	att := f.attest(t, 7, 4)
+	f.now = f.now.Add(DefaultJoinNonceTTL + time.Second)
+	if _, err := f.gate.IssueNonce(7, 5); err != nil {
+		t.Fatal(err)
+	}
+	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnknownNonce)
+}
+
+func TestJoinAttestation_StaleEvidenceIsRefused(t *testing.T) {
+	cases := map[string]func(f *joinGateFixture, att *JoinAttestation){
+		"older than max age": func(f *joinGateFixture, att *JoinAttestation) {
+			att.IssuedAt = f.now.Add(-DefaultJoinAttestationMaxAge - time.Second)
+		},
+		"undated":   func(_ *joinGateFixture, att *JoinAttestation) { att.IssuedAt = time.Time{} },
+		"in future": func(f *joinGateFixture, att *JoinAttestation) { att.IssuedAt = f.now.Add(time.Minute) },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newJoinGateFixture(t)
+			att := f.attest(t, 7, 4)
+			mutate(f, att)
+			requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationStale)
+		})
+	}
+}
+
+func TestJoinAttestation_VerifierRefusalIsUnverified(t *testing.T) {
+	f := newJoinGateFixture(t)
+	cause := errors.New("quote signature invalid")
+	f.err = cause
+	err := f.gate.Admit(context.Background(), 7, 4, f.attest(t, 7, 4))
+	requireJoinRefused(t, err, JoinAttestationUnverified)
+	if !errors.Is(err, cause) {
+		t.Fatalf("refusal %v does not carry the verifier's error", err)
+	}
+}
+
+func TestJoinAttestation_LevelBelowMinimumIsRefused(t *testing.T) {
+	for _, level := range []auth.AttestationLevel{auth.AttestationLevelNone, "bogus"} {
+		f := newJoinGateFixture(t)
+		f.level = level
+		requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, f.attest(t, 7, 4)), JoinAttestationUnverified)
+	}
+
+	g := NewJoinAttestationGate(JoinAttestationConfig{
+		MinLevel: auth.AttestationLevelHardware,
+		Verifier: JoinAttestationVerifierFunc(func(context.Context, uint64, JoinAttestation) (auth.VerifiedAttestation, error) {
+			return auth.VerifiedAttestation{Level: auth.AttestationLevelSoftware}, nil
+		}),
+	})
+	nonce, err := g.IssueNonce(7, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att := &JoinAttestation{ReplicaID: 4, Nonce: nonce, IssuedAt: time.Now()}
+	requireJoinRefused(t, g.Admit(context.Background(), 7, 4, att), JoinAttestationUnverified)
+}
+
+func TestJoinAttestation_OutstandingNoncesAreBounded(t *testing.T) {
+	f := newJoinGateFixture(t)
+	for i := range maxOutstandingJoinNonces {
+		if _, err := f.gate.IssueNonce(7, uint64(i+1)); err != nil {
+			t.Fatalf("IssueNonce(%d): %v", i+1, err)
+		}
+	}
+	if _, err := f.gate.IssueNonce(7, maxOutstandingJoinNonces+1); err == nil {
+		t.Fatal("IssueNonce past the bound succeeded")
+	}
+	// Re-issuing for a pair already in the table does not grow it.
+	if _, err := f.gate.IssueNonce(7, 1); err != nil {
+		t.Fatalf("re-IssueNonce at the bound: %v", err)
+	}
+}
+
+func TestJoinAttestationError_UnwrapsVerifierError(t *testing.T) {
+	cause := errors.New("x")
+	e := &JoinAttestationError{ShardID: 1, ReplicaID: 2, Reason: JoinAttestationUnverified, Err: cause}
+	if !errors.Is(e, cause) || !strings.Contains(e.Error(), "x") {
+		t.Fatalf("error %v does not carry its cause", e)
+	}
+}

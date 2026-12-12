@@ -1,0 +1,251 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package cluster
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+)
+
+// A replica joins a Raft group only with a fresh attestation (row
+// ephemeral-replica-join). The leader issues a one-shot nonce bound to the
+// group and the joining replica ID; the joiner returns a JoinAttestation whose
+// evidence covers that nonce; the leader admits the join only when the nonce
+// is the one it issued, unused and unexpired, the evidence is no older than
+// the configured age, and the JoinAttestationVerifier proves at least the
+// configured level. Anything else is refused with a *JoinAttestationError.
+//
+// Nonces live in the leader's memory. A leadership change forgets them, and
+// the joiner asks the new leader for a fresh one: a nonce is a freshness
+// proof, never a credential that outlives the leader that issued it.
+
+const (
+	// DefaultJoinNonceTTL bounds how long an issued nonce can be redeemed.
+	DefaultJoinNonceTTL = 2 * time.Minute
+	// DefaultJoinAttestationMaxAge bounds how old the evidence may be.
+	DefaultJoinAttestationMaxAge = 5 * time.Minute
+	// joinNonceBytes is the nonce length.
+	joinNonceBytes = 32
+	// maxOutstandingJoinNonces bounds the leader's nonce table, so a caller
+	// minting nonces in a loop cannot grow it without limit.
+	maxOutstandingJoinNonces = 1024
+)
+
+// ErrJoinAttestationRefused is the sentinel every *JoinAttestationError
+// matches with errors.Is.
+var ErrJoinAttestationRefused = errors.New("cluster: replica join refused: attestation")
+
+// JoinAttestationReason names why a join was refused.
+type JoinAttestationReason string
+
+const (
+	// JoinAttestationMissing: the join carried no attestation.
+	JoinAttestationMissing JoinAttestationReason = "missing"
+	// JoinAttestationUnknownNonce: the nonce was not issued by this leader
+	// for this group and replica, or was already redeemed.
+	JoinAttestationUnknownNonce JoinAttestationReason = "unknown-nonce"
+	// JoinAttestationNonceExpired: the nonce outlived its TTL.
+	JoinAttestationNonceExpired JoinAttestationReason = "nonce-expired"
+	// JoinAttestationStale: the evidence is older than the maximum age, or
+	// dated in the future.
+	JoinAttestationStale JoinAttestationReason = "stale"
+	// JoinAttestationUnverified: the verifier rejected the evidence, or it
+	// proved less than the required level.
+	JoinAttestationUnverified JoinAttestationReason = "unverified"
+	// JoinAttestationUnavailable: no verifier is configured, so no
+	// attestation can be checked.
+	JoinAttestationUnavailable JoinAttestationReason = "unavailable"
+)
+
+// JoinAttestationError is the typed refusal of a replica join.
+type JoinAttestationError struct {
+	ShardID   uint64
+	ReplicaID uint64
+	Reason    JoinAttestationReason
+	// Err is the verifier's error, when the verifier refused.
+	Err error
+}
+
+func (e *JoinAttestationError) Error() string {
+	msg := fmt.Sprintf("cluster: replica %d join to group %d refused: attestation %s", e.ReplicaID, e.ShardID, e.Reason)
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Is matches ErrJoinAttestationRefused.
+func (e *JoinAttestationError) Is(target error) bool { return target == ErrJoinAttestationRefused }
+
+// Unwrap returns the verifier's error.
+func (e *JoinAttestationError) Unwrap() error { return e.Err }
+
+// JoinAttestation is what a joining replica presents to the leader.
+type JoinAttestation struct {
+	// ReplicaID is the replica ID the joiner asks to join as.
+	ReplicaID uint64
+	// Nonce is the leader-issued nonce the evidence covers.
+	Nonce []byte
+	// IssuedAt is when the evidence was produced.
+	IssuedAt time.Time
+	// Evidence is the attestation statement, opaque to the gate and checked
+	// by the JoinAttestationVerifier.
+	Evidence []byte
+}
+
+// JoinAttestationVerifier checks a join attestation's evidence, including
+// that it covers att.Nonce, and reports what it proved.
+type JoinAttestationVerifier interface {
+	VerifyJoinAttestation(ctx context.Context, shardID uint64, att JoinAttestation) (auth.VerifiedAttestation, error)
+}
+
+// JoinAttestationVerifierFunc adapts a function to JoinAttestationVerifier.
+type JoinAttestationVerifierFunc func(ctx context.Context, shardID uint64, att JoinAttestation) (auth.VerifiedAttestation, error)
+
+// VerifyJoinAttestation calls f.
+func (f JoinAttestationVerifierFunc) VerifyJoinAttestation(ctx context.Context, shardID uint64, att JoinAttestation) (auth.VerifiedAttestation, error) {
+	return f(ctx, shardID, att)
+}
+
+// JoinAttestationConfig configures a JoinAttestationGate.
+type JoinAttestationConfig struct {
+	// Verifier checks the evidence. Nil refuses every join (unavailable).
+	Verifier JoinAttestationVerifier
+	// MinLevel is the least level a join must prove. Empty means software.
+	MinLevel auth.AttestationLevel
+	// NonceTTL bounds redemption of an issued nonce. Zero means
+	// DefaultJoinNonceTTL.
+	NonceTTL time.Duration
+	// MaxAge bounds the evidence's age. Zero means
+	// DefaultJoinAttestationMaxAge.
+	MaxAge time.Duration
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+}
+
+type joinNonceKey struct{ shardID, replicaID uint64 }
+
+type joinNonce struct {
+	value   []byte
+	expires time.Time
+}
+
+// JoinAttestationGate is the leader's join admission: it issues nonces and
+// admits attested joins. It is safe for concurrent use.
+type JoinAttestationGate struct {
+	cfg JoinAttestationConfig
+
+	mu     sync.Mutex
+	nonces map[joinNonceKey]joinNonce
+}
+
+// NewJoinAttestationGate returns a gate for cfg, filling its defaults.
+func NewJoinAttestationGate(cfg JoinAttestationConfig) *JoinAttestationGate {
+	if cfg.MinLevel == "" {
+		cfg.MinLevel = auth.AttestationLevelSoftware
+	}
+	if cfg.NonceTTL <= 0 {
+		cfg.NonceTTL = DefaultJoinNonceTTL
+	}
+	if cfg.MaxAge <= 0 {
+		cfg.MaxAge = DefaultJoinAttestationMaxAge
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}}
+}
+
+// IssueNonce mints the one nonce replicaID may redeem to join shardID,
+// replacing any earlier one for that pair.
+func (g *JoinAttestationGate) IssueNonce(shardID, replicaID uint64) ([]byte, error) {
+	b := make([]byte, joinNonceBytes)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("cluster: join nonce: %w", err)
+	}
+	now := g.cfg.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.sweepLocked(now)
+	key := joinNonceKey{shardID, replicaID}
+	if _, ok := g.nonces[key]; !ok && len(g.nonces) >= maxOutstandingJoinNonces {
+		return nil, fmt.Errorf("cluster: join nonce: %d nonces outstanding", len(g.nonces))
+	}
+	g.nonces[key] = joinNonce{value: b, expires: now.Add(g.cfg.NonceTTL)}
+	return append([]byte(nil), b...), nil
+}
+
+// sweepLocked drops expired nonces.
+func (g *JoinAttestationGate) sweepLocked(now time.Time) {
+	for k, n := range g.nonces {
+		if now.After(n.expires) {
+			delete(g.nonces, k)
+		}
+	}
+}
+
+// Admit decides replicaID's join to shardID. att nil is a missing
+// attestation. A presented nonce is consumed whatever the outcome, so one
+// nonce backs at most one attempt.
+func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint64, att *JoinAttestation) error {
+	refuse := func(r JoinAttestationReason, err error) error {
+		return &JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: r, Err: err}
+	}
+	if att == nil {
+		return refuse(JoinAttestationMissing, nil)
+	}
+	if g.cfg.Verifier == nil {
+		return refuse(JoinAttestationUnavailable, nil)
+	}
+	if att.ReplicaID != replicaID {
+		return refuse(JoinAttestationUnknownNonce, fmt.Errorf("attestation names replica %d", att.ReplicaID))
+	}
+	now := g.cfg.Now()
+	g.mu.Lock()
+	key := joinNonceKey{shardID, replicaID}
+	issued, ok := g.nonces[key]
+	if ok && subtle.ConstantTimeCompare(issued.value, att.Nonce) == 1 {
+		delete(g.nonces, key)
+	} else {
+		ok = false
+	}
+	g.mu.Unlock()
+	switch {
+	case !ok:
+		return refuse(JoinAttestationUnknownNonce, nil)
+	case now.After(issued.expires):
+		return refuse(JoinAttestationNonceExpired, nil)
+	case att.IssuedAt.IsZero(), att.IssuedAt.After(now), now.Sub(att.IssuedAt) > g.cfg.MaxAge:
+		return refuse(JoinAttestationStale, nil)
+	}
+	verified, err := g.cfg.Verifier.VerifyJoinAttestation(ctx, shardID, *att)
+	if err != nil {
+		return refuse(JoinAttestationUnverified, err)
+	}
+	if err := verified.Validate(); err != nil {
+		return refuse(JoinAttestationUnverified, err)
+	}
+	if !verified.Level.AtLeast(g.cfg.MinLevel) {
+		return refuse(JoinAttestationUnverified, fmt.Errorf("proved %s, need %s", verified.Level, g.cfg.MinLevel))
+	}
+	return nil
+}
