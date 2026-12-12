@@ -1003,7 +1003,7 @@ func TestManager_ReleaseOfAnOwnedObjstoreDatabaseOfAnotherIncarnation(t *testing
 			if err := cat.Delete(ctx, "", "blobs", incarnation, ""); err != nil {
 				t.Fatalf("catalog Delete: %v", err)
 			}
-			if err := cat.Create(ctx, database.DatabaseMeta{Name: "blobs", Backend: database.BackendMemory, Incarnation: "successor"}); err != nil {
+			if err := cat.Create(ctx, database.DatabaseMeta{ID: "successor-id", Name: "blobs", Backend: database.BackendMemory, Incarnation: "successor"}); err != nil {
 				t.Fatalf("catalog Create of the successor: %v", err)
 			}
 
