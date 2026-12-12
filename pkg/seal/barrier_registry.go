@@ -1133,9 +1133,15 @@ func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID st
 	if !ok {
 		return false
 	}
+	keyring, isBytes := v.([]byte)
+	if !isBytes {
+		r.logger.Warn("registry: restore: carried recovery keyring not installed: stored value is not a keyring",
+			slog.String("tenant", tenantID))
+		return false
+	}
 	tb, err := r.GetTenant(tenantID)
 	if err == nil {
-		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, v.([]byte))
+		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, keyring)
 	}
 	if err != nil {
 		r.logger.Warn("registry: restore: carried recovery keyring not installed",
