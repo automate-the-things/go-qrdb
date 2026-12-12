@@ -108,7 +108,7 @@ func runAuthBootstrapWithPolicy(t *testing.T, mgmt *mgmtBootstrapResult, policy 
 	return bootstrapAuthEnforcement(
 		context.Background(), mgmt, t.TempDir(), &mockRaftNode{},
 		audit.NewNoopLogger(), false, "", qrdbconfig.AuthABACConfig{},
-		nil, nil, nil, nil, nil, "", "", policy,
+		nil, nil, nil, nil, nil, nil, "", "", policy,
 		firstboot.NewAwaitingAdminCredentialProbe(), nil, nil,
 	)
 }
