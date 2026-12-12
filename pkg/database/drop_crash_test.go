@@ -50,7 +50,7 @@ type dropCrashKV struct {
 
 func openDropCrashKV(path string) (*dropCrashKV, error) {
 	s := &dropCrashKV{MemoryKVStore: kvstore.NewMemoryKVStore(), path: path}
-	data, err := os.ReadFile(path) //nolint:gosec // test-owned temp file
+	data, err := readFileRooted(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
@@ -67,6 +67,32 @@ func openDropCrashKV(path string) (*dropCrashKV, error) {
 		}
 	}
 	return s, nil
+}
+
+// readFileRooted reads the file at path through an os.Root at its
+// directory, so a symlink in that directory cannot redirect the read.
+func readFileRooted(path string) ([]byte, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	data, err := root.ReadFile(filepath.Base(path))
+	if cerr := root.Close(); err == nil {
+		err = cerr
+	}
+	return data, err
+}
+
+// selfCmd runs this test binary again with args. Path is the running
+// executable as os.Executable reports it, so there is no PATH lookup and no
+// shell; every argument the callers pass is a compile-time literal.
+func selfCmd(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	return &exec.Cmd{Path: exe, Args: append([]string{exe}, args...)}
 }
 
 func (s *dropCrashKV) persist() error {
@@ -180,7 +206,7 @@ func writeForeign(t *testing.T, dir string, names ...string) {
 func requireForeign(t *testing.T, when, dir string, files []string, want []string) {
 	t.Helper()
 	for _, name := range files {
-		got, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // test-owned temp dir
+		got, err := readFileRooted(filepath.Join(dir, name))
 		if err != nil || string(got) != "not the database's: "+name {
 			t.Fatalf("%s: foreign %s = %q, %v; want it intact", when, name, got, err)
 		}
@@ -276,8 +302,7 @@ func killDropAt(t *testing.T, raft bool, killAt int) (string, bool) {
 		t.Fatalf("entries before the drop = %v, want the store's beside the foreign ones", got)
 	}
 
-	// #nosec G204,G702 -- re-exec of this test binary: argv[0] is os.Args[0], the path `go test` invoked, and every other argument is a compile-time literal. No shell is involved and nothing from outside the process reaches this argv.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestDrop_KillMidRemoval_RestartCompletesOrKeeps$")
+	cmd := selfCmd(t, "-test.run=^TestDrop_KillMidRemoval_RestartCompletesOrKeeps$")
 	cmd.Env = append(os.Environ(),
 		dropCrashChildEnv+"=1",
 		dropCrashNodeEnv+"="+node,

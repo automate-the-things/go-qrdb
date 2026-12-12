@@ -121,7 +121,17 @@ func containsName(names []string, name string) bool {
 // readAdoptedRoots reads dbDir's adoptedRootsFile: an empty map when there is
 // none.
 func readAdoptedRoots(dbDir string) (map[string][]string, error) {
-	data, err := os.ReadFile(filepath.Join(dbDir, adoptedRootsFile)) //nolint:gosec // path is the manager's own catalog directory
+	root, err := os.OpenRoot(dbDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string][]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := root.ReadFile(adoptedRootsFile)
+	if cerr := root.Close(); err == nil {
+		err = cerr
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string][]string{}, nil
 	}
