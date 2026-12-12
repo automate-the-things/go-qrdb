@@ -19,6 +19,7 @@ import {
   GitBranch,
   HardDrive,
   KeyRound,
+  KeySquare,
   Layers,
   LayoutDashboard,
   Lock,
@@ -107,6 +108,7 @@ export function railGroups(
       items: [
         { view: "seal-manager", label: "Seal Manager", icon: Lock },
         { view: "credentials", label: "Credentials", icon: KeyRound },
+        { view: "tenant-keys", label: "Tenant keys", icon: KeySquare },
       ],
     },
     ...(serverMode === "raft"
