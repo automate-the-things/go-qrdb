@@ -392,12 +392,16 @@ func objstoreAdoptedStoreDir(root, dbName string) string {
 }
 
 // assertAdoptedStoreDropped fails t unless the drop removed the database's
-// store entry storeDir -- with the instance marker in it -- and left the
-// adopted root, which was not the database's, in place.
+// store from its entry storeDir -- the instance marker, the local Pebble
+// directory and the object cache (pkg/server/lifecycle objstoreInstanceFile,
+// objstoreLSMDir, objstoreLSMCacheDir) -- and left the adopted root, which
+// was not the database's, in place.
 func assertAdoptedStoreDropped(t *testing.T, root, storeDir string) {
 	t.Helper()
-	if _, err := os.Stat(storeDir); !os.IsNotExist(err) {
-		t.Fatalf("store entry %s after drop: stat err = %v, want it absent", storeDir, err)
+	for _, name := range []string{"QRDB-OBJSTORE-INSTANCE", "objstore-lsm", "objstore-lsm-cache"} {
+		if _, err := os.Stat(filepath.Join(storeDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s in store entry %s after drop: stat err = %v, want it absent", name, storeDir, err)
+		}
 	}
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		t.Fatalf("adopted root %s after drop: stat err = %v, want the directory kept", root, err)
