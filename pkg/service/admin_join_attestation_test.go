@@ -183,13 +183,16 @@ func (f *joinFixture) leader(t *testing.T) (*quicraft.Host, *AdminService, KVSer
 }
 
 // attest has replicaID attest over a fresh nonce from admin.
-func (f *joinFixture) attest(t *testing.T, admin *AdminService, replicaID uint64) *cluster.JoinAttestation {
+func (f *joinFixture) attest(t *testing.T, admin *AdminService, replicaID uint64, n *joinNode) *cluster.JoinAttestation {
 	t.Helper()
 	nonce, err := admin.IssueJoinNonce(shard.ShardKV, replicaID)
 	if err != nil {
 		t.Fatalf("IssueJoinNonce(%d): %v", replicaID, err)
 	}
-	return &cluster.JoinAttestation{ReplicaID: replicaID, Nonce: nonce, IssuedAt: time.Now(), Evidence: []byte("quote:" + string(nonce))}
+	return &cluster.JoinAttestation{
+		ReplicaID: replicaID, Identity: n.identity, RaftAddr: n.addr,
+		Nonce: nonce, IssuedAt: time.Now(), Evidence: []byte("quote:" + string(nonce)),
+	}
 }
 
 // waitSameState waits until h's state machine for the group hashes as the
@@ -245,19 +248,23 @@ func TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins(t *testing.T) {
 	requireJoinReason(t, admin.AddMember(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity), cluster.JoinAttestationMissing)
 	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, nil), cluster.JoinAttestationMissing)
 
-	stale := f.attest(t, admin, 4)
+	stale := f.attest(t, admin, 4, joiner)
 	stale.IssuedAt = time.Now().Add(-time.Hour)
 	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, stale), cluster.JoinAttestationStale)
 
-	forged := f.attest(t, admin, 4)
+	forged := f.attest(t, admin, 4, joiner)
 	forged.Evidence = []byte("quote:replayed")
 	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, forged), cluster.JoinAttestationUnverified)
+
+	// The joiner's attestation does not admit another node identity.
+	borrowed := f.attest(t, admin, 4, joiner)
+	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, f.nodes[0].identity, borrowed), cluster.JoinAttestationIdentityMismatch)
 
 	if isMember(t, leader, 4) {
 		t.Fatal("a refused join changed the group's membership")
 	}
 
-	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4)); err != nil {
+	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4, joiner)); err != nil {
 		t.Fatalf("AddMemberAttested(fresh) = %v", err)
 	}
 	if !isMember(t, leader, 4) {
@@ -276,7 +283,7 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 	defer cancel()
 	joiner := f.nodes[3]
 
-	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4)); err != nil {
+	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4, joiner)); err != nil {
 		t.Fatalf("AddMemberAttested(4) = %v", err)
 	}
 	h := joiner.open(t)
@@ -331,7 +338,7 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 		t.Fatalf("RemoveMember(4) = %v", err)
 	}
 	f.reissue(t, joiner)
-	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 5, joiner.addr, joiner.identity, f.attest(t, admin, 5)); err != nil {
+	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 5, joiner.addr, joiner.identity, f.attest(t, admin, 5, joiner)); err != nil {
 		t.Fatalf("AddMemberAttested(5) = %v", err)
 	}
 

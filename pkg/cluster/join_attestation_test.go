@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -59,8 +60,21 @@ func (f *joinGateFixture) attest(t *testing.T, shardID, replicaID uint64) *JoinA
 	if err != nil {
 		t.Fatalf("IssueNonce: %v", err)
 	}
-	return &JoinAttestation{ReplicaID: replicaID, Nonce: nonce, IssuedAt: f.now, Evidence: []byte("quote")}
+	return &JoinAttestation{
+		ReplicaID: replicaID, Identity: joinIdentity(replicaID), RaftAddr: joinAddr(replicaID),
+		Nonce: nonce, IssuedAt: f.now, Evidence: []byte("quote"),
+	}
 }
+
+// admit asks the gate to admit replicaID to shardID under the identity and
+// address attest names for that replica.
+func (f *joinGateFixture) admit(shardID, replicaID uint64, att *JoinAttestation) error {
+	return f.gate.Admit(context.Background(), shardID, replicaID, joinAddr(replicaID), joinIdentity(replicaID), att)
+}
+
+func joinIdentity(replicaID uint64) string { return fmt.Sprintf("node-%d", replicaID) }
+
+func joinAddr(replicaID uint64) string { return fmt.Sprintf("192.0.2.%d:63001", replicaID) }
 
 func requireJoinRefused(t *testing.T, err error, want JoinAttestationReason) {
 	t.Helper()
@@ -82,7 +96,7 @@ func requireJoinRefused(t *testing.T, err error, want JoinAttestationReason) {
 func TestJoinAttestation_FreshAttestationIsAdmitted(t *testing.T) {
 	f := newJoinGateFixture(t)
 	att := f.attest(t, 7, 4)
-	if err := f.gate.Admit(context.Background(), 7, 4, att); err != nil {
+	if err := f.admit(7, 4, att); err != nil {
 		t.Fatalf("Admit(fresh) = %v", err)
 	}
 	if !bytes.Equal(f.seen, att.Nonce) {
@@ -92,7 +106,7 @@ func TestJoinAttestation_FreshAttestationIsAdmitted(t *testing.T) {
 
 func TestJoinAttestation_MissingIsRefused(t *testing.T) {
 	f := newJoinGateFixture(t)
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, nil), JoinAttestationMissing)
+	requireJoinRefused(t, f.admit(7, 4, nil), JoinAttestationMissing)
 }
 
 func TestJoinAttestation_NoVerifierRefusesEveryJoin(t *testing.T) {
@@ -101,51 +115,79 @@ func TestJoinAttestation_NoVerifierRefusesEveryJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	att := &JoinAttestation{ReplicaID: 4, Nonce: nonce, IssuedAt: time.Now()}
-	requireJoinRefused(t, g.Admit(context.Background(), 7, 4, att), JoinAttestationUnavailable)
+	att := &JoinAttestation{ReplicaID: 4, Identity: joinIdentity(4), RaftAddr: joinAddr(4), Nonce: nonce, IssuedAt: time.Now()}
+	requireJoinRefused(t, g.Admit(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), att), JoinAttestationUnavailable)
 }
 
 func TestJoinAttestation_NonceIsOneShot(t *testing.T) {
 	f := newJoinGateFixture(t)
 	att := f.attest(t, 7, 4)
-	if err := f.gate.Admit(context.Background(), 7, 4, att); err != nil {
+	if err := f.admit(7, 4, att); err != nil {
 		t.Fatalf("first Admit = %v", err)
 	}
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationUnknownNonce)
 }
 
 func TestJoinAttestation_RefusedAttemptConsumesNonce(t *testing.T) {
 	f := newJoinGateFixture(t)
 	f.err = errors.New("bad quote")
 	att := f.attest(t, 7, 4)
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnverified)
+	requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationUnverified)
 	f.err = nil
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationUnknownNonce)
 }
 
 func TestJoinAttestation_NonceIsBoundToGroupAndReplica(t *testing.T) {
 	f := newJoinGateFixture(t)
 	att := f.attest(t, 7, 4)
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 8, 4, att), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(8, 4, att), JoinAttestationUnknownNonce)
 
 	att = f.attest(t, 7, 4)
 	other := *att
 	other.ReplicaID = 5
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 5, &other), JoinAttestationUnknownNonce)
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 5, att), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(7, 5, &other), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(7, 5, att), JoinAttestationUnknownNonce)
 
 	forged := f.attest(t, 7, 4)
 	forged.Nonce = bytes.Repeat([]byte{1}, len(forged.Nonce))
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, forged), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(7, 4, forged), JoinAttestationUnknownNonce)
+}
+
+// An attestation produced for one node identity cannot admit another: the
+// gate binds the attestation to the identity and address being admitted.
+func TestJoinAttestation_AttestationIsBoundToTheAdmittedIdentity(t *testing.T) {
+	f := newJoinGateFixture(t)
+	ctx := context.Background()
+
+	att := f.attest(t, 7, 4)
+	requireJoinRefused(t, f.gate.Admit(ctx, 7, 4, joinAddr(4), "intruder", att), JoinAttestationIdentityMismatch)
+	// The refused attempt presented the nonce, so it is spent.
+	requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationUnknownNonce)
+
+	att = f.attest(t, 7, 4)
+	requireJoinRefused(t, f.gate.Admit(ctx, 7, 4, "198.51.100.9:63001", joinIdentity(4), att), JoinAttestationIdentityMismatch)
+
+	// Relabelling the attestation does not help either: its fields must
+	// name the admitted identity, and the evidence must cover them.
+	att = f.attest(t, 7, 4)
+	att.Identity = "intruder"
+	requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationIdentityMismatch)
+
+	att = f.attest(t, 7, 4)
+	requireJoinRefused(t, f.gate.Admit(ctx, 7, 4, joinAddr(4), "", att), JoinAttestationIdentityMismatch)
+
+	if f.seen != nil {
+		t.Fatal("the verifier was consulted for a join the attestation does not name")
+	}
 }
 
 func TestJoinAttestation_ReissueReplacesEarlierNonce(t *testing.T) {
 	f := newJoinGateFixture(t)
 	first := f.attest(t, 7, 4)
 	second := f.attest(t, 7, 4)
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, first), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(7, 4, first), JoinAttestationUnknownNonce)
 	// A wrong nonce does not burn the right one.
-	if err := f.gate.Admit(context.Background(), 7, 4, second); err != nil {
+	if err := f.admit(7, 4, second); err != nil {
 		t.Fatalf("Admit(latest nonce) = %v", err)
 	}
 }
@@ -155,7 +197,7 @@ func TestJoinAttestation_ExpiredNonceIsRefused(t *testing.T) {
 	att := f.attest(t, 7, 4)
 	f.now = f.now.Add(DefaultJoinNonceTTL + time.Second)
 	att.IssuedAt = f.now
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationNonceExpired)
+	requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationNonceExpired)
 }
 
 func TestJoinAttestation_ExpiredNonceIsSweptOnIssue(t *testing.T) {
@@ -165,7 +207,7 @@ func TestJoinAttestation_ExpiredNonceIsSweptOnIssue(t *testing.T) {
 	if _, err := f.gate.IssueNonce(7, 5); err != nil {
 		t.Fatal(err)
 	}
-	requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationUnknownNonce)
+	requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationUnknownNonce)
 }
 
 func TestJoinAttestation_StaleEvidenceIsRefused(t *testing.T) {
@@ -181,7 +223,7 @@ func TestJoinAttestation_StaleEvidenceIsRefused(t *testing.T) {
 			f := newJoinGateFixture(t)
 			att := f.attest(t, 7, 4)
 			mutate(f, att)
-			requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, att), JoinAttestationStale)
+			requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationStale)
 		})
 	}
 }
@@ -190,7 +232,7 @@ func TestJoinAttestation_VerifierRefusalIsUnverified(t *testing.T) {
 	f := newJoinGateFixture(t)
 	cause := errors.New("quote signature invalid")
 	f.err = cause
-	err := f.gate.Admit(context.Background(), 7, 4, f.attest(t, 7, 4))
+	err := f.admit(7, 4, f.attest(t, 7, 4))
 	requireJoinRefused(t, err, JoinAttestationUnverified)
 	if !errors.Is(err, cause) {
 		t.Fatalf("refusal %v does not carry the verifier's error", err)
@@ -201,7 +243,7 @@ func TestJoinAttestation_LevelBelowMinimumIsRefused(t *testing.T) {
 	for _, level := range []auth.AttestationLevel{auth.AttestationLevelNone, "bogus"} {
 		f := newJoinGateFixture(t)
 		f.level = level
-		requireJoinRefused(t, f.gate.Admit(context.Background(), 7, 4, f.attest(t, 7, 4)), JoinAttestationUnverified)
+		requireJoinRefused(t, f.admit(7, 4, f.attest(t, 7, 4)), JoinAttestationUnverified)
 	}
 
 	g := NewJoinAttestationGate(JoinAttestationConfig{
@@ -214,8 +256,8 @@ func TestJoinAttestation_LevelBelowMinimumIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	att := &JoinAttestation{ReplicaID: 4, Nonce: nonce, IssuedAt: time.Now()}
-	requireJoinRefused(t, g.Admit(context.Background(), 7, 4, att), JoinAttestationUnverified)
+	att := &JoinAttestation{ReplicaID: 4, Identity: joinIdentity(4), RaftAddr: joinAddr(4), Nonce: nonce, IssuedAt: time.Now()}
+	requireJoinRefused(t, g.Admit(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), att), JoinAttestationUnverified)
 }
 
 func TestJoinAttestation_OutstandingNoncesAreBounded(t *testing.T) {

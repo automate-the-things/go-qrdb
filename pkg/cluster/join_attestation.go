@@ -28,15 +28,22 @@ import (
 
 // A replica joins a Raft group only with a fresh attestation (row
 // ephemeral-replica-join). The leader issues a one-shot nonce bound to the
-// group and the joining replica ID; the joiner returns a JoinAttestation whose
-// evidence covers that nonce; the leader admits the join only when the nonce
-// is the one it issued, unused and unexpired, the evidence is no older than
-// the configured age, and the JoinAttestationVerifier proves at least the
-// configured level. Anything else is refused with a *JoinAttestationError.
+// group and the joining replica ID; the joiner returns a JoinAttestation that
+// names the replica ID, node identity and Raft address it joins as, and whose
+// evidence covers that nonce, those names, the group and the time it was
+// produced. The leader admits the join only when the nonce is the one it
+// issued, unused and unexpired, the attestation names the replica, identity
+// and address being admitted, the evidence is no older than the configured
+// age, and the JoinAttestationVerifier proves at least the configured level.
+// Anything else is refused with a *JoinAttestationError.
 //
 // Nonces live in the leader's memory. A leadership change forgets them, and
 // the joiner asks the new leader for a fresh one: a nonce is a freshness
 // proof, never a credential that outlives the leader that issued it.
+//
+// The gate is library-only for now: no server wires a JoinAttestationGate
+// into its AdminService, and no RPC route carries a JoinAttestation or a
+// nonce request. An embedder sets it with service.WithJoinAttestation.
 
 const (
 	// DefaultJoinNonceTTL bounds how long an issued nonce can be redeemed.
@@ -74,6 +81,10 @@ const (
 	// JoinAttestationUnavailable: no verifier is configured, so no
 	// attestation can be checked.
 	JoinAttestationUnavailable JoinAttestationReason = "unavailable"
+	// JoinAttestationIdentityMismatch: the attestation names another
+	// replica ID, node identity or Raft address than the join admits, or the
+	// join names no identity to bind it to.
+	JoinAttestationIdentityMismatch JoinAttestationReason = "identity-mismatch"
 )
 
 // JoinAttestationError is the typed refusal of a replica join.
@@ -103,6 +114,11 @@ func (e *JoinAttestationError) Unwrap() error { return e.Err }
 type JoinAttestation struct {
 	// ReplicaID is the replica ID the joiner asks to join as.
 	ReplicaID uint64
+	// Identity is the node identity the joiner asks to join under (the
+	// member identity of its Raft certificate).
+	Identity string
+	// RaftAddr is the Raft address the joiner asks to join at.
+	RaftAddr string
 	// Nonce is the leader-issued nonce the evidence covers.
 	Nonce []byte
 	// IssuedAt is when the evidence was produced.
@@ -112,8 +128,17 @@ type JoinAttestation struct {
 	Evidence []byte
 }
 
-// JoinAttestationVerifier checks a join attestation's evidence, including
-// that it covers att.Nonce, and reports what it proved.
+// JoinAttestationVerifier checks a join attestation's evidence and reports
+// what it proved.
+//
+// The gate compares att.ReplicaID, att.Identity, att.RaftAddr and
+// att.IssuedAt with the join it admits and with its clock, but those fields
+// are only as trustworthy as the evidence: a verifier must refuse evidence
+// that does not cover shardID, att.Nonce, att.ReplicaID, att.Identity,
+// att.RaftAddr and att.IssuedAt together, in one signed statement. Evidence
+// that covers the nonce alone could be replayed to admit another identity,
+// and evidence that does not cover IssuedAt leaves the gate's age check
+// trusting a time the joiner chose.
 type JoinAttestationVerifier interface {
 	VerifyJoinAttestation(ctx context.Context, shardID uint64, att JoinAttestation) (auth.VerifiedAttestation, error)
 }
@@ -203,10 +228,10 @@ func (g *JoinAttestationGate) sweepLocked(now time.Time) {
 	}
 }
 
-// Admit decides replicaID's join to shardID. att nil is a missing
-// attestation. A presented nonce is consumed whatever the outcome, so one
-// nonce backs at most one attempt.
-func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint64, att *JoinAttestation) error {
+// Admit decides replicaID's join to shardID as the node identity at
+// raftAddr. att nil is a missing attestation. A presented nonce is consumed
+// whatever the outcome, so one nonce backs at most one attempt.
+func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, att *JoinAttestation) error {
 	refuse := func(r JoinAttestationReason, err error) error {
 		return &JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: r, Err: err}
 	}
@@ -215,9 +240,6 @@ func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint
 	}
 	if g.cfg.Verifier == nil {
 		return refuse(JoinAttestationUnavailable, nil)
-	}
-	if att.ReplicaID != replicaID {
-		return refuse(JoinAttestationUnknownNonce, fmt.Errorf("attestation names replica %d", att.ReplicaID))
 	}
 	now := g.cfg.Now()
 	g.mu.Lock()
@@ -232,6 +254,14 @@ func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint
 	switch {
 	case !ok:
 		return refuse(JoinAttestationUnknownNonce, nil)
+	case att.ReplicaID != replicaID:
+		return refuse(JoinAttestationIdentityMismatch, fmt.Errorf("attestation names replica %d", att.ReplicaID))
+	case identity == "":
+		return refuse(JoinAttestationIdentityMismatch, errors.New("the join names no node identity to bind the attestation to"))
+	case !equalConstantTime(att.Identity, identity):
+		return refuse(JoinAttestationIdentityMismatch, errors.New("attestation names another node identity"))
+	case !equalConstantTime(att.RaftAddr, raftAddr):
+		return refuse(JoinAttestationIdentityMismatch, errors.New("attestation names another Raft address"))
 	case now.After(issued.expires):
 		return refuse(JoinAttestationNonceExpired, nil)
 	case att.IssuedAt.IsZero(), att.IssuedAt.After(now), now.Sub(att.IssuedAt) > g.cfg.MaxAge:
@@ -248,4 +278,9 @@ func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint
 		return refuse(JoinAttestationUnverified, fmt.Errorf("proved %s, need %s", verified.Level, g.cfg.MinLevel))
 	}
 	return nil
+}
+
+// equalConstantTime reports a == b in time independent of where they differ.
+func equalConstantTime(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }

@@ -1239,7 +1239,7 @@ func (s *AdminService) Peers(_ context.Context) (*PeersInfo, error) {
 // something already active in the log must never be added to it.
 func (s *AdminService) AddMember(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string) error {
 	if s.joinAttestation != nil {
-		return s.joinAttestation.Admit(ctx, shardID, replicaID, nil)
+		return s.joinAttestation.Admit(ctx, shardID, replicaID, raftAddr, identity, nil)
 	}
 	return s.addMember(ctx, shardID, replicaID, raftAddr, identity)
 }

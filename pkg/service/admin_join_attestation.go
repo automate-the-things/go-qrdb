@@ -54,7 +54,7 @@ func (s *AdminService) AddMemberAttested(ctx context.Context, shardID, replicaID
 	if s.joinAttestation == nil {
 		return &cluster.JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationUnavailable}
 	}
-	if err := s.joinAttestation.Admit(ctx, shardID, replicaID, att); err != nil {
+	if err := s.joinAttestation.Admit(ctx, shardID, replicaID, raftAddr, identity, att); err != nil {
 		return err
 	}
 	return s.addMember(ctx, shardID, replicaID, raftAddr, identity)
