@@ -16,6 +16,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -56,7 +57,7 @@ func newBackupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "backup",
 		Short: "Backup and restore management",
-		Long:  "Create, list, inspect, delete, restore, and verify backups of qrdb data.",
+		Long:  "Create, list, inspect, delete, restore, and verify backups of qrdb data, and export or import one tenant as a signed bundle.",
 	}
 
 	cmd.AddCommand(
@@ -66,6 +67,8 @@ func newBackupCmd() *cobra.Command {
 		newBackupDeleteCmd(),
 		newBackupRestoreCmd(),
 		newBackupVerifyCmd(),
+		newBackupExportTenantCmd(),
+		newBackupImportTenantCmd(),
 	)
 
 	return cmd
@@ -301,6 +304,176 @@ func newBackupVerifyCmd() *cobra.Command {
 			}
 			return printVerifyResult(result)
 		},
+	}
+}
+
+// tenantTransferClient returns c's tenant export and import client, or a
+// *BackupTransportUnsupportedError when c is nil or its transport has none.
+func tenantTransferClient(c *sdk.Client) (transport.TenantTransferClient, error) {
+	if c == nil {
+		return nil, &BackupTransportUnsupportedError{}
+	}
+	tc := c.TenantTransfer()
+	if tc == nil {
+		return nil, &BackupTransportUnsupportedError{}
+	}
+	return tc, nil
+}
+
+// validIsolationRungs lists the isolation rungs a tenant can be imported on.
+var validIsolationRungs = []string{"prefix", "barrier", "volume", "raft"}
+
+// InvalidIsolationRungError reports an --isolation value that names no rung.
+type InvalidIsolationRungError struct {
+	Value string
+}
+
+func (e *InvalidIsolationRungError) Error() string {
+	return fmt.Sprintf("invalid isolation rung %q: must be one of %s", e.Value, strings.Join(validIsolationRungs, ", "))
+}
+
+// parseIsolationRung lower-cases s and checks it names an isolation rung.
+func parseIsolationRung(s string) (string, error) {
+	rung := strings.ToLower(strings.TrimSpace(s))
+	for _, valid := range validIsolationRungs {
+		if rung == valid {
+			return rung, nil
+		}
+	}
+	return "", &InvalidIsolationRungError{Value: s}
+}
+
+// newBackupExportTenantCmd creates "backup export-tenant": every database of
+// one tenant is sealed into a bundle signed by the server's tenant bundle
+// signing key and written to --output.
+func newBackupExportTenantCmd() *cobra.Command {
+	var (
+		tenantID         string
+		outputFile       string
+		encryptionKeyRef string
+		keyProvider      string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "export-tenant",
+		Short: "Export one tenant's databases to a signed, encrypted bundle file",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			tc, err := tenantTransferClient(client)
+			if err != nil {
+				return err
+			}
+			result, err := tc.ExportTenant(cmd.Context(), &transport.TenantExportRequest{
+				TenantID:      tenantID,
+				KeyProviderID: keyProvider,
+				KeyRef:        encryptionKeyRef,
+			})
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(outputFile, result.Bundle, 0o600); err != nil {
+				return fmt.Errorf("write tenant bundle %s: %w", outputFile, err)
+			}
+			return printTenantExportResult(result, outputFile)
+		},
+	}
+
+	cmd.Flags().StringVar(&tenantID, "tenant", "", "ID of the tenant to export")
+	_ = cmd.MarkFlagRequired("tenant")
+	cmd.Flags().StringVar(&outputFile, "output", "", "Local file the signed bundle is written to (mode 0600)")
+	_ = cmd.MarkFlagRequired("output")
+	cmd.Flags().StringVar(&encryptionKeyRef, "encryption-key-file", "", "Name of the 32-byte key file, inside the server's configured key directory, that wraps the bundle's data key (a bare file name, never a path; a tenant bundle is never plaintext)")
+	_ = cmd.MarkFlagRequired("encryption-key-file")
+	cmd.Flags().StringVar(&keyProvider, "key-provider", "", "The registered keywrap.Provider to wrap the bundle's DEK with (default: software)")
+
+	return cmd
+}
+
+// newBackupImportTenantCmd creates "backup import-tenant": the bundle read
+// from --input is verified against the server's trust set and its tenant is
+// created on the --isolation rung. A refused import leaves nothing behind.
+func newBackupImportTenantCmd() *cobra.Command {
+	var (
+		inputFile        string
+		isolation        string
+		decryptionKeyRef string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "import-tenant",
+		Short: "Import a tenant from a signed bundle file onto an isolation rung",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			rung, err := parseIsolationRung(isolation)
+			if err != nil {
+				return err
+			}
+			bundle, err := os.ReadFile(inputFile)
+			if err != nil {
+				return fmt.Errorf("read tenant bundle %s: %w", inputFile, err)
+			}
+			tc, err := tenantTransferClient(client)
+			if err != nil {
+				return err
+			}
+			result, err := tc.ImportTenant(cmd.Context(), &transport.TenantImportRequest{
+				Bundle:           bundle,
+				Isolation:        rung,
+				DecryptionKeyRef: decryptionKeyRef,
+			})
+			if err != nil {
+				return err
+			}
+			return printTenantImportResult(result)
+		},
+	}
+
+	cmd.Flags().StringVar(&inputFile, "input", "", "Local bundle file written by export-tenant")
+	_ = cmd.MarkFlagRequired("input")
+	cmd.Flags().StringVar(&isolation, "isolation", "", "Isolation rung the tenant is created on: "+strings.Join(validIsolationRungs, ", "))
+	_ = cmd.MarkFlagRequired("isolation")
+	cmd.Flags().StringVar(&decryptionKeyRef, "decryption-key-file", "", "Name of a key file, inside the server's configured key directory, that overrides the key reference the bundle records; left unset, the recorded reference is used. A bare file name, never a path.")
+
+	return cmd
+}
+
+// printTenantExportResult prints an export's bundle ID, databases and the
+// file the bundle was written to; the bundle bytes themselves are never
+// printed.
+func printTenantExportResult(result *transport.TenantExportResult, outputFile string) error {
+	summary := struct {
+		BundleID  string   `json:"bundle_id" yaml:"bundle_id"`
+		Databases []string `json:"databases" yaml:"databases"`
+		Output    string   `json:"output" yaml:"output"`
+		Bytes     int      `json:"bytes" yaml:"bytes"`
+	}{BundleID: result.BundleID, Databases: result.Databases, Output: outputFile, Bytes: len(result.Bundle)}
+	switch outputFormat {
+	case "json":
+		return printJSON(summary)
+	case "yaml":
+		return printYAML(summary)
+	default:
+		_, _ = fmt.Fprintf(outputWriter, "BundleID:   %s\n", summary.BundleID)
+		_, _ = fmt.Fprintf(outputWriter, "Databases:  %s\n", strings.Join(summary.Databases, ", "))
+		_, _ = fmt.Fprintf(outputWriter, "Output:     %s\n", summary.Output)
+		_, _ = fmt.Fprintf(outputWriter, "Size:       %s\n", formatBytes(int64(summary.Bytes)))
+		return nil
+	}
+}
+
+// printTenantImportResult prints the imported tenant.
+func printTenantImportResult(result *transport.TenantImportResult) error {
+	switch outputFormat {
+	case "json":
+		return printJSON(result)
+	case "yaml":
+		return printYAML(result)
+	default:
+		_, _ = fmt.Fprintf(outputWriter, "BundleID:   %s\n", result.BundleID)
+		_, _ = fmt.Fprintf(outputWriter, "TenantID:   %s\n", result.TenantID)
+		_, _ = fmt.Fprintf(outputWriter, "Isolation:  %s\n", result.Isolation)
+		_, _ = fmt.Fprintf(outputWriter, "Databases:  %s\n", strings.Join(result.Databases, ", "))
+		return nil
 	}
 }
 
