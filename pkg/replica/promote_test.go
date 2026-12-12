@@ -405,3 +405,86 @@ func TestShipperEpochConfigValidation(t *testing.T) {
 		t.Fatal("NewShipper with corrupt epoch succeeded")
 	}
 }
+
+// teeStore is a node's own store that is also the change stream another
+// node replicates: every write lands in the store and is committed to src.
+type teeStore struct {
+	kvstore.KVStore
+	src *memSource
+}
+
+func (s *teeStore) Put(ctx context.Context, key string, value []byte) error {
+	if err := s.KVStore.Put(ctx, key, value); err != nil {
+		return err
+	}
+	s.src.put(key, string(value))
+	return nil
+}
+
+func (s *teeStore) Delete(ctx context.Context, key string) error {
+	if err := s.KVStore.Delete(ctx, key); err != nil {
+		return err
+	}
+	s.src.commit(op{key, nil})
+	return nil
+}
+
+// Failback with default prefixes and keys: B, promoted at epoch 2, now feeds
+// the old primary A. B's own state keys (its epoch and position, both under
+// StateKeyPrefix) are in B's stream; A must not take them as its own, or a
+// restarted A reads epoch 2 and accepts writes as a second primary.
+func TestFailbackDoesNotShipPromotedEpochIntoOldPrimary(t *testing.T) {
+	ctx := context.Background()
+	srcA := newMemSource() // A's change stream
+	srcB := newMemSource() // B's change stream
+	storeA := kvstore.NewMemoryKVStore()
+	storeB := &teeStore{KVStore: kvstore.NewMemoryKVStore(), src: srcB}
+	fast := func(c Config) Config {
+		c.PollInterval, c.RetryInterval = 5*time.Millisecond, 5*time.Millisecond
+		return c
+	}
+
+	// A ships to B.
+	toB := fast(Config{Source: HubSource{Hub: srcA.hub, History: srcA}, Store: storeB, Epoch: 1})
+	shB, stopB := startShipper(t, toB)
+	srcA.put(srcPrefix+"a", "1")
+	waitFor(t, 2*time.Second, "B applied A", func() bool { return shB.Status().AppliedRevision == 1 })
+	if _, err := shB.Promote(ctx, 2); err != nil {
+		t.Fatalf("promote B: %v", err)
+	}
+	_ = stopB()
+	if err := shB.Replica().Put(ctx, srcPrefix+"b", []byte("2")); err != nil {
+		t.Fatalf("write to promoted B: %v", err)
+	}
+
+	// A restarts as a replica of B, default prefixes and keys.
+	toA := fast(Config{Source: HubSource{Hub: srcB.hub, History: srcB}, Store: storeA, Epoch: 2})
+	shA, stopA := startShipper(t, toA)
+	waitFor(t, 2*time.Second, "A caught up with B", func() bool {
+		v, err := storeA.Get(ctx, srcPrefix+"b")
+		return err == nil && string(v) == "2" && shA.Status().AppliedRevision == srcB.CurrentRevision()
+	})
+	_ = stopA()
+
+	// A restarts again: its fence and position come from its own store.
+	f, err := OpenFence(ctx, storeA, "")
+	if err != nil {
+		t.Fatalf("reopen A's fence: %v", err)
+	}
+	if f.Epoch() != 0 {
+		t.Fatalf("A's epoch after failback = %d, want 0 (its own): B's epoch was shipped into A", f.Epoch())
+	}
+	shA2, err := NewShipper(ctx, toA)
+	if err != nil {
+		t.Fatalf("reopen A: %v", err)
+	}
+	if st := shA2.Status(); st.Promoted || st.Epoch != 0 {
+		t.Fatalf("A after restart = %+v, want not promoted at epoch 0", st)
+	}
+	if err := shA2.Replica().Put(ctx, srcPrefix+"w", []byte("x")); err == nil {
+		t.Fatal("client write to A after failback was accepted; want refused (A is a replica)")
+	}
+	if v, err := storeA.Get(ctx, srcPrefix+"b"); err != nil || string(v) != "2" {
+		t.Fatalf("B's user key on A = %q, %v, want \"2\"", v, err)
+	}
+}
