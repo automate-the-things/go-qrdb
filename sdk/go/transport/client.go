@@ -1397,6 +1397,26 @@ type TenantClient interface {
 	// TenantBarrierOfficerRevoke revokes a tenant holder through a
 	// quorum-gated rekey.
 	TenantBarrierOfficerRevoke(ctx context.Context, req *TenantOfficerRevokeRequest) (*QuorumRound, error)
+
+	// TenantBarrierRecoveryOfficerRegister enrols a recovery holder for a
+	// tenant barrier: a holder of a share of its recovery domain.
+	TenantBarrierRecoveryOfficerRegister(ctx context.Context, req *TenantOfficerRegisterRequest) (*OfficerRegisterResponse, error)
+
+	// TenantBarrierRecoveryOfficerList lists a tenant barrier's recovery
+	// holders.
+	TenantBarrierRecoveryOfficerList(ctx context.Context, tenantID string) ([]*OfficerStatus, error)
+
+	// TenantBarrierRecoveryShareClaimBegin issues a claim nonce to a tenant
+	// recovery holder.
+	TenantBarrierRecoveryShareClaimBegin(ctx context.Context, req *TenantShareClaimBeginRequest) (*ShareClaimBeginResponse, error)
+
+	// TenantBarrierRecoveryShareClaimComplete delivers a tenant recovery
+	// holder's sealed recovery share envelope exactly once.
+	TenantBarrierRecoveryShareClaimComplete(ctx context.Context, req *TenantShareClaimCompleteRequest) (*ShareClaimCompleteResponse, error)
+
+	// TenantBarrierRecoveryGenerate splits a recovery key over a tenant
+	// barrier's recovery holders.
+	TenantBarrierRecoveryGenerate(ctx context.Context, req *TenantRecoveryGenerateRequest) (*BarrierRecoveryKeysResponse, error)
 }
 
 // ---------------------------------------------------------------------------
