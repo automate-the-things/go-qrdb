@@ -178,6 +178,66 @@ func (b *StorageBarrier) ImportRecoveryKeyring(ctx context.Context, blob []byte)
 	return nil
 }
 
+// ErrRecoveryKeyringReplaceUnsealed refuses ReplaceRecoveryKeyring on an
+// unsealed barrier: a barrier its own record opens keeps that record.
+var ErrRecoveryKeyringReplaceUnsealed = errors.New("qrdb/seal: a recovery keyring replaces only a sealed barrier's record")
+
+// ReplaceRecoveryKeyring installs a carried recovery keyring over a sealed
+// barrier's stale record: the raft boot restore's path for a volume tenant
+// whose pool kept a record sealed under a system barrier the wiped node no
+// longer has (plan 1777 F18, part 3). It replaces only the root-key record
+// and the recovery-domain wrap, exactly as ImportRecoveryKeyring writes them
+// on an empty barrier, and the barrier stays sealed until a recovery quorum
+// opens it. Nothing is wrapped under the operator or system key. A blob that
+// does not import puts the stale record and wrap back.
+func (b *StorageBarrier) ReplaceRecoveryKeyring(ctx context.Context, blob []byte) error {
+	if !b.IsSealed() {
+		return ErrRecoveryKeyringReplaceUnsealed
+	}
+	if !IsRecoveryKeyring(blob) {
+		return ErrRecoveryKeyringInvalid
+	}
+	paths := []string{b.config.RootKeyPath, b.wrappedKeyPath(DomainRecovery)}
+	stale := make(map[string][]byte, len(paths))
+	for _, path := range paths {
+		exists, err := b.base.Exists(ctx, path)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		old, err := b.base.Get(ctx, path)
+		if err != nil {
+			return err
+		}
+		stale[path] = old
+	}
+	for path := range stale {
+		if err := b.base.Delete(ctx, path); err != nil {
+			return errors.Join(err, b.putBack(ctx, stale))
+		}
+	}
+	if err := b.ImportRecoveryKeyring(ctx, blob); err != nil {
+		return errors.Join(err, b.putBack(ctx, stale))
+	}
+	emitAudit(b.config.AuditLogger, "replace-recovery-keyring", "barrier", b.config.RootKeyPath,
+		"allow", map[string]string{"replaced": "stale-record"})
+	return nil
+}
+
+// putBack restores ReplaceRecoveryKeyring's stale entries after a failed
+// replace.
+func (b *StorageBarrier) putBack(ctx context.Context, stale map[string][]byte) error {
+	var errs []error
+	for path, old := range stale {
+		if err := b.base.Put(ctx, path, old); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func containsEpoch(epochs []uint64, epoch uint64) bool {
 	for _, ep := range epochs {
 		if ep == epoch {

@@ -44,6 +44,11 @@ type BarrierRegistry struct {
 	system  *StorageBarrier
 	tenants sync.Map // map[string]*TenantBarrier
 
+	// carriedKeyrings holds a raft boot restore's carried recovery
+	// keyrings by tenant (SetCarriedRecoveryKeyrings), for
+	// RestoreVolumeTenants to install over a stale record.
+	carriedKeyrings sync.Map // map[string][]byte
+
 	// sealMu serializes a whole-node seal (SealAll) against the node
 	// unseal's re-unseal of the tenants it sealed and against the explicit
 	// tenant seal and unseal (SealTenant, UnsealTenant,
@@ -1078,6 +1083,9 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			continue
 		}
 		if uerr := r.UnsealTenant(ctx, tenantID, Credentials{}); uerr != nil {
+			if r.installCarriedKeyring(ctx, tenantID) {
+				continue
+			}
 			r.logger.Warn("registry: restore: auto-unseal failed for restored tenant",
 				slog.String("tenant", tenantID),
 				slog.Any("error", uerr))
@@ -1088,6 +1096,40 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			slog.String("pool", a.Pool))
 	}
 	return nil
+}
+
+// SetCarriedRecoveryKeyrings hands RestoreVolumeTenants the recovery
+// keyrings a raft boot restore's backup carried, by tenant (plan 1777 F18,
+// part 3). A system-managed tenant whose pool record no longer auto-unseals
+// on this node gets its keyring installed over that stale record and waits,
+// sealed, for its recovery holders' quorum.
+func (r *BarrierRegistry) SetCarriedRecoveryKeyrings(keyrings map[string][]byte) {
+	for id, k := range keyrings {
+		if len(k) > 0 {
+			r.carriedKeyrings.Store(id, k)
+		}
+	}
+}
+
+// installCarriedKeyring installs tenantID's carried recovery keyring over its
+// sealed barrier's stale record and reports whether it did.
+func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string) bool {
+	v, ok := r.carriedKeyrings.LoadAndDelete(tenantID)
+	if !ok {
+		return false
+	}
+	tb, err := r.GetTenant(tenantID)
+	if err == nil {
+		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, v.([]byte))
+	}
+	if err != nil {
+		r.logger.Warn("registry: restore: carried recovery keyring not installed",
+			slog.String("tenant", tenantID), slog.Any("error", err))
+		return false
+	}
+	r.logger.Info("registry: restore: carried recovery keyring installed; waiting for the tenant's recovery quorum",
+		slog.String("tenant", tenantID))
+	return true
 }
 
 // RegisterVolumeTenant registers a durable, barrier-isolated tenant for the
