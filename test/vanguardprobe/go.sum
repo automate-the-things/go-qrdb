@@ -1,7 +1,7 @@
 connectrpc.com/connect/v2 v2.0.2 h1:PoPDmOlhc46elsuCdKCKTxjNBb3HJlKF+s/sP2oucPw=
 connectrpc.com/connect/v2 v2.0.2/go.mod h1:N32OLrstcPUzkykFynnefFro3+xzSdOrZlK2jHmS/xo=
-connectrpc.com/vanguard v0.5.0 h1:5SSf7BPlkyixtdYvCg+FQQMGbwSmNZwniBqI4yknHHE=
-connectrpc.com/vanguard v0.5.0/go.mod h1:qE6LKOhejkWTH+/rzbrbO5aRovpHx5hCcHJTxxpj7bQ=
+connectrpc.com/vanguard v0.6.0 h1:Q3IM5SP98IktVJMRPvwC5K6DK/cCQ5QnTSsFqScn/0c=
+connectrpc.com/vanguard v0.6.0/go.mod h1:qE6LKOhejkWTH+/rzbrbO5aRovpHx5hCcHJTxxpj7bQ=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
 github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
