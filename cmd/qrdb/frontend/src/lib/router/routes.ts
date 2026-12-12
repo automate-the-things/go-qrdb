@@ -47,6 +47,7 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   authorize: "/access/authorize",
   "seal-manager": "/keys/seal",
   credentials: "/keys/credentials",
+  "tenant-keys": "/keys/tenant",
   cluster: "/cluster",
   topology: "/cluster/topology",
   rebalance: "/cluster/rebalance",

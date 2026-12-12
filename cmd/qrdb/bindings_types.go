@@ -30,6 +30,12 @@ type EmbeddedConfig struct {
 	// Watch sizes the server's watch buffers and caps the watches the
 	// desktop holds open. Nil keeps the defaults: no cap.
 	Watch *EmbeddedWatchConfig `json:"watch,omitempty"`
+	// DEKKeyDir is the directory, relative to DataDir and inside it, that
+	// holds the built-in "software" key-wrap provider's key files for the
+	// tenant DEK keyring (qrdbd's --dek-key-dir): one 32-byte file per
+	// tenant, named by its tenant ID. Empty means "dek-keys". The start
+	// creates it (0700) when missing.
+	DEKKeyDir string `json:"dekKeyDir,omitempty"`
 }
 
 // EmbeddedWatchConfig is the embedded server's watch section, qrdbd's
