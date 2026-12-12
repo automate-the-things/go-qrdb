@@ -590,3 +590,110 @@ func (s *tenantBarrierServer) OfficerRevoke(ctx context.Context, req *pb.TenantB
 	}
 	return holderpb.RoundToPB(round), nil
 }
+
+// recoveryHolders returns the tenant service's recovery domain after the
+// same tenant_id and RBAC checks the tenant holder verbs make.
+func (s *tenantBarrierServer) recoveryHolders(ctx context.Context, tenantID string, perm permission.Permission) (tenantpkg.TenantRecoveryHolderServicer, error) {
+	if s.svc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant barrier"})
+	}
+	if tenantID == "" {
+		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
+	}
+	if err := s.authorizeTenantBarrierOp(ctx, tenantID, perm); err != nil {
+		return nil, authzError(err)
+	}
+	rh, err := tenantpkg.RecoveryHolders(s.svc)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return rh, nil
+}
+
+// RecoveryOfficerRegister enrolls a recovery holder for a tenant barrier.
+func (s *tenantBarrierServer) RecoveryOfficerRegister(ctx context.Context, req *pb.TenantBarrierOfficerRegisterRequest) (*pb.TenantBarrierOfficerRegisterResponse, error) {
+	rh, err := s.recoveryHolders(ctx, req.GetTenantId(), permission.TenantBarrierOfficerRegister)
+	if err != nil {
+		return nil, err
+	}
+	regReq, err := holderpb.TenantRegisterFromPB(req)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	svcReq := service.HolderRegistration(ctx, regReq)
+	result, err := rh.TenantBarrierRecoveryOfficerRegister(ctx, req.GetTenantId(), &svcReq)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return holderpb.TenantRegisterToPB(result), nil
+}
+
+// RecoveryOfficerList lists a tenant barrier's recovery holders.
+func (s *tenantBarrierServer) RecoveryOfficerList(ctx context.Context, req *pb.TenantBarrierOfficerListRequest) (*pb.TenantBarrierOfficerListResponse, error) {
+	rh, err := s.recoveryHolders(ctx, req.GetTenantId(), permission.TenantBarrierOfficerList)
+	if err != nil {
+		return nil, err
+	}
+	officers, err := rh.TenantBarrierRecoveryOfficerList(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.TenantBarrierOfficerListResponse{Officers: holderpb.StatusesToPB(officers)}, nil
+}
+
+// RecoveryShareClaimBegin opens a recovery share claim. Identity-gated like
+// ShareClaimBegin: the holder's mTLS certificate is the credential.
+func (s *tenantBarrierServer) RecoveryShareClaimBegin(ctx context.Context, req *pb.TenantBarrierShareClaimBeginRequest) (*pb.TenantBarrierShareClaimBeginResponse, error) {
+	rh, err := s.recoveryHolders(ctx, req.GetTenantId(), permission.IdentityGated)
+	if err != nil {
+		return nil, err
+	}
+	thumbprint, err := peerCertThumbprint(ctx)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	challenge, err := rh.TenantBarrierRecoveryShareClaimBegin(ctx, req.GetTenantId(), req.GetUsername(), thumbprint)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.TenantBarrierShareClaimBeginResponse{
+		NonceHex: hex.EncodeToString(challenge.Nonce),
+		Expires:  challenge.ExpiresAt.Unix(),
+	}, nil
+}
+
+// RecoveryShareClaimComplete completes a recovery share claim and returns the
+// holder's recovery share envelope once.
+func (s *tenantBarrierServer) RecoveryShareClaimComplete(ctx context.Context, req *pb.TenantBarrierShareClaimCompleteRequest) (*pb.TenantBarrierShareClaimCompleteResponse, error) {
+	rh, err := s.recoveryHolders(ctx, req.GetTenantId(), permission.IdentityGated)
+	if err != nil {
+		return nil, err
+	}
+	thumbprint, err := peerCertThumbprint(ctx)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	result, err := rh.TenantBarrierRecoveryShareClaimComplete(ctx, req.GetTenantId(), req.GetUsername(), req.GetNonceHex(), req.GetSignature(), thumbprint)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return holderpb.ShareClaimToPB(result), nil
+}
+
+// RecoveryGenerate splits a recovery key over a tenant barrier's recovery
+// holders. It takes the rekey permission: it redistributes key custody.
+func (s *tenantBarrierServer) RecoveryGenerate(ctx context.Context, req *pb.TenantBarrierRecoveryGenerateRequest) (*pb.BarrierRecoveryKeysResponse, error) {
+	rh, err := s.recoveryHolders(ctx, req.GetTenantId(), permission.TenantBarrierRekey)
+	if err != nil {
+		return nil, err
+	}
+	threshold, err := holderpb.RecoveryThreshold(req.GetThreshold())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	res, err := rh.TenantBarrierRecoveryGenerate(ctx, req.GetTenantId(), threshold, seal.FactorPolicy(req.GetPolicy()))
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return holderpb.RecoveryKeysToPB(res), nil
+}

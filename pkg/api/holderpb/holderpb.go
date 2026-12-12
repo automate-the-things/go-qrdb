@@ -21,6 +21,8 @@ package holderpb
 import (
 	"bytes"
 	"encoding/json"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
@@ -228,6 +230,55 @@ func TenantRegisterToPB(r *ceremony.RegisterOfficerResult) *pb.TenantBarrierOffi
 		EncryptionKem: r.EncryptionKEM,
 		Factors:       r.Factors,
 	}
+}
+
+// RecoveryKeysToPB maps a recovery key generation result to its wire form.
+// A count outside the int32 range (none is: the holder roster bounds them)
+// is sent as zero rather than wrapped.
+func RecoveryKeysToPB(r *seal.RecoveryKeyResult) *pb.BarrierRecoveryKeysResponse {
+	return &pb.BarrierRecoveryKeysResponse{
+		Threshold:  wireCount(r.Threshold),
+		Total:      wireCount(r.TotalShares),
+		ShareCount: wireCount(r.ShareCount),
+	}
+}
+
+// ShareClaimToPB maps a completed share claim to its wire form.
+func ShareClaimToPB(r *ceremony.ShareClaimResult) *pb.TenantBarrierShareClaimCompleteResponse {
+	return &pb.TenantBarrierShareClaimCompleteResponse{
+		ShareIndex: wireCount(r.ShareIndex),
+		Envelope:   r.Envelope,
+	}
+}
+
+// wireCount converts a non-negative count to int32, zero when out of range.
+func wireCount(n int) int32 {
+	if n > 0 && n <= math.MaxInt32 {
+		return int32(n)
+	}
+	return 0
+}
+
+// ThresholdError reports a recovery threshold that is not positive.
+type ThresholdError struct {
+	Threshold int32
+}
+
+// Error implements error.
+func (e *ThresholdError) Error() string {
+	return "holderpb: threshold must be positive, got " + strconv.Itoa(int(e.Threshold))
+}
+
+// ErrorClass classifies the error as an invalid argument.
+func (e *ThresholdError) ErrorClass() errclass.Class { return errclass.InvalidArgument }
+
+// RecoveryThreshold validates a wire recovery threshold: it must be positive.
+// The service checks it against the enrolled recovery holders.
+func RecoveryThreshold(t int32) (int, error) {
+	if t <= 0 {
+		return 0, &ThresholdError{Threshold: t}
+	}
+	return int(t), nil
 }
 
 // CeremonyInitFromPB converts a ceremony initialization request; see

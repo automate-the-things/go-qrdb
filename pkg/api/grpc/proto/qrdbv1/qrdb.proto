@@ -6531,6 +6531,38 @@ service TenantBarrierService {
         option (qrdb.v1.permission) = "identity:gated";
     }
 
+    // RecoveryOfficerRegister enrolls a recovery holder for this tenant's
+    // barrier: a holder of a share of the tenant's recovery domain, which
+    // wraps the tenant root key for a disaster recovery (OpRecover).
+    rpc RecoveryOfficerRegister(TenantBarrierOfficerRegisterRequest) returns (TenantBarrierOfficerRegisterResponse) {
+        option (qrdb.v1.permission) = "tenant_barrier:officer_register";
+    }
+
+    // RecoveryOfficerList returns the enrolled recovery holders.
+    rpc RecoveryOfficerList(TenantBarrierOfficerListRequest) returns (TenantBarrierOfficerListResponse) {
+        option (qrdb.v1.permission) = "tenant_barrier:officer_list";
+    }
+
+    // RecoveryShareClaimBegin issues a challenge nonce to the named recovery
+    // holder as the first step of the recovery share claim.
+    rpc RecoveryShareClaimBegin(TenantBarrierShareClaimBeginRequest) returns (TenantBarrierShareClaimBeginResponse) {
+        option (qrdb.v1.permission) = "identity:gated";
+    }
+
+    // RecoveryShareClaimComplete verifies the signed nonce and returns the
+    // recovery share envelope exactly once.
+    rpc RecoveryShareClaimComplete(TenantBarrierShareClaimCompleteRequest) returns (TenantBarrierShareClaimCompleteResponse) {
+        option (qrdb.v1.permission) = "identity:gated";
+    }
+
+    // RecoveryGenerate splits a fresh recovery key over the tenant's
+    // recovery holders and wraps the tenant root key under it. It
+    // redistributes key custody the way a rekey does, so it takes the
+    // rekey permission.
+    rpc RecoveryGenerate(TenantBarrierRecoveryGenerateRequest) returns (BarrierRecoveryKeysResponse) {
+        option (qrdb.v1.permission) = "tenant_barrier:rekey";
+    }
+
 }
 
 // TenantBarrierInitBeginRequest asks for an init nonce for tenant_id.
@@ -6779,6 +6811,14 @@ message TenantBarrierQuorumSubmitRequest {
 
 // TenantBarrierRekeyStartRequest opens a rekey round on a tenant barrier.
 message TenantBarrierRekeyStartRequest {
+    string tenant_id = 1;
+    int32  threshold = 2;
+    string policy    = 3;
+}
+
+// TenantBarrierRecoveryGenerateRequest generates a tenant barrier's recovery
+// keys over its enrolled recovery holders.
+message TenantBarrierRecoveryGenerateRequest {
     string tenant_id = 1;
     int32  threshold = 2;
     string policy    = 3;
