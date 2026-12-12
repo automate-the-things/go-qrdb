@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // TestNode_EnableEncryption_TenantScope_AfterSystemRecycle is the go-qrdb#383
@@ -53,7 +54,7 @@ func TestNode_EnableEncryption_TenantScope_AfterSystemRecycle(t *testing.T) {
 
 	createDefaultPool(t, n)
 	_, err = n.Services().Tenant.CreateTenant(ctx, "acme", "Acme Corp",
-		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true))
+		tenant.IsolationVolume, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	svc, err := n.tenantHosts.Services(ctx, "acme")
 	require.NoError(t, err)

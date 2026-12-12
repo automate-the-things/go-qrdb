@@ -163,6 +163,40 @@ func (b *TenantBinding) UpdateEntitlements(req *transport.UpdateTenantEntitlemen
 	return resp, nil
 }
 
+// SetRegistration sets the tenant's account registration mode
+// (invite_only, open or inherit).
+func (b *TenantBinding) SetRegistration(req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	b.logger.Debug("SetRegistration called")
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("SetRegistration failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().SetTenantRegistration(context.Background(), req)
+	if err != nil {
+		b.logger.Error("SetRegistration failed", "error", err)
+		return nil, err
+	}
+	b.logger.Debug("SetRegistration completed", "id", resp.TenantID, "mode", resp.Mode)
+	return resp, nil
+}
+
+// GetRegistration reads the tenant's own and effective registration mode.
+func (b *TenantBinding) GetRegistration(tenantID string) (*transport.TenantRegistration, error) {
+	b.logger.Debug("GetRegistration called", "id", tenantID)
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		b.logger.Error("GetRegistration failed", "error", err)
+		return nil, err
+	}
+	resp, err := cl.Tenants().GetTenantRegistration(context.Background(), tenantID)
+	if err != nil {
+		b.logger.Error("GetRegistration failed", "error", err)
+		return nil, err
+	}
+	return resp, nil
+}
+
 // BarrierInit initializes the per-tenant cryptographic barrier, proving
 // possession with the key of the active connection's client certificate.
 func (b *TenantBinding) BarrierInit(req *transport.TenantBarrierInitRequest) error {
@@ -274,8 +308,23 @@ func (b *TenantBinding) ReconcileDeleted() (*transport.ReconcileDeletedTenantsRe
 		b.logger.Error("ReconcileDeleted failed", "error", err)
 		return nil, err
 	}
+	if resp == nil {
+		err := &NoReconcileReportError{}
+		b.logger.Error("ReconcileDeleted failed", "error", err)
+		return nil, err
+	}
 	b.logger.Debug("ReconcileDeleted completed", "inspected", resp.Inspected, "failed", len(resp.Failed))
 	return resp, nil
+}
+
+// NoReconcileReportError is returned when the client answers a deleted-tenant
+// reconcile pass with neither a report nor an error: the pass's outcome is
+// unknown, so the binding refuses to report it as an empty success.
+type NoReconcileReportError struct{}
+
+// Error returns a human-readable description.
+func (e *NoReconcileReportError) Error() string {
+	return "qrdb: reconcile deleted tenants: the client returned no report and no error"
 }
 
 // AddTrustAnchors registers the CA certificates in certsPEM as trust anchors

@@ -71,7 +71,7 @@ func TestCreateTenant_WithVolumePool_RejectedForPrefixIsolation(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "ptenant", "Prefix Tenant", IsolationPrefix, WithVolumePool("default"))
+	_, err := svc.CreateTenant(ctx, "ptenant", "Prefix Tenant", IsolationPrefix, WithVolumePool("default"), testFirstAdmin())
 	var dite *DataRootIsolationTypeError
 	if !errors.As(err, &dite) {
 		t.Fatalf("CreateTenant(prefix, WithVolumePool) = %v, want *DataRootIsolationTypeError", err)
@@ -85,7 +85,7 @@ func TestCreateTenant_WithVolumePool_RejectedForBarrierIsolation(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "btenant", "Barrier Tenant", IsolationBarrier, WithVolumePool("default"))
+	_, err := svc.CreateTenant(ctx, "btenant", "Barrier Tenant", IsolationBarrier, WithVolumePool("default"), testFirstAdmin())
 	var dite *DataRootIsolationTypeError
 	if !errors.As(err, &dite) {
 		t.Fatalf("CreateTenant(barrier, WithVolumePool) = %v, want *DataRootIsolationTypeError", err)

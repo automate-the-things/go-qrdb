@@ -51,6 +51,8 @@ import type {
     IndexClient,
     InvitationClient,
     KVClient,
+    KVGetOptions,
+    KVPutOptions,
     LeaseClient,
     LockClient,
     MVCCClient,
@@ -66,7 +68,17 @@ import type {
     TransactionClient,
     UserClient,
     VectorClient,
+    RAGClient,
+    RAGIngestRequest,
+    RAGIngestResponse,
+    RAGQueryRequest,
+    RAGQueryResponse,
+    RAGListDocumentsRequest,
+    RAGListDocumentsResponse,
+    RAGDeleteDocumentRequest,
+    RAGDeleteDocumentResponse,
     VolumePoolClient,
+    ABACPolicyClient,
     VolumePoolMove,
     WatchClient,
     WatchHandle,
@@ -90,6 +102,8 @@ import type {
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     CompactNamespaceRequest,
     CompactNamespaceResponse,
@@ -166,7 +180,12 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
+    PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
     ListUsersRequest,
@@ -242,6 +261,7 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     VolumePool,
+    ABACPolicy,
     VolumePoolDetail,
     ListVolumePoolsResponse,
     ListVolumePoolTenantsResponse,
@@ -304,6 +324,12 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
 import {
     addUserAuthFactorResultFromWire,
     addUserAuthFactorWire,
@@ -403,7 +429,9 @@ function wrapBindings(
  * Normalizes the rejections of a binding to Errors, like wrapBindings, but
  * hands results back unchanged. For bindings that speak snake_case Go JSON
  * mapped by a wire module (AuthFactorBinding): fromSnake would also rename
- * free-form keys such as a factor's metadata.
+ * free-form keys such as a factor's metadata. Also for documents whose keys
+ * are the wire format itself (ABACPolicyBinding: policies carry apiVersion
+ * and user-keyed label, variable and match maps).
  */
 function wrapErrors(
     b: Record<string, (...args: unknown[]) => Promise<unknown>>,
@@ -476,9 +504,11 @@ interface WailsBindings {
         IndexBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         TimeSeriesBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         VectorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        RAGBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         UserBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         InvitationBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         RoleBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        ABACPolicyBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         GroupBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         AuthFactorBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
         CertBinding: Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -615,11 +645,24 @@ export class WailsClient implements Client {
         // connection's default database.
         const database = this.activeDatabase;
         return {
-            put: async (key: string, value: string): Promise<void> => {
+            put: async (key: string, value: string, options?: KVPutOptions): Promise<void> => {
+                if (options?.writeMode !== undefined) {
+                    await b.PutWithMode(database, key, value, options.writeMode);
+                    return;
+                }
                 await b.Put(database, key, value);
             },
-            get: async (key: string): Promise<string> => {
+            get: async (key: string, options?: KVGetOptions): Promise<string> => {
+                if (options?.consistency !== undefined) {
+                    return b.GetWithConsistency(database, key, options.consistency) as Promise<string>;
+                }
                 return b.Get(database, key) as Promise<string>;
+            },
+            putIfAbsent: async (key: string, value: string): Promise<boolean> => {
+                return b.PutIfAbsent(database, key, value) as Promise<boolean>;
+            },
+            compareAndSwap: async (key: string, expected: string, next: string): Promise<boolean> => {
+                return b.CompareAndSwap(database, key, expected, next) as Promise<boolean>;
             },
             delete: async (key: string): Promise<void> => {
                 await b.Delete(database, key);
@@ -1259,6 +1302,32 @@ export class WailsClient implements Client {
         };
     }
 
+    /** @inheritdoc */
+    get rag(): RAGClient | null {
+        // RAGBinding's Go methods take the database first, as VectorBinding's
+        // do, and the request in the Go SDK's snake_case transport types.
+        const b = withDatabaseArg(wrapBindings(getBindings().main.RAGBinding), this.activeDatabase);
+        return {
+            ingestDocument: async (req: RAGIngestRequest): Promise<RAGIngestResponse> => {
+                return b.IngestDocument(toSnake(req)) as Promise<RAGIngestResponse>;
+            },
+            query: async (req: RAGQueryRequest): Promise<RAGQueryResponse> => {
+                const resp = await b.Query(toSnake(req)) as { results?: RAGQueryResponse['results'] | null } | null;
+                return { results: resp?.results ?? [] };
+            },
+            listDocuments: async (req: RAGListDocumentsRequest): Promise<RAGListDocumentsResponse> => {
+                const resp = await b.ListDocuments(toSnake(req)) as {
+                    documents?: RAGListDocumentsResponse['documents'] | null;
+                    total?: number;
+                } | null;
+                return { documents: resp?.documents ?? [], total: resp?.total ?? 0 };
+            },
+            deleteDocument: async (req: RAGDeleteDocumentRequest): Promise<RAGDeleteDocumentResponse> => {
+                return b.DeleteDocument(toSnake(req)) as Promise<RAGDeleteDocumentResponse>;
+            },
+        };
+    }
+
     // -----------------------------------------------------------------------
     // Users
     // -----------------------------------------------------------------------
@@ -1388,8 +1457,23 @@ export class WailsClient implements Client {
             unassign: async (userId: string, roleId: string): Promise<void> => {
                 await b.Unassign(userId, roleId);
             },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                return b.Authorize(req) as Promise<AuthorizeDecision>;
+            },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
+            },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                const wire = await b.Reconcile(toSnake(tenantId ? { tenantId } : {}));
+                return reconcileRolesFromWire(wire as ReconcileRolesWire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                const wire = await b.ReconcileAllTenants();
+                return reconcileAllTenantsRolesFromWire(wire as ReconcileAllTenantsRolesWire);
+            },
+            listOwnPermissions: async (): Promise<PermissionInfo[]> => {
+                const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
+                return perms ?? [];
             },
         };
     }
@@ -1504,6 +1588,19 @@ export class WailsClient implements Client {
             },
             list: async (tenantId: string): Promise<ListCertsResponse> => {
                 return b.List(tenantId) as Promise<ListCertsResponse>;
+            },
+            putDelegationPolicy: async (req: DelegationPolicyRequest): Promise<DelegationPolicy> => {
+                // transport.DelegationPolicyRequest's tags are literal
+                // (principal, scope, ttl); send verbatim, not toSnake().
+                return b.PutDelegationPolicy({ principal: req.principal, scope: req.scope, ttl: req.ttl ?? '' }) as Promise<DelegationPolicy>;
+            },
+            listDelegationPolicies: async (): Promise<DelegationPolicy[]> => {
+                // A rejected binding promise propagates: a refusal is never [].
+                const out = (await b.ListDelegationPolicies()) as DelegationPolicy[] | null;
+                return out ?? [];
+            },
+            deleteDelegationPolicy: async (principal: string): Promise<void> => {
+                await b.DeleteDelegationPolicy(principal);
             },
         };
     }
@@ -1851,6 +1948,28 @@ export class WailsClient implements Client {
      * wrapBindings, which turns the tenant page's `next_page_token` into
      * `nextPageToken`.
      */
+    get abacPolicies(): ABACPolicyClient {
+        const b = wrapErrors(getBindings().main.ABACPolicyBinding);
+        return {
+            create: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Create(policy) as Promise<ABACPolicy>;
+            },
+            get: async (name: string, tenantId?: string): Promise<ABACPolicy> => {
+                return b.Get(tenantId ?? '', name) as Promise<ABACPolicy>;
+            },
+            list: async (tenantId?: string): Promise<ABACPolicy[]> => {
+                const resp = (await b.List(tenantId ?? '')) as { policies?: ABACPolicy[] | null } | null;
+                return resp?.policies ?? [];
+            },
+            update: async (policy: ABACPolicy): Promise<ABACPolicy> => {
+                return b.Update(policy) as Promise<ABACPolicy>;
+            },
+            delete: async (name: string, tenantId?: string): Promise<void> => {
+                await b.Delete(tenantId ?? '', name);
+            },
+        };
+    }
+
     get volumePools(): VolumePoolClient {
         const b = wrapBindings(getBindings().main.VolumePoolBinding);
         return {

@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // retiredTenantService returns a REAL seal-disabled tenant service over an
@@ -36,7 +37,7 @@ func retiredTenantService(t *testing.T, ids ...string) tenant.TenantServicer {
 	}
 	ctx := context.Background()
 	for _, id := range ids {
-		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, id, "Tenant "+id, tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 			t.Fatal(err)
 		}
 		if err := svc.DeleteTenant(ctx, id); err != nil {

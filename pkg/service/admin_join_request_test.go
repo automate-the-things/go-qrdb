@@ -23,13 +23,21 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
-func TestAdminService_ListPendingJoinRequests_NotConfigured(t *testing.T) {
+func TestAdminService_ListPendingJoinRequests_NotConfiguredIsEmpty(t *testing.T) {
 	svc := NewAdminService(&mockHost{})
 	reviewer := svc.(JoinRequestReviewer)
-	_, err := reviewer.ListPendingJoinRequests(context.Background())
+	pending, err := reviewer.ListPendingJoinRequests(context.Background())
+	if err != nil {
+		t.Fatalf("ListPendingJoinRequests with no store configured = %v, want no error", err)
+	}
+	if pending == nil || len(pending) != 0 {
+		t.Fatalf("ListPendingJoinRequests with no store configured = %#v, want an empty non-nil list", pending)
+	}
+	// Approve still needs a store: the typed not-configured error stays.
+	err = reviewer.ApproveJoinRequest(context.Background(), "some-id", "node-1")
 	var notConfigured *ClusterJoinTokenNotConfiguredError
 	if !errors.As(err, &notConfigured) {
-		t.Fatalf("ListPendingJoinRequests with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)
+		t.Fatalf("ApproveJoinRequest with no store configured = %v, want *ClusterJoinTokenNotConfiguredError", err)
 	}
 }
 

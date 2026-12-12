@@ -585,6 +585,81 @@ func TestSessionManagerSessionClose(t *testing.T) {
 	})
 }
 
+// A session is closed (its FIN or WT_CLOSE_SESSION may already be on the
+// wire) before its context ends and deleteSession forgets it. A stream for it
+// arriving in that window is answered like one for a recently closed session,
+// WT_BUFFERED_STREAM_REJECTED, never WT_SESSION_GONE.
+func TestSessionManagerStreamForClosingSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const rtt = 10 * time.Millisecond
+		clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, rtt)
+		defer closeFn(t)
+		clientConn, serverConn := newConnPair(t, clientPacketConn, serverPacketConn)
+		t.Cleanup(func() {
+			clientConn.CloseWithError(0, "")
+			serverConn.CloseWithError(0, "")
+		})
+
+		tr := http3.Transport{}
+		cc := tr.NewRawClientConn(clientConn)
+		server := http3.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}),
+		}
+		sc, err := server.NewRawServerConn(serverConn)
+		require.NoError(t, err)
+
+		reqStr, err := cc.OpenRequestStream(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, reqStr.SendRequestHeader(httptest.NewRequest(http.MethodGet, "https://localhost/", nil)))
+		serverReqStr, err := serverConn.AcceptStream(context.Background())
+		require.NoError(t, err)
+		go sc.HandleRequestStream(serverReqStr)
+		rsp, err := reqStr.ReadResponse()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = rsp.Body.Close() })
+
+		const sessID sessionID = 4
+		sessMgr := newSessionManager(time.Hour)
+		sess := newSession(context.Background(), sessID, clientConn, reqStr, "", sessionFlowControl{})
+		sessMgr.AddSession(sessID, sess)
+		synctest.Wait()
+
+		// Every close path marks the session closed first; its context, and
+		// so deleteSession, follows only once the CONNECT stream is done.
+		require.True(t, sess.markClosed(&SessionError{Remote: true}))
+		synctest.Wait()
+		require.Equal(t, 1, sessMgr.NumSessions(), "the closed session is still mapped")
+
+		// The HTTP/3 control stream the server opened during setup.
+		_, err = clientConn.AcceptUniStream(context.Background())
+		require.NoError(t, err)
+
+		serverStr, err := serverConn.OpenStream()
+		require.NoError(t, err)
+		_, err = serverStr.Write([]byte("stream"))
+		require.NoError(t, err)
+		clientStr, err := clientConn.AcceptStream(context.Background())
+		require.NoError(t, err)
+		sessMgr.AddStream(clientStr, sessID, 0)
+		synctest.Wait()
+		_, err = serverStr.Read([]byte{0})
+		require.ErrorIs(t, err, &quic.StreamError{Remote: true, StreamID: serverStr.StreamID(), ErrorCode: WTBufferedStreamRejectedErrorCode})
+
+		serverUniStr, err := serverConn.OpenUniStream()
+		require.NoError(t, err)
+		_, err = serverUniStr.Write([]byte("unistream"))
+		require.NoError(t, err)
+		clientUniStr, err := clientConn.AcceptUniStream(context.Background())
+		require.NoError(t, err)
+		sessMgr.AddUniStream(clientUniStr, sessID, 0)
+		requireBufferedStreamRejected(t, clientUniStr)
+	})
+}
+
 // TestSessionManagerReservationIsExclusive checks that without flow control
 // only one CONNECT can hold the connection's session slot before its 200 is
 // sent, and that an established session keeps the slot until it closes.

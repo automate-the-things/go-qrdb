@@ -140,7 +140,7 @@ func (l ConsistencyLevel) String() string {
 	case ConsistencyEventual:
 		return "eventual"
 	case ConsistencyFollower:
-		return "follower"
+		return "follower_read"
 	default:
 		return "unknown"
 	}
@@ -161,7 +161,7 @@ func ParseConsistencyLevel(s string) (ConsistencyLevel, error) {
 		return ConsistencyLinearizable, nil
 	case "eventual", "stale":
 		return ConsistencyEventual, nil
-	case "follower":
+	case "follower_read":
 		return ConsistencyFollower, nil
 	default:
 		return 0, &InvalidConsistencyLevelError{Level: s}

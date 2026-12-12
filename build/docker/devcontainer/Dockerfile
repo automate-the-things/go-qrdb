@@ -3,20 +3,28 @@
 ARG GO_IMAGE
 # The official Trivy image by digest (scripts/tool-pins.sh).
 ARG TRIVY_IMAGE
-# Build-time module and tool downloads go through this proxy.
-ARG GO_BUILD_PROXY=https://proxy.golang.org
+# Build-time module and tool downloads go through the Go proxy chain in the
+# goproxy BuildKit secret (DS-11899; `make` passes GO_BUILD_PROXY, else
+# GOPROXY), mounted only in the RUNs that fetch and exported for that RUN
+# alone, so no history entry and no image config keeps the address (a build
+# argument's value is recorded in the history). An absent or empty secret
+# means https://proxy.golang.org. No trailing `direct` is added
+# (dependency-resolution.md, "No direct fetch, anywhere").
 
 # ---------------------------------------------------------------------------
 FROM ${TRIVY_IMAGE} AS trivy
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GO_BUILD_PROXY} GOBIN=/out
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOBIN=/out
 COPY scripts/tool-pins.sh /tmp/tool-pins.sh
 # gosec builds in its own module with XTOOLS_VERSION and XNET_VERSION and its version stamped by -ldflags.
 # buf builds in its own module with XNET_VERSION too (buf's own go.mod still pins an x/net with a HIGH CVE).
-RUN set -eu; \
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     . /tmp/tool-pins.sh; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
@@ -40,8 +48,7 @@ RUN set -eu; \
 
 # First-party modules resolve through git, so this stage has git.
 FROM ${GO_IMAGE} AS modules
-ARG GO_BUILD_PROXY
-ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache GOPROXY=${GO_BUILD_PROXY}
+ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOMODCACHE=/gomodcache
 RUN apk add --no-cache git
 WORKDIR /src
 
@@ -57,8 +64,11 @@ COPY test/performance/tikv/go.mod test/performance/tikv/go.sum test/performance/
 COPY test/vanguardprobe/go.mod test/vanguardprobe/go.sum test/vanguardprobe/
 
 # Download the module caches in their own layer.
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=goproxy --mount=type=secret,id=gomodauth \
     set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     if [ -s /run/secrets/gomodauth ]; then \
       set -a; . /run/secrets/gomodauth; set +a; \
       echo "==> go mod download: Gitea module credentials mounted"; \
@@ -71,7 +81,12 @@ RUN --mount=type=secret,id=gomodauth \
       echo "==> go mod download ($m)"; \
       (cd "$m" && go mod download); \
     done
-RUN set -eu; \
+# go mod verify loads the module graph, so it gets the same proxy chain.
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    GOPROXY=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then GOPROXY=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY; \
     for m in . sdk/go sdk/go/gorm/conformance test/clusterproof \
         test/performance/cmd/kvcompare test/performance/etcd-benchmark \
         test/performance/qrdb test/performance/tikv test/vanguardprobe; do \
@@ -117,7 +132,11 @@ FROM base AS integration
 ARG IT_TAGS
 # The Alpine package index checksum, passed by `make docker-build-it`.
 ARG APK_INDEX_SUM
-RUN apk upgrade --no-cache
+# The standalone stack (test/integration/api/docker-compose.yml) bootstraps
+# its servers with curl, jq and openssl.
+RUN set -eu; \
+    apk upgrade --no-cache; \
+    apk add --no-cache curl jq openssl
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
@@ -130,21 +149,29 @@ RUN set -eu; \
 ENV HOME=/tmp
 USER dev:dev
 
-# Go 1.27.4 is required by the module graph.
-FROM golang:1.27.4-bookworm AS dev
+# Go 1.27.5: the module graph needs 1.27.4; 1.27.5 carries the standard
+# library fixes govulncheck asks for (GO-2026-7037 to GO-2026-7052, #1908).
+FROM golang:1.27.5-bookworm AS dev
 
-# Optional dev-cache proxies.
-ARG DEVCACHE_APT_PROXY=""
-ARG DEVCACHE_NPM_REGISTRY=""
+# Optional dev-cache proxies (#2061): the apt cache and the npm registry
+# arrive as the devcache_apt and devcache_npm BuildKit secrets, mounted only
+# in the RUNs that read them, so no layer and no history entry keeps the
+# address (a build argument's value is recorded in the history). Each is used
+# when set and reachable; the apt setting, written in apt's nested form, is
+# removed before its layer ends. Absent or empty secrets build the same image
+# from the public mirrors.
 
 # curl for the reachability probes below.
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # Install build, test, and debugging dependencies.
-RUN set -eu; \
-    if [ -n "$DEVCACHE_APT_PROXY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_APT_PROXY"; then \
-        echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+RUN --mount=type=secret,id=devcache_apt \
+    set -eu; \
+    proxy=""; \
+    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
+    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
+        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends \
     make \
@@ -166,22 +193,30 @@ RUN set -eu; \
     rm -f /etc/apt/apt.conf.d/01devcache
 
 # Install Node.js 20 from NodeSource.
-RUN set -eu; \
-    if [ -n "$DEVCACHE_APT_PROXY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_APT_PROXY"; then \
-        echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
+    set -eu; \
+    proxy=""; \
+    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
+    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
+        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
     fi; \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
     apt-get install -y nodejs && \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/01devcache; \
-    if [ -n "$DEVCACHE_NPM_REGISTRY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_NPM_REGISTRY"; then \
-        npm config set registry "$DEVCACHE_NPM_REGISTRY" --global; \
+    registry=""; \
+    if [ -s /run/secrets/devcache_npm ]; then registry=$(cat /run/secrets/devcache_npm); fi; \
+    if [ -n "$registry" ] && curl -fsS --max-time 3 -o /dev/null "$registry"; then \
+        npm config set registry "$registry" --global; \
     fi
 
 # Install Playwright Chromium dependencies for E2E tests.
-RUN set -eu; \
-    if [ -n "$DEVCACHE_APT_PROXY" ] && curl -fsS --max-time 3 -o /dev/null "$DEVCACHE_APT_PROXY"; then \
-        echo "Acquire::http::Proxy \"$DEVCACHE_APT_PROXY\";" > /etc/apt/apt.conf.d/01devcache; \
+RUN --mount=type=secret,id=devcache_apt \
+    set -eu; \
+    proxy=""; \
+    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
+    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
+        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
     fi; \
     apt-get update && apt-get install -y --no-install-recommends \
     libnss3 \
@@ -201,6 +236,8 @@ RUN set -eu; \
     libasound2 \
     libatspi2.0-0 \
     libxshmfence1 \
+    xvfb \
+    xauth \
     && rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/01devcache
 
@@ -261,6 +298,26 @@ RUN for i in 1 2 3; do \
     echo "tool install failed after 3 attempts"; exit 1
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 
+# The wails CLI runs the desktop e2e tier (`make _test-e2e-desktop`: wails dev
+# under xvfb-run). Its version is the wails module go.mod requires, so the CLI
+# and the app's runtime agree; it builds in its own module with XTOOLS_VERSION,
+# as gosec does, because wails' own go.mod pins an x/tools older than the Go
+# toolchain this image ships.
+ARG WAILS_VERSION=v2.17.1
+RUN set -eu; \
+    [ -n "${WAILS_VERSION:-}" ] || { echo "ERROR: WAILS_VERSION is empty" >&2; exit 1; }; \
+    for i in 1 2 3; do \
+        ( d="$(mktemp -d)" && cd "$d" && \
+          go mod init wails-build && \
+          go get "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" && \
+          go build -o /usr/local/bin/wails github.com/wailsapp/wails/v2/cmd/wails && \
+          cd / && rm -rf "$d" ) && \
+        wails version && \
+        exit 0; \
+        echo "wails install attempt $i failed; retrying"; sleep 10; \
+    done; \
+    echo "wails install failed after 3 attempts"; exit 1
+
 # Every scanner `make security` runs must be present at its pinned version.
 COPY scripts/require-tool.sh /usr/local/bin/require-tool.sh
 COPY scripts/check-trivy-version.sh /usr/local/bin/check-trivy-version.sh
@@ -282,7 +339,7 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # The dev image has no source; the devcontainer bind mount supplies it.
 CMD ["sleep", "infinity"]
 
-# dev-integration: the same toolchain with the code under test baked in.
+# dev-deps: the dev toolchain with the module graph pre-fetched.
 FROM dev AS dev-deps
 
 WORKDIR /workspace/go-qrdb
@@ -301,30 +358,10 @@ RUN --mount=type=secret,id=gomodauth \
     go mod download; \
     (cd sdk/go && go mod download)
 
-
-FROM dev-deps AS dev-integration
-COPY . .
-
-# QRDB_BUILD_TAGS defaults to the Makefile's BUILD_TAGS for builds that bypass make.
-ARG QRDB_BUILD_TAGS="codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded"
-
-# Build the binaries the stack runs, at image build time.
-RUN CGO_ENABLED=1 go build -buildvcs=false \
-      -tags "${QRDB_BUILD_TAGS}" \
-      -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
-      -o /app/build/bin/qrdbd ./cmd/qrdbd \
- && CGO_ENABLED=1 go build -buildvcs=false \
-      -tags "${QRDB_BUILD_TAGS}" \
-      -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
-      -o /app/build/bin/qrdb ./cmd/qrdb
-
-# The suite drives the servers; it does not sit idle.
-CMD ["make", "_integration-test"]
-
 # Stage 1: download the Go distribution.
 FROM ubuntu:24.04 AS gpu-go
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG TARGETARCH=amd64
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -461,8 +498,8 @@ COPY sdk/go/go.mod sdk/go/go.sum* sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     mkdir -p /tmp/stubs/go-quicraft /tmp/stubs/go-truststrap; \
-    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.4\n' > /tmp/stubs/go-quicraft/go.mod; \
-    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.4\n' > /tmp/stubs/go-truststrap/go.mod; \
+    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.5\n' > /tmp/stubs/go-quicraft/go.mod; \
+    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.5\n' > /tmp/stubs/go-truststrap/go.mod; \
     cp go.mod go.mod.orig; \
     sed -i 's|=> \.\./go-quicraft|=> /tmp/stubs/go-quicraft|' go.mod; \
     sed -i 's|=> \.\./go-truststrap|=> /tmp/stubs/go-truststrap|' go.mod; \

@@ -26,7 +26,7 @@ func TestUpdateTenant_Success(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "t-update", "Original Name", "")
+	_, err := svc.CreateTenant(ctx, "t-update", "Original Name", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestUpdateTenant_IsolationTypePatch(t *testing.T) {
 	svc.SetTenantDataProbe(&fakeDataProbe{})
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "t-iso", "ISO Tenant", "")
+	_, err := svc.CreateTenant(ctx, "t-iso", "ISO Tenant", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestUpdateTenant_EmptyPatch(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	orig, err := svc.CreateTenant(ctx, "t-noop", "No-op Tenant", "")
+	orig, err := svc.CreateTenant(ctx, "t-noop", "No-op Tenant", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestUpdateTenant_StorePutFails(t *testing.T) {
 	inner, reg := newTestService(t)
 	ctx := context.Background()
 
-	_, err := inner.CreateTenant(ctx, "t-fail", "Fail Tenant", "")
+	_, err := inner.CreateTenant(ctx, "t-fail", "Fail Tenant", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}

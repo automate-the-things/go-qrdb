@@ -171,7 +171,7 @@ func TestTenantBarrierHolders_Lifecycle(t *testing.T) {
 	const tenantID = "acme"
 	svc := newHolderTenantService(t)
 	ctx := tenantAdminCtx(tenantID)
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -219,7 +219,7 @@ func TestTenantBarrierHolders_Lifecycle(t *testing.T) {
 // configuration checks of every holder operation.
 func TestTenantBarrierHolders_Refusals(t *testing.T) {
 	svc := newHolderTenantService(t)
-	if _, err := svc.CreateTenant(context.Background(), "victim", "Victim", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "victim", "Victim", "", testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	attacker := tenantAdminCtx("attacker")
@@ -274,7 +274,7 @@ func TestTenantBarrierHolders_Refusals(t *testing.T) {
 
 	// Without holder dependencies there is no holder authority.
 	bare, _ := newTestService(t)
-	if _, err := bare.CreateTenant(context.Background(), "victim", "Victim", ""); err != nil {
+	if _, err := bare.CreateTenant(context.Background(), "victim", "Victim", "", testFirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
 	_, err := bare.TenantBarrierOfficerList(own, "victim")
@@ -294,7 +294,7 @@ func TestTenantBarrierHolders_RekeyStartsAreAudited(t *testing.T) {
 	ring := audit.NewRingBuffer(64)
 	svc := newAuditedHolderTenantService(t, ring)
 	ctx := tenantAdminCtx(tenantID)
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	for _, h := range []*tenantHolder{newTenantHolder(t, "alice"), newTenantHolder(t, "bob")} {
@@ -371,7 +371,7 @@ func TestTenantBarrierHolders_RegisterRefusedWhileInitializing(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 	ctx := tenantAdminCtx(tenantID)
-	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), tenantID, "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	for _, h := range []*tenantHolder{newTenantHolder(t, "alice"), newTenantHolder(t, "bob")} {

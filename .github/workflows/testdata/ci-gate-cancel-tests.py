@@ -75,16 +75,17 @@ def gate_step(text):
     # CUSTOMIZE (go-qrdb): the gate step reads each needs.<job>.result through
     # an env var RESULT_<JOB> (test/buildgates ci_tiers_test), not inline in
     # its script; the script under test exports them first, so the cases below
-    # set and read them as the template's inline expressions.
+    # set and read them as the template's inline expressions. Job names may
+    # carry digits (test-e2e-desktop: RESULT_TEST_E2E_DESKTOP).
     pre = "".join(f"export {v}='{e}'\n" for v, e in
-                  re.findall(r"\n          (RESULT_[A-Z_]+): (\$\{\{ needs\.[a-z-]+\.result \}\})", "\n" + s.group(1)))
+                  re.findall(r"\n          (RESULT_[A-Z0-9_]+): (\$\{\{ needs\.[a-z0-9-]+\.result \}\})", "\n" + s.group(1)))
     return pre + "\n".join(line[10:] for line in s.group(2).splitlines())
 
 
 def run_gate(script, results, guard="run", proof="", pull="true"):
     """Runs the step as a pull request's gate would, each needs.<job>.result
     set from results. Returns (exit code, output)."""
-    body = re.sub(r"\$\{\{ needs\.([a-z-]+)\.result \}\}", lambda m: results.get(m.group(1), "success"), script)
+    body = re.sub(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}", lambda m: results.get(m.group(1), "success"), script)
     check("${{" not in body, "the gate step has an expression the test does not set")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "DRAFT": "false", "FULL_TIER": "true",
            "NIGHTLY": "false", "SCHEDULE": "false", "SCHEDULE_GUARD": guard, "PROOF": proof,
@@ -102,7 +103,7 @@ def pr_cancel_cases(text):
     check(script is not None, "no `Fail closed on any non-success` step in CI Gate")
     if script is None:
         return
-    jobs = re.findall(r"\$\{\{ needs\.([a-z-]+)\.result \}\}", script)
+    jobs = re.findall(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}", script)
     check(len(jobs) >= 2, "the gate step reads fewer than two needs results")
     rc, out = run_gate(script, {"soak": "skipped"})
     check(rc == 0, f"G7 control: a PR run with every pr job green fails the gate: {out}")

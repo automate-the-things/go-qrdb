@@ -180,7 +180,7 @@ func newTeardownFixture(t *testing.T, ctx context.Context, svc identityTeardownS
 	svc.SetTeardownAuditor(f.auditor)
 
 	seed := func(tenantID string, ids []seededIdentity, claim bool) {
-		if _, err := svc.CreateTenant(ctx, tenantID, tenantID, IsolationPrefix); err != nil {
+		if _, err := svc.CreateTenant(ctx, tenantID, tenantID, IsolationPrefix, testFirstAdmin()); err != nil {
 			t.Fatalf("CreateTenant %s: %v", tenantID, err)
 		}
 		home, err := f.resolver.Resolve(ctx, tenantID)
@@ -292,7 +292,7 @@ func TestDeleteTenant_RemovesTheTenantsIdentities(t *testing.T) {
 
 			// A deleted id is never reused; a new tenant of the same name
 			// inherits none of them.
-			if _, err := f.svc.CreateTenant(ctx, "acme-x", "acme", IsolationPrefix); err != nil {
+			if _, err := f.svc.CreateTenant(ctx, "acme-x", "acme", IsolationPrefix, testFirstAdmin()); err != nil {
 				t.Fatalf("re-CreateTenant: %v", err)
 			}
 			f.assertNoIdentityOfAcme(t, ctx)
@@ -615,7 +615,7 @@ func TestDeleteTenant_CountFailureOtherThanSealedFailsClosed(t *testing.T) {
 	}
 	wired := svc.(identityTeardownService)
 	ctx := adminCtx()
-	if _, err := wired.CreateTenant(ctx, "acme", "acme", IsolationPrefix); err != nil {
+	if _, err := wired.CreateTenant(ctx, "acme", "acme", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	wired.SetIdentityCounter(failingCounter{})

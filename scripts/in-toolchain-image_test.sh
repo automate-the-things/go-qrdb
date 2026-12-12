@@ -357,14 +357,29 @@ if [ "$rc" = 0 ] && [ -d "$D/cache/gobuild" ] && [ -d "$D/cache/golangci" ] &&
 else bad "CI_CACHE_DIR bind-mounts the cache, chowned after the create, with no module cache (rc=$rc)"; cat "$D/state/calls"; fi
 
 # 23. Without CI_CACHE_DIR the caches are the named volumes, one set per
-# prefix with no trust class, and a bridge stage writes the gomod volume.
+# prefix and trust class (ci-template v1.85.0; `pr` when CI_CACHE_CLASS is
+# unset), and a bridge stage writes the gomod volume.
 reset
 run CI_CACHE=on IN_IMAGE_NETWORK=bridge
-if [ "$rc" = 0 ] && called '^create .*-v p-cache-gobuild:/cache/gobuild .*-v p-cache-golangci:/cache/golangci .*-v p-cache-gomod:/cache/gomod ' &&
+if [ "$rc" = 0 ] && called '^create .*-v p-cache-pr-gobuild:/cache/gobuild .*-v p-cache-pr-golangci:/cache/golangci .*-v p-cache-pr-gomod:/cache/gomod ' &&
   called '^create .*--env GOMODCACHE=/cache/gomod ' && ! grep -q 'cp -a /gomodcache' "$D/state/stage-cmd" &&
-  called '-v p-cache-gomod:/c/gomod img find /c '; then
+  called '-v p-cache-pr-gomod:/c/gomod img find /c '; then
   ok "the named-volume cache keeps the gomod volume for a bridge stage"
 else bad "the named-volume cache keeps the gomod volume for a bridge stage (rc=$rc)"; cat "$D/state/calls"; fi
+
+# 23a. A main stage mounts main's volumes and no other class's; an unknown
+# class is refused before anything runs (ci-template v1.85.0).
+reset
+run CI_CACHE=on CI_CACHE_CLASS=main
+if [ "$rc" = 0 ] && called '^create .*-v p-cache-main-gobuild:/cache/gobuild .*-v p-cache-main-golangci:/cache/golangci ' &&
+  ! called 'p-cache-pr-' && ! called 'p-cache-mq-'; then
+  ok "a main stage mounts main's named volumes alone"
+else bad "a main stage mounts main's named volumes alone (rc=$rc)"; cat "$D/state/calls"; fi
+reset
+run CI_CACHE=on CI_CACHE_CLASS=release
+if [ "$rc" = 2 ] && grep -q 'CI_CACHE_CLASS must be pr, mq or main: release' "$D/out" && [ ! -s "$D/state/calls" ]; then
+  ok "an unknown CI_CACHE_CLASS is refused"
+else bad "an unknown CI_CACHE_CLASS is refused (rc=$rc)"; cat "$D/out"; fi
 
 # 24. A relative CI_CACHE_DIR is refused before anything runs.
 reset

@@ -606,17 +606,18 @@ func TestSQLiteAdmitTxn_CreateAndDropRecordUsage(t *testing.T) {
 	}
 }
 
-// TestSQLiteAdmitTxn_RangedMetaDeleteReleasesSlot: the MVCC executor
-// deletes op.Key whatever its range end, so a transaction deleting the meta
-// record with a nonempty range end drops the database, and the gate must
-// give its slot back: under a cap of one the database can be created again
-// (#1716 Codex P1).
-func TestSQLiteAdmitTxn_RangedMetaDeleteReleasesSlot(t *testing.T) {
+// TestSQLiteAdmitTxn_RangedMetaDeleteIsRefused: a delete of the meta record
+// with a nonempty range end could drop more databases than record counts
+// (#1716 Codex P1, #2218 review), so the gate refuses it before any write:
+// the database stays live and its slot stays taken, so under a cap of one a
+// second database is still refused.
+func TestSQLiteAdmitTxn_RangedMetaDeleteIsRefused(t *testing.T) {
 	for name, build := range lockScenes {
 		t.Run(name, func(t *testing.T) {
 			fakes := &admitFakes{allowed: true, max: 1}
 			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
-			if err := createDatabase(t, gatedStore(t, svcs), 0x11); err != nil {
+			w := gatedStore(t, svcs)
+			if err := createDatabase(t, w, 0x11); err != nil {
 				t.Fatalf("create: %v", err)
 			}
 			metaKey, err := sqlitevfs.MetaKey(wiringDB)
@@ -626,14 +627,12 @@ func TestSQLiteAdmitTxn_RangedMetaDeleteReleasesSlot(t *testing.T) {
 			end := append(append([]byte(nil), metaKey...), 0x00)
 			drop := []service.Op{{Type: service.OpDelete, Key: metaKey, RangeEnd: end}}
 			resp, err := svcs.Transaction.Execute(t.Context(), nil, drop, nil)
-			if err != nil || resp == nil || !resp.Succeeded {
-				t.Fatalf("ranged drop: %+v, %v", resp, err)
+			wantUncountedRefusal(t, "ranged drop", resp, err)
+			if usage, _ := fakes.counts(); usage != 1 {
+				t.Fatalf("usage after the refused ranged drop = %d, want 1", usage)
 			}
-			if usage, _ := fakes.counts(); usage != 0 {
-				t.Fatalf("usage after the ranged drop = %d, want 0", usage)
-			}
-			if err := createDatabase(t, gatedStore(t, svcs), 0x12); err != nil {
-				t.Fatalf("re-create under a cap of one: %v", err)
+			if live := liveMetas(t, w, wiringDB); live != 1 {
+				t.Fatalf("live databases after the refused ranged drop = %d, want 1", live)
 			}
 		})
 	}

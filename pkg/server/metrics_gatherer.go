@@ -16,12 +16,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/util/metrics"
 )
 
-// metricsGatherer returns what /metrics serves by default: the process
+// MetricsGatherer returns what /metrics serves by default, and what the
+// desktop binding's embedded node reports as its metrics text: the process
 // registry (pkg/util/metrics, the qrdb_* series and the Go runtime) together
 // with the shared go-quicraft collector's registry (the quicraft_* series).
 // The process registry is read on every Gather, so a test that swaps it with
 // metrics.SetRegistry is scraped as swapped.
-func metricsGatherer() prometheus.Gatherer {
+func MetricsGatherer() prometheus.Gatherer {
 	return prometheus.GathererFunc(func() ([]*dto.MetricFamily, error) {
 		return prometheus.Gatherers{metrics.Registry(), database.SharedRaftMetrics().Registry}.Gather()
 	})

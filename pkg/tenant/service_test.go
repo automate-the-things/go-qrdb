@@ -263,7 +263,7 @@ func TestTenantService_CreateGet(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	info, err := svc.CreateTenant(ctx, "acme", "Acme Corp", "")
+	info, err := svc.CreateTenant(ctx, "acme", "Acme Corp", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestTenantService_CreateSeedsPrefixTenantRoles(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(context.Background(), "acme-roles", "Acme Roles", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme-roles", "Acme Roles", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if len(seeder.calls) != 1 || seeder.calls[0] != "acme-roles" {
@@ -316,7 +316,7 @@ func TestTenantService_CreateRoleSeedFailureDoesNotRollbackTenant(t *testing.T) 
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(context.Background(), "seed-lag", "Seed Lag", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "seed-lag", "Seed Lag", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if len(seeder.calls) != 1 || seeder.calls[0] != "seed-lag" {
@@ -340,7 +340,7 @@ func TestTenantService_CreateDoesNotSeedDedicatedTenantRoles(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	if _, err := svc.CreateTenant(context.Background(), "barrier-roles", "Barrier Roles", IsolationBarrier); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "barrier-roles", "Barrier Roles", IsolationBarrier, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if len(seeder.calls) != 0 {
@@ -352,12 +352,12 @@ func TestTenantService_CreateDuplicate(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "dup", "First", "")
+	_, err := svc.CreateTenant(ctx, "dup", "First", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("first CreateTenant: %v", err)
 	}
 
-	_, err = svc.CreateTenant(ctx, "dup", "Second", "")
+	_, err = svc.CreateTenant(ctx, "dup", "Second", "", testFirstAdmin())
 	if !errors.Is(err, ErrTenantAlreadyExists) {
 		t.Errorf("expected ErrTenantAlreadyExists, got %v", err)
 	}
@@ -367,7 +367,7 @@ func TestTenantService_CreateEmptyID(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "", "NoID", "")
+	_, err := svc.CreateTenant(ctx, "", "NoID", "", testFirstAdmin())
 	if !errors.Is(err, ErrEmptyTenantID) {
 		t.Errorf("expected ErrEmptyTenantID, got %v", err)
 	}
@@ -377,7 +377,7 @@ func TestTenantService_CreateEmptyName(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "valid-id", "", "")
+	_, err := svc.CreateTenant(ctx, "valid-id", "", "", testFirstAdmin())
 	if !errors.Is(err, ErrEmptyTenantName) {
 		t.Errorf("expected ErrEmptyTenantName, got %v", err)
 	}
@@ -388,7 +388,7 @@ func TestTenantService_CreateStoreGetFault(t *testing.T) {
 	svc, _ := newTestServiceWithStore(t, fb)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "test", "Test", "")
+	_, err := svc.CreateTenant(ctx, "test", "Test", "", testFirstAdmin())
 	var se *StoreError
 	if !errors.As(err, &se) {
 		t.Errorf("expected StoreError, got %v", err)
@@ -400,7 +400,7 @@ func TestTenantService_CreateStorePutFault(t *testing.T) {
 	svc, _ := newTestServiceWithStore(t, fb)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "test", "Test", "")
+	_, err := svc.CreateTenant(ctx, "test", "Test", "", testFirstAdmin())
 	var se *StoreError
 	if !errors.As(err, &se) {
 		t.Errorf("expected StoreError, got %v", err)
@@ -477,7 +477,7 @@ func TestTenantService_List(t *testing.T) {
 
 	// Create multiple tenants.
 	for _, id := range []string{"alpha", "beta", "gamma"} {
-		_, err := svc.CreateTenant(ctx, id, "Tenant "+id, "")
+		_, err := svc.CreateTenant(ctx, id, "Tenant "+id, "", testFirstAdmin())
 		if err != nil {
 			t.Fatalf("CreateTenant(%s): %v", id, err)
 		}
@@ -525,7 +525,7 @@ func TestTenantService_ListSkipsCorruptEntries(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a valid tenant.
-	_, err = svc.CreateTenant(ctx, "valid", "Valid Tenant", "")
+	_, err = svc.CreateTenant(ctx, "valid", "Valid Tenant", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -553,7 +553,7 @@ func TestTenantService_Delete(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "to-delete", "Delete Me", "")
+	_, err := svc.CreateTenant(ctx, "to-delete", "Delete Me", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -617,7 +617,7 @@ func TestTenantService_DeleteStoreDelFault(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a tenant so metadata exists.
-	_, err = svc.CreateTenant(ctx, "del-fault", "Fault", "")
+	_, err = svc.CreateTenant(ctx, "del-fault", "Fault", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -642,7 +642,7 @@ func TestTenantService_BarrierInit(t *testing.T) {
 	// A prefix tenant (the default) does not pre-register a barrier; the
 	// barrier is registered-and-initialized on demand by TenantBarrierInit
 	// via the register-shell path.
-	_, err := svc.CreateTenant(ctx, "init-test", "Init Test", "")
+	_, err := svc.CreateTenant(ctx, "init-test", "Init Test", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -696,7 +696,7 @@ func TestTenantService_BarrierInitAlreadyInitialized(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "double-init", "Double Init", "")
+	_, err := svc.CreateTenant(ctx, "double-init", "Double Init", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -720,7 +720,7 @@ func TestTenantService_BarrierInitEmptyPassphraseRejected(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "empty-pw", "Empty PW", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "empty-pw", "Empty PW", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -742,7 +742,7 @@ func TestTenantService_BarrierInitSuppliedPassphraseGoverns(t *testing.T) {
 	const tenantID = "supplied-pw"
 	const passphrase = "correct-horse-battery-staple"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Supplied PW", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Supplied PW", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -811,7 +811,7 @@ func TestTenantService_BarrierInitWithStrategy_DefaultPassphrase(t *testing.T) {
 	const tenantID = "strategy-default"
 	const passphrase = "default-strategy-passphrase"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy Default", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy Default", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Prefix tenants (the new default) do not pre-register a barrier, so
@@ -848,7 +848,7 @@ func TestTenantService_BarrierInitWithStrategy_ExplicitPassphrase(t *testing.T) 
 	const tenantID = "strategy-explicit"
 	const passphrase = "explicit-strategy-pw"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy Explicit", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy Explicit", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Prefix tenants (the new default) do not pre-register a barrier, so
@@ -880,7 +880,7 @@ func TestTenantService_BarrierInitWithStrategy_NoneStrategy(t *testing.T) {
 
 	const tenantID = "strategy-none"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy None", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Strategy None", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Prefix tenants (the new default) do not pre-register a barrier, so
@@ -920,7 +920,7 @@ func TestTenantService_BarrierInitWithStrategy_RegistryInjection(t *testing.T) {
 	ctx := context.Background()
 	const tenantID = "registry-injection"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "Registry Injection", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Registry Injection", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Prefix tenants (the new default) do not pre-register a barrier, so
@@ -953,7 +953,7 @@ func TestTenantService_BarrierInitWithStrategy_NoRegistryUnknown(t *testing.T) {
 	ctx := context.Background()
 
 	const tenantID = "no-registry-hw"
-	if _, err := svc.CreateTenant(ctx, tenantID, "No Registry HW", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "No Registry HW", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Entitle the tenant to "tpm2" so the request reaches the no-registry path.
@@ -976,7 +976,7 @@ func TestTenantService_BarrierInitWithStrategy_EmptyPassphraseForPassphrase(t *t
 	ctx := context.Background()
 
 	const tenantID = "empty-pass-strategy"
-	if _, err := svc.CreateTenant(ctx, tenantID, "Empty Pass Strategy", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "Empty Pass Strategy", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -996,7 +996,7 @@ func TestTenantService_BarrierInitWithStrategy_BackCompat(t *testing.T) {
 	const tenantID = "backcompat"
 	const passphrase = "backcompat-pw"
 
-	if _, err := svc.CreateTenant(ctx, tenantID, "BackCompat", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tenantID, "BackCompat", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	// Prefix tenants (the new default) do not pre-register a barrier, so
@@ -1029,7 +1029,7 @@ func TestTenantService_BarrierUnsealEmptyKeyRejected(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "unseal-empty", "Unseal Empty", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, "unseal-empty", "Unseal Empty", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -1045,7 +1045,7 @@ func TestTenantService_BarrierUnseal(t *testing.T) {
 	svc, reg := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "unseal-test", "Unseal Test", "")
+	_, err := svc.CreateTenant(ctx, "unseal-test", "Unseal Test", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1091,7 +1091,7 @@ func TestTenantService_BarrierUnsealWithExplicitKey(t *testing.T) {
 	svc, reg := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "unseal-key", "Unseal Key", "")
+	_, err := svc.CreateTenant(ctx, "unseal-key", "Unseal Key", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1145,7 +1145,7 @@ func TestTenantService_BarrierUnsealNotInitialized(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "no-init", "Not Initialized", "")
+	_, err := svc.CreateTenant(ctx, "no-init", "Not Initialized", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1185,7 +1185,7 @@ func TestTenantService_UpdateQuotas(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "quota-test", "Quota Test", "")
+	_, err := svc.CreateTenant(ctx, "quota-test", "Quota Test", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1264,7 +1264,7 @@ func TestTenantService_UpdateQuotasStorePutFault(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	_, err = svc.CreateTenant(ctx, "put-fault", "Put Fault", "")
+	_, err = svc.CreateTenant(ctx, "put-fault", "Put Fault", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1286,7 +1286,7 @@ func TestTenantService_QuotasWithConfigured(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "qp-test", "QP Test", "")
+	_, err := svc.CreateTenant(ctx, "qp-test", "QP Test", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1313,7 +1313,7 @@ func TestTenantService_QuotasWithNilReturnsZero(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "no-quota", "No Quota", "")
+	_, err := svc.CreateTenant(ctx, "no-quota", "No Quota", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1346,7 +1346,7 @@ func TestTenantInfo_QuotasRoundTrip(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 
-	_, err := svc.CreateTenant(ctx, "rt-test", "Round Trip", "")
+	_, err := svc.CreateTenant(ctx, "rt-test", "Round Trip", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
@@ -1404,7 +1404,7 @@ func TestBarrierError(t *testing.T) {
 
 func TestTenantService_CreateRejectsSystemID(t *testing.T) {
 	svc, _ := newTestService(t)
-	_, err := svc.CreateTenant(context.Background(), tenantid.System, "System", "")
+	_, err := svc.CreateTenant(context.Background(), tenantid.System, "System", "", testFirstAdmin())
 	var rerr *ReservedTenantIDError
 	if !errors.As(err, &rerr) {
 		t.Fatalf("expected *ReservedTenantIDError, got %T: %v", err, err)
@@ -1413,7 +1413,7 @@ func TestTenantService_CreateRejectsSystemID(t *testing.T) {
 
 func TestTenantService_CreateRejectsLegacyDefaultID(t *testing.T) {
 	svc, _ := newTestService(t)
-	_, err := svc.CreateTenant(context.Background(), "default", "Default", "")
+	_, err := svc.CreateTenant(context.Background(), "default", "Default", "", testFirstAdmin())
 	var rerr *ReservedTenantIDError
 	if !errors.As(err, &rerr) {
 		t.Fatalf("expected *ReservedTenantIDError, got %T: %v", err, err)
@@ -1422,7 +1422,7 @@ func TestTenantService_CreateRejectsLegacyDefaultID(t *testing.T) {
 
 func TestTenantService_CreateRejectsUnderscorePrefix(t *testing.T) {
 	svc, _ := newTestService(t)
-	_, err := svc.CreateTenant(context.Background(), "_secret", "Secret", "")
+	_, err := svc.CreateTenant(context.Background(), "_secret", "Secret", "", testFirstAdmin())
 	var rerr *ReservedTenantIDError
 	if !errors.As(err, &rerr) {
 		t.Fatalf("expected *ReservedTenantIDError, got %T: %v", err, err)
@@ -1431,7 +1431,7 @@ func TestTenantService_CreateRejectsUnderscorePrefix(t *testing.T) {
 
 func TestTenantService_CreateRejectsColonInfix(t *testing.T) {
 	svc, _ := newTestService(t)
-	_, err := svc.CreateTenant(context.Background(), "scope:value", "Scoped", "")
+	_, err := svc.CreateTenant(context.Background(), "scope:value", "Scoped", "", testFirstAdmin())
 	var rerr *ReservedTenantIDError
 	if !errors.As(err, &rerr) {
 		t.Fatalf("expected *ReservedTenantIDError, got %T: %v", err, err)
@@ -1441,7 +1441,7 @@ func TestTenantService_CreateRejectsColonInfix(t *testing.T) {
 func TestTenantService_CreateInternalCallAllowsSystemID(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := WithInternalCall(context.Background())
-	info, err := svc.CreateTenant(ctx, tenantid.System, "System", "")
+	info, err := svc.CreateTenant(ctx, tenantid.System, "System", "", testFirstAdmin())
 	if err != nil {
 		t.Fatalf("internal-call CreateTenant(system): %v", err)
 	}
@@ -1457,7 +1457,7 @@ func TestTenantService_CheckBarrierMode_Governance(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 	const tid = "gov"
-	if _, err := svc.CreateTenant(ctx, tid, "Gov", ""); err != nil {
+	if _, err := svc.CreateTenant(ctx, tid, "Gov", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
