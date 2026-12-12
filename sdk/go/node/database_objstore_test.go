@@ -59,12 +59,15 @@ func createObjstoreDatabase(ctx context.Context, t *testing.T, n *Node, dataDir 
 }
 
 // objstoreInstance returns the store instance marker the objstore opener
-// wrote in the database's data directory; its presence proves the store was
-// opened by the objstore opener and not by another engine.
+// wrote in the database's store directory; its presence proves the store was
+// opened by the objstore opener and not by another engine. dataDir is the
+// explicit data directory the test gave the create: it already exists (a
+// t.TempDir()), so the node adopts that root and stores the database in its
+// recorded entry qrdb-store-<name>, where the marker is.
 func objstoreInstance(t *testing.T, dataDir string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dataDir, objstoreInstanceFile))
-	require.NoError(t, err, "the objstore opener's instance marker in the database directory")
+	raw, err := os.ReadFile(filepath.Join(dataDir, "qrdb-store-"+objstoreDBName, objstoreInstanceFile))
+	require.NoError(t, err, "the objstore opener's instance marker in the adopted root's store entry")
 	require.NotEmpty(t, raw)
 	return string(raw)
 }
