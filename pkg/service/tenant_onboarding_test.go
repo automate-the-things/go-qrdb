@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -30,6 +31,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
@@ -1890,4 +1893,25 @@ func parseOnboardingPEMCert(t *testing.T, pemBytes []byte) *x509.Certificate {
 		t.Fatalf("parse certificate: %v", err)
 	}
 	return c
+}
+
+// TestRaftHostClosed checks the closed-host check completeAdmin hands
+// bootstrap against go-quicraft's sentinel as a read through the host
+// returns it, and refuses an error that only reads alike.
+func TestRaftHostClosed(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{quicraft.ErrClosed, true},
+		{fmt.Errorf("get pending admin: %w", quicraft.ErrClosed), true},
+		{errors.Join(errors.New("get pending admin"), quicraft.ErrClosed), true},
+		{errors.New("quicraft: host closed"), false},
+		{tenant.ErrTenantSealed, false},
+		{nil, false},
+	} {
+		if got := raftHostClosed(tc.err); got != tc.want {
+			t.Errorf("raftHostClosed(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
 }

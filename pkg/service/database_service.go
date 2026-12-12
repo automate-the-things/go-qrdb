@@ -1869,13 +1869,17 @@ var isolationDedicatedWALDataPath = map[tenant.IsolationType]string{
 
 // refuseObjstoreIsolation refuses an "objstore" database -- named in the
 // request or defaulted by the node's database_defaults, so cfg is the
-// resolved configuration -- for every tenant that is not prefix-isolated,
-// before any quota reservation or store I/O (plan #1862 Q4 a). Volume and
-// raft isolation serve a tenant's databases from its own store (OD-7), and a
-// barrier-isolated tenant's objects must be sealed under the tenant's key,
-// while a database's objstore store is sealed under the node's.
+// resolved configuration -- for a tenant whose isolation serves every
+// database from a tenant-owned store (isolationBarrierDataPath: volume,
+// raft), before any quota reservation or store I/O (plan #1862 Q4, rulings
+// 1897 and 1954): the node's bucket would hold none of the database's data.
+// Any other isolated tenant, the system tenant included, may create one on
+// the node's one object-storage provider. A barrier-isolated tenant's objects
+// are sealed under its tenant key (EncryptorTenant), never the node's: the
+// opener refuses the open while that barrier is sealed or unresolved
+// (Tenant review of #2167). Only the system tenant's objects take the node key.
 func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.IsolationType) error {
-	if cfg.Backend != database.BackendObjstore || isolation == tenant.IsolationPrefix {
+	if _, tenantStore := isolationBarrierDataPath[isolation]; cfg.Backend != database.BackendObjstore || !tenantStore {
 		return nil
 	}
 	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation)}
