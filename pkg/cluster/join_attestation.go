@@ -121,7 +121,8 @@ type JoinAttestation struct {
 	RaftAddr string
 	// Nonce is the leader-issued nonce the evidence covers.
 	Nonce []byte
-	// IssuedAt is when the evidence was produced.
+	// IssuedAt is when the evidence was produced. The gate's age check
+	// trusts it only because the verifier proves the evidence covers it.
 	IssuedAt time.Time
 	// Evidence is the attestation statement, opaque to the gate and checked
 	// by the JoinAttestationVerifier.
@@ -160,8 +161,9 @@ type JoinAttestationConfig struct {
 	// NonceTTL bounds redemption of an issued nonce. Zero means
 	// DefaultJoinNonceTTL.
 	NonceTTL time.Duration
-	// MaxAge bounds the evidence's age. Zero means
-	// DefaultJoinAttestationMaxAge.
+	// MaxAge bounds the evidence's age, as JoinAttestation.IssuedAt states
+	// it; the Verifier must refuse evidence that does not cover IssuedAt.
+	// Zero means DefaultJoinAttestationMaxAge.
 	MaxAge time.Duration
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
