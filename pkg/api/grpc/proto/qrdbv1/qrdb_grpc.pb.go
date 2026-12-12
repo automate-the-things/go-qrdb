@@ -11710,21 +11710,26 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	TenantBarrierService_InitBegin_FullMethodName          = "/qrdb.v1.TenantBarrierService/InitBegin"
-	TenantBarrierService_InitComplete_FullMethodName       = "/qrdb.v1.TenantBarrierService/InitComplete"
-	TenantBarrierService_SignedInitBegin_FullMethodName    = "/qrdb.v1.TenantBarrierService/SignedInitBegin"
-	TenantBarrierService_SignedInitComplete_FullMethodName = "/qrdb.v1.TenantBarrierService/SignedInitComplete"
-	TenantBarrierService_Unseal_FullMethodName             = "/qrdb.v1.TenantBarrierService/Unseal"
-	TenantBarrierService_Seal_FullMethodName               = "/qrdb.v1.TenantBarrierService/Seal"
-	TenantBarrierService_Status_FullMethodName             = "/qrdb.v1.TenantBarrierService/Status"
-	TenantBarrierService_OfficerRegister_FullMethodName    = "/qrdb.v1.TenantBarrierService/OfficerRegister"
-	TenantBarrierService_OfficerList_FullMethodName        = "/qrdb.v1.TenantBarrierService/OfficerList"
-	TenantBarrierService_QuorumBegin_FullMethodName        = "/qrdb.v1.TenantBarrierService/QuorumBegin"
-	TenantBarrierService_QuorumSubmit_FullMethodName       = "/qrdb.v1.TenantBarrierService/QuorumSubmit"
-	TenantBarrierService_RekeyStart_FullMethodName         = "/qrdb.v1.TenantBarrierService/RekeyStart"
-	TenantBarrierService_OfficerRevoke_FullMethodName      = "/qrdb.v1.TenantBarrierService/OfficerRevoke"
-	TenantBarrierService_ShareClaimBegin_FullMethodName    = "/qrdb.v1.TenantBarrierService/ShareClaimBegin"
-	TenantBarrierService_ShareClaimComplete_FullMethodName = "/qrdb.v1.TenantBarrierService/ShareClaimComplete"
+	TenantBarrierService_InitBegin_FullMethodName                  = "/qrdb.v1.TenantBarrierService/InitBegin"
+	TenantBarrierService_InitComplete_FullMethodName               = "/qrdb.v1.TenantBarrierService/InitComplete"
+	TenantBarrierService_SignedInitBegin_FullMethodName            = "/qrdb.v1.TenantBarrierService/SignedInitBegin"
+	TenantBarrierService_SignedInitComplete_FullMethodName         = "/qrdb.v1.TenantBarrierService/SignedInitComplete"
+	TenantBarrierService_Unseal_FullMethodName                     = "/qrdb.v1.TenantBarrierService/Unseal"
+	TenantBarrierService_Seal_FullMethodName                       = "/qrdb.v1.TenantBarrierService/Seal"
+	TenantBarrierService_Status_FullMethodName                     = "/qrdb.v1.TenantBarrierService/Status"
+	TenantBarrierService_OfficerRegister_FullMethodName            = "/qrdb.v1.TenantBarrierService/OfficerRegister"
+	TenantBarrierService_OfficerList_FullMethodName                = "/qrdb.v1.TenantBarrierService/OfficerList"
+	TenantBarrierService_QuorumBegin_FullMethodName                = "/qrdb.v1.TenantBarrierService/QuorumBegin"
+	TenantBarrierService_QuorumSubmit_FullMethodName               = "/qrdb.v1.TenantBarrierService/QuorumSubmit"
+	TenantBarrierService_RekeyStart_FullMethodName                 = "/qrdb.v1.TenantBarrierService/RekeyStart"
+	TenantBarrierService_OfficerRevoke_FullMethodName              = "/qrdb.v1.TenantBarrierService/OfficerRevoke"
+	TenantBarrierService_ShareClaimBegin_FullMethodName            = "/qrdb.v1.TenantBarrierService/ShareClaimBegin"
+	TenantBarrierService_ShareClaimComplete_FullMethodName         = "/qrdb.v1.TenantBarrierService/ShareClaimComplete"
+	TenantBarrierService_RecoveryOfficerRegister_FullMethodName    = "/qrdb.v1.TenantBarrierService/RecoveryOfficerRegister"
+	TenantBarrierService_RecoveryOfficerList_FullMethodName        = "/qrdb.v1.TenantBarrierService/RecoveryOfficerList"
+	TenantBarrierService_RecoveryShareClaimBegin_FullMethodName    = "/qrdb.v1.TenantBarrierService/RecoveryShareClaimBegin"
+	TenantBarrierService_RecoveryShareClaimComplete_FullMethodName = "/qrdb.v1.TenantBarrierService/RecoveryShareClaimComplete"
+	TenantBarrierService_RecoveryGenerate_FullMethodName           = "/qrdb.v1.TenantBarrierService/RecoveryGenerate"
 )
 
 // TenantBarrierServiceClient is the client API for TenantBarrierService service.
@@ -11807,6 +11812,23 @@ type TenantBarrierServiceClient interface {
 	// ShareClaimComplete verifies the signed nonce and returns the share bytes
 	// exactly once, then destroys the enclave.
 	ShareClaimComplete(ctx context.Context, in *TenantBarrierShareClaimCompleteRequest, opts ...grpc.CallOption) (*TenantBarrierShareClaimCompleteResponse, error)
+	// RecoveryOfficerRegister enrolls a recovery holder for this tenant's
+	// barrier: a holder of a share of the tenant's recovery domain, which
+	// wraps the tenant root key for a disaster recovery (OpRecover).
+	RecoveryOfficerRegister(ctx context.Context, in *TenantBarrierOfficerRegisterRequest, opts ...grpc.CallOption) (*TenantBarrierOfficerRegisterResponse, error)
+	// RecoveryOfficerList returns the enrolled recovery holders.
+	RecoveryOfficerList(ctx context.Context, in *TenantBarrierOfficerListRequest, opts ...grpc.CallOption) (*TenantBarrierOfficerListResponse, error)
+	// RecoveryShareClaimBegin issues a challenge nonce to the named recovery
+	// holder as the first step of the recovery share claim.
+	RecoveryShareClaimBegin(ctx context.Context, in *TenantBarrierShareClaimBeginRequest, opts ...grpc.CallOption) (*TenantBarrierShareClaimBeginResponse, error)
+	// RecoveryShareClaimComplete verifies the signed nonce and returns the
+	// recovery share envelope exactly once.
+	RecoveryShareClaimComplete(ctx context.Context, in *TenantBarrierShareClaimCompleteRequest, opts ...grpc.CallOption) (*TenantBarrierShareClaimCompleteResponse, error)
+	// RecoveryGenerate splits a fresh recovery key over the tenant's
+	// recovery holders and wraps the tenant root key under it. It
+	// redistributes key custody the way a rekey does, so it takes the
+	// rekey permission.
+	RecoveryGenerate(ctx context.Context, in *TenantBarrierRecoveryGenerateRequest, opts ...grpc.CallOption) (*BarrierRecoveryKeysResponse, error)
 }
 
 type tenantBarrierServiceClient struct {
@@ -11967,6 +11989,56 @@ func (c *tenantBarrierServiceClient) ShareClaimComplete(ctx context.Context, in 
 	return out, nil
 }
 
+func (c *tenantBarrierServiceClient) RecoveryOfficerRegister(ctx context.Context, in *TenantBarrierOfficerRegisterRequest, opts ...grpc.CallOption) (*TenantBarrierOfficerRegisterResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantBarrierOfficerRegisterResponse)
+	err := c.cc.Invoke(ctx, TenantBarrierService_RecoveryOfficerRegister_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tenantBarrierServiceClient) RecoveryOfficerList(ctx context.Context, in *TenantBarrierOfficerListRequest, opts ...grpc.CallOption) (*TenantBarrierOfficerListResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantBarrierOfficerListResponse)
+	err := c.cc.Invoke(ctx, TenantBarrierService_RecoveryOfficerList_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tenantBarrierServiceClient) RecoveryShareClaimBegin(ctx context.Context, in *TenantBarrierShareClaimBeginRequest, opts ...grpc.CallOption) (*TenantBarrierShareClaimBeginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantBarrierShareClaimBeginResponse)
+	err := c.cc.Invoke(ctx, TenantBarrierService_RecoveryShareClaimBegin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tenantBarrierServiceClient) RecoveryShareClaimComplete(ctx context.Context, in *TenantBarrierShareClaimCompleteRequest, opts ...grpc.CallOption) (*TenantBarrierShareClaimCompleteResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TenantBarrierShareClaimCompleteResponse)
+	err := c.cc.Invoke(ctx, TenantBarrierService_RecoveryShareClaimComplete_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tenantBarrierServiceClient) RecoveryGenerate(ctx context.Context, in *TenantBarrierRecoveryGenerateRequest, opts ...grpc.CallOption) (*BarrierRecoveryKeysResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BarrierRecoveryKeysResponse)
+	err := c.cc.Invoke(ctx, TenantBarrierService_RecoveryGenerate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TenantBarrierServiceServer is the server API for TenantBarrierService service.
 // All implementations must embed UnimplementedTenantBarrierServiceServer
 // for forward compatibility.
@@ -12047,6 +12119,23 @@ type TenantBarrierServiceServer interface {
 	// ShareClaimComplete verifies the signed nonce and returns the share bytes
 	// exactly once, then destroys the enclave.
 	ShareClaimComplete(context.Context, *TenantBarrierShareClaimCompleteRequest) (*TenantBarrierShareClaimCompleteResponse, error)
+	// RecoveryOfficerRegister enrolls a recovery holder for this tenant's
+	// barrier: a holder of a share of the tenant's recovery domain, which
+	// wraps the tenant root key for a disaster recovery (OpRecover).
+	RecoveryOfficerRegister(context.Context, *TenantBarrierOfficerRegisterRequest) (*TenantBarrierOfficerRegisterResponse, error)
+	// RecoveryOfficerList returns the enrolled recovery holders.
+	RecoveryOfficerList(context.Context, *TenantBarrierOfficerListRequest) (*TenantBarrierOfficerListResponse, error)
+	// RecoveryShareClaimBegin issues a challenge nonce to the named recovery
+	// holder as the first step of the recovery share claim.
+	RecoveryShareClaimBegin(context.Context, *TenantBarrierShareClaimBeginRequest) (*TenantBarrierShareClaimBeginResponse, error)
+	// RecoveryShareClaimComplete verifies the signed nonce and returns the
+	// recovery share envelope exactly once.
+	RecoveryShareClaimComplete(context.Context, *TenantBarrierShareClaimCompleteRequest) (*TenantBarrierShareClaimCompleteResponse, error)
+	// RecoveryGenerate splits a fresh recovery key over the tenant's
+	// recovery holders and wraps the tenant root key under it. It
+	// redistributes key custody the way a rekey does, so it takes the
+	// rekey permission.
+	RecoveryGenerate(context.Context, *TenantBarrierRecoveryGenerateRequest) (*BarrierRecoveryKeysResponse, error)
 	mustEmbedUnimplementedTenantBarrierServiceServer()
 }
 
@@ -12101,6 +12190,21 @@ func (UnimplementedTenantBarrierServiceServer) ShareClaimBegin(context.Context, 
 }
 func (UnimplementedTenantBarrierServiceServer) ShareClaimComplete(context.Context, *TenantBarrierShareClaimCompleteRequest) (*TenantBarrierShareClaimCompleteResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ShareClaimComplete not implemented")
+}
+func (UnimplementedTenantBarrierServiceServer) RecoveryOfficerRegister(context.Context, *TenantBarrierOfficerRegisterRequest) (*TenantBarrierOfficerRegisterResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoveryOfficerRegister not implemented")
+}
+func (UnimplementedTenantBarrierServiceServer) RecoveryOfficerList(context.Context, *TenantBarrierOfficerListRequest) (*TenantBarrierOfficerListResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoveryOfficerList not implemented")
+}
+func (UnimplementedTenantBarrierServiceServer) RecoveryShareClaimBegin(context.Context, *TenantBarrierShareClaimBeginRequest) (*TenantBarrierShareClaimBeginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoveryShareClaimBegin not implemented")
+}
+func (UnimplementedTenantBarrierServiceServer) RecoveryShareClaimComplete(context.Context, *TenantBarrierShareClaimCompleteRequest) (*TenantBarrierShareClaimCompleteResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoveryShareClaimComplete not implemented")
+}
+func (UnimplementedTenantBarrierServiceServer) RecoveryGenerate(context.Context, *TenantBarrierRecoveryGenerateRequest) (*BarrierRecoveryKeysResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RecoveryGenerate not implemented")
 }
 func (UnimplementedTenantBarrierServiceServer) mustEmbedUnimplementedTenantBarrierServiceServer() {}
 func (UnimplementedTenantBarrierServiceServer) testEmbeddedByValue()                              {}
@@ -12393,6 +12497,96 @@ func _TenantBarrierService_ShareClaimComplete_Handler(srv interface{}, ctx conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TenantBarrierService_RecoveryOfficerRegister_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantBarrierOfficerRegisterRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantBarrierServiceServer).RecoveryOfficerRegister(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantBarrierService_RecoveryOfficerRegister_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantBarrierServiceServer).RecoveryOfficerRegister(ctx, req.(*TenantBarrierOfficerRegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TenantBarrierService_RecoveryOfficerList_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantBarrierOfficerListRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantBarrierServiceServer).RecoveryOfficerList(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantBarrierService_RecoveryOfficerList_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantBarrierServiceServer).RecoveryOfficerList(ctx, req.(*TenantBarrierOfficerListRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TenantBarrierService_RecoveryShareClaimBegin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantBarrierShareClaimBeginRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantBarrierServiceServer).RecoveryShareClaimBegin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantBarrierService_RecoveryShareClaimBegin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantBarrierServiceServer).RecoveryShareClaimBegin(ctx, req.(*TenantBarrierShareClaimBeginRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TenantBarrierService_RecoveryShareClaimComplete_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantBarrierShareClaimCompleteRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantBarrierServiceServer).RecoveryShareClaimComplete(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantBarrierService_RecoveryShareClaimComplete_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantBarrierServiceServer).RecoveryShareClaimComplete(ctx, req.(*TenantBarrierShareClaimCompleteRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TenantBarrierService_RecoveryGenerate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TenantBarrierRecoveryGenerateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TenantBarrierServiceServer).RecoveryGenerate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TenantBarrierService_RecoveryGenerate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TenantBarrierServiceServer).RecoveryGenerate(ctx, req.(*TenantBarrierRecoveryGenerateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TenantBarrierService_ServiceDesc is the grpc.ServiceDesc for TenantBarrierService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -12459,6 +12653,26 @@ var TenantBarrierService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ShareClaimComplete",
 			Handler:    _TenantBarrierService_ShareClaimComplete_Handler,
+		},
+		{
+			MethodName: "RecoveryOfficerRegister",
+			Handler:    _TenantBarrierService_RecoveryOfficerRegister_Handler,
+		},
+		{
+			MethodName: "RecoveryOfficerList",
+			Handler:    _TenantBarrierService_RecoveryOfficerList_Handler,
+		},
+		{
+			MethodName: "RecoveryShareClaimBegin",
+			Handler:    _TenantBarrierService_RecoveryShareClaimBegin_Handler,
+		},
+		{
+			MethodName: "RecoveryShareClaimComplete",
+			Handler:    _TenantBarrierService_RecoveryShareClaimComplete_Handler,
+		},
+		{
+			MethodName: "RecoveryGenerate",
+			Handler:    _TenantBarrierService_RecoveryGenerate_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
