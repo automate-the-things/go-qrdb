@@ -1,0 +1,407 @@
+package replica
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+)
+
+// sourceStore is the source database as its writers see it: a write commits
+// a revision to the memSource, so it is shipped.
+type sourceStore struct {
+	kvstore.KVStore
+	src *memSource
+}
+
+func (s *sourceStore) Put(_ context.Context, key string, value []byte) error {
+	s.src.put(key, string(value))
+	return nil
+}
+
+func (s *sourceStore) Delete(_ context.Context, key string) error {
+	s.src.commit(op{key, nil})
+	return nil
+}
+
+// blockingStore blocks the first Put of key until release is closed,
+// signalling entered when it gets there.
+type blockingStore struct {
+	kvstore.KVStore
+	key     string
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newBlockingStore(key string) *blockingStore {
+	return &blockingStore{KVStore: kvstore.NewMemoryKVStore(), key: key, entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (b *blockingStore) Put(ctx context.Context, key string, value []byte) error {
+	if key == b.key {
+		b.once.Do(func() {
+			close(b.entered)
+			<-b.release
+		})
+	}
+	return b.KVStore.Put(ctx, key, value)
+}
+
+func shipCfg(src *memSource, store kvstore.KVStore, epoch int64) Config {
+	return Config{Source: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}, Store: store,
+		SourcePrefix: srcPrefix, TargetPrefix: srcPrefix, Epoch: epoch,
+		PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond}
+}
+
+// waitFenced waits until sh's Run has stopped on the fence.
+func waitFenced(t *testing.T, sh *Shipper) {
+	t.Helper()
+	waitFor(t, 2*time.Second, "shipping stopped by the fence", func() bool {
+		st := sh.Status()
+		return !st.Streaming && contains(st.LastError, "fenced")
+	})
+}
+
+func TestPromoteAfterNShippedChangesHoldsExactlyThoseAndIsWritable(t *testing.T) {
+	ctx := context.Background()
+	src := newMemSource()
+	store := kvstore.NewMemoryKVStore()
+	sh, stop := startShipper(t, shipCfg(src, store, 1))
+	const n = 7
+	for i := 0; i < n; i++ {
+		src.put(fmt.Sprintf("%sk%d", srcPrefix, i), fmt.Sprintf("v%d", i))
+	}
+	waitFor(t, 2*time.Second, "n changes applied", func() bool { return sh.Status().AppliedRevision == n })
+	want := src.snapshot(srcPrefix)
+
+	p, err := sh.Promote(ctx, 2)
+	if err != nil {
+		t.Fatalf("Promote: %v", err)
+	}
+	if p.Epoch != 2 || p.AppliedRevision != n {
+		t.Fatalf("promotion = %+v, want epoch 2 at revision %d", p, n)
+	}
+	waitFenced(t, sh)
+	if err := stop(); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Run after promote = %v, want ErrFenced", err)
+	}
+	src.put(srcPrefix+"late", "after promote")
+	if got := replicaSnapshot(t, store); !equalMaps(got, want) {
+		t.Fatalf("promoted replica = %v, want exactly the %d shipped changes %v", got, n, want)
+	}
+	if st := sh.Status(); !st.Promoted || st.Epoch != 2 || st.ResumeRevision != n {
+		t.Fatalf("status after promote = %+v", st)
+	}
+
+	r := sh.Replica()
+	if err := r.Put(ctx, srcPrefix+"new", []byte("local")); err != nil {
+		t.Fatalf("Put on promoted replica: %v", err)
+	}
+	if err := r.Delete(ctx, srcPrefix+"k0"); err != nil {
+		t.Fatalf("Delete on promoted replica: %v", err)
+	}
+	if v, _ := store.Get(ctx, srcPrefix+"new"); string(v) != "local" {
+		t.Fatalf("write to promoted replica not stored: %q", v)
+	}
+	if err := NewReplica(store).Put(ctx, srcPrefix+"x", []byte("y")); !errors.Is(err, ErrReadOnlyReplica) {
+		t.Fatalf("NewReplica view after promote = %v, want ErrReadOnlyReplica", err)
+	}
+}
+
+func TestShipperReplicaIsReadOnlyBeforePromote(t *testing.T) {
+	src := newMemSource()
+	sh, err := NewShipper(context.Background(), shipCfg(src, kvstore.NewMemoryKVStore(), 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := sh.Replica()
+	if err := r.Put(context.Background(), srcPrefix+"k", []byte("v")); !errors.Is(err, ErrReadOnlyReplica) {
+		t.Fatalf("Put before promote = %v", err)
+	}
+	if err := r.Delete(context.Background(), srcPrefix+"k"); !errors.Is(err, ErrReadOnlyReplica) {
+		t.Fatalf("Delete before promote = %v", err)
+	}
+}
+
+func TestStaleEpochWriteIsRefusedAndReplicaUnchanged(t *testing.T) {
+	ctx := context.Background()
+	src := newMemSource()
+	srcFence, err := OpenFence(ctx, kvstore.NewMemoryKVStore(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldWriter := srcFence.Writer(&sourceStore{KVStore: kvstore.NewMemoryKVStore(), src: src}, 1)
+	store := kvstore.NewMemoryKVStore()
+	cfg := shipCfg(src, store, 1)
+	sh, stop := startShipper(t, cfg)
+
+	if err := oldWriter.Put(ctx, srcPrefix+"a", []byte("1")); err != nil {
+		t.Fatalf("write before promote: %v", err)
+	}
+	waitFor(t, 2*time.Second, "shipped", func() bool { v, _ := store.Get(ctx, srcPrefix+"a"); return string(v) == "1" })
+	if _, err := sh.Promote(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	waitFenced(t, sh)
+	_ = stop()
+	if err := srcFence.Raise(ctx, 2); err != nil {
+		t.Fatalf("raise source fence: %v", err)
+	}
+	wantReplica, wantSource := replicaSnapshot(t, store), src.snapshot(srcPrefix)
+
+	err = oldWriter.Put(ctx, srcPrefix+"b", []byte("stale"))
+	var fe *FenceError
+	if !errors.As(err, &fe) || !errors.Is(err, ErrFenced) || fe.Epoch != 1 || fe.Current != 2 || fe.Op != "put" {
+		t.Fatalf("stale-epoch Put = %v, want FenceError epoch 1 current 2", err)
+	}
+	if err := oldWriter.Delete(ctx, srcPrefix+"a"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale-epoch Delete = %v, want ErrFenced", err)
+	}
+	if err := srcFence.Check(1); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Check(1) = %v", err)
+	}
+	if err := srcFence.Check(2); err != nil {
+		t.Fatalf("Check(2) = %v", err)
+	}
+	if v, err := oldWriter.Get(ctx, srcPrefix+"b"); err != nil || v != nil {
+		t.Fatalf("read through the fenced writer = %q, %v", v, err)
+	}
+
+	// A change at the old epoch that reached the source anyway is not shipped:
+	// a shipper resumed against the promoted replica stops and applies nothing.
+	src.put(srcPrefix+"c", "escaped the fence")
+	sh2, err := NewShipper(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := sh2.Run(runCtx); !errors.As(err, &fe) || fe.Op != "ship" || fe.Epoch != 1 || fe.Current != 2 {
+		t.Fatalf("Run against the promoted replica = %v, want ship FenceError", err)
+	}
+	if got := replicaSnapshot(t, store); !equalMaps(got, wantReplica) {
+		t.Fatalf("replica after stale writes = %v, want unchanged %v", got, wantReplica)
+	}
+	wantSource[srcPrefix+"c"] = "escaped the fence"
+	if got := src.snapshot(srcPrefix); !equalMaps(got, wantSource) {
+		t.Fatalf("source changed by refused writes: %v", got)
+	}
+}
+
+func TestPromoteEpochSurvivesRestart(t *testing.T) {
+	ctx := context.Background()
+	src := newMemSource()
+	store := kvstore.NewMemoryKVStore()
+	cfg := shipCfg(src, store, 0)
+	sh, stop := startShipper(t, cfg)
+	for i := 0; i < 3; i++ {
+		src.put(fmt.Sprintf("%sk%d", srcPrefix, i), "v")
+	}
+	waitFor(t, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
+	if _, err := sh.Promote(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	_ = stop()
+	want := replicaSnapshot(t, store)
+
+	sh2, err := NewShipper(ctx, cfg)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if st := sh2.Status(); st.Epoch != 5 || !st.Promoted || st.AppliedRevision != 3 {
+		t.Fatalf("status after restart = %+v, want epoch 5 promoted at 3", st)
+	}
+	for _, e := range []int64{5, 4} {
+		if _, err := sh2.Promote(ctx, e); !errors.Is(err, ErrFenced) {
+			t.Fatalf("second promote at epoch %d = %v, want ErrFenced", e, err)
+		}
+	}
+	if err := sh2.Replica().Put(ctx, srcPrefix+"w", []byte("x")); err != nil {
+		t.Fatalf("write after restart: %v", err)
+	}
+	want[srcPrefix+"w"] = "x"
+	src.put(srcPrefix+"k9", "late")
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := sh2.Run(runCtx); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Run after restart = %v, want ErrFenced", err)
+	}
+	if got := replicaSnapshot(t, store); !equalMaps(got, want) {
+		t.Fatalf("replica after restart = %v, want %v", got, want)
+	}
+	if p, err := sh2.Promote(ctx, 6); err != nil || p.Epoch != 6 {
+		t.Fatalf("promote to a newer epoch = %+v, %v", p, err)
+	}
+	if f, err := OpenFence(ctx, store, ""); err != nil || f.Epoch() != 6 {
+		t.Fatalf("stored epoch = %v, %v, want 6", f, err)
+	}
+}
+
+func TestPromoteRefusesEpochNotAboveSource(t *testing.T) {
+	src := newMemSource()
+	sh, err := NewShipper(context.Background(), shipCfg(src, kvstore.NewMemoryKVStore(), 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fe *FenceError
+	if _, err := sh.Promote(context.Background(), 3); !errors.As(err, &fe) || fe.Op != "promote" || fe.Current != 3 {
+		t.Fatalf("promote at the source epoch = %v", err)
+	}
+	if sh.Status().Promoted {
+		t.Fatal("refused promote left the replica promoted")
+	}
+}
+
+func TestPromoteRacingAnInFlightBatchAppliesAllOfIt(t *testing.T) {
+	ctx := context.Background()
+	src := newMemSource()
+	// One revision of three keys, committed while no shipper runs: the
+	// replay delivers it as one batch.
+	rev := src.commit(op{srcPrefix + "a", []byte("1")}, op{srcPrefix + "b", []byte("2")}, op{srcPrefix + "c", []byte("3")})
+	store := newBlockingStore(srcPrefix + "b")
+	sh, stop := startShipper(t, shipCfg(src, store, 0))
+	defer func() { _ = stop() }()
+	<-store.entered // the batch is half applied
+
+	done := make(chan Promotion, 1)
+	errc := make(chan error, 1)
+	go func() {
+		p, err := sh.Promote(ctx, 1)
+		errc <- err
+		done <- p
+	}()
+	select {
+	case <-errc:
+		t.Fatal("Promote returned while a batch was half applied")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(store.release)
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	if p := <-done; p.AppliedRevision != rev {
+		t.Fatalf("promoted at %d, want the whole batch at %d", p.AppliedRevision, rev)
+	}
+	if got := replicaSnapshot(t, store); !equalMaps(got, map[string]string{srcPrefix + "a": "1", srcPrefix + "b": "2", srcPrefix + "c": "3"}) {
+		t.Fatalf("replica = %v, want the whole batch", got)
+	}
+}
+
+func TestPromoteRacingAnArrivingBatchAppliesNoneOfIt(t *testing.T) {
+	ctx := context.Background()
+	src := newMemSource()
+	store := newBlockingStore(DefaultEpochKey)
+	sh, stop := startShipper(t, shipCfg(src, store, 0))
+	defer func() { _ = stop() }()
+	src.put(srcPrefix+"a", "1")
+	waitFor(t, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 1 })
+
+	errc := make(chan error, 1)
+	go func() { _, err := sh.Promote(ctx, 1); errc <- err }()
+	<-store.entered // Promote holds the fence, storing the epoch
+	src.commit(op{srcPrefix + "b", []byte("2")}, op{srcPrefix + "c", []byte("3")})
+	waitFor(t, 2*time.Second, "batch arrived", func() bool { return sh.Status().SourceRevision == 2 })
+	close(store.release)
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	waitFenced(t, sh)
+	if got := replicaSnapshot(t, store); !equalMaps(got, map[string]string{srcPrefix + "a": "1"}) {
+		t.Fatalf("replica = %v, want none of the batch that arrived during promote", got)
+	}
+}
+
+func TestPromoteStoreFailureLeavesReplicaUnpromoted(t *testing.T) {
+	for _, key := range []string{DefaultPositionKey, DefaultEpochKey} {
+		t.Run(key[1:], func(t *testing.T) {
+			ctx := context.Background()
+			src := newMemSource()
+			store := &faultyStore{KVStore: kvstore.NewMemoryKVStore()}
+			src.put(srcPrefix+"a", "1")
+			src.put(srcPrefix+"b", "2")
+			// Replayed, then persisted by the replay's Progress watermark.
+			sh, stop := startShipper(t, shipCfg(src, store, 0))
+			defer func() { _ = stop() }()
+			waitFor(t, 2*time.Second, "persisted", func() bool { return sh.Status().ResumeRevision == 2 })
+			// A live change is applied before its revision is persisted, so
+			// Promote has a position to write.
+			src.put(srcPrefix+"c", "3")
+			waitFor(t, 2*time.Second, "applied", func() bool { return sh.Status().AppliedRevision == 3 })
+			store.mu.Lock()
+			store.failPutKey = func(k string) bool { return k == key }
+			store.mu.Unlock()
+			if _, err := sh.Promote(ctx, 1); err == nil || errors.Is(err, ErrFenced) {
+				t.Fatalf("Promote with a failing store = %v, want the store error", err)
+			}
+			if st := sh.Status(); st.Promoted {
+				t.Fatalf("failed promote left status %+v", st)
+			}
+			store.heal()
+			if _, err := sh.Promote(ctx, 1); err != nil {
+				t.Fatalf("Promote after the store recovers: %v", err)
+			}
+		})
+	}
+}
+
+func TestFenceOpenAndRaise(t *testing.T) {
+	ctx := context.Background()
+	if _, err := OpenFence(ctx, nil, ""); err == nil {
+		t.Fatal("OpenFence without a store succeeded")
+	}
+	bad := kvstore.NewMemoryKVStore()
+	_ = bad.Put(ctx, "fence", []byte("-1"))
+	if _, err := OpenFence(ctx, bad, "fence"); err == nil {
+		t.Fatal("OpenFence on a corrupt epoch succeeded")
+	}
+	unreadable := &faultyStore{KVStore: kvstore.NewMemoryKVStore(), getErr: errors.New("io error")}
+	if _, err := OpenFence(ctx, unreadable, ""); !errors.Is(err, unreadable.getErr) {
+		t.Fatalf("OpenFence on an unreadable store = %v", err)
+	}
+
+	store := &faultyStore{KVStore: kvstore.NewMemoryKVStore()}
+	f, err := OpenFence(ctx, store, "")
+	if err != nil || f.Epoch() != 0 {
+		t.Fatalf("fresh fence = %v, %v", f, err)
+	}
+	if err := f.Raise(ctx, 0); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Raise(0) on a fresh fence = %v", err)
+	}
+	store.failPutKey = func(string) bool { return true }
+	if err := f.Raise(ctx, 3); err == nil || f.Epoch() != 0 {
+		t.Fatalf("Raise with a failing store = %v, epoch %d", err, f.Epoch())
+	}
+	store.heal()
+	if err := f.Raise(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	var fe *FenceError
+	if err := f.Raise(ctx, 2); !errors.As(err, &fe) || fe.Op != "raise" || fe.Current != 3 || fe.Error() == "" {
+		t.Fatalf("Raise to a lower epoch = %v", err)
+	}
+	if g, err := OpenFence(ctx, store, ""); err != nil || g.Epoch() != 3 {
+		t.Fatalf("reopened fence = %v, %v, want epoch 3", g, err)
+	}
+}
+
+func TestShipperEpochConfigValidation(t *testing.T) {
+	ctx := context.Background()
+	src := newMemSource()
+	hs := HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}
+	if _, err := NewShipper(ctx, Config{Source: hs, Store: kvstore.NewMemoryKVStore(), PositionKey: "k", EpochKey: "k"}); err == nil {
+		t.Fatal("NewShipper with epoch key = position key succeeded")
+	}
+	if _, err := NewShipper(ctx, Config{Source: hs, Store: kvstore.NewMemoryKVStore(), TargetPrefix: "/r/", PositionKey: "p", EpochKey: "/r/e"}); err == nil {
+		t.Fatal("NewShipper with epoch key under target prefix succeeded")
+	}
+	bad := kvstore.NewMemoryKVStore()
+	_ = bad.Put(ctx, DefaultEpochKey, []byte("x"))
+	if _, err := NewShipper(ctx, Config{Source: hs, Store: bad}); err == nil {
+		t.Fatal("NewShipper with corrupt epoch succeeded")
+	}
+}
