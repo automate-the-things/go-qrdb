@@ -69,7 +69,8 @@ it on drop with `node.WithObjectStorageNamespace(objstoredb.Namespace)` and
 refuses such a database at create (`database.SealedNodeBackendError`),
 opener or not: the barrier never reaches that provider's objects (a
 database with no `objstore` block is served from the node's provider, sealed
-under the node barrier). `objstore`
+under the node barrier for the system tenant and under the tenant's key for
+any other tenant). `objstore`
 also serves as the standalone node's `storage.backend`.
 
 ### Optional `GuardedStorage`
@@ -228,7 +229,8 @@ Two things reach a caller:
   and a standalone `storage.backend: objstore` are all encrypted at rest, and
   a node under the seal refuses a database's `backend: objstore` with its own
   `objstore` block (`database.SealedNodeBackendError`) and seals a block-less
-  one under the node barrier, so none is served outside the barrier.
+  one under the node barrier (the system tenant's) or its tenant's key (any
+  other tenant's), so none is served outside the barrier.
 
 ## Error semantics
 
