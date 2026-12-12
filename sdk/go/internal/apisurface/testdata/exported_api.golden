@@ -132,6 +132,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AdminLookupError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminLookupError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService	type = github.com/jeremyhahn/go-qrdb/pkg/service.AdminService
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.AddMember	method (*T)(ctx context.Context, shardID uint64, replicaID uint64, raftAddr string, identity string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.AddMemberAttested	method (*T)(ctx context.Context, shardID uint64, replicaID uint64, raftAddr string, identity string, att *github.com/jeremyhahn/go-qrdb/pkg/cluster.JoinAttestation) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.AddObserverMember	method (*T)(ctx context.Context, shardID uint64, replicaID uint64, raftAddr string, identity string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.ApproveJoinRequest	method (*T)(ctx context.Context, id string, nodeID string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.Capabilities	method (*T)(_ context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities, error)
@@ -139,6 +140,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.Drain	method (*T)(_ context.Co
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.GetShardState	method (*T)(_ context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/pkg/service.ShardStateResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.GetTopology	method (*T)(_ context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/service.TopologyResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.Health	method (*T)(_ context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/service.HealthStatus, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.IssueJoinNonce	method (*T)(shardID uint64, replicaID uint64) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.ListPendingJoinRequests	method (*T)(ctx context.Context) ([]*github.com/jeremyhahn/go-qrdb/pkg/service.PendingJoinRequest, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.MintJoinToken	method (*T)(ctx context.Context, nodeID string, ttl time.Duration) (string, time.Time, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.NodeCompaction	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/compaction.Policy, error)
@@ -204,6 +206,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.Scan	method(ctx context.Conte
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanCompoundIndex	method(ctx context.Context, indexName string, prefixValues [][]byte, rangeStart []byte, rangeEnd []byte) (map[string][][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanIndex	method(ctx context.Context, indexName string, start []byte, end []byte) (map[string][][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel	type = github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel
+github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.AtLeast	method (T)(minimum github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.Valid	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevelHardware	const github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel = "hardware"
