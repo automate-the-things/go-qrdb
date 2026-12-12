@@ -9,6 +9,8 @@
  *     SEAL_STATE_UNCONFIRMED), not an absent tenant service: the page says
  *     the list is unavailable, never that no tenant was deleted, and Show
  *     more keeps its continuation token for a retry.
+ *   - 404 or 501 on that list is a server without the tenant service: the
+ *     list is empty and Reconcile is not offered (#2037).
  *   - A legacy tenant whose stored status is empty arrives as status "": the
  *     page shows it has no status and offers the repair moves pkg/tenant
  *     allows, Activate among them.
@@ -114,6 +116,33 @@ test.describe("Tenants page over REST - deleted tenants while sealed", () => {
     await expect(page.getByTestId("deleted-tenants-more")).toHaveCount(0);
     await expect(page.getByTestId("deleted-tenants-error")).toHaveCount(0);
   });
+});
+
+test.describe("Tenants page over REST - deleted tenants without a tenant service", () => {
+  for (const status of [404, 501]) {
+    test(`a ${status} hides Reconcile until the list answers`, async ({ page }) => {
+      let hasService = false;
+      await installTenantRoutes(page, { status: "active" });
+      await routeDeleted(page, () =>
+        hasService
+          ? { status: 200, body: { tombstones: [tombstone(0)] } }
+          : { status, body: { error: "tenant service not available" } },
+      );
+      await openTenants(page);
+
+      const section = page.getByTestId("deleted-tenants");
+      await expect(section).toContainText("No tenants have been deleted.", { timeout: LOAD_TIMEOUT });
+      await expect(page.getByTestId("deleted-tenants-refresh")).toBeVisible();
+      await expect(page.getByTestId("deleted-tenants-reconcile")).toHaveCount(0);
+
+      hasService = true;
+      await page.getByTestId("deleted-tenants-refresh").click();
+      await expect(page.getByTestId("deleted-tenants-table").getByText("gone-000", { exact: true })).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      await expect(page.getByTestId("deleted-tenants-reconcile")).toBeVisible();
+    });
+  }
 });
 
 test.describe("Tenants page over REST - tenant with an empty status", () => {

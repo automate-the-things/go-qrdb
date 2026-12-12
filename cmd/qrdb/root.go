@@ -146,7 +146,7 @@ Supported transports:
 			// and "enroll" -- the redeemer holds no credential yet, so it
 			// builds its own unauthenticated transport (newInvitationClient)
 			// rather than the ordinary connected client.
-			if cmd.Name() == "version" || cmd.Name() == "help" || cmd.Name() == "enroll" || isCompletionCmd(cmd) {
+			if cmd.Name() == "version" || cmd.Name() == "help" || cmd.Name() == "enroll" || isRegisterCmd(cmd) || isCompletionCmd(cmd) {
 				return nil
 			}
 
@@ -256,6 +256,7 @@ Supported transports:
 
 	rootCmd.AddCommand(newInitCmd())
 	rootCmd.AddCommand(newEnrollCmd())
+	rootCmd.AddCommand(newRegisterCmd())
 	rootCmd.AddCommand(newAuthCmd())
 	rootCmd.AddCommand(newBootstrapCmd())
 	rootCmd.AddCommand(newCACmd())

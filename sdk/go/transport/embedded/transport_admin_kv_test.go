@@ -133,6 +133,20 @@ func TestCapabilities_Success(t *testing.T) {
 	}
 }
 
+// TestCapabilities_RAG: RAG reaches the SDK as the node reports it, both ways.
+func TestCapabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		tr, _ := New(newMockKVService(), &mockAdminService{rag: want})
+		caps, err := tr.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities (rag=%v): %v", want, err)
+		}
+		if caps.RAG != want {
+			t.Fatalf("RAG = %v, want %v", caps.RAG, want)
+		}
+	}
+}
+
 func TestCapabilities_AfterClose(t *testing.T) {
 	tr, _ := New(newMockKVService(), &mockAdminService{})
 	_ = tr.Close()

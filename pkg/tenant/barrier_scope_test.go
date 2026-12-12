@@ -81,7 +81,7 @@ func TestTenantScopeError_Error(t *testing.T) {
 func TestTenantBarrierOps_CrossTenantDenied(t *testing.T) {
 	svc, _ := newTestService(t)
 
-	if _, err := svc.CreateTenant(context.Background(), "victim", "Victim", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "victim", "Victim", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	attacker := WithTenantID(context.Background(), "attacker")
@@ -141,7 +141,7 @@ func TestTenantBarrierOps_CrossTenantDenied(t *testing.T) {
 func TestTenantBarrierOps_OwnTenantPermitted(t *testing.T) {
 	svc, _ := newTestService(t)
 
-	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", ""); err != nil {
+	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", "", testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	own := WithTenantID(context.Background(), "acme")

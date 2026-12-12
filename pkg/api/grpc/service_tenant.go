@@ -340,6 +340,47 @@ func (s *qrdbServiceServer) TenantUpdateEntitlements(ctx context.Context, req *p
 	return tenantToProto(info), nil
 }
 
+// TenantSetRegistration sets a tenant's account registration mode through
+// the guarded tenant update: tenants:set_registration on the target, which
+// a tenant Admin holds for its own tenant only.
+func (s *qrdbServiceServer) TenantSetRegistration(ctx context.Context, req *pb.TenantSetRegistrationRequest) (*pb.TenantRegistrationResponse, error) {
+	if s.tenantSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant"})
+	}
+	if req.GetMode() == "" {
+		return nil, mapServiceError(tenant.ErrInvalidRegistrationMode)
+	}
+	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(req.GetMode())}
+	if err := s.authorizeTenantUpdate(ctx, req.GetId(), patch); err != nil {
+		return nil, err
+	}
+	info, err := s.tenantSvc.UpdateTenant(ctx, req.GetId(), patch)
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return registrationToProto(tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registrationSvc))), nil
+}
+
+// TenantGetRegistration reports a tenant's own registration mode and the
+// effective mode Register enforces (tenants:read on the target).
+func (s *qrdbServiceServer) TenantGetRegistration(ctx context.Context, req *pb.TenantGetRegistrationRequest) (*pb.TenantRegistrationResponse, error) {
+	if s.tenantSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant"})
+	}
+	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	info, err := s.tenantSvc.GetTenant(ctx, req.GetId())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return registrationToProto(tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registrationSvc))), nil
+}
+
+func registrationToProto(r tenant.RegistrationSetting) *pb.TenantRegistrationResponse {
+	return &pb.TenantRegistrationResponse{TenantId: r.TenantID, Mode: string(r.Mode), Effective: string(r.Effective)}
+}
+
 // ---------------------------------------------------------------------------
 // Tenant conversion helpers
 // ---------------------------------------------------------------------------

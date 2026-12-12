@@ -169,6 +169,19 @@ export interface CapabilitiesResponse {
     readonly timeSeries: boolean;
     /** Whether vector database operations are available. */
     readonly vector: boolean;
+    /**
+     * Whether this server's binary has the etcd v3 protocol compiled in
+     * (build tag `qrdb_etcd`); without it the server refuses a database's
+     * `protocol.etcd`.
+     */
+    readonly etcd: boolean;
+    /**
+     * Whether the RAG pipeline (`/v1/rag/...`) is served: a vector build
+     * with an embedding provider configured. The REST server reports it;
+     * the desktop binding's Go SDK response does not carry it, so it is
+     * absent there.
+     */
+    readonly rag?: boolean;
 }
 
 /** Simple success response. */
@@ -2001,6 +2014,45 @@ export interface UnassignRoleRequest {
 }
 
 /**
+ * The identity an authorization question is about. Wire field names match
+ * the server's POST /permissions/authorize body.
+ */
+export interface AuthorizeIdentity {
+    /** The identity's subject (user id or name the server authenticates). */
+    readonly subject: string;
+    /** The tenant the identity belongs to. */
+    readonly tenant_id: string;
+    /** Roles to evaluate; omitted = the roles the server resolves. */
+    readonly roles?: readonly string[];
+}
+
+/**
+ * Asks the server whether an identity may perform an action on a resource.
+ * Without an identity the question is about the caller. Asking about another
+ * identity needs permissions:resolve in that identity's tenant.
+ */
+export interface AuthorizeRequest {
+    /** The identity to evaluate; omitted = the caller. */
+    readonly identity?: AuthorizeIdentity;
+    /** The resource, e.g. "kv". */
+    readonly resource: string;
+    /** The action on the resource, e.g. "get". */
+    readonly action: string;
+}
+
+/**
+ * The server's authorization decision: allowed, or denied with the reason.
+ * A question the server refuses (401/403, malformed target) is an error,
+ * never a decision.
+ */
+export interface AuthorizeDecision {
+    /** True when the identity may perform the action. */
+    readonly allowed: boolean;
+    /** The server's reason for a denial. */
+    readonly reason?: string;
+}
+
+/**
  * Groups related permissions under a display name and logical group for
  * UI rendering.
  */
@@ -2017,6 +2069,89 @@ export interface PermissionCategory {
 export interface ListPermissionsResponse {
     /** Permission categories for UI rendering. */
     readonly categories: readonly PermissionCategory[];
+}
+
+/**
+ * What reconciliation changed for one built-in role. Only changed roles are
+ * reported.
+ */
+export interface RoleReconcileResult {
+    /** Role identifier (a string on the wire, never parsed as a number). */
+    readonly roleId: string;
+    /** Role name. */
+    readonly name: string;
+    /** True when the built-in was absent and was seeded; added then holds its whole permission set. */
+    readonly created: boolean;
+    /** Permissions the build grants that the stored role lacked. Sorted. */
+    readonly added: readonly string[];
+    /** Permissions the stored role carried that the build no longer grants. Sorted. */
+    readonly removed: readonly string[];
+}
+
+/**
+ * One tenant's built-in role reconcile report. An empty roles list means the
+ * tenant's built-in roles already agree with the server's build.
+ */
+export interface ReconcileRolesResponse {
+    /** Tenant whose built-in roles were reconciled. */
+    readonly tenantId: string;
+    /** One entry per built-in role that changed. */
+    readonly roles: readonly RoleReconcileResult[];
+}
+
+/** A tenant the all-tenant reconcile did not open. */
+export interface RoleReconcileSkippedTenant {
+    readonly tenantId: string;
+    /** "sealed" (its barrier is sealed on the serving node) or "refused" (the node does not serve it). */
+    readonly reason: string;
+    /** Human-readable cause, when the server gives one. */
+    readonly detail?: string;
+}
+
+/** A tenant whose reconcile failed, and why. */
+export interface RoleReconcileFailedTenant {
+    readonly tenantId: string;
+    readonly error: string;
+}
+
+/**
+ * The all-tenant reconcile's report. A non-empty failed list is a partial
+ * pass.
+ */
+export interface ReconcileAllTenantsRolesResponse {
+    /** One report per converged tenant, the system tenant first. */
+    readonly tenants: readonly ReconcileRolesResponse[];
+    /** Tenants not opened (sealed or refused). */
+    readonly skipped: readonly RoleReconcileSkippedTenant[];
+    /** Tenants whose reconcile failed. */
+    readonly failed: readonly RoleReconcileFailedTenant[];
+}
+
+/**
+ * The tenancy reach of a permission the caller holds (Go
+ * transport.PermissionScope): `self` in the caller's own tenant, `cross`
+ * across tenants, `tenant-only` in the caller's tenant under strict
+ * separation (the system tenant is denied), `self-strict` confined to the
+ * caller's own tenant for every caller, the system tenant included. No
+ * scope checks record ownership: a `self-strict` grant such as
+ * `certs:list` covers every record of the caller's tenant, other users'
+ * included.
+ */
+export type PermissionScope = 'self' | 'cross' | 'tenant-only' | 'self-strict';
+
+/**
+ * One effective permission of the authenticated caller, wildcards expanded
+ * (Go transport.PermissionInfo, GET /permissions/own).
+ */
+export interface PermissionInfo {
+    /** The permission in "resource:action" form (e.g. "kv:put"). */
+    readonly name: string;
+    /** The portion before the colon. */
+    readonly resource: string;
+    /** The portion after the colon. */
+    readonly action: string;
+    /** The tenancy reach of the permission. */
+    readonly scope: PermissionScope;
 }
 
 // ---------------------------------------------------------------------------
@@ -2138,6 +2273,36 @@ export interface CertRecord {
 export interface ListCertsResponse {
     /** Issued certificate records. */
     readonly certs: readonly CertRecord[];
+}
+
+/**
+ * A standing delegation policy request (`POST /certs/delegate/policies`).
+ * Wire tags are literal (sdk/go/transport/auth_types.go
+ * DelegationPolicyRequest); the policy is always put on the caller's own
+ * tenant, the request carries no tenant.
+ */
+export interface DelegationPolicyRequest {
+    /** The principal (account or service name) the policy lets delegate. */
+    readonly principal: string;
+    /** Permissions a minted certificate may carry; never beyond the principal's own grants. */
+    readonly scope: readonly string[];
+    /** Go duration, the longest a minted certificate may live; empty is the server default (1h), more than 24h is refused. */
+    readonly ttl?: string;
+}
+
+/**
+ * A standing delegation policy of the caller's tenant
+ * (sdk/go/transport/auth_types.go DelegationPolicy).
+ */
+export interface DelegationPolicy {
+    /** Tenant the policy belongs to (always the caller's own). */
+    readonly tenantID: string;
+    /** The principal the policy lets delegate. */
+    readonly principal: string;
+    /** Permissions a minted certificate may carry. */
+    readonly scope: readonly string[];
+    /** The policy's lifetime as a Go duration string. */
+    readonly ttl: string;
 }
 
 // ---------------------------------------------------------------------------

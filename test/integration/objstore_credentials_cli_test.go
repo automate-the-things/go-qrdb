@@ -118,11 +118,12 @@ func TestObjstoreCredentials_IgnoredCredentialFailsTheBoot(t *testing.T) {
 		"    credentials:\n      key_file: %q\n      secret_file: %q\n", keyFile, secretFile))
 
 	restPort := allocateTCPPorts(t, 1)[0]
+	dataDir := filepath.Join(t.TempDir(), "data")
 	args := append([]string{
 		"start",
 		"--config", cfg,
 		"--mode", "standalone",
-		"--data-dir", t.TempDir(),
+		"--data-dir", dataDir,
 		"--admin-port", strconv.Itoa(restPort),
 		"--auth-enabled",
 		"--enable-rest",
@@ -130,18 +131,21 @@ func TestObjstoreCredentials_IgnoredCredentialFailsTheBoot(t *testing.T) {
 	out := &watchOutputBuf{}
 	cmd := spawnNode(t, bin, args, out)
 
-	waitForBarrierStatusReachable(t, ca, restPort, 90*time.Second)
-	initAndUnsealBarrier(t, ca, restPort, "objstore-credentials-passphrase")
-
+	// The reference is refused while the configuration loads (row #1863):
+	// before any listener, the barrier or the store.
 	if err := awaitNodeExit(t, cmd, 60*time.Second); err == nil {
 		t.Fatalf("qrdbd booted with a credential the local provider ignores:\n%s", out)
 	}
-	if !strings.Contains(out.String(), `provider "local" does not read the access key credential`) ||
+	if !strings.Contains(out.String(), "storage.objstore.credentials.key_file") ||
+		!strings.Contains(out.String(), `provider "local" does not read the access key credential`) ||
 		!strings.Contains(out.String(), strconv.Quote(keyFile)) {
 		t.Fatalf("output does not refuse the key file %q as ignored:\n%s", keyFile, out)
 	}
-	if strings.Contains(out.String(), fakeObjstoreSecret) {
+	if strings.Contains(out.String(), fakeObjstoreSecret) || strings.Contains(out.String(), fakeObjstoreKey) {
 		t.Fatal("qrdbd echoed the credential")
+	}
+	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
+		t.Fatalf("the refused boot created its data directory (stat: %v)", err)
 	}
 }
 

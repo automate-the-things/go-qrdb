@@ -102,6 +102,11 @@ const (
 	// TenantStatusDisabled is a tenant taken out of service; its principals
 	// are refused until it is reactivated. It cannot move to suspended.
 	TenantStatusDisabled TenantStatus = "disabled"
+
+	// TenantStatusProvisioning is a tenant whose create committed but whose
+	// first Admin is not bound yet; its principals are refused until the
+	// create activates it. No status change sets or leaves it.
+	TenantStatusProvisioning TenantStatus = "provisioning"
 )
 
 // TenantInfo contains information about a tenant.
@@ -614,6 +619,23 @@ type UpdateTenantEntitlementsRequest struct {
 // UpdateTenantEntitlementsResponse contains the updated tenant.
 type UpdateTenantEntitlementsResponse struct {
 	Tenant TenantInfo `json:"tenant"`
+}
+
+// SetTenantRegistrationRequest sets a tenant's account registration mode.
+type SetTenantRegistrationRequest struct {
+	TenantID string `json:"tenant_id"`
+	// Mode is invite_only, open, or inherit.
+	Mode string `json:"mode"`
+}
+
+// TenantRegistration is a tenant's registration mode as the server
+// reports it: the tenant's own value and the mode Register enforces.
+type TenantRegistration struct {
+	TenantID string `json:"tenant_id"`
+	// Mode is the tenant's own value: invite_only, open, or inherit.
+	Mode string `json:"mode"`
+	// Effective is the mode Register enforces: invite_only or open.
+	Effective string `json:"effective"`
 }
 
 // TenantBarrierUnsealRequest unseals a tenant barrier with its credential

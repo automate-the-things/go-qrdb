@@ -207,6 +207,24 @@ func TestUnixRT_Capabilities(t *testing.T) {
 	}
 }
 
+// TestUnixRT_Capabilities_RAG: RAG reaches the SDK as the node reports it,
+// both ways, through the real server over the socket.
+func TestUnixRT_Capabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		admin := newMockAdminService()
+		admin.rag = want
+		tr, cleanup := connectTransport(t, newMockKVService(), admin)
+		caps, err := tr.Capabilities(context.Background())
+		cleanup()
+		if err != nil {
+			t.Fatalf("Capabilities (rag=%v): %v", want, err)
+		}
+		if caps.RAG != want {
+			t.Fatalf("RAG = %v, want %v", caps.RAG, want)
+		}
+	}
+}
+
 func TestUnixRT_ConnState_AfterConnect(t *testing.T) {
 	tr, cleanup := connectTransport(t, newMockKVService(), newMockAdminService())
 	defer cleanup()

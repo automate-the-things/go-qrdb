@@ -19,6 +19,8 @@ import (
 	"errors"
 	"log/slog"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
@@ -69,6 +71,7 @@ func (n *Node) completePendingTenantAdmin(log *slog.Logger) tenant.BarrierReadyH
 			PendingSOs:    n.PendingSOs,
 			Logger:        log,
 			HomeLeader:    nodeHomeLeader{n: n},
+			HostClosed:    raftHostClosed,
 		}
 		if mode == tenant.AdminCompletionOnce {
 			done, err := bootstrap.CompletePendingTenantAdminOnce(ctx, tenantID, deps, n.adminCompletionBounds)
@@ -142,6 +145,15 @@ func (n *Node) SOPINs() firstboot.SOPINSetter {
 		return nil
 	}
 	return n.onboarding.SOPINs()
+}
+
+// raftHostClosed reports whether err came from a closed Raft host. A closed
+// host never reopens -- the node is stopping -- so the barrier-init watcher
+// and the pending-admin completion stop on it instead of retrying until the
+// shutdown waits them out. It is the go-quicraft check those lean packages
+// are handed rather than importing go-quicraft themselves.
+func raftHostClosed(err error) bool {
+	return errors.Is(err, quicraft.ErrClosed)
 }
 
 func logAdminCompletion(log *slog.Logger, tenantID string, done bool, err error) {

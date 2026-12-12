@@ -40,6 +40,8 @@ var targetResolvedOperations = map[string]struct{}{
 	"UpdateTenant":                    {},
 	"UpdateTenantQuotas":              {},
 	"UpdateTenantEntitlements":        {},
+	"SetTenantRegistration":           {},
+	"GetTenantRegistration":           {},
 	"TenantBarrierInit":               {},
 	"ReconcileBuiltInRolesAllTenants": {},
 	"TenantBarrierSignedInitBegin":    {},
@@ -176,6 +178,7 @@ var publicOperations = map[string]struct{}{
 	"CeremonyInitialize":      {},
 	"CeremonySignCSR":         {},
 	"RedeemInvitation":        {},
+	"Register":                {},
 }
 
 // lifecycleOperations are request-shaped methods that are not requests:

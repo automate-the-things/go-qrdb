@@ -1240,9 +1240,10 @@ func (m *AuthMiddleware) AuthorizeTenantTarget(ctx context.Context, tenantID str
 // docs/multi-tenancy/engineering.md "Tenant-administration authorization"),
 // and the system tenant has no cross replacement for it.
 var tenantAdminCrossFallback = map[permission.Permission]permission.Permission{
-	permission.TenantsRead:   permission.TenantsReadCross,
-	permission.TenantsDelete: permission.TenantsDeleteCross,
-	permission.TenantsUpdate: permission.TenantsUpdateCross,
+	permission.TenantsRead:            permission.TenantsReadCross,
+	permission.TenantsDelete:          permission.TenantsDeleteCross,
+	permission.TenantsUpdate:          permission.TenantsUpdateCross,
+	permission.TenantsSetRegistration: permission.TenantsSetRegistrationCross,
 }
 
 // auditDecision records an authorization decision in the audit log when a

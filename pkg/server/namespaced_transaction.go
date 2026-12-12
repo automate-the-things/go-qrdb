@@ -86,10 +86,42 @@ func (s *namespacedTransactionService) prefixCompares(compares []service.Compare
 		if len(c.Key) == 0 {
 			return nil, ErrEmptyCompareKey
 		}
-		c.Key = prefixBytes(c.Key, s.prefix)
-		out[i] = c
+		out[i] = s.prefixCompare(c)
 	}
 	return out, nil
+}
+
+// prefixCompare places one compare inside the namespace. A range compare
+// stays inside the namespace, as a range op does.
+func (s *namespacedTransactionService) prefixCompare(c service.Compare) service.Compare {
+	if len(c.RangeEnd) > 0 {
+		c.Key = prefixStartBytes(c.Key, s.prefix)
+		c.RangeEnd = prefixEndBytes(c.RangeEnd, s.prefix)
+	} else {
+		c.Key = prefixBytes(c.Key, s.prefix)
+	}
+	return c
+}
+
+// refuseEmptyNestedCompareKeys refuses a nested transaction whose compares
+// name an empty key, as prefixCompares refuses one at the top level.
+func refuseEmptyNestedCompareKeys(opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type != service.OpTxn || op.Txn == nil {
+				continue
+			}
+			for _, c := range op.Txn.Compares {
+				if len(c.Key) == 0 {
+					return ErrEmptyCompareKey
+				}
+			}
+			if err := refuseEmptyNestedCompareKeys(op.Txn.Success, op.Txn.Failure); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // prefixOps returns a copy of ops with each key and range end namespaced.
@@ -101,6 +133,22 @@ func (s *namespacedTransactionService) prefixCompares(compares []service.Compare
 func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op {
 	out := make([]service.Op, len(ops))
 	for i, op := range ops {
+		if op.Type == service.OpTxn {
+			out[i] = op
+			if op.Txn == nil {
+				continue
+			}
+			compares := make([]service.Compare, len(op.Txn.Compares))
+			for j, c := range op.Txn.Compares {
+				compares[j] = s.prefixCompare(c)
+			}
+			out[i].Txn = &service.TxnOp{
+				Compares: compares,
+				Success:  s.prefixOps(op.Txn.Success),
+				Failure:  s.prefixOps(op.Txn.Failure),
+			}
+			continue
+		}
 		if isRangeOp(op) {
 			op.Key = prefixStartBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
@@ -124,6 +172,8 @@ func (s *namespacedTransactionService) stripResponse(resp *service.TransactionRe
 		responses := make([]service.OpResponse, len(resp.Responses))
 		for i, r := range resp.Responses {
 			r.Kvs = stripKeyValues(r.Kvs, s.prefix)
+			r.PrevKvs = stripKeyValues(r.PrevKvs, s.prefix)
+			r.Txn = s.stripResponse(r.Txn)
 			responses[i] = r
 		}
 		out.Responses = responses
@@ -139,7 +189,12 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.inner.Execute(ctx, prefixedCompares, s.prefixOps(successOps), s.prefixOps(failureOps))
+	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	prefixedSuccess := s.prefixOps(successOps)
+	prefixedFailure := s.prefixOps(failureOps)
+	resp, err := s.inner.Execute(ctx, prefixedCompares, prefixedSuccess, prefixedFailure)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +209,12 @@ func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, comp
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.inner.ExecuteWithMode(ctx, prefixedCompares, s.prefixOps(successOps), s.prefixOps(failureOps), mode)
+	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	prefixedSuccess := s.prefixOps(successOps)
+	prefixedFailure := s.prefixOps(failureOps)
+	resp, err := s.inner.ExecuteWithMode(ctx, prefixedCompares, prefixedSuccess, prefixedFailure, mode)
 	if err != nil {
 		return nil, err
 	}

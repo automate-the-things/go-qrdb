@@ -293,6 +293,50 @@ export class NamespaceNotFoundError extends QRDBError {
     }
 }
 
+/**
+ * Thrown when a RAG delete names a document the namespace does not hold.
+ */
+export class RAGDocumentNotFoundError extends QRDBError {
+    /** The document that was not found. */
+    readonly documentId: string;
+
+    constructor(documentId: string) {
+        super(`transport: rag document not found: ${documentId}`);
+        this.name = 'RAGDocumentNotFoundError';
+        this.documentId = documentId;
+    }
+}
+
+/**
+ * Thrown when the server refuses a RAG ingest: empty text, a chunk setting
+ * the chunker refuses, or an unknown embedding provider. Nothing is stored.
+ */
+export class RAGIngestError extends QRDBError {
+    /** The document that was refused. */
+    readonly documentId: string;
+    /** The server's reason. */
+    readonly reason: string;
+
+    constructor(documentId: string, reason: string) {
+        super(`transport: rag ingest refused for ${documentId}: ${reason}`);
+        this.name = 'RAGIngestError';
+        this.documentId = documentId;
+        this.reason = reason;
+    }
+}
+
+/**
+ * Thrown when a RAG ingest is refused because the document is over the
+ * server's maximum document size. It is refused before chunking.
+ */
+export class DocumentTooLargeError extends RAGIngestError {
+    constructor(documentId: string, reason: string) {
+        super(documentId, reason);
+        this.message = `transport: rag document too large: ${documentId}: ${reason}`;
+        this.name = 'DocumentTooLargeError';
+    }
+}
+
 /** Raised when attempting to create a namespace that already exists. */
 export class NamespaceExistsError extends QRDBError {
     /** The namespace that already exists. */
