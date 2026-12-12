@@ -13,7 +13,7 @@ permissions:
 
 env:
   # The go directive of go.mod; test/buildgates/release_workflow_test.go fails when the two differ.
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   GOLANGCI_LINT_VERSION: "v2.14.0"
   GOWORK: "off"
   GOFLAGS: "-buildvcs=false"

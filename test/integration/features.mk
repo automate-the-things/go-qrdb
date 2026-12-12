@@ -92,11 +92,11 @@ INTTEST_barrier_seal        := barrier_cli_test.go barrier_change_passphrase_cli
 INTTEST_ceremony            := officer_ceremony_cli_test.go ceremony_forwarding_test.go ceremony_follower_forward_test.go
 INTTEST_certificate_authority := ca_cli_test.go ca_delegate_cli_test.go clusterca_test.go cluster_ca_anchor_spof_test.go
 INTTEST_capabilities        := cli_multiprotocol_test.go
-INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go
+INTTEST_clustering          := admin_test.go admin_cluster_cli_test.go admin_state_hash_cli_test.go cluster_test.go drain_test.go rebalance_cli_test.go join_request_cli_test.go join_token_cli_test.go join_p256_cli_test.go leader_transfer_cli_test.go member_record_test.go dynamic_membership_pebble_test.go cluster_founder_grow_cli_test.go rolling_upgrade_helpers_test.go rolling_upgrade_cli_test.go rolling_upgrade_mixed_cli_test.go rolling_upgrade_version_cli_test.go rolling_upgrade_sql_wire_test.go
 # cluster-verification: the in-CI leader SIGKILL-under-load, leader
 # partition and lease-read-after-leader-change tests. The soak itself
 # (`make cluster-proof`) is not this harness and is never selected here.
-INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go
+INTTEST_cluster_verification := cluster_crash_test.go cluster_lease_test.go cluster_lease_bound_test.go cluster_partition_test.go cluster_ports_test.go upgrade_refuse_test.go
 INTTEST_collections         := collection_cli_test.go
 INTTEST_configuration       :=
 # coordination: SDK-only by design (see the note above); the per-transport
@@ -128,7 +128,7 @@ INTTEST_secondary_indexes   := index_cli_test.go dao_cluster_test.go
 INTTEST_shamir_custody      := barrier_cli_test.go tenant_barrier_officer_cli_test.go tenant_barrier_shamir_cluster_cli_test.go operator_tls_holder_cli_test.go
 INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
 INTTEST_sqlite_vfs          := sqlite_vfs_cli_test.go
-INTTEST_storage_engines     := admin_node_compaction_cli_test.go objstore_credentials_cli_test.go objstore_provider_cli_test.go sm_storage_file_test.go storage_tuning_cli_test.go
+INTTEST_storage_engines     := admin_node_compaction_cli_test.go database_objstore_test.go objstore_credentials_cli_test.go objstore_provider_cli_test.go sm_storage_file_test.go storage_tuning_cli_test.go
 INTTEST_tenant_dek          := dek_test.go dek_cli_test.go
 INTTEST_time_series         := ts_cli_test.go
 INTTEST_transactions        := sql_transaction_test.go tx_cli_test.go
