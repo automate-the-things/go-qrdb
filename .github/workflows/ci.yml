@@ -662,10 +662,10 @@ env:
   GO_BUILD_TAGS: "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded"
   # DS-8233 (bigdisk): Go for the jobs that run natively on the self-hosted
   # pool (coverage-merge, test-clusterproof, coverage-fts). The toolchain
-  # image's Go: scripts/tool-pins.sh GO_IMAGE=golang:1.27.4-alpine3.24, which
+  # image's Go: scripts/tool-pins.sh GO_IMAGE=golang:1.27.5-alpine3.24, which
   # build/docker/devcontainer/Dockerfile takes as ARG GO_IMAGE. Keep the two
   # equal; an exact patch release, never "stable".
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   # v1.41 (ruling 742 (2), Tenant Agent 20:45Z, #1708 item 3): the full tier
   # (ci-standard.md §8) runs on every event, a non-draft pull request
   # included, but a workflow_dispatch off main (deps-bump's dispatch on a row
@@ -2686,9 +2686,9 @@ jobs:
       # `df --output=avail -B1G /` is under NEED_GIB (the job's peak need:
       # image tars, the loaded images, Go/lint caches, compose volumes) plus
       # MARGIN_GIB; it prints df before and after either way, so the log says
-      # why it ran or skipped. toolchain: the toolchain image built (BuildKit
-      # cache), then saved to a tar beside it: 10 GiB (#2202's sizes for the
-      # docker-build split into toolchain, integration-image and publish).
+      # why it ran or skipped. toolchain (#2192: docker-build's toolchain
+      # half): the toolchain image built (BuildKit cache), then saved to a
+      # tar beside it: 10 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
@@ -2753,7 +2753,30 @@ jobs:
           # #1609: set on a self-hosted runner alone; unset, no pull is tried.
           CI_IMAGE_DIGEST_DIR: ${{ runner.environment != 'github-hosted' && format('{0}/ci-image-digests', runner.temp) || '' }}
           TOOLCHAIN_RECORD: ${{ steps.names.outputs.toolchain_record }}
+          # CUSTOMIZE (go-qrdb): read-only here, the ghcr.io login of the base
+          # cache below; only toolchain-image.yml, on main, writes that cache.
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # CUSTOMIZE (go-qrdb): the modules and base stages do not depend on
+          # the tree, so the builds read their BuildKit cache from ghcr.io,
+          # keyed on those stages' own inputs (scripts/ci-base-cache.sh, which
+          # toolchain-image.yml publishes on every push to main). The login is
+          # this step's alone, in a config the step deletes, and the token
+          # leaves the environment before make runs. A miss, or a lookup or
+          # login that fails, builds the stages as before.
+          # #2192: the integration-image job reads the Alpine package index
+          # sum for the integration image's name; this step reads it only for
+          # the base cache key (base-cache-hash), passed to the lookup alone:
+          # make, and so the toolchain build, never sees it.
+          base_cfg=$(mktemp -d "$RUNNER_TEMP/base-cache.XXXXXX")
+          trap 'rm -f "$base_cfg/config.json"; find "$base_cfg" -mindepth 1 -maxdepth 1 -type l -delete; rmdir "$base_cfg" 2>/dev/null || true' EXIT
+          if apk_index=$(make -s apk-index-sum) && [ -n "$apk_index" ] && base_ref=$(APK_INDEX_SUM="$apk_index" scripts/ci-base-cache.sh ref) && scripts/ci-base-cache.sh login "$base_cfg"; then
+            export BASE_CACHE_REF="$base_ref" BASE_CACHE_CONFIG="$base_cfg"
+            echo "base cache: $base_ref"
+          else
+            echo "::notice title=base-cache::no ghcr.io base cache read; this job builds the modules and base stages"
+          fi
+          unset GHCR_TOKEN
           # The digest the record holds before the build; a record the build's
           # push changed is saved to the cache below.
           record() { [ -n "$CI_IMAGE_DIGEST_DIR" ] && [ -n "$1" ] && cat "$CI_IMAGE_DIGEST_DIR/$1" 2>/dev/null || true; }
@@ -2867,8 +2890,8 @@ jobs:
     runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
     needs: [preflight]
     timeout-minutes: 90
-    # #2177: packages: read for the pull of main's `<it-hash>-main` build;
-    # its publish is the publish job's alone.
+    # packages: read for the lookup of main's integration image (#2177); the
+    # GHCR push, and the registry cache publish, are the publish job's alone.
     permissions:
       contents: read
       packages: read
@@ -2876,8 +2899,8 @@ jobs:
       it_image: ${{ steps.build.outputs.it_image }}
       it_id: ${{ steps.save.outputs.it_id }}
       registry_it_tag: ${{ steps.registry.outputs.it_tag }}
-      # #2177: the registry cache lookup's result and the Alpine package
-      # index sum the image's content hash took, for the publish job.
+      # #2177: 'true' when the image is main's published build from the
+      # registry cache; the publish job then publishes nothing.
       it_cache_hit: ${{ steps.icache.outputs.hit }}
     env:
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
@@ -2906,9 +2929,9 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
-      # #2131/#2195 (see the toolchain job's step): removes the preinstalled
-      # SDKs only when / has less than NEED_GIB + MARGIN_GIB free. integration-image: the integration image
-      # built (BuildKit cache), then saved to a tar beside it: 11 GiB.
+      # #2131 (see the toolchain job's step; #2192: docker-build's
+      # integration half): the integration image built (BuildKit cache),
+      # then saved to a tar beside it: 11 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
@@ -2955,15 +2978,15 @@ jobs:
       # #2177: the integration image from the same registry cache, keyed by
       # its content hash (`make -s it-hash`, IT_TAG: the tree, GO_IMAGE, the
       # feature tags and APK_INDEX_SUM). ci-image-cache.sh reads main's
-      # `<hash>-main` tag alone, which only the publish job writes, on
-      # a push to main. It takes the trust class from the event: a
+      # `<hash>-main` tag alone, which only the publish job's publish step
+      # writes, on a push to main. It takes the trust class from the event: a
       # merge_group or main run untags an image the daemon holds unless it is
       # main's published build (distrust), so it never runs, nor publishes,
       # one a pull request's job left there. A hit tags main's build as
       # `make -s it-image`, and the build step finds it on the daemon and
       # hands it on as a build (iidfile, pin, save, artifact, image-ID
       # check); a miss builds, as before. A run that builds no integration
-      # image (docs-only, web-only, no code paths) skips this job.
+      # image (docs-only, web-only, no code paths) looks none up.
       - name: Pull the integration image from the registry cache
         id: icache
         if: ${{ needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}
@@ -2989,18 +3012,14 @@ jobs:
         env:
           CI_IMAGE_DIGEST_DIR: ${{ runner.environment != 'github-hosted' && format('{0}/ci-image-digests', runner.temp) || '' }}
           IT_RECORD: ${{ steps.names.outputs.it_record }}
-          # CUSTOMIZE (go-qrdb): read-only here, the ghcr.io login of the base
-          # cache below; only toolchain-image.yml, on main, writes that cache.
+          # CUSTOMIZE (go-qrdb): read-only, as in the toolchain job's build
+          # step (#2192: docker-build's integration half).
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # CUSTOMIZE (go-qrdb): the modules and base stages do not depend on
-          # the tree, so the build reads their BuildKit cache from ghcr.io,
-          # keyed on those stages' own inputs (scripts/ci-base-cache.sh, which
-          # toolchain-image.yml publishes on every push to main). The key holds
-          # APK_INDEX_SUM, which this job alone reads, so the toolchain job
-          # reads no base cache. The login is this step's alone, in a config
-          # the step deletes, and the token leaves the environment before make
-          # runs. A miss, or a lookup or login that fails, builds the stages.
+          # CUSTOMIZE (go-qrdb): the base stages' BuildKit cache from ghcr.io,
+          # as in the toolchain job's build step; APK_INDEX_SUM is this job's
+          # own (the Alpine package index step above). A miss, or a lookup or
+          # login that fails, builds the stages as before.
           base_cfg=$(mktemp -d "$RUNNER_TEMP/base-cache.XXXXXX")
           trap 'rm -f "$base_cfg/config.json"; find "$base_cfg" -mindepth 1 -maxdepth 1 -type l -delete; rmdir "$base_cfg" 2>/dev/null || true' EXIT
           if [ -n "${APK_INDEX_SUM:-}" ] && base_ref=$(scripts/ci-base-cache.sh ref) && scripts/ci-base-cache.sh login "$base_cfg"; then
@@ -3016,6 +3035,12 @@ jobs:
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
             done )
+          # As in the toolchain job: the build writes its own image ID
+          # (--iidfile) and pin tags that ID under a per-run tag. #1856: the
+          # image is held by that per-run tag from the moment the job obtains
+          # it (the reuse of a held tag, the registry pull, the build's own
+          # -t), so no retag or removal by another job reaches it; the pins
+          # below check it.
           iids=$(mktemp -d "$RUNNER_TEMP/iid.XXXXXX")
           make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IIDFILE="$iids/it"
           it_image=$(make -s it-image)
@@ -3140,9 +3165,9 @@ jobs:
         # runner masks, and the buildgates refuse any vars.CI_IMAGE_REGISTRY.
         run: scripts/ci-mask-lan.sh
 
-      # #2131/#2195 (see the toolchain job's step): removes the preinstalled
-      # SDKs only when / has less than NEED_GIB + MARGIN_GIB free. publish: both image tars
-      # downloaded and loaded before the push: 15 GiB.
+      # #2131 (see the toolchain job's step): the toolchain image (7 GiB)
+      # and the integration image (8 GiB), each with its tar beside it while
+      # it loads: 15 GiB.
       - name: Free the runner's disk
         if: runner.environment == 'github-hosted'
         env:
@@ -3275,20 +3300,20 @@ jobs:
           fi
 
       # #2177: on a push to main (CI_PUBLISH) alone, the integration image
-      # the integration-image job built goes to the registry cache under its
-      # content hash, `<it-hash>-main`, the tag that job's lookup reads. No
-      # merge_group run writes it, so a queue group that is later dequeued
-      # leaves no tag behind. The image published is the one the save step
-      # recorded (IT_ID), under a tag of this run's own, never the shared
-      # content-hash tag another job can move on a shared daemon; the hash is
-      # the one the build named. The Alpine package index sum is read again
-      # here (a consumer takes only the image's tag and ID from the
-      # integration-image job): a sum that moved since the build no longer
-      # hashes to the built tag, and the image is not published. The run's
-      # tag is made from the image ID the load step checked.
-      # ci-image-cache.sh publish runs its vulnerability scan and history
-      # check before the push, and does nothing when main's tag exists. A
-      # failed publish is a warning: the next push to main publishes.
+      # integration-image built goes to the registry cache under its content
+      # hash, `<it-hash>-main`, the tag integration-image's lookup reads. It
+      # is this job's step because this job alone holds packages: write
+      # (#2192). No merge_group run writes it, so a queue group that is later
+      # dequeued leaves no tag behind. The image published is the one
+      # integration-image's save step recorded (IT_ID, loaded above), held
+      # under this run's own tag (`ci-image.sh hold`, checked against IT_ID),
+      # never the shared content-hash tag another job can move on a shared
+      # daemon; the hash is the one the build named (`make -s it-hash` with
+      # the Alpine index sum read again: a changed index names another hash,
+      # and nothing is published). ci-image-cache.sh publish runs its
+      # vulnerability scan and history check before the push, and does
+      # nothing when main's tag exists. A failed publish is a warning: the
+      # next push to main publishes. Tear down drops the run's tag.
       - name: Publish the integration image to the registry cache
         if: ${{ env.CI_PUBLISH == 'true' && needs.integration-image.outputs.it_image != '' && needs.integration-image.outputs.it_cache_hit != 'true' }}
         env:
@@ -3296,17 +3321,15 @@ jobs:
           BUILT_IMAGE: ${{ needs.integration-image.outputs.it_image }}
           IT_ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
-          own="qrdb-ci-it:publish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          if ! APK_INDEX_SUM=$(make -s apk-index-sum); then
-            echo "::warning title=it-image::cannot read the Alpine package index; the integration image is not published"
-          elif export APK_INDEX_SUM && [ "$(make -s it-hash)" != "${BUILT_IMAGE##*:}" ]; then
+          APK_INDEX_SUM=$(make -s apk-index-sum)
+          export APK_INDEX_SUM
+          if [ "$(make -s it-hash)" != "${BUILT_IMAGE##*:}" ]; then
             echo "::warning title=it-image::the work tree no longer hashes to ${BUILT_IMAGE##*:}; the integration image is not published"
-          elif ! docker tag "$IT_ID" "$own"; then
-            echo "::warning title=it-image::cannot tag $IT_ID as $own; the integration image is not published"
+          elif ! own=$(scripts/ci-image.sh run-tag "$BUILT_IMAGE") || [ "$(scripts/ci-image.sh hold "$BUILT_IMAGE" "$IT_ID")" != "$IT_ID" ]; then
+            echo "::warning title=it-image::cannot hold $IT_ID under this run's tag; the integration image is not published"
           elif ! IT_IMAGE=$own scripts/ci-image-cache.sh publish it; then
             echo "::warning title=it-image::the integration image was not published to the registry cache; the next push to main publishes it"
           fi
-          docker image rm "$own" >/dev/null 2>&1 || true
 
       - name: Tear down
         if: always()
@@ -4814,8 +4837,8 @@ jobs:
   # (test/buildgates/feature_jobs_gate_test.go). Each job runs
   # `make integration-test IT_FEATURE=<feature>` for each feature of its
   # entry in the hardened integration container. The job loads the
-  # integration image the integration-image job built (IT_PREBUILT=1),
-  # never builds one.
+  # integration image the integration-image job built (IT_PREBUILT=1), never
+  # builds one.
   # The longest feature, barrier-seal, measures about 580 s; at a 4x
   # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
@@ -5115,7 +5138,7 @@ jobs:
     timeout-minutes: 120
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
-      # #2181: the stack runs the integration image the integration-image job made (the
+      # #2181: the stack runs the integration image integration-image made (the
       # load step writes IT_IMAGE to GITHUB_ENV); its qrdb-bin service
       # compiles qrdbd and qrdb once from that tree with BUILD_TAGS. No
       # dev-integration image is built here.
@@ -5822,7 +5845,7 @@ jobs:
   # tests (code-review.yml's own, against a fake curl forge; nothing reaches
   # the network) ran as 22 steps of preflight, 185 s of every run's critical
   # path although no job needs their result. They run here, beside
-  # docker-build, on the same events: every run preflight does not hold.
+  # the toolchain job, on the same events: every run preflight does not hold.
   # CI Gate requires the job on every event (pr tier).
   code-review-tests:
     name: Code Review Tests [hosted, python3]

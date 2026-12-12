@@ -150,8 +150,8 @@ var (
 	// registryAccess is every way a step reaches a registry with a
 	// credential: the script's push, which logs in, and the docker CLI's own
 	// login, push and pull, and ci-image-cache.sh publish, which writes
-	// main's `<hash>-main` tag (#2177: the publish job publishes the
-	// integration image under it on a push to main, never on another event).
+	// main's `<hash>-main` tag (#2177: the publish job publishes the integration
+	// image under it on a push to main, never on another event).
 	registryAccess = regexp.MustCompile(`scripts/ci-image\.sh push\s|scripts/ci-image-cache\.sh publish(\s|$)|docker (login|push|pull)\s|docker/login-action`)
 )
 
@@ -474,7 +474,7 @@ const (
 	toolchainResolveRun = "scripts/ci-image-cache.sh resolve toolchain"
 	toolchainPullRun    = "scripts/ci-image-cache.sh pull"
 	toolchainRefExpr    = "${{ needs.preflight.outputs.toolchain_ref }}"
-	// #2177: the integration-image job's lookup of the integration image in the same
+	// #2177: integration-image's lookup of the integration image in the same
 	// cache. Its `<hash>-main` tag is keyed by `make -s it-hash`, the
 	// content hash of the integration image's inputs, and written only by
 	// the publish job's publish on a push to main. The lookup takes no handover
@@ -506,16 +506,24 @@ func toolchainLookup(name string, s digestStep) bool {
 	case "preflight":
 		return strings.Contains(s.Run, toolchainResolveRun) && !strings.Contains(s.Run, toolchainPullRun)
 	case imageFamilies["toolchain"].producer:
-		return baseCacheLookup(s) || strings.Contains(s.Run, toolchainPullRun) && strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr && !strings.Contains(s.Run, itPullRun)
+		if baseCacheLookup(s) {
+			return true
+		}
+		return strings.Contains(s.Run, toolchainPullRun) && !strings.Contains(s.Run, itPullRun) &&
+			strings.TrimSpace(s.Env["IMAGE_REF"]) == toolchainRefExpr
 	case imageFamilies["it"].producer:
-		return baseCacheLookup(s) || itLookup(s)
+		if baseCacheLookup(s) {
+			return true
+		}
+		return itLookup(s)
 	}
 	return false
 }
 
-// The integration-image job's build step reads the ghcr.io BuildKit cache of the
-// devcontainer's tree-independent stages (scripts/ci-base-cache.sh), which
-// only toolchain-image.yml writes, on main. The step logs in to a docker
+// The toolchain and integration-image build steps (#2192: docker-build's two
+// halves) read the ghcr.io BuildKit cache of the devcontainer's
+// tree-independent stages (scripts/ci-base-cache.sh), which only
+// toolchain-image.yml writes, on main. Each step logs in to a docker
 // config of its own and unsets the token before any make target runs, so the
 // build reads the cache and never holds the credential.
 const (
@@ -525,9 +533,9 @@ const (
 	baseCacheMake       = "make docker-build"
 )
 
-// baseCacheLookup reports whether s is a build job's build step reading the
-// base stages' cache: GHCR_TOKEN is the run's token and its only credential,
-// the step logs in through ci-base-cache.sh login, never publishes, and
+// baseCacheLookup reports whether s is a toolchain or integration-image build
+// step reading the base stages' cache: GHCR_TOKEN is the run's token and its
+// only credential, the step logs in through ci-base-cache.sh login, never publishes, and
 // unsets the token after the login and before its first make docker-build.
 func baseCacheLookup(s digestStep) bool {
 	if s.Uses != "" || strings.Contains(s.Run, baseCachePublishRun) || imagePush.MatchString(s.Run) ||
@@ -545,7 +553,7 @@ func baseCacheLookup(s digestStep) bool {
 	return login >= 0 && unset > login && build > unset
 }
 
-// itLookup reports whether s is the integration-image job's lookup of the integration
+// itLookup reports whether s is integration-image's lookup of the integration
 // image (#2177): `ci-image-cache.sh pull it` alone, with no handover or digest
 // in its env, so it reads main's `<hash>-main` tag and nothing else.
 func itLookup(s digestStep) bool {
@@ -1227,12 +1235,10 @@ jobs:
     needs: [preflight]
     permissions:
       contents: read
-      packages: read
     outputs:
       it_image: ${{ steps.build.outputs.it_image }}
       it_id: ${{ steps.save.outputs.it_id }}
       registry_it_tag: ${{ steps.registry.outputs.it_tag }}
-      it_cache_hit: ${{ steps.icache.outputs.hit }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}
     steps:
