@@ -391,3 +391,55 @@ func TestIsSystemRoleName_TenantIndependent(t *testing.T) {
 		}
 	}
 }
+
+// TestTenantAgent_ImmutableAndReserved: the tenant-agent role of a tenant
+// cannot be updated or deleted, and no custom role takes its name, in a
+// tenant or in the system tenant (row #1877).
+func TestTenantAgent_ImmutableAndReserved(t *testing.T) {
+	svc := newTestStore(t)
+	ctx := context.Background()
+	seedBuiltIns(t, svc, "acme")
+	id := SystemRoleID("acme", RoleNameTenantAgent)
+
+	var immutable *SystemRoleImmutableError
+	_, err := svc.UpdateRole(ctx, &UpdateRoleRequest{ID: id, Permissions: []permission.Permission{permission.KVGet}})
+	if !errors.As(err, &immutable) {
+		t.Errorf("UpdateRole(tenant-agent) = %v, want *SystemRoleImmutableError", err)
+	}
+	if err := svc.DeleteRole(ctx, id); !errors.As(err, &immutable) {
+		t.Errorf("DeleteRole(tenant-agent) = %v, want *SystemRoleImmutableError", err)
+	}
+	if _, err := svc.GetRole(ctx, id); err != nil {
+		t.Errorf("tenant-agent not intact after refused writes: %v", err)
+	}
+
+	if !IsSystemRoleName(RoleNameTenantAgent) {
+		t.Errorf("IsSystemRoleName(%q) = false, want true", RoleNameTenantAgent)
+	}
+	for _, tenant := range []string{"globex", tenantid.System} {
+		for _, reqID := range []string{"", SystemRoleID(tenant, RoleNameTenantAgent)} {
+			_, err := svc.CreateRole(ctx, &CreateRoleRequest{
+				ID:          reqID,
+				Name:        RoleNameTenantAgent,
+				TenantID:    tenant,
+				Permissions: []permission.Permission{permission.KVGet},
+			})
+			var reserved *ReservedRoleNameError
+			if !errors.As(err, &reserved) {
+				t.Errorf("custom create of %q in %s (id %q) = %v, want *ReservedRoleNameError", RoleNameTenantAgent, tenant, reqID, err)
+			}
+		}
+	}
+	// The system tenant has no canonical tenant-agent: even its exact
+	// canonical shape is refused there.
+	_, err = svc.CreateRole(ctx, &CreateRoleRequest{
+		ID:          SystemRoleID(tenantid.System, RoleNameTenantAgent),
+		Name:        RoleNameTenantAgent,
+		TenantID:    tenantid.System,
+		Permissions: permission.RolePermissions(permission.RoleTenantAgent),
+	})
+	var reserved *ReservedRoleNameError
+	if !errors.As(err, &reserved) {
+		t.Errorf("canonical-shaped tenant-agent create in the system tenant = %v, want *ReservedRoleNameError", err)
+	}
+}

@@ -83,17 +83,19 @@
   import SealManager from "./admin/SealManager.svelte";
   import UserManager from "./admin/UserManager.svelte";
   import RoleManager from "./admin/RoleManager.svelte";
-  import GroupManager from "./admin/GroupManager.svelte";
+  import GroupsPage from "./admin/GroupsPage.svelte";
   import PolicyManager from "./admin/PolicyManager.svelte";
   import MyPermissions from "./user/MyPermissions.svelte";
   import AuthFactorsPage from "./admin/AuthFactorsPage.svelte";
   import VolumePoolManager from "./admin/VolumePoolManager.svelte";
   import CertManager from "./admin/CertManager.svelte";
+  import AuthorizeInspector from "./admin/AuthorizeInspector.svelte";
   import AuditLog from "./ops/AuditPage.svelte";
   import DatabaseManager from "./admin/DatabaseManager.svelte";
   import BackupManager from "./ops/BackupsPage.svelte";
   import RebalancePanel from "./cluster/RebalancePage.svelte";
   import CredentialManager from "./admin/CredentialManager.svelte";
+  import TenantKeysPage from "./keys/TenantKeysPage.svelte";
   import Settings from "./ops/SettingsPage.svelte";
   import DaemonPanel from "../components/admin/DaemonPanel.svelte";
   import TenantManager from "./admin/TenantManager.svelte";
@@ -614,7 +616,7 @@
           {:else if navStore.context.view === 'roles'}
             <RoleManager {client} />
           {:else if navStore.context.view === 'groups'}
-            <GroupManager {client} />
+            <GroupsPage {client} />
           {:else if navStore.context.view === 'policies'}
             <PolicyManager {client} />
           {:else if navStore.context.view === 'auth-factors'}
@@ -625,6 +627,8 @@
             <VolumePoolManager {client} />
           {:else if navStore.context.view === 'certificates'}
             <CertManager {client} />
+          {:else if navStore.context.view === 'authorize'}
+            <AuthorizeInspector {client} />
           {:else if navStore.context.view === 'databases'}
             <DatabaseManager {client} />
           {:else if navStore.context.view === 'backups'}
@@ -633,6 +637,8 @@
             <RebalancePanel {client} />
           {:else if navStore.context.view === 'credentials'}
             <CredentialManager {client} />
+          {:else if navStore.context.view === 'tenant-keys'}
+            <TenantKeysPage {client} />
           {:else if navStore.context.view === 'audit-log'}
             <AuditLog {client} />
           {:else if navStore.context.view === 'daemon' && daemonAvailable}

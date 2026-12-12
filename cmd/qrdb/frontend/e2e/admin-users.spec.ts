@@ -63,12 +63,12 @@ async function seedUser(
           UserBinding: {
             Create: (req: {
               username: string;
-              tenant?: string;
+              tenant_id?: string;
             }) => Promise<{ id: string }>;
           };
         };
       };
-      return go.main.UserBinding.Create({ username: u, tenant: t }).then(
+      return go.main.UserBinding.Create({ username: u, tenant_id: t }).then(
         (r) => r.id,
       );
     },

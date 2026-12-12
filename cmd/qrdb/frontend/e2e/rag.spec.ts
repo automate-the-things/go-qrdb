@@ -39,6 +39,8 @@ interface Seed {
   docs?: number;
   /** When set, every call rejects with this message (the Go stub's error). */
   rejectAll?: string;
+  /** When set, AdminBinding.Capabilities reports this as rag (QR-12b). */
+  rag?: boolean;
 }
 
 /** Installs a stateful RAGBinding over the shared mock's stateless one. */
@@ -102,6 +104,14 @@ async function injectRAGBinding(page: Page, seed: Seed = {}): Promise<void> {
         return { document_id: r.document_id, chunks_removed: removed };
       },
     };
+    if (s.rag !== undefined) {
+      // The Go binding returns transport.CapabilitiesResponse, whose rag
+      // field the server sets on every transport.
+      const admin = go.main.AdminBinding as Record<string, unknown>;
+      const capabilities = admin.Capabilities as () => Promise<Record<string, unknown>>;
+      const rag = s.rag;
+      admin.Capabilities = async () => ({ ...(await capabilities()), rag });
+    }
   }, seed);
 }
 
@@ -203,6 +213,24 @@ test.describe("RAG tab (desktop)", () => {
     await expect(page.getByTestId("rag-no-documents")).toBeVisible();
     const lists = await ragCalls(page, "ListDocuments");
     expect(lists[lists.length - 1]?.req).toEqual({ namespace: "other", limit: 25, offset: 0 });
+  });
+
+  test("a server advertising rag shows the RAG tab", async ({ page }) => {
+    await injectRAGBinding(page, { docs: 1, rag: true });
+    await openRAG(page);
+    await expect(page.getByTestId("rag-open-ingest")).toBeVisible();
+  });
+
+  test("a server that does not advertise rag hides the RAG tab and never calls RAG", async ({ page }) => {
+    await injectRAGBinding(page, { docs: 1, rag: false });
+    await page.goto("/");
+    await page.locator("aside").getByText("rag-db").click();
+    await expect(page.locator(".breadcrumbs").getByText("rag-db", { exact: false })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(page.getByRole("tab", { name: "Vectors", exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "RAG", exact: true })).toHaveCount(0);
+    expect(await ragCalls(page, "ListDocuments")).toHaveLength(0);
   });
 
   test("a build without RAG shows the not-built state and offers no form", async ({ page }) => {

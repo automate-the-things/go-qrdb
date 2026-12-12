@@ -92,6 +92,44 @@ func (t *Transport) RedeemInvitation(ctx context.Context, req *transport.RedeemI
 	return enrolledToTransport(enrolled), nil
 }
 
+// Register is the PUBLIC Register verb: a caller with no account asks for
+// one in an open tenant. The registration service enforces the tenant's
+// registration mode; a transport without one is invite_only and refuses
+// with service.ErrRegistrationClosed, the error an invite_only, unknown or
+// inactive tenant gives.
+func (t *Transport) Register(ctx context.Context, req *transport.RegisterRequest) (*transport.RegisterResult, error) {
+	ctx, err := t.admit(ctx, "Register")
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &transport.NilRequestError{}}
+	}
+	if t.registration == nil {
+		return nil, service.ErrRegistrationClosed
+	}
+	// A fixed source, as RedeemInvitation injects one: every in-process
+	// caller of this host shares one users:create bucket.
+	ctx = auth.WithRemoteAddr(ctx, "embedded")
+	res, err := t.registration.Register(ctx, &service.RegistrationRequest{
+		TenantID: req.TenantID,
+		Username: req.Username,
+		Email:    req.Email,
+		Name:     req.Name,
+		CSRPEM:   []byte(req.CSRPEM),
+		CertPEM:  []byte(req.CertPEM),
+		ChainPEM: []byte(req.ChainPEM),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &transport.RegisterResult{UserID: res.UserID, Username: res.Username, TenantID: res.TenantID, Pending: res.Pending}
+	if res.Certificate != nil {
+		out.Certificate = enrolledToTransport(res.Certificate)
+	}
+	return out, nil
+}
+
 // invitationToTransport converts a service.Invitation to the wire type.
 func invitationToTransport(inv *service.Invitation) *transport.Invitation {
 	return &transport.Invitation{

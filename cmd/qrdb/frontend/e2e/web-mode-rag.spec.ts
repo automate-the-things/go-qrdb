@@ -16,7 +16,8 @@
  * RAG tab in the browser (RestClient). The /v1/rag/* routes are mocked with
  * page.route(): the tests assert the exact snake_case wire requests, the
  * order query results render in, server paging, the not-configured state a
- * 404 on the documents route produces, and the typed toast a 413 produces.
+ * 404 on the documents route produces, the typed toast a 413 produces, and
+ * delete behind a confirmation with the JSON body docs/rag/api.md specifies.
  */
 
 import type { Page, Route } from "@playwright/test";
@@ -51,10 +52,17 @@ interface RAGMockOptions {
   ingestStatus?: number;
 }
 
+interface CapturedDelete {
+  method: string;
+  search: string;
+  body: Record<string, unknown>;
+}
+
 interface Captured {
   ingests: Record<string, unknown>[];
   queries: Record<string, unknown>[];
   lists: URLSearchParams[];
+  deletes: CapturedDelete[];
 }
 
 function json(route: Route, status: number, body: unknown): Promise<void> {
@@ -62,7 +70,7 @@ function json(route: Route, status: number, body: unknown): Promise<void> {
 }
 
 async function mockRAG(page: Page, opts: RAGMockOptions = {}): Promise<Captured> {
-  const captured: Captured = { ingests: [], queries: [], lists: [] };
+  const captured: Captured = { ingests: [], queries: [], lists: [], deletes: [] };
   const docs: WireDoc[] = [];
   for (let i = 0; i < (opts.docs ?? 0); i++) {
     docs.push({ id: `doc-${String(i).padStart(2, "0")}`, namespace: "default", chunk_count: i + 1 });
@@ -84,6 +92,21 @@ async function mockRAG(page: Page, opts: RAGMockOptions = {}): Promise<Captured>
     const offset = Number(url.searchParams.get("offset") ?? "0");
     const limit = Number(url.searchParams.get("limit") ?? String(inNs.length));
     return json(route, 200, { documents: inNs.slice(offset, offset + limit), total: inNs.length });
+  });
+
+  // docs/rag/api.md: POST /v1/rag/documents/delete with the JSON body
+  // {"document_id", "namespace"} (ruling 1888, QR-12a (a)). Registered after
+  // the documents route, so it is matched first for this path.
+  await page.route("**/v1/rag/documents/delete**", (route) => {
+    const req = route.request();
+    const body = req.postDataJSON() as Record<string, unknown>;
+    captured.deletes.push({ method: req.method(), search: new URL(req.url()).search, body });
+    const i = docs.findIndex((d) => d.id === body.document_id && d.namespace === body.namespace);
+    if (i < 0) {
+      return json(route, 404, { error: `rag document not found: ${String(body.document_id)}` });
+    }
+    const [removed] = docs.splice(i, 1);
+    return json(route, 200, { document_id: removed?.id, chunks_removed: removed?.chunk_count ?? 0 });
   });
 
   await page.route("**/v1/rag/ingest", (route) => {
@@ -209,5 +232,53 @@ test.describe("RAG tab (web)", () => {
     await expect(page.getByTestId("rag-ingest-id")).toHaveValue("big");
     await expect(page.getByTestId("rag-ingest-text")).toHaveValue("lots of text");
     await expect(page.getByTestId("rag-documents").getByText("big", { exact: true })).toHaveCount(0);
+  });
+
+  test("delete asks for confirmation, then POSTs the JSON body and the document leaves the table", async ({
+    page,
+  }) => {
+    const captured = await mockRAG(page, { docs: 2 });
+    await openRAG(page);
+    const table = page.getByTestId("rag-documents");
+    await table.getByText("doc-01", { exact: true }).click();
+    await expect(page.getByTestId("rag-selected-id")).toHaveText("doc-01");
+
+    await page.getByTestId("rag-delete-document").click();
+    const modal = page.locator(".modal-action");
+    await expect(modal).toBeVisible();
+    expect(captured.deletes).toHaveLength(0);
+
+    await modal.getByRole("button", { name: "Cancel" }).click();
+    expect(captured.deletes).toHaveLength(0);
+
+    await page.getByTestId("rag-delete-document").click();
+    await page.locator(".modal-action").getByRole("button", { name: "Delete" }).click();
+    await expect(page.getByText('Document "doc-01" deleted (2 chunks).')).toBeVisible({ timeout: 5_000 });
+    await expect(table.getByText("doc-01", { exact: true })).toHaveCount(0);
+    await expect(table.getByText("doc-00", { exact: true })).toBeVisible();
+
+    expect(captured.deletes).toEqual([
+      { method: "POST", search: "", body: { document_id: "doc-01", namespace: "default" } },
+    ]);
+  });
+
+  test("a 404 on delete shows the document-not-found toast", async ({ page }) => {
+    const captured = await mockRAG(page, { docs: 1 });
+    await page.route("**/v1/rag/documents/delete**", (route) => {
+      captured.deletes.push({
+        method: route.request().method(),
+        search: new URL(route.request().url()).search,
+        body: route.request().postDataJSON() as Record<string, unknown>,
+      });
+      return json(route, 404, { error: "rag document not found: doc-00" });
+    });
+    await openRAG(page);
+    await page.getByTestId("rag-documents").getByText("doc-00", { exact: true }).click();
+    await page.getByTestId("rag-delete-document").click();
+    await page.locator(".modal-action").getByRole("button", { name: "Delete" }).click();
+
+    await expect(page.getByText("rag document not found: doc-00")).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId("rag-documents").getByText("doc-00", { exact: true })).toBeVisible();
+    expect(captured.deletes).toHaveLength(1);
   });
 });

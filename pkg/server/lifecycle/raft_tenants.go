@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -335,8 +336,10 @@ func composeKeySender(c RaftTenantClusterConfig, logger *slog.Logger) *clusterke
 				Certificates: []tls.Certificate{*c.Identity},
 				RootCAs:      c.CACertPool,
 				MinVersion:   tls.VersionTLS13,
+				// Key delivery negotiates its wire version by ALPN and
+				// runs HTTP/1.1 over the negotiated protocol.
+				NextProtos: slices.Clone(keydelivery.Protocols),
 			},
-			ForceAttemptHTTP2: true,
 		},
 	}
 	var resolver clusterkeys.AdminURLResolver

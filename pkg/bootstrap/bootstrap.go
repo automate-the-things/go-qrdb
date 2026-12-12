@@ -229,6 +229,12 @@ type Dependencies struct {
 	// Now is ProvisionTenant's clock for certificate and anchor validity.
 	// Nil is time.Now.
 	Now func() time.Time
+	// HostClosed reports whether an error means the Raft host the stores
+	// read through is closed: the node is stopping and no retry can change
+	// it, so CompletePendingTenantAdminWithin stops at once instead of
+	// retrying to its budget. The caller that owns the host supplies it;
+	// nil leaves such an error to the retry loop.
+	HostClosed func(error) bool
 
 	// Logger receives structured progress events. Required.
 	Logger *slog.Logger
@@ -1414,7 +1420,11 @@ func seedTenantRoles(ctx context.Context, deps Dependencies, tenantID string) (p
 		var nameExists *role.RoleNameExistsError
 		var idExists *role.RoleIDExistsError
 		if errors.As(createErr, &nameExists) || errors.As(createErr, &idExists) {
-			if firstboot.BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r) {
+			seeded, seedErr := firstboot.BuiltInRoleAlreadySeededWithin(ctx, resolver, tenantID, r)
+			if seedErr != nil {
+				return false, &TenantAdminRoleCreationError{Cause: seedErr}
+			}
+			if seeded {
 				preexisting = true
 				continue
 			}

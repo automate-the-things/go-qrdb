@@ -21,7 +21,7 @@
 
 import { test, expect } from "./fixtures/daemon.ts";
 import { RestClient } from "../../../../../sdk/typescript/src/rest.js";
-import { NamespaceNotFoundError } from "../../../../../sdk/typescript/src/errors.js";
+import { NamespaceNotFoundError, RAGDocumentNotFoundError } from "../../../../../sdk/typescript/src/errors.js";
 import type { RAGClient } from "../../../../../sdk/typescript/src/interfaces.js";
 
 // The daemon serves a self-signed certificate; the sibling sdk-wire specs do the same.
@@ -101,5 +101,38 @@ test.describe("RAG over the real REST wire", () => {
     await ragOf(client, dbA).ingestDocument({ documentId: "only-in-a", text: DOC_TEXT, namespace: "docs" });
     const inB = await ragOf(client, dbB).listDocuments({ namespace: "docs" });
     expect(inB.documents.map((d) => d.id)).not.toContain("only-in-a");
+  });
+
+  // Ruling 1888, QR-12a (a): delete is POST /v1/rag/documents/delete with the
+  // JSON body docs/rag/api.md specifies, and the real handler reads that body.
+  test("delete removes the document and returns chunks_removed; a second delete is not found", async ({
+    ragDaemon,
+  }) => {
+    const client = await connect(ragDaemon.adminUrl);
+    const db = `rag-del-${Date.now()}`;
+    await client.database.create({ name: db, backend: "memory" });
+    const rag = ragOf(client, db);
+
+    const ingested = await rag.ingestDocument({ documentId: "guide", text: DOC_TEXT, namespace: "docs" });
+    await rag.ingestDocument({
+      documentId: "recipe",
+      text: "Whisk eggs with sugar, fold in flour, bake twenty minutes.",
+      namespace: "docs",
+    });
+
+    const deleted = await rag.deleteDocument({ documentId: "guide", namespace: "docs" });
+    expect(deleted.documentId).toBe("guide");
+    expect(deleted.chunksRemoved).toBe(ingested.chunkCount);
+
+    const listed = await rag.listDocuments({ namespace: "docs" });
+    expect(listed.documents.map((d) => d.id)).toEqual(["recipe"]);
+    expect(listed.total).toBe(1);
+
+    const found = await rag.query({ query: DOC_TEXT, namespace: "docs", topK: 5 });
+    expect(found.results.map((r) => r.documentId)).not.toContain("guide");
+
+    await expect(rag.deleteDocument({ documentId: "guide", namespace: "docs" })).rejects.toBeInstanceOf(
+      RAGDocumentNotFoundError,
+    );
   });
 });
