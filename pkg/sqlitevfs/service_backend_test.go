@@ -46,6 +46,8 @@ type serviceDouble struct {
 	moveErr error
 	// seen records, per double method, the context its last call received.
 	seen map[string]context.Context
+	// calls counts, per double method, the calls it received.
+	calls map[string]int
 	// apply serializes Execute and MovePrefix, so each one's compares and
 	// writes are one step, as one raft apply is on the server.
 	apply sync.Mutex
@@ -56,6 +58,10 @@ func (d *serviceDouble) record(method string, ctx context.Context) {
 		d.seen = make(map[string]context.Context)
 	}
 	d.seen[method] = ctx
+	if d.calls == nil {
+		d.calls = make(map[string]int)
+	}
+	d.calls[method]++
 }
 
 func (d *serviceDouble) GetAtRevision(ctx context.Context, key string, revision int64) (*service.KeyValue, error) {
@@ -297,6 +303,77 @@ func TestServiceBackendGetAt(t *testing.T) {
 	d.getErr = errInjected
 	if _, _, err := sb.GetAt(t.Context(), []byte("k"), rev); !errors.Is(err, errInjected) {
 		t.Fatalf("GetAt with a read error = %v, want errInjected", err)
+	}
+}
+
+// TestServiceBackendReadAhead pins the cold read path over a round-trip
+// backend: a transaction that has read nothing yet reads a file of many
+// pages in ranged batches of readAheadBytes, not with one GetAtRevision per
+// page (a fresh `qrdb sqlite query` running PRAGMA integrity_check over a
+// few MiB made thousands of sequential round trips), and still reads its
+// pinned revision byte for byte after a later commit rewrote the file.
+func TestServiceBackendReadAhead(t *testing.T) {
+	sb, d := newServiceBackend(t)
+	s, err := NewStore(sb, "app.db")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	perBatch := readAheadBytes / testPageSize
+	fills := make([]byte, 2*perBatch+3)
+	for i := range fills {
+		fills[i] = byte(i%250 + 1)
+	}
+	seed(t, s, fills...)
+	old := begin(t, s)
+	txn := beginReserved(t, s)
+	writePages(t, txn, bytes.Repeat([]byte{0xEE}, len(fills))...)
+	commit(t, txn)
+
+	d.calls = nil
+	if got := readAll(t, old); !bytes.Equal(got, pagesOf(fills...)) {
+		t.Fatal("a read-ahead transaction does not read its pinned revision byte for byte")
+	}
+	if got := readAll(t, old); !bytes.Equal(got, pagesOf(fills...)) {
+		t.Fatal("a second read of the read-ahead pages differs")
+	}
+	if d.calls["GetAtRevision"] != 0 || d.calls["Range"] != 3 {
+		t.Fatalf("reading %d pages twice made %d GetAtRevision and %d Range calls, want 0 and 3 batches of %d pages",
+			len(fills), d.calls["GetAtRevision"], d.calls["Range"], perBatch)
+	}
+	if got := readAll(t, begin(t, s)); !bytes.Equal(got, bytes.Repeat(pageOf(0xEE), len(fills))) {
+		t.Fatal("a transaction begun after the rewrite does not read it")
+	}
+}
+
+// A page an optimistic transaction is served from a read-ahead batch is in
+// its read set: another writer's commit to that page refuses its commit.
+func TestServiceBackendReadAheadOptimisticReadSet(t *testing.T) {
+	sb, d := newServiceBackend(t)
+	s, err := NewStore(sb, "app.db", WithOptimistic())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	seed(t, s, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08)
+	reader, writer := begin(t, s), begin(t, s)
+	d.calls = nil
+	if got := readPage(t, reader, 1); !bytes.Equal(got, pageOf(0x01)) {
+		t.Fatal("page 1 does not read the seeded bytes")
+	}
+	if got := readPage(t, reader, 2); !bytes.Equal(got, pageOf(0x02)) {
+		t.Fatal("page 2 does not read the seeded bytes")
+	}
+	if d.calls["GetAtRevision"] != 0 || d.calls["Range"] != 1 {
+		t.Fatalf("reading pages 1 and 2 made %d GetAtRevision and %d Range calls, want 0 and 1 (page 2 by read-ahead)",
+			d.calls["GetAtRevision"], d.calls["Range"])
+	}
+	writePage(t, reader, 8, 0x88)
+	writePage(t, writer, 2, 0x22)
+	commit(t, writer)
+	if _, err := reader.Commit(t.Context()); !errors.Is(err, ErrSnapshotChanged) {
+		t.Fatalf("Commit over a read-ahead page changed since = %v, want ErrSnapshotChanged", err)
+	}
+	if got := readAll(t, begin(t, s)); !bytes.Equal(got, pagesOf(0x01, 0x22, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08)) {
+		t.Fatal("a refused optimistic commit changed the pages")
 	}
 }
 

@@ -263,12 +263,17 @@ check(db != "" and itb != "", "T3 go-qrdb has the toolchain and integration-imag
 check(db.count("make docker-build-toolchain MODULE_ENV_FILE") == 1 and "make docker-build-it" not in db
       and 'scripts/ci-image.sh save "$TOOLCHAIN_IMAGE"' in db,
       "T3 toolchain builds the toolchain image at most once and saves it for its consumers")
+# #2193: integration-image's one registry read is its icache step's pull of
+# main's published integration image, before its one build; it pulls no other
+# image and publishes nothing (the publish job publishes).
+itcode = "\n".join(l for l in itb.splitlines() if not l.lstrip().startswith("#"))
+icache = re.search(r"\n      - name: Pull the integration image from the registry cache\n        id: icache\n((?:        [^\n]*\n|\n)*)", itb)
 check(itb.count("make docker-build-it MODULE_ENV_FILE") == 1 and "make docker-build-toolchain" not in itb
-      # #2177: its one registry-cache read is main's `<it-hash>-main`
-      # integration image (`pull it`); it never pulls the toolchain.
-      and itb.count("ci-image-cache.sh pull") == itb.count("scripts/ci-image-cache.sh pull it;") == 1
+      and itcode.count("ci-image-cache.sh") == 1 and icache is not None
+      and "scripts/ci-image-cache.sh pull it" in icache.group(1)
+      and itb.index("- name: Pull the integration image from the registry cache") < itb.index("- name: Build the integration image")
       and 'scripts/ci-image.sh save "$IT_IMAGE"' in itb,
-      "T3 integration-image builds the integration image at most once and saves it for its consumers")
+      "T3 integration-image builds the integration image at most once, pulls only main's integration image first, and saves it for its consumers")
 for name in jobs():
     if name in ("toolchain", "integration-image"):
         continue
