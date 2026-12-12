@@ -146,6 +146,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.MintJoinToken	method (*T)(ctx 
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.NodeCompaction	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/compaction.Policy, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.Peers	method (*T)(_ context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/service.PeersInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.PromoteMember	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
+github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.PromoteMemberAttested	method (*T)(ctx context.Context, shardID uint64, replicaID uint64, att *github.com/jeremyhahn/go-qrdb/pkg/cluster.JoinAttestation) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.RejectJoinRequest	method (*T)(ctx context.Context, id string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.RemoveMember	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.ReplicaStates	method (*T)(ctx context.Context, shardID uint64) (*github.com/jeremyhahn/go-qrdb/pkg/service.ReplicaStatesResponse, error)
