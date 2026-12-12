@@ -195,7 +195,7 @@ func (h *bindingHost) AdmitReplicaAt(shardID uint64, raftAddr string) (featurega
 	return id, err
 }
 
-func (h *bindingHost) RequestAddNodeWithIdentity(_ context.Context, shardID, replicaID uint64, addr, _ string, configChangeIndex uint64) (*quicraft.RequestState, error) {
+func (h *bindingHost) RequestAddNodeWithIdentity(_ context.Context, shardID, replicaID uint64, addr, _ string, configChangeIndex uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	if shardID != bindingSystemShard {
 		return nil, errors.New("shard not hosted")
 	}
@@ -244,8 +244,8 @@ func (h *bindingHost) RequestAddNodeWithIdentity(_ context.Context, shardID, rep
 // RequestAddObserverWithIdentity applies the same stale-configuration check
 // as RequestAddNodeWithIdentity: an observer is a member of the group's
 // configuration, so adding one advances its change ID just as a voter does.
-func (h *bindingHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64) (*quicraft.RequestState, error) {
-	return h.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, configChangeIndex)
+func (h *bindingHost) RequestAddObserverWithIdentity(ctx context.Context, shardID, replicaID uint64, addr, identity string, configChangeIndex uint64, opts ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
+	return h.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, configChangeIndex, opts...)
 }
 
 func (h *bindingHost) member(replicaID uint64) bool {

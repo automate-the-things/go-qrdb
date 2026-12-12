@@ -207,13 +207,13 @@ func (b *LocalBackend) SyncRead(ctx context.Context, _ uint64, query interface{}
 
 // RequestAddNodeWithIdentity returns ClusterOperationError since
 // LocalBackend does not support Raft cluster membership changes.
-func (b *LocalBackend) RequestAddNodeWithIdentity(_ context.Context, _, _ uint64, _, _ string, _ uint64) (*quicraft.RequestState, error) {
+func (b *LocalBackend) RequestAddNodeWithIdentity(_ context.Context, _, _ uint64, _, _ string, _ uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	return nil, &ClusterOperationError{Op: "AddNode"}
 }
 
 // RequestAddObserverWithIdentity returns ClusterOperationError since
 // LocalBackend does not support Raft cluster membership changes.
-func (b *LocalBackend) RequestAddObserverWithIdentity(_ context.Context, _, _ uint64, _, _ string, _ uint64) (*quicraft.RequestState, error) {
+func (b *LocalBackend) RequestAddObserverWithIdentity(_ context.Context, _, _ uint64, _, _ string, _ uint64, _ ...quicraft.ConfigChangeOption) (*quicraft.RequestState, error) {
 	return nil, &ClusterOperationError{Op: "AddObserver"}
 }
 
