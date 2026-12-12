@@ -342,3 +342,57 @@ func TestJoinAttestationError_UnwrapsVerifierError(t *testing.T) {
 		t.Fatalf("error %v does not carry its cause", e)
 	}
 }
+
+// A leadership change forgets every nonce: the new leader's gate never
+// issued the old one, so a joiner holding it is refused and must ask the new
+// leader, whose fresh nonce admits it.
+func TestJoinAttestation_LeadershipChangeForcesFreshNonce(t *testing.T) {
+	oldLeader := newJoinGateFixture(t)
+	stale := oldLeader.attest(t, 7, 4)
+
+	newLeader := newJoinGateFixture(t)
+	newLeader.now = oldLeader.now
+	requireJoinRefused(t, newLeader.admit(7, 4, stale), JoinAttestationUnknownNonce)
+	if newLeader.seen != nil {
+		t.Fatal("the new leader consulted the verifier for a nonce it never issued")
+	}
+
+	fresh := newLeader.attest(t, 7, 4)
+	if bytes.Equal(fresh.Nonce, stale.Nonce) {
+		t.Fatal("the new leader issued the old leader's nonce again")
+	}
+	if err := newLeader.admit(7, 4, fresh); err != nil {
+		t.Fatalf("Admit with the new leader's nonce = %v", err)
+	}
+	if !bytes.Equal(newLeader.seen, fresh.Nonce) {
+		t.Fatal("the verifier was not handed the new leader's nonce")
+	}
+}
+
+// An attestation that names another replica than the one being admitted is
+// refused even when the nonce was issued for the admitted replica.
+func TestJoinAttestation_AttestationNamingAnotherReplicaIsRefused(t *testing.T) {
+	f := newJoinGateFixture(t)
+	att := f.attest(t, 7, 4)
+	att.ReplicaID = 5
+	err := f.admit(7, 4, att)
+	requireJoinRefused(t, err, JoinAttestationIdentityMismatch)
+	if !strings.Contains(err.Error(), "replica 5") {
+		t.Fatalf("refusal %q does not name the replica the attestation claims", err)
+	}
+	if f.seen != nil {
+		t.Fatal("the verifier was consulted for an attestation naming another replica")
+	}
+}
+
+// A verifier that returns no valid level has proved nothing.
+func TestJoinAttestation_InvalidVerifiedLevelIsUnverified(t *testing.T) {
+	f := newJoinGateFixture(t)
+	f.level = auth.AttestationLevel("bogus")
+	err := f.admit(7, 4, f.attest(t, 7, 4))
+	requireJoinRefused(t, err, JoinAttestationUnverified)
+	var invalid *auth.InvalidAttestationError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("refusal %v does not carry the invalid level", err)
+	}
+}
