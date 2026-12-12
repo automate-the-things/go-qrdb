@@ -1,0 +1,543 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"sort"
+	"strconv"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+)
+
+// Tenant export and import (SPEC row tenant-export-import).
+//
+// ExportTenant writes every database a tenant owns into ONE bundle, sealed
+// with the same envelope the shard backup uses (prepareEnvelope,
+// encryptShard, sealManifest): a fresh per-bundle DEK wrapped under a KEK a
+// keywrap.Provider names, each database's snapshot encrypted under that DEK
+// with AAD binding it to the bundle, the tenant and the database name, and
+// a manifest naming each database and the SHA-256 digest of its stored
+// bytes, sealed under the DEK. The manifest's AEAD tag is the bundle's
+// signature: it is bound (through its AAD) to every header field of the
+// bundle, including the wrapped DEK, and the manifest's digests cover every
+// database payload, so no byte of an encoded bundle can change without
+// ImportTenant refusing it. A bundle is never plaintext and there is no
+// option for one: a tenant's data leaves only under a key the caller names
+// (DS-11434: a tenant backup stays under the tenant key, never plaintext).
+//
+// ImportTenant verifies the whole bundle -- framing, format version, DEK
+// unwrap, manifest, the exact database set, and every database's digest
+// and AEAD tag -- BEFORE it creates the tenant or writes any database, so
+// a tampered or truncated bundle writes nothing.
+
+// tenantBundleFormatVersion is the encoded bundle's format version.
+const tenantBundleFormatVersion uint32 = 1
+
+// tenantBundleMagic opens every encoded tenant bundle.
+const tenantBundleMagic = "QRDB-TENANT-BUNDLE"
+
+// TenantDatabaseSource reads a tenant's databases for ExportTenant.
+type TenantDatabaseSource interface {
+	// ListTenantDatabases returns the names of every database tenantID owns.
+	ListTenantDatabases(ctx context.Context, tenantID string) ([]string, error)
+	// SnapshotTenantDatabase returns a point-in-time snapshot of one of
+	// tenantID's databases.
+	SnapshotTenantDatabase(ctx context.Context, tenantID, database string) ([]byte, error)
+}
+
+// TenantImportTarget writes an imported tenant for ImportTenant.
+type TenantImportTarget interface {
+	// CreateImportedTenant creates the tenant on the given isolation rung.
+	CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType) error
+	// RestoreTenantDatabase writes one database's snapshot into the
+	// tenant CreateImportedTenant created.
+	RestoreTenantDatabase(ctx context.Context, tenantID, database string, data []byte) error
+}
+
+// ExportTenantOptions selects the tenant and the key a bundle is sealed under.
+type ExportTenantOptions struct {
+	TenantID   string
+	TenantName string
+	// Isolation is the tenant's isolation rung on the source deployment,
+	// recorded in the manifest for the importer's information.
+	Isolation tenant.IsolationType
+	// KeyProviderID names the keywrap.Provider that wraps the bundle DEK;
+	// defaults to keywrap.SoftwareProviderID.
+	KeyProviderID string
+	// KeyRef is the KEK reference the provider resolves (the tenant's
+	// key). Required: a tenant bundle is never plaintext.
+	KeyRef string
+}
+
+// TenantExportResult is what ExportTenant returns.
+type TenantExportResult struct {
+	BundleID  string
+	Databases []string // sorted
+	// Bundle is the encoded, sealed bundle (DecodeTenantBundle reads it).
+	Bundle []byte
+}
+
+// ImportTenantOptions selects the bundle and the isolation rung the
+// imported tenant is created on.
+type ImportTenantOptions struct {
+	Bundle []byte
+	// Isolation is the rung the tenant is created on: one of
+	// tenant.IsolationPrefix, IsolationBarrier, IsolationVolume or
+	// IsolationRaft. Required.
+	Isolation tenant.IsolationType
+	// DecryptionKeyRef overrides the bundle's recorded KeyRef (the key
+	// has another name on the importing deployment). The provider is
+	// always the one the bundle names.
+	DecryptionKeyRef string
+}
+
+// TenantImportResult is what ImportTenant returns.
+type TenantImportResult struct {
+	BundleID  string
+	TenantID  string
+	Isolation tenant.IsolationType
+	Databases []string // sorted
+}
+
+// tenantBundleDatabase is one manifest entry.
+type tenantBundleDatabase struct {
+	Name   string `json:"name"`
+	Digest string `json:"digest"` // hex SHA-256 of the stored (ciphertext) bytes
+}
+
+// tenantBundleManifest is the bundle's sealed manifest.
+type tenantBundleManifest struct {
+	FormatVersion   uint32                 `json:"format_version"`
+	Algorithm       string                 `json:"algorithm"`
+	BundleID        string                 `json:"bundle_id"`
+	TenantID        string                 `json:"tenant_id"`
+	TenantName      string                 `json:"tenant_name"`
+	SourceIsolation string                 `json:"source_isolation,omitempty"`
+	ProviderID      string                 `json:"provider_id"`
+	KeyRef          string                 `json:"key_ref"`
+	Databases       []tenantBundleDatabase `json:"databases"` // sorted by Name
+}
+
+// tenantBundleEntry is one database payload in an encoded bundle.
+type tenantBundleEntry struct {
+	Name   string
+	Stored []byte // nonce-prepended ciphertext
+}
+
+// TenantBundle is a decoded tenant bundle. Nothing in it is trusted until
+// ImportTenant has authenticated it.
+type TenantBundle struct {
+	FormatVersion  uint32
+	BundleID       string
+	TenantID       string
+	ProviderID     string
+	KeyRef         string
+	WrappedDEK     []byte
+	SealedManifest []byte
+	Databases      []tenantBundleEntry
+}
+
+// TenantExportKeyRequiredError refuses an export with no KEK reference.
+type TenantExportKeyRequiredError struct{}
+
+func (e *TenantExportKeyRequiredError) Error() string {
+	return "service: a tenant export needs a key reference: a tenant bundle is never plaintext"
+}
+
+// TenantExportEmptyTenantError refuses an export with no tenant ID.
+type TenantExportEmptyTenantError struct{}
+
+func (e *TenantExportEmptyTenantError) Error() string {
+	return "service: a tenant export needs a tenant id"
+}
+
+// TenantExportError wraps a failure reading the tenant's databases.
+type TenantExportError struct {
+	TenantID string
+	Database string
+	Err      error
+}
+
+func (e *TenantExportError) Error() string {
+	msg := "service: export of tenant " + e.TenantID
+	if e.Database != "" {
+		msg += " database " + e.Database
+	}
+	return msg + " failed: " + e.Err.Error()
+}
+
+func (e *TenantExportError) Unwrap() error { return e.Err }
+
+// TenantBundleMalformedError refuses a bundle whose framing does not
+// decode: truncated, trailing bytes, a bad magic, or a duplicate database.
+type TenantBundleMalformedError struct {
+	Reason string
+}
+
+func (e *TenantBundleMalformedError) Error() string {
+	return "service: tenant bundle is malformed: " + e.Reason
+}
+
+// TenantBundleVersionError refuses a bundle format this build does not read.
+type TenantBundleVersionError struct {
+	FormatVersion uint32
+}
+
+func (e *TenantBundleVersionError) Error() string {
+	return "service: tenant bundle format version " + strconv.FormatUint(uint64(e.FormatVersion), 10) + " is not supported"
+}
+
+// TenantBundleTamperedError refuses a bundle that fails authentication: its
+// manifest does not open, disagrees with the bundle header, or a database
+// is missing, extra, or fails its digest or AEAD tag. "Wrong key" and
+// "tampered" are deliberately not told apart beyond this.
+type TenantBundleTamperedError struct {
+	BundleID string
+	Database string
+}
+
+func (e *TenantBundleTamperedError) Error() string {
+	msg := "service: tenant bundle " + e.BundleID + " failed to authenticate"
+	if e.Database != "" {
+		msg += " at database " + e.Database
+	}
+	return msg
+}
+
+// TenantImportIsolationError refuses an import onto a rung that does not exist.
+type TenantImportIsolationError struct {
+	Isolation tenant.IsolationType
+}
+
+func (e *TenantImportIsolationError) Error() string {
+	return "service: tenant import needs an isolation rung (prefix, barrier, volume or raft), got " + strconv.Quote(string(e.Isolation))
+}
+
+// TenantImportError wraps an operational failure writing a verified bundle.
+type TenantImportError struct {
+	TenantID string
+	Database string
+	Err      error
+}
+
+func (e *TenantImportError) Error() string {
+	msg := "service: import of tenant " + e.TenantID
+	if e.Database != "" {
+		msg += " database " + e.Database
+	}
+	return msg + " failed: " + e.Err.Error()
+}
+
+func (e *TenantImportError) Unwrap() error { return e.Err }
+
+// validImportIsolation reports whether iso is a rung of the tenant model.
+func validImportIsolation(iso tenant.IsolationType) bool {
+	switch iso {
+	case tenant.IsolationPrefix, tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft:
+		return true
+	}
+	return false
+}
+
+// buildTenantManifestAAD binds the sealed manifest to every header field
+// of the bundle, the wrapped DEK included.
+func buildTenantManifestAAD(b *TenantBundle) []byte {
+	var buf bytes.Buffer
+	writeLenPrefixed(&buf, []byte("qrdb-tenant-bundle-manifest"))
+	var versionBuf [4]byte
+	binary.BigEndian.PutUint32(versionBuf[:], b.FormatVersion)
+	writeLenPrefixed(&buf, versionBuf[:])
+	writeLenPrefixed(&buf, []byte(b.BundleID))
+	writeLenPrefixed(&buf, []byte(b.TenantID))
+	writeLenPrefixed(&buf, []byte(b.ProviderID))
+	writeLenPrefixed(&buf, []byte(b.KeyRef))
+	writeLenPrefixed(&buf, b.WrappedDEK)
+	return buf.Bytes()
+}
+
+// buildTenantDatabaseAAD binds one database payload to its bundle, tenant
+// and name.
+func buildTenantDatabaseAAD(bundleID, tenantID, database string, formatVersion uint32) []byte {
+	var buf bytes.Buffer
+	writeLenPrefixed(&buf, []byte("qrdb-tenant-bundle-database"))
+	var versionBuf [4]byte
+	binary.BigEndian.PutUint32(versionBuf[:], formatVersion)
+	writeLenPrefixed(&buf, versionBuf[:])
+	writeLenPrefixed(&buf, []byte(bundleID))
+	writeLenPrefixed(&buf, []byte(tenantID))
+	writeLenPrefixed(&buf, []byte(database))
+	return buf.Bytes()
+}
+
+// ExportTenant seals every database src lists for opts.TenantID into one
+// bundle (see the package comment above for the format).
+func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSource, opts ExportTenantOptions) (*TenantExportResult, error) {
+	if opts.TenantID == "" {
+		return nil, &TenantExportEmptyTenantError{}
+	}
+	if opts.KeyRef == "" {
+		return nil, &TenantExportKeyRequiredError{}
+	}
+	env, err := s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
+	if err != nil {
+		return nil, err
+	}
+
+	names, err := src.ListTenantDatabases(ctx, opts.TenantID)
+	if err != nil {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
+	names = append([]string(nil), names...)
+	sort.Strings(names)
+	for i := 1; i < len(names); i++ {
+		if names[i] == names[i-1] {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Database: names[i], Err: errors.New("database listed twice")}
+		}
+	}
+
+	bundle := &TenantBundle{
+		FormatVersion: tenantBundleFormatVersion,
+		BundleID:      s.idGen(),
+		TenantID:      opts.TenantID,
+		ProviderID:    env.providerID,
+		KeyRef:        env.keyRef,
+		WrappedDEK:    env.wrappedDEK,
+	}
+	manifest := &tenantBundleManifest{
+		FormatVersion:   bundle.FormatVersion,
+		Algorithm:       manifestAlgorithm,
+		BundleID:        bundle.BundleID,
+		TenantID:        opts.TenantID,
+		TenantName:      opts.TenantName,
+		SourceIsolation: string(opts.Isolation),
+		ProviderID:      bundle.ProviderID,
+		KeyRef:          bundle.KeyRef,
+		Databases:       make([]tenantBundleDatabase, 0, len(names)),
+	}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+		}
+		data, err := src.SnapshotTenantDatabase(ctx, opts.TenantID, name)
+		if err != nil {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Database: name, Err: err}
+		}
+		aad := buildTenantDatabaseAAD(bundle.BundleID, opts.TenantID, name, bundle.FormatVersion)
+		stored, err := encryptShard(env.gcm, aad, data)
+		if err != nil {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Database: name, Err: err}
+		}
+		bundle.Databases = append(bundle.Databases, tenantBundleEntry{Name: name, Stored: stored})
+		manifest.Databases = append(manifest.Databases, tenantBundleDatabase{Name: name, Digest: shardDigest(stored)})
+	}
+
+	plain, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
+	sealed, err := encryptShard(env.gcm, buildTenantManifestAAD(bundle), plain)
+	if err != nil {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
+	bundle.SealedManifest = sealed
+
+	return &TenantExportResult{
+		BundleID:  bundle.BundleID,
+		Databases: names,
+		Bundle:    EncodeTenantBundle(bundle),
+	}, nil
+}
+
+// ImportTenant authenticates opts.Bundle in full and only then creates the
+// tenant on opts.Isolation through dst and writes each database.
+func (s *BackupService) ImportTenant(ctx context.Context, dst TenantImportTarget, opts ImportTenantOptions) (*TenantImportResult, error) {
+	if !validImportIsolation(opts.Isolation) {
+		return nil, &TenantImportIsolationError{Isolation: opts.Isolation}
+	}
+	bundle, err := DecodeTenantBundle(opts.Bundle)
+	if err != nil {
+		return nil, err
+	}
+	manifest, plaintexts, err := s.openTenantBundle(ctx, bundle, opts.DecryptionKeyRef)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation); err != nil {
+		return nil, &TenantImportError{TenantID: manifest.TenantID, Err: err}
+	}
+	names := make([]string, 0, len(manifest.Databases))
+	for _, db := range manifest.Databases {
+		if err := ctx.Err(); err != nil {
+			return nil, &TenantImportError{TenantID: manifest.TenantID, Err: err}
+		}
+		if err := dst.RestoreTenantDatabase(ctx, manifest.TenantID, db.Name, plaintexts[db.Name]); err != nil {
+			return nil, &TenantImportError{TenantID: manifest.TenantID, Database: db.Name, Err: err}
+		}
+		names = append(names, db.Name)
+	}
+	return &TenantImportResult{
+		BundleID:  bundle.BundleID,
+		TenantID:  manifest.TenantID,
+		Isolation: opts.Isolation,
+		Databases: names,
+	}, nil
+}
+
+// openTenantBundle unwraps the bundle DEK, authenticates the manifest
+// against the header, checks the exact database set, and verifies and
+// decrypts every database. Nothing is written.
+func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, keyRefOverride string) (*tenantBundleManifest, map[string][]byte, error) {
+	if b.FormatVersion != tenantBundleFormatVersion {
+		return nil, nil, &TenantBundleVersionError{FormatVersion: b.FormatVersion}
+	}
+	gcm, err := s.resolveDEK(ctx, &backupEntry{
+		info:     BackupInfo{ID: b.BundleID},
+		envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
+	}, keyRefOverride)
+	if err != nil {
+		return nil, nil, err
+	}
+	tampered := &TenantBundleTamperedError{BundleID: b.BundleID}
+
+	plain, err := decryptShard(gcm, buildTenantManifestAAD(b), b.SealedManifest)
+	if err != nil {
+		return nil, nil, tampered
+	}
+	var manifest tenantBundleManifest
+	if err := json.Unmarshal(plain, &manifest); err != nil {
+		return nil, nil, tampered
+	}
+	if manifest.FormatVersion != b.FormatVersion || manifest.Algorithm != manifestAlgorithm ||
+		manifest.BundleID != b.BundleID || manifest.TenantID != b.TenantID ||
+		manifest.ProviderID != b.ProviderID || manifest.KeyRef != b.KeyRef ||
+		len(manifest.Databases) != len(b.Databases) {
+		return nil, nil, tampered
+	}
+
+	plaintexts := make(map[string][]byte, len(b.Databases))
+	for i, entry := range b.Databases {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		want := manifest.Databases[i]
+		if entry.Name != want.Name || shardDigest(entry.Stored) != want.Digest {
+			return nil, nil, &TenantBundleTamperedError{BundleID: b.BundleID, Database: entry.Name}
+		}
+		pt, err := decryptShard(gcm, buildTenantDatabaseAAD(b.BundleID, b.TenantID, entry.Name, b.FormatVersion), entry.Stored)
+		if err != nil {
+			return nil, nil, &TenantBundleTamperedError{BundleID: b.BundleID, Database: entry.Name}
+		}
+		plaintexts[entry.Name] = pt
+	}
+	return &manifest, plaintexts, nil
+}
+
+// EncodeTenantBundle frames b as: magic, then length-prefixed fields
+// (format version, bundle ID, tenant ID, provider ID, key ref, wrapped
+// DEK, sealed manifest, database count) and each database's name and
+// stored bytes. The framing is canonical: DecodeTenantBundle refuses
+// trailing bytes, so every byte of the encoding is either framing it
+// checks or a field the manifest authenticates.
+func EncodeTenantBundle(b *TenantBundle) []byte {
+	var buf bytes.Buffer
+	buf.WriteString(tenantBundleMagic)
+	var u32 [4]byte
+	binary.BigEndian.PutUint32(u32[:], b.FormatVersion)
+	writeLenPrefixed(&buf, u32[:])
+	writeLenPrefixed(&buf, []byte(b.BundleID))
+	writeLenPrefixed(&buf, []byte(b.TenantID))
+	writeLenPrefixed(&buf, []byte(b.ProviderID))
+	writeLenPrefixed(&buf, []byte(b.KeyRef))
+	writeLenPrefixed(&buf, b.WrappedDEK)
+	writeLenPrefixed(&buf, b.SealedManifest)
+	binary.BigEndian.PutUint32(u32[:], uint32(len(b.Databases)))
+	writeLenPrefixed(&buf, u32[:])
+	for _, db := range b.Databases {
+		writeLenPrefixed(&buf, []byte(db.Name))
+		writeLenPrefixed(&buf, db.Stored)
+	}
+	return buf.Bytes()
+}
+
+// tenantBundleReader reads EncodeTenantBundle's framing.
+type tenantBundleReader struct {
+	data []byte
+	err  error
+}
+
+func (r *tenantBundleReader) field(what string) []byte {
+	if r.err != nil {
+		return nil
+	}
+	if len(r.data) < 4 {
+		r.err = &TenantBundleMalformedError{Reason: "truncated before " + what}
+		return nil
+	}
+	n := binary.BigEndian.Uint32(r.data[:4])
+	if uint64(n) > uint64(len(r.data)-4) {
+		r.err = &TenantBundleMalformedError{Reason: "truncated in " + what}
+		return nil
+	}
+	out := r.data[4 : 4+n]
+	r.data = r.data[4+n:]
+	return out
+}
+
+func (r *tenantBundleReader) uint32Field(what string) uint32 {
+	f := r.field(what)
+	if r.err != nil {
+		return 0
+	}
+	if len(f) != 4 {
+		r.err = &TenantBundleMalformedError{Reason: what + " is not 4 bytes"}
+		return 0
+	}
+	return binary.BigEndian.Uint32(f)
+}
+
+// DecodeTenantBundle parses an encoded bundle's framing. It authenticates
+// nothing: ImportTenant does that before trusting any field.
+func DecodeTenantBundle(data []byte) (*TenantBundle, error) {
+	if !bytes.HasPrefix(data, []byte(tenantBundleMagic)) {
+		return nil, &TenantBundleMalformedError{Reason: "not a tenant bundle"}
+	}
+	r := &tenantBundleReader{data: data[len(tenantBundleMagic):]}
+	b := &TenantBundle{}
+	b.FormatVersion = r.uint32Field("format version")
+	b.BundleID = string(r.field("bundle id"))
+	b.TenantID = string(r.field("tenant id"))
+	b.ProviderID = string(r.field("provider id"))
+	b.KeyRef = string(r.field("key ref"))
+	b.WrappedDEK = r.field("wrapped key")
+	b.SealedManifest = r.field("manifest")
+	count := r.uint32Field("database count")
+	if r.err != nil {
+		return nil, r.err
+	}
+	// Each database takes at least two 4-byte length prefixes.
+	if uint64(count) > uint64(len(r.data))/8 {
+		return nil, &TenantBundleMalformedError{Reason: "database count exceeds the bundle"}
+	}
+	seen := make(map[string]struct{}, count)
+	b.Databases = make([]tenantBundleEntry, 0, count)
+	for i := uint32(0); i < count; i++ {
+		name := string(r.field("database name"))
+		stored := r.field("database " + name)
+		if r.err != nil {
+			return nil, r.err
+		}
+		if _, dup := seen[name]; dup {
+			return nil, &TenantBundleMalformedError{Reason: "database " + strconv.Quote(name) + " appears twice"}
+		}
+		seen[name] = struct{}{}
+		b.Databases = append(b.Databases, tenantBundleEntry{Name: name, Stored: stored})
+	}
+	if len(r.data) != 0 {
+		return nil, &TenantBundleMalformedError{Reason: strconv.Itoa(len(r.data)) + " trailing bytes"}
+	}
+	return b, nil
+}
