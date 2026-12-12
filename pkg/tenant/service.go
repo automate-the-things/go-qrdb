@@ -3036,7 +3036,14 @@ func (s *TenantService) TenantBarrierQuorumSubmit(ctx context.Context, tenantID 
 	if err := s.deliverInit(ctx, tenantID); err != nil {
 		return nil, err
 	}
+	// The op names the domain: a recovery round (OpRecover) runs against
+	// the tenant's recovery holders, every other op against its unseal
+	// holders. A recovery round on a tenant with no recovery domain is
+	// refused by the barrier (no recovery roster).
 	sub.Domain = seal.DomainUnseal
+	if sub.Op == seal.OpRecover {
+		sub.Domain = seal.DomainRecovery
+	}
 	out, err := s.registry.SubmitTenantHolderShare(ctx, tenantID, sub, func() error { return s.sealTenant(ctx, tenantID) })
 	if err != nil {
 		return nil, &BarrierError{TenantID: tenantID, Op: "quorum-submit", Err: err}
@@ -3044,7 +3051,7 @@ func (s *TenantService) TenantBarrierQuorumSubmit(ctx context.Context, tenantID 
 	// An unseal quorum clears the tenant's cluster seal record, as
 	// TenantBarrierUnseal does; if the clear cannot be written the barrier is
 	// sealed again here.
-	if out.Complete && out.Op == seal.OpUnseal {
+	if out.Complete && out.Op.RunsSealed() {
 		if err := s.clearClusterSeal(ctx, tenantID); err != nil {
 			return nil, err
 		}
@@ -3062,7 +3069,7 @@ func (s *TenantService) TenantBarrierQuorumSubmit(ctx context.Context, tenantID 
 	// waiting would hold this reply for the completion's whole budget. A
 	// pending admin stays for the next unseal, status read or leadership
 	// gain to complete.
-	if out.Complete && out.Op == seal.OpUnseal && s.barrierReady != nil {
+	if out.Complete && out.Op.RunsSealed() && s.barrierReady != nil {
 		_ = s.barrierReady(ctx, tenantID, AdminCompletionOnce)
 	}
 	return out, nil
@@ -3083,6 +3090,104 @@ func (s *TenantService) TenantBarrierRekeyStart(ctx context.Context, tenantID st
 		return nil, &BarrierError{TenantID: tenantID, Op: "rekey-start", Err: err}
 	}
 	return info, nil
+}
+
+// TenantBarrierRecoveryOfficerRegister enrols a recovery holder of
+// tenantID's barrier: a holder of a recovery share of the barrier's root
+// key, as the system barrier's recovery holders are. No share exists until
+// TenantBarrierRecoveryGenerate splits the key.
+func (s *TenantService) TenantBarrierRecoveryOfficerRegister(ctx context.Context, tenantID string, req *ceremony.RegisterOfficerRequest) (*ceremony.RegisterOfficerResult, error) {
+	const op = "recovery-officer-register"
+	tsvc, err := s.holderAuthority(ctx, tenantID, op)
+	if err != nil {
+		return nil, err
+	}
+	if req == nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: op, Err: ceremony.ErrMissingUsername}
+	}
+	r := *req
+	if id := auth.IdentityFromContext(ctx); id != nil {
+		r.Enroller = id.Subject
+	}
+	result, err := tsvc.RegisterRecoveryOfficer(ctx, r)
+	if err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	s.logger.Info("tenant recovery holder registered",
+		slog.String("tenant_id", tenantID),
+		slog.String("username", r.Username),
+		slog.String("role", string(result.Role)))
+	return result, nil
+}
+
+// TenantBarrierRecoveryOfficerList reports tenantID's recovery holders.
+func (s *TenantService) TenantBarrierRecoveryOfficerList(ctx context.Context, tenantID string) ([]*ceremony.OfficerStatus, error) {
+	const op = "recovery-officer-list"
+	tsvc, err := s.holderAuthority(ctx, tenantID, op)
+	if err != nil {
+		return nil, err
+	}
+	list, err := tsvc.ListRecoveryOfficers(ctx)
+	if err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	return list, nil
+}
+
+// TenantBarrierRecoveryShareClaimBegin issues a recovery holder's claim
+// nonce.
+func (s *TenantService) TenantBarrierRecoveryShareClaimBegin(ctx context.Context, tenantID, username, callerCertThumbprint string) (*ceremony.ChallengeResponse, error) {
+	const op = "recovery-share-claim-begin"
+	tsvc, err := s.holderAuthority(ctx, tenantID, op)
+	if err != nil {
+		return nil, err
+	}
+	challenge, err := tsvc.BeginClaimRecoveryShare(ctx, username, callerCertThumbprint)
+	if err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	return challenge, nil
+}
+
+// TenantBarrierRecoveryShareClaimComplete releases a recovery holder's
+// sealed share envelope.
+func (s *TenantService) TenantBarrierRecoveryShareClaimComplete(ctx context.Context, tenantID, username, nonceHex string, signature []byte, callerCertThumbprint string) (*ceremony.ShareClaimResult, error) {
+	const op = "recovery-share-claim-complete"
+	tsvc, err := s.holderAuthority(ctx, tenantID, op)
+	if err != nil {
+		return nil, err
+	}
+	result, err := tsvc.CompleteClaimRecoveryShare(ctx, username, nonceHex, signature, callerCertThumbprint)
+	if err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	s.logger.Info("tenant recovery share envelope claimed", slog.String("tenant_id", tenantID), slog.String("username", username))
+	return result, nil
+}
+
+// TenantBarrierRecoveryGenerate splits recovery shares of tenantID's
+// barrier root key to its registered recovery holders. The barrier must be
+// unsealed. The root key is wrapped only under the recovery domain's own
+// key, never under the operator's or the system barrier's (DS-11434).
+func (s *TenantService) TenantBarrierRecoveryGenerate(ctx context.Context, tenantID string, threshold int, policy seal.FactorPolicy) (*seal.RecoveryKeyResult, error) {
+	const op = "recovery-generate"
+	tsvc, err := s.holderAuthority(ctx, tenantID, op)
+	if err != nil {
+		return nil, err
+	}
+	tb, err := s.registry.GetTenant(tenantID)
+	if err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	res, err := tsvc.GenerateRecoveryKeys(ctx, tb.Barrier(), threshold, policy)
+	if err != nil {
+		return nil, &BarrierError{TenantID: tenantID, Op: op, Err: err}
+	}
+	s.logger.Info("tenant recovery keys generated",
+		slog.String("tenant_id", tenantID),
+		slog.Int("threshold", res.Threshold),
+		slog.Int("shares", res.ShareCount))
+	return res, nil
 }
 
 // TenantBarrierOfficerRevoke revokes a tenant holder through a quorum-gated

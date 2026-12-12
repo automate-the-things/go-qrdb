@@ -1736,7 +1736,9 @@ func (r *BarrierRegistry) SubmitTenantHolderShare(ctx context.Context, tenantID 
 		}
 		return nil, err
 	}
-	if sub == nil || sub.Op != OpUnseal {
+	// An unseal or recovery round opens the barrier, so it runs under the
+	// registry's seal lock and clears the node's seal mark.
+	if sub == nil || !sub.Op.RunsSealed() {
 		return tb.Barrier().SubmitHolderShareWith(ctx, sub, seal)
 	}
 	r.sealMu.Lock()
