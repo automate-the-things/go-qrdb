@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -105,7 +106,25 @@ func tenantExportFixture() *memTenantSource {
 
 func newTenantExportService(t *testing.T) *BackupService {
 	t.Helper()
-	return mustNewBackupService(t, nil).(*BackupService)
+	signer := testTenantBundleSigner(t)
+	return mustNewBackupService(t, nil, WithTenantBundleSigning(signer, [][]byte{signer.PublicKey()})).(*BackupService)
+}
+
+var (
+	testTenantSignerOnce sync.Once
+	testTenantSigner     *TenantBundleSigner
+	testTenantSignerErr  error
+)
+
+// testTenantBundleSigner is the signing key of the test deployment that
+// exports and imports, generated once per test binary.
+func testTenantBundleSigner(t *testing.T) *TenantBundleSigner {
+	t.Helper()
+	testTenantSignerOnce.Do(func() { testTenantSigner, testTenantSignerErr = GenerateTenantBundleSigner() })
+	if testTenantSignerErr != nil {
+		t.Fatalf("GenerateTenantBundleSigner: %v", testTenantSignerErr)
+	}
+	return testTenantSigner
 }
 
 func exportAcme(t *testing.T, keyRef string) *TenantExportResult {
@@ -180,11 +199,12 @@ func isTenantBundleRefusal(err error) bool {
 		malformed *TenantBundleMalformedError
 		version   *TenantBundleVersionError
 		tampered  *TenantBundleTamperedError
+		signature *TenantBundleSignatureError
 		unwrap    *BackupDecryptionFailedError
 		lookup    *BackupKeyDirNotConfiguredError
 	)
 	return errors.As(err, &malformed) || errors.As(err, &version) || errors.As(err, &tampered) ||
-		errors.As(err, &unwrap) || errors.As(err, &lookup)
+		errors.As(err, &signature) || errors.As(err, &unwrap) || errors.As(err, &lookup)
 }
 
 func TestTenantImport_RefusesEveryFlippedByteAndWritesNothing(t *testing.T) {
@@ -260,9 +280,12 @@ func TestTenantImport_RefusesTamperedManifestSignatureAndDatabase(t *testing.T) 
 			mutate(b)
 			dst := newMemTenantTarget()
 			_, err = svc.ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: EncodeTenantBundle(b), Isolation: tenant.IsolationVolume})
+			// A change to a signed field fails the signature first; a
+			// change to a database payload fails its digest.
 			var tampered *TenantBundleTamperedError
-			if !errors.As(err, &tampered) {
-				t.Fatalf("err = %v, want *TenantBundleTamperedError", err)
+			var sigErr *TenantBundleSignatureError
+			if !errors.As(err, &tampered) && (!errors.As(err, &sigErr) || sigErr.Reason != TenantBundleBadSignature) {
+				t.Fatalf("err = %v, want *TenantBundleTamperedError or a bad-signature *TenantBundleSignatureError", err)
 			}
 			if dst.writes != 0 {
 				t.Fatalf("%d writes before the refusal", dst.writes)
@@ -422,6 +445,139 @@ func TestTenantImport_RollbackFailureIsReported(t *testing.T) {
 	var rbErr *TenantImportRollbackError
 	if !errors.Is(err, boom) || !errors.As(err, &rbErr) || !errors.Is(err, stuck) || rbErr.TenantID != "acme" {
 		t.Fatalf("err = %v, want the target error joined with *TenantImportRollbackError", err)
+	}
+}
+
+// TestTenantBundleSignature_TrustedSignerImports exports on one deployment
+// and imports on another that trusts the exporter's public key.
+func TestTenantBundleSignature_TrustedSignerImports(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xD1)
+	res := exportAcme(t, keyRef)
+	exporter := testTenantBundleSigner(t)
+	importer := mustNewBackupService(t, nil, WithTenantBundleSigning(nil, [][]byte{exporter.PublicKey()})).(*BackupService)
+	dst := newMemTenantTarget()
+	if _, err := importer.ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationVolume}); err != nil {
+		t.Fatalf("ImportTenant: %v", err)
+	}
+	if len(dst.dbs["acme"]) != len(res.Databases) {
+		t.Fatalf("imported %d databases, want %d", len(dst.dbs["acme"]), len(res.Databases))
+	}
+}
+
+// TestTenantBundleSignature_Refusals covers every way a bundle's signature
+// is refused; none of them writes anything.
+func TestTenantBundleSignature_Refusals(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xD2)
+	exporter := testTenantBundleSigner(t)
+	other, err := GenerateTenantBundleSigner()
+	if err != nil {
+		t.Fatalf("GenerateTenantBundleSigner: %v", err)
+	}
+	untrusted, err := mustNewBackupService(t, nil, WithTenantBundleSigning(other, [][]byte{exporter.PublicKey()})).(*BackupService).
+		ExportTenant(context.Background(), tenantExportFixture(), ExportTenantOptions{TenantID: "acme", KeyRef: keyRef})
+	if err != nil {
+		t.Fatalf("ExportTenant (untrusted signer): %v", err)
+	}
+	trusted := exportAcme(t, keyRef)
+	mutate := func(src []byte, f func(b *TenantBundle)) []byte {
+		b, err := DecodeTenantBundle(src)
+		if err != nil {
+			t.Fatalf("DecodeTenantBundle: %v", err)
+		}
+		f(b)
+		return EncodeTenantBundle(b)
+	}
+	importer := newTenantExportService(t)
+	cases := []struct {
+		name   string
+		svc    *BackupService
+		bundle []byte
+		reason string
+	}{
+		{"untrusted signer", importer, untrusted.Bundle, TenantBundleUntrustedSigner},
+		{"signer key swapped for a trusted one", importer, mutate(untrusted.Bundle, func(b *TenantBundle) { b.SignerPublicKey = exporter.PublicKey() }), TenantBundleBadSignature},
+		{"flipped signature byte", importer, mutate(trusted.Bundle, func(b *TenantBundle) { b.Signature[len(b.Signature)/3] ^= 0x01 }), TenantBundleBadSignature},
+		{"flipped Ed25519 byte", importer, mutate(trusted.Bundle, func(b *TenantBundle) { b.Signature[len(b.Signature)-1] ^= 0x01 }), TenantBundleBadSignature},
+		{"truncated signature", importer, mutate(trusted.Bundle, func(b *TenantBundle) { b.Signature = b.Signature[:10] }), TenantBundleBadSignature},
+		{"no signature", importer, mutate(trusted.Bundle, func(b *TenantBundle) { b.Signature = nil }), TenantBundleUnsigned},
+		{"no signer", importer, mutate(trusted.Bundle, func(b *TenantBundle) { b.SignerPublicKey = nil }), TenantBundleUnsigned},
+		{"empty trust set", mustNewBackupService(t, nil, WithTenantBundleSigning(exporter, nil)).(*BackupService), trusted.Bundle, TenantBundleUntrustedSigner},
+		{"no signing configured", mustNewBackupService(t, nil).(*BackupService), trusted.Bundle, TenantBundleUntrustedSigner},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := newMemTenantTarget()
+			_, err := tc.svc.ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: tc.bundle, Isolation: tenant.IsolationPrefix})
+			var sigErr *TenantBundleSignatureError
+			if !errors.As(err, &sigErr) || sigErr.Reason != tc.reason {
+				t.Fatalf("err = %v, want *TenantBundleSignatureError %q", err, tc.reason)
+			}
+			if dst.writes != 0 {
+				t.Fatalf("%d writes before the refusal", dst.writes)
+			}
+		})
+	}
+}
+
+// TestTenantExport_RefusesWithoutSigningKey: a deployment with no signing
+// key configured exports nothing.
+func TestTenantExport_RefusesWithoutSigningKey(t *testing.T) {
+	keyRef := writeTestKeyFile(t, 0xD3)
+	_, err := mustNewBackupService(t, nil).(*BackupService).ExportTenant(context.Background(), tenantExportFixture(), ExportTenantOptions{TenantID: "acme", KeyRef: keyRef})
+	var want *TenantExportSigningKeyRequiredError
+	if !errors.As(err, &want) {
+		t.Fatalf("err = %v, want *TenantExportSigningKeyRequiredError", err)
+	}
+}
+
+// TestLoadTenantBundleSigning reads the signing key and trust set from the
+// key directory and refuses paths and malformed keys.
+func TestLoadTenantBundleSigning(t *testing.T) {
+	dir := t.TempDir()
+	signer, err := GenerateTenantBundleSigner()
+	if err != nil {
+		t.Fatalf("GenerateTenantBundleSigner: %v", err)
+	}
+	write := func(name string, data []byte) {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	write("bundle-signing.key", signer.MarshalSigningKey())
+	write("peer.pub", signer.PublicKey())
+	write("short.key", []byte("not a key"))
+
+	got, trust, err := LoadTenantBundleSigning(dir, "bundle-signing.key", []string{"peer.pub"})
+	if err != nil {
+		t.Fatalf("LoadTenantBundleSigning: %v", err)
+	}
+	if !bytes.Equal(got.PublicKey(), signer.PublicKey()) || len(trust) != 1 || !bytes.Equal(trust[0], signer.PublicKey()) {
+		t.Fatal("loaded signer or trust set does not match the files")
+	}
+	if s, tr, err := LoadTenantBundleSigning("", "", nil); s != nil || tr != nil || err != nil {
+		t.Fatalf("unconfigured: got %v %v %v, want nothing", s != nil, tr, err)
+	}
+	cases := map[string]struct {
+		signing string
+		trust   []string
+	}{
+		"path":            {"../bundle-signing.key", nil},
+		"missing":         {"absent.key", nil},
+		"short key":       {"short.key", nil},
+		"bad trusted key": {"", []string{"short.key"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := LoadTenantBundleSigning(dir, tc.signing, tc.trust)
+			var keyErr *TenantBundleKeyError
+			if !errors.As(err, &keyErr) {
+				t.Fatalf("err = %v, want *TenantBundleKeyError", err)
+			}
+		})
+	}
+	var noDir *BackupKeyDirNotConfiguredError
+	if _, _, err := LoadTenantBundleSigning("", "bundle-signing.key", nil); !errors.As(err, &noDir) {
+		t.Fatalf("no key dir: err = %v, want *BackupKeyDirNotConfiguredError", err)
 	}
 }
 

@@ -435,6 +435,12 @@ type BackupService struct {
 	softwareProviderMu  sync.Mutex
 	softwareProvider    *keywrap.SoftwareProvider
 	softwareProviderErr error
+
+	// bundleSigner signs every tenant bundle ExportTenant writes, and
+	// bundleTrust holds the public keys ImportTenant accepts a bundle
+	// from (WithTenantBundleSigning).
+	bundleSigner *TenantBundleSigner
+	bundleTrust  [][]byte
 }
 
 // Compile-time interface assertion.

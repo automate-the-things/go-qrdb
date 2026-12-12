@@ -879,6 +879,15 @@ var backupRules = []rule{
 	as(&service.TenantBundleMalformedError{}, InvalidArgument),
 	as(&service.TenantBundleVersionError{}, InvalidArgument),
 	as(&service.TenantBundleTamperedError{}, InvalidArgument),
+	// An unsigned bundle, a signer outside the importing deployment's
+	// trust set, or a signature that does not verify: the caller's
+	// bundle is refused, as a tampered one is.
+	as(&service.TenantBundleSignatureError{}, InvalidArgument),
+	// The deployment has no tenant bundle signing key configured, or its
+	// signing key / trusted public keys do not load: fixed by server
+	// configuration, not by the caller.
+	as(&service.TenantExportSigningKeyRequiredError{}, FailedPrecondition),
+	as(&service.TenantBundleKeyError{}, FailedPrecondition),
 	// The artifact is not in a restorable state; retrying the same restore
 	// will not change that.
 	as(&service.BackupChecksumMismatchError{}, FailedPrecondition),
