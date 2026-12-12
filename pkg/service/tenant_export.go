@@ -20,11 +20,14 @@ import (
 // keywrap.Provider names, each database's snapshot encrypted under that DEK
 // with AAD binding it to the bundle, the tenant and the database name, and
 // a manifest naming each database and the SHA-256 digest of its stored
-// bytes, sealed under the DEK. The manifest's AEAD tag is the bundle's
-// signature: it is bound (through its AAD) to every header field of the
-// bundle, including the wrapped DEK, and the manifest's digests cover every
-// database payload, so no byte of an encoded bundle can change without
-// ImportTenant refusing it. A bundle is never plaintext and there is no
+// bytes, sealed under the DEK. The manifest's AEAD tag is bound (through
+// its AAD) to every header field of the bundle, including the wrapped DEK,
+// and the manifest's digests cover every database payload, so no byte of
+// an encoded bundle can change without ImportTenant refusing it. The
+// exporting deployment then signs the manifest, AAD included, with its
+// hybrid ML-DSA-65 + Ed25519 key (tenant_bundle_signing.go), and
+// ImportTenant accepts only a bundle whose signer is in the importing
+// deployment's trust set. A bundle is never plaintext and there is no
 // option for one: a tenant's data leaves only under a key the caller names
 // (DS-11434: a tenant backup stays under the tenant key, never plaintext).
 //
@@ -143,7 +146,11 @@ type TenantBundle struct {
 	KeyRef         string
 	WrappedDEK     []byte
 	SealedManifest []byte
-	Databases      []tenantBundleEntry
+	// SignerPublicKey is the exporting deployment's hybrid public key and
+	// Signature its signature over buildTenantBundleSignedMessage.
+	SignerPublicKey []byte
+	Signature       []byte
+	Databases       []tenantBundleEntry
 }
 
 // TenantExportKeyRequiredError refuses an export with no KEK reference.
@@ -301,6 +308,9 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	if opts.KeyRef == "" {
 		return nil, &TenantExportKeyRequiredError{}
 	}
+	if s.bundleSigner == nil {
+		return nil, &TenantExportSigningKeyRequiredError{}
+	}
 	env, err := s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
 	if err != nil {
 		return nil, err
@@ -363,6 +373,12 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
 	}
 	bundle.SealedManifest = sealed
+	bundle.SignerPublicKey = s.bundleSigner.PublicKey()
+	sig, err := s.bundleSigner.sign(buildTenantBundleSignedMessage(bundle))
+	if err != nil {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
+	bundle.Signature = sig
 
 	return &TenantExportResult{
 		BundleID:  bundle.BundleID,
@@ -423,6 +439,11 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 	if b.FormatVersion != tenantBundleFormatVersion {
 		return nil, nil, &TenantBundleVersionError{FormatVersion: b.FormatVersion}
 	}
+	// The signer is checked first: a bundle from outside the trust set
+	// never reaches the key-wrap provider.
+	if err := s.checkTenantBundleSignature(b); err != nil {
+		return nil, nil, err
+	}
 	gcm, err := s.resolveDEK(ctx, &backupEntry{
 		info:     BackupInfo{ID: b.BundleID},
 		envelope: &BackupEnvelope{FormatVersion: envelopeFormatVersion, ProviderID: b.ProviderID, KeyRef: b.KeyRef, WrappedDEK: b.WrappedDEK},
@@ -467,7 +488,7 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 
 // EncodeTenantBundle frames b as: magic, then length-prefixed fields
 // (format version, bundle ID, tenant ID, provider ID, key ref, wrapped
-// DEK, sealed manifest, database count) and each database's name and
+// DEK, sealed manifest, signer public key, signature, database count) and each database's name and
 // stored bytes. The framing is canonical: DecodeTenantBundle refuses
 // trailing bytes, so every byte of the encoding is either framing it
 // checks or a field the manifest authenticates.
@@ -483,6 +504,8 @@ func EncodeTenantBundle(b *TenantBundle) []byte {
 	writeLenPrefixed(&buf, []byte(b.KeyRef))
 	writeLenPrefixed(&buf, b.WrappedDEK)
 	writeLenPrefixed(&buf, b.SealedManifest)
+	writeLenPrefixed(&buf, b.SignerPublicKey)
+	writeLenPrefixed(&buf, b.Signature)
 	binary.BigEndian.PutUint32(u32[:], uint32(len(b.Databases)))
 	writeLenPrefixed(&buf, u32[:])
 	for _, db := range b.Databases {
@@ -543,6 +566,8 @@ func DecodeTenantBundle(data []byte) (*TenantBundle, error) {
 	b.KeyRef = string(r.field("key ref"))
 	b.WrappedDEK = r.field("wrapped key")
 	b.SealedManifest = r.field("manifest")
+	b.SignerPublicKey = r.field("signer public key")
+	b.Signature = r.field("signature")
 	count := r.uint32Field("database count")
 	if r.err != nil {
 		return nil, r.err
