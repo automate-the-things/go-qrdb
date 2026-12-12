@@ -411,3 +411,156 @@ func TestShipperConfigValidation(t *testing.T) {
 		t.Fatal("NewShipper with corrupt position succeeded")
 	}
 }
+
+// faultyStore is a replica store whose reads or writes fail on demand.
+type faultyStore struct {
+	kvstore.KVStore
+	mu         sync.Mutex
+	getErr     error
+	failPutKey func(string) bool
+}
+
+func (f *faultyStore) Get(ctx context.Context, key string) ([]byte, error) {
+	f.mu.Lock()
+	err := f.getErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.KVStore.Get(ctx, key)
+}
+
+func (f *faultyStore) Put(ctx context.Context, key string, value []byte) error {
+	f.mu.Lock()
+	fail := f.failPutKey
+	f.mu.Unlock()
+	if fail != nil && fail(key) {
+		return errors.New("disk full")
+	}
+	return f.KVStore.Put(ctx, key, value)
+}
+
+func (f *faultyStore) heal() {
+	f.mu.Lock()
+	f.failPutKey = nil
+	f.mu.Unlock()
+}
+
+// failingSource refuses to open a stream until healed, counting attempts.
+type failingSource struct {
+	HubSource
+	mu       sync.Mutex
+	attempts int
+	failing  bool
+}
+
+func (f *failingSource) WatchFrom(ctx context.Context, startRev int64) (watch.Watcher, error) {
+	f.mu.Lock()
+	f.attempts++
+	failing := f.failing
+	f.mu.Unlock()
+	if failing {
+		return nil, errors.New("source unreachable")
+	}
+	return f.HubSource.WatchFrom(ctx, startRev)
+}
+
+func (f *failingSource) state() (int, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attempts, f.failing
+}
+
+func TestShipperUnreadablePositionRefusesToStart(t *testing.T) {
+	src := newMemSource()
+	store := &faultyStore{KVStore: kvstore.NewMemoryKVStore(), getErr: errors.New("io error")}
+	_, err := NewShipper(context.Background(), Config{Source: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}, Store: store})
+	if err == nil || !errors.Is(err, store.getErr) {
+		t.Fatalf("NewShipper with unreadable position = %v, want the read error", err)
+	}
+}
+
+func TestShipperRetriesUnreachableSourceAndStopsOnCancel(t *testing.T) {
+	src := newMemSource()
+	store := kvstore.NewMemoryKVStore()
+	fs := &failingSource{HubSource: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}, failing: true}
+	sh, stop := startShipper(t, Config{Source: fs, Store: store, SourcePrefix: srcPrefix, TargetPrefix: srcPrefix,
+		PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
+	src.put(srcPrefix+"k", "v")
+	waitFor(t, 2*time.Second, "retries and reported lag while the source is unreachable", func() bool {
+		n, _ := fs.state()
+		st := sh.Status()
+		return n >= 3 && st.LastError != "" && !st.Streaming && st.RevisionLag == 1
+	})
+	fs.mu.Lock()
+	fs.failing = false
+	fs.mu.Unlock()
+	waitFor(t, 2*time.Second, "shipped once the source is back", func() bool {
+		v, _ := store.Get(context.Background(), srcPrefix+"k")
+		return string(v) == "v"
+	})
+	if err := stop(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run after cancel = %v, want context.Canceled", err)
+	}
+}
+
+func TestShipperReplicaWriteFailureIsReportedAndRetried(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(string) bool
+		want string
+	}{
+		{"apply", func(k string) bool { return k != DefaultPositionKey }, "apply revision"},
+		{"position", func(k string) bool { return k == DefaultPositionKey }, "persist position"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := newMemSource()
+			store := &faultyStore{KVStore: kvstore.NewMemoryKVStore(), failPutKey: tc.fail}
+			src.put(srcPrefix+"a", "1")
+			src.put(srcPrefix+"b", "2")
+			sh, stop := startShipper(t, Config{Source: HubSource{Hub: src.hub, History: src, Prefix: srcPrefix}, Store: store,
+				SourcePrefix: srcPrefix, TargetPrefix: srcPrefix, PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond})
+			waitFor(t, 2*time.Second, "write failure reported", func() bool {
+				st := sh.Status()
+				return len(st.LastError) > 0 && contains(st.LastError, tc.want) && st.ResumeRevision < 2
+			})
+			store.heal()
+			waitFor(t, 2*time.Second, "replica equals source after the store recovers", func() bool {
+				return equalMaps(src.snapshot(srcPrefix), replicaSnapshot(t, store)) && sh.Status().AppliedRevision == 2
+			})
+			if err := stop(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run after cancel = %v", err)
+			}
+		})
+	}
+}
+
+func TestShipperShipsOnlyTheSourcePrefixAndMapsKeys(t *testing.T) {
+	src := newMemSource()
+	store := kvstore.NewMemoryKVStore()
+	// The stream covers all of /db/; only /db/t1/ is shipped, under /r/.
+	_, stop := startShipper(t, Config{Source: HubSource{Hub: src.hub, History: src, Prefix: "/db/"}, Store: store,
+		SourcePrefix: srcPrefix, TargetPrefix: "/r/", PollInterval: 5 * time.Millisecond})
+	defer func() { _ = stop() }()
+	src.put("/db/t2/x", "other tenant")
+	src.commit(op{srcPrefix + "k", []byte("v")}, op{"/db/t2/y", []byte("other")})
+	src.commit(op{srcPrefix + "k", nil}, op{srcPrefix + "j", []byte("w")})
+	waitFor(t, 2*time.Second, "mapped key shipped", func() bool {
+		v, _ := store.Get(context.Background(), "/r/j")
+		return string(v) == "w"
+	})
+	got := map[string]string{}
+	_ = store.Scan(context.Background(), "/", func(k string, v []byte) error { got[k] = string(v); return nil })
+	if !equalMaps(got, map[string]string{"/r/j": "w"}) {
+		t.Fatalf("replica keys = %v, want only /r/j", got)
+	}
+}
+
+func contains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}
