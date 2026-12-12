@@ -19,6 +19,7 @@ import {
   GitBranch,
   HardDrive,
   KeyRound,
+  KeySquare,
   Layers,
   LayoutDashboard,
   Lock,
@@ -27,6 +28,7 @@ import {
   Settings as SettingsIcon,
   Shield,
   ShieldCheck,
+  ShieldQuestion,
   Users,
   UsersRound,
   ScrollText,
@@ -97,6 +99,7 @@ export function railGroups(
         { view: "policies", label: "Policies", icon: ScrollText },
         { view: "auth-factors", label: "Auth Factors", icon: Fingerprint },
         { view: "certificates", label: "Certificates", icon: FileText },
+        { view: "authorize", label: "Authorize", icon: ShieldQuestion },
       ],
     },
     {
@@ -105,6 +108,7 @@ export function railGroups(
       items: [
         { view: "seal-manager", label: "Seal Manager", icon: Lock },
         { view: "credentials", label: "Credentials", icon: KeyRound },
+        { view: "tenant-keys", label: "Tenant keys", icon: KeySquare },
       ],
     },
     ...(serverMode === "raft"

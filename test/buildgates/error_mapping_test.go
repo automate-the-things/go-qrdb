@@ -177,6 +177,9 @@ const restPackage = "pkg/api/rest"
 var restFixedStatusExemptions = map[string]string{
 	"handlers.go:handleHealth": "a health probe answers 503 for any failure; " +
 		"load balancers read the status, not the class",
+	"forward_version.go:writeWireVersionRefusal": "only a *clusterkeys.WireVersionError reaches it; " +
+		"a forward with no common wire version answers 426 Upgrade Required with the Upgrade " +
+		"header (docs/rolling-upgrades/engineering.md), a status no errclass class carries",
 }
 
 // minimumWriteErrorCalls is the REST discovery floor.

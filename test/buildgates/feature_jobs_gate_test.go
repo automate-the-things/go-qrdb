@@ -49,9 +49,9 @@ package buildgates
 //   - a job with no always() teardown, so a cancelled job leaves its compose
 //     project on the runner;
 //   - a job whose project name another job or run shares;
-//   - a job that runs any image but the one docker-build built (#813,
-//     DS-3516, DS-7377): every job of a run downloads docker-build's
-//     it-image artifact, loads it against docker-build's it_id, and runs the
+//   - a job that runs any image but the one integration-image built (#813,
+//     DS-3516, DS-7377): every job of a run downloads integration-image's
+//     it-image artifact, loads it against integration-image's it_id, and runs the
 //     tests with IT_PREBUILT=1, so make refuses to build an image of its own.
 //     ci_image_digest_test.go holds every consumer to the hand-off; this gate
 //     holds the job's steps to it exactly.
@@ -133,8 +133,8 @@ const (
 	lanMaskRun      = "scripts/ci-mask-lan.sh"
 
 	// featureLoad is each job's first step after the artifact download: it
-	// loads docker-build's integration image, checks it against
-	// docker-build's image ID, and hands that verified ID, never the shared
+	// loads the integration-image job's image, checks it against
+	// integration-image's image ID, and hands that verified ID, never the shared
 	// content-hash tag another run on the daemon can move, to the tests as
 	// IT_IMAGE.
 	featureLoad = "[ \"$PULLED\" = true ] || scripts/ci-image.sh load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"\necho \"IT_IMAGE=$ID\" >> \"$GITHUB_ENV\""
@@ -156,10 +156,10 @@ const (
 	featureImageRepo = "qrdb-ci-it"
 
 	// featureLoadImage and featureLoadID are the load step's env:
-	// docker-build's integration image and its ID, one image for every job
+	// the integration-image job's image and its ID, one image for every job
 	// of the run.
-	featureLoadImage = "${{ needs.docker-build.outputs.it_image }}"
-	featureLoadID    = "${{ needs.docker-build.outputs.it_id }}"
+	featureLoadImage = "${{ needs.integration-image.outputs.it_image }}"
+	featureLoadID    = "${{ needs.integration-image.outputs.it_id }}"
 
 	// featureLegFloor is a discovery floor: 40 features map files today, and
 	// a parse that finds fewer than this has found too little to check.
@@ -177,6 +177,7 @@ type featureWorkflow struct {
 // job.
 type featureJobSpec struct {
 	If             string            `yaml:"if"`
+	RunsOn         yaml.Node         `yaml:"runs-on"`
 	Needs          []string          `yaml:"needs"`
 	TimeoutMinutes *string           `yaml:"timeout-minutes"`
 	Env            map[string]string `yaml:"env"`
@@ -192,6 +193,33 @@ type featureJobSpec struct {
 		With map[string]string `yaml:"with"`
 		Env  map[string]string `yaml:"env"`
 	} `yaml:"steps"`
+}
+
+// #2228 (Tenant 23:12Z): the Integration jobs run on a GitHub-hosted runner
+// on every event. On a merge_group run preflight's runner_docker could send
+// every shard to the shared self-hosted queue units, where they starved the
+// other repositories' queues; a hosted runner takes the image integration-image
+// uploads as the it-image artifact and never reaches the LAN registry.
+const (
+	featureRunsOn          = "ubuntu-latest"
+	featureStandaloneJob   = "integration-standalone"
+	featureRunsOnWantProse = "; want " + featureRunsOn + " (#2228): the Integration jobs run GitHub-hosted on every event, " +
+		"the image handed over by integration-image's it-image artifact"
+)
+
+// featureRunsOnProblems holds one Integration job to the hosted runner.
+func featureRunsOnProblems(name string, runsOn yaml.Node) []string {
+	if runsOn.Kind == yaml.ScalarNode && strings.TrimSpace(runsOn.Value) == featureRunsOn {
+		return nil
+	}
+	got := "no runs-on"
+	switch {
+	case runsOn.Kind == yaml.ScalarNode:
+		got = "runs-on " + strconv.Quote(runsOn.Value)
+	case runsOn.Kind != 0:
+		got = "a runs-on that is not one label"
+	}
+	return []string{name + " has " + got + featureRunsOnWantProse}
 }
 
 // featureLimitInRange reports whether a job's timeout-minutes is a literal
@@ -248,6 +276,11 @@ func featureJobProblems(body []byte, want []string) []string {
 			" job: no pull request forms a Raft cluster before it merges")
 	} else {
 		problems = append(problems, featureClusterProblems(cluster, want, legOf)...)
+	}
+	// #2228: the standalone stack runs hosted too. The fixtures may leave
+	// it out; the real workflow must have it (EveryFeatureInOneJob).
+	if sa, ok := wf.Jobs[featureStandaloneJob]; ok {
+		problems = append(problems, featureRunsOnProblems(featureStandaloneJob, sa.RunsOn)...)
 	}
 	// A matrix this gate cannot read lists no job; the problem says so
 	// once, not once per feature.
@@ -343,7 +376,7 @@ func featureClusterProblems(job featureJobSpec, want []string, legOf map[string]
 
 // featureLegProblems checks what every integration leg shares: the time
 // limit, the steps (mask, disk, pull, download, load, tests, teardown,
-// prune), the one image docker-build built, and a compose project that
+// prune), the one image integration-image built, and a compose project that
 // carries the run, the attempt and legPart, so no other leg or run shares it.
 func featureLegProblems(name string, job featureJobSpec, legPart string) []string {
 	var problems []string
@@ -353,6 +386,16 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 	case !featureLimitInRange(*tm):
 		problems = append(problems, name+"'s timeout-minutes is "+*tm+
 			"; want 1.."+strconv.Itoa(featureJobLimit)+": the per-job ceiling, derived in featureJobLimit's comment")
+	}
+	problems = append(problems, featureRunsOnProblems(name, job.RunsOn)...)
+	// #2228: a hosted runner cannot reach the LAN CI registry, so the pull
+	// must skip it rather than spend its timeout on every leg.
+	for _, s := range job.Steps {
+		if strings.TrimSpace(s.Run) == lanPullRunFor(imageFamilies["it"]) && !strings.Contains(s.If, lanSelfHosted) {
+			problems = append(problems, name+"'s LAN CI registry pull runs under if: "+strconv.Quote(s.If)+
+				"; want it to carry "+lanSelfHosted+" (#2228): a GitHub-hosted leg cannot reach the LAN registry "+
+				"and would spend the pull's timeout before it loads the artifact")
+		}
 	}
 	var runs, conds []string
 	var downloaded bool
@@ -406,7 +449,7 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		if s.Env["IMAGE"] != featureLoadImage || s.Env["ID"] != featureLoadID {
 			problems = append(problems, name+"'s load step sets IMAGE "+strconv.Quote(s.Env["IMAGE"])+" and ID "+
 				strconv.Quote(s.Env["ID"])+"; want "+featureLoadImage+" and "+featureLoadID+
-				": every leg runs the one image docker-build built, checked by its ID")
+				": every leg runs the one image integration-image built, checked by its ID")
 		}
 	}
 	// The project the steps pass must be this leg's alone: legs of one run,
@@ -430,8 +473,8 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		problems = append(problems, name+" sets IT_IMAGE "+strconv.Quote(img)+
 			" at job level; want it set by the load step alone, which knows the image this leg loaded")
 	}
-	if !slices.Contains(job.Needs, "docker-build") {
-		problems = append(problems, name+" does not need docker-build: its IT_IMAGE output would be empty")
+	if !slices.Contains(job.Needs, "integration-image") {
+		problems = append(problems, name+" does not need integration-image: its IT_IMAGE output would be empty")
 	}
 	return problems
 }
@@ -590,6 +633,13 @@ func TestIntegrationFeatureCoverage_EveryFeatureInOneJob(t *testing.T) {
 	}
 	for _, p := range featureJobProblems(body, want) {
 		t.Error(p)
+	}
+	var wf featureWorkflow
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	if _, ok := wf.Jobs[featureStandaloneJob]; !ok {
+		t.Errorf("ci.yml has no %s job: the multi-protocol CLI suites do not run in CI", featureStandaloneJob)
 	}
 }
 
@@ -769,8 +819,9 @@ const featureJobFixture = `on:
 jobs:
   integration-features:
     name: Integration (${{ matrix.group }})
-    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.docker-build.outputs.it_image != ''
-    needs: [docker-build, preflight]
+    if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != ''
+    needs: [integration-image, preflight]
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
@@ -798,8 +849,8 @@ jobs:
           path: ${{ runner.temp }}/it-image
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
@@ -810,8 +861,9 @@ jobs:
         run: make docker-down-it IT_PROJECT="$IT_PROJECT"
   integration-cluster:
     name: Integration (cluster) [${{ matrix.group }}]
-    if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.docker-build.outputs.it_image != ''
-    needs: [docker-build, preflight]
+    if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != ''
+    needs: [integration-image, preflight]
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster-${{ matrix.group }}
@@ -837,8 +889,8 @@ jobs:
           path: ${{ runner.temp }}/it-image
       - name: Load the integration image (cluster)
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
@@ -952,8 +1004,8 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "tests made conditional", old: "      - name: Integration tests (${{ matrix.group }})\n", new: "      - name: Integration tests (${{ matrix.group }})\n        if: always()\n"},
 		{name: "project shared by every job", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}\n"},
 		{name: "a per-job image tag", old: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}\n", new: "      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}\n      IT_IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.group }}\n"},
-		{name: "a job-level IT_IMAGE", old: "matrix.features }}\n    strategy:", new: "matrix.features }}\n      IT_IMAGE: ${{ needs.docker-build.outputs.it_image }}\n    strategy:"},
-		{name: "docker-build not needed", old: "needs: [docker-build, preflight]", new: "needs: [preflight]"},
+		{name: "a job-level IT_IMAGE", old: "matrix.features }}\n    strategy:", new: "matrix.features }}\n      IT_IMAGE: ${{ needs.integration-image.outputs.it_image }}\n    strategy:"},
+		{name: "integration-image not needed", old: "needs: [integration-image, preflight]", new: "needs: [preflight]"},
 		{name: "no download", old: "      - name: Download the integration image\n        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0\n        with:\n          name: it-image\n          path: ${{ runner.temp }}/it-image\n", new: ""},
 		{name: "the toolchain artifact", old: "          name: it-image\n", new: "          name: toolchain-image\n"},
 		{name: "no load", old: "          [ \"$PULLED\" = true ] || scripts/ci-image.sh load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"\n", new: ""},
@@ -962,7 +1014,7 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "a load with no ID check", old: "load \"$RUNNER_TEMP/it-image\" \"$IMAGE\" \"$ID\"", new: "load \"$RUNNER_TEMP/it-image\" \"$IMAGE\""},
 		{name: "the retaggable tag handed on", old: "echo \"IT_IMAGE=$ID\"", new: "echo \"IT_IMAGE=$IMAGE\""},
 		{name: "loaded image not handed on", old: "          echo \"IT_IMAGE=$ID\" >> \"$GITHUB_ENV\"\n", new: ""},
-		{name: "a per-job image", old: "IMAGE: ${{ needs.docker-build.outputs.it_image }}", new: "IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.group }}"},
+		{name: "a per-job image", old: "IMAGE: ${{ needs.integration-image.outputs.it_image }}", new: "IMAGE: qrdb-ci-it:${{ github.run_id }}-${{ matrix.group }}"},
 		{name: "the toolchain image", old: "outputs.it_image }}", new: "outputs.toolchain_image }}"},
 		{name: "the toolchain ID", old: "outputs.it_id }}", new: "outputs.toolchain_id }}"},
 		{name: "load made conditional", old: "      - name: Load the integration image\n", new: "      - name: Load the integration image\n        if: ${{ env.CI_PUBLISH == 'true' }}\n"},
@@ -1011,6 +1063,24 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster ${{ matrix.group }})\n        if: always()\n", new: "      - name: Tear down (cluster ${{ matrix.group }})\n"},
 		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"clustering\""},
 		{name: "cluster job without the image", old: "          name: it-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)", new: "          name: toolchain-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)"},
+		// #2228: every Integration job runs GitHub-hosted, and a LAN pull
+		// skips a hosted runner.
+		{name: "features on the pool selection", old: "    runs-on: ubuntu-latest\n", new: "    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n",
+			text: []string{"integration-features has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\"; want ubuntu-latest (#2228)"}},
+		{name: "features with no runs-on", old: "    runs-on: ubuntu-latest\n", new: "",
+			text: []string{"integration-features has no runs-on; want ubuntu-latest"}},
+		{name: "features on a self-hosted list", old: "    runs-on: ubuntu-latest\n", new: "    runs-on: [self-hosted, linux, x64, bigdisk-docker]\n",
+			text: []string{"integration-features has a runs-on that is not one label"}},
+		{name: "cluster on the pool selection",
+			old:  "    runs-on: ubuntu-latest\n    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster",
+			new:  "    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster",
+			text: []string{"integration-cluster has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\""}},
+		{name: "standalone on the pool selection", old: "  integration-cluster:\n", new: "  integration-standalone:\n    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n  integration-cluster:\n",
+			text: []string{"integration-standalone has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\""}},
+		{name: "a LAN pull on a hosted leg", old: "      - name: Download the integration image\n",
+			new: "      - name: Pull the integration image from the LAN CI registry\n        id: pull_it\n        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\n        run: |\n          " +
+				strings.ReplaceAll(lanPullRunFor(imageFamilies["it"]), "\n", "\n          ") + "\n      - name: Download the integration image\n",
+			text: []string{"integration-features's LAN CI registry pull runs under if: \"${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\"; want it to carry runner.environment != 'github-hosted' (#2228)"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
