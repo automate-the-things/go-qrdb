@@ -62,7 +62,7 @@ permissions:
 
 env:
   # In lockstep with ci-template's GO_VERSION.
-  GO_VERSION: '1.27.4'   # CUSTOMIZE
+  GO_VERSION: '1.27.5'   # CUSTOMIZE
   FUZZ_TAGS: 'codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded'  # CUSTOMIZE
   RACE_TAGS: 'codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded'  # CUSTOMIZE
   RACE_PKGS: './pkg/... ./cmd/... ./test/buildgates/...'  # CUSTOMIZE

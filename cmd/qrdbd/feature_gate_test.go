@@ -293,6 +293,39 @@ func TestWithdrawFeatures_SuccessLogsNothing(t *testing.T) {
 	assert.Empty(t, logs.String())
 }
 
+// leaderlessCloser is a withdrawal whose delete never finds a leader: it
+// returns only when its context ends, as a settle does while every node of
+// the cluster is stopping.
+type leaderlessCloser struct{ closes int }
+
+func (c *leaderlessCloser) Close() error {
+	c.closes++
+	return errors.New("Close would wait out the whole settle budget")
+}
+
+func (c *leaderlessCloser) CloseContext(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestWithdrawFeatures_BoundedWithoutALeader: shutdown's withdrawal of the
+// feature advertisement gives up at shutdownWithdrawBudget when no leader can
+// commit it, logs that it failed, and lets the shutdown go on.
+func TestWithdrawFeatures_BoundedWithoutALeader(t *testing.T) {
+	logs := captureDefaultLog(t)
+	closer := &leaderlessCloser{}
+
+	began := time.Now()
+	withdrawFeatures(closer)
+	took := time.Since(began)
+
+	assert.Zero(t, closer.closes, "the bounded CloseContext is used, not Close")
+	assert.GreaterOrEqual(t, took, shutdownWithdrawBudget)
+	assert.Less(t, took, shutdownWithdrawBudget+5*time.Second)
+	assert.Contains(t, logs.String(), "feature advertisement withdrawal failed")
+	assert.Contains(t, logs.String(), context.DeadlineExceeded.Error())
+}
+
 // TestStartFeatureGate_BoundsEveryStartRead is the regression for a restarted
 // node that never served its API: the gate's activation read ran on the boot
 // context, which has no deadline, so a ReadIndex the leader dropped held the

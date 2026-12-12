@@ -1,0 +1,3 @@
+Added:
+
+- An in-process host seeds or reconciles a tenant's built-in roles without holding role permissions (#2262). `node.Node.BuiltInRoleSeeder()` (and `lifecycle.Node.BuiltInRoleSeeder()`) returns a seeder whose `ReconcileBuiltInRoles(ctx, tenantID)` creates every absent built-in role, re-permissions every drifted one, leaves custom roles untouched and writes nothing when the tenant already agrees, through the same store as first-boot seeding; each change is audited under `host:builtin-role-seeder`. The host names only the tenant: an empty or invalid tenant id, or a node not yet composed, is refused with `*lifecycle.HostRoleSeederError`. No network transport reaches it; the remote `ReconcileBuiltInRoles` still requires `roles:create` and security-officer rights.
