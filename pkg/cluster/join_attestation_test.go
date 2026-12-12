@@ -39,7 +39,7 @@ type joinGateFixture struct {
 func newJoinGateFixture(t *testing.T) *joinGateFixture {
 	t.Helper()
 	f := &joinGateFixture{now: time.Unix(1_800_000_000, 0), level: auth.AttestationLevelHardware}
-	f.gate = NewJoinAttestationGate(JoinAttestationConfig{
+	f.gate = mustJoinGate(t, JoinAttestationConfig{
 		Verifier: JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att JoinAttestation) (auth.VerifiedAttestation, error) {
 			f.seen = att.Nonce
 			if f.err != nil {
@@ -93,6 +93,28 @@ func requireJoinRefused(t *testing.T, err error, want JoinAttestationReason) {
 	}
 }
 
+func mustJoinGate(t *testing.T, cfg JoinAttestationConfig) *JoinAttestationGate {
+	t.Helper()
+	g, err := NewJoinAttestationGate(cfg)
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	return g
+}
+
+func TestJoinAttestation_UnknownMinLevelIsRefused(t *testing.T) {
+	for _, level := range []auth.AttestationLevel{"bogus", "Hardware"} {
+		if g, err := NewJoinAttestationGate(JoinAttestationConfig{MinLevel: level}); err == nil || g != nil {
+			t.Fatalf("NewJoinAttestationGate(MinLevel %q) = %v, %v; want an error", level, g, err)
+		}
+	}
+	for _, level := range []auth.AttestationLevel{"", auth.AttestationLevelSoftware, auth.AttestationLevelHardware} {
+		if _, err := NewJoinAttestationGate(JoinAttestationConfig{MinLevel: level}); err != nil {
+			t.Fatalf("NewJoinAttestationGate(MinLevel %q) = %v", level, err)
+		}
+	}
+}
+
 func TestJoinAttestation_FreshAttestationIsAdmitted(t *testing.T) {
 	f := newJoinGateFixture(t)
 	att := f.attest(t, 7, 4)
@@ -110,7 +132,7 @@ func TestJoinAttestation_MissingIsRefused(t *testing.T) {
 }
 
 func TestJoinAttestation_NoVerifierRefusesEveryJoin(t *testing.T) {
-	g := NewJoinAttestationGate(JoinAttestationConfig{})
+	g := mustJoinGate(t, JoinAttestationConfig{})
 	nonce, err := g.IssueNonce(7, 4)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +287,7 @@ func TestJoinAttestation_LevelBelowMinimumIsRefused(t *testing.T) {
 		requireJoinRefused(t, f.admit(7, 4, f.attest(t, 7, 4)), JoinAttestationUnverified)
 	}
 
-	g := NewJoinAttestationGate(JoinAttestationConfig{
+	g := mustJoinGate(t, JoinAttestationConfig{
 		MinLevel: auth.AttestationLevelHardware,
 		Verifier: JoinAttestationVerifierFunc(func(context.Context, uint64, JoinAttestation) (auth.VerifiedAttestation, error) {
 			return auth.VerifiedAttestation{Level: auth.AttestationLevelSoftware}, nil

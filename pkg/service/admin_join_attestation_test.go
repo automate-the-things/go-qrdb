@@ -140,7 +140,7 @@ func newJoinFixture(t *testing.T) *joinFixture {
 			t.Fatalf("StartShard(founder %d): %v", i+1, err)
 		}
 	}
-	f.gate = cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{
+	f.gate = mustJoinGate(t, cluster.JoinAttestationConfig{
 		Verifier: cluster.JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att cluster.JoinAttestation) (auth.VerifiedAttestation, error) {
 			if string(att.Evidence) != "quote:"+string(att.Nonce) {
 				return auth.VerifiedAttestation{}, errors.New("evidence does not cover the nonce")
@@ -233,6 +233,15 @@ func requireJoinReason(t *testing.T, err error, want cluster.JoinAttestationReas
 	if !errors.As(err, &je) || je.Reason != want {
 		t.Fatalf("join = %v; want *cluster.JoinAttestationError(%s)", err, want)
 	}
+}
+
+func mustJoinGate(t *testing.T, cfg cluster.JoinAttestationConfig) *cluster.JoinAttestationGate {
+	t.Helper()
+	g, err := cluster.NewJoinAttestationGate(cfg)
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	return g
 }
 
 // TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins: with the gate
@@ -380,7 +389,7 @@ func TestJoinAttestation_WithoutGateAttestedJoinIsUnavailable(t *testing.T) {
 func TestJoinAttestation_GateCoversEveryJoinPath(t *testing.T) {
 	ctx := context.Background()
 	gated := func() *AdminService {
-		svc, ok := NewAdminService(nil, WithJoinAttestation(cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{}))).(*AdminService)
+		svc, ok := NewAdminService(nil, WithJoinAttestation(mustJoinGate(t, cluster.JoinAttestationConfig{}))).(*AdminService)
 		if !ok {
 			t.Fatal("NewAdminService did not return an *AdminService")
 		}

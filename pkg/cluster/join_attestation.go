@@ -198,10 +198,15 @@ type JoinAttestationGate struct {
 	nonces map[joinNonceKey]joinNonce
 }
 
-// NewJoinAttestationGate returns a gate for cfg, filling its defaults.
-func NewJoinAttestationGate(cfg JoinAttestationConfig) *JoinAttestationGate {
+// NewJoinAttestationGate returns a gate for cfg, filling its defaults. It
+// refuses a MinLevel that is not a known attestation level, rather than
+// letting a misspelt level decide what a join must prove.
+func NewJoinAttestationGate(cfg JoinAttestationConfig) (*JoinAttestationGate, error) {
 	if cfg.MinLevel == "" {
 		cfg.MinLevel = auth.AttestationLevelSoftware
+	}
+	if !cfg.MinLevel.Valid() {
+		return nil, fmt.Errorf("cluster: join attestation: unknown minimum level %q", cfg.MinLevel)
 	}
 	if cfg.NonceTTL <= 0 {
 		cfg.NonceTTL = DefaultJoinNonceTTL
@@ -212,7 +217,7 @@ func NewJoinAttestationGate(cfg JoinAttestationConfig) *JoinAttestationGate {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}}
+	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}}, nil
 }
 
 // IssueNonce mints the one nonce replicaID may redeem to join shardID. While
@@ -258,8 +263,10 @@ func (g *JoinAttestationGate) sweepLocked(now time.Time) {
 }
 
 // Admit decides replicaID's join to shardID as the node identity at
-// raftAddr. att nil is a missing attestation. A presented nonce is consumed
-// whatever the outcome, so one nonce backs at most one attempt.
+// raftAddr. att nil is a missing attestation. The issued nonce is consumed
+// by any attempt that presents it, whatever the outcome, so one nonce backs
+// at most one attempt; an attempt that presents another nonce leaves the
+// issued one in place.
 func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, att *JoinAttestation) error {
 	refuse := func(r JoinAttestationReason, err error) error {
 		return &JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: r, Err: err}
