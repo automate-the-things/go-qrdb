@@ -1,0 +1,370 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package service
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
+	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
+)
+
+// joinNode is one host of the rejoin fixture: a data directory and the
+// address and certificate it serves Raft with, reopenable across closes.
+type joinNode struct {
+	dir      string
+	addr     string
+	caPEM    []byte
+	cert     *qrdbdharness.KeyPair
+	identity string
+	host     *quicraft.Host
+}
+
+func (n *joinNode) open(t *testing.T) *quicraft.Host {
+	t.Helper()
+	cfg := quicraftconfig.HostConfig{
+		WALDir:        filepath.Join(n.dir, "wal"),
+		NodeHostDir:   filepath.Join(n.dir, "nodehost"),
+		RaftAddress:   n.addr,
+		ListenAddress: n.addr,
+		DeploymentID:  1,
+	}
+	cfg.TransportConfig.MTLSConfig = &quicraftconfig.MTLSConfig{CACert: n.caPEM, Cert: n.cert.CertPEM, Key: n.cert.KeyPEM}
+	h, err := quicraft.NewHost(cfg, quicraft.WithoutEncryption())
+	if err != nil {
+		t.Fatalf("NewHost(%s): %v", n.addr, err)
+	}
+	n.host = h
+	t.Cleanup(func() { n.close() })
+	return h
+}
+
+func (n *joinNode) close() {
+	if n.host != nil {
+		_ = n.host.Close()
+		n.host = nil
+	}
+}
+
+type joinFixture struct {
+	nodes      []*joinNode
+	identities map[uint64]string
+	createFn   sm.CreateFunc
+	gate       *cluster.JoinAttestationGate
+	// reissue gives node i a new key and certificate from the CA: the
+	// fresh identity an ephemeral replica rejoins with.
+	reissue func(t *testing.T, n *joinNode)
+}
+
+// newJoinFixture starts a three-voter system group on nodes 1-3 and prepares
+// a fourth node, not yet a member, with a certificate from the same CA.
+func newJoinFixture(t *testing.T) *joinFixture {
+	t.Helper()
+	pki := t.TempDir()
+	ca, err := qrdbdharness.NewCA(pki)
+	if err != nil {
+		t.Fatalf("NewCA: %v", err)
+	}
+	caPEM, err := os.ReadFile(ca.CertPath)
+	if err != nil {
+		t.Fatalf("read CA: %v", err)
+	}
+	const total = 4
+	ports, err := qrdbdharness.ReserveUDPPorts(total)
+	if err != nil {
+		t.Fatalf("ReserveUDPPorts: %v", err)
+	}
+	createFn, err := statemachine.ResolveTyped("memory", "")
+	if err != nil {
+		t.Fatalf("ResolveTyped(memory): %v", err)
+	}
+	f := &joinFixture{identities: map[uint64]string{}, createFn: createFn}
+	issued := 0
+	f.reissue = func(t *testing.T, n *joinNode) {
+		t.Helper()
+		issued++
+		name := "node-" + strconv.Itoa(issued)
+		kp, err := ca.Issue(filepath.Join(pki, name), qrdbdharness.WithSubject(name, "raft"), qrdbdharness.WithServerAuth())
+		if err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		id, err := cluster.MemberIdentityFromPEM(kp.CertPEM)
+		if err != nil {
+			t.Fatalf("MemberIdentityFromPEM: %v", err)
+		}
+		n.cert, n.identity = kp, id
+	}
+	for i := range total {
+		n := &joinNode{dir: t.TempDir(), addr: "127.0.0.1:" + strconv.Itoa(ports[i]), caPEM: caPEM}
+		f.reissue(t, n)
+		f.nodes = append(f.nodes, n)
+	}
+	members := map[uint64]string{}
+	founders := map[uint64]string{}
+	for i := range 3 {
+		members[uint64(i+1)] = f.nodes[i].addr
+		founders[uint64(i+1)] = f.nodes[i].identity
+		f.identities[uint64(i+1)] = f.nodes[i].identity
+	}
+	for i := range 3 {
+		h := f.nodes[i].open(t)
+		if err := h.StartShard(members, false, createFn, quicraftconfig.Config{
+			ShardID: shard.ShardKV, ReplicaID: uint64(i + 1), MemberIdentities: founders,
+		}); err != nil {
+			t.Fatalf("StartShard(founder %d): %v", i+1, err)
+		}
+	}
+	f.gate = cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{
+		Verifier: cluster.JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att cluster.JoinAttestation) (auth.VerifiedAttestation, error) {
+			if string(att.Evidence) != "quote:"+string(att.Nonce) {
+				return auth.VerifiedAttestation{}, errors.New("evidence does not cover the nonce")
+			}
+			return auth.VerifiedAttestation{Level: auth.AttestationLevelHardware}, nil
+		}),
+	})
+	return f
+}
+
+// leader returns the founder that leads the group, with an AdminService and
+// a KVService over it, waiting for an election and a first write.
+func (f *joinFixture) leader(t *testing.T) (*quicraft.Host, *AdminService, KVServicer) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		for i := range 3 {
+			h := f.nodes[i].host
+			id, known, err := h.LeaderID(shard.ShardKV)
+			if err != nil || !known || id != uint64(i+1) {
+				continue
+			}
+			adapter := raftbackend.New(h)
+			admin, ok := NewAdminService(adapter, WithJoinAttestation(f.gate)).(*AdminService)
+			if !ok {
+				t.Fatal("NewAdminService did not return *AdminService")
+			}
+			kv := NewKVService(adapter, shard.ShardKV)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err = kv.Put(ctx, "ready", []byte("1"))
+			cancel()
+			if err == nil {
+				return h, admin, kv
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("no founder became a writable leader")
+	return nil, nil, nil
+}
+
+// attest has replicaID attest over a fresh nonce from admin.
+func (f *joinFixture) attest(t *testing.T, admin *AdminService, replicaID uint64) *cluster.JoinAttestation {
+	t.Helper()
+	nonce, err := admin.IssueJoinNonce(shard.ShardKV, replicaID)
+	if err != nil {
+		t.Fatalf("IssueJoinNonce(%d): %v", replicaID, err)
+	}
+	return &cluster.JoinAttestation{ReplicaID: replicaID, Nonce: nonce, IssuedAt: time.Now(), Evidence: []byte("quote:" + string(nonce))}
+}
+
+// waitSameState waits until h's state machine for the group hashes as the
+// leader's does, and returns that hash.
+func waitSameState(t *testing.T, leader, h *quicraft.Host) uint64 {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var lastLeader, lastLocal uint64
+	for time.Now().Before(deadline) {
+		lh, _, lok, lerr := leader.StateMachineHash(shard.ShardKV)
+		hh, _, hok, herr := h.StateMachineHash(shard.ShardKV)
+		if lerr == nil && herr == nil && lok && hok {
+			if lh == hh {
+				return hh
+			}
+			lastLeader, lastLocal = lh, hh
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("replica state hash %x never matched the leader's %x", lastLocal, lastLeader)
+	return 0
+}
+
+func isMember(t *testing.T, h *quicraft.Host, replicaID uint64) bool {
+	t.Helper()
+	m, err := h.SyncGetShardMembership(context.Background(), shard.ShardKV)
+	if err != nil {
+		t.Fatalf("SyncGetShardMembership: %v", err)
+	}
+	_, voter := m.Nodes[replicaID]
+	_, observer := m.Observers[replicaID]
+	return voter || observer
+}
+
+func requireJoinReason(t *testing.T, err error, want cluster.JoinAttestationReason) {
+	t.Helper()
+	var je *cluster.JoinAttestationError
+	if !errors.As(err, &je) || je.Reason != want {
+		t.Fatalf("join = %v; want *cluster.JoinAttestationError(%s)", err, want)
+	}
+}
+
+// TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins: with the gate
+// on, the leader refuses a join with no attestation, a stale one, and one
+// whose evidence does not cover the issued nonce, and none of them changes
+// the group's membership; a fresh attestation is admitted.
+func TestJoinAttestation_ClusterRefusesUnattestedAndStaleJoins(t *testing.T) {
+	f := newJoinFixture(t)
+	leader, admin, _ := f.leader(t)
+	ctx := context.Background()
+	joiner := f.nodes[3]
+
+	requireJoinReason(t, admin.AddMember(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity), cluster.JoinAttestationMissing)
+	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, nil), cluster.JoinAttestationMissing)
+
+	stale := f.attest(t, admin, 4)
+	stale.IssuedAt = time.Now().Add(-time.Hour)
+	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, stale), cluster.JoinAttestationStale)
+
+	forged := f.attest(t, admin, 4)
+	forged.Evidence = []byte("quote:replayed")
+	requireJoinReason(t, admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, forged), cluster.JoinAttestationUnverified)
+
+	if isMember(t, leader, 4) {
+		t.Fatal("a refused join changed the group's membership")
+	}
+
+	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4)); err != nil {
+		t.Fatalf("AddMemberAttested(fresh) = %v", err)
+	}
+	if !isMember(t, leader, 4) {
+		t.Fatal("an admitted join is not in the group's membership")
+	}
+}
+
+// TestRejoin_RolledBackDataDirTakesTheGroupsState: a replica that acknowledged
+// writes has its data directory replaced by an older copy. It rejoins under a
+// new replica ID with a fresh attestation, discarding its disk, and ends with
+// the group's latest state, not the copy's.
+func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
+	f := newJoinFixture(t)
+	leader, admin, kv := f.leader(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	joiner := f.nodes[3]
+
+	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 4, joiner.addr, joiner.identity, f.attest(t, admin, 4)); err != nil {
+		t.Fatalf("AddMemberAttested(4) = %v", err)
+	}
+	h := joiner.open(t)
+	if err := h.StartShard(nil, true, f.createFn, quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 4, MemberIdentities: f.identities}); err != nil {
+		t.Fatalf("StartShard(join 4): %v", err)
+	}
+	if err := kv.Put(ctx, "k", []byte("v1")); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	oldHash := waitSameState(t, leader, h)
+
+	// Take the copy the directory will be rolled back to.
+	joiner.close()
+	backup := filepath.Join(t.TempDir(), "backup")
+	if err := os.CopyFS(backup, os.DirFS(joiner.dir)); err != nil {
+		t.Fatalf("copy data dir: %v", err)
+	}
+
+	// The replica comes back on its own disk and acknowledges newer writes.
+	h = joiner.open(t)
+	current := map[uint64]string{4: joiner.addr}
+	for i := range 3 {
+		current[uint64(i+1)] = f.nodes[i].addr
+	}
+	if err := h.StartShard(current, false, f.createFn, quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 4, MemberIdentities: f.identities}); err != nil {
+		t.Fatalf("StartShard(restart 4): %v", err)
+	}
+	if err := kv.Put(ctx, "k", []byte("v2")); err != nil {
+		t.Fatalf("Put v2: %v", err)
+	}
+	if err := kv.Put(ctx, "k2", []byte("after")); err != nil {
+		t.Fatalf("Put k2: %v", err)
+	}
+	newHash := waitSameState(t, leader, h)
+	if newHash == oldHash {
+		t.Fatal("the newer writes did not change the state hash; the test proves nothing")
+	}
+
+	// Roll the data directory back to the older copy.
+	joiner.close()
+	if err := os.RemoveAll(joiner.dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backup, joiner.dir); err != nil {
+		t.Fatal(err)
+	}
+
+	// The leader retires the old replica ID, which bans its identity, and
+	// admits a new replica ID under the fresh identity the rejoining replica
+	// attests with.
+	if err := admin.RemoveMember(ctx, shard.ShardKV, 4); err != nil {
+		t.Fatalf("RemoveMember(4) = %v", err)
+	}
+	f.reissue(t, joiner)
+	if err := admin.AddMemberAttested(ctx, shard.ShardKV, 5, joiner.addr, joiner.identity, f.attest(t, admin, 5)); err != nil {
+		t.Fatalf("AddMemberAttested(5) = %v", err)
+	}
+
+	h = joiner.open(t)
+	cfg := quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 5, MemberIdentities: f.identities}
+	if err := cluster.RejoinFromGroup(ctx, h, []uint64{4}, f.createFn, cfg); err != nil {
+		t.Fatalf("RejoinFromGroup = %v", err)
+	}
+	if got := waitSameState(t, leader, h); got == oldHash {
+		t.Fatal("the rejoined replica serves its rolled-back disk's state")
+	}
+
+	// The discarded replica ID cannot be started again on this host.
+	if err := h.StartShard(current, false, f.createFn, quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 4, MemberIdentities: f.identities}); err == nil {
+		t.Fatal("the discarded replica ID 4 started again")
+	}
+}
+
+// TestRejoin_RefusesTheDiscardedReplicaID: a rejoin under the ID it discards
+// is refused before the host is touched.
+func TestRejoin_RefusesTheDiscardedReplicaID(t *testing.T) {
+	err := cluster.RejoinFromGroup(context.Background(), nil, []uint64{4}, nil, quicraftconfig.Config{ShardID: 1, ReplicaID: 4})
+	if !errors.Is(err, cluster.ErrRejoinSameReplicaID) {
+		t.Fatalf("RejoinFromGroup(same id) = %v; want ErrRejoinSameReplicaID", err)
+	}
+}
+
+// TestJoinAttestation_WithoutGateAttestedJoinIsUnavailable: an AdminService
+// with no gate cannot check an attestation, so it refuses the attested join
+// and the nonce rather than admitting unchecked.
+func TestJoinAttestation_WithoutGateAttestedJoinIsUnavailable(t *testing.T) {
+	s := &AdminService{}
+	_, err := s.IssueJoinNonce(1, 2)
+	requireJoinReason(t, err, cluster.JoinAttestationUnavailable)
+	requireJoinReason(t, s.AddMemberAttested(context.Background(), 1, 2, "a", "", &cluster.JoinAttestation{}), cluster.JoinAttestationUnavailable)
+}
