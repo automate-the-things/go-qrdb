@@ -477,8 +477,9 @@ go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to
 TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 
 .PHONY: test
-test: test-clusterproof test-upgrade-probe
+test: test-clusterproof
 	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(UPGRADE_PROBE_RUN)
 
 # Unit legs: CI splits the unit suites into parallel legs by measured wall time; `rest` and `sdk` take every package no leg names.
 unit-skip = $(subst $(space),|,$(strip $(foreach l,$(1),$(UNIT_RUN_$(l)))))
@@ -648,11 +649,16 @@ test-clusterproof:
 	cd test/clusterproof && $(GOTEST) -tags "$(MIN_TAGS),clusterproof" ./...
 
 # Unit tests of the synthetic N+1 release behind the test-only qrdb_upgrade_probe tag (docs/rolling-upgrades/engineering.md).
-UPGRADE_PROBE_PKGS := ./pkg/service/ ./pkg/store/ ./pkg/cluster/featuregate/ ./pkg/api/quic/wire/
+UPGRADE_PROBE_PKGS := ./pkg/service ./pkg/store ./pkg/cluster/featuregate ./pkg/api/quic/wire
+# With GO_TEST_PKGS set, the probe runs only the probe packages it names, and nothing when it names none.
+UPGRADE_PROBE_SCOPED_PKGS = $(call go-scope-in,$(UPGRADE_PROBE_PKGS),$(patsubst %/,%,$(GO_SCOPE_ROOT)))
+UPGRADE_PROBE_GOTEST = $(GOTEST) -tags "$(strip $(BUILD_TAGS)) qrdb_upgrade_probe"
+# UPGRADE_PROBE_RUN is the probe's recipe line; test runs it after its own run.
+UPGRADE_PROBE_RUN = $(if $(strip $(GO_TEST_PKGS)),$(if $(UPGRADE_PROBE_SCOPED_PKGS),$(UPGRADE_PROBE_GOTEST) $(UPGRADE_PROBE_SCOPED_PKGS),$(call go-scope-none,test-upgrade-probe)),$(UPGRADE_PROBE_GOTEST) $(UPGRADE_PROBE_PKGS))
 
 .PHONY: test-upgrade-probe
 test-upgrade-probe:
-	$(GOTEST) -tags "$(strip $(BUILD_TAGS)) qrdb_upgrade_probe" $(UPGRADE_PROBE_PKGS)
+	$(UPGRADE_PROBE_RUN)
 
 # The vanguard blocker probe; run it at every vanguard release (docs/api-server/architecture.md).
 .PHONY: check-vanguard-probe
