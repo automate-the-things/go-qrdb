@@ -75,7 +75,8 @@ def gate_step(text):
     # CUSTOMIZE (go-qrdb): the gate step reads each needs.<job>.result through
     # an env var RESULT_<JOB> (test/buildgates ci_tiers_test), not inline in
     # its script; the script under test exports them first, so the cases below
-    # set and read them as the template's inline expressions.
+    # set and read them as the template's inline expressions. Job names may
+    # carry digits (test-e2e-desktop: RESULT_TEST_E2E_DESKTOP).
     pre = "".join(f"export {v}='{e}'\n" for v, e in
                   re.findall(r"\n          (RESULT_[A-Z0-9_]+): (\$\{\{ needs\.[a-z0-9-]+\.result \}\})", "\n" + s.group(1)))
     return pre + "\n".join(line[10:] for line in s.group(2).splitlines())

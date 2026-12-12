@@ -236,6 +236,8 @@ RUN --mount=type=secret,id=devcache_apt \
     libasound2 \
     libatspi2.0-0 \
     libxshmfence1 \
+    xvfb \
+    xauth \
     && rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/01devcache
 
@@ -295,6 +297,26 @@ RUN for i in 1 2 3; do \
     done; \
     echo "tool install failed after 3 attempts"; exit 1
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+
+# The wails CLI runs the desktop e2e tier (`make _test-e2e-desktop`: wails dev
+# under xvfb-run). Its version is the wails module go.mod requires, so the CLI
+# and the app's runtime agree; it builds in its own module with XTOOLS_VERSION,
+# as gosec does, because wails' own go.mod pins an x/tools older than the Go
+# toolchain this image ships.
+ARG WAILS_VERSION=v2.17.1
+RUN set -eu; \
+    [ -n "${WAILS_VERSION:-}" ] || { echo "ERROR: WAILS_VERSION is empty" >&2; exit 1; }; \
+    for i in 1 2 3; do \
+        ( d="$(mktemp -d)" && cd "$d" && \
+          go mod init wails-build && \
+          go get "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" && \
+          go build -o /usr/local/bin/wails github.com/wailsapp/wails/v2/cmd/wails && \
+          cd / && rm -rf "$d" ) && \
+        wails version && \
+        exit 0; \
+        echo "wails install attempt $i failed; retrying"; sleep 10; \
+    done; \
+    echo "wails install failed after 3 attempts"; exit 1
 
 # Every scanner `make security` runs must be present at its pinned version.
 COPY scripts/require-tool.sh /usr/local/bin/require-tool.sh
