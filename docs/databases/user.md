@@ -65,9 +65,11 @@ server's own settings decide that. Vector data from every database on a node
 goes to one node-local store. The design below fixes both. An `objstore`
 database keeps its store in the node's object-storage bucket
 ([../storage-engines/user.md](../storage-engines/user.md)), the node's one
-object-storage provider. Any isolated tenant, the system tenant included, may
-create one, except a volume- or raft-isolated tenant, whose databases are all
-served from the tenant's own store.
+object-storage provider, unless its node-config entry carries an `objstore`
+block naming a provider of its own
+([../storage-engines/cli.md](../storage-engines/cli.md)). Any isolated tenant,
+the system tenant included, may create one, except a volume- or raft-isolated
+tenant, whose databases are all served from the tenant's own store.
 
 ### Coming change: every database is multi-model
 

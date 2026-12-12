@@ -550,11 +550,24 @@ var databaseRules = []rule{
 	// rather than serve the tenant from the shared store.
 	as(&service.IsolationBackendUnavailableError{}, Unavailable),
 	as(&database.AlreadyExistsError{}, AlreadyExists),
+	// The object-storage namespace is claimed by another database: the
+	// bucket is taken, as a name is; retried once the holder is dropped.
+	as(&database.NamespaceClaimedError{}, AlreadyExists),
+	// No namespace to claim: the node has no namespacer wired, or the
+	// settings name none. Not retryable as sent.
+	as(&database.NamespaceClaimUnknownError{}, FailedPrecondition),
 	as(&database.NotFoundError{}, NotFound),
 	as(&database.AmbiguousNameError{}, FailedPrecondition),
 	as(&database.InvalidNameError{}, InvalidArgument),
 	as(&database.ReservedNameError{}, InvalidArgument),
 	as(&database.InvalidBackendError{}, InvalidArgument),
+	// An object-storage database asked of a seal-enabled node: this node's
+	// configuration refuses the backend for as long as it is seal-enabled,
+	// which the caller cannot change -- not a fault of the server.
+	as(&database.SealedNodeBackendError{}, FailedPrecondition),
+	// A database on a single-writer backend (objstore) that this node is not
+	// the writer for: a deployment precondition, not a server fault.
+	as(&database.SingleWriterBackendError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as
@@ -562,8 +575,10 @@ var databaseRules = []rule{
 	// caller can restore.
 	as(&database.SharedStoreBarrierUnsupportedError{}, Unprocessable),
 	as(&database.BarrierOffDataPathError{}, Unprocessable),
-	// A backend the tenant's isolation cannot hold: the request's choice
-	// against the tenant's configuration, not a fault.
+	// A backend the tenant's isolation cannot hold (OD-7: an objstore or
+	// file backend names its data outside a volume- or raft-isolated
+	// tenant's root): the request's choice against the tenant's
+	// configuration, refused on its content, not a fault.
 	as(&database.BackendIsolationConflictError{}, Unprocessable),
 	// A backend "objstore" database on a node with no object storage
 	// opener: the node's configuration, not the request, must change.

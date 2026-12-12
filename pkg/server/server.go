@@ -1810,6 +1810,7 @@ func (s *Server) wireStoreResolver() {
 	resolver := &storeResolver{
 		tenantSvc:    s.opts.tenantSvc,
 		systemTenant: tenantid.System,
+		objstore:     catalogObjstoreLookup(s.opts.dbManager),
 	}
 	if s.opts.tenantHosts != nil {
 		resolver.hosts = s.opts.tenantHosts
@@ -1819,6 +1820,29 @@ func (s *Server) wireStoreResolver() {
 		resolver.barrier = s.opts.raftBackend
 	}
 	s.opts.keyspaceReclaim.SetStoreResolver(resolver)
+}
+
+// catalogObjstoreLookup answers storeResolver.objstore from mgr's catalog
+// record of the database, not from the databases open on this node: create
+// unfences before the database is opened, and a drop can fence a database
+// this node never opened. A database the catalog does not record is not
+// objstore. Nil without a manager.
+func catalogObjstoreLookup(mgr *database.Manager) func(ctx context.Context, tenantID, db string) (bool, error) {
+	if mgr == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID, db string) (bool, error) {
+		records, err := mgr.TenantRecords(ctx, tenantID)
+		if err != nil {
+			return false, err
+		}
+		for _, meta := range records {
+			if meta.Name == db {
+				return meta.Backend == database.BackendObjstore, nil
+			}
+		}
+		return false, nil
+	}
 }
 
 // ErrAuthFactorTenantRoutingRequired is returned by Start when a caller

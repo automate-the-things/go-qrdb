@@ -16,13 +16,20 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/util/fsync"
 )
 
 // ---------------------------------------------------------------------------
@@ -105,12 +112,100 @@ func (m *Manager) ClaimShardID(ctx context.Context) (uint64, error) {
 
 // recordDrop remembers that tenantID's database name was dropped on this node.
 func (m *Manager) recordDrop(tenantID, name string) error {
-	path := m.dropEntry(tenantID, name)
+	return publishLedgerFile(filepath.Join(m.dataDir, droppedDir), m.dropEntry(tenantID, name), nil)
+}
+
+// syncLedgerDir makes a ledger directory's entries durable; a test replaces
+// it to fail one sync.
+var syncLedgerDir = fsync.Dir
+
+// publishLedgerFile durably publishes a ledger entry at path, under the
+// ledger directory root: it creates the missing directories, fsyncs the
+// parent of every directory from root down to the entry's -- present or
+// not, so a retry or a concurrent publication makes the whole chain durable
+// even when an earlier one created it and failed before its syncs -- writes
+// the file atomically and then fsyncs the entry's directory, so an entry
+// reported recorded survives a crash. writeFileAtomic's own directory sync
+// is best-effort; a ledger entry's is not, and a failure is returned.
+func publishLedgerFile(root, path string, data []byte) error {
+	root = filepath.Clean(root)
 	dir := filepath.Dir(path)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return &MetaWriteError{Path: dir, Err: errors.New("ledger entry is outside its ledger root " + root)}
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return &MetaWriteError{Path: dir, Err: err}
 	}
-	return writeFileAtomic(dir, filepath.Base(path), nil)
+	// Every directory from the ledger root down to the entry's, outermost
+	// first. Each one's parent is synced on every call, not only when this
+	// call made it: a directory present now may be one an earlier or a
+	// concurrent publication made and failed to make durable.
+	chain := []string{root}
+	if rel != "." {
+		d := root
+		for _, elem := range strings.Split(rel, string(filepath.Separator)) {
+			d = filepath.Join(d, elem)
+			chain = append(chain, d)
+		}
+	}
+	for _, d := range chain {
+		parent := filepath.Dir(d)
+		if err := syncLedgerDir(parent); err != nil {
+			return &MetaWriteError{Path: parent, Err: err}
+		}
+	}
+	if err := writeFileAtomic(dir, filepath.Base(path), data); err != nil {
+		return err
+	}
+	if err := syncLedgerDir(dir); err != nil {
+		return &MetaWriteError{Path: dir, Err: err}
+	}
+	return nil
+}
+
+// DatabaseScopedPath is the directory under root that belongs to the
+// database tenantID/name alone, spelled as the manager spells every
+// per-database directory (a system-tenant database directly under root, a
+// tenant's under its hashed tenant directory). The local object-storage
+// provider roots each database here (objstoredb), so no two databases share
+// or reclaim one root.
+func DatabaseScopedPath(root, tenantID, name string) string {
+	return tenantScopedPath(root, tenantID, name)
+}
+
+// objstoreJournalSuffix names a local provider's sibling journal tree: the
+// objstore engine keeps a walked root's commit journal at root + ".journal"
+// (pkg/storage/objstore journalTreeSuffix).
+const objstoreJournalSuffix = ".journal"
+
+// objstoreLocalRoots returns the filesystem trees a local-provider objstore
+// database's store occupies: its database-scoped data root and the sibling
+// journal tree. Any other provider, or a local provider without a path,
+// occupies none on this node.
+func objstoreLocalRoots(oc *DatabaseObjstoreConfig, tenantID, name string) []string {
+	if oc == nil || oc.Provider != "local" || oc.Settings["path"] == "" {
+		return nil
+	}
+	root := filepath.Clean(DatabaseScopedPath(oc.Settings["path"], tenantID, name))
+	return []string{root, root + objstoreJournalSuffix}
+}
+
+// validateObjstoreRoots runs validateDataDir over the trees a local-provider
+// objstore database's store occupies. objstoredb derives them from the
+// provider path, so cfg.DataDir does not name them, and a tree placed inside
+// another database's directory would be deleted with that database's drop.
+func (m *Manager) validateObjstoreRoots(tenantID, name string, oc *DatabaseObjstoreConfig) error {
+	for _, root := range objstoreLocalRoots(oc, tenantID, name) {
+		// A root that does not resolve (a path component is a file, the
+		// provider is down) holds no tree to collide with; the provider's
+		// open reports it, and the record stays droppable.
+		var invalid *InvalidDataDirError
+		if err := m.validateDataDir(tenantID, name, root); err != nil && !errors.As(err, &invalid) {
+			return err
+		}
+	}
+	return nil
 }
 
 // WasDropped reports whether tenantID's database name was dropped on this
@@ -151,11 +246,280 @@ func (m *Manager) dropEntry(tenantID, name string) string {
 	return tenantScopedPath(filepath.Join(m.dataDir, droppedDir), tenantID, name)
 }
 
+// releasingDir holds one file per object-storage database this node dropped
+// whose provider namespace it has not yet released: a directory at the
+// database's (tenant, name) path (tenantScopedPath) holding one file per
+// dropped incarnation (releaseEntryFile). A drop records the entry before
+// its catalog delete and forgets it once the namespace is released (drop,
+// steps 4 and 6), so a release that failed, or never ran because the node
+// stopped between the two, is retried (retryNamespaceReleases).
+const releasingDir = "releasing"
+
+// releaseEntry is a releasingDir file: what reopening a dropped database's
+// namespace as its owner needs. Objstore carries the credential file paths,
+// never their contents (DatabaseObjstoreConfig).
+type releaseEntry struct {
+	Backend  BackendType             `json:"backend"`
+	TenantID string                  `json:"tenant_id,omitempty"`
+	Name     string                  `json:"name"`
+	Objstore *DatabaseObjstoreConfig `json:"objstore,omitempty"`
+	// Incarnation is the dropped database's incarnation (Database.Incarnation):
+	// the ledger keeps one entry per incarnation, so a name dropped,
+	// re-created and dropped again keeps every namespace it must release.
+	Incarnation string `json:"incarnation,omitempty"`
+
+	// file is the entry's file name in its name's directory
+	// (releaseEntryFile), set when the entry is read back.
+	file string
+}
+
+// config is the DatabaseConfig the entry's namespace reopens under: as the
+// dropped incarnation, so a namespace a successor owns is refused, not
+// reclaimed (releaseDatabaseNamespace).
+func (e releaseEntry) config() DatabaseConfig {
+	return DatabaseConfig{TenantID: e.TenantID, Name: e.Name, Backend: e.Backend, Objstore: e.Objstore, Incarnation: e.Incarnation}
+}
+
+// recordRelease durably records that cfg's namespace awaits its release.
+func (m *Manager) recordRelease(key dbKey, cfg DatabaseConfig, incarnation string) (string, error) {
+	file, err := releaseEntryFile(incarnation)
+	if err != nil {
+		return "", err
+	}
+	// The configuration's own tenant and name, not the key's: the namespace
+	// owner is spelled from the configuration (objstoredb).
+	data, err := json.Marshal(releaseEntry{Backend: cfg.Backend, TenantID: cfg.TenantID, Name: cfg.Name, Objstore: cfg.Objstore, Incarnation: incarnation})
+	if err != nil {
+		return "", err
+	}
+	if err := publishLedgerFile(filepath.Join(m.dataDir, releasingDir), m.releaseEntryPath(key.tenant, key.name, file), data); err != nil {
+		return "", err
+	}
+	return file, nil
+}
+
+// forgetRelease removes the release entry of tenantID's database name; an
+// absent entry is not an error.
+func (m *Manager) forgetRelease(tenantID, name, file string) error {
+	if file == "" {
+		// No entry was recorded (a database that is not object storage).
+		return nil
+	}
+	path := m.releaseEntryPath(tenantID, name, file)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return &MetaWriteError{Path: path, Err: err}
+	}
+	// The name's directory goes with its last entry; another incarnation's
+	// entry keeps it (ENOTEMPTY), which is not an error.
+	_ = os.Remove(filepath.Dir(path))
+	return nil
+}
+
+// releaseEntries returns every release entry this node holds. A file that
+// does not parse is skipped and logged, never fatal.
+func (m *Manager) releaseEntries() ([]releaseEntry, error) {
+	root := filepath.Join(m.dataDir, releasingDir)
+	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	fsys := os.DirFS(root)
+	var entries []releaseEntry
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return &MetaReadError{Path: filepath.Join(root, path), Err: err}
+		}
+		// writeFileAtomic's temporary files start with a dot.
+		if d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return &MetaReadError{Path: filepath.Join(root, path), Err: err}
+		}
+		var entry releaseEntry
+		if err := json.Unmarshal(data, &entry); err != nil || !m.validReleaseEntry(entry, filepath.Join(root, path), d.Name()) {
+			m.logger.Warn("skipping an unreadable object-storage namespace release entry", slog.String("path", filepath.Join(root, path)))
+			return nil
+		}
+		entry.file = d.Name()
+		entries = append(entries, entry)
+		return nil
+	})
+	return entries, err
+}
+
+// validReleaseEntry reports whether entry, read from path (file name file),
+// is a release entry recordRelease wrote: an object-storage entry whose
+// file sits at the canonical path its own tenant, name and incarnation
+// spell. Any other file under releasingDir is not a cleanup instruction
+// (Codex round 36 P1 #8): retrying it would release a namespace no drop
+// recorded, and forgetting it would remove a file the entry does not name.
+func (m *Manager) validReleaseEntry(entry releaseEntry, path, file string) bool {
+	if entry.Name == "" || entry.Backend != BackendObjstore || entry.Objstore == nil {
+		return false
+	}
+	if entry.Incarnation == "" {
+		token := strings.TrimPrefix(file, "-")
+		if token == file || token == "" {
+			return false
+		}
+		for _, c := range token {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	} else if want, err := releaseEntryFile(entry.Incarnation); err != nil || want != file {
+		return false
+	}
+	return filepath.Clean(path) == m.releaseEntryPath(tenantid.Normalize(entry.TenantID), entry.Name, file)
+}
+
+// releaseEntryPath is where tenantID's database name has its release entry.
+func (m *Manager) releaseEntryPath(tenantID, name, file string) string {
+	return filepath.Join(tenantScopedPath(filepath.Join(m.dataDir, releasingDir), tenantID, name), file)
+}
+
+// releaseEntryFile names a drop's release entry inside its name's directory,
+// so the ledger keeps one entry per dropped database incarnation and a name
+// dropped, re-created and dropped again keeps every namespace it must
+// release. An incarnation is NewIncarnation's lowercase hex, a single safe
+// path element, and names its entry (a retried drop of the same incarnation
+// rewrites it); any other value is named by its hex SHA-256. A database
+// without one -- a provisioned database -- shares the empty incarnation with every re-creation of its name,
+// so each of its drops gets a fresh token instead, prefixed "-" so it can
+// never equal an incarnation's name.
+func releaseEntryFile(incarnation string) (string, error) {
+	if incarnation == "" {
+		token, err := NewIncarnation()
+		if err != nil {
+			return "", err
+		}
+		return "-" + token, nil
+	}
+	for _, c := range incarnation {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			sum := sha256.Sum256([]byte(incarnation))
+			return "sha256-" + hex.EncodeToString(sum[:]), nil
+		}
+	}
+	return incarnation, nil
+}
+
+// retryNamespaceReleases releases the namespace of every release entry this
+// node holds whose database is gone from the catalog, and forgets each one
+// released. It never fails: a release that fails again keeps its entry for
+// the next retry and is logged. An entry whose name a drop is still working
+// on here, or whose catalog record still carries the drop's fence, is left
+// to that drop. An entry whose name has a live record again was re-created:
+// when that database holds the entry's namespace the entry is forgotten (a
+// release would be refused anyway: the owner names the incarnation); when it provably holds another one
+// (ObjectStorageNamespacer) the old namespace is released; when that cannot
+// be told the entry is kept and logged. Each entry is handled under its name's claim,
+// so no create or open of the name runs meanwhile.
+func (m *Manager) retryNamespaceReleases(ctx context.Context) {
+	cat, err := m.catalog("retry object-storage namespace releases")
+	if err != nil {
+		return
+	}
+	entries, err := m.releaseEntries()
+	if err != nil {
+		m.logger.Warn("failed to read the object-storage namespace release entries", slog.String("error", err.Error()))
+		return
+	}
+	for _, entry := range entries {
+		m.retryNamespaceRelease(ctx, cat, entry)
+	}
+}
+
+// retryNamespaceRelease handles one release entry (retryNamespaceReleases).
+func (m *Manager) retryNamespaceRelease(ctx context.Context, cat Catalog, entry releaseEntry) {
+	key := keyFor(entry.TenantID, entry.Name)
+	if _, dropping := m.dropping.Load(key); dropping {
+		return
+	}
+	unclaim, claimed := m.tryClaim(key)
+	if !claimed {
+		return
+	}
+	defer unclaim()
+	warn := func(msg string, err error) {
+		m.logger.Warn(msg, slog.String("tenant", entry.TenantID), slog.String("name", entry.Name), slog.String("error", err.Error()))
+	}
+	meta, err := cat.Get(ctx, entry.TenantID, entry.Name)
+	if err == nil {
+		if meta.Incarnation == entry.Incarnation {
+			// The record is the entry's own incarnation: either the drop
+			// that recorded the entry is still under way, or a failed
+			// create recorded it and could not remove its own record
+			// (CatalogOrphanError). Neither is a re-created name; the entry
+			// is kept, and the record's drop releases the namespace and
+			// forgets it.
+			if !meta.Dropping {
+				m.logger.Info("object-storage namespace release kept while its own record is live",
+					slog.String("tenant", entry.TenantID), slog.String("name", entry.Name))
+			}
+			return
+		}
+		// The name was re-created. The successor's open is refused while
+		// the owner marker names the dropped incarnation, and an owned open
+		// never adopts data no owner recorded, so the successor holds no
+		// record of the namespace until the release is done: the release
+		// reclaims the dropped incarnation's namespace whole, and is done
+		// at once when the marker is gone or names the successor.
+	} else {
+		var notFound *NotFoundError
+		if !errors.As(err, &notFound) {
+			warn("object-storage namespace release not retried", err)
+			return
+		}
+	}
+	if err := m.releaseDatabaseNamespace(key, entry.config()); err != nil {
+		warn("object-storage namespace release retry failed", err)
+		return
+	}
+	if err := m.releaseNamespaceClaim(ctx, cat, entry.config()); err != nil {
+		warn("object-storage namespace claim release retry failed", err)
+		return
+	}
+	if err := m.forgetRelease(key.tenant, key.name, entry.file); err != nil {
+		warn("failed to forget a released object-storage namespace", err)
+		return
+	}
+	m.logger.Info("object-storage namespace of a dropped database released",
+		slog.String("tenant", entry.TenantID), slog.String("name", entry.Name))
+}
+
+// sameObjectStorageNamespace reports whether the live configuration holds
+// the dropped one's provider namespace. A live database that is not object
+// storage holds no namespace, so it is another one. An error -- no
+// namespacer wired, a root that no longer resolves -- means it cannot be
+// told.
+func (m *Manager) sameObjectStorageNamespace(dropped, live DatabaseConfig) (bool, error) {
+	droppedKey, err := objectStorageNamespace(m.factory, dropped)
+	if err != nil {
+		return false, err
+	}
+	if live.Backend != BackendObjstore || live.Objstore == nil {
+		return false, nil
+	}
+	liveKey, err := objectStorageNamespace(m.factory, live)
+	if err != nil {
+		return false, err
+	}
+	return droppedKey == liveKey, nil
+}
+
 // createUndo removes what a failed Create made, and nothing it did not.
 type createUndo struct {
 	m        *Manager
+	key      dbKey
 	tenantID string
 	name     string
+
+	// cfg is the configuration the data backend opened under, as the new
+	// incarnation: a claim give-back that fails records its release for
+	// it (recordRelease).
+	cfg DatabaseConfig
 
 	// dirs are the directories this Create asked for and made itself, in the
 	// order it made them (see mkdirAll).
@@ -178,6 +542,20 @@ type createUndo struct {
 	// incarnation is the incarnation of the record this Create made: the
 	// undo removes that record and no other.
 	incarnation string
+
+	// unrecorded is a namespace claim release this Create could neither
+	// make nor record (unrecordedRelease): run keeps the catalog record.
+	unrecorded error
+
+	// nsClaim is the object-storage namespace claim this Create took in
+	// the catalog, or nil. run gives it back unless a provider release is
+	// left pending (releasePending): the release that completes it, a drop
+	// or retryNamespaceReleases, gives the claim back then.
+	nsClaim *NamespaceClaim
+
+	// releasePending reports a provider namespace release this Create
+	// could not make and left to the ledger.
+	releasePending bool
 }
 
 // mkdirAll creates path and remembers it when this call's own os.Mkdir made
@@ -213,8 +591,45 @@ func (u *createUndo) mkdirAll(path string) error {
 // directories are kept for the drop that removes the record, as
 // settleCatalog keeps them, and run returns *CatalogOrphanError wrapping
 // cause.
+// recordClaimRelease records the release a failed claim give-back (undoErr)
+// could not make, for the incarnation this create opened as. A release
+// that cannot be recorded leaves the catalog record as its only durable
+// trace (unrecordedRelease).
+func (u *createUndo) recordClaimRelease(undoErr error) {
+	if _, err := u.m.recordRelease(u.key, u.cfg, u.cfg.Incarnation); err != nil {
+		u.unrecordedRelease(undoErr, err)
+	}
+}
+
+// unrecordedRelease notes a namespace claim this create could neither give
+// back (undoErr) nor record for a retry (ledgerErr). The owner marker still
+// reserves the namespace for this incarnation, so run keeps the catalog
+// record -- the one durable record naming it, released by its drop -- and
+// returns the cleanup failure rather than forgetting the incarnation.
+func (u *createUndo) unrecordedRelease(undoErr, ledgerErr error) {
+	u.m.logger.Warn("failed to record the namespace release of a failed create; its record is kept",
+		slog.String("name", u.name), slog.Any("undo_error", undoErr), slog.Any("error", ledgerErr))
+	u.unrecorded = errors.Join(u.unrecorded, undoErr, ledgerErr)
+}
+
 func (u *createUndo) run(ctx context.Context, cause error) error {
 	for i := len(u.backends) - 1; i >= 0; i-- {
+		// A backend whose open claimed its provider namespace (an
+		// object-storage database) gives the claim back, so the failed
+		// create reserves nothing. An owned open claims only a namespace
+		// that held no object but the format marker, so ReleaseClaim
+		// releases the namespace whole (ReleaseOwner), as the engine's
+		// undoClaim does for an open that fails after its claim: what this
+		// open wrote is reclaimed and its owner marker deleted. A namespace this open did not claim
+		// (unowned, or already this owner's) is left as it was. A give-back
+		// that fails leaves the namespace reserved by an incarnation with no
+		// record, so its release is recorded for retryNamespaceReleases.
+		if r, ok := u.backends[i].(backendReleaser); ok {
+			if err := r.ReleaseClaim(); err != nil {
+				u.releasePending = true
+				u.recordClaimRelease(err)
+			}
+		}
 		_ = u.backends[i].Close()
 	}
 	if u.objstore != nil && u.m.objstore != nil {
@@ -229,6 +644,21 @@ func (u *createUndo) run(ctx context.Context, cause error) error {
 	}
 	if u.barrier && u.m.barrierMgr != nil {
 		_ = u.m.barrierMgr.RemoveBarrier(u.name, u.tenantID)
+	}
+	if u.nsClaim != nil && !u.releasePending {
+		// Given back before the record is removed, so the claim never
+		// outlives both; a claim left by a failure here is stale once the
+		// record is gone, and the next create on the namespace takes it.
+		undoCtx, cancel := DropRollbackContext(ctx)
+		if err := u.catalog.ReleaseNamespace(undoCtx, *u.nsClaim); err != nil {
+			u.m.warnNamespaceClaimKept(DatabaseConfig{TenantID: u.tenantID, Name: u.name}, err)
+		}
+		cancel()
+	}
+	if u.catalog != nil && u.unrecorded != nil {
+		// A claim neither given back nor recorded: the record stays, with
+		// the directories, until a drop releases the namespace.
+		return &CatalogOrphanError{Name: u.name, TenantID: u.tenantID, Err: cause, Cleanup: u.unrecorded}
 	}
 	if u.catalog != nil {
 		// The create may have failed because ctx ended; the record it made

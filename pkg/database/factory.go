@@ -16,6 +16,8 @@ package database
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
@@ -39,14 +41,189 @@ type BackendFactory interface {
 // EmbeddedBackendFactory creates standalone backends backed by local storage
 // engines (memory, file, pebble).
 type EmbeddedBackendFactory struct {
-	// objstore opens the store of a database with backend "objstore"; nil
-	// refuses such a database with *ObjstoreOpenerRequiredError.
+	objectStorage          ObjectStorageOpener
+	objectStorageValidate  ObjectStorageSettingsValidator
+	objectStorageNamespace ObjectStorageNamespacer
+	objectStorageCheck     ObjectStorageMarkerCheck
+	// objstore opens the store of a database with backend "objstore" and
+	// no Objstore block, in the node's configured provider (row #1862); nil
+	// refuses such a database with *ObjstoreOpenerRequiredError. A database
+	// with its own Objstore block opens through objectStorage (row #1566).
 	objstore ObjstoreOpener
 }
 
+// ObjectStorageSettingsValidator checks a database's Objstore provider
+// settings before the database is written to the catalog, which replicates
+// them to every node: it refuses an inline credential, returning
+// *ObjstoreCredentialSettingError. pkg/database does not link go-objstore,
+// which owns the set of credential setting names, so the node composer
+// supplies it (pkg/database/objstoredb.ValidateSettings).
+type ObjectStorageSettingsValidator func(settings map[string]string) error
+
+// ObjectStorageOpener opens the storage of a `backend: objstore` database
+// from its DatabaseConfig. pkg/database does not link an object-storage
+// engine itself, so a lean embedder stays free of go-objstore; the node
+// composer supplies the opener (pkg/database/objstoredb.Open).
+type ObjectStorageOpener func(cfg DatabaseConfig) (storage.Storage, error)
+
+// EmbeddedBackendFactoryOption configures an EmbeddedBackendFactory.
+type EmbeddedBackendFactoryOption func(*EmbeddedBackendFactory)
+
+// WithObjectStorage supplies the opener for `backend: objstore` databases.
+// Without it the factory refuses such a database with
+// *ObjectStorageNotWiredError. The store the opener returns must implement
+// storage.Reclaimer, so a drop can delete the data it keeps with its
+// provider; a store without it is closed and the database refused with
+// *ObjectStorageNotReclaimableError.
+func WithObjectStorage(open ObjectStorageOpener) EmbeddedBackendFactoryOption {
+	return func(f *EmbeddedBackendFactory) {
+		f.objectStorage = open
+	}
+}
+
+// WithObjectStorageValidator supplies the settings validator for a
+// database's Objstore block, whatever its backend. Without it the factory
+// refuses any Objstore block with *ObjectStorageNotWiredError.
+func WithObjectStorageValidator(validate ObjectStorageSettingsValidator) EmbeddedBackendFactoryOption {
+	return func(f *EmbeddedBackendFactory) {
+		f.objectStorageValidate = validate
+	}
+}
+
+// ValidateObjectStorage checks cfg's Objstore block through the
+// WithObjectStorageValidator validator. A config without one is valid; one
+// with a block and no validator wired is refused with
+// *ObjectStorageNotWiredError. The Manager calls it before the catalog write.
+func (f *EmbeddedBackendFactory) ValidateObjectStorage(cfg DatabaseConfig) error {
+	if cfg.Objstore == nil {
+		return nil
+	}
+	if f.objectStorageValidate == nil {
+		return &ObjectStorageNotWiredError{Name: cfg.Name}
+	}
+	return f.objectStorageValidate(cfg.Objstore.Settings)
+}
+
+// objectStorageValidating is a BackendFactory that validates a database's
+// Objstore block (EmbeddedBackendFactory.ValidateObjectStorage).
+type objectStorageValidating interface {
+	ValidateObjectStorage(cfg DatabaseConfig) error
+}
+
+// validateObjectStorage checks cfg's Objstore block through factory. A
+// factory that cannot validate one refuses it with *ObjectStorageNotWiredError,
+// so an unchecked setting never reaches the catalog.
+func validateObjectStorage(factory BackendFactory, cfg DatabaseConfig) error {
+	if cfg.Objstore == nil {
+		return nil
+	}
+	v, ok := factory.(objectStorageValidating)
+	if !ok {
+		return &ObjectStorageNotWiredError{Name: cfg.Name}
+	}
+	return v.ValidateObjectStorage(cfg)
+}
+
+// ObjectStorageNamespacer names the provider namespace an object-storage
+// database's configuration resolves to: two configurations with one key
+// address one namespace (a symlinked local root and its target, two
+// spellings of one endpoint). A seam, as ObjectStorageSettingsValidator is,
+// so this package does not import the object-storage engine.
+type ObjectStorageNamespacer func(cfg DatabaseConfig) (string, error)
+
+// ErrObjectStorageNamespaceUnknown is returned by ObjectStorageNamespace
+// when no ObjectStorageNamespacer is wired: the namespace of a configuration
+// cannot be told, so nothing may be released on the strength of it.
+var ErrObjectStorageNamespaceUnknown = errors.New("database: object-storage namespace unknown: no namespacer is wired")
+
+// WithObjectStorageNamespace wires the namespacer the manager uses to tell
+// whether a dropped database's namespace is the one a re-created database of
+// its name holds (the namespace release retry).
+func WithObjectStorageNamespace(ns ObjectStorageNamespacer) EmbeddedBackendFactoryOption {
+	return func(f *EmbeddedBackendFactory) {
+		f.objectStorageNamespace = ns
+	}
+}
+
+// ObjectStorageNamespace returns the namespace key of cfg's object storage
+// (ObjectStorageNamespacer), or ErrObjectStorageNamespaceUnknown when no
+// namespacer is wired.
+func (f *EmbeddedBackendFactory) ObjectStorageNamespace(cfg DatabaseConfig) (string, error) {
+	if f.objectStorageNamespace == nil {
+		return "", ErrObjectStorageNamespaceUnknown
+	}
+	return f.objectStorageNamespace(cfg)
+}
+
+// objectStorageNamespacing is the namespacer side of a BackendFactory.
+type objectStorageNamespacing interface {
+	ObjectStorageNamespace(cfg DatabaseConfig) (string, error)
+}
+
+// objectStorageNamespace returns the namespace key of cfg's object storage
+// through factory, or ErrObjectStorageNamespaceUnknown when factory has no
+// namespacer.
+func objectStorageNamespace(factory BackendFactory, cfg DatabaseConfig) (string, error) {
+	n, ok := factory.(objectStorageNamespacing)
+	if !ok {
+		return "", ErrObjectStorageNamespaceUnknown
+	}
+	return n.ObjectStorageNamespace(cfg)
+}
+
+// ObjectStorageMarkerCheck reports whether the owner marker of an
+// object-storage database's namespace names cfg's incarnation, without
+// opening the engine: no claim, no journal replay, no reclaim. Release
+// recovery checks it before opening a dropped incarnation's namespace, so a
+// completed release is never re-claimed and an unowned store reusing the
+// namespace is never reclaimed as the dropped incarnation. A seam, as
+// ObjectStorageNamespacer is.
+type ObjectStorageMarkerCheck func(cfg DatabaseConfig) (bool, error)
+
+// ErrObjectStorageMarkerCheckUnknown is returned when no
+// ObjectStorageMarkerCheck is wired: the release cannot be shown safe to
+// open, so its entry stays.
+var ErrObjectStorageMarkerCheckUnknown = errors.New("database: object-storage owner marker check unknown: no checker is wired")
+
+// WithObjectStorageMarkerCheck wires the owner-marker check release recovery
+// runs before it opens a dropped incarnation's namespace.
+func WithObjectStorageMarkerCheck(c ObjectStorageMarkerCheck) EmbeddedBackendFactoryOption {
+	return func(f *EmbeddedBackendFactory) {
+		f.objectStorageCheck = c
+	}
+}
+
+// ObjectStorageMarkerHeld runs the wired ObjectStorageMarkerCheck, or
+// returns ErrObjectStorageMarkerCheckUnknown.
+func (f *EmbeddedBackendFactory) ObjectStorageMarkerHeld(cfg DatabaseConfig) (bool, error) {
+	if f.objectStorageCheck == nil {
+		return false, ErrObjectStorageMarkerCheckUnknown
+	}
+	return f.objectStorageCheck(cfg)
+}
+
+// objectStorageMarkerChecking is the marker-check side of a BackendFactory.
+type objectStorageMarkerChecking interface {
+	ObjectStorageMarkerHeld(cfg DatabaseConfig) (bool, error)
+}
+
+// objectStorageMarkerHeld checks cfg's owner marker through factory, or
+// returns ErrObjectStorageMarkerCheckUnknown when factory has no checker.
+func objectStorageMarkerHeld(factory BackendFactory, cfg DatabaseConfig) (bool, error) {
+	c, ok := factory.(objectStorageMarkerChecking)
+	if !ok {
+		return false, ErrObjectStorageMarkerCheckUnknown
+	}
+	return c.ObjectStorageMarkerHeld(cfg)
+}
+
 // NewEmbeddedBackendFactory creates a new EmbeddedBackendFactory.
-func NewEmbeddedBackendFactory() *EmbeddedBackendFactory {
-	return &EmbeddedBackendFactory{}
+func NewEmbeddedBackendFactory(opts ...EmbeddedBackendFactoryOption) *EmbeddedBackendFactory {
+	f := &EmbeddedBackendFactory{}
+	for _, opt := range opts {
+		opt(f)
+	}
+	return f
 }
 
 // newEmbeddedBackendFactoryWith creates an EmbeddedBackendFactory whose
@@ -57,7 +234,7 @@ func newEmbeddedBackendFactoryWith(o ObjstoreOpener) *EmbeddedBackendFactory {
 
 // Create creates a StandaloneBackend for the given configuration.
 func (f *EmbeddedBackendFactory) Create(cfg DatabaseConfig, dataDir string) (Backend, error) {
-	store, err := openStorage(cfg, dataDir, f.objstore)
+	store, err := openStorage(cfg, dataDir, f.objectStorage, f.objstore)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +311,7 @@ func (b *RemoteBackend) Close() error {
 }
 
 // openStorage creates a storage.Storage for the given backend type.
-func openStorage(cfg DatabaseConfig, dataDir string, objstore ObjstoreOpener) (storage.Storage, error) {
+func openStorage(cfg DatabaseConfig, dataDir string, objectStorage ObjectStorageOpener, objstore ObjstoreOpener) (storage.Storage, error) {
 	name, backend := cfg.Name, cfg.Backend
 	switch backend {
 	case BackendMemory:
@@ -153,14 +330,38 @@ func openStorage(cfg DatabaseConfig, dataDir string, objstore ObjstoreOpener) (s
 		}
 		return store, nil
 	case BackendObjstore:
-		// The engine lives with the node (ObjstoreOpener), so this package
-		// imports no go-objstore and no Pebble remote storage.
-		if objstore == nil {
-			return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: &ObjstoreOpenerRequiredError{Name: name}}
+		if cfg.Objstore == nil {
+			// No Objstore block: the store lives in the node's configured
+			// provider (ObjstoreOpener, row #1862), so this package imports
+			// no go-objstore and no Pebble remote storage.
+			if objstore == nil {
+				return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: &ObjstoreOpenerRequiredError{Name: name}}
+			}
+			store, err := objstore.Open(objstoreStoreFor(cfg, dataDir))
+			if err != nil {
+				return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: err}
+			}
+			return store, nil
 		}
-		store, err := objstore.Open(objstoreStoreFor(cfg, dataDir))
+		// The database's own Objstore block: the objstore engine keeps its
+		// data in that provider, not under the database's data root. The
+		// opener comes from the node composer, so a lean embedder without
+		// one refuses the database.
+		if objectStorage == nil {
+			return nil, &ObjectStorageNotWiredError{Name: name}
+		}
+		store, err := objectStorage(cfg)
 		if err != nil {
 			return nil, &StorageCreateError{Name: name, Backend: string(backend), Err: err}
+		}
+		// The store's data lives with its provider, so only the store can
+		// delete it: a drop reclaims it through storage.Reclaimer
+		// (StandaloneBackend.Reclaim). A store without one is refused here,
+		// before any write, rather than left for a drop that would reclaim
+		// nothing.
+		if _, ok := store.(storage.Reclaimer); !ok {
+			refused := &ObjectStorageNotReclaimableError{Name: name, Store: fmt.Sprintf("%T", store)}
+			return nil, errors.Join(refused, store.Close())
 		}
 		return store, nil
 	case BackendRaft:

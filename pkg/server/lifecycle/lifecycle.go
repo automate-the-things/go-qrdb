@@ -57,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/dek"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
@@ -1147,6 +1148,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		tenantEnc := NewNodeObjstoreTenantEncryptor(infra.DataDir,
 			func() *Node { return n }, func() *seal.BarrierRegistry { return registry })
 		dbManager = database.NewManager(log, infra.DataDir, database.WithDefaults(dbDefaults),
+			database.WithSealedNode(infra.SealBarrier != nil), database.WithBackendFactory(objstoredb.NewBackendFactory()),
 			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
 				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })

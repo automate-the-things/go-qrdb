@@ -403,6 +403,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.OpenValue	method (*T)(cipher
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.Put	method (*T)(ctx context.Context, key []byte, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.PutIfAbsent	method (*T)(ctx context.Context, key []byte, value []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.Range	method (*T)(ctx context.Context, start []byte, end []byte, limit int) ([]github.com/jeremyhahn/go-qrdb/pkg/database.KeyValue, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.Reclaim	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.ReleaseClaim	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.ReleaseOwner	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierBackend.SealValue	method (*T)(plaintext []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierConfig	type = github.com/jeremyhahn/go-qrdb/pkg/seal.BarrierConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierConfig.AEADProvider	field github.com/jeremyhahn/go-qrdb/pkg/seal.AEADProvider
@@ -1591,6 +1594,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfig.Backend	field string `
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfig.Etcd	field *github.com/jeremyhahn/go-qrdb/pkg/config.DatabaseEtcdConfig `yaml:"etcd,omitempty" json:"etcd,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfig.MySQL	field bool `yaml:"mysql,omitempty" json:"mysql,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfig.Name	field string `yaml:"name" json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfig.Objstore	field *github.com/jeremyhahn/go-qrdb/pkg/config.ObjstoreConfig `yaml:"objstore,omitempty" json:"objstore,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfig.PostgreSQL	field bool `yaml:"postgresql,omitempty" json:"postgresql,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfig.SQL	field *github.com/jeremyhahn/go-qrdb/pkg/config.DatabaseSQLConfig `yaml:"sql,omitempty" json:"sql,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DaemonDatabaseConfigError	type = github.com/jeremyhahn/go-qrdb/pkg/config.DatabaseConfigError
@@ -1776,6 +1780,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Database.Dropping	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.Database.Incarnation	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.Database.Info	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseInfo
 github.com/jeremyhahn/go-qrdb/sdk/go.Database.Name	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go.Database.OpenRefusal	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.Database.ProtocolConfig	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/database.ProtocolConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.Database.SQLConfig	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/database.SQLConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.Database.SetBarrierEnabled	method (*T)(enabled bool)
@@ -1830,8 +1835,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Connection	field *github.com
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.DataDir	field string `yaml:"data_dir,omitempty"      json:"data_dir,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.DedicatedWAL	field bool `yaml:"dedicated_wal,omitempty" json:"dedicated_wal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.HasDedicatedStore	method (*T)() bool
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Incarnation	field string `yaml:"-" json:"-"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Mode	field github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseMode `yaml:"mode"                    json:"mode,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Name	field string `yaml:"name"                    json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Objstore	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseObjstoreConfig `yaml:"objstore,omitempty" json:"objstore,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Protocol	field github.com/jeremyhahn/go-qrdb/pkg/database.ProtocolConfig `yaml:"protocol"                json:"protocol"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Raft	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseRaftConfig `yaml:"raft"                    json:"raft,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseConfig.Replicas	field int `yaml:"replicas,omitempty"      json:"replicas,omitempty"`
@@ -1893,6 +1900,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Dropping	field bool `json:"dro
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Incarnation	field string `json:"incarnation,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Mode	field github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseMode `json:"mode,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Name	field string `json:"name"`
+github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Objstore	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseObjstoreConfig `json:"objstore,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.OwnerNode	field string `json:"owner_node,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Protocol	field github.com/jeremyhahn/go-qrdb/pkg/database.ProtocolConfig `json:"protocol,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.DatabaseMeta.Raft	field *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseRaftConfig `json:"raft,omitempty"`
@@ -5032,6 +5040,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.Put	method (*T)(_ context
 github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.PutAllIfAllUnchanged	method (*T)(_ context.Context, guards []github.com/jeremyhahn/go-qrdb/pkg/kvstore.Guard, writes []github.com/jeremyhahn/go-qrdb/pkg/kvstore.KV) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.PutIfAbsent	method (*T)(_ context.Context, key []byte, value []byte) (bool, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.Range	method (*T)(_ context.Context, start []byte, end []byte, limit int) ([]github.com/jeremyhahn/go-qrdb/pkg/database.KeyValue, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.Reclaim	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.ReleaseClaim	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go.StandaloneBackend.ReleaseOwner	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.StartShardRequest	type = github.com/jeremyhahn/go-qrdb/pkg/service.StartShardRequest
 github.com/jeremyhahn/go-qrdb/sdk/go.StartShardRequest.Join	field bool
 github.com/jeremyhahn/go-qrdb/sdk/go.StartShardRequest.Members	field map[uint64]string
@@ -6409,6 +6420,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.WithKeyDeliveryDecrypter	func(dec gith
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLogger	func(log *log/slog.Logger) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithLoginFactorVerifier	func(v github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.FactorVerifier) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithNoSyncWrites	func() github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithObjectStorage	func(open github.com/jeremyhahn/go-qrdb/pkg/database.ObjectStorageOpener) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithObjectStorageMarkerCheck	func(check github.com/jeremyhahn/go-qrdb/pkg/database.ObjectStorageMarkerCheck) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithObjectStorageNamespace	func(ns github.com/jeremyhahn/go-qrdb/pkg/database.ObjectStorageNamespacer) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
+github.com/jeremyhahn/go-qrdb/sdk/go/node.WithObjectStorageValidator	func(validate github.com/jeremyhahn/go-qrdb/pkg/database.ObjectStorageSettingsValidator) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithPeerAttestationGate	func(gate *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.PeerAttestationGate) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithRaftMTLS	func(mtls *github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
 github.com/jeremyhahn/go-qrdb/sdk/go/node.WithRateLimitPolicies	func(policies *github.com/jeremyhahn/go-qrdb/pkg/ratelimit.Registry) github.com/jeremyhahn/go-qrdb/sdk/go/node.NodeOption
@@ -7479,6 +7494,9 @@ github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.Get	method (*T)(key 
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.List	method (*T)(prefix []byte) ([][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.NewIterator	method (*T)(opts *github.com/jeremyhahn/go-qrdb/pkg/storage.IteratorOptions) github.com/jeremyhahn/go-qrdb/pkg/storage.Iterator
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.Provider	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.Reclaim	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.ReleaseClaim	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.ReleaseOwner	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.Set	method (*T)(key []byte, value []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.SettlePending	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go/storage.ObjStoreEngine.Snapshot	method (*T)() (github.com/jeremyhahn/go-qrdb/pkg/storage.Snapshot, error)

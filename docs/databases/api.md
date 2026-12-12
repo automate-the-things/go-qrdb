@@ -178,7 +178,11 @@ in `DatabaseCreateRequest` and `DatabaseInfoResponse` is
 does not decide where most databases' data lives, and
 `objstore` is open to a prefix- or barrier-isolated tenant (the system
 tenant included) and refused for a volume- or raft-isolated tenant
-(`BackendIsolationConflictError`) — see
+(`BackendIsolationConflictError`). A create request carries no `objstore`
+block, so an `objstore` database created through the API keeps its store in
+the node's bucket; only a node-config entry (`databases[].objstore`, see
+[../storage-engines/cli.md](../storage-engines/cli.md)) names a provider of
+its own — see
 [architecture.md](architecture.md) "Current state".
 
 ### Target: create and info (remaining, unshipped)

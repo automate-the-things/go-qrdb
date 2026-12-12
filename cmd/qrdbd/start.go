@@ -63,6 +63,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -516,6 +517,9 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 			return err
 		}
 		if err := cfg.ValidateCapabilities(); err != nil {
+			return err
+		}
+		if err := rejectInlineObjstoreCredentials(cfg); err != nil {
 			return err
 		}
 		applyConfigToFlags(cmd, f, cfg)
@@ -1372,6 +1376,18 @@ func checkObjstoreSections(f *startFlags) error {
 			Err:    err,
 		}
 	}
+	// A database's own objstore block is checked here too, so a credential
+	// reference its provider ignores is refused before any data dir or
+	// store is created, not when the store opens.
+	for i, db := range f.databases {
+		if db.Objstore == nil {
+			continue
+		}
+		field := "databases[" + strconv.Itoa(i) + "].objstore"
+		if err := lifecycle.CheckObjstoreConfig(field, *db.Objstore, ""); err != nil {
+			return err
+		}
+	}
 	if d := f.backupDestination; d != nil {
 		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
 	}
@@ -1689,6 +1705,7 @@ func runStart(f *startFlags) (err error) {
 	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
 	var dbObjstoreBarriers atomic.Pointer[seal.BarrierRegistry]
 	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
+		database.WithSealedNode(f.sealConfig.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()),
 		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load,
 			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.dataDir,
 				dbObjstoreNode.Load, dbObjstoreBarriers.Load)))))

@@ -15,6 +15,7 @@
 package errclass
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
@@ -42,6 +43,14 @@ func TestClassify_DatabaseBarrierRequestRefusals(t *testing.T) {
 		{&database.ShamirSecretNotAllowedError{Name: "vault"}, InvalidArgument},
 		{&database.ShamirCustodyNotConfiguredError{Name: "vault"}, FailedPrecondition},
 		{&database.NotShamirBarrierError{Name: "plain"}, FailedPrecondition},
+		// An object-storage database on a seal-enabled node: the node's
+		// configuration refuses it, so neither a 500 nor gRPC Internal.
+		{&database.SealedNodeBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
+		{&database.SingleWriterBackendError{Name: "blobs", Backend: database.BackendObjstore}, FailedPrecondition},
+		{fmt.Errorf("open: %w", &database.SingleWriterBackendError{Name: "blobs", Backend: database.BackendObjstore}), FailedPrecondition},
+		// The tenant's isolation refuses the requested backend: the request's
+		// content, so Unprocessable (the class pkg/api/errclass/table.go gives).
+		{&database.BackendIsolationConflictError{Name: "blobs", Backend: database.BackendObjstore, Isolation: "volume"}, Unprocessable},
 	}
 	for _, tc := range cases {
 		if got := Classify(tc.err); got != tc.want {
