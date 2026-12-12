@@ -968,3 +968,8 @@ func TestCompact_ZeroRevision(t *testing.T) {
 		t.Errorf("compacted revision = %d, want 0", capturedRev)
 	}
 }
+
+// RestoreToRevision satisfies service.MVCCKVServicer.
+func (m *mockMVCCKVServicer) RestoreToRevision(context.Context, *service.RestoreRevisionRequest) (*service.RestoreRevisionResult, error) {
+	return nil, nil
+}
