@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // TestBackupRestore_CLI_StandaloneAndRaft drives `qrdb backup` on every
@@ -30,6 +32,10 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	// configured "default" pool before the tenant is created.
 	createVolumePoolCLI(t, raft.cli, raft.cliArgsFor(multiProtocols[0]), "default")
 	raftTenant := seedBarrierTenant(t, raft, multiProtocols[0], "bkr-raft")
+	// The tenant's own recovery holders are its key material for a disaster
+	// recovery (plan 1777 F18, option (b)): the raft backup carries its
+	// root key sealed under their recovery domain, never under the operator.
+	raftHolders := armTenantRecovery(t, raft, multiProtocols[0], raftTenant)
 	var raftID string
 	for _, proto := range multiProtocols {
 		raftID = backupCreateEncrypted(t, raft, proto, raftKey)
@@ -86,6 +92,9 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 	t.Run("raft-boot-restore", func(t *testing.T) {
 		bootRestoreEmptied(t, raft, raftID, true)
 		assertSeedEveryProto(t, raft, raftSeed)
+		// The wiped node's system barrier is new, so the tenant's barrier
+		// opens only with its recovery holders' shares.
+		recoverTenantBarrier(t, raft, multiProtocols[0], raftTenant.tenantID, raftHolders)
 		for _, proto := range multiProtocols {
 			assertTenantReadback(t, raft, proto, raftTenant)
 		}
@@ -287,7 +296,10 @@ func seedBarrierTenant(t *testing.T, n *multiProtoNode, proto multiProtocol, ten
 	// goes in through a tenant identity granted kv.
 	s := tenantSeed{tenantID: tenantID, key: "tenant-key", value: "tenant-value-of-" + tenantID}
 	s.cert, s.certKey = n.ca.generateClientCertForTenant(t, tenantID)
-	provisionTenantIdentityFor(t, n, tenantID, "bk-data-"+tenantID, []string{"kv:put", "kv:get"}, s.cert)
+	// It also enrols the tenant's recovery holders and generates their
+	// recovery key (armTenantRecovery).
+	provisionTenantIdentityFor(t, n, tenantID, "bk-data-"+tenantID, []string{"kv:put", "kv:get",
+		"tenant_barrier:officer_register", "tenant_barrier:officer_list", "tenant_barrier:rekey"}, s.cert)
 	tconn := tenantCLIArgsForProto(n, proto, s.cert, s.certKey)
 	if out, err := runCLI(t, n.cli, append(tconn, "kv", "put", s.key, s.value)...); err != nil {
 		t.Fatalf("[%s] tenant %s kv put: %v\noutput: %s", proto.name, tenantID, err, out)
@@ -307,6 +319,60 @@ func assertTenantReadback(t *testing.T, n *multiProtoNode, proto multiProtocol, 
 	out, err = runCLIProto(t, n, proto, "kv", "get", s.key)
 	if err == nil || strings.Contains(out, s.value) {
 		t.Fatalf("[%s] operator kv get %s after the restore of tenant %s = %q (err=%v), want a refusal without the tenant's value", proto.name, s.key, s.tenantID, out, err)
+	}
+}
+
+// armTenantRecovery enrolls two recovery holders on tenantID's barrier,
+// splits a 2-of-2 recovery key to them and claims each holder's envelope
+// over the holder's own mTLS identity.
+func armTenantRecovery(t *testing.T, n *multiProtoNode, proto multiProtocol, s tenantSeed) []*officer {
+	t.Helper()
+	dir := t.TempDir()
+	tenantID := s.tenantID
+	conn := tenantCLIArgsForProto(n, proto, s.cert, s.certKey)
+	holders := make([]*officer, 0, 2)
+	for _, name := range []string{"rec-a", "rec-b"} {
+		csrPath, key := generateOfficerCSR(t, dir, name)
+		stdout, stderr, err := runCLISplit(t, n.cli, append(append([]string{}, conn...), "--output", "json",
+			"tenant", "barrier-officer", "register", "--tenant-id", tenantID, "--domain", "recovery",
+			"--username", name, "--csr-file", csrPath)...)
+		if err != nil {
+			t.Fatalf("[%s] tenant %s recovery holder %s register: %v\nstdout: %s\nstderr: %s", proto.name, tenantID, name, err, stdout, stderr)
+		}
+		var resp transport.OfficerRegisterResponse
+		decodeJSON(t, stdout, &resp)
+		hc, hk := writeOfficerKeyPair(t, dir, name, key, []byte(resp.CertPEM))
+		holders = append(holders, &officer{username: name, key: key, certPath: hc, keyPath: hk})
+	}
+	if out, err := runCLI(t, n.cli, append(append([]string{}, conn...),
+		"tenant", "barrier", "recovery", "generate", "--tenant-id", tenantID, "--threshold", "2")...); err != nil {
+		t.Fatalf("[%s] tenant %s barrier recovery generate: %v\noutput: %s", proto.name, tenantID, err, out)
+	}
+	for _, h := range holders {
+		h.envelope = filepath.Join(dir, h.username+"-recovery.env")
+		if out, err := runAsTenantOfficer(t, n, proto, h, "tenant", "barrier-officer", "claim", "--tenant-id", tenantID,
+			"--domain", "recovery", "--username", h.username, "--key", h.keyPath, "--out", h.envelope); err != nil {
+			t.Fatalf("[%s] tenant %s recovery holder %s claim: %v\noutput: %s", proto.name, tenantID, h.username, err, out)
+		}
+	}
+	return holders
+}
+
+// recoverTenantBarrier submits each recovery holder's share to tenantID's
+// recover quorum and requires the last submission to complete it.
+func recoverTenantBarrier(t *testing.T, n *multiProtoNode, proto multiProtocol, tenantID string, holders []*officer) {
+	t.Helper()
+	var outcome transport.QuorumOutcome
+	for _, h := range holders {
+		out, err := runAsTenantOfficer(t, n, proto, h, "--output", "json", "tenant", "barrier", "recovery", "recover",
+			"--tenant-id", tenantID, "--username", h.username, "--envelope", h.envelope, "--key", h.keyPath)
+		if err != nil {
+			t.Fatalf("[%s] tenant %s barrier recovery recover as %s: %v\noutput: %s", proto.name, tenantID, h.username, err, out)
+		}
+		decodeJSON(t, out, &outcome)
+	}
+	if !outcome.Complete {
+		t.Fatalf("[%s] tenant %s recover quorum incomplete after every holder submitted: %+v", proto.name, tenantID, outcome)
 	}
 }
 

@@ -222,6 +222,10 @@ type backupManifest struct {
 	// Units is a standalone backup's unit set, each naming the artifact
 	// (Shards entry) that holds it. Empty for a raft backup.
 	Units []backupManifestUnit `json:"units,omitempty"`
+	// Tenants is a raft backup's carried tenant keyrings
+	// (WithRaftTenantKeyrings), authenticated with the manifest. Empty for
+	// a standalone backup, whose units carry their own.
+	Tenants []RaftTenantKeyring `json:"tenants,omitempty"`
 	// AuditOffset is the audit trail byte offset at the fence point.
 	AuditOffset int64 `json:"audit_offset,omitempty"`
 }
@@ -446,11 +450,14 @@ type BackupService struct {
 	provider ShardSnapshotProvider
 	// units is set on a standalone node (WithStandaloneUnits); the
 	// service then captures and restores units, never shards.
-	units   StandaloneUnitProvider
-	sink    BackupSink
-	mu      sync.RWMutex
-	backups map[string]*backupEntry
-	idGen   func() string
+	units StandaloneUnitProvider
+	// raftKeyrings is the raft backup's tenant keyring source
+	// (WithRaftTenantKeyrings); nil carries none.
+	raftKeyrings RaftTenantKeyringSource
+	sink         BackupSink
+	mu           sync.RWMutex
+	backups      map[string]*backupEntry
+	idGen        func() string
 
 	// keyWrap resolves the keywrap.Provider a backup's KeyProviderID names.
 	// Defaults to keywrap.NewDefaultRegistry() (pre-populated with
@@ -1262,6 +1269,17 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 			Destination:   opts.Destination,
 			Shards:        buildManifestShards(shardIDs, shardData),
 			RunMode:       BackupRunModeRaft,
+		}
+		if s.raftKeyrings != nil {
+			tenants, krErr := s.raftKeyrings.RaftTenantKeyrings(ctx)
+			if krErr != nil {
+				info.Status = BackupStatusFailed
+				info.ErrorMessage = krErr.Error()
+				info.Duration = time.Since(start)
+				s.storeBackup(id, &backupEntry{info: info})
+				return &info, &BackupCreateError{Err: krErr}
+			}
+			manifest.Tenants = tenants
 		}
 		manifestAAD := buildManifestAAD(id, opts.Destination, envelopeFormatVersion)
 		sealedManifest, sealErr := sealManifest(envSetup.gcm, manifest, manifestAAD)
