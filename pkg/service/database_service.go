@@ -1882,7 +1882,11 @@ func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.Isola
 	if _, tenantStore := isolationBarrierDataPath[isolation]; cfg.Backend != database.BackendObjstore || !tenantStore {
 		return nil
 	}
-	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation)}
+	reason := database.BackendIsolationKeyNamesVisibleDataOutsideRoot
+	if isolation == tenant.IsolationBarrier {
+		reason = database.BackendIsolationNotSealedUnderTenantKey
+	}
+	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation), Reason: reason}
 }
 
 // resolveTenantDataRoot resolves an IsolationVolume / IsolationRaft
@@ -2000,6 +2004,12 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		// before any quota or store I/O.
 		if servedBy, offPath := isolationDedicatedWALDataPath[info.EffectiveIsolationType()]; offPath {
 			walServedBy = servedBy
+		}
+		// OD-7: a backend that names its data outside the tenant root
+		// (objstore) breaks volume and raft isolation. Refused before any
+		// quota reservation or provider I/O.
+		if err := database.RefuseIsolationConflict(cfg.Name, s.manager.ResolveDefaults(cfg).Backend, info.EffectiveIsolationType()); err != nil {
+			return nil, err
 		}
 		if err := refuseObjstoreIsolation(s.manager.ResolveDefaults(cfg), info.EffectiveIsolationType()); err != nil {
 			return nil, err
