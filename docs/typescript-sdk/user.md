@@ -40,15 +40,16 @@ quoted by the SDK, never concatenated.
 
 | Method | Statement |
 |---|---|
-| `listTables(db)` | `SHOW FULL TABLES FROM `db`` |
+| `listTables(db)` | ``SHOW FULL TABLES FROM `db` `` |
 | `describeTable(db, table)` | `SHOW COLUMNS` and `SHOW INDEX` for the table |
 | `showGrants(db, grantee?)` | `SHOW GRANTS [FOR 'grantee'@'%']`, the `USAGE ON *.*` line dropped |
-| `grant(db, req)` | `GRANT <privs> ON `db`.*` or `` `db`.`t` `` `[(cols)] TO 'grantee'@'%' [WITH GRANT OPTION]`; `GRANT OPTION` beside other privileges is sent as `WITH GRANT OPTION` |
-| `revoke(db, req)` | the matching `REVOKE`, with `GRANT OPTION` when `withGrantOption` is set; `ALL PRIVILEGES` is sent as `REVOKE ALL`, with `REVOKE GRANT OPTION` as a second statement, because the parser refuses either beside the other |
+| `grant(db, req)` | ``GRANT <privs> ON `db`.*`` or `` `db`.`t` `` `[(cols)] TO 'grantee'@'%' [WITH GRANT OPTION]`; `GRANT OPTION` beside other privileges is sent as `WITH GRANT OPTION` |
+| `revoke(db, req)` | the matching `REVOKE`, with `GRANT OPTION` when `withGrantOption` is set; `ALL PRIVILEGES` is sent as `REVOKE ALL`, with `REVOKE GRANT OPTION` as a second statement, because the parser refuses either beside the other; those two statements are sent one after the other and are not atomic, so a failure of the second leaves the data privileges revoked and `GRANT OPTION` held |
 | `revokeGrant(db, line)` | replays one `showGrants` line as its `REVOKE` (two for an `ALL PRIVILEGES ... WITH GRANT OPTION` line) |
 
-An unknown privilege name, a blank grantee or a blank column is refused with
-`SQLGrantRequestError` before any request. Privileges need
+An unknown privilege name, a blank grantee, a blank column, `ALL PRIVILEGES`
+beside another privilege (other than `GRANT OPTION`) and `ALL PRIVILEGES` with
+a column list are refused with `SQLGrantRequestError` before any request. Privileges need
 `raft.sm_type: mvcc`. A database's first `GRANT` makes it default-deny for
 every non-system session, permanently; `REVOKE` does not undo that.
 

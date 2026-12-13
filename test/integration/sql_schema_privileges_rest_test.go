@@ -166,8 +166,9 @@ func requireColumns(t *testing.T, label string, res sqlQueryResponse, want ...st
 	}
 }
 
-// grantLines runs the SDK's SHOW GRANTS and drops the USAGE ON *.* line,
-// as showGrants does.
+// grantLines runs the SDK's SHOW GRANTS and drops the GRANT USAGE ON *.*
+// line the server always reports first; it mirrors parseGrants
+// (sdk/typescript/src/sql-schema.ts), so showGrants returns these lines.
 func grantLines(t *testing.T, client *http.Client, port int, database, grantee string) []string {
 	t.Helper()
 	res := sqlQueryHTTPOK(t, client, port, database, showGrantsSQL(grantee))
