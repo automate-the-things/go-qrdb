@@ -181,6 +181,9 @@ func (w *SealWatch) Err() error {
 // before any write that may rotate the WAL: Pebble panics when a sealed
 // barrier refuses the new WAL file, so the refusal has to come first.
 func (w *SealWatch) Check() error {
+	if w == nil {
+		return nil
+	}
 	if err := w.Err(); err != nil {
 		return err
 	}
