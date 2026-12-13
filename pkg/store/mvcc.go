@@ -571,7 +571,7 @@ func (s *MVCCStateMachine) publish(b committedBatch, adm *pebbleStorage.Admissio
 	}
 	s.setView(v)
 	s.engine.Store().MarkCommitted(b.rev)
-	s.engine.DeliverNotifications(b.notifications)
+	s.engine.DeliverNotifications(b.rev, b.notifications)
 	if b.applyVectors != nil {
 		b.applyVectors()
 	}
