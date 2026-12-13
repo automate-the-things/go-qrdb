@@ -178,6 +178,35 @@ func (e *TenantExportKeyRequiredError) Error() string {
 	return "service: a tenant export needs a key reference: a tenant bundle is never plaintext"
 }
 
+// tenantExportPolicySource is a TenantDatabaseSource that answers
+// whether a tenant's export is bound by strict isolation.
+// TenantTransferStore implements it.
+type tenantExportPolicySource interface {
+	TenantExportStrict(ctx context.Context, tenantID string) (bool, error)
+}
+
+// tenantOwnKeyRef is the reference of a tenant's own key-encryption key:
+// the tenant ID, the reference the tenant's DEK keyring wraps under
+// (dek.Keyring's default key reference).
+func tenantOwnKeyRef(tenantID string) string {
+	return tenantID
+}
+
+// TenantExportStrictKeyError refuses the export of a strict tenant (its
+// effective isolation policy is strict) sealed under a key that is not
+// the tenant's own: a strict tenant's bundle stays encrypted under the
+// tenant's key, never under an operator's (DS-11434). The tenant's own
+// key is the key-encryption key its DEK keyring wraps under, referenced
+// by the tenant ID. The key reference the caller gave is not repeated.
+type TenantExportStrictKeyError struct {
+	TenantID string
+}
+
+func (e *TenantExportStrictKeyError) Error() string {
+	return "service: tenant " + e.TenantID + " is strictly isolated: its export must be sealed under the tenant's own key (key reference " +
+		e.TenantID + "), never an operator's"
+}
+
 // TenantExportEmptyTenantError refuses an export with no tenant ID.
 type TenantExportEmptyTenantError struct{}
 
@@ -384,6 +413,17 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	}
 	if opts.KeyRef == "" {
 		return nil, &TenantExportKeyRequiredError{}
+	}
+	// A strict tenant's bundle is sealed under the tenant's own key or not
+	// at all, decided before any key is used or any data read.
+	if policy, ok := src.(tenantExportPolicySource); ok {
+		strict, err := policy.TenantExportStrict(ctx, opts.TenantID)
+		if err != nil {
+			return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+		}
+		if strict && opts.KeyRef != tenantOwnKeyRef(opts.TenantID) {
+			return nil, &TenantExportStrictKeyError{TenantID: opts.TenantID}
+		}
 	}
 	if s.bundleSigner == nil {
 		return nil, &TenantExportSigningKeyRequiredError{}

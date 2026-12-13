@@ -222,6 +222,51 @@ func (s *TenantTransferStore) DescribeTenant(ctx context.Context, tenantID strin
 	return info.Name, info.IsolationType, nil
 }
 
+// TenantExportStrict reports whether tenantID's effective isolation
+// policy is strict: the cluster floor or the tenant's own policy is
+// strict, and the tenant is isolated (the policy governs barrier, volume
+// and raft tenants only; a shared prefix tenant is never bound by it). A
+// policy that cannot be read refuses the export rather than letting it
+// through as operator-access.
+func (s *TenantTransferStore) TenantExportStrict(ctx context.Context, tenantID string) (bool, error) {
+	info, err := s.tenants.GetTenant(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	if !dedicatedIsolation(info.IsolationType) {
+		return false, nil
+	}
+	reader, ok := s.tenants.(tenant.ClusterIsolationPolicyReader)
+	if !ok {
+		return false, &TenantIsolationPolicyUnreadableError{TenantID: tenantID}
+	}
+	floor, err := reader.ClusterIsolationPolicy(ctx)
+	if err != nil {
+		return false, &TenantIsolationPolicyUnreadableError{TenantID: tenantID, Err: err}
+	}
+	return tenant.EffectiveIsolationPolicy(floor, info.IsolationPolicy) == tenant.ClusterIsolationPolicyStrict, nil
+}
+
+// TenantIsolationPolicyUnreadableError refuses a tenant export whose
+// tenant's effective isolation policy cannot be decided: the cluster
+// floor did not read, or the tenant service cannot report it.
+type TenantIsolationPolicyUnreadableError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *TenantIsolationPolicyUnreadableError) Error() string {
+	msg := "service: the isolation policy of tenant " + e.TenantID + " cannot be read, so its export is refused"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *TenantIsolationPolicyUnreadableError) Unwrap() error { return e.Err }
+
+var _ tenantExportPolicySource = (*TenantTransferStore)(nil)
+
 // ListTenantDatabases returns the names of every database tenantID owns.
 func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID string) ([]string, error) {
 	info, err := s.tenants.GetTenant(ctx, tenantID)
