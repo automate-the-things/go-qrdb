@@ -127,9 +127,10 @@ type strictTenantLister interface {
 }
 
 // RefuseStrictTenantsWithoutAuth is the boot check of a node: when svc's node
-// runs with authentication disabled, a persisted tenant record whose own
-// policy is strict refuses the start with *StrictIsolationAuthDisabledError.
-// A tenant list that cannot be read refuses it too. A node with
+// runs with authentication disabled, a persisted tenant whose EFFECTIVE
+// policy is strict -- its own policy is strict, or it inherits a strict
+// cluster floor -- refuses the start with *StrictIsolationAuthDisabledError.
+// A tenant list or a cluster floor that cannot be read refuses it too. A node with
 // authentication enabled, or a service that holds no tenant registry, passes.
 func RefuseStrictTenantsWithoutAuth(ctx context.Context, svc any) error {
 	lister, ok := svc.(strictTenantLister)
@@ -140,8 +141,17 @@ func RefuseStrictTenantsWithoutAuth(ctx context.Context, svc any) error {
 	if err != nil {
 		return fmt.Errorf("tenant isolation: boot: listing tenants for strict policies on a node with authentication disabled: %w", err)
 	}
+	if len(tenants) == 0 {
+		return nil
+	}
+	floor := ClusterIsolationPolicyOperatorAccess
+	if reader, ok := svc.(ClusterIsolationPolicyReader); ok {
+		if floor, err = reader.ClusterIsolationPolicy(ctx); err != nil {
+			return fmt.Errorf("tenant isolation: boot: reading the cluster isolation floor on a node with authentication disabled: %w", err)
+		}
+	}
 	for i := range tenants {
-		if tenants[i].IsolationPolicy == TenantIsolationPolicyStrict {
+		if EffectiveIsolationPolicy(floor, tenants[i].IsolationPolicy) == ClusterIsolationPolicyStrict {
 			return &StrictIsolationAuthDisabledError{TenantID: tenants[i].ID, Op: "boot"}
 		}
 	}
