@@ -15,7 +15,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"errors"
 
@@ -71,26 +70,23 @@ func (r deleteReads) empty() bool {
 
 // withDeleteReads returns ops with a get ahead of each delete -- of its key,
 // or of its whole range for a ranged delete -- and where those gets are.
-// Nested transactions get theirs in their own branches. A delete that a put
-// of the same branch writes into is not read: creditDeletes keeps the put's
-// bytes charged for the value it leaves. With no delete to read, ops is
+// Nested transactions get theirs in their own branches. A get reads the
+// branch's state at its position, earlier puts and deletes included, so it
+// answers exactly the values its delete removes: a value an earlier put
+// wrote is credited back with the delete, and a later put of the same key
+// stays charged for the value it leaves. With no delete to read, ops is
 // returned as is.
 func withDeleteReads(ops []service.Op) ([]service.Op, deleteReads) {
 	var out []service.Op
 	var reads deleteReads
-	read := make(map[string]bool)
 	for i, op := range ops {
 		var get *service.Op
 		var nested *nestedDeleteReads
 		switch {
 		case op.Type == service.OpDelete:
-			id := string(op.Key) + "\x00" + string(op.RangeEnd)
-			if !putsInto(ops, op) && !read[id] {
-				read[id] = true
-				get = &service.Op{Type: service.OpGet, Key: op.Key}
-				if len(op.RangeEnd) > 0 {
-					get.RangeEnd = op.RangeEnd
-				}
+			get = &service.Op{Type: service.OpGet, Key: op.Key}
+			if len(op.RangeEnd) > 0 {
+				get.RangeEnd = op.RangeEnd
 			}
 		case op.Type == service.OpTxn && op.Txn != nil:
 			success, successReads := withDeleteReads(op.Txn.Success)
@@ -123,37 +119,12 @@ func withDeleteReads(ops []service.Op) ([]service.Op, deleteReads) {
 	return out, reads
 }
 
-// putsInto reports whether a put of ops writes a key del removes.
-func putsInto(ops []service.Op, del service.Op) bool {
-	for _, op := range ops {
-		if op.Type != service.OpPut {
-			continue
-		}
-		if len(del.RangeEnd) == 0 {
-			if bytes.Equal(op.Key, del.Key) {
-				return true
-			}
-			continue
-		}
-		if bytes.Compare(op.Key, del.Key) >= 0 && (service.IsOpenRangeEnd(del.RangeEnd) || bytes.Compare(op.Key, del.RangeEnd) < 0) {
-			return true
-		}
-	}
-	return false
-}
-
 // takeDeleteReads removes the answers to the gets withDeleteReads placed
 // from resp, nested responses included, so the caller sees one answer per op
 // it sent, and returns the bytes those gets found in the branches that ran:
-// the values their deletes removed, each key once. A response without those
-// answers credits nothing.
+// the values their deletes removed. A response without those answers
+// credits nothing.
 func takeDeleteReads(resp *service.TransactionResponse, reads deleteReads) int64 {
-	return takeBranchReads(resp, reads, make(map[string]bool))
-}
-
-// takeBranchReads is takeDeleteReads for one branch's response, counting
-// each key in seen once.
-func takeBranchReads(resp *service.TransactionResponse, reads deleteReads, seen map[string]bool) int64 {
 	if resp == nil || reads.empty() {
 		return 0
 	}
@@ -167,8 +138,7 @@ func takeBranchReads(resp *service.TransactionResponse, reads deleteReads, seen 
 		if next < len(reads.gets) && reads.gets[next] == i {
 			next++
 			for _, kv := range r.Kvs {
-				if kv != nil && !seen[string(kv.Key)] {
-					seen[string(kv.Key)] = true
+				if kv != nil {
 					n += int64(len(kv.Value))
 				}
 			}
@@ -179,7 +149,7 @@ func takeBranchReads(resp *service.TransactionResponse, reads deleteReads, seen 
 			if r.Txn.Succeeded {
 				branch = nested.success
 			}
-			n += takeBranchReads(r.Txn, branch, seen)
+			n += takeDeleteReads(r.Txn, branch)
 		}
 		out = append(out, r)
 	}
