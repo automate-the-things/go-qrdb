@@ -140,6 +140,10 @@ func TestNode_TenantIsolation_EnableEncryption(t *testing.T) {
 func TestNode_TenantIsolation_RestartSurvival(t *testing.T) {
 	ctx := context.Background()
 	cfg := newTenantIsolationConfig(t)
+	// A FIPS build applies a strict cluster floor, and a node with
+	// authentication disabled refuses at boot a tenant that inherits it.
+	authEnabled := true
+	cfg.Auth.Enabled = &authEnabled
 
 	// --- First boot: create tenant and write data. ---------------------------
 	n, err := NewStandaloneNode(ctx, cfg, nil,
