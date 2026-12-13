@@ -1938,6 +1938,69 @@ func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(
 	}
 }
 
+// TestTenantShardReconciler_JoinAttestationGatePassesRestartOnRaftFactory:
+// with the concrete RaftBackendFactory, the gate refuses a multi-voter
+// founding placement whose replica never started on this host, and passes
+// it once the host holds that replica's durable record, read by a fresh
+// factory whose ListStarted is empty, as after a process restart
+// (go-qrdb#2327 finding 2). A promoted observer restarts as a voter under
+// the same replica ID, so its record passes the gate the same way.
+func TestTenantShardReconciler_JoinAttestationGatePassesRestartOnRaftFactory(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	ctx := context.Background()
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	const shardID = uint64(1000)
+	src.add("rt", "app", shardID, dataRoot)
+	p := &placement.Placement{
+		TenantID: "rt", Database: "app", ShardID: shardID, RF: 3, LeaderReplicaID: sharedHostReplicaID,
+		Replicas: []placement.Replica{
+			{ReplicaID: sharedHostReplicaID, NodeID: "local:1", RaftAddr: sharedHostRaftAddr},
+			{ReplicaID: sharedHostReplicaID + 1, NodeID: "remote:1", RaftAddr: "remote:1"},
+			{ReplicaID: sharedHostReplicaID + 2, NodeID: "remote:2", RaftAddr: "remote:2"},
+		},
+	}
+	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	store, err := placement.NewStore(newMemKV())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	reconciler := func(factory ShardLifecycle) *TenantShardReconciler {
+		return NewTenantShardReconciler(store, factory, "local:1", nil, WithReconcilerJoinAttestation(gate))
+	}
+	if !reconciler(f).refusesFoundingAttach(ctx, p) {
+		t.Fatal("a founding placement with no durable record passed the gate")
+	}
+	if _, err := f.Services(ctx, "rt", "app"); err != nil {
+		t.Fatalf("Services: %v", err)
+	}
+	if err := f.CloseAll(); err != nil {
+		t.Fatalf("CloseAll: %v", err)
+	}
+
+	restarted := NewRaftBackendFactory(f.host, sharedHostReplicaID, sharedHostRaftAddr, reg, src, volTestLogger())
+	t.Cleanup(func() { _ = restarted.CloseAll() })
+	if n := len(restarted.ListStarted()); n != 0 {
+		t.Fatalf("ListStarted after the restart = %d shards, want none", n)
+	}
+	var lifecycle ShardLifecycle = restarted
+	records, ok := lifecycle.(ReplicaRecordReader)
+	if !ok {
+		t.Fatal("RaftBackendFactory does not read durable replica records")
+	}
+	if !records.HasReplicaRecord(shardID, sharedHostReplicaID) {
+		t.Fatal("HasReplicaRecord = false for a replica that started on this host")
+	}
+	if records.HasReplicaRecord(shardID, sharedHostReplicaID+1) {
+		t.Fatal("HasReplicaRecord = true for a replica that never started on this host")
+	}
+	if reconciler(restarted).refusesFoundingAttach(ctx, p) {
+		t.Fatal("the gate refused the restart of a replica whose durable record this host holds")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // go-qrdb#482 round-3 finding (3): every placement mutation the reconciler
 // makes -- not only the drop fence -- must go through a compare-and-swap

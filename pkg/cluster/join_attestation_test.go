@@ -562,6 +562,43 @@ func TestJoinAttestation_AdmissionCarriesDeadline(t *testing.T) {
 	}
 }
 
+// TestJoinAttestation_SupersededTermKeepsNewerNonces: a nonce request that
+// read its leadership under term N and arrives after the same leader issued
+// under term N+1 is refused with ErrJoinLeadershipSuperseded and leaves the
+// N+1 nonces in place, so a current-term attestation is still admitted
+// (go-qrdb#2327 finding 1). Once the group holds no nonce, a request under
+// the older term no longer has a newer nonce to discard and is served.
+func TestJoinAttestation_SupersededTermKeepsNewerNonces(t *testing.T) {
+	f := newJoinGateFixture(t)
+	older := JoinLeadership{LeaderReplicaID: 1, Term: 4}
+	newer := JoinLeadership{LeaderReplicaID: 1, Term: 5}
+	nonce, err := f.gate.IssueNonceFor(7, 4, newer)
+	if err != nil {
+		t.Fatalf("IssueNonceFor(newer): %v", err)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 5, older); !errors.Is(err, ErrJoinLeadershipSuperseded) {
+		t.Fatalf("IssueNonceFor(older) = %v; want ErrJoinLeadershipSuperseded", err)
+	}
+	// Another group's leadership is its own.
+	if _, err := f.gate.IssueNonceFor(8, 5, older); err != nil {
+		t.Fatalf("IssueNonceFor(older) of another group: %v", err)
+	}
+	att := &JoinAttestation{
+		ReplicaID: 4, Identity: joinIdentity(4), RaftAddr: joinAddr(4),
+		Nonce: nonce, IssuedAt: f.now, Evidence: []byte("quote"),
+	}
+	if _, err := f.gate.AdmitFor(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), newer, att); err != nil {
+		t.Fatalf("AdmitFor(newer) after a superseded request: %v", err)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 5, older); err != nil {
+		t.Fatalf("IssueNonceFor(older) with no nonce held: %v", err)
+	}
+	// A newer term still replaces an older term's nonce.
+	if _, err := f.gate.IssueNonceFor(7, 5, newer); err != nil {
+		t.Fatalf("IssueNonceFor(newer) over an older nonce: %v", err)
+	}
+}
+
 // An attestation that names another replica than the one being admitted is
 // refused even when the nonce was issued for the admitted replica.
 func TestJoinAttestation_AttestationNamingAnotherReplicaIsRefused(t *testing.T) {

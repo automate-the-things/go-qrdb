@@ -722,6 +722,10 @@ type ReplicaRecordReader interface {
 	HasReplicaRecord(shardID, replicaID uint64) bool
 }
 
+// The concrete shard factory reads durable replica records, so a restart of
+// an established placement passes the join-attestation gate.
+var _ ReplicaRecordReader = (*RaftBackendFactory)(nil)
+
 // refusesFoundingAttach reports whether the join-attestation gate refuses
 // the first attachment of p's local replica. A founding member of a
 // multi-voter placement attaches with join=false and the full founding
