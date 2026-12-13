@@ -472,21 +472,39 @@ func TestReadCredential_MetaReadFailureReleasesValue(t *testing.T) {
 
 	// Fail the meta read only once the value has been read: the read is
 	// refused rather than reporting a version and custody it did not see.
-	admits := 0
-	svc.testHooks.afterAdmit = func() {
-		admits++
-		if admits == 2 {
-			st.onGet = func(key string) error {
-				if key == metaKey("c") {
-					return errMoveFault
-				}
-				return nil
+	svc.testHooks.afterReadValue = func() {
+		st.onGet = func(key string) error {
+			if key == metaKey("c") {
+				return errMoveFault
 			}
+			return nil
 		}
 	}
 	read, err := svc.ReadCredential(ctx, "c", 0)
 	require.ErrorIs(t, err, errMoveFault)
 	assert.Nil(t, read)
+}
+
+// TestReadCredential_RotationBetweenReadsRetried: a rotation landing between
+// the value read and the metadata read would pair the old bytes with the
+// new version number. The read is retried, so version and bytes agree.
+func TestReadCredential_RotationBetweenReadsRetried(t *testing.T) {
+	ctx := context.Background()
+	svc := newMoveService(t, memStore(t), nil, &fakeAuditLogger{})
+	require.NoError(t, svc.StoreCredential(ctx, "c", []byte("v1")))
+	rotated := false
+	svc.testHooks.afterReadValue = func() {
+		if rotated {
+			return
+		}
+		rotated = true
+		_, err := svc.RotateCredential(ctx, "c", RotateOptions{NewValue: []byte("v2")})
+		require.NoError(t, err)
+	}
+	read, got := readValue(t, svc, "c", 0)
+	assert.True(t, rotated, "the hook ran")
+	assert.Equal(t, uint64(2), read.Version)
+	assert.Equal(t, "v2", got, "the bytes are the version's")
 }
 
 func TestReadCredential_ManualStrategyReportsVersion(t *testing.T) {
