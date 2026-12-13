@@ -45,6 +45,18 @@ func TestInvalidIsolationPolicyMetadata_RoundTrips(t *testing.T) {
 	}
 }
 
+
+func TestIsolationPolicyChangeMetadata_RoundTrips(t *testing.T) {
+	in := &tenant.IsolationPolicyChangeError{From: "strict", To: "operator-access"}
+	got := IsolationPolicyChangeFromMetadata(IsolationPolicyChangeMetadata(in))
+	if *got != *in {
+		t.Fatalf("round trip = %+v, want %+v", got, in)
+	}
+	if got := IsolationPolicyChangeFromMetadata(nil); got.From != "" || got.To != "" {
+		t.Fatalf("empty metadata = %+v, want empty", got)
+	}
+}
+
 func TestReconcileFailure_NamesEachFailure(t *testing.T) {
 	if err := ReconcileFailure(nil, nil); err != nil {
 		t.Fatalf("nil response: %v", err)

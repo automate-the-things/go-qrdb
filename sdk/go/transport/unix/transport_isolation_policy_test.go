@@ -49,6 +49,9 @@ func (s *isoPolicySvc) SetClusterIsolationPolicy(_ context.Context, next tenant.
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.floor == tenant.ClusterIsolationPolicyStrict && next != tenant.ClusterIsolationPolicyStrict {
+		return &tenant.IsolationPolicyChangeError{From: string(s.floor), To: string(next)}
+	}
 	s.floor = next
 	return nil
 }
@@ -123,6 +126,11 @@ func TestUnixRT_IsolationPolicyVerbs_ActiveRoundTrip(t *testing.T) {
 	}
 	if floor, _ := svc.state(); floor != tenant.ClusterIsolationPolicyStrict {
 		t.Fatalf("floor = %q after a refused set, want strict", floor)
+	}
+	_, err = tr.SetClusterIsolationPolicy(ctx, "operator-access")
+	var change *tenant.IsolationPolicyChangeError
+	if !errors.As(err, &change) || change.From != "strict" || change.To != "operator-access" {
+		t.Fatalf("SetClusterIsolationPolicy(operator-access) after strict = %T %v, want *tenant.IsolationPolicyChangeError{strict -> operator-access}", err, err)
 	}
 
 	strict := "strict"

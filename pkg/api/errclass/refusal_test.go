@@ -348,6 +348,21 @@ func TestRefusal_invalidIsolationPolicy(t *testing.T) {
 	}
 }
 
+
+func TestRefusal_isolationPolicyChange(t *testing.T) {
+	want := &tenant.IsolationPolicyChangeError{From: "strict", To: "operator-access"}
+	reason, md, ok := Refusal(&wrappedError{want})
+	if !ok || reason != transport.ReasonIsolationPolicyChange {
+		t.Fatalf("Refusal() = %q, %v; want %q, true", reason, ok, transport.ReasonIsolationPolicyChange)
+	}
+	if got := transport.IsolationPolicyChangeFromMetadata(md); *got != *want {
+		t.Fatalf("metadata decodes to %+v, want %+v", got, want)
+	}
+	if got, ok := transport.RefusalError(reason, md).(*tenant.IsolationPolicyChangeError); !ok || *got != *want {
+		t.Fatalf("RefusalError() = %v, want %+v", got, want)
+	}
+}
+
 // TestRefusal_sameClassOtherErrorsCarryNone pins that the feature-not-active
 // and invalid-isolation-policy encoders key on the error's type, not only its
 // class: another Unavailable or InvalidArgument error carries no refusal.
