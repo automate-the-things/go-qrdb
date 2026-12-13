@@ -60,6 +60,34 @@ type Index struct {
 	// over an index holding the match.
 	caseInsensitive bool
 	closed          atomic.Bool
+	// gate, when set, is checked before every call that touches p.db: the
+	// in-depth seal gate, so a store whose barrier seals refuses index reads
+	// and writes here as well as at its own entry points.
+	gate Gate
+}
+
+// Gate is a seal gate consulted before every key-touching Index method.
+// Check returns nil to proceed, or an error the method returns unchanged.
+// *pebble.SealWatch (pkg/storage/pebble) implements it.
+type Gate interface {
+	Check() error
+}
+
+// Option configures an Index at construction.
+type Option func(*Index)
+
+// WithGate makes every key-touching method call g.Check() after the closed
+// check and before any database access, returning its error unchanged.
+func WithGate(g Gate) Option {
+	return func(p *Index) { p.gate = g }
+}
+
+// checkGate returns the gate's verdict, or nil when the index has no gate.
+func (p *Index) checkGate() error {
+	if p.gate == nil {
+		return nil
+	}
+	return p.gate.Check()
 }
 
 // New creates a new PebbleDB-backed index with the given name. The caller
@@ -70,13 +98,13 @@ type Index struct {
 // order-preserving numeric terms (index.EncodeNumericValue) at
 // index.NumericEncodingVersion: the caller is creating the index now, not
 // restoring a recorded definition.
-func New(db *pebble.DB, name string, unique bool, valueType index.IndexValueType) (*Index, error) {
+func New(db *pebble.DB, name string, unique bool, valueType index.IndexValueType, opts ...Option) (*Index, error) {
 	return NewWithConfig(db, name, index.IndexConfig{
 		Unique:          unique,
 		ValueType:       valueType,
 		EncodingVersion: index.NumericEncodingVersion,
 		CaseSensitive:   true,
-	})
+	}, opts...)
 }
 
 // NewWithConfig creates a new PebbleDB-backed index configured by config.
@@ -89,7 +117,7 @@ func New(db *pebble.DB, name string, unique bool, valueType index.IndexValueType
 // CaseSensitive is ignored for a numeric index: its values are parsed as
 // numbers and encoded to numeric terms in which case has no meaning. A numeric
 // config must state EncodingVersion; a stale one is an index.StaleEncodingError.
-func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig) (*Index, error) {
+func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig, opts ...Option) (*Index, error) {
 	if db == nil {
 		return nil, &index.NilDBError{}
 	}
@@ -99,13 +127,17 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig) (*Index
 	if err := config.CheckEncoding(); err != nil {
 		return nil, err
 	}
-	return &Index{
+	p := &Index{
 		db:              db,
 		name:            name,
 		unique:          config.Unique,
 		valueType:       config.ValueType,
 		caseInsensitive: !config.CaseSensitive && config.ValueType != index.IndexValueTypeNumeric,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p, nil
 }
 
 // encodeValue encodes a raw field value according to the index value type.
@@ -187,6 +219,9 @@ func (p *Index) Put(entityKey []byte, fieldValue []byte) error {
 	if p.closed.Load() {
 		return &index.ClosedError{Name: p.name}
 	}
+	if err := p.checkGate(); err != nil {
+		return err
+	}
 	if fieldValue == nil {
 		return &index.NilFieldValueError{Op: "put"}
 	}
@@ -226,6 +261,9 @@ func (p *Index) Get(fieldValue []byte) ([][]byte, error) {
 	if p.closed.Load() {
 		return nil, &index.ClosedError{Name: p.name}
 	}
+	if err := p.checkGate(); err != nil {
+		return nil, err
+	}
 	if fieldValue == nil {
 		return nil, &index.NilFieldValueError{Op: "get"}
 	}
@@ -250,6 +288,9 @@ func (p *Index) Get(fieldValue []byte) ([][]byte, error) {
 func (p *Index) Delete(entityKey []byte, fieldValue []byte) error {
 	if p.closed.Load() {
 		return &index.ClosedError{Name: p.name}
+	}
+	if err := p.checkGate(); err != nil {
+		return err
 	}
 	if fieldValue == nil {
 		return &index.NilFieldValueError{Op: "delete"}
@@ -276,6 +317,9 @@ func (p *Index) Delete(entityKey []byte, fieldValue []byte) error {
 func (p *Index) Scan(start, end []byte) (map[string][][]byte, error) {
 	if p.closed.Load() {
 		return nil, &index.ClosedError{Name: p.name}
+	}
+	if err := p.checkGate(); err != nil {
+		return nil, err
 	}
 
 	var lower, upper []byte
@@ -330,6 +374,9 @@ func (p *Index) GetAll() ([][]byte, error) {
 	if p.closed.Load() {
 		return nil, &index.ClosedError{Name: p.name}
 	}
+	if err := p.checkGate(); err != nil {
+		return nil, err
+	}
 
 	prefix := p.buildIndexPrefix()
 	upper := indexkey.Successor(prefix)
@@ -374,6 +421,9 @@ func (p *Index) GetAll() ([][]byte, error) {
 func (p *Index) Clear() error {
 	if p.closed.Load() {
 		return &index.ClosedError{Name: p.name}
+	}
+	if err := p.checkGate(); err != nil {
+		return err
 	}
 
 	prefix := p.buildIndexPrefix()
