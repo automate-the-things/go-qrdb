@@ -41,11 +41,13 @@ const (
 // an operation on a key (a List's prefix) fails with, nil to let it
 // through; a guarded batch whose only write is a metadata record is
 // reported as opPutAllMeta first, then as opPutAll once per written key.
-// List leaves out every key ending in "/"+hide.
+// List leaves out every key ending in "/"+hide, and every key for which
+// hidden reports true.
 type faultStore struct {
 	credentials.Store
-	fail func(op, key string) error
-	hide string
+	fail   func(op, key string) error
+	hide   string
+	hidden func(key string) bool
 }
 
 func (f *faultStore) check(op, key string) error {
@@ -67,10 +69,12 @@ func (f *faultStore) List(ctx context.Context, prefix string) ([]string, error) 
 		return nil, err
 	}
 	keys, err := f.Store.List(ctx, prefix)
-	if f.hide == "" {
+	if f.hide == "" && f.hidden == nil {
 		return keys, err
 	}
-	return slices.DeleteFunc(keys, func(k string) bool { return strings.HasSuffix(k, "/"+f.hide) }), err
+	return slices.DeleteFunc(keys, func(k string) bool {
+		return (f.hide != "" && strings.HasSuffix(k, "/"+f.hide)) || (f.hidden != nil && f.hidden(k))
+	}), err
 }
 
 func (f *faultStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
@@ -119,6 +123,21 @@ func failFrom(op, key string, from int) func(string, string) error {
 			return errFault
 		}
 		return nil
+	}
+}
+
+// hideFrom hides every key ending in "/"+name from its from'th listing on.
+func hideFrom(name string, from int) func(string) bool {
+	var mu sync.Mutex
+	n := 0
+	return func(key string) bool {
+		if !strings.HasSuffix(key, "/"+name) {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		return n >= from
 	}
 }
 
@@ -307,6 +326,20 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 			name:   "metadata unreadable after rotation",
 			target: faultyLocal(faultStore{fail: failFrom(opGet, credentials.MetaKeyPrefix+"credtest-nograce", 5)}),
 			want:   []string{": list versions: "},
+		},
+		{
+			// The third listing that would name credtest-due is the second
+			// due pass's: it finds nothing to rotate.
+			name:   "second scheduled rotation never runs",
+			target: faultyLocal(faultStore{hidden: hideFrom("credtest-due", 3)}),
+			want: []string{
+				"the second due pass rotated 0 credentials, want 1",
+				"the rotation value was drawn 1 times after two passes, want twice",
+				`read "credtest-due" version 0 reports version 2, want 3`,
+				"version 1 is still readable after the trim",
+				"version 2 IsCurrent = true, want it current only at 3",
+				"want 3 and 2, not 1",
+			},
 		},
 	}
 	for _, tc := range cases {
