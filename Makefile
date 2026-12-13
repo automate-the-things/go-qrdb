@@ -277,7 +277,11 @@ include test/integration/features.mk
 all: build test lint
 
 .PHONY: build
-build: build-server build-client
+build: build-server-webui build-client
+
+# Headless build: qrdbd without the embedded web UI and no frontend build.
+.PHONY: build-headless
+build-headless: build-server build-client
 
 .PHONY: build-server
 build-server:
@@ -1883,7 +1887,7 @@ ci:
 
 .PHONY: _ci
 # _ci runs the gates, tests and the full security suite.
-_ci: check-tool-versions test-tool-versions test-deps-check check-bundled-gosec test-bundled-gosec test-trivy-db check-compose-targets test-compose-targets test-cluster-cpus test-ci-image test-in-toolchain-image check-action-pins check-no-deprecated-credential-retrieve test-nightly-signal fmt vet vet-sdk vet-tags lint lint-sdk check-publication-bound test-publication-bound check-public-releasable test-public-releasable secure-analyzer test-secure-analyzer security build-server test
+_ci: check-tool-versions test-tool-versions test-deps-check check-bundled-gosec test-bundled-gosec test-trivy-db check-compose-targets test-compose-targets test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image check-action-pins check-no-deprecated-credential-retrieve test-nightly-signal fmt vet vet-sdk vet-tags lint lint-sdk check-publication-bound test-publication-bound check-public-releasable test-public-releasable secure-analyzer test-secure-analyzer security build-server test
 	@echo "CI pipeline passed"
 
 # Linting and static analysis
@@ -2086,6 +2090,11 @@ test-compose-targets: ## Test the compose-target guard
 .PHONY: test-cluster-cpus
 test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 	@./scripts/cluster-cpus_test.sh
+
+# Tests that the default build embeds the web UI and the headless targets stay headless.
+.PHONY: test-build-webui
+test-build-webui: ## Test that make build embeds the web UI in qrdbd
+	@./scripts/build-webui_test.sh
 
 # Tests for scripts/ci-image.sh against a stub docker.
 .PHONY: test-ci-image
@@ -3038,8 +3047,10 @@ help:
 	@echo ""
 	@echo "Primary:"
 	@echo "  all                    Build, test, and lint (default)"
-	@echo "  build                  Compile server and client binaries"
-	@echo "  build-server           Compile daemon binary to bin/qrdbd"
+	@echo "  build                  Compile server (web UI embedded) and client binaries"
+	@echo "  build-headless         Compile headless server and client binaries (no frontend)"
+	@echo "  build-server           Compile headless daemon binary to bin/qrdbd"
+	@echo "  build-server-webui     Build the frontend and compile bin/qrdbd with the web UI"
 	@echo "  build-client           Compile client binary in devcontainer (CLI + GUI)"
 	@echo "  clean                  Remove build artifacts, coverage, and frontend"
 	@echo "  proto                  Regenerate protobuf code"
