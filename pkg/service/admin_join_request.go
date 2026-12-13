@@ -93,8 +93,14 @@ func (s *AdminService) ListPendingJoinRequests(ctx context.Context) ([]*PendingJ
 	return clusterenroll.ListPendingJoinRequests(ctx, store)
 }
 
-// ApproveJoinRequest implements JoinRequestReviewer.
+// ApproveJoinRequest implements JoinRequestReviewer. With a join-attestation
+// gate set (WithJoinAttestation) it is refused with
+// *JoinAttestationRequiredError: an approval enrols the node on the
+// operator's word alone, so it would admit the node around the gate.
 func (s *AdminService) ApproveJoinRequest(ctx context.Context, id, nodeID string) error {
+	if s.joinAttestation != nil {
+		return &JoinAttestationRequiredError{Op: "approve-join-request"}
+	}
 	store, trustDomain := s.clusterJoinStoreAndDomain()
 	if store == nil || trustDomain == "" {
 		return &ClusterJoinTokenNotConfiguredError{}
