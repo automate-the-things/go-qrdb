@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	// go-quicraft/test/performance: the newest tag, in lockstep with the root
-	// module's go-quicraft (#944).
+	// module's go-quicraft (owner ruling 1978, #2299).
 	github.com/jeremyhahn/go-quicraft/test/performance v1.0.0-rc.2
 	go.etcd.io/etcd/client/v3 v3.7.4
 	google.golang.org/grpc v1.85.0

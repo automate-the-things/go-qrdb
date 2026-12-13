@@ -622,14 +622,24 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 	}
 	c.restart(t, coord)
 	// A replica that has just restarted ignores a transfer request during its
-	// vote hold-down, and the request then times out on the leader with
-	// leadership where it was; the operator asks again, and so does the test.
+	// vote hold-down (go-quicraft v1.0.0-rc.2), and the request then answers
+	// the typed transfer timeout with leadership where it was; the operator
+	// asks again, and so does the test. Only that timeout is asked again: any
+	// other answer fails the test at once, so a transfer that breaks some
+	// other way is not retried into a pass.
 	var transferOut string
 	var transferErr error
 	if !pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
 		transferOut, transferErr = runQRDB(t, cli, c.nodes[second].cliArgsFor(ca, c.adminCert, c.adminKey, multiProtocols[0]),
 			"admin", "member", "transfer-leadership", strconv.Itoa(coord+1), "--shard-id", "1")
-		return transferErr == nil && strings.Contains(transferOut, "OK")
+		if transferErr == nil && strings.Contains(transferOut, "OK") {
+			return true
+		}
+		if !leaderTransferTimedOut(transferOut, transferErr) {
+			t.Fatalf("qrdb admin member transfer-leadership %d answered other than OK or the transfer timeout: %v: %s",
+				coord+1, transferErr, transferOut)
+		}
+		return false
 	}) {
 		t.Fatalf("qrdb admin member transfer-leadership %d: %v: %s", coord+1, transferErr, transferOut)
 	}
@@ -707,6 +717,18 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 	if len(owners) != 3 {
 		t.Errorf("hand-ons named owners %v, want three distinct", owners)
 	}
+}
+
+
+// leaderTransferTimedOut reports whether a transfer-leadership run answered
+// the typed transfer timeout (service.LeaderTransferTimeoutError, which the
+// CLI prints on every transport).
+func leaderTransferTimedOut(out string, err error) bool {
+	const timedOut = "did not complete after"
+	if strings.Contains(out, timedOut) {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), timedOut)
 }
 
 // waitForAwaitingOwner waits for the one owner not in done whose log says it
