@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantxfer"
 )
 
 // Compile-time interface assertion.
@@ -171,6 +172,31 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 }
 
 // ExportTenant seals every database of one tenant into a signed bundle.
+// restTenantExport is the REST tenant export answer: the bundle inline, or
+// the transfer that serves a bundle larger than one chunk.
+type restTenantExport struct {
+	BundleID   string   `json:"bundle_id"`
+	Databases  []string `json:"databases"`
+	Bundle     []byte   `json:"bundle"`
+	TransferID string   `json:"transfer_id"`
+	BundleSize uint64   `json:"bundle_size"`
+}
+
+// restTenantTransfer names a tenant transfer, and carries a read offset or
+// a sequenced import chunk where the route takes one.
+type restTenantTransfer struct {
+	TransferID string `json:"transfer_id"`
+	Offset     uint64 `json:"offset,omitempty"`
+	Seq        uint64 `json:"seq,omitempty"`
+	Data       []byte `json:"data,omitempty"`
+}
+
+// restTenantExportChunk is one read of an export transfer.
+type restTenantExportChunk struct {
+	Data []byte `json:"data"`
+	EOF  bool   `json:"eof"`
+}
+
 func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
@@ -178,11 +204,25 @@ func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExpor
 	if req == nil {
 		req = &transport.TenantExportRequest{}
 	}
-	var result transport.TenantExportResult
-	if err := t.postJSONDecode(ctx, "ExportTenant", "/v1/backups/tenant-export", req, &result); err != nil {
+	var head restTenantExport
+	if err := t.postJSONDecode(ctx, "ExportTenant", "/v1/backups/tenant-export", req, &head); err != nil {
 		return nil, err
 	}
-	return &result, nil
+	bundle := head.Bundle
+	if head.TransferID != "" {
+		var err error
+		bundle, err = tenantxfer.ReadAll(ctx, head.BundleSize, func(ctx context.Context, offset uint64) ([]byte, bool, error) {
+			var chunk restTenantExportChunk
+			if err := t.postJSONDecode(ctx, "ExportTenant", "/v1/backups/tenant-export/read", restTenantTransfer{TransferID: head.TransferID, Offset: offset}, &chunk); err != nil {
+				return nil, false, err
+			}
+			return chunk.Data, chunk.EOF, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &transport.TenantExportResult{BundleID: head.BundleID, Databases: head.Databases, Bundle: bundle}, nil
 }
 
 // ImportTenant creates the bundle's tenant on the requested isolation rung.
@@ -192,6 +232,32 @@ func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImpor
 	}
 	if req == nil {
 		req = &transport.TenantImportRequest{}
+	}
+	if tenantxfer.Chunked(req.Bundle) {
+		head := *req
+		head.Bundle = nil
+		return tenantxfer.Import[*transport.TenantImportResult]{
+			Begin: func(ctx context.Context) (string, error) {
+				var resp restTenantTransfer
+				if err := t.postJSONDecode(ctx, "ImportTenant", "/v1/backups/tenant-import/begin", &head, &resp); err != nil {
+					return "", err
+				}
+				return resp.TransferID, nil
+			},
+			Append: func(ctx context.Context, id string, seq uint64, chunk []byte) error {
+				return t.postJSONDecode(ctx, "ImportTenant", "/v1/backups/tenant-import/append", restTenantTransfer{TransferID: id, Seq: seq, Data: chunk}, nil)
+			},
+			Commit: func(ctx context.Context, id string) (*transport.TenantImportResult, error) {
+				var result transport.TenantImportResult
+				if err := t.postJSONDecode(ctx, "ImportTenant", "/v1/backups/tenant-import/commit", restTenantTransfer{TransferID: id}, &result); err != nil {
+					return nil, err
+				}
+				return &result, nil
+			},
+			Abort: func(ctx context.Context, id string) error {
+				return t.postJSONDecode(ctx, "ImportTenant", "/v1/backups/tenant-import/abort", restTenantTransfer{TransferID: id}, nil)
+			},
+		}.Run(ctx, req.Bundle)
 	}
 	var result transport.TenantImportResult
 	if err := t.postJSONDecode(ctx, "ImportTenant", "/v1/backups/tenant-import", req, &result); err != nil {

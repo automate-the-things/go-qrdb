@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantxfer"
 )
 
 // Compile-time interface assertion.
@@ -204,32 +205,41 @@ func (t *Transport) VerifyBackup(ctx context.Context, id string) (*transport.Ver
 }
 
 // ExportTenant seals every database of one tenant into a signed bundle.
-func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
-	if req == nil {
-		req = &transport.TenantExportRequest{}
-	}
-	args := map[string]any{"tenant_id": req.TenantID, "key_ref": req.KeyRef}
-	if req.KeyProviderID != "" {
-		args["key_provider_id"] = req.KeyProviderID
-	}
-	text, err := t.callTool(ctx, "qrdb_backup_export_tenant", args)
-	if err != nil {
-		return nil, &transport.RequestError{Method: "ExportTenant", Err: err}
-	}
-	var result transport.TenantExportResult
-	if jsonErr := json.Unmarshal([]byte(text), &result); jsonErr != nil {
-		return nil, &transport.RequestError{Method: "ExportTenant", Err: &jsonDecodeError{Err: jsonErr}}
-	}
-	return &result, nil
+// mcpTenantExport is the qrdb_backup_export_tenant result: the bundle
+// inline, or the transfer that serves a bundle larger than one chunk.
+type mcpTenantExport struct {
+	BundleID   string   `json:"bundle_id"`
+	Databases  []string `json:"databases"`
+	Bundle     []byte   `json:"bundle"`
+	TransferID string   `json:"transfer_id"`
+	BundleSize uint64   `json:"bundle_size"`
 }
 
-// ImportTenant creates the bundle's tenant on the requested isolation rung.
-// The tool takes the bundle base64-encoded.
-func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
-	if req == nil {
-		req = &transport.TenantImportRequest{}
+// mcpTenantExportChunk is one qrdb_backup_export_tenant_read result.
+type mcpTenantExportChunk struct {
+	Data []byte `json:"data"`
+	EOF  bool   `json:"eof"`
+}
+
+// callTenantTool calls a tenant transfer tool and decodes its JSON result
+// into dest, unless dest is nil.
+func (t *Transport) callTenantTool(ctx context.Context, method, tool string, args map[string]any, dest any) error {
+	text, err := t.callTool(ctx, tool, args)
+	if err != nil {
+		return &transport.RequestError{Method: method, Err: err}
 	}
-	args := map[string]any{"bundle": base64.StdEncoding.EncodeToString(req.Bundle), "isolation": req.Isolation}
+	if dest == nil {
+		return nil
+	}
+	if jsonErr := json.Unmarshal([]byte(text), dest); jsonErr != nil {
+		return &transport.RequestError{Method: method, Err: &jsonDecodeError{Err: jsonErr}}
+	}
+	return nil
+}
+
+// tenantImportArgs is an import's tool arguments other than the bundle.
+func tenantImportArgs(req *transport.TenantImportRequest) map[string]any {
+	args := map[string]any{"isolation": req.Isolation}
 	if req.DecryptionKeyRef != "" {
 		args["decryption_key_ref"] = req.DecryptionKeyRef
 	}
@@ -248,13 +258,76 @@ func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImpor
 			args[name] = v
 		}
 	}
-	text, err := t.callTool(ctx, "qrdb_backup_import_tenant", args)
-	if err != nil {
-		return nil, &transport.RequestError{Method: "ImportTenant", Err: err}
+	return args
+}
+
+func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExportRequest) (*transport.TenantExportResult, error) {
+	if req == nil {
+		req = &transport.TenantExportRequest{}
 	}
+	args := map[string]any{"tenant_id": req.TenantID, "key_ref": req.KeyRef}
+	if req.KeyProviderID != "" {
+		args["key_provider_id"] = req.KeyProviderID
+	}
+	var head mcpTenantExport
+	if err := t.callTenantTool(ctx, "ExportTenant", "qrdb_backup_export_tenant", args, &head); err != nil {
+		return nil, err
+	}
+	bundle := head.Bundle
+	if head.TransferID != "" {
+		var err error
+		bundle, err = tenantxfer.ReadAll(ctx, head.BundleSize, func(ctx context.Context, offset uint64) ([]byte, bool, error) {
+			var chunk mcpTenantExportChunk
+			if err := t.callTenantTool(ctx, "ExportTenant", "qrdb_backup_export_tenant_read", map[string]any{"transfer_id": head.TransferID, "offset": offset}, &chunk); err != nil {
+				return nil, false, err
+			}
+			return chunk.Data, chunk.EOF, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &transport.TenantExportResult{BundleID: head.BundleID, Databases: head.Databases, Bundle: bundle}, nil
+}
+
+// ImportTenant creates the bundle's tenant on the requested isolation rung.
+// The tool takes the bundle base64-encoded.
+func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
+	if req == nil {
+		req = &transport.TenantImportRequest{}
+	}
+	if tenantxfer.Chunked(req.Bundle) {
+		return tenantxfer.Import[*transport.TenantImportResult]{
+			Begin: func(ctx context.Context) (string, error) {
+				var resp struct {
+					TransferID string `json:"transfer_id"`
+				}
+				if err := t.callTenantTool(ctx, "ImportTenant", "qrdb_backup_import_tenant_begin", tenantImportArgs(req), &resp); err != nil {
+					return "", err
+				}
+				return resp.TransferID, nil
+			},
+			Append: func(ctx context.Context, id string, seq uint64, chunk []byte) error {
+				args := map[string]any{"transfer_id": id, "seq": seq, "data": base64.StdEncoding.EncodeToString(chunk)}
+				return t.callTenantTool(ctx, "ImportTenant", "qrdb_backup_import_tenant_append", args, nil)
+			},
+			Commit: func(ctx context.Context, id string) (*transport.TenantImportResult, error) {
+				var result transport.TenantImportResult
+				if err := t.callTenantTool(ctx, "ImportTenant", "qrdb_backup_import_tenant_commit", map[string]any{"transfer_id": id}, &result); err != nil {
+					return nil, err
+				}
+				return &result, nil
+			},
+			Abort: func(ctx context.Context, id string) error {
+				return t.callTenantTool(ctx, "ImportTenant", "qrdb_backup_import_tenant_abort", map[string]any{"transfer_id": id}, nil)
+			},
+		}.Run(ctx, req.Bundle)
+	}
+	args := tenantImportArgs(req)
+	args["bundle"] = base64.StdEncoding.EncodeToString(req.Bundle)
 	var result transport.TenantImportResult
-	if jsonErr := json.Unmarshal([]byte(text), &result); jsonErr != nil {
-		return nil, &transport.RequestError{Method: "ImportTenant", Err: &jsonDecodeError{Err: jsonErr}}
+	if err := t.callTenantTool(ctx, "ImportTenant", "qrdb_backup_import_tenant", args, &result); err != nil {
+		return nil, err
 	}
 	return &result, nil
 }
