@@ -59,6 +59,12 @@ func (e *AuthorizationDeniedError) Error() string {
 // Unwrap returns auth.ErrUnauthorized.
 func (e *AuthorizationDeniedError) Unwrap() error { return auth.ErrUnauthorized }
 
+// ErrAuthorizationDenied is the error every RBACClient.Authorize denial
+// matches under errors.Is: the embedded client's auth.ErrUnauthorized and a
+// network client's *AuthorizationDeniedError alike. A caller tells a denial
+// from a failed question with errors.Is(err, ErrAuthorizationDenied).
+var ErrAuthorizationDenied error = auth.ErrUnauthorized
+
 // RBACEndpoints is the server surface a network transport exposes to build
 // its RBACClient on. Every decision is the server's: the client never
 // evaluates a permission itself.

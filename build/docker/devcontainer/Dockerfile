@@ -132,7 +132,11 @@ FROM base AS integration
 ARG IT_TAGS
 # The Alpine package index checksum, passed by `make docker-build-it`.
 ARG APK_INDEX_SUM
-RUN apk upgrade --no-cache
+# The standalone stack (test/integration/api/docker-compose.yml) bootstraps
+# its servers with curl, jq and openssl.
+RUN set -eu; \
+    apk upgrade --no-cache; \
+    apk add --no-cache curl jq openssl
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
@@ -145,8 +149,9 @@ RUN set -eu; \
 ENV HOME=/tmp
 USER dev:dev
 
-# Go 1.27.4 is required by the module graph.
-FROM golang:1.27.4-bookworm AS dev
+# Go 1.27.5: the module graph needs 1.27.4; 1.27.5 carries the standard
+# library fixes govulncheck asks for (GO-2026-7037 to GO-2026-7052, #1908).
+FROM golang:1.27.5-bookworm AS dev
 
 # Optional dev-cache proxies (#2061): the apt cache and the npm registry
 # arrive as the devcache_apt and devcache_npm BuildKit secrets, mounted only
@@ -231,6 +236,8 @@ RUN --mount=type=secret,id=devcache_apt \
     libasound2 \
     libatspi2.0-0 \
     libxshmfence1 \
+    xvfb \
+    xauth \
     && rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/01devcache
 
@@ -291,6 +298,26 @@ RUN for i in 1 2 3; do \
     echo "tool install failed after 3 attempts"; exit 1
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 
+# The wails CLI runs the desktop e2e tier (`make _test-e2e-desktop`: wails dev
+# under xvfb-run). Its version is the wails module go.mod requires, so the CLI
+# and the app's runtime agree; it builds in its own module with XTOOLS_VERSION,
+# as gosec does, because wails' own go.mod pins an x/tools older than the Go
+# toolchain this image ships.
+ARG WAILS_VERSION=v2.17.1
+RUN set -eu; \
+    [ -n "${WAILS_VERSION:-}" ] || { echo "ERROR: WAILS_VERSION is empty" >&2; exit 1; }; \
+    for i in 1 2 3; do \
+        ( d="$(mktemp -d)" && cd "$d" && \
+          go mod init wails-build && \
+          go get "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}" "golang.org/x/tools@${XTOOLS_VERSION}" && \
+          go build -o /usr/local/bin/wails github.com/wailsapp/wails/v2/cmd/wails && \
+          cd / && rm -rf "$d" ) && \
+        wails version && \
+        exit 0; \
+        echo "wails install attempt $i failed; retrying"; sleep 10; \
+    done; \
+    echo "wails install failed after 3 attempts"; exit 1
+
 # Every scanner `make security` runs must be present at its pinned version.
 COPY scripts/require-tool.sh /usr/local/bin/require-tool.sh
 COPY scripts/check-trivy-version.sh /usr/local/bin/check-trivy-version.sh
@@ -312,7 +339,7 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # The dev image has no source; the devcontainer bind mount supplies it.
 CMD ["sleep", "infinity"]
 
-# dev-integration: the same toolchain with the code under test baked in.
+# dev-deps: the dev toolchain with the module graph pre-fetched.
 FROM dev AS dev-deps
 
 WORKDIR /workspace/go-qrdb
@@ -331,30 +358,10 @@ RUN --mount=type=secret,id=gomodauth \
     go mod download; \
     (cd sdk/go && go mod download)
 
-
-FROM dev-deps AS dev-integration
-COPY . .
-
-# QRDB_BUILD_TAGS defaults to the Makefile's BUILD_TAGS for builds that bypass make.
-ARG QRDB_BUILD_TAGS="codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd qrdb_embedded"
-
-# Build the binaries the stack runs, at image build time.
-RUN CGO_ENABLED=1 go build -buildvcs=false \
-      -tags "${QRDB_BUILD_TAGS}" \
-      -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
-      -o /app/build/bin/qrdbd ./cmd/qrdbd \
- && CGO_ENABLED=1 go build -buildvcs=false \
-      -tags "${QRDB_BUILD_TAGS}" \
-      -ldflags '-X main.version=test -X main.gitCommit=test -X main.buildDate=test' \
-      -o /app/build/bin/qrdb ./cmd/qrdb
-
-# The suite drives the servers; it does not sit idle.
-CMD ["make", "_integration-test"]
-
 # Stage 1: download the Go distribution.
 FROM ubuntu:24.04 AS gpu-go
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG TARGETARCH=amd64
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -491,8 +498,8 @@ COPY sdk/go/go.mod sdk/go/go.sum* sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     mkdir -p /tmp/stubs/go-quicraft /tmp/stubs/go-truststrap; \
-    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.4\n' > /tmp/stubs/go-quicraft/go.mod; \
-    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.4\n' > /tmp/stubs/go-truststrap/go.mod; \
+    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.5\n' > /tmp/stubs/go-quicraft/go.mod; \
+    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.5\n' > /tmp/stubs/go-truststrap/go.mod; \
     cp go.mod go.mod.orig; \
     sed -i 's|=> \.\./go-quicraft|=> /tmp/stubs/go-quicraft|' go.mod; \
     sed -i 's|=> \.\./go-truststrap|=> /tmp/stubs/go-truststrap|' go.mod; \

@@ -1,7 +1,7 @@
 package buildgates
 
 // CUSTOMIZE (go-qrdb, #1596): once scripts/ci-image.sh load has verified an
-// integration image against docker-build's it_id, every later use of it in
+// integration image against the integration-image job's it_id, every later use of it in
 // the job names that ID, never the tag. On a shared self-hosted daemon
 // another job can load other bytes under the same tag after the check, so a
 // tag would run (Compose, through the Makefile's IT_IMAGE) or scan (docker
@@ -47,9 +47,9 @@ func imageIDProblems(body []byte) ([]string, error) {
 				case m[1] != "$ID":
 					problems = append(problems, where+" hands on IT_IMAGE="+m[1]+
 						"; want $ID, the image ID scripts/ci-image.sh load verified: another job can retag a tag after the check")
-				case s.Env["ID"] != "${{ needs."+digestProducer+".outputs.it_id }}":
+				case s.Env["ID"] != "${{ needs."+imageFamilies["it"].producer+".outputs.it_id }}":
 					problems = append(problems, where+" hands on $ID bound to "+strconv.Quote(s.Env["ID"])+
-						"; want "+digestProducer+"'s it_id")
+						"; want "+imageFamilies["it"].producer+"'s it_id")
 				case !strings.Contains(s.Run, `scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"`):
 					problems = append(problems, where+" hands on $ID without loading and checking the image against it")
 				default:
@@ -86,12 +86,12 @@ func TestCIImageID_IntegrationImageUsesTheVerifiedID(t *testing.T) {
 const imageIDFixture = `on: [push]
 jobs:
   scan:
-    needs: [docker-build]
+    needs: [integration-image]
     steps:
       - name: Load the integration image
         env:
-          IMAGE: ${{ needs.docker-build.outputs.it_image }}
-          ID: ${{ needs.docker-build.outputs.it_id }}
+          IMAGE: ${{ needs.integration-image.outputs.it_image }}
+          ID: ${{ needs.integration-image.outputs.it_id }}
         run: |
           scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
           echo "IT_IMAGE=$ID" >> "$GITHUB_ENV"
@@ -112,7 +112,7 @@ func TestCIImageID_FixtureIsValid(t *testing.T) {
 func TestCIImageID_CanFail(t *testing.T) {
 	for _, tc := range []struct{ name, old, new string }{
 		{name: "the tag handed on", old: `"IT_IMAGE=$ID"`, new: `"IT_IMAGE=$IMAGE"`},
-		{name: "an ID from elsewhere", old: "ID: ${{ needs.docker-build.outputs.it_id }}", new: "ID: ${{ needs.docker-build.outputs.toolchain_id }}"},
+		{name: "an ID from elsewhere", old: "ID: ${{ needs.integration-image.outputs.it_id }}", new: "ID: ${{ needs.toolchain.outputs.toolchain_id }}"},
 		{name: "an ID handed on without the load", old: `          scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"` + "\n", new: ""},
 		{name: "the tag saved", old: `docker save -o it-image.tar "$IT_IMAGE"`, new: `docker save -o it-image.tar "$IMAGE"`},
 		{name: "a save with no ID check", old: "          case $IT_IMAGE in sha256:*) ;; *) exit 1 ;; esac\n", new: ""},
@@ -137,35 +137,60 @@ func TestCIImageID_CanFail(t *testing.T) {
 // image variable, group 2 the repository name, group 3 the ID variable.
 var pushCall = regexp.MustCompile(`scripts/ci-image\.sh push "\$(\w+)" (\S+)(?: "\$(\w+)")?`)
 
-// producerIDFamilies maps the producer's image variable to the save step's
-// ID output of that family.
+// producerIDFamilies maps the image variable a push names to its family in
+// imageFamilies.
 var producerIDFamilies = map[string]string{
-	"TOOLCHAIN_IMAGE": "toolchain_id",
-	"IT_IMAGE":        "it_id",
+	"TOOLCHAIN_IMAGE": "toolchain",
+	"IT_IMAGE":        "it",
 }
 
-// producerIDProblems lists every way docker-build publishes an image by its
-// mutable content-hash tag rather than by the ID it resolved once (#1597): on
-// a shared daemon another run can retag between the save and the push. Each
-// push names its family's ID from the save step; no step saves or pushes
-// with docker directly (scripts/ci-image.sh save and push archive and push a
-// per-run tag created from the ID); an always() step removes the per-run tags.
+// producerIDProblems lists every way ci.yml publishes an image by its
+// mutable content-hash tag rather than by the ID its build job resolved once
+// (#1597): on a shared daemon another run can retag between the save and the
+// push. Each build job (toolchain, integration-image) saves through
+// scripts/ci-image.sh save and pushes nowhere but its LAN CI registry step;
+// the publish job pushes each family once, naming the ID that family's build
+// job saved. No step saves or pushes with docker directly (scripts/ci-image.sh
+// save and push archive and push a per-run tag created from the ID), and an
+// always() step in every one of these jobs removes the per-run tags.
 func producerIDProblems(body []byte) ([]string, error) {
 	var wf digestWorkflow
 	if err := gocodecyaml.New[digestWorkflow]().Unmarshal(body, &wf); err != nil {
 		return nil, err
 	}
-	job, ok := wf.Jobs[digestProducer]
-	if !ok {
-		return []string{"ci.yml has no " + digestProducer + " job"}, nil
-	}
 	var problems []string
-	pushes, untags := 0, false
+	families := make([]string, 0, len(imageFamilies))
+	for family := range imageFamilies {
+		families = append(families, family)
+	}
+	slices.Sort(families)
+	for _, family := range families {
+		f := imageFamilies[family]
+		job, ok := wf.Jobs[f.producer]
+		if !ok {
+			problems = append(problems, "ci.yml has no "+f.producer+" job")
+			continue
+		}
+		problems = append(problems, idJobProblems(f.producer, job, family)...)
+	}
+	job, ok := wf.Jobs[imagePublisher]
+	if !ok {
+		return append(problems, "ci.yml has no "+imagePublisher+" job"), nil
+	}
+	return append(problems, idJobProblems(imagePublisher, job, "")...), nil
+}
+
+// idJobProblems checks one job for producerIDProblems: built names the
+// family a build job builds, empty for the publish job.
+func idJobProblems(name string, job digestJob, built string) []string {
+	var problems []string
+	pushed := map[string]int{}
+	untags := false
 	for _, s := range job.Steps {
-		where := digestProducer + "'s step " + strconv.Quote(s.Name)
+		where := name + "'s step " + strconv.Quote(s.Name)
 		// The LAN CI registry push (#1593) runs docker itself, in the
 		// canonical script ci_image_digest_test.go pins and gates.
-		if s.ID == lanPushID && strings.TrimSpace(s.Run) == lanPushRun {
+		if built != "" && s.ID == lanPushID && strings.TrimSpace(s.Run) == lanPushRunFor(imageFamilies[built]) {
 			continue
 		}
 		if strings.Contains(s.Run, "docker push") || dockerSave.MatchString(s.Run) {
@@ -173,29 +198,42 @@ func producerIDProblems(body []byte) ([]string, error) {
 				"which another run can move; use scripts/ci-image.sh save and push")
 		}
 		for _, m := range pushCall.FindAllStringSubmatch(s.Run, -1) {
-			pushes++
-			out, known := producerIDFamilies[m[1]]
-			switch {
-			case !known:
+			if built != "" {
+				problems = append(problems, where+" pushes $"+m[1]+" to GHCR: only the "+imagePublisher+" job pushes")
+				continue
+			}
+			family, known := producerIDFamilies[m[1]]
+			if !known {
 				problems = append(problems, where+" pushes $"+m[1]+", not a CI image family's tag")
+				continue
+			}
+			pushed[family]++
+			f := imageFamilies[family]
+			want := "${{ needs." + f.producer + ".outputs." + f.id + " }}"
+			switch {
 			case m[3] == "":
 				problems = append(problems, where+" pushes $"+m[1]+" with no image ID: the push would follow the mutable tag")
-			case s.Env[m[3]] != "${{ steps.save.outputs."+out+" }}":
+			case s.Env[m[3]] != want:
 				problems = append(problems, where+" pushes $"+m[1]+" as $"+m[3]+" bound to "+strconv.Quote(s.Env[m[3]])+
-					"; want the save step's "+out+", the ID the archive holds")
+					"; want "+want+", the ID "+f.producer+"'s archive holds")
 			}
 		}
 		if strings.Contains(s.If, "always()") && strings.Contains(s.Run, "scripts/ci-image.sh untag") {
 			untags = true
 		}
 	}
-	if pushes == 0 {
-		problems = append(problems, digestProducer+" has no scripts/ci-image.sh push")
+	if built == "" {
+		for family, f := range imageFamilies {
+			if pushed[family] != 1 {
+				problems = append(problems, name+" pushes $"+f.env+" "+strconv.Itoa(pushed[family])+
+					" times with scripts/ci-image.sh push; want once")
+			}
+		}
 	}
 	if !untags {
-		problems = append(problems, digestProducer+" has no always() step running scripts/ci-image.sh untag: the per-run tags would stay")
+		problems = append(problems, name+" has no always() step running scripts/ci-image.sh untag: the per-run tags would stay")
 	}
-	return problems, nil
+	return problems
 }
 
 func TestCIImageID_ProducerPublishesTheResolvedID(t *testing.T) {
@@ -208,28 +246,54 @@ func TestCIImageID_ProducerPublishesTheResolvedID(t *testing.T) {
 	}
 }
 
+// indentRun indents a multi-line run script for a fixture's `run: |` block.
+func indentRun(run string) string {
+	return "          " + strings.ReplaceAll(run, "\n", "\n          ")
+}
+
 var producerIDFixture = `on: [push]
 jobs:
-  docker-build:
+  toolchain:
     steps:
-      - name: Save the devcontainer images
+      - name: Save the toolchain image
         id: save
         run: |
           id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")
-      - name: Push the devcontainer images to GHCR
-        id: push
-        env:
-          TOOLCHAIN_ID: ${{ steps.save.outputs.toolchain_id }}
-          IT_ID: ${{ steps.save.outputs.it_id }}
-        run: |
-          toolchain_ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$TOOLCHAIN_ID")
-          it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")
-      - name: Push the devcontainer images to the LAN CI registry
+      - name: Push the toolchain image to the LAN CI registry
         id: registry
         env:
           TAG: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-` + "          " + strings.ReplaceAll(lanPushRun, "\n", "\n          ") + `
+` + indentRun(lanPushRunFor(imageFamilies["toolchain"])) + `
+      - name: Tear down the toolchain image
+        if: always()
+        run: scripts/ci-image.sh untag "$TOOLCHAIN_IMAGE"
+  integration-image:
+    steps:
+      - name: Save the integration image
+        id: save
+        run: |
+          id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
+      - name: Push the integration image to the LAN CI registry
+        id: registry
+        env:
+          TAG: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+` + indentRun(lanPushRunFor(imageFamilies["it"])) + `
+      - name: Tear down the integration image
+        if: always()
+        run: scripts/ci-image.sh untag "$IT_IMAGE"
+  publish:
+    needs: [toolchain, integration-image]
+    steps:
+      - name: Push the images to GHCR
+        id: push
+        env:
+          TOOLCHAIN_ID: ${{ needs.toolchain.outputs.toolchain_id }}
+          IT_ID: ${{ needs.integration-image.outputs.it_id }}
+        run: |
+          toolchain_ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$TOOLCHAIN_ID")
+          it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")
       - name: Tear down
         if: always()
         run: scripts/ci-image.sh untag "$TOOLCHAIN_IMAGE" $IT_IMAGE
@@ -242,17 +306,33 @@ func TestCIImageID_ProducerFixtureIsValid(t *testing.T) {
 	}
 }
 
-// TestCIImageID_ProducerCanFail: each retag-exposed producer form must redden
-// the gate.
+// TestCIImageID_ProducerCanFail: each retag-exposed producer or publish form
+// must redden the gate.
 func TestCIImageID_ProducerCanFail(t *testing.T) {
+	itRegistry := indentRun(lanPushRunFor(imageFamilies["it"]))
 	for _, tc := range []struct{ name, old, new string }{
 		{name: "a push by the tag alone", old: ` go-qrdb-ci-it "$IT_ID")`, new: ` go-qrdb-ci-it)`},
-		{name: "a push of another family's ID", old: "IT_ID: ${{ steps.save.outputs.it_id }}", new: "IT_ID: ${{ steps.save.outputs.toolchain_id }}"},
+		{name: "a push of another family's ID", old: "IT_ID: ${{ needs.integration-image.outputs.it_id }}", new: "IT_ID: ${{ needs.toolchain.outputs.toolchain_id }}"},
+		{name: "a push of an ID not from its build job", old: "TOOLCHAIN_ID: ${{ needs.toolchain.outputs.toolchain_id }}", new: "TOOLCHAIN_ID: ${{ steps.save.outputs.toolchain_id }}"},
+		{name: "a family publish never pushes", old: `          it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")` + "\n", new: ""},
+		{name: "a family pushed twice", old: `          it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")` + "\n",
+			new: `          it_ref=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")` + "\n" +
+				`          again=$(scripts/ci-image.sh push "$IT_IMAGE" go-qrdb-ci-it "$IT_ID")` + "\n"},
+		{name: "a push outside publish", old: `          id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")` + "\n",
+			new: `          id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")` + "\n" +
+				`          ref=$(scripts/ci-image.sh push "$TOOLCHAIN_IMAGE" go-qrdb-toolchain "$id")` + "\n"},
 		{name: "a docker push of the shared tag", old: "      - name: Tear down\n", new: "      - name: Publish\n        run: docker push \"$TOOLCHAIN_IMAGE\"\n      - name: Tear down\n"},
 		{name: "a docker save of the shared tag", old: `id=$(scripts/ci-image.sh save "$TOOLCHAIN_IMAGE" "$RUNNER_TEMP/toolchain-image")`, new: `docker save -o t.tar "$TOOLCHAIN_IMAGE"`},
 		{name: "a LAN registry push off the canonical script", old: `lan_push "$IT_IMAGE" it-image it_tag`, new: `docker push "$IT_IMAGE"`},
+		{name: "a LAN registry push of the other family's script", old: itRegistry, new: indentRun(lanPushRunFor(imageFamilies["toolchain"]))},
+		{name: "no publish job", old: "  publish:\n", new: "  publish-old:\n"},
+		{name: "no toolchain job", old: "  toolchain:\n", new: "  toolchain-old:\n"},
 		{name: "no untag", old: `run: scripts/ci-image.sh untag "$TOOLCHAIN_IMAGE" $IT_IMAGE`, new: "run: true"},
-		{name: "an untag that a failure skips", old: "        if: always()\n", new: ""},
+		{name: "a build job with no untag", old: `run: scripts/ci-image.sh untag "$IT_IMAGE"`, new: "run: true"},
+		{name: "an untag that a failure skips", old: "        if: always()\n        run: scripts/ci-image.sh untag \"$TOOLCHAIN_IMAGE\" $IT_IMAGE",
+			new: "        run: scripts/ci-image.sh untag \"$TOOLCHAIN_IMAGE\" $IT_IMAGE"},
+		{name: "a build job's untag that a failure skips", old: "        if: always()\n        run: scripts/ci-image.sh untag \"$TOOLCHAIN_IMAGE\"\n",
+			new: "        run: scripts/ci-image.sh untag \"$TOOLCHAIN_IMAGE\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.Contains(producerIDFixture, tc.old) {
