@@ -72,7 +72,6 @@ func TestStandaloneUnits_StrictTenantKeyNeedsTheBarrierRegistry(t *testing.T) {
 	}
 }
 
-
 func TestStandaloneUnits_StrictTenantKeyRefusesTheNoneStrategy(t *testing.T) {
 	ctx := context.Background()
 	reg := newVolumePooledRegistry(t)

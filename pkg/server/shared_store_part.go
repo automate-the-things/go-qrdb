@@ -125,7 +125,6 @@ func (p sharedStorePart) RevertImport(context.Context) error {
 	return nil
 }
 
-
 // revertEntries takes back the writes the undo entries record, newest
 // first, so a record two imports staged ends at the value it held before
 // the first. A key is put back only while it still holds what the import
@@ -485,7 +484,6 @@ type stagedRecords struct {
 	// nil with gone set for a delete.
 	last map[string]stagedValue
 }
-
 
 type stagedValue struct {
 	value []byte
