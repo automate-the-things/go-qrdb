@@ -100,8 +100,16 @@ func TestNode_AuthDisabled_StrictTenantCreateRefused(t *testing.T) {
 			_, err = svc.GetTenant(ctx, "strictco")
 			require.Error(t, err, "a refused create leaves no tenant")
 
-			// The same tenant without the opt-in is created as before.
+			// The same tenant without the opt-in is created as before --
+			// except on a FIPS 140-3 node, whose boot set the strict floor:
+			// the tenant would inherit it, so it is refused too.
 			_, err = svc.CreateTenant(ctx, "plainco", "plainco", mode.isolation, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin())
+			if fipsEnabled() {
+				requireAuthDisabledRefusal(t, err, "create")
+				_, err = svc.GetTenant(ctx, "plainco")
+				require.Error(t, err, "a refused create leaves no tenant")
+				return
+			}
 			require.NoError(t, err)
 		})
 	}
@@ -110,6 +118,11 @@ func TestNode_AuthDisabled_StrictTenantCreateRefused(t *testing.T) {
 func TestNode_AuthDisabled_StrictTenantTightenRefused(t *testing.T) {
 	for _, mode := range strictAuthModes() {
 		t.Run(mode.name, func(t *testing.T) {
+			// The tightening needs a non-strict tenant first, which a FIPS
+			// 140-3 node's strict boot floor refuses on an auth-disabled node
+			// (TestNode_AuthDisabled_StrictTenantCreateRefused): this case
+			// runs as a non-FIPS build would.
+			withoutFIPSFloor(t)
 			ctx := context.Background()
 			cfg := mode.config(t)
 			cfg.Auth.Enabled = qrdbconfig.BoolPtr(false)

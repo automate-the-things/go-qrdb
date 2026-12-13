@@ -61,6 +61,11 @@ func awaitReadIndexReady(ctx context.Context, t *testing.T, kv service.KVService
 // after the migration.
 func TestNode_TenantIsolation_EnableEncryption(t *testing.T) {
 	ctx := context.Background()
+	// An auth-disabled node serves no tenant but the system tenant under a
+	// strict cluster floor, and a FIPS-140 build sets that floor at boot
+	// (tenant.StrictIsolationAuthDisabledError): this test of tenant data on
+	// an auth-disabled node runs as a non-FIPS build would.
+	withoutFIPSFloor(t)
 	cfg := newTenantIsolationConfig(t)
 
 	n, err := NewStandaloneNode(ctx, cfg, nil,
