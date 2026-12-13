@@ -38,7 +38,7 @@ func nestTxnOps(levels int) []Op {
 
 // TestTransactionService_RefusesOverDepthBeforeProposal proves that a
 // transaction nesting deeper than protocol.MaxTxnDepth, in either branch, is
-// refused with *TransactionDepthError inside *EncodeRequestError and never
+// refused with *transactionDepthError inside *EncodeRequestError and never
 // reaches the host, so the apply-time decoder never sees it.
 func TestTransactionService_RefusesOverDepthBeforeProposal(t *testing.T) {
 	svc := NewTransactionService(noProposeHost{}, 1)
@@ -46,12 +46,12 @@ func TestTransactionService_RefusesOverDepthBeforeProposal(t *testing.T) {
 	for name, branches := range map[string][2][]Op{"success": {over, nil}, "failure": {nil, over}} {
 		_, err := svc.Execute(context.Background(), nil, branches[0], branches[1])
 		var encode *EncodeRequestError
-		var depth *TransactionDepthError
+		var depth *transactionDepthError
 		if !errors.As(err, &encode) || !errors.As(err, &depth) || depth.Depth != protocol.MaxTxnDepth+1 || depth.Max != protocol.MaxTxnDepth {
-			t.Fatalf("%s: Execute = %v, want *TransactionDepthError(%d) in *EncodeRequestError", name, err, protocol.MaxTxnDepth+1)
+			t.Fatalf("%s: Execute = %v, want *transactionDepthError(%d) in *EncodeRequestError", name, err, protocol.MaxTxnDepth+1)
 		}
 		if _, err := svc.ExecuteWithMode(context.Background(), nil, branches[0], branches[1], writemode.Mode(0)); !errors.As(err, &depth) {
-			t.Fatalf("%s: ExecuteWithMode = %v, want *TransactionDepthError", name, err)
+			t.Fatalf("%s: ExecuteWithMode = %v, want *transactionDepthError", name, err)
 		}
 	}
 }
@@ -68,7 +68,7 @@ func TestTxnDepth(t *testing.T) {
 	if d := txnDepth(nestTxnOps(10 * protocol.MaxTxnDepth)); d != protocol.MaxTxnDepth+1 {
 		t.Fatalf("far deeper: depth %d, want %d", d, protocol.MaxTxnDepth+1)
 	}
-	if (&TransactionDepthError{Depth: 33, Max: 32}).Error() == "" {
+	if (&transactionDepthError{Depth: 33, Max: 32}).Error() == "" {
 		t.Fatal("empty error text")
 	}
 }
