@@ -287,6 +287,107 @@ func TestIndex_AdmittedViewTakesNoAdmission(t *testing.T) {
 	}
 }
 
+// TestIndex_AdmittedViewRefusesForeignBatch checks a view whose batch is
+// over another database refuses every call with ErrForeignBatch and
+// touches neither database nor the batch.
+func TestIndex_AdmittedViewRefusesForeignBatch(t *testing.T) {
+	dbA, dbB := openPebble(t), openPebble(t)
+	gate := &fakeGate{}
+	idxA, err := New(dbA, "by_team", true, index.IndexValueTypeString, WithGate(gate))
+	if err != nil {
+		t.Fatalf("New A: %v", err)
+	}
+	idxB, err := New(dbB, "by_team", true, index.IndexValueTypeString)
+	if err != nil {
+		t.Fatalf("New B: %v", err)
+	}
+	if err := idxA.Put([]byte("member/1"), []byte("red")); err != nil {
+		t.Fatalf("Put A: %v", err)
+	}
+	if err := idxB.Put([]byte("member/9"), []byte("blue")); err != nil {
+		t.Fatalf("Put B: %v", err)
+	}
+	foreign := dbB.NewIndexedBatch()
+	defer func() { _ = foreign.Close() }()
+	pass, err := gate.Enter()
+	if err != nil {
+		t.Fatalf("Enter: %v", err)
+	}
+	defer pass.Done()
+
+	for _, p := range []Pass{pass, nil} {
+		view := idxA.Admitted(p, foreign)
+		for name, call := range map[string]func() error{
+			"Get": func() error {
+				_, err := view.Get([]byte("blue"))
+				return err
+			},
+			"Put":    func() error { return view.Put([]byte("member/2"), []byte("green")) },
+			"Delete": func() error { return view.Delete([]byte("member/1"), []byte("red")) },
+			"Clear":  view.Clear,
+		} {
+			if err := call(); !errors.Is(err, ErrForeignBatch) {
+				t.Errorf("view over a foreign batch (pass %v): %s = %v; want ErrForeignBatch", p != nil, name, err)
+			}
+		}
+	}
+	if foreign.Count() != 0 {
+		t.Errorf("the foreign batch holds %d operations; want none", foreign.Count())
+	}
+	if keys, err := idxA.GetAll(); err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+		t.Errorf("A after the refused calls = %q, %v; want member/1", keys, err)
+	}
+	if keys, err := idxB.GetAll(); err != nil || len(keys) != 1 || string(keys[0]) != "member/9" {
+		t.Errorf("B after the refused calls = %q, %v; want member/9", keys, err)
+	}
+}
+
+// TestIndex_UnbatchedViewWriteRefusedAfterGateShut checks a view's pass,
+// still live while the gate drains, carries its reads but never an
+// unbatched, durable mutation: Put, Delete and Clear take an admission of
+// their own, which the shut gate refuses, and write nothing. The same pass
+// with the owner's batch still stages.
+func TestIndex_UnbatchedViewWriteRefusedAfterGateShut(t *testing.T) {
+	db := openPebble(t)
+	gate := &fakeGate{}
+	gated, err := New(db, "by_team", false, index.IndexValueTypeString, WithGate(gate))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := gated.Put([]byte("member/1"), []byte("red")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	pass, err := gate.Enter()
+	if err != nil {
+		t.Fatalf("Enter: %v", err)
+	}
+	defer pass.Done()
+	view := gated.Admitted(pass, nil)
+	gate.shut.Store(true)
+
+	for name, call := range map[string]func() error{
+		"Put":    func() error { return view.Put([]byte("member/2"), []byte("blue")) },
+		"Delete": func() error { return view.Delete([]byte("member/1"), []byte("red")) },
+		"Clear":  view.Clear,
+	} {
+		if err := call(); !errors.Is(err, errGateShut) {
+			t.Errorf("unbatched view %s after the gate shut = %v; want the gate's refusal", name, err)
+		}
+	}
+	if keys, err := view.GetAll(); err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+		t.Errorf("view GetAll after the refused writes = %q, %v; want member/1 alone", keys, err)
+	}
+
+	batch := db.NewIndexedBatch()
+	defer func() { _ = batch.Close() }()
+	if err := gated.Admitted(pass, batch).Put([]byte("member/3"), []byte("green")); err != nil {
+		t.Fatalf("batched view Put after the gate shut: %v", err)
+	}
+	if batch.Count() == 0 {
+		t.Error("batched view Put staged nothing in the owner's batch")
+	}
+}
+
 // TestIndex_GateFixedAtConstruction checks no exported API changes an
 // index's gate once New has returned it: an Option configures only New's
 // private construction config, no exported method takes a Gate or an
