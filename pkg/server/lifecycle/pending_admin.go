@@ -96,6 +96,20 @@ func (n *Node) completePendingTenantAdmin(log *slog.Logger) tenant.BarrierReadyH
 	}
 }
 
+// CompletePendingTenantAdminOnce makes one attempt, on ctx, to write
+// tenantID's pending first admin, as the barrier-ready hook does for a Shamir
+// init (tenant.AdminCompletionOnce). It is the middleware's
+// PendingAdminCompleter: the admin's first request completes an account that
+// onboarding has not yet written (go-qrdb#1851). A tenant this node cannot
+// complete yet (its barrier sealed, its home group led elsewhere) reports
+// tenant.ErrTenantAdminPending.
+func (n *Node) CompletePendingTenantAdminOnce(ctx context.Context, tenantID string) error {
+	if n.adminCompletion == nil {
+		return nil
+	}
+	return n.adminCompletion(ctx, tenantID, tenant.AdminCompletionOnce)
+}
+
 // completeWithin runs bootstrap.CompletePendingTenantAdminWithin for
 // tenantID as the node's own work -- the caller's values, its own bounds,
 // cancelled by Stop -- and waits for it until ctx ends. A caller whose
