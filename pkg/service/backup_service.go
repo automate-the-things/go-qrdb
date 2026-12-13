@@ -547,17 +547,24 @@ func (e *StrictShardResolverMissingError) Error() string {
 // platformShards returns the shards a platform backup reads: requested, or
 // every shard the provider lists when none is named. A strict tenant's shard
 // is never among them (DS-11434): listed, it is left out; named, the backup
-// is refused with *StrictTenantShardBackupError. The strict set is read
-// before any shard is, and a failure to read it refuses the backup. A
-// service with no resolver cannot tell which shards are strict, so it
-// refuses every platform backup (*StrictShardResolverMissingError): fail
-// closed, never an unfiltered read.
+// is refused with *StrictTenantShardBackupError. The provider's shards are
+// listed BEFORE the strict set is read: a strict group is placed before it
+// starts, so a shard running at the listing is in the placement table the
+// later read sees, and one that starts after the listing is not captured.
+// A failure to read the strict set refuses the backup. A service with no
+// resolver cannot tell which shards are strict, so it refuses every
+// platform backup (*StrictShardResolverMissingError): fail closed, never an
+// unfiltered read. confirmPlatformShards re-checks the captured shards.
 func (s *BackupService) platformShards(ctx context.Context, requested []uint64) ([]uint64, error) {
-	s.mu.RLock()
-	resolver := s.strictShards
-	s.mu.RUnlock()
-	if resolver == nil {
-		return nil, &StrictShardResolverMissingError{}
+	resolver, err := s.strictShardResolver()
+	if err != nil {
+		return nil, err
+	}
+	var available []uint64
+	if len(requested) == 0 {
+		if available, err = s.provider.AvailableShards(ctx); err != nil {
+			return nil, err
+		}
 	}
 	strict, err := resolver.StrictTenantShards(ctx)
 	if err != nil {
@@ -571,10 +578,6 @@ func (s *BackupService) platformShards(ctx context.Context, requested []uint64) 
 		}
 		return append([]uint64(nil), requested...), nil
 	}
-	available, err := s.provider.AvailableShards(ctx)
-	if err != nil {
-		return nil, err
-	}
 	shardIDs := make([]uint64, 0, len(available))
 	for _, shardID := range available {
 		if _, ok := strict[shardID]; !ok {
@@ -582,6 +585,41 @@ func (s *BackupService) platformShards(ctx context.Context, requested []uint64) 
 		}
 	}
 	return shardIDs, nil
+}
+
+// strictShardResolver returns the configured resolver, or
+// *StrictShardResolverMissingError.
+func (s *BackupService) strictShardResolver() (StrictShardResolver, error) {
+	s.mu.RLock()
+	resolver := s.strictShards
+	s.mu.RUnlock()
+	if resolver == nil {
+		return nil, &StrictShardResolverMissingError{}
+	}
+	return resolver, nil
+}
+
+// confirmPlatformShards reads the strict set again once every shard is
+// captured and before any is stored: a tenant that tightened to strict, or
+// a group placed for a strict tenant, while the backup ran refuses it with
+// *StrictTenantShardBackupError, and the captured data is dropped. Each
+// stored shard was therefore platform-eligible both before and after its
+// capture.
+func (s *BackupService) confirmPlatformShards(ctx context.Context, captured []uint64) error {
+	resolver, err := s.strictShardResolver()
+	if err != nil {
+		return err
+	}
+	strict, err := resolver.StrictTenantShards(ctx)
+	if err != nil {
+		return err
+	}
+	for _, shardID := range captured {
+		if owner, ok := strict[shardID]; ok {
+			return &StrictTenantShardBackupError{ShardID: shardID, Tenant: owner}
+		}
+	}
+	return nil
 }
 
 // SetAuditLogger attaches (or replaces) the compliance audit logger after
@@ -1220,6 +1258,14 @@ func (s *BackupService) CreateBackup(ctx context.Context, opts BackupOptions) (r
 		totalSize += int64(len(stored))
 		// hasher.Write never returns an error per the hash.Hash contract.
 		_, _ = hasher.Write(stored)
+	}
+
+	if err := s.confirmPlatformShards(ctx, shardIDs); err != nil {
+		info.Status = BackupStatusFailed
+		info.ErrorMessage = err.Error()
+		info.Duration = time.Since(start)
+		s.storeBackup(id, &backupEntry{info: info})
+		return &info, &BackupCreateError{Err: err}
 	}
 
 	info.Size = totalSize

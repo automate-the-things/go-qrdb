@@ -207,6 +207,79 @@ func TestCreateBackup_PlacementOfUnknownTenantExcluded(t *testing.T) {
 	}
 }
 
+// hookedSnapshotProvider runs onList inside AvailableShards and onSnapshot
+// inside SnapshotShard: the moment a strict group starts or a tenant
+// tightens while a platform backup runs.
+type hookedSnapshotProvider struct {
+	*recordingSnapshotProvider
+	onList     func()
+	onSnapshot func(shardID uint64)
+}
+
+func (p *hookedSnapshotProvider) AvailableShards(ctx context.Context) ([]uint64, error) {
+	if p.onList != nil {
+		p.onList()
+	}
+	return p.recordingSnapshotProvider.AvailableShards(ctx)
+}
+
+func (p *hookedSnapshotProvider) SnapshotShard(ctx context.Context, shardID uint64) ([]byte, error) {
+	if p.onSnapshot != nil {
+		p.onSnapshot(shardID)
+	}
+	return p.recordingSnapshotProvider.SnapshotShard(ctx, shardID)
+}
+
+// TestCreateBackup_StrictShardStartedBetweenReadsExcluded places and starts
+// a strict tenant's group while the backup lists the host's shards: the
+// strict set is read after that listing, so the new group is never read.
+func TestCreateBackup_StrictShardStartedBetweenReadsExcluded(t *testing.T) {
+	recording, store, tenants := strictShardFixture(t)
+	provider := &hookedSnapshotProvider{recordingSnapshotProvider: recording}
+	provider.onList = func() {
+		p := &placement.Placement{TenantID: "st", DatabaseID: "late", Database: "late", ShardID: 5, DedicatedWAL: true, RF: 1,
+			Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "n1", RaftAddr: "n1"}}}
+		if err := store.Put(context.Background(), p); err != nil {
+			t.Errorf("Put 5: %v", err)
+		}
+		recording.shards[5] = []byte("shard-5-data")
+	}
+	svc := newStrictShardBackupService(t, provider, NewPlacementStrictShards(store, tenants, nil))
+
+	if _, err := svc.CreateBackup(context.Background(), plaintextPlatformBackup()); err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if got, want := provider.reads(), []uint64{1, 4}; !equalShards(got, want) {
+		t.Fatalf("platform backup read %v, want %v (a strict group started during the backup is never read)", got, want)
+	}
+}
+
+// TestCreateBackup_TenantTighteningDuringCaptureRefused tightens a tenant to
+// strict while its shard is captured: the backup is refused and stores
+// nothing.
+func TestCreateBackup_TenantTighteningDuringCaptureRefused(t *testing.T) {
+	recording, store, tenants := strictShardFixture(t)
+	provider := &hookedSnapshotProvider{recordingSnapshotProvider: recording}
+	provider.onSnapshot = func(shardID uint64) {
+		if shardID == 1 {
+			tenants.infos["ot"].IsolationPolicy = tenant.TenantIsolationPolicyStrict
+		}
+	}
+	svc := newStrictShardBackupService(t, provider, NewPlacementStrictShards(store, tenants, nil))
+
+	info, err := svc.CreateBackup(context.Background(), plaintextPlatformBackup())
+	var refused *StrictTenantShardBackupError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v, want *StrictTenantShardBackupError", err)
+	}
+	if refused.ShardID != 1 || refused.Tenant != "ot" {
+		t.Fatalf("refusal = %+v, want shard 1 tenant ot", refused)
+	}
+	if info == nil || info.Status != BackupStatusFailed {
+		t.Fatalf("backup info = %+v, want status failed", info)
+	}
+}
+
 func TestBackupService_SetStrictShardResolverAfterConstruction(t *testing.T) {
 	provider, store, tenants := strictShardFixture(t)
 	svc, err := NewBackupService(provider)
