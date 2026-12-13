@@ -89,7 +89,6 @@ func TestMVCC_TxnRangedDeleteExcludesSQLiteAndCountsBytes(t *testing.T) {
 	}
 }
 
-
 // TestMVCC_TxnRangedDeleteExcludesNamespacedSQLite pins that on a namespaced
 // store, whose SQLite keys carry the database namespace, a ranged delete
 // excluding SQLite in that namespace leaves the database's pages and meta
