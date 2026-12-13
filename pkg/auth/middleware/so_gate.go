@@ -193,16 +193,14 @@ func (g *SOGate) Enforce(ctx context.Context, perm permission.Permission, resour
 		return &SOFactorError{Reason: SOReasonPINRequired}
 	}
 
-	// A PIN the node cannot open is a node-side fault, refused before any
-	// verification outcome is audited: the officer's PIN was never judged.
-	var verifyErr error
-	if err := withSOPIN(ctx, factor.PIN, func(pin []byte) error {
-		verifyErr = g.verifier.VerifySOPIN(ctx, identity.TenantID, pin)
-		return nil
-	}); err != nil {
-		return err
-	}
-	if err := verifyErr; err != nil {
+	// The verifier is handed the sealed PIN and borrows its plaintext only
+	// inside its own comparison. A PIN the node cannot open is a node-side
+	// fault, refused before any verification outcome is audited: the
+	// officer's PIN was never judged.
+	if err := g.verifier.VerifySOPIN(ctx, identity.TenantID, factor.PIN); err != nil {
+		if isPINOpenFailure(err) {
+			return &SOPINUnavailableError{Err: err}
+		}
 		// The verifier's OWN audit gate (auth.SOAuthenticator fails closed on
 		// its unrecordable outcome, go-qrdb#445) is a node-side fault, not a
 		// bad PIN: it is returned as is, so it maps to 503 / Unavailable and
@@ -234,35 +232,20 @@ func (g *SOGate) Enforce(ctx context.Context, perm permission.Permission, resour
 	return emit(audit.OutcomeSuccess)
 }
 
-// openSealedPIN opens the sealed PIN. A variable so a test can record the
-// address of the buffer the PIN is opened into, and prove the verifier is
-// handed those locked pages rather than a copy of them (go-qrdb#145).
-var openSealedPIN = (*secure.Secret).Open
-
-// withSOPIN opens the sealed PIN and calls fn with its plaintext read in
-// place: the borrow on the opened buffer is held across fn, so the verifier
-// is handed the PIN's locked pages, never a heap copy (go-qrdb#145). fn may
-// use protected memory of its own -- every buffer has its own lock -- and may
-// overwrite pin, which is destroyed when fn returns; it must not retain it.
-// A PIN that cannot be opened, or opens empty, is *SOPINUnavailableError;
-// fn's own error is returned as is.
-func withSOPIN(ctx context.Context, sealed *secure.Secret, fn func(pin []byte) error) error {
-	buf, err := openSealedPIN(sealed, ctx)
-	if err != nil {
-		return &SOPINUnavailableError{Err: err}
-	}
-	defer buf.Destroy()
-	var fnErr error
-	if err := buf.WithBytes(func(pin []byte) error {
-		if len(pin) == 0 {
-			return &secure.EmptyBorrowError{}
-		}
-		fnErr = fn(pin)
-		return nil
-	}); err != nil {
-		return &SOPINUnavailableError{Err: err}
-	}
-	return fnErr
+// isPINOpenFailure reports whether err says the sealed PIN could not be
+// opened (destroyed, unmappable, empty), as opposed to a verification
+// outcome.
+func isPINOpenFailure(err error) bool {
+	var (
+		nilSecret *secure.NilSecretError
+		nilBuffer *secure.NilBufferError
+		open      *secure.OpenError
+		provider  *secure.ProviderError
+		nested    *secure.NestedBorrowError
+		empty     *secure.EmptyBorrowError
+	)
+	return errors.As(err, &nilSecret) || errors.As(err, &nilBuffer) || errors.As(err, &open) ||
+		errors.As(err, &provider) || errors.As(err, &nested) || errors.As(err, &empty)
 }
 
 // SOFactorReason is why the SO second factor was refused.

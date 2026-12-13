@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
 // discardLogger MOVED UP, to so_audit_failclosed_test.go, which carries NO
@@ -45,7 +46,7 @@ type mockSOVerifier struct {
 	calls atomic.Int64
 }
 
-func (m *mockSOVerifier) VerifySOPIN(_ context.Context, _ string, _ []byte) error {
+func (m *mockSOVerifier) VerifySOPIN(_ context.Context, _ string, _ *secure.Secret) error {
 	m.calls.Add(1)
 	return m.err
 }

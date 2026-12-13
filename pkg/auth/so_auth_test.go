@@ -221,7 +221,7 @@ func TestRotateSOPIN_StoreFailureEmitsAudit(t *testing.T) {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
 
-	if err := a.SetSOPIN(ctx, "tenant-1", []byte("correct-horse-battery-staple")); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 
@@ -247,7 +247,7 @@ func TestRotateSOPIN_SuccessEmitsAudit(t *testing.T) {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
 
-	if err := a.SetSOPIN(ctx, "tenant-1", []byte("correct-horse-battery-staple")); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	if err := a.RotateSOPIN(ctx, "tenant-1", []byte("correct-horse-battery-staple"), []byte("new-pin-value-abcdef")); err != nil {
@@ -306,7 +306,7 @@ func TestNewSOAuthenticator_NilLogger(t *testing.T) {
 func TestSetSOPIN_EmptyTenant(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	err := a.SetSOPIN(ctx, "", []byte("pin"))
+	err := a.SetSOPIN(ctx, "", auth.SealTestPIN(t, []byte("pin")))
 	if !errors.Is(err, auth.ErrSOPINEmptyTenant) {
 		t.Fatalf("expected ErrSOPINEmptyTenant, got %v", err)
 	}
@@ -315,7 +315,7 @@ func TestSetSOPIN_EmptyTenant(t *testing.T) {
 func TestSetSOPIN_EmptyPIN(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	err := a.SetSOPIN(ctx, "tenant-1", []byte{})
+	err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte{}))
 	if !errors.Is(err, auth.ErrSOPINEmptyPIN) {
 		t.Fatalf("expected ErrSOPINEmptyPIN, got %v", err)
 	}
@@ -324,10 +324,10 @@ func TestSetSOPIN_EmptyPIN(t *testing.T) {
 func TestSetSOPIN_AlreadySet(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	if err := a.SetSOPIN(ctx, "tenant-1", []byte("first-pin")); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("first-pin"))); err != nil {
 		t.Fatalf("first SetSOPIN: %v", err)
 	}
-	err := a.SetSOPIN(ctx, "tenant-1", []byte("second-pin"))
+	err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("second-pin")))
 	if !errors.Is(err, auth.ErrSOPINAlreadySet) {
 		t.Fatalf("expected ErrSOPINAlreadySet, got %v", err)
 	}
@@ -341,10 +341,10 @@ func TestVerifySOPIN_CorrectPIN(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
 	pin := []byte("correct-horse-battery-staple")
-	if err := a.SetSOPIN(ctx, "tenant-1", pin); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, pin)); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	if err := a.VerifySOPIN(ctx, "tenant-1", []byte("correct-horse-battery-staple")); err != nil {
+	if err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatalf("VerifySOPIN: %v", err)
 	}
 }
@@ -352,10 +352,10 @@ func TestVerifySOPIN_CorrectPIN(t *testing.T) {
 func TestVerifySOPIN_WrongPIN(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	if err := a.SetSOPIN(ctx, "tenant-1", []byte("correct-pin")); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("correct-pin"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
-	err := a.VerifySOPIN(ctx, "tenant-1", []byte("wrong-pin"))
+	err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("wrong-pin")))
 	if !errors.Is(err, auth.ErrSOPINInvalid) {
 		t.Fatalf("expected ErrSOPINInvalid, got %v", err)
 	}
@@ -364,7 +364,7 @@ func TestVerifySOPIN_WrongPIN(t *testing.T) {
 func TestVerifySOPIN_NotSet(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	err := a.VerifySOPIN(ctx, "no-such-tenant", []byte("any-pin"))
+	err := a.VerifySOPIN(ctx, "no-such-tenant", auth.SealTestPIN(t, []byte("any-pin")))
 	if !errors.Is(err, auth.ErrSOPINNotSet) {
 		t.Fatalf("expected ErrSOPINNotSet, got %v", err)
 	}
@@ -373,7 +373,7 @@ func TestVerifySOPIN_NotSet(t *testing.T) {
 func TestVerifySOPIN_EmptyTenant(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	err := a.VerifySOPIN(ctx, "", []byte("pin"))
+	err := a.VerifySOPIN(ctx, "", auth.SealTestPIN(t, []byte("pin")))
 	if !errors.Is(err, auth.ErrSOPINEmptyTenant) {
 		t.Fatalf("expected ErrSOPINEmptyTenant, got %v", err)
 	}
@@ -382,7 +382,7 @@ func TestVerifySOPIN_EmptyTenant(t *testing.T) {
 func TestVerifySOPIN_EmptyPIN(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	err := a.VerifySOPIN(ctx, "tenant-1", nil)
+	err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, nil))
 	if !errors.Is(err, auth.ErrSOPINEmptyPIN) {
 		t.Fatalf("expected ErrSOPINEmptyPIN, got %v", err)
 	}
@@ -398,18 +398,18 @@ func TestRotateSOPIN_Success(t *testing.T) {
 	oldPIN := []byte("old-pin-value")
 	newPIN := []byte("new-pin-value")
 
-	if err := a.SetSOPIN(ctx, "tenant-1", oldPIN); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, oldPIN)); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	if err := a.RotateSOPIN(ctx, "tenant-1", []byte("old-pin-value"), newPIN); err != nil {
 		t.Fatalf("RotateSOPIN: %v", err)
 	}
 	// Old PIN should no longer work.
-	if err := a.VerifySOPIN(ctx, "tenant-1", []byte("old-pin-value")); err == nil {
+	if err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("old-pin-value"))); err == nil {
 		t.Fatal("old PIN should be rejected after rotation")
 	}
 	// New PIN should work.
-	if err := a.VerifySOPIN(ctx, "tenant-1", []byte("new-pin-value")); err != nil {
+	if err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("new-pin-value"))); err != nil {
 		t.Fatalf("new PIN verification: %v", err)
 	}
 }
@@ -417,7 +417,7 @@ func TestRotateSOPIN_Success(t *testing.T) {
 func TestRotateSOPIN_WrongOldPIN(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
-	if err := a.SetSOPIN(ctx, "tenant-1", []byte("correct-old")); err != nil {
+	if err := a.SetSOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("correct-old"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	err := a.RotateSOPIN(ctx, "tenant-1", []byte("wrong-old"), []byte("new-pin"))
@@ -446,7 +446,7 @@ func TestVerifySOPIN_ArgonHashPrefix(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
 	a, _ := auth.NewSOAuthenticator(store, &soNoopAudit{}, logger)
 
-	if err := a.SetSOPIN(ctx, "t1", []byte("pin-argon")); err != nil {
+	if err := a.SetSOPIN(ctx, "t1", auth.SealTestPIN(t, []byte("pin-argon"))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 
@@ -466,7 +466,7 @@ func TestVerifySOPIN_PBKDF2HashPrefix(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
 	a, _ := auth.NewSOAuthenticator(store, &soNoopAudit{}, logger)
 
-	if err := a.SetSOPIN(ctx, "t1", []byte("pin-pbkdf2")); err != nil {
+	if err := a.SetSOPIN(ctx, "t1", auth.SealTestPIN(t, []byte("pin-pbkdf2"))); err != nil {
 		t.Fatalf("SetSOPIN FIPS: %v", err)
 	}
 
@@ -476,7 +476,7 @@ func TestVerifySOPIN_PBKDF2HashPrefix(t *testing.T) {
 	}
 
 	// Verify still works.
-	if err := a.VerifySOPIN(ctx, "t1", []byte("pin-pbkdf2")); err != nil {
+	if err := a.VerifySOPIN(ctx, "t1", auth.SealTestPIN(t, []byte("pin-pbkdf2"))); err != nil {
 		t.Fatalf("VerifySOPIN FIPS: %v", err)
 	}
 }
@@ -488,11 +488,11 @@ func TestVerifySOPIN_BufferContract(t *testing.T) {
 	ctx := context.Background()
 	a := newSOAuth(t)
 	pin := []byte("caller-managed-buffer-pin")
-	if err := a.SetSOPIN(ctx, "t3", append([]byte(nil), pin...)); err != nil {
+	if err := a.SetSOPIN(ctx, "t3", auth.SealTestPIN(t, append([]byte(nil), pin...))); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	// The presented bytes are owned by the caller and should survive.
-	if err := a.VerifySOPIN(ctx, "t3", pin); err != nil {
+	if err := a.VerifySOPIN(ctx, "t3", auth.SealTestPIN(t, pin)); err != nil {
 		t.Fatalf("VerifySOPIN: %v", err)
 	}
 }

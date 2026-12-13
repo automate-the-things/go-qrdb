@@ -67,6 +67,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -830,7 +831,7 @@ func WithUserAuthFactorService(svc service.UserAuthFactorServicer) ServerOption 
 // soPINVerifier is the narrow interface the SO dual-factor middleware needs
 // from the SO authenticator. Satisfied by *auth.SOAuthenticator.
 type soPINVerifier interface {
-	VerifySOPIN(ctx context.Context, tenantID string, presentedPIN []byte) error
+	VerifySOPIN(ctx context.Context, tenantID string, presentedPIN *secure.Secret) error
 }
 
 // WithSOAuthenticator attaches an soPINVerifier for SO dual-factor PIN

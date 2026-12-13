@@ -200,7 +200,9 @@ var (
 // SetSOPIN commits the hash of newPIN for the given tenant. It uses Argon2id
 // in standard mode or PBKDF2-SHA256 in FIPS mode (see fipsEnabled).
 //
-// newPIN is wrapped in a *secure.Buffer and destroyed after hashing.
+// newPIN stays the caller's: its plaintext is borrowed (secure.Secret.WithBytes)
+// only for the length check and the KDF, and is never copied out. A nil newPIN
+// is ErrSOPINEmptyPIN.
 // Returns ErrSOPINAlreadySet if a PIN is already committed for the tenant.
 //
 // ITS AUDIT RECORDS ARE BEST-EFFORT, AND THAT IS THE CONSIDERED ANSWER, not an
@@ -219,21 +221,13 @@ var (
 // make it more refused.
 //
 // VerifySOPIN is the opposite shape and is gated; see emitVerify.
-func (a *SOAuthenticator) SetSOPIN(ctx context.Context, tenantID string, newPIN []byte) error {
+func (a *SOAuthenticator) SetSOPIN(ctx context.Context, tenantID string, newPIN *secure.Secret) error {
 	if tenantID == "" {
 		return ErrSOPINEmptyTenant
 	}
-	if len(newPIN) == 0 {
-		return ErrSOPINEmptyPIN
-	}
-
-	// Wrap PIN in a secure.Buffer; NewBufferFromBytes wipes newPIN on
-	// entry so the caller's slice is zeroed.
-	pinBuf, err := newPINBuffer(newPIN)
-	if err != nil {
+	if err := requirePIN(ctx, newPIN); err != nil {
 		return err
 	}
-	defer pinBuf.Destroy()
 
 	// Refuse an already-committed PIN before paying for the KDF. This read is
 	// only the fast refusal: the conditional create in putPINRecord is what
@@ -247,13 +241,12 @@ func (a *SOAuthenticator) SetSOPIN(ctx context.Context, tenantID string, newPIN 
 		return ErrSOPINAlreadySet
 	}
 
-	// The borrow spans the KDF, not just the read that fetches the slice, so a
-	// concurrent Destroy cannot unmap the PIN's pages while the hash still runs
-	// over them (go-qrdb#74). Holding it across the KDF is safe: nothing in
-	// hashPIN or verifyPIN reenters this buffer, the one thing that deadlocks
-	// inside a borrow (go-qrdb#145).
+	// The borrow spans the KDF, so a concurrent Destroy cannot unmap the PIN's
+	// pages while the hash still runs over them (go-qrdb#74). Holding it
+	// across the KDF is safe: nothing in hashPIN reenters the Secret, the one
+	// thing that deadlocks inside a borrow (go-qrdb#145).
 	var record string
-	err = pinBuf.WithBytes(func(pin []byte) error {
+	err = borrowSealedPIN(ctx, newPIN, func(pin []byte) error {
 		var herr error
 		record, herr = hashPIN(pin)
 		return herr
@@ -381,8 +374,10 @@ func (a *SOAuthenticator) putPINRecord(ctx context.Context, tenantID, key, recor
 }
 
 // VerifySOPIN checks whether presentedPIN matches the committed hash for the
-// tenant. Verification is constant-time to prevent timing attacks. The PIN
-// material is wrapped in a *secure.Buffer and destroyed after use.
+// tenant. Verification is constant-time to prevent timing attacks.
+// presentedPIN stays the caller's: its plaintext is borrowed
+// (secure.Secret.WithBytes) only inside the comparison. A nil presentedPIN is
+// ErrSOPINEmptyPIN.
 //
 // IT FAILS CLOSED ON AN UNRECORDABLE OUTCOME (go-qrdb#445). A nil return is
 // the second factor passing, and what the caller does next is rekey a barrier,
@@ -398,20 +393,41 @@ func (a *SOAuthenticator) putPINRecord(ctx context.Context, tenantID, key, recor
 // PIN that the PIN was wrong, on a node whose audit disk was full. Every
 // transport answers it 503 / UNAVAILABLE via
 // middleware.ClassifyAuthError -- "retry", never "you are not permitted".
-func (a *SOAuthenticator) VerifySOPIN(ctx context.Context, tenantID string, presentedPIN []byte) error {
+func (a *SOAuthenticator) VerifySOPIN(ctx context.Context, tenantID string, presentedPIN *secure.Secret) error {
 	if tenantID == "" {
 		return ErrSOPINEmptyTenant
 	}
-	if len(presentedPIN) == 0 {
-		return ErrSOPINEmptyPIN
-	}
-
-	pinBuf, err := newPINBuffer(presentedPIN)
-	if err != nil {
+	if err := requirePIN(ctx, presentedPIN); err != nil {
 		return err
 	}
-	defer pinBuf.Destroy()
+	return a.verifySOPIN(ctx, tenantID, func(fn func([]byte) error) error {
+		return borrowSealedPIN(ctx, presentedPIN, fn)
+	})
+}
 
+// requirePIN refuses a missing or empty PIN with ErrSOPINEmptyPIN, borrowing
+// it only to read its length. An error opening it is returned unchanged.
+// borrowSealedPIN lends a sealed PIN's bytes to fn for fn's duration only. It
+// is a variable so a test can observe that the KDF runs inside the borrow.
+var borrowSealedPIN = func(ctx context.Context, pin *secure.Secret, fn func([]byte) error) error {
+	return pin.WithBytes(ctx, fn)
+}
+
+func requirePIN(ctx context.Context, pin *secure.Secret) error {
+	if pin == nil {
+		return ErrSOPINEmptyPIN
+	}
+	return pin.WithBytes(ctx, func(b []byte) error {
+		if len(b) == 0 {
+			return ErrSOPINEmptyPIN
+		}
+		return nil
+	})
+}
+
+// verifySOPIN is VerifySOPIN over a PIN that borrow lends for the length of
+// the comparison.
+func (a *SOAuthenticator) verifySOPIN(ctx context.Context, tenantID string, borrow func(func([]byte) error) error) error {
 	key := soPINCommitPrefix + tenantID
 	record, err := a.store.Get(ctx, key)
 	if err != nil {
@@ -424,20 +440,27 @@ func (a *SOAuthenticator) VerifySOPIN(ctx context.Context, tenantID string, pres
 		return ErrSOPINNotSet
 	}
 
-	// The borrow spans the KDF, not just the read that fetches the slice, so a
-	// concurrent Destroy cannot unmap the PIN's pages while the hash still runs
-	// over them (go-qrdb#74). Holding it across the KDF is safe: nothing in
-	// hashPIN or verifyPIN reenters this buffer, the one thing that deadlocks
-	// inside a borrow (go-qrdb#145).
+	// The borrow spans the KDF, so a concurrent Destroy cannot unmap the PIN's
+	// pages while the hash still runs over them (go-qrdb#74). Holding it
+	// across the KDF is safe: nothing in verifyPIN reenters the PIN, the one
+	// thing that deadlocks inside a borrow (go-qrdb#145).
 	//
 	// The comparison runs under the tenant's SO PIN lockout, on the counter
 	// of the caller (CallerPrincipal): once the free failures are
 	// spent, even the right PIN is refused, uncompared, until the backoff
 	// passes.
+	//
+	// Only a mismatch counts: a PIN that cannot be opened is not a guess, and
+	// its error is returned as it is.
 	err = a.lockout.Check(ctx, tenantID, CallerPrincipal(ctx), func() error {
-		if verr := pinBuf.WithBytes(func(pin []byte) error {
-			return verifyPIN(pin, string(record))
-		}); verr != nil {
+		mismatch := false
+		if oerr := borrow(func(pin []byte) error {
+			mismatch = verifyPIN(pin, string(record)) != nil
+			return nil
+		}); oerr != nil {
+			return oerr
+		}
+		if mismatch {
 			return ErrSOPINInvalid
 		}
 		return nil
@@ -447,6 +470,9 @@ func (a *SOAuthenticator) VerifySOPIN(ctx context.Context, tenantID string, pres
 		if gateErr := a.emitVerify(ctx, tenantID, audit.OutcomeFailure+":locked"); gateErr != nil {
 			return gateErr
 		}
+		return err
+	}
+	if err != nil && !errors.Is(err, ErrSOPINInvalid) {
 		return err
 	}
 	if err != nil {
@@ -517,8 +543,16 @@ func (a *SOAuthenticator) RotateSOPIN(ctx context.Context, tenantID string, oldP
 		return &OperationError{Op: "store get", Cause: err}
 	}
 
-	// Verify the old PIN first. VerifySOPIN emits its own failure audit events.
-	if err := a.VerifySOPIN(ctx, tenantID, oldPIN); err != nil {
+	// Verify the old PIN first. verifySOPIN emits its own failure audit events.
+	if len(oldPIN) == 0 {
+		return ErrSOPINEmptyPIN
+	}
+	oldBuf, err := newPINBuffer(oldPIN)
+	if err != nil {
+		return err
+	}
+	defer oldBuf.Destroy()
+	if err := a.verifySOPIN(ctx, tenantID, oldBuf.WithBytes); err != nil {
 		return err
 	}
 

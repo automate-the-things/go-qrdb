@@ -73,7 +73,7 @@ func SOVerifier(t testing.TB, pin string, tenantIDs ...string) *auth.SOAuthentic
 		t.Fatalf("authtest: SO authenticator: %v", err)
 	}
 	for _, tenantID := range tenantIDs {
-		if err := v.SetSOPIN(context.Background(), tenantID, []byte(pin)); err != nil {
+		if err := v.SetSOPIN(context.Background(), tenantID, pintest.Seal(t, pin)); err != nil {
 			t.Fatalf("authtest: set SO PIN for %q: %v", tenantID, err)
 		}
 	}

@@ -54,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -96,7 +97,7 @@ func newSOGateFixture(t *testing.T, policy audit.FailurePolicy) *soGateFixture {
 	if err != nil {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
-	if err := verifier.SetSOPIN(context.Background(), soGateTenant, []byte(soGatePIN)); err != nil {
+	if err := verifier.SetSOPIN(context.Background(), soGateTenant, pintest.Seal(t, soGatePIN)); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 
@@ -349,7 +350,7 @@ func TestSOMiddleware_VerifierGateErrorIsNotFlattenedIntoInvalidPIN(t *testing.T
 	if err != nil {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
-	if err := verifier.SetSOPIN(context.Background(), soGateTenant, []byte(soGatePIN)); err != nil {
+	if err := verifier.SetSOPIN(context.Background(), soGateTenant, pintest.Seal(t, soGatePIN)); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	if err := broken.Close(); err != nil {

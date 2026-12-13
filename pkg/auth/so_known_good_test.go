@@ -38,10 +38,10 @@ func TestSOAuthenticator_KnownGoodSurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	so := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "so", TenantID: "acme"})
-	if err := first.SetSOPIN(so, "acme", []byte("correct-horse-battery-staple")); err != nil {
+	if err := first.SetSOPIN(so, "acme", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.VerifySOPIN(so, "acme", []byte("correct-horse-battery-staple")); err != nil {
+	if err := first.VerifySOPIN(so, "acme", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatalf("the SO's first verification: %v", err)
 	}
 
@@ -51,14 +51,14 @@ func TestSOAuthenticator_KnownGoodSurvivesARestart(t *testing.T) {
 	}
 	for i := 0; i < auth.SOPINAggregateFailures; i++ {
 		other := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "user-" + string(rune('a'+i/auth.SOPINFreeFailures)), TenantID: "acme"})
-		_ = restarted.VerifySOPIN(other, "acme", []byte("wrong-pin-0000"))
+		_ = restarted.VerifySOPIN(other, "acme", auth.SealTestPIN(t, []byte("wrong-pin-0000")))
 	}
 	var locked *auth.SOPINLockedError
 	stranger := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "stranger", TenantID: "acme"})
-	if err := restarted.VerifySOPIN(stranger, "acme", []byte("correct-horse-battery-staple")); !errors.As(err, &locked) {
+	if err := restarted.VerifySOPIN(stranger, "acme", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); !errors.As(err, &locked) {
 		t.Fatalf("a principal never known good under the held cap = %v, want locked", err)
 	}
-	if err := restarted.VerifySOPIN(so, "acme", []byte("correct-horse-battery-staple")); err != nil {
+	if err := restarted.VerifySOPIN(so, "acme", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatalf("the persisted known-good SO after a restart = %v, want admitted", err)
 	}
 }
@@ -74,10 +74,10 @@ func TestSOAuthenticator_KnownGoodRecordNamesNoPrincipal(t *testing.T) {
 		t.Fatal(err)
 	}
 	so := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "officer-jane", TenantID: "acme"})
-	if err := a.SetSOPIN(so, "acme", []byte("correct-horse-battery-staple")); err != nil {
+	if err := a.SetSOPIN(so, "acme", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.VerifySOPIN(so, "acme", []byte("correct-horse-battery-staple")); err != nil {
+	if err := a.VerifySOPIN(so, "acme", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := store.Get(context.Background(), "__sys:so-pin-known-good/acme")
