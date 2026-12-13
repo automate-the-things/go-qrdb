@@ -295,13 +295,16 @@ func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
 		if len(c.Key) == 0 {
 			return nil, status.Error(codes.InvalidArgument, "txn compare: key is required")
 		}
-		if len(c.RangeEnd) != 0 {
-			return nil, status.Error(codes.Unimplemented, "txn compare with a range_end is not supported")
-		}
-		if err := refuseReservedTxnKey("compare", c.Key, nil); err != nil {
+		if err := refuseReservedTxnKey("compare", c.Key, c.RangeEnd); err != nil {
 			return nil, err
 		}
-		cmp := service.Compare{Key: c.Key}
+		// A range compare holds when every key of [key, range_end) does,
+		// an empty range comparing as one absent key, as etcd's. The
+		// bounds are the client's; the namespace wrapper confines them to
+		// the database. An open end is every key from key on: the bound
+		// past every client key, prefixed there as any other bound.
+		start, end, _ := etcdRangeBounds(c.Key, c.RangeEnd)
+		cmp := service.Compare{Key: start, RangeEnd: end}
 		switch c.Target {
 		case pb.Compare_VERSION:
 			cmp.Target, cmp.Version = service.CompareVersion, c.GetVersion()
@@ -315,7 +318,7 @@ func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
 			// operand, empty value included; the service compares an
 			// absent key's value as empty. A version > 0 compare on the
 			// same key, evaluated in the same apply, fails it there.
-			out = append(out, service.Compare{Key: c.Key, Target: service.CompareVersion, Result: service.CompareGreater})
+			out = append(out, service.Compare{Key: start, RangeEnd: end, Target: service.CompareVersion, Result: service.CompareGreater})
 		default:
 			return nil, status.Errorf(codes.Unimplemented, "txn compare on target %s is not supported", c.Target)
 		}
