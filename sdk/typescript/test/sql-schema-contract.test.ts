@@ -9,7 +9,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RestClient, SQL_PRIVILEGES, SQLGrantRequestError, revokeStatementForGrant } from '../src/index.js';
+import { RestClient, SQL_PRIVILEGES, SQLGrantRequestError, revokeStatementForGrant, sqlCell } from '../src/index.js';
 import { WailsClient } from '../src/wails.js';
 import type { SQLClient, SQLQueryResult } from '../src/index.js';
 
@@ -56,7 +56,15 @@ const grantsResult: SQLQueryResult = {
 
 const okResult: SQLQueryResult = { columns: ['__ok_result__'], rows: [], rowCount: 0, duration: '1ms' };
 
+const twoKeysResult: SQLQueryResult = {
+    columns: ['item_id', 'itemId'],
+    rows: [{ item_id: '1', itemId: '2' }],
+    rowCount: 1,
+    duration: '1ms',
+};
+
 function answer(query: string): SQLQueryResult {
+    if (query.startsWith('SELECT item_id')) return twoKeysResult;
     if (query.startsWith('SHOW FULL TABLES')) return tablesResult;
     if (query.startsWith('SHOW COLUMNS')) return columnsResult;
     if (query.startsWith('SHOW INDEX')) return indexResult;
@@ -109,6 +117,17 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
             { name: 'bridge_users', type: 'BASE TABLE' },
             { name: 'kv', type: 'BASE TABLE' },
         ]);
+    });
+
+    it('query keeps row keys verbatim, so item_id and itemId stay two columns', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        const result = await sql.query('SELECT item_id, itemId FROM `t`', 'shop');
+        expect(result.columns).toEqual(['item_id', 'itemId']);
+        expect(result.rows).toEqual([{ item_id: '1', itemId: '2' }]);
+        expect(result.rowCount).toBe(1);
+        expect(sqlCell(result.rows[0], 'item_id')).toBe('1');
+        expect(sqlCell(result.rows[0], 'itemId')).toBe('2');
     });
 
     it('describeTable reads columns and groups index rows per index', async () => {

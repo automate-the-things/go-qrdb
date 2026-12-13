@@ -79,13 +79,31 @@ export function quoteAccount(grantee: string): string {
 }
 
 /**
- * Reads a result-set cell by its column name. Both clients camelCase the
- * row keys of every response (Tables_in_shop arrives as TablesInShop) while
- * `columns` keeps the engine's names, so the lookup tries both spellings.
+ * Reads a result-set cell by its column name. Row keys are the engine's
+ * column names exactly as sent (sqlResultFromWire never renames them), so
+ * `item_id` and `itemId` are two columns.
  */
 export function sqlCell(row: Record<string, unknown>, column: string): unknown {
-    if (column in row) return row[column];
-    return row[snakeToCamelKey(column)];
+    return Object.prototype.hasOwnProperty.call(row, column) ? row[column] : undefined;
+}
+
+/**
+ * Decodes a /sql/query response or SQLBinding.Execute result. Only the
+ * envelope's own field names are camelCased (row_count becomes rowCount):
+ * `columns` and every row's keys are SQL column names and stay verbatim,
+ * since camelCasing them would merge `item_id` and `itemId` into one key.
+ */
+export function sqlResultFromWire(raw: unknown): SQLQueryResult {
+    const out: Record<string, unknown> = {};
+    if (raw !== null && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) out[snakeToCamelKey(k)] = v;
+    }
+    return {
+        columns: Array.isArray(out.columns) ? (out.columns as string[]) : [],
+        rows: Array.isArray(out.rows) ? (out.rows as Record<string, unknown>[]) : [],
+        rowCount: typeof out.rowCount === 'number' ? out.rowCount : 0,
+        duration: typeof out.duration === 'string' ? out.duration : '',
+    };
 }
 
 function cell(row: Record<string, unknown>, ...names: string[]): string {
