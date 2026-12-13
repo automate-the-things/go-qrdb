@@ -198,10 +198,15 @@ type Op struct {
 	Value []byte
 
 	// RangeEnd defines the end of a range for range operations.
-	// When nil, the operation targets a single key. In a transaction, a
-	// range end of a single 0x00 byte is etcd's open end: a get, range or
-	// delete of every key from Key on.
+	// When nil, the operation targets a single key. A range end is always
+	// literal: a single 0x00 byte is the bound 0x00, not an open end.
 	RangeEnd []byte
+
+	// OpenEnd makes a transaction get, range or delete run from Key through
+	// the end of the keyspace (etcd's range end of a single 0x00 byte): the
+	// RangeEnd it carries, non-empty so every layer sees a range, is not a
+	// bound. A namespaced view replaces it with the end of its namespace.
+	OpenEnd bool
 
 	// LeaseID attaches a lease to the key for put operations.
 	LeaseID int64
@@ -209,6 +214,16 @@ type Op struct {
 	// PrevKV asks a put or delete to answer with the key-values it
 	// replaced or removed (OpResponse.PrevKvs).
 	PrevKV bool
+
+	// Counted asks a single-key delete to answer how many keys it removed
+	// (OpResponse.Deleted), 0 for an absent key, without its previous value:
+	// it is proposed in the extended transaction format, as a PrevKV one is.
+	Counted bool
+
+	// ExcludeSQLite makes a ranged transaction delete leave in place every
+	// key a SQLite database owns (sqlitevfs.DatabaseOfKey), which only its
+	// VFS writes, and remove the rest of its range.
+	ExcludeSQLite bool
 
 	// Limit, KeysOnly and CountOnly shape a transaction read's answer as
 	// the WithLimit, WithKeysOnly and WithCountOnly range options do: Limit
@@ -246,6 +261,10 @@ type OpResponse struct {
 
 	// Deleted is the number of keys a delete removed.
 	Deleted int64
+
+	// DeletedBytes is the value bytes a ranged delete removed, whatever
+	// its PrevKV: what a quota settles a delete by.
+	DeletedBytes int64
 
 	// PrevKvs are the key-values a put or delete with PrevKV replaced or
 	// removed.
@@ -290,9 +309,6 @@ type RangeOptions struct {
 	// MaxResultBytes, when positive, bounds the key and value bytes a range
 	// may collect; see WithMaxResultBytes.
 	MaxResultBytes int64
-	// OpenEnd scans from start through the end of the keyspace; see
-	// WithOpenEnd.
-	OpenEnd bool
 }
 
 // RangeOption configures a range query.
@@ -323,15 +339,6 @@ func WithCountOnly() RangeOption {
 func WithKeysOnly() RangeOption {
 	return func(o *RangeOptions) {
 		o.KeysOnly = true
-	}
-}
-
-// WithOpenEnd makes a range run from its start key through the end of the
-// keyspace, whatever end it names: a nil end is otherwise the single start
-// key.
-func WithOpenEnd() RangeOption {
-	return func(o *RangeOptions) {
-		o.OpenEnd = true
 	}
 }
 

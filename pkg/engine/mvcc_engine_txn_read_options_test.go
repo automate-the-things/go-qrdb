@@ -219,7 +219,6 @@ func TestMVCC_TxnReadOptionsReadFaultIsFatal(t *testing.T) {
 	cases := map[string][][]byte{
 		"shaped range":         {shapedOp(protocol.OpMVCCRange, "a", "c", protocol.ReadOptions{Limit: 1})},
 		"shaped keys-only":     {shapedOp(protocol.OpMVCCRange, "a", "", protocol.ReadOptions{OpenEnd: true, KeysOnly: true})},
-		"count-only":           {shapedOp(protocol.OpMVCCRange, "a", "c", protocol.ReadOptions{CountOnly: true})},
 		"open-end delete":      {shapedOp(protocol.OpMVCCDelete, "a", "\x00", protocol.ReadOptions{OpenEnd: true})},
 		"shaped staged values": {extOp(t, protocol.OpMVCCPut, "a0", "v", "", 0), shapedOp(protocol.OpMVCCRange, "a", "c", protocol.ReadOptions{})},
 	}

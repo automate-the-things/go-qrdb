@@ -386,35 +386,6 @@ func refuseSQLiteTxnWrite(op string, key []byte) error {
 	return nil
 }
 
-// sqliteKeyspace bounds the keys a SQLite database's pages and metadata live
-// under (sqlitevfs.RefuseRange): an etcd delete never removes them.
-var sqliteKeyspace = [2][]byte{[]byte("sqlite/"), []byte("sqlite0")}
-
-// deleteRangesOutsideSQLite returns [start, end) without the SQLite keyspace:
-// the one range itself when it does not overlap it, else the parts below and
-// above it, possibly none. A delete of one SQLite key ([key, key+"\x00")) is
-// refused instead, as GuardedMVCC.Delete refuses it.
-func deleteRangesOutsideSQLite(start, end []byte) ([][2][]byte, error) {
-	if sqlitevfs.RefuseRange(start, end) == nil {
-		return [][2][]byte{{start, end}}, nil
-	}
-	if err := refuseSQLiteTxnWrite("delete", start); err != nil && bytes.Equal(end, append(append([]byte(nil), start...), 0)) {
-		return nil, err
-	}
-	var out [][2][]byte
-	if bytes.Compare(start, sqliteKeyspace[0]) < 0 {
-		out = append(out, [2][]byte{start, sqliteKeyspace[0]})
-	}
-	if bytes.Compare(end, sqliteKeyspace[1]) > 0 {
-		lo := start
-		if bytes.Compare(lo, sqliteKeyspace[1]) < 0 {
-			lo = sqliteKeyspace[1]
-		}
-		out = append(out, [2][]byte{lo, end})
-	}
-	return out, nil
-}
-
 // refuseDuplicateTxnKeys refuses, as etcd does (rpctypes.ErrGRPCDuplicateKey),
 // a branch that puts one key twice or puts a key a delete of the same branch
 // covers: every write of a branch lands at one revision, and the revision
@@ -439,7 +410,7 @@ func refuseDuplicateTxnKeys(puts [][]byte, dels [][2][]byte) error {
 // txnBranch translates one branch of an etcd Txn. With shaped, a range's
 // limit, keys_only and count_only and an open range end are sent with its
 // ops (service.Op read options), so the engine reads and charges only the
-// answer asked for; without, a range reads [key, allKeysEnd) whole and
+// answer asked for; without, a bounded range is read whole and
 // txnRangeResponse shapes it, as before the read options existed.
 func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 	p := &txnPlan{}
@@ -459,12 +430,15 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 			if err := refuseReservedTxnKey("range", r.Key, r.RangeEnd); err != nil {
 				return nil, err
 			}
-			read := txnReadOp(r.Key, r.RangeEnd, shaped)
+			read, err := txnReadOp(r.Key, r.RangeEnd, shaped)
+			if err != nil {
+				return nil, err
+			}
 			if shaped {
 				read.Limit = r.Limit
 				read.KeysOnly = r.KeysOnly
 				read.CountOnly = r.CountOnly
-				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || service.IsOpenRangeEnd(read.RangeEnd)
+				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || read.OpenEnd
 			}
 			step.read = p.add(read)
 		case *pb.RequestOp_RequestPut:
@@ -480,7 +454,7 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 			}
 			puts = append(puts, r.Key)
 			if r.PrevKv {
-				step.read = p.add(txnReadOp(r.Key, nil, false))
+				step.read = p.add(service.Op{Type: service.OpGet, Key: r.Key})
 			}
 			step.write = p.add(service.Op{Type: service.OpPut, Key: r.Key, Value: r.Value, LeaseID: r.Lease})
 			p.writes = true
@@ -492,47 +466,43 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 			if err := refuseReservedTxnKey("delete", r.Key, r.RangeEnd); err != nil {
 				return nil, err
 			}
-			if r.PrevKv {
-				read := txnReadOp(r.Key, r.RangeEnd, shaped)
-				p.shaped = p.shaped || service.IsOpenRangeEnd(read.RangeEnd)
-				step.read = p.add(read)
-			}
 			start, end, open := etcdRangeBounds(r.Key, r.RangeEnd)
-			single := end == nil
-			if single {
-				// One key covers the range [key, key+"\x00").
-				end = append(append([]byte(nil), start...), 0)
+			if end == nil {
+				// A single-key delete is proposed in the extended format,
+				// behind the etcd-txn gate, so it answers how many keys it
+				// removed and writes nothing for an absent key, as etcd's
+				// delete does: with prev_kv the key-value it removed, else
+				// the count alone, no value charged against the reply.
+				// Having no range end, the quota wrapper prices it by a get
+				// of its key. A SQLite database's key is written only
+				// through its VFS, as GuardedMVCC.Delete refuses it.
+				if err := refuseSQLiteTxnWrite("delete", start); err != nil {
+					return nil, err
+				}
+				dels = append(dels, [2][]byte{start, append(append([]byte(nil), start...), 0)})
+				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: start, PrevKV: r.PrevKv, Counted: !r.PrevKv}))
+				p.writes = true
+				break
 			}
-			if open && shaped {
+			del := service.Op{Type: service.OpDelete, Key: start, RangeEnd: end, PrevKV: r.PrevKv}
+			if open {
 				dels = append(dels, [2][]byte{start, nil})
+				del.RangeEnd, del.OpenEnd = []byte{0}, true
 			} else {
 				dels = append(dels, [2][]byte{start, end})
 			}
 			// A SQLite database's keys are written only through its VFS:
-			// the delete covers the rest of its range.
-			parts, err := deleteRangesOutsideSQLite(start, end)
-			if err != nil {
-				return nil, err
-			}
-			if single && len(parts) == 1 {
-				// A single-key delete with prev_kv is proposed in the
-				// extended format, behind the etcd-txn gate, so it answers
-				// how many keys it removed and writes nothing for an absent
-				// key, as etcd's delete does; and, having no range end, the
-				// quota wrapper prices it by a get of its key.
-				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: start, PrevKV: true}))
-				p.writes = true
-				break
-			}
-			for _, part := range parts {
-				partEnd := part[1]
-				if open && shaped && bytes.Equal(partEnd, end) {
-					// The part through the end of the keyspace.
-					partEnd = []byte{0}
-					p.shaped = true
+			// the delete removes the rest of its range, the store leaving
+			// every key sqlitevfs.DatabaseOfKey owns in place, so a key
+			// such as "sqlite/foo", which no database owns, is removed.
+			del.ExcludeSQLite = sqlitevfs.RefuseRange(start, end) != nil
+			if del.OpenEnd || del.ExcludeSQLite {
+				if !shaped {
+					return nil, readOptionsUnavailable("delete")
 				}
-				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: partEnd}))
+				p.shaped = true
 			}
+			step.deletes = append(step.deletes, p.add(del))
 			p.writes = true
 		case *pb.RequestOp_RequestTxn:
 			return nil, status.Error(codes.Unimplemented, "nested txn is not supported")
@@ -584,13 +554,11 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 				del.Deleted += resp.Responses[i].Deleted
 			}
 			if o.RequestDeleteRange.PrevKv {
-				// The keys the delete removed: the SQLite keys its range
-				// read are left in place.
-				prev := make([]*service.KeyValue, 0, len(read.Kvs))
-				for _, kv := range read.Kvs {
-					if sqlitevfs.RefuseKey(kv.Key) == nil {
-						prev = append(prev, kv)
-					}
+				// The key-values the delete removed, as its own answer
+				// reports them: none of the SQLite keys it left in place.
+				var prev []*service.KeyValue
+				for _, i := range step.deletes {
+					prev = append(prev, resp.Responses[i].PrevKvs...)
 				}
 				del.PrevKvs = kvsToEtcd(prev)
 			}
@@ -637,24 +605,36 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 // txnReadOp is the service read of an etcd key and range end: a get of one
 // key when the range end is empty, else a range over etcdRangeBounds.
 //
-// With open, a range through the end of the keyspace keeps etcd's open end
-// (service.IsOpenRangeEnd), which the engine reads to the last key; the
-// caller then also sends the request's limit, keys_only and count_only with
-// the op, and the engine charges service.MaxReplyBytes on that answer alone.
-// Without (a cluster that has not activated featuregate.EtcdTxnReadOptions),
-// the range stops at allKeysEnd and the whole of it is read, the reply cap
-// charged on all of it: a read whose reply would pass the bound is refused
-// before the transaction commits (TxnReadResultTooLargeError, answered as
-// ResourceExhausted), and txnRangeResponse applies the request's options.
-func txnReadOp(key, rangeEnd []byte, open bool) service.Op {
-	start, end, isOpen := etcdRangeBounds(key, rangeEnd)
+// A range through the end of the keyspace keeps etcd's open end (Op.OpenEnd),
+// which the engine reads to the last key; the caller then also sends the
+// request's limit, keys_only and count_only with the op, and the engine
+// charges service.MaxReplyBytes on that answer alone. An open end is a read
+// option: without shaped (a cluster that has not activated
+// featuregate.EtcdTxnReadOptions) it is refused as retryable
+// (readOptionsUnavailable), never narrowed to a bound that would miss keys
+// above it. A bounded range without shaped is read whole and
+// txnRangeResponse applies the request's options.
+func txnReadOp(key, rangeEnd []byte, shaped bool) (service.Op, error) {
+	start, end, open := etcdRangeBounds(key, rangeEnd)
 	if end == nil {
-		return service.Op{Type: service.OpGet, Key: start}
+		return service.Op{Type: service.OpGet, Key: start}, nil
 	}
-	if isOpen && open {
-		end = []byte{0}
+	if !open {
+		return service.Op{Type: service.OpRange, Key: start, RangeEnd: end}, nil
 	}
-	return service.Op{Type: service.OpRange, Key: start, RangeEnd: end}
+	if !shaped {
+		return service.Op{}, readOptionsUnavailable("range")
+	}
+	return service.Op{Type: service.OpRange, Key: start, RangeEnd: []byte{0}, OpenEnd: true}, nil
+}
+
+// readOptionsUnavailable refuses, as Unavailable, an op only the read
+// options can carry (an open range end, or a ranged delete that leaves the
+// SQLite keyspace in place) while the cluster has not activated
+// featuregate.EtcdTxnReadOptions, a rolling upgrade: nothing was proposed,
+// and the client retries once every member runs the release.
+func readOptionsUnavailable(op string) error {
+	return status.Errorf(codes.Unavailable, "txn %s: the cluster has not activated the etcd transaction read options yet; retry", op)
 }
 
 // etcdRangeBounds maps an etcd key and range end to the [start, end) the

@@ -71,20 +71,23 @@ const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions
 // CountOnly shape an OpMVCCRange's answer: Limit keeps the first Limit keys
 // in byte order, while the answer's count still counts every match. OpenEnd
 // makes a range, or a ranged delete, run from the op's key through the end
-// of the keyspace, whatever its range end says.
+// of the keyspace, whatever its range end says. ExcludeSQLite makes a
+// ranged delete leave every key a SQLite database owns in place.
 type ReadOptions struct {
-	Limit     int64
-	KeysOnly  bool
-	CountOnly bool
-	OpenEnd   bool
+	Limit         int64
+	KeysOnly      bool
+	CountOnly     bool
+	OpenEnd       bool
+	ExcludeSQLite bool
 }
 
 // The bits of a ReadOptions payload's first byte.
 const (
-	readOptKeysOnly  byte = 0x01
-	readOptCountOnly byte = 0x02
-	readOptOpenEnd   byte = 0x04
-	readOptsKnown         = readOptKeysOnly | readOptCountOnly | readOptOpenEnd
+	readOptKeysOnly      byte = 0x01
+	readOptCountOnly     byte = 0x02
+	readOptOpenEnd       byte = 0x04
+	readOptExcludeSQLite byte = 0x08
+	readOptsKnown             = readOptKeysOnly | readOptCountOnly | readOptOpenEnd | readOptExcludeSQLite
 )
 
 // readOptionsLen is a ReadOptions payload's length: the bits and the limit.
@@ -103,6 +106,9 @@ func EncodeReadOptions(o ReadOptions) []byte {
 	if o.OpenEnd {
 		bits |= readOptOpenEnd
 	}
+	if o.ExcludeSQLite {
+		bits |= readOptExcludeSQLite
+	}
 	return binary.LittleEndian.AppendUint64([]byte{bits}, uint64(o.Limit))
 }
 
@@ -119,10 +125,11 @@ func DecodeReadOptions(v []byte) (ReadOptions, error) {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: negative read limit"}
 	}
 	return ReadOptions{
-		Limit:     limit,
-		KeysOnly:  v[0]&readOptKeysOnly != 0,
-		CountOnly: v[0]&readOptCountOnly != 0,
-		OpenEnd:   v[0]&readOptOpenEnd != 0,
+		Limit:         limit,
+		KeysOnly:      v[0]&readOptKeysOnly != 0,
+		CountOnly:     v[0]&readOptCountOnly != 0,
+		OpenEnd:       v[0]&readOptOpenEnd != 0,
+		ExcludeSQLite: v[0]&readOptExcludeSQLite != 0,
 	}, nil
 }
 
@@ -292,7 +299,8 @@ type TxnResult struct {
 
 // TxnOpResult is the answer to one op of an extended transaction.
 type TxnOpResult struct {
-	// Kvs and Count answer a read.
+	// Kvs and Count answer a read. A delete's Count is the value bytes it
+	// removed.
 	Kvs   []*kv.KeyValue
 	Count int64
 	// Deleted is the number of keys a delete removed.

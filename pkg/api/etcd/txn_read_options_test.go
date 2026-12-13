@@ -32,9 +32,9 @@ import (
 )
 
 // TestTxn_ReadOptionsSentAndFallBack pins that a Txn range sends its limit,
-// keys_only, count_only and open end with the service op, and that on a
-// cluster which has not activated them (the service refuses before
-// proposing) the Txn goes again with the whole range read and shaped here.
+// keys_only and count_only with the service op, and that on a cluster which
+// has not activated them (the service refuses before proposing) the Txn goes
+// again with the whole bounded range read and shaped here.
 func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 	var calls [][]service.Op
 	tx := &mockTransactionServicer{executeFn: func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
@@ -53,7 +53,7 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 	}}
 	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
 	resp, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
-		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte{0}, Limit: 2, KeysOnly: true}),
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("y"), Limit: 2, KeysOnly: true}),
 		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), CountOnly: true}),
 	}})
 	if err != nil {
@@ -63,19 +63,16 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 		t.Fatalf("Execute ran %d times, want 2 (shaped, then legacy)", len(calls))
 	}
 	shaped, legacy := calls[0], calls[1]
-	if op := shaped[0]; !service.IsOpenRangeEnd(op.RangeEnd) || op.Limit != 2 || !op.KeysOnly || op.CountOnly {
-		t.Fatalf("shaped open range = %+v, want an open end, limit 2 and keys only", op)
+	if op := shaped[0]; string(op.RangeEnd) != "y" || op.OpenEnd || op.Limit != 2 || !op.KeysOnly || op.CountOnly {
+		t.Fatalf("shaped range = %+v, want limit 2 and keys only", op)
 	}
 	if op := shaped[1]; string(op.RangeEnd) != "z" || !op.CountOnly || op.Limit != 0 {
 		t.Fatalf("shaped count-only range = %+v", op)
 	}
 	for i, op := range legacy {
-		if op.Limit != 0 || op.KeysOnly || op.CountOnly || service.IsOpenRangeEnd(op.RangeEnd) {
+		if op.Limit != 0 || op.KeysOnly || op.CountOnly || op.OpenEnd {
 			t.Fatalf("legacy op %d = %+v, want no read options", i, op)
 		}
-	}
-	if string(legacy[0].RangeEnd) != string(allKeysEnd) {
-		t.Fatalf("legacy open range end = %q, want %q", legacy[0].RangeEnd, allKeysEnd)
 	}
 	r0 := resp.Responses[0].GetResponseRange()
 	if len(r0.Kvs) != 2 || r0.Count != 3 || !r0.More || len(r0.Kvs[0].Value) != 0 {
@@ -83,6 +80,40 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 	}
 	if r1 := resp.Responses[1].GetResponseRange(); len(r1.Kvs) != 0 || r1.Count != 3 || r1.More {
 		t.Fatalf("fallback count only = %d kvs count %d more %v", len(r1.Kvs), r1.Count, r1.More)
+	}
+}
+
+// TestTxn_OpenEndBeforeReadOptionsIsRetryable pins that an op only the read
+// options carry (an open range end on a range or a delete-range, or a
+// delete-range overlapping the SQLite keyspace) on a cluster which has not
+// activated them answers Unavailable, retryable, and is never sent narrowed
+// to a bound that would miss keys above it: the shaped attempt is the only
+// one proposed.
+func TestTxn_OpenEndBeforeReadOptionsIsRetryable(t *testing.T) {
+	for name, op := range map[string]*pb.RequestOp{
+		"open range":          rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte{0}}),
+		"all keys count":      rangeOp(&pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}, CountOnly: true}),
+		"open delete":         deleteOp(&pb.DeleteRangeRequest{Key: []byte("a"), RangeEnd: []byte{0}}),
+		"delete over sqlite/": deleteOp(&pb.DeleteRangeRequest{Key: []byte("s"), RangeEnd: []byte("t")}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls [][]service.Op
+			tx := &mockTransactionServicer{executeFn: func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
+				calls = append(calls, success)
+				return nil, &feature.NotActiveError{Feature: featuregate.EtcdTxnReadOptions}
+			}}
+			s := newTestKVServer(&mockMVCCKVServicer{}, tx)
+			_, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{op}})
+			if status.Code(err) != codes.Unavailable {
+				t.Fatalf("Txn error = %v, want Unavailable", err)
+			}
+			if len(calls) != 1 {
+				t.Fatalf("Execute ran %d times, want 1 (the shaped attempt only)", len(calls))
+			}
+			if o := calls[0][0]; !o.OpenEnd && !o.ExcludeSQLite {
+				t.Fatalf("shaped op = %+v, want an open end or the SQLite exclusion", o)
+			}
+		})
 	}
 }
 

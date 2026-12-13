@@ -50,18 +50,15 @@ func TestApplyRangeOptions_AppliesAllOptions(t *testing.T) {
 	}
 }
 
-func TestApplyRangeOptions_OpenEndAndMaxResultBytes(t *testing.T) {
-	ro := ApplyRangeOptions([]RangeOption{WithOpenEnd(), WithMaxResultBytes(4096)})
-	if !ro.OpenEnd {
-		t.Error("OpenEnd should be true")
-	}
+func TestApplyRangeOptions_MaxResultBytes(t *testing.T) {
+	ro := ApplyRangeOptions([]RangeOption{WithMaxResultBytes(4096)})
 	if ro.MaxResultBytes != 4096 {
 		t.Errorf("MaxResultBytes = %d, want 4096", ro.MaxResultBytes)
 	}
 
 	plain := ApplyRangeOptions(nil)
-	if plain.OpenEnd || plain.MaxResultBytes != 0 {
-		t.Errorf("no options: OpenEnd = %v, MaxResultBytes = %d, want false and 0", plain.OpenEnd, plain.MaxResultBytes)
+	if plain.MaxResultBytes != 0 {
+		t.Errorf("no options: MaxResultBytes = %d, want 0", plain.MaxResultBytes)
 	}
 }
 

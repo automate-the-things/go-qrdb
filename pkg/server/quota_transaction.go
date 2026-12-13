@@ -85,50 +85,21 @@ func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
 	return out, reads
 }
 
-// withRangedDeletePrevKV returns ops with PrevKV set on each ranged delete
-// (a non-empty RangeEnd), so the delete answers with the key-values it
-// removed and its bytes can be credited, and whether it set any. A ranged
-// delete has no single key a get could price ahead of it, and its prev_kv
-// is exactly what this transaction removed. With nothing to set, ops is
-// returned as is.
-func withRangedDeletePrevKV(ops []service.Op) ([]service.Op, bool) {
-	var out []service.Op
-	for i, op := range ops {
-		if op.Type == service.OpDelete && len(op.RangeEnd) != 0 && !op.PrevKV {
-			if out == nil {
-				out = append([]service.Op(nil), ops...)
-			}
-			out[i].PrevKV = true
-		}
-	}
-	if out == nil {
-		return ops, false
-	}
-	return out, true
-}
-
-// takeRangedDeletePrevKvs returns the value bytes the ranged deletes of ops,
-// the branch the caller sent, removed, as their answers' PrevKvs report, and
-// strips those PrevKvs from the answer to every ranged delete whose caller did
-// not ask for them. resp answers one op per op of ops (after
-// takeDeleteReads); a response of any other shape credits nothing.
-func takeRangedDeletePrevKvs(resp *service.TransactionResponse, ops []service.Op) int64 {
+// rangedDeleteBytes returns the value bytes the ranged deletes of ops, the
+// branch the caller sent, removed, as their answers' DeletedBytes report. A
+// ranged delete has no single key a get could price ahead of it; the store
+// counts what it removed without answering the values, so a delete of any
+// size is credited and the caller's reply carries only what it asked for.
+// resp answers one op per op of ops (after takeDeleteReads); a response of
+// any other shape credits nothing.
+func rangedDeleteBytes(resp *service.TransactionResponse, ops []service.Op) int64 {
 	if resp == nil || len(resp.Responses) != len(ops) {
 		return 0
 	}
 	var n int64
 	for i, op := range ops {
-		if op.Type != service.OpDelete || len(op.RangeEnd) == 0 {
-			continue
-		}
-		answer := &resp.Responses[i]
-		for _, kv := range answer.PrevKvs {
-			if kv != nil {
-				n += int64(len(kv.Value))
-			}
-		}
-		if !op.PrevKV {
-			answer.PrevKvs = nil
+		if op.Type == service.OpDelete && len(op.RangeEnd) != 0 {
+			n += resp.Responses[i].DeletedBytes
 		}
 	}
 	return n
@@ -177,8 +148,7 @@ func readsTooLarge(err error) bool {
 }
 
 // execute reserves the larger branch's put bytes, runs the transaction with
-// a get ahead of each credited single-key delete and prev_kv on each ranged
-// delete, settles the reservation to the branch that ran, and credits the
+// a get ahead of each credited single-key delete, settles the reservation to the branch that ran, and credits the
 // bytes that branch's deletes removed.
 func (s *quotaTransactionService) execute(ctx context.Context, successOps, failureOps []service.Op, run func(successOps, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	n := branchPutBytes(successOps, failureOps)
@@ -186,16 +156,10 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		return nil, err
 	}
 	success, failure := successOps, failureOps
-	prevSuccess, prevFailure := successOps, failureOps
 	var successReads, failureReads []int
-	var prevKV bool
 	if s.credit {
-		var successPrevKV, failurePrevKV bool
-		prevSuccess, successPrevKV = withRangedDeletePrevKV(successOps)
-		prevFailure, failurePrevKV = withRangedDeletePrevKV(failureOps)
-		prevKV = successPrevKV || failurePrevKV
-		success, successReads = withDeleteReads(prevSuccess)
-		failure, failureReads = withDeleteReads(prevFailure)
+		success, successReads = withDeleteReads(successOps)
+		failure, failureReads = withDeleteReads(failureOps)
 	}
 	resp, err := run(success, failure)
 	if err != nil && (successReads != nil || failureReads != nil) && (readsInactive(err) || readsTooLarge(err)) {
@@ -206,15 +170,9 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		// than a credit for bytes another transaction may have removed.
 		// The caller never asked for those values, so they must not fail
 		// its transaction.
-		// The ranged deletes keep their prev_kv: it answers only what
-		// they removed and needs no transaction read.
+		// The ranged deletes stay credited: the store counts the bytes
+		// they removed without a transaction read.
 		successReads, failureReads = nil, nil
-		resp, err = run(prevSuccess, prevFailure)
-	}
-	if err != nil && prevKV && readsTooLarge(err) {
-		// The values the ranged deletes' prev_kv would answer pass the
-		// reply limit: send the transaction as written, those deletes
-		// uncredited, as above.
 		resp, err = run(successOps, failureOps)
 	}
 	reads, ops := failureReads, failureOps
@@ -223,7 +181,7 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 	}
 	credited := takeDeleteReads(resp, reads)
 	if s.credit {
-		credited += takeRangedDeletePrevKvs(resp, ops)
+		credited += rangedDeleteBytes(resp, ops)
 	}
 	if err != nil {
 		if !releasable(err) {

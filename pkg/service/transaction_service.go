@@ -228,6 +228,10 @@ func txnResponse(r *protocol.TxnResult, successOps, failureOps []Op, revision in
 			Deleted:   answer.Deleted,
 			PrevKvs:   answer.PrevKvs,
 		}
+		if op.Type == OpDelete {
+			// A delete's count is the value bytes it removed.
+			responses[i].Count, responses[i].DeletedBytes = 0, answer.Count
+		}
 		if op.Type != OpTxn {
 			continue
 		}
@@ -400,7 +404,7 @@ func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error
 				if err := refuseInvertedRanges(op.Txn.Compares, op.Txn.Success, op.Txn.Failure); err != nil {
 					return err
 				}
-			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && !IsOpenRangeEnd(op.RangeEnd) && bytes.Compare(op.RangeEnd, op.Key) <= 0:
+			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && !op.OpenEnd && bytes.Compare(op.RangeEnd, op.Key) <= 0:
 				return &EncodeRequestError{Err: &TransactionGetRangeEndError{Key: op.Key}}
 			}
 		}
@@ -483,12 +487,6 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	return protocol.EncodeOpExt(encoded, flags), nil
 }
 
-// IsOpenRangeEnd reports whether a range end is etcd's open end, a single
-// 0x00 byte: every key from the op's key on.
-func IsOpenRangeEnd(end []byte) bool {
-	return len(end) == 1 && end[0] == 0
-}
-
 // readOptionsOf returns the protocol.ReadOptions a transaction op carries
 // (protocol.OpFlagReadOptions): a get or range's limit, keys-only,
 // count-only and open end, or a ranged delete's open end. ok is false when
@@ -502,9 +500,10 @@ func readOptionsOf(op Op) (protocol.ReadOptions, bool) {
 		}
 		ro.KeysOnly = op.KeysOnly
 		ro.CountOnly = op.CountOnly
-		ro.OpenEnd = IsOpenRangeEnd(op.RangeEnd)
+		ro.OpenEnd = op.OpenEnd
 	case OpDelete:
-		ro.OpenEnd = IsOpenRangeEnd(op.RangeEnd)
+		ro.OpenEnd = op.OpenEnd
+		ro.ExcludeSQLite = op.ExcludeSQLite && len(op.RangeEnd) > 0
 	}
 	return ro, ro != protocol.ReadOptions{}
 }
@@ -612,7 +611,7 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 	}
 	for _, ops := range opSets {
 		for _, op := range ops {
-			if op.PrevKV {
+			if op.PrevKV || (op.Counted && op.Type == OpDelete) {
 				shape.ext = true
 			}
 			if _, ok := readOptionsOf(op); ok {
