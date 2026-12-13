@@ -662,10 +662,7 @@ func TestTxn_FailureBranchRuns(t *testing.T) {
 
 func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
 	s := newTxnStack(t)
-	reqs := map[string]*pb.TxnRequest{
-		"nested txn": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{
-			RequestTxn: &pb.TxnRequest{}}}}},
-	}
+	reqs := map[string]*pb.TxnRequest{}
 	for name, req := range reqs {
 		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
 			t.Errorf("%s: err = %v, want Unimplemented", name, err)
@@ -702,6 +699,70 @@ func TestTxn_RangeCompare(t *testing.T) {
 		if resp.Succeeded != tc.want {
 			t.Errorf("%s: Succeeded = %v, want %v", tc.name, resp.Succeeded, tc.want)
 		}
+	}
+}
+
+// A nested transaction runs in the outer one's apply, at its revision: its
+// compares choose its branch, and it answers that branch's own responses.
+func TestTxn_NestedTxn(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "n/x", "1")
+	nested := func(v string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
+			Compare: []*pb.Compare{valueCmp("n/x", pb.Compare_EQUAL, v)},
+			Success: []*pb.RequestOp{putOp("n/b", "s"), rangeOp(&pb.RangeRequest{Key: []byte("n/x")})},
+			Failure: []*pb.RequestOp{putOp("n/c", "f")},
+		}}}
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{putOp("n/a", "o"), nested("1")}})
+	if !resp.Succeeded || len(resp.Responses) != 2 {
+		t.Fatalf("outer txn = %+v, want success with two responses", resp)
+	}
+	inner := resp.Responses[1].GetResponseTxn()
+	if inner == nil || !inner.Succeeded || len(inner.Responses) != 2 {
+		t.Fatalf("nested txn = %+v, want its success branch's two responses", inner)
+	}
+	if rng := inner.Responses[1].GetResponseRange(); rng == nil || len(rng.Kvs) != 1 || string(rng.Kvs[0].Value) != "1" {
+		t.Fatalf("nested range = %+v, want n/x=1", rng)
+	}
+	rev := resp.Header.Revision
+	for _, k := range []string{"n/a", "n/b"} {
+		if got := s.get(t, k).Kvs[0].ModRevision; got != rev {
+			t.Fatalf("%s ModRevision = %d, want the outer revision %d", k, got, rev)
+		}
+	}
+
+	resp = s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{nested("2")}})
+	inner = resp.Responses[0].GetResponseTxn()
+	if inner == nil || inner.Succeeded || len(inner.Responses) != 1 || inner.Responses[0].GetResponsePut() == nil {
+		t.Fatalf("nested txn with a failing compare = %+v, want its failure branch's put", inner)
+	}
+	if got := s.get(t, "n/c"); len(got.Kvs) != 1 || got.Kvs[0].ModRevision != resp.Header.Revision {
+		t.Fatalf("n/c = %+v, want written at revision %d", got.Kvs, resp.Header.Revision)
+	}
+}
+
+// Nesting past the protocol's depth limit, or a nested branch past the op
+// limit, is refused before anything is proposed.
+func TestTxn_NestedTxnLimits(t *testing.T) {
+	s := newTxnStack(t)
+	deep := &pb.TxnRequest{Success: []*pb.RequestOp{putOp("deep", "v")}}
+	for range protocol.MaxTxnDepth {
+		deep = &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: deep}}}}
+	}
+	if _, err := s.kv.Txn(context.Background(), deep); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("too deep: err = %v, want InvalidArgument", err)
+	}
+	wide := make([]*pb.RequestOp, maxTxnOps+1)
+	for i := range wide {
+		wide[i] = putOp(fmt.Sprintf("w%03d", i), "v")
+	}
+	req := &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Failure: wide}}}}}
+	if _, err := s.kv.Txn(context.Background(), req); !errors.Is(err, rpctypes.ErrGRPCTooManyOps) {
+		t.Fatalf("too wide: err = %v, want ErrGRPCTooManyOps", err)
+	}
+	if got := s.get(t, "deep"); len(got.Kvs) != 0 {
+		t.Fatal("a refused nested txn wrote")
 	}
 }
 

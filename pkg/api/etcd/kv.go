@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
@@ -353,6 +354,10 @@ type txnStep struct {
 	// deletes are the indexes of a delete-range's ranged deletes: its range
 	// without the SQLite keyspace, which an etcd delete never removes.
 	deletes []int
+	// txn is the index of a nested transaction's op, -1 for none, and
+	// success and failure the plans of its branches.
+	txn              int
+	success, failure *txnPlan
 }
 
 // txnPlan is one branch of an etcd Txn translated to service ops.
@@ -462,11 +467,16 @@ func mergeTxnDeleteRanges(dels [][2][]byte) [][2][]byte {
 // answer asked for; without, a bounded range is read whole and
 // txnRangeResponse shapes it, as before the read options existed.
 func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
+	return txnBranchAt(in, shaped, 0)
+}
+
+// txnBranchAt plans a branch nested depth transactions deep.
+func txnBranchAt(in []*pb.RequestOp, shaped bool, depth int) (*txnPlan, error) {
 	p := &txnPlan{}
 	var puts [][]byte
 	var dels [][2][]byte
 	for _, op := range in {
-		step := txnStep{op: op, read: -1, write: -1}
+		step := txnStep{op: op, read: -1, write: -1, txn: -1}
 		switch o := op.Request.(type) {
 		case *pb.RequestOp_RequestRange:
 			r := o.RequestRange
@@ -563,7 +573,33 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 			step.deletes = append(step.deletes, p.add(del))
 			p.writes = true
 		case *pb.RequestOp_RequestTxn:
-			return nil, status.Error(codes.Unimplemented, "nested txn is not supported")
+			// A nested transaction runs in the same apply, at the outer
+			// revision: its compares are evaluated there and the branch
+			// they choose answers its own responses.
+			r := o.RequestTxn
+			if depth+1 >= protocol.MaxTxnDepth {
+				return nil, status.Errorf(codes.InvalidArgument, "txn: nested deeper than %d levels", protocol.MaxTxnDepth-1)
+			}
+			if len(r.Compare) > maxTxnOps || len(r.Success) > maxTxnOps || len(r.Failure) > maxTxnOps {
+				return nil, rpctypes.ErrGRPCTooManyOps
+			}
+			compares, err := txnCompares(r.Compare)
+			if err != nil {
+				return nil, err
+			}
+			if step.success, err = txnBranchAt(r.Success, shaped, depth+1); err != nil {
+				return nil, err
+			}
+			if step.failure, err = txnBranchAt(r.Failure, shaped, depth+1); err != nil {
+				return nil, err
+			}
+			p.writes = p.writes || step.success.writes || step.failure.writes
+			p.shaped = p.shaped || step.success.shaped || step.failure.shaped
+			step.txn = p.add(service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
+				Compares: compares,
+				Success:  step.success.ops,
+				Failure:  step.failure.ops,
+			}})
 		default:
 			return nil, status.Error(codes.Unimplemented, "unknown operation type")
 		}
@@ -621,6 +657,24 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 				del.PrevKvs = kvsToEtcd(prev)
 			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
+		case *pb.RequestOp_RequestTxn:
+			nested := resp.Responses[step.txn].Txn
+			if nested == nil {
+				return nil, status.Error(codes.Internal, "txn: the service answered no nested transaction response")
+			}
+			branch := step.failure
+			if nested.Succeeded {
+				branch = step.success
+			}
+			responses, err := branch.responses(nested, header)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseTxn{ResponseTxn: &pb.TxnResponse{
+				Header:    header,
+				Succeeded: nested.Succeeded,
+				Responses: responses,
+			}}})
 		}
 	}
 	return out, nil
