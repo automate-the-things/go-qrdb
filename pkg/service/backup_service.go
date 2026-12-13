@@ -446,6 +446,12 @@ type BackupService struct {
 	// transfer is the tenant store ExportTenantBundle and
 	// ImportTenantBundle use (SetTenantTransferStore).
 	transfer tenantTransfer
+	// sessions are the chunked tenant transfers open on this node
+	// (tenant_transfer_session.go); transferMaxBytes overrides
+	// TenantTransferMaxBundleBytes and transferNow the clock (tests).
+	sessions         tenantTransferSessions
+	transferMaxBytes int64
+	transferNow      func() time.Time
 }
 
 // Compile-time interface assertion.

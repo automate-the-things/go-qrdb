@@ -906,6 +906,17 @@ var backupRules = []rule{
 	as(&service.TenantBundleKeyError{}, FailedPrecondition),
 	// A node without a tenant service serves no tenant export or import.
 	as(&service.TenantTransferNotConfiguredError{}, FailedPrecondition),
+	// Chunked tenant transfers: an unknown, expired or foreign transfer,
+	// a chunk out of sequence or out of size, a read past the end and a
+	// begin carrying its bundle inline are the caller's; the bundle cap
+	// and the per-node open limit are exhausted resources.
+	as(&service.TenantTransferNotFoundError{}, NotFound),
+	as(&service.TenantTransferSequenceError{}, FailedPrecondition),
+	as(&service.TenantTransferChunkError{}, InvalidArgument),
+	as(&service.TenantTransferOffsetError{}, OutOfRange),
+	as(&service.TenantTransferInlineBundleError{}, InvalidArgument),
+	as(&service.TenantTransferTooLargeError{}, ResourceExhausted),
+	as(&service.TenantTransferLimitError{}, ResourceExhausted),
 	// A database snapshot inside an authenticated bundle that does not
 	// decode is the bundle's fault, not the node's.
 	as(&service.TenantDatabaseSnapshotError{}, InvalidArgument),
