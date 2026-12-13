@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
@@ -697,6 +699,16 @@ const (
 	// post-restart vote hold-down ignores it; the transfer then times out
 	// on the leader and is the caller's to retry.
 	defaultLeaderTransferRetryInterval = time.Second
+
+	// defaultLeaderTransferWindow is how long a leader keeps one transfer
+	// request open: go-quicraft aborts it after an election timeout, and a
+	// repeated request restarts that clock. While a request is open the
+	// leader holds no lease, so reads served on it (the member records a
+	// follower forwards by among them) fail. TransferLeadership therefore asks
+	// again only while the request lapses before its own wait ends, and a
+	// timed-out call leaves no transfer behind. It is the election timeout
+	// of go-quicraft's defaults, which a cluster's shards run at.
+	defaultLeaderTransferWindow = time.Duration(quicraftconfig.DefaultElectionRTT*quicraftconfig.DefaultRTTMillisecond) * time.Millisecond
 )
 
 // transferLeadershipAwayFromRemoved requests a leadership transfer away from
