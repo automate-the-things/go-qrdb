@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-qrdb
 
-go 1.27.4
+go 1.27.5
 
 // This module builds against upstream-published versions of its SIBLING
 // dependencies (go-quicraft, go-objstore, go-truststrap); local development
@@ -17,6 +17,7 @@ go 1.27.4
 require (
 	connectrpc.com/connect/v2 v2.0.2
 	github.com/RoaringBitmap/roaring/v2 v2.30.0
+	github.com/aws/aws-sdk-go-v2 v1.48.0
 	github.com/bits-and-blooms/bloom/v3 v3.7.2
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/cockroachdb/apd/v3 v3.2.3
@@ -59,11 +60,11 @@ require (
 	github.com/x448/float16 v0.8.4
 	go.etcd.io/etcd/api/v3 v3.7.4
 	go.etcd.io/etcd/client/v3 v3.7.4
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 	golang.org/x/tools v0.53.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c
@@ -72,7 +73,7 @@ require (
 	gopkg.in/src-d/go-errors.v1 v1.0.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/libc v1.80.1
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 	software.sslmate.com/src/go-pkcs12 v0.7.4
 )
 
@@ -101,7 +102,6 @@ require (
 	github.com/RaduBerinde/axisds v0.1.0 // indirect
 	github.com/RaduBerinde/btreemap v0.0.0-20260105202824-d3184786f603 // indirect
 	github.com/aws/aws-sdk-go v1.55.8 // indirect
-	github.com/aws/aws-sdk-go-v2 v1.48.0 // indirect
 	github.com/aws/aws-sdk-go-v2/config v1.33.18 // indirect
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.0 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.9 // indirect

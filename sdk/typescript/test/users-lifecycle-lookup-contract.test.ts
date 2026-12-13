@@ -154,6 +154,24 @@ describe('WailsClient users lifecycle and lookup', () => {
         expect(u.username).toBe('alice');
     });
 
+    it('list sends the tenant and returns each user as the SDK User type', async () => {
+        // UserBinding.List returns sdk/go/transport.ListUsersResponse: users
+        // carry tenant_id and role_ids, the page has_more.
+        const fn = vi.fn<BindingFn>().mockResolvedValue({
+            users: [{ id: '42', username: 'erin', tenant_id: 'acme', role_ids: ['r1'], system: false }],
+            total: 1,
+            has_more: false,
+        });
+        installUserBinding({ List: fn });
+        const client = new WailsClient();
+        const resp = await client.users.list({ tenantId: 'acme', page: 1 });
+        expect(fn).toHaveBeenCalledWith({ tenant_id: 'acme', page: 1 });
+        expect(resp.hasMore).toBe(false);
+        expect(resp.users[0].tenantId).toBe('acme');
+        expect(resp.users[0].roleIds).toEqual(['r1']);
+        expect(resp.users[0]).not.toHaveProperty('tenantID');
+    });
+
     it('getUserByEmail calls UserBinding.GetByEmail(tenantID, email)', async () => {
         const fn = vi.fn<BindingFn>().mockResolvedValue({ id: '42', username: 'alice' });
         installUserBinding({ GetByEmail: fn });

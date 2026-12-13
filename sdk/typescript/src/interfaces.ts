@@ -148,13 +148,19 @@ import type {
     UpdateRoleRequest,
     ListRolesRequest,
     ListRolesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
     PermissionInfo,
 
     // Cert
     IssueCertRequest,
     EnrollCertRequest,
     EnrolledCert,
+    DelegationPolicy,
+    DelegationPolicyRequest,
     IssuedCertWithKey,
     ExportCertRequest,
     ExportCertResponse,
@@ -242,6 +248,9 @@ import type {
     UpdateTenantEntitlementsRequest,
     UpdateTenantEntitlementsResponse,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 
     // Volume pool
     VolumePool,
@@ -1646,11 +1655,42 @@ export interface RoleClient {
     unassign(userId: string, roleId: string): Promise<void>;
 
     /**
+     * Asks the server whether an identity may perform an action on a
+     * resource. The decision is always the server's; the client never
+     * evaluates a permission itself.
+     *
+     * @param req - The identity (omitted = the caller), resource and action.
+     * @returns The decision: allowed, or denied with the server's reason.
+     * @throws When the server refuses the question (e.g. 401/403: asking
+     *   about another identity needs permissions:resolve in its tenant).
+     */
+    authorize(req: AuthorizeRequest): Promise<AuthorizeDecision>;
+
+    /**
      * Returns all available permission categories for UI rendering.
      *
      * @returns Permission categories grouped by logical area.
      */
     listPermissions(): Promise<ListPermissionsResponse>;
+
+    /**
+     * Converges one tenant's built-in roles with the server's build
+     * (`POST /roles/reconcile`). The server authorizes it (`roles:create`,
+     * and the strict posture's Security Officer check).
+     *
+     * @param tenantId - Tenant to reconcile; omitted means the caller's own tenant.
+     * @returns The roles that changed; an empty list means already in agreement.
+     */
+    reconcileBuiltIn(tenantId?: string): Promise<ReconcileRolesResponse>;
+
+    /**
+     * Converges the built-in roles of every live tenant in one pass
+     * (`POST /roles/reconcile/all-tenants`, `roles:reconcile_all`). Sealed and
+     * refusing tenants are skipped; a failed tenant is reported, not fatal.
+     *
+     * @returns Per-tenant reports plus the skipped and failed tenants.
+     */
+    reconcileBuiltInAllTenants(): Promise<ReconcileAllTenantsRolesResponse>;
 
     /**
      * Returns the authenticated caller's own effective permissions,
@@ -1731,6 +1771,33 @@ export interface CertClient {
      * @returns Certificate records.
      */
     list(tenantId: string): Promise<ListCertsResponse>;
+
+    /**
+     * Creates or replaces a standing delegation policy on the caller's own
+     * tenant (`POST /certs/delegate/policies`, needs `certs:delegate`). The
+     * request carries no tenant: the server writes to the caller's tenant.
+     *
+     * @param req - Principal, scope, and optional TTL (Go duration).
+     * @returns The stored policy.
+     */
+    putDelegationPolicy(req: DelegationPolicyRequest): Promise<DelegationPolicy>;
+
+    /**
+     * Lists the caller's own tenant's standing delegation policies
+     * (`GET /certs/delegate/policies`). A refusal (denied, not configured)
+     * rejects; it is never resolved to an empty list.
+     *
+     * @returns The policies, empty when the tenant has none.
+     */
+    listDelegationPolicies(): Promise<DelegationPolicy[]>;
+
+    /**
+     * Deletes the caller's own tenant's delegation policy for a principal
+     * (`DELETE /certs/delegate/policies/{principal}`).
+     *
+     * @param principal - The policy's principal.
+     */
+    deleteDelegationPolicy(principal: string): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2866,6 +2933,47 @@ export interface RebalanceClient {
  * the wire (base64 or plain text, per the storing caller's convention);
  * this SDK never interprets or validates their contents.
  */
+/**
+ * DEKClient manages the caller tenant's data encryption keyring
+ * (docs/tenant-dek/api.md): its status, rotation, retirement of old versions
+ * and rewrapping of ciphertexts onto the current version. Every call acts on
+ * the caller's own tenant; naming another is refused (403). No call returns
+ * key material.
+ */
+export interface DEKClient {
+    /**
+     * Reads the keyring: its algorithm, current version and every version
+     * (`GET /v1/dek/status`, permission `dek:status`).
+     *
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    status(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Adds a key version and makes it current; earlier versions keep
+     * decrypting (`POST /v1/dek/rotate`, permission `dek:rotate`).
+     *
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    rotate(tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Destroys an old version's key permanently. The current version is
+     * refused (409); rewrap every ciphertext under the version first
+     * (`POST /v1/dek/retire`, permission `dek:retire`).
+     *
+     * @param version - The key version to retire.
+     * @param tenantId - The caller's own tenant ID; omit for the caller's tenant.
+     */
+    retire(version: number, tenantId?: string): Promise<TenantDEKStatus>;
+
+    /**
+     * Re-seals a ciphertext under the current version without revealing the
+     * plaintext (`POST /v1/dek/rewrap`, permission `dek:rewrap`).
+     */
+    rewrap(req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult>;
+}
+
 export interface CredentialClient {
     /**
      * Submits a credential value for the named credential, notifying any
@@ -3369,6 +3477,9 @@ export interface Client {
 
     /** Named-credential submission, storage, and versioned rotation. */
     readonly credentials: CredentialClient;
+
+    /** The caller tenant's data encryption keyring (docs/tenant-dek/api.md). */
+    readonly dek: DEKClient;
 
     /** Compliance-grade audit event querying. */
     readonly audit: AuditQueryClient;

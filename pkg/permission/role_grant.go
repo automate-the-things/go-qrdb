@@ -60,15 +60,26 @@ const (
 	// RoleAuditor is the Auditor built-in role name. Auditors have
 	// read-only access to audit logs and system state.
 	RoleAuditor = "auditor"
+
+	// RoleTenantAgent is the tenant-agent built-in role name (row #1877).
+	// It is held by a Tenant Agent principal: scoped to one non-system
+	// tenant, with a fixed least-privilege set that reads the tenant's
+	// users, roles, permissions and audit and reads and writes its data.
+	// It is not a FIPS 140-3 role. Of the role writes it holds only
+	// roles:assign and roles:unassign, for custom roles (ruling 1876,
+	// item 436): it never assigns or removes a built-in role.
+	RoleTenantAgent = "tenant-agent"
 )
 
-// builtinRoles is the set of the five built-in role names.
+// builtinRoles is the set of the built-in role names: the five FIPS roles
+// and tenant-agent.
 var builtinRoles = map[string]struct{}{
-	RoleSO:       {},
-	RoleAdmin:    {},
-	RoleOperator: {},
-	RoleUser:     {},
-	RoleAuditor:  {},
+	RoleSO:          {},
+	RoleAdmin:       {},
+	RoleOperator:    {},
+	RoleUser:        {},
+	RoleAuditor:     {},
+	RoleTenantAgent: {},
 }
 
 // IsBuiltinRole reports whether name is one of the five built-in role names.

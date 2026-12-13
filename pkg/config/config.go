@@ -83,6 +83,30 @@ func ParsePendingUserSweepInterval(s string) (time.Duration, error) {
 	return d, nil
 }
 
+// Registration modes accepted by auth.registration_mode.
+const (
+	// RegistrationModeInviteOnly admits no unauthenticated account
+	// creation; it is the default.
+	RegistrationModeInviteOnly = "invite_only"
+	// RegistrationModeOpen lets an unauthenticated caller create their
+	// own account with the public Register verb.
+	RegistrationModeOpen = "open"
+)
+
+// ParseRegistrationMode parses auth.registration_mode, treating empty as
+// RegistrationModeInviteOnly. Any other value than invite_only or open is
+// a *ValidationError on auth.registration_mode.
+func ParseRegistrationMode(s string) (string, error) {
+	switch strings.TrimSpace(s) {
+	case "", RegistrationModeInviteOnly:
+		return RegistrationModeInviteOnly, nil
+	case RegistrationModeOpen:
+		return RegistrationModeOpen, nil
+	default:
+		return "", &ValidationError{Field: "auth.registration_mode", Reason: "must be \"invite_only\" or \"open\""}
+	}
+}
+
 // ParseInvitationTTL parses auth.invitation_ttl, treating empty as
 // DefaultInvitationTTLString. It must be positive and at most
 // MaxInvitationTTL.
@@ -610,6 +634,31 @@ type DatabaseConfig struct {
 	// every start -- the file is the declaration -- and a database it is
 	// absent from keeps whatever was last set through UpdateDatabaseSQL.
 	SQL *DatabaseSQLConfig `yaml:"sql,omitempty" json:"sql,omitempty"`
+
+	// Objstore is a `backend: objstore` database's own provider: the
+	// go-objstore provider, its non-secret settings and the files holding
+	// its credential, in the shape of storage.objstore. It is required for
+	// that backend and refused for any other. A credential is never a
+	// setting: qrdbd start refuses one at load, before any database is
+	// provisioned.
+	Objstore *ObjstoreConfig `yaml:"objstore,omitempty" json:"objstore,omitempty"`
+}
+
+// validateObjstore checks the database's objstore block against its
+// backend: a `backend: objstore` database names its provider, and no other
+// backend carries a block it would ignore. field is the block's
+// dot-separated path, for the error.
+func (db DatabaseConfig) validateObjstore(field string) error {
+	if db.Backend != "objstore" {
+		if db.Objstore != nil {
+			return &DatabaseConfigError{Name: db.Name, Message: "objstore is set only for backend objstore"}
+		}
+		return nil
+	}
+	if db.Objstore == nil || db.Objstore.Provider == "" {
+		return &DatabaseConfigError{Name: db.Name, Message: "backend objstore requires objstore.provider"}
+	}
+	return db.Objstore.validate(field)
 }
 
 // DatabaseEtcdConfig is a database's etcd wire protocol configuration in the
@@ -1424,6 +1473,15 @@ type AuthConfig struct {
 	// redeemable. The token is a bearer secret, so it is short-lived: a Go
 	// duration, positive and at most MaxInvitationTTL. Default: "24h".
 	InvitationTTL string `yaml:"invitation_ttl"`
+
+	// RegistrationMode is the node default account registration mode:
+	// "invite_only" (no unauthenticated account creation) or "open" (an
+	// unauthenticated caller may create their own account with the
+	// public Register verb). Empty means "invite_only". A tenant may set
+	// its own value; one that does not inherits this default. The system
+	// tenant is always invite_only. See ParseRegistrationMode and
+	// docs/identity-rbac/registration.md.
+	RegistrationMode string `yaml:"registration_mode"`
 
 	// PendingUserSweepInterval is how often the leader deletes pending
 	// users whose pending TTL has run out: a positive Go duration, or "off"
@@ -2739,6 +2797,9 @@ func (c *Config) Validate() error {
 	if _, err := ParsePendingUserSweepInterval(c.Auth.PendingUserSweepInterval); err != nil {
 		return &ValidationError{Field: "auth.pending_user_sweep_interval", Reason: "must be a positive Go duration or \"off\" (" + err.Error() + ")"}
 	}
+	if _, err := ParseRegistrationMode(c.Auth.RegistrationMode); err != nil {
+		return err
+	}
 	if _, err := ParseInvitationTTL(c.Auth.InvitationTTL); err != nil {
 		return &ValidationError{Field: "auth.invitation_ttl", Reason: "must be a positive Go duration of at most " + MaxInvitationTTL.String() + " (" + err.Error() + ")"}
 	}
@@ -2897,12 +2958,15 @@ func (c *Config) Validate() error {
 
 	// Database validation.
 	seen := make(map[string]struct{}, len(c.Databases))
-	for _, db := range c.Databases {
+	for i, db := range c.Databases {
 		if db.Name == "" {
 			return &DatabaseConfigError{Name: "", Message: "name must not be empty"}
 		}
 		if _, ok := validDatabaseBackends[db.Backend]; !ok {
 			return &DatabaseConfigError{Name: db.Name, Message: "backend must be one of: memory, file, pebble, raft, objstore"}
+		}
+		if err := db.validateObjstore("databases[" + strconv.Itoa(i) + "].objstore"); err != nil {
+			return err
 		}
 		if db.SQL != nil {
 			if _, ok := validDatabaseConcurrencies[db.SQL.Concurrency]; !ok {

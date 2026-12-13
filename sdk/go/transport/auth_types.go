@@ -647,6 +647,32 @@ type RedeemInvitationRequest struct {
 	ChainPEM string `json:"chainPEM,omitempty"`
 }
 
+// RegisterRequest asks for a new account in an open tenant, made with NO
+// credential. It carries no role or permission: the account gets the
+// tenant's built-in user role. CSRPEM is the proof that the registrant holds
+// the key; CertPEM (leaf first) and ChainPEM, when given, are a
+// bring-your-own certificate over that same key.
+type RegisterRequest struct {
+	TenantID string `json:"tenantID"`
+	Username string `json:"username"`
+	Email    string `json:"email,omitempty"`
+	Name     string `json:"name,omitempty"`
+	CSRPEM   string `json:"csrPEM"`
+	CertPEM  string `json:"certPEM,omitempty"`
+	ChainPEM string `json:"chainPEM,omitempty"`
+}
+
+// RegisterResult is the account Register created. Pending reports that a
+// registration gate held the account: no credential is bound and
+// Certificate is nil.
+type RegisterResult struct {
+	UserID      uint64        `json:"userID,string"`
+	Username    string        `json:"username"`
+	TenantID    string        `json:"tenantID"`
+	Pending     bool          `json:"pending"`
+	Certificate *EnrolledCert `json:"certificate,omitempty"`
+}
+
 // RevokeResult reports what RevokeCert did, distinguishing a revocation of
 // a certificate the target node holds a record for from a deny-by-serial
 // revocation of one it does not -- both are successes, so the distinction

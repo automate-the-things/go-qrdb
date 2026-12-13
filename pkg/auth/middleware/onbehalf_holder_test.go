@@ -65,6 +65,7 @@ func holderAssertionFields(profile string, body []byte, method, target string) m
 		"forwarder_node_id": obNodeID,
 		"issued_at_unix":    now.Unix(),
 		"expires_at_unix":   now.Add(forward.DefaultTTL).Unix(),
+		"wire_version":      forward.WireVersion,
 	}
 	if profile != "" {
 		fields["holder_profile"] = profile

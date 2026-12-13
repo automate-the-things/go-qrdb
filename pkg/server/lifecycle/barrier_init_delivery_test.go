@@ -16,8 +16,15 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/barrierinit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -123,5 +130,97 @@ func TestRunBarrierInitWatcher_WiresTheTenantServiceDelivery(t *testing.T) {
 				t.Fatalf("Stop: %v", err)
 			}
 		})
+	}
+}
+
+// TestRunBarrierInitWatcher_StopsWithTheNodeWork: the watcher is the node's
+// own work, so StopWork -- which shutdown calls before it closes the Raft
+// hosts -- ends it, and it does not go on polling through a closing host
+// until the node's closers run.
+func TestRunBarrierInitWatcher_StopsWithTheNodeWork(t *testing.T) {
+	bi, _ := newClaimedBarrierInit(t, "acme")
+	n := &Node{BarrierInit: bi}
+	polled := make(chan context.Context, 1)
+	serves := func(ctx context.Context, _ clusterseal.Barrier) (bool, error) {
+		select {
+		case polled <- ctx:
+		default:
+		}
+		return false, nil
+	}
+	handle := func(context.Context, barrierinit.InitStatement) error { return nil }
+	if err := runBarrierInitWatcher(n, serves, handle, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("runBarrierInitWatcher: %v", err)
+	}
+	var pollCtx context.Context
+	select {
+	case pollCtx = <-polled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher never polled")
+	}
+
+	n.StopWork()
+
+	select {
+	case <-pollCtx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("StopWork left the barrier-init watcher running")
+	}
+	if err := n.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// TestRunBarrierInitWatcher_StopsOnAClosedRaftHost pins the closed-host check
+// the node hands the watcher: a poll that fails with go-quicraft's
+// ErrClosed, wrapped as a read through the host wraps it, ends the watcher
+// on its own, before any StopWork, instead of polling the closed host again.
+func TestRunBarrierInitWatcher_StopsOnAClosedRaftHost(t *testing.T) {
+	bi, _ := newClaimedBarrierInit(t, "acme")
+	n := &Node{BarrierInit: bi}
+	var calls atomic.Int32
+	serves := func(context.Context, clusterseal.Barrier) (bool, error) {
+		calls.Add(1)
+		return false, fmt.Errorf("read placement through raft: %w", quicraft.ErrClosed)
+	}
+	handle := func(context.Context, barrierinit.InitStatement) error { return nil }
+	logs := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	if err := runBarrierInitWatcher(n, serves, handle, logger); err != nil {
+		t.Fatalf("runBarrierInitWatcher: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "raft host closed; watcher stopping") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the watcher did not stop on a closed Raft host; serves called %d times; log:\n%s", calls.Load(), logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if strings.Contains(logs.String(), "poll incomplete; retrying") {
+		t.Errorf("the watcher treated a closed host as retryable; log:\n%s", logs.String())
+	}
+	if err := n.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// TestRaftHostClosed checks the predicate against go-quicraft's sentinel as
+// callers see it -- wrapped, and joined with other errors -- and refuses an
+// error that only looks alike.
+func TestRaftHostClosed(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{quicraft.ErrClosed, true},
+		{fmt.Errorf("scan: %w", quicraft.ErrClosed), true},
+		{errors.Join(errors.New("scan"), quicraft.ErrClosed), true},
+		{errors.New("quicraft: host closed"), false},
+		{context.Canceled, false},
+		{nil, false},
+	} {
+		if got := raftHostClosed(tc.err); got != tc.want {
+			t.Errorf("raftHostClosed(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }

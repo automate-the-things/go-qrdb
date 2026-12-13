@@ -1,0 +1,328 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package protocol
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+)
+
+// decodeExtTxn encodes an extended transaction and decodes it again.
+func decodeExtTxn(t *testing.T, compares, success, failure [][]byte) (DecodedTransaction, error) {
+	t.Helper()
+	cmd, err := EncodeTransactionFlags(compares, success, failure, CmdFlagTxnExtended)
+	if err != nil {
+		t.Fatalf("EncodeTransactionFlags: %v", err)
+	}
+	return DecodeTransaction(cmd[1:])
+}
+
+// wantInvalid fails unless err is an InvalidCommandError whose reason
+// contains want.
+func wantInvalid(t *testing.T, err error, want string) {
+	t.Helper()
+	var ice *InvalidCommandError
+	if !errors.As(err, &ice) {
+		t.Fatalf("error = %v, want InvalidCommandError %q", err, want)
+	}
+	if !strings.Contains(ice.Reason, want) {
+		t.Fatalf("reason = %q, want it to contain %q", ice.Reason, want)
+	}
+}
+
+func TestTxnExt_RoundTripCompareOpAndNestedExtensions(t *testing.T) {
+	ranged := mustEncode(EncodeCompareExt([]byte("a"), CompareTargetVersion, 0, nil, 3, 0, 0, []byte("b"), 0))
+	leased := mustEncode(EncodeCompareExt([]byte("k"), CompareTargetLease, 0, nil, 0, 0, 0, nil, 42))
+	plain := mustEncode(EncodeCompareExt([]byte("p"), CompareTargetValue, 0, []byte("v"), 0, 0, 0, nil, 0))
+	if !bytes.Equal(plain, mustEncode(EncodeCompare([]byte("p"), CompareTargetValue, 0, []byte("v"), 0, 0, 0))) {
+		t.Fatal("EncodeCompareExt without extension differs from EncodeCompare")
+	}
+
+	put := mustEncode(EncodeOp(OpMVCCPut, []byte("k"), []byte("v"), nil, 0))
+	if got := EncodeOpExt(put, 0); !bytes.Equal(got, put) {
+		t.Fatal("EncodeOpExt with no flags changed the op")
+	}
+	prevPut := EncodeOpExt(append([]byte(nil), put...), OpFlagPrevKV)
+	del := EncodeOpExt(mustEncode(EncodeOp(OpMVCCDelete, []byte("a"), nil, []byte("z"), 0)), OpFlagPrevKV)
+	nestedCmp := mustEncode(EncodeCompareExt([]byte("n"), CompareTargetVersion, 0, nil, 0, 0, 0, []byte("o"), 0))
+	nested := mustEncode(EncodeNestedTxn([][]byte{nestedCmp}, [][]byte{prevPut}, [][]byte{put}))
+
+	dt, err := decodeExtTxn(t, [][]byte{ranged, leased, plain}, [][]byte{prevPut, nested}, [][]byte{del})
+	if err != nil {
+		t.Fatalf("DecodeTransaction: %v", err)
+	}
+	if dt.Flags&CmdFlagTxnExtended == 0 {
+		t.Fatalf("flags = %#x, want extended", dt.Flags)
+	}
+	if string(dt.Compares[0].RangeEnd) != "b" || dt.Compares[0].Lease != 0 {
+		t.Fatalf("ranged compare = %+v", dt.Compares[0])
+	}
+	if dt.Compares[1].RangeEnd != nil || dt.Compares[1].Lease != 42 || dt.Compares[1].Target != CompareTargetLease {
+		t.Fatalf("lease compare = %+v", dt.Compares[1])
+	}
+	if dt.Compares[2].RangeEnd != nil || dt.Compares[2].Lease != 0 {
+		t.Fatalf("plain compare = %+v", dt.Compares[2])
+	}
+	if dt.SuccessOps[0].Flags != OpFlagPrevKV || dt.SuccessOps[0].Txn != nil {
+		t.Fatalf("success op 0 = %+v", dt.SuccessOps[0])
+	}
+	n := dt.SuccessOps[1]
+	if n.Type != OpMVCCTxn || n.Txn == nil {
+		t.Fatalf("success op 1 = %+v, want a nested transaction", n)
+	}
+	if n.Txn.Flags != dt.Flags {
+		t.Fatalf("nested flags = %#x, want the entry's %#x", n.Txn.Flags, dt.Flags)
+	}
+	if string(n.Txn.Compares[0].RangeEnd) != "o" {
+		t.Fatalf("nested compare = %+v", n.Txn.Compares[0])
+	}
+	if n.Txn.SuccessOps[0].Flags != OpFlagPrevKV || n.Txn.FailureOps[0].Flags != 0 {
+		t.Fatalf("nested ops = %+v / %+v", n.Txn.SuccessOps[0], n.Txn.FailureOps[0])
+	}
+	if dt.FailureOps[0].Flags != OpFlagPrevKV || string(dt.FailureOps[0].RangeEnd) != "z" {
+		t.Fatalf("failure op = %+v", dt.FailureOps[0])
+	}
+}
+
+func TestEncodeCompareExt_KeyOverTheCapRefused(t *testing.T) {
+	key := make([]byte, MaxClientKeyLength+1)
+	_, err := EncodeCompareExt(key, CompareTargetVersion, 0, nil, 0, 0, 0, []byte("z"), 0)
+	var ktl *KeyTooLongError
+	if !errors.As(err, &ktl) {
+		t.Fatalf("want *KeyTooLongError, got %T: %v", err, err)
+	}
+}
+
+func TestTxnExt_LegacyTransactionIgnoresExtensions(t *testing.T) {
+	put := EncodeOpExt(mustEncode(EncodeOp(OpMVCCPut, []byte("k"), []byte("v"), nil, 0)), 0x7f)
+	cmp := mustEncode(EncodeCompareExt([]byte("k"), CompareTargetVersion, 0, nil, 0, 0, 0, []byte("z"), 9))
+	cmd, err := EncodeTransactionFlags([][]byte{cmp}, [][]byte{put}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dt, err := DecodeTransaction(cmd[1:])
+	if err != nil {
+		t.Fatalf("legacy transaction with trailing frame bytes: %v", err)
+	}
+	if dt.SuccessOps[0].Flags != 0 || dt.Compares[0].RangeEnd != nil || dt.Compares[0].Lease != 0 {
+		t.Fatalf("legacy transaction read extensions: %+v %+v", dt.SuccessOps[0], dt.Compares[0])
+	}
+}
+
+func TestTxnExt_DecodeRefusesMalformedOpExtension(t *testing.T) {
+	put := mustEncode(EncodeOp(OpMVCCPut, []byte("k"), []byte("v"), nil, 0))
+	for _, tc := range []struct {
+		name string
+		ext  []byte
+		want string
+	}{
+		{"unknown flag", []byte{0x02}, "unknown op flags"},
+		{"two bytes", []byte{OpFlagPrevKV, 0}, "trailing bytes after op"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := append(append([]byte(nil), put...), tc.ext...)
+			_, err := decodeExtTxn(t, nil, [][]byte{op}, nil)
+			wantInvalid(t, err, tc.want)
+			_, err = decodeExtTxn(t, nil, nil, [][]byte{op})
+			wantInvalid(t, err, tc.want)
+		})
+	}
+}
+
+func TestTxnExt_DecodeRefusesMalformedCompareExtension(t *testing.T) {
+	base := mustEncode(EncodeCompare([]byte("k"), CompareTargetVersion, 0, nil, 0, 0, 0))
+	u32 := func(n uint32) []byte { return binary.LittleEndian.AppendUint32(nil, n) }
+	for _, tc := range []struct {
+		name string
+		ext  []byte
+		want string
+	}{
+		{"truncated length", []byte{1, 2}, "truncated range end length"},
+		{"range end exceeds data", u32(100), "range end exceeds data"},
+		{"short lease", append(u32(1), 'z', 0, 0, 0, 0), "malformed lease operand"},
+		{"no lease", u32(0), "malformed lease operand"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmp := append(append([]byte(nil), base...), tc.ext...)
+			_, err := decodeExtTxn(t, [][]byte{cmp}, nil, nil)
+			wantInvalid(t, err, tc.want)
+		})
+	}
+}
+
+// nestTxn wraps an empty transaction in levels nested transaction ops.
+func nestTxn(t *testing.T, levels int) []byte {
+	t.Helper()
+	op := mustEncode(EncodeNestedTxn(nil, nil, nil))
+	for i := 1; i < levels; i++ {
+		op = mustEncode(EncodeNestedTxn(nil, [][]byte{op}, nil))
+	}
+	return op
+}
+
+func TestTxnExt_NestingDepthBound(t *testing.T) {
+	dt, err := decodeExtTxn(t, nil, [][]byte{nestTxn(t, MaxTxnDepth)}, nil)
+	if err != nil {
+		t.Fatalf("%d levels: %v", MaxTxnDepth, err)
+	}
+	depth := 0
+	for cur := &dt; len(cur.SuccessOps) > 0; cur = cur.SuccessOps[0].Txn {
+		depth++
+	}
+	if depth != MaxTxnDepth {
+		t.Fatalf("decoded depth = %d, want %d", depth, MaxTxnDepth)
+	}
+	_, err = decodeExtTxn(t, nil, nil, [][]byte{nestTxn(t, MaxTxnDepth+1)})
+	wantInvalid(t, err, "nested too deep")
+}
+
+func TestTxnExt_DecodeRefusesMalformedNestedTxn(t *testing.T) {
+	empty, err := EncodeTransactionFlags(nil, nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailing := mustEncode(EncodeOp(OpMVCCTxn, nil, append(append([]byte(nil), empty[1:]...), 0xEE), nil, 0))
+	_, err = decodeExtTxn(t, nil, [][]byte{trailing}, nil)
+	wantInvalid(t, err, "trailing bytes after nested transaction")
+
+	truncated := mustEncode(EncodeOp(OpMVCCTxn, nil, []byte{1}, nil, 0))
+	_, err = decodeExtTxn(t, nil, [][]byte{truncated}, nil)
+	wantInvalid(t, err, "txn:")
+}
+
+func testTxnResult() *TxnResult {
+	kvA := &kv.KeyValue{Key: []byte("a"), Value: []byte("1"), CreateRevision: 2, ModRevision: 3, Version: 2, LeaseID: 7}
+	kvB := &kv.KeyValue{Key: []byte("b"), Value: nil, CreateRevision: 4, ModRevision: 4, Version: 1}
+	return &TxnResult{
+		Succeeded: true,
+		Ops: []TxnOpResult{
+			{Kvs: []*kv.KeyValue{kvA, kvB}, Count: 2},
+			{Deleted: 1, PrevKvs: []*kv.KeyValue{kvA}},
+			{Txn: &TxnResult{Succeeded: false, Ops: []TxnOpResult{{PrevKvs: []*kv.KeyValue{kvB}}}}},
+		},
+	}
+}
+
+func TestTxnResult_RoundTrip(t *testing.T) {
+	want := testTxnResult()
+	data, err := EncodeTxnResult(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsTxnResult(data) {
+		t.Fatal("IsTxnResult = false for EncodeTxnResult output")
+	}
+	got, err := DecodeTxnResult(data)
+	if err != nil {
+		t.Fatalf("DecodeTxnResult: %v", err)
+	}
+	if !got.Succeeded || len(got.Ops) != 3 {
+		t.Fatalf("result = %+v", got)
+	}
+	if got.Ops[0].Count != 2 || len(got.Ops[0].Kvs) != 2 || got.Ops[0].PrevKvs != nil || got.Ops[0].Txn != nil {
+		t.Fatalf("op 0 = %+v", got.Ops[0])
+	}
+	a := got.Ops[0].Kvs[0]
+	if string(a.Key) != "a" || string(a.Value) != "1" || a.CreateRevision != 2 || a.ModRevision != 3 || a.Version != 2 || a.LeaseID != 7 {
+		t.Fatalf("kv a = %+v", a)
+	}
+	if got.Ops[1].Deleted != 1 || len(got.Ops[1].PrevKvs) != 1 || got.Ops[1].Kvs != nil {
+		t.Fatalf("op 1 = %+v", got.Ops[1])
+	}
+	nested := got.Ops[2].Txn
+	if nested == nil || nested.Succeeded || len(nested.Ops) != 1 || string(nested.Ops[0].PrevKvs[0].Key) != "b" {
+		t.Fatalf("op 2 nested = %+v", nested)
+	}
+
+	empty, err := EncodeTxnResult(&TxnResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := DecodeTxnResult(empty); err != nil || r.Succeeded || len(r.Ops) != 0 {
+		t.Fatalf("empty result = %+v, %v", r, err)
+	}
+}
+
+func TestIsTxnResult_LegacyAndEmpty(t *testing.T) {
+	if IsTxnResult(nil) {
+		t.Fatal("IsTxnResult(nil) = true")
+	}
+	legacy, err := EncodeTransactionResult(true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if IsTxnResult(legacy) {
+		t.Fatal("IsTxnResult = true for a legacy transaction result")
+	}
+}
+
+func TestDecodeTxnResult_RefusesMalformed(t *testing.T) {
+	valid, err := EncodeTxnResult(&TxnResult{Ops: []TxnOpResult{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u32 := func(n uint32) []byte { return binary.LittleEndian.AppendUint32(nil, n) }
+	u64 := make([]byte, 8)
+	header := append([]byte{txnResultExtMarker}, u32(1)...)
+	opHead := append(append(append([]byte(nil), header...), 0), u64...)
+	badNested := append([]byte(nil), valid...)
+	badNested[5] = 2
+	nestedMissing := append([]byte(nil), valid...)
+	nestedMissing[5] = 1
+
+	deep := &TxnResult{}
+	for i := 0; i <= MaxTxnDepth; i++ {
+		deep = &TxnResult{Ops: []TxnOpResult{{Txn: deep}}}
+	}
+	deepData, err := EncodeTxnResult(deep)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"empty", nil, "missing header"},
+		{"no marker", []byte{1, 0, 0, 0, 0}, "missing header"},
+		{"op count exceeds data", append([]byte{txnResultExtMarker}, u32(1<<30)...), "txn result: op"},
+		{"truncated op", append(append([]byte(nil), header...), 0, 0, 0, 0, 0), "truncated op"},
+		{"missing kvs", opHead, "missing key-value count"},
+		{"kv count exceeds data", append(append([]byte(nil), opHead...), u32(1<<30)...), "txn result: key-value"},
+		{"bad kv", append(append(append([]byte(nil), opHead...), u32(1)...), 0xff), ""},
+		{"truncated deleted", append(append([]byte(nil), opHead...), u32(0)...), "truncated deleted count"},
+		{"missing prev kvs", append(append(append([]byte(nil), opHead...), u32(0)...), u64...), "missing key-value count"},
+		{"bad nested marker", badNested, "bad nested marker"},
+		{"nested missing", nestedMissing, "missing header"},
+		{"trailing bytes", append(append([]byte(nil), valid...), 0), "trailing bytes"},
+		{"nested too deep", deepData, "nested too deep"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := DecodeTxnResult(tc.data)
+			if err == nil {
+				t.Fatalf("decoded %+v, want an error", r)
+			}
+			if tc.want != "" {
+				wantInvalid(t, err, tc.want)
+			}
+		})
+	}
+}

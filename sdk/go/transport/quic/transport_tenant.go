@@ -343,6 +343,45 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	return &transport.UpdateTenantEntitlementsResponse{Tenant: quicProtoToTenantInfo(&resp)}, nil
 }
 
+// SetTenantRegistration sets a tenant's account registration mode.
+func (t *Transport) SetTenantRegistration(ctx context.Context, req *transport.SetTenantRegistrationRequest) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: &transport.NilRequestError{}}
+	}
+	payload, err := proto.Marshal(&pb.TenantSetRegistrationRequest{Id: req.TenantID, Mode: req.Mode})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "SetTenantRegistration", Err: err}
+	}
+	return t.callRegistration(ctx, "SetTenantRegistration", "tenant.SetRegistration", payload)
+}
+
+// GetTenantRegistration reads a tenant's account registration mode.
+func (t *Transport) GetTenantRegistration(ctx context.Context, tenantID string) (*transport.TenantRegistration, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	payload, err := proto.Marshal(&pb.TenantGetRegistrationRequest{Id: tenantID})
+	if err != nil {
+		return nil, &transport.RequestError{Method: "GetTenantRegistration", Err: err}
+	}
+	return t.callRegistration(ctx, "GetTenantRegistration", "tenant.GetRegistration", payload)
+}
+
+func (t *Transport) callRegistration(ctx context.Context, method, wireMethod string, payload []byte) (*transport.TenantRegistration, error) {
+	respBytes, err := t.call(ctx, wireMethod, payload)
+	if err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	var resp pb.TenantRegistrationResponse
+	if err := proto.Unmarshal(respBytes, &resp); err != nil {
+		return nil, &transport.RequestError{Method: method, Err: err}
+	}
+	return &transport.TenantRegistration{TenantID: resp.GetTenantId(), Mode: resp.GetMode(), Effective: resp.GetEffective()}, nil
+}
+
 // ---------------------------------------------------------------------------
 // Per-tenant barrier operations
 //
