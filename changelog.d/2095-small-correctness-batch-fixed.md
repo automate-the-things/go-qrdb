@@ -5,7 +5,9 @@ Fixed:
   cached embeddings.
 - **A follower read named in gRPC metadata is served as one (#2096).** The
   gRPC and Unix-socket servers honour the SDK's `x-qrdb-consistency:
-  follower_read` metadata instead of serving the read as eventual.
+  follower_read` metadata instead of serving the read as eventual. A request
+  that asks for a strong or linearizable read in its body is never downgraded
+  by a follower_read inherited in its metadata.
 - **A pebble iterator keeps its first error across the store's Close
   (#2097).** `Error()` reports the read error the iterator hit, not "storage is
   closed".
@@ -15,5 +17,8 @@ Fixed:
 - **The chain audit log recovers from a failed fsync and no longer stalls
   writes on idempotent emits (#1972).** After an fsync fails, the next write
   reopens the file, rewrites the bytes since the last durable sync and syncs
-  them before appending, failing closed if it cannot. `EmitOnce` scans the
+  them before appending, failing closed if it cannot; it refuses to truncate
+  bytes another writer appended after the failed sync. A rotation whose anchor
+  is written short or fails to sync stops before the rename, with or without
+  per-write sync. `EmitOnce` scans the
   rotation archives without the writer's lock.

@@ -137,7 +137,6 @@ func TestChainFileLogger_AnchorFsyncFailure_PoisonsAndRecovers(t *testing.T) {
 	}
 }
 
-
 // TestChainFileLogger_FsyncRecovery_RefusesAnotherWritersSyncedBytes: a
 // second logger on the same path appends and syncs after the first one's
 // fsync failed. The first logger's recovery would truncate to its own durable

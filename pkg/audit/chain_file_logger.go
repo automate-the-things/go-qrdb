@@ -441,7 +441,6 @@ func (l *ChainFileLogger) recoverPoisoned() error {
 	return nil
 }
 
-
 // checkTailAccounted reports whether the bytes of f in [durableSize, size)
 // are a prefix of what this logger appended since its last good fsync:
 // l.unsynced followed by l.torn. A shorter tail is the expected result of a

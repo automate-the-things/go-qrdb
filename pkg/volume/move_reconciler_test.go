@@ -1525,7 +1525,9 @@ func TestMoveReconciler_TransientSettleBudgetAborts(t *testing.T) {
 			}
 			continue
 		}
-		if m != nil && m.State != MoveStateAborting {
+		// The move must still be journaled, Aborting: a deleted journal
+		// would lose the rollback the abort owes the source.
+		if m == nil || m.State != MoveStateAborting {
 			t.Fatalf("move = %+v, want aborting once the transient window ran out maxAttempts times", m)
 		}
 	}

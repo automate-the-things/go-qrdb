@@ -132,7 +132,6 @@ func TestCache_ProviderKeyIsolation(t *testing.T) {
 	}
 }
 
-
 // TestCache_ProviderKeyIsolation_EmbeddedNUL: fields are length-prefixed, so
 // a NUL inside one field cannot shift bytes into the next. Provider "a\x00b"
 // with model "c" and provider "a" with model "b\x00c" are different keys.

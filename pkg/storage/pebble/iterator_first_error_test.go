@@ -125,7 +125,6 @@ func TestIteratorError_KeepsFirstErrorAcrossStoreClose(t *testing.T) {
 	}
 }
 
-
 // TestIteratorError_RaceWithStoreCloseRecordingPebbleError: the read error is
 // held only by the Pebble iterator -- the positioning step does not record
 // it -- so the store's Close records it into the iterator under the gate's

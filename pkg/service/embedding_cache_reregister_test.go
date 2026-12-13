@@ -79,7 +79,6 @@ func TestEmbeddingService_ReRegisteredProvider_DoesNotServeThePredecessorsCache(
 	}
 }
 
-
 // A service rebuilt over a cache another service filled must not answer its
 // own provider's request from the vectors the other service's provider of the
 // same name stored: registration numbers are unique for the process, not per
