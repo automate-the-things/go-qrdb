@@ -106,6 +106,9 @@ type Manager struct {
 	// etcdObserver follows every database's applied etcd setting on this
 	// node (see SetEtcdObserver); nil observes nothing.
 	etcdObserver atomic.Pointer[etcdObserverRef]
+	// catalogTenants names the tenants whose catalog records live in a home
+	// of their own, for FollowCatalog (see SetCatalogTenants).
+	catalogTenants atomic.Pointer[func() []string]
 	// defaults are the node's database_defaults, filled into a new
 	// database's record at create (WithDefaults).
 	defaults Defaults
@@ -703,22 +706,29 @@ func (m *Manager) Open(ctx context.Context, tenantID, name string) (*Database, e
 	if err != nil {
 		return nil, err
 	}
-	return m.openRecord(key, meta)
+	return m.openRecord(ctx, key, meta)
 }
 
 // openRecord opens the database meta records under key, unless this node
 // has it open already. Concurrent openers of one key do not both build a
-// backend: the loser gets *AlreadyExistsError.
-func (m *Manager) openRecord(key dbKey, meta DatabaseMeta) (*Database, error) {
+// backend: the later one waits for the earlier and returns the database it
+// opened. Only a claim held past catalogTimeout answers *AlreadyExistsError.
+func (m *Manager) openRecord(ctx context.Context, key dbKey, meta DatabaseMeta) (*Database, error) {
 	if refusal, held := m.ownerRefusal(key, meta); held {
 		return nil, refusal
 	}
 	if db, ok, err := m.loadOpen(key); ok {
 		return db, err
 	}
-	unclaim, claimed := m.tryClaim(key)
-	if !claimed {
-		return nil, &AlreadyExistsError{Name: key.name}
+	// Another create, open, release or drop of the name holds its claim:
+	// boot's own open of a database and the catalog watch's follow of its
+	// record, above all, which run concurrently. Neither is refused for the
+	// other: this one waits for the holder, then serves what it stored, or
+	// opens the record itself when the holder stored nothing. The wait is
+	// bounded so a claim that is never given back still refuses the open.
+	unclaim, err := m.awaitOpenClaim(ctx, key)
+	if err != nil {
+		return nil, err
 	}
 	defer unclaim()
 	if db, ok, err := m.loadOpen(key); ok {
@@ -2049,6 +2059,23 @@ func (m *Manager) awaitClaim(ctx context.Context, key dbKey) (func(), error) {
 	}
 }
 
+// awaitOpenClaim takes key's claim for an open, waiting at most
+// catalogTimeout for its holder. A wait that runs out answers
+// *AlreadyExistsError, as a busy name always did; one whose caller gave up
+// answers the caller's error.
+func (m *Manager) awaitOpenClaim(ctx context.Context, key dbKey) (func(), error) {
+	wctx, cancel := context.WithTimeout(ctx, catalogTimeout)
+	defer cancel()
+	unclaim, err := m.awaitClaim(wctx, key)
+	if err == nil {
+		return unclaim, nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
+	}
+	return nil, &AlreadyExistsError{Name: key.name}
+}
+
 func (m *Manager) claimDrop(ctx context.Context, db *Database, claim string) error {
 	return m.updateMeta(ctx, db, func(meta *DatabaseMeta) error {
 		meta.Dropping = true
@@ -2206,7 +2233,7 @@ func (m *Manager) OpenAll(ctx context.Context) error {
 		if _, held := m.ownerRefusal(key, meta); held {
 			continue
 		}
-		if _, openErr := m.openRecord(key, meta); openErr != nil {
+		if _, openErr := m.openRecord(ctx, key, meta); openErr != nil {
 			m.logger.Warn("failed to open database",
 				slog.String("tenant", meta.TenantID),
 				slog.String("name", meta.Name),
