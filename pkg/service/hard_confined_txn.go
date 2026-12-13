@@ -50,9 +50,28 @@ func opsOrComparesTouchHardConfined(compares []Compare, opSets ...[]Op) bool {
 				}
 				continue
 			}
+			if IsOpenRangeEnd(op.RangeEnd) {
+				// Every key from Key on (etcd's open end), which reaches a
+				// confined namespace unless all of them sort below Key.
+				if hardConfinedOpenRangeOverlaps(string(op.Key)) {
+					return true
+				}
+				continue
+			}
 			if hardConfinedRangeOverlaps(string(op.Key), string(op.RangeEnd)) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// hardConfinedOpenRangeOverlaps reports whether the keys from start on reach
+// a hard-confined namespace.
+func hardConfinedOpenRangeOverlaps(start string) bool {
+	for _, end := range hardConfinedPrefixEnds {
+		if start < end {
+			return true
 		}
 	}
 	return false

@@ -2027,6 +2027,9 @@ type DecodedOp struct {
 	// Flags are the op's flags (OpFlagPrevKV) in an extended transaction
 	// (CmdFlagTxnExtended), 0 otherwise.
 	Flags byte
+	// Read are the ReadOptions of an op flagged OpFlagReadOptions, the
+	// zero value otherwise.
+	Read ReadOptions
 	// Txn is the nested transaction of an OpMVCCTxn in an extended
 	// transaction, nil otherwise.
 	Txn *DecodedTransaction

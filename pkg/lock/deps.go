@@ -198,7 +198,9 @@ type Op struct {
 	Value []byte
 
 	// RangeEnd defines the end of a range for range operations.
-	// When nil, the operation targets a single key.
+	// When nil, the operation targets a single key. In a transaction, a
+	// range end of a single 0x00 byte is etcd's open end: a get, range or
+	// delete of every key from Key on.
 	RangeEnd []byte
 
 	// LeaseID attaches a lease to the key for put operations.
@@ -207,6 +209,15 @@ type Op struct {
 	// PrevKV asks a put or delete to answer with the key-values it
 	// replaced or removed (OpResponse.PrevKvs).
 	PrevKV bool
+
+	// Limit, KeysOnly and CountOnly shape a transaction read's answer as
+	// the WithLimit, WithKeysOnly and WithCountOnly range options do: Limit
+	// keeps the first Limit keys in byte order (OpResponse.Count still
+	// counts every match), KeysOnly drops the values and CountOnly the
+	// key-values. Only a get or range in a transaction reads them.
+	Limit     int64
+	KeysOnly  bool
+	CountOnly bool
 
 	// Txn is the nested transaction of an OpTxn.
 	Txn *TxnOp
@@ -279,6 +290,9 @@ type RangeOptions struct {
 	// MaxResultBytes, when positive, bounds the key and value bytes a range
 	// may collect; see WithMaxResultBytes.
 	MaxResultBytes int64
+	// OpenEnd scans from start through the end of the keyspace; see
+	// WithOpenEnd.
+	OpenEnd bool
 }
 
 // RangeOption configures a range query.
@@ -309,6 +323,15 @@ func WithCountOnly() RangeOption {
 func WithKeysOnly() RangeOption {
 	return func(o *RangeOptions) {
 		o.KeysOnly = true
+	}
+}
+
+// WithOpenEnd makes a range run from its start key through the end of the
+// keyspace, whatever end it names: a nil end is otherwise the single start
+// key.
+func WithOpenEnd() RangeOption {
+	return func(o *RangeOptions) {
+		o.OpenEnd = true
 	}
 }
 

@@ -213,8 +213,16 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 			continue
 		}
 		if isRangeOp(op) {
+			open := service.IsOpenRangeEnd(op.RangeEnd)
 			op.Key = prefixStartBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
+			if succ := prefixSuccessor(s.prefix); open && succ != nil {
+				// etcd's open end is every key from Key on: inside the
+				// namespace, every key of it from Key on.
+				op.RangeEnd = succ
+			} else if open {
+				op.RangeEnd = []byte{0}
+			}
 		} else {
 			op.Key = prefixKeyBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixBytes(op.RangeEnd, s.prefix)

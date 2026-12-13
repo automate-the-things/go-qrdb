@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
@@ -218,11 +219,11 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if err != nil {
 		return nil, err
 	}
-	success, err := txnBranch(req.Success)
+	success, err := txnBranch(req.Success, true)
 	if err != nil {
 		return nil, err
 	}
-	failure, err := txnBranch(req.Failure)
+	failure, err := txnBranch(req.Failure, true)
 	if err != nil {
 		return nil, err
 	}
@@ -233,6 +234,18 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	}
 
 	resp, err := s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+	if readOptionsInactive(err) && (success.shaped || failure.shaped) {
+		// The cluster has not activated the read options yet (a rolling
+		// upgrade): nothing was proposed, and the branches go again as
+		// before them, the whole range read and shaped here.
+		if success, err = txnBranch(req.Success, false); err != nil {
+			return nil, err
+		}
+		if failure, err = txnBranch(req.Failure, false); err != nil {
+			return nil, err
+		}
+		resp, err = s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+	}
 	var tooLarge *service.TxnReadResultTooLargeError
 	if errors.As(err, &tooLarge) {
 		return nil, status.Error(codes.ResourceExhausted, "txn: "+err.Error())
@@ -331,9 +344,19 @@ type txnPlan struct {
 	ops    []service.Op
 	steps  []txnStep
 	writes bool
+	// shaped: an op carries read options (a limit, keys-only, count-only
+	// or an open end), which need featuregate.EtcdTxnReadOptions.
+	shaped bool
 }
 
-// txnBranch translates one branch of an etcd Txn.
+// readOptionsInactive reports whether err is the transaction service's
+// refusal of read options the cluster has not activated, made before
+// anything was proposed.
+func readOptionsInactive(err error) bool {
+	var inactive *feature.NotActiveError
+	return errors.As(err, &inactive) && inactive.Feature == featuregate.EtcdTxnReadOptions
+}
+
 // refuseReservedTxnKey refuses, as InvalidArgument, a Txn key or range in the
 // reserved 0x00 namespace (statemachine.IsReservedKey), before anything is
 // proposed. The one exception is etcd's all-keys pair ("\x00", "\x00"), which
@@ -400,7 +423,7 @@ func refuseDuplicateTxnKeys(puts [][]byte, dels [][2][]byte) error {
 		}
 		seen[string(k)] = true
 		for _, d := range dels {
-			if bytes.Compare(k, d[0]) >= 0 && bytes.Compare(k, d[1]) < 0 {
+			if bytes.Compare(k, d[0]) >= 0 && (d[1] == nil || bytes.Compare(k, d[1]) < 0) {
 				return rpctypes.ErrGRPCDuplicateKey
 			}
 		}
@@ -408,7 +431,12 @@ func refuseDuplicateTxnKeys(puts [][]byte, dels [][2][]byte) error {
 	return nil
 }
 
-func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
+// txnBranch translates one branch of an etcd Txn. With shaped, a range's
+// limit, keys_only and count_only and an open range end are sent with its
+// ops (service.Op read options), so the engine reads and charges only the
+// answer asked for; without, a range reads [key, allKeysEnd) whole and
+// txnRangeResponse shapes it, as before the read options existed.
+func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 	p := &txnPlan{}
 	var puts [][]byte
 	var dels [][2][]byte
@@ -426,7 +454,14 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			if err := refuseReservedTxnKey("range", r.Key, r.RangeEnd); err != nil {
 				return nil, err
 			}
-			step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
+			read := txnReadOp(r.Key, r.RangeEnd, shaped)
+			if shaped {
+				read.Limit = r.Limit
+				read.KeysOnly = r.KeysOnly
+				read.CountOnly = r.CountOnly
+				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || service.IsOpenRangeEnd(read.RangeEnd)
+			}
+			step.read = p.add(read)
 		case *pb.RequestOp_RequestPut:
 			r := o.RequestPut
 			if len(r.Key) == 0 {
@@ -440,7 +475,7 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			}
 			puts = append(puts, r.Key)
 			if r.PrevKv {
-				step.read = p.add(txnReadOp(r.Key, nil))
+				step.read = p.add(txnReadOp(r.Key, nil, false))
 			}
 			step.write = p.add(service.Op{Type: service.OpPut, Key: r.Key, Value: r.Value, LeaseID: r.Lease})
 			p.writes = true
@@ -453,15 +488,21 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 				return nil, err
 			}
 			if r.PrevKv {
-				step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
+				read := txnReadOp(r.Key, r.RangeEnd, shaped)
+				p.shaped = p.shaped || service.IsOpenRangeEnd(read.RangeEnd)
+				step.read = p.add(read)
 			}
-			start, end := etcdRangeBounds(r.Key, r.RangeEnd)
+			start, end, open := etcdRangeBounds(r.Key, r.RangeEnd)
 			single := end == nil
 			if single {
 				// One key covers the range [key, key+"\x00").
 				end = append(append([]byte(nil), start...), 0)
 			}
-			dels = append(dels, [2][]byte{start, end})
+			if open && shaped {
+				dels = append(dels, [2][]byte{start, nil})
+			} else {
+				dels = append(dels, [2][]byte{start, end})
+			}
 			// A SQLite database's keys are written only through its VFS:
 			// the delete covers the rest of its range.
 			parts, err := deleteRangesOutsideSQLite(start, end)
@@ -479,7 +520,13 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 				break
 			}
 			for _, part := range parts {
-				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: part[1]}))
+				partEnd := part[1]
+				if open && shaped && bytes.Equal(partEnd, end) {
+					// The part through the end of the keyspace.
+					partEnd = []byte{0}
+					p.shaped = true
+				}
+				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: partEnd}))
 			}
 			p.writes = true
 		case *pb.RequestOp_RequestTxn:
@@ -558,15 +605,18 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 	kvs := append([]*service.KeyValue(nil), read.Kvs...)
 	sort.SliceStable(kvs, func(i, j int) bool { return bytes.Compare(kvs[i].Key, kvs[j].Key) < 0 })
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
-	if resp.Count == 0 {
+	if resp.Count < int64(len(kvs)) {
 		// A get of one key (OpGet) reports no count; the count is the
 		// keys it found.
 		resp.Count = int64(len(kvs))
 	}
 	if req.Limit > 0 && int64(len(kvs)) > req.Limit {
 		kvs = kvs[:req.Limit]
-		resp.More = true
 	}
+	// A read sent with its limit answers the first keys already and counts
+	// every match.
+	// A count-only answer holds no keys and so has none more, as etcd's.
+	resp.More = req.Limit > 0 && !req.CountOnly && resp.Count > int64(len(kvs))
 	if req.CountOnly {
 		return resp
 	}
@@ -582,17 +632,22 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 // txnReadOp is the service read of an etcd key and range end: a get of one
 // key when the range end is empty, else a range over etcdRangeBounds.
 //
-// A transaction op cannot carry a limit: service.Op and the replicated
-// transaction entry have no field for one, and adding it would change the
-// entry format. A Txn read therefore returns the whole range, and the engine
-// caps it at service.MaxReplyBytes: a read whose reply would pass that bound
-// is refused before the transaction commits (TxnReadResultTooLargeError,
-// answered as ResourceExhausted). A RangeRequest.Limit is applied to the
-// result afterwards, by txnRangeResponse.
-func txnReadOp(key, rangeEnd []byte) service.Op {
-	start, end := etcdRangeBounds(key, rangeEnd)
+// With open, a range through the end of the keyspace keeps etcd's open end
+// (service.IsOpenRangeEnd), which the engine reads to the last key; the
+// caller then also sends the request's limit, keys_only and count_only with
+// the op, and the engine charges service.MaxReplyBytes on that answer alone.
+// Without (a cluster that has not activated featuregate.EtcdTxnReadOptions),
+// the range stops at allKeysEnd and the whole of it is read, the reply cap
+// charged on all of it: a read whose reply would pass the bound is refused
+// before the transaction commits (TxnReadResultTooLargeError, answered as
+// ResourceExhausted), and txnRangeResponse applies the request's options.
+func txnReadOp(key, rangeEnd []byte, open bool) service.Op {
+	start, end, isOpen := etcdRangeBounds(key, rangeEnd)
 	if end == nil {
 		return service.Op{Type: service.OpGet, Key: start}
+	}
+	if isOpen && open {
+		end = []byte{0}
 	}
 	return service.Op{Type: service.OpRange, Key: start, RangeEnd: end}
 }
@@ -600,21 +655,22 @@ func txnReadOp(key, rangeEnd []byte) service.Op {
 // etcdRangeBounds maps an etcd key and range end to the [start, end) the
 // store reads: an empty range end is the one key (end nil); a range end of a
 // single 0x00 byte is every key from key on, and with key "\x00" every key,
-// as Range reads them.
-func etcdRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
+// as Range reads them. Those two answer open, with end allKeysEnd, the bound
+// a reader without an open end stops at.
+func etcdRangeBounds(key, rangeEnd []byte) (start, end []byte, open bool) {
 	if len(rangeEnd) == 0 {
-		return key, nil
+		return key, nil, false
 	}
 	if isAllKeys(key, rangeEnd) {
 		// etcd's all-keys range starts at "\x00", which is the reserved
 		// 0x00 namespace here; a transaction naming it is refused. Every
 		// client key sorts at or above "\x01".
-		return []byte{1}, bytes.Clone(allKeysEnd)
+		return []byte{1}, bytes.Clone(allKeysEnd), true
 	}
 	if len(rangeEnd) == 1 && rangeEnd[0] == 0 {
-		return key, bytes.Clone(allKeysEnd)
+		return key, bytes.Clone(allKeysEnd), true
 	}
-	return key, rangeEnd
+	return key, rangeEnd, false
 }
 
 // Compact handles etcd Compact requests. The listener's MVCC service is its

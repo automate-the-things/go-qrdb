@@ -1,0 +1,123 @@
+// Copyright 2026 Jeremy Hahn
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build qrdb_etcd && !integration
+
+package etcd
+
+import (
+	"context"
+	"testing"
+
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
+)
+
+// TestTxn_ReadOptionsSentAndFallBack pins that a Txn range sends its limit,
+// keys_only, count_only and open end with the service op, and that on a
+// cluster which has not activated them (the service refuses before
+// proposing) the Txn goes again with the whole range read and shaped here.
+func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
+	var calls [][]service.Op
+	tx := &mockTransactionServicer{executeFn: func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
+		calls = append(calls, success)
+		if len(calls) == 1 {
+			return nil, &feature.NotActiveError{Feature: featuregate.EtcdTxnReadOptions}
+		}
+		kvs := []*kv.KeyValue{
+			{Key: []byte("a"), Value: []byte("1"), ModRevision: 2},
+			{Key: []byte("b"), Value: []byte("2"), ModRevision: 3},
+			{Key: []byte("c"), Value: []byte("3"), ModRevision: 4},
+		}
+		return &service.TransactionResponse{Succeeded: true, Revision: 4, Responses: []service.OpResponse{
+			{Kvs: kvs, Count: 3}, {Kvs: kvs, Count: 3},
+		}}, nil
+	}}
+	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
+	resp, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte{0}, Limit: 2, KeysOnly: true}),
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), CountOnly: true}),
+	}})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("Execute ran %d times, want 2 (shaped, then legacy)", len(calls))
+	}
+	shaped, legacy := calls[0], calls[1]
+	if op := shaped[0]; !service.IsOpenRangeEnd(op.RangeEnd) || op.Limit != 2 || !op.KeysOnly || op.CountOnly {
+		t.Fatalf("shaped open range = %+v, want an open end, limit 2 and keys only", op)
+	}
+	if op := shaped[1]; string(op.RangeEnd) != "z" || !op.CountOnly || op.Limit != 0 {
+		t.Fatalf("shaped count-only range = %+v", op)
+	}
+	for i, op := range legacy {
+		if op.Limit != 0 || op.KeysOnly || op.CountOnly || service.IsOpenRangeEnd(op.RangeEnd) {
+			t.Fatalf("legacy op %d = %+v, want no read options", i, op)
+		}
+	}
+	if string(legacy[0].RangeEnd) != string(allKeysEnd) {
+		t.Fatalf("legacy open range end = %q, want %q", legacy[0].RangeEnd, allKeysEnd)
+	}
+	r0 := resp.Responses[0].GetResponseRange()
+	if len(r0.Kvs) != 2 || r0.Count != 3 || !r0.More || len(r0.Kvs[0].Value) != 0 {
+		t.Fatalf("fallback limit 2 keys only = %d kvs count %d more %v", len(r0.Kvs), r0.Count, r0.More)
+	}
+	if r1 := resp.Responses[1].GetResponseRange(); len(r1.Kvs) != 0 || r1.Count != 3 || r1.More {
+		t.Fatalf("fallback count only = %d kvs count %d more %v", len(r1.Kvs), r1.Count, r1.More)
+	}
+}
+
+// TestTxn_OpenRangeEndReachesPastAllKeysEnd pins that a Txn range or
+// delete-range with range_end "\x00" covers every key from its key on, a key
+// sorting above allKeysEnd included, as etcd's does.
+func TestTxn_OpenRangeEndReachesPastAllKeysEnd(t *testing.T) {
+	s := newTxnStack(t)
+	high := "\xff\xff\xff\xff\xff\xff\xff\xff\x01"
+	s.put(t, "a", "1")
+	s.put(t, "b", "2")
+	s.put(t, high, "h")
+
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte{0}}),
+		rangeOp(&pb.RangeRequest{Key: []byte{0}, RangeEnd: []byte{0}, CountOnly: true}),
+		rangeOp(&pb.RangeRequest{Key: []byte("b"), RangeEnd: []byte{0}, Limit: 1}),
+	}})
+	if r := resp.Responses[0].GetResponseRange(); len(r.Kvs) != 3 || r.Count != 3 || string(r.Kvs[2].Key) != high {
+		t.Fatalf("open range from a = %d kvs count %d, want a, b and the key past allKeysEnd", len(r.Kvs), r.Count)
+	}
+	if r := resp.Responses[1].GetResponseRange(); r.Count != 3 {
+		t.Fatalf("all-keys count = %d, want 3", r.Count)
+	}
+	if r := resp.Responses[2].GetResponseRange(); len(r.Kvs) != 1 || string(r.Kvs[0].Key) != "b" || r.Count != 2 || !r.More {
+		t.Fatalf("open range from b limit 1 = %d kvs count %d more %v, want [b] count 2 more", len(r.Kvs), r.Count, r.More)
+	}
+
+	del := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("b"), RangeEnd: []byte{0}, PrevKv: true}),
+	}})
+	if d := del.Responses[0].GetResponseDeleteRange(); d.Deleted != 2 || len(d.PrevKvs) != 2 {
+		t.Fatalf("open delete from b = %d deleted, %d prev kvs; want 2 and 2", d.Deleted, len(d.PrevKvs))
+	}
+	if got := s.get(t, high); len(got.Kvs) != 0 {
+		t.Fatal("open delete kept the key past allKeysEnd")
+	}
+	if got := s.get(t, "a"); len(got.Kvs) != 1 {
+		t.Fatal("open delete from b removed a")
+	}
+}

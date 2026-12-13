@@ -425,9 +425,21 @@ func (s *Store) RangeInBatchAt(batch storage.Batch, rev int64, start, end []byte
 func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, int64, int64, error) {
 	ro := service.ApplyRangeOptions(opts)
 
+	if ro.OpenEnd {
+		// A nil end is unbounded to the key scan and the range floor
+		// below; only the single-key branch reads it as one key.
+		end = nil
+	}
+	floor := func() int64 {
+		if ro.OpenEnd {
+			return s.CompactedRevisionForRange(start, nil)
+		}
+		return s.rangeFloor(start, end)
+	}
+
 	targetRev := currentRev
 	if ro.Revision > 0 {
-		compacted := s.rangeFloor(start, end)
+		compacted := floor()
 		if ro.Revision <= compacted {
 			return nil, 0, 0, &RevisionCompactedError{
 				Requested: ro.Revision,
@@ -438,7 +450,7 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	}
 
 	// Single key lookup if no end specified.
-	if end == nil {
+	if end == nil && !ro.OpenEnd {
 		kv, err := s.rangeGetSingle(r, start, targetRev, ro)
 		if refused := s.refusedAfterRead(start, nil, ro.Revision); refused != nil {
 			return nil, 0, 0, refused
@@ -527,8 +539,10 @@ func (s *Store) RangeFrom(r storage.Reader, currentRev int64, start, end []byte,
 	if err := scanErr; err != nil {
 		return nil, 0, 0, &StoreError{Op: "range scan", Err: err}
 	}
-	if refused := s.refusedAfterRead(start, end, ro.Revision); refused != nil {
-		return nil, 0, 0, refused
+	if ro.Revision > 0 {
+		if compacted := floor(); ro.Revision <= compacted {
+			return nil, 0, 0, &RevisionCompactedError{Requested: ro.Revision, Compacted: compacted}
+		}
 	}
 	if readErr != nil {
 		return nil, 0, 0, readErr
