@@ -814,6 +814,10 @@ func TestEtcd_WatchCompacted(t *testing.T) {
 	if _, err := cli.Compact(ctx, last); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
+	current, err := cli.Get(ctx, "/compacted/k")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
 
 	select {
 	case resp, ok := <-cli.Watch(ctx, "/compacted/k", clientv3.WithRev(first)):
@@ -825,6 +829,9 @@ func TestEtcd_WatchCompacted(t *testing.T) {
 		}
 		if !resp.Canceled || resp.CompactRevision < first {
 			t.Fatalf("response canceled=%v compact_revision=%d, want canceled at or above %d", resp.Canceled, resp.CompactRevision, first)
+		}
+		if resp.Header.Revision != current.Header.Revision {
+			t.Fatalf("Canceled header revision = %d, want the current revision %d", resp.Header.Revision, current.Header.Revision)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for the compacted cancel")
