@@ -656,6 +656,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminCertPEM
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminChainPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminEnrollment	field github.com/jeremyhahn/go-qrdb/pkg/bootstrap.AdminEnrollmentMode
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.AdminUsername	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.BeforeActivate	field func(ctx context.Context, info *github.com/jeremyhahn/go-qrdb/pkg/tenant.TenantInfo) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.CreateOptions	field []github.com/jeremyhahn/go-qrdb/pkg/tenant.CreateTenantOption
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.DisplayName	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.BootstrapTenantProvisionConfig.Exclusive	field bool

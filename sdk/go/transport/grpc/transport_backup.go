@@ -23,6 +23,7 @@ import (
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/tenantxfer"
 )
 
 // Compile-time interface assertion.
@@ -157,13 +158,56 @@ func (t *Transport) ExportTenant(ctx context.Context, req *transport.TenantExpor
 	if err != nil {
 		return nil, mapGRPCError("ExportTenant", err)
 	}
-	return &transport.TenantExportResult{BundleID: resp.GetBundleId(), Databases: resp.GetDatabases(), Bundle: resp.GetBundle()}, nil
+	bundle := resp.GetBundle()
+	if id := resp.GetTransferId(); id != "" {
+		bundle, err = tenantxfer.ReadAll(ctx, resp.GetBundleSize(), func(ctx context.Context, offset uint64) ([]byte, bool, error) {
+			chunk, err := t.client.BackupExportTenantRead(ctx, &pb.BackupExportTenantReadRequest{TransferId: id, Offset: offset})
+			if err != nil {
+				return nil, false, mapGRPCError("ExportTenant", err)
+			}
+			return chunk.GetData(), chunk.GetEof(), nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &transport.TenantExportResult{BundleID: resp.GetBundleId(), Databases: resp.GetDatabases(), Bundle: bundle}, nil
 }
 
 // ImportTenant creates the bundle's tenant on the requested isolation rung.
 func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImportRequest) (*transport.TenantImportResult, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if req != nil && tenantxfer.Chunked(req.Bundle) {
+		head := *req
+		head.Bundle = nil
+		return tenantxfer.Import[*transport.TenantImportResult]{
+			Begin: func(ctx context.Context) (string, error) {
+				resp, err := t.client.BackupImportTenantBegin(ctx, enrollconv.TenantImportRequest(&head))
+				if err != nil {
+					return "", mapGRPCError("ImportTenant", err)
+				}
+				return resp.GetTransferId(), nil
+			},
+			Append: func(ctx context.Context, id string, seq uint64, chunk []byte) error {
+				if _, err := t.client.BackupImportTenantAppend(ctx, &pb.BackupImportTenantAppendRequest{TransferId: id, Seq: seq, Data: chunk}); err != nil {
+					return mapGRPCError("ImportTenant", err)
+				}
+				return nil
+			},
+			Commit: func(ctx context.Context, id string) (*transport.TenantImportResult, error) {
+				resp, err := t.client.BackupImportTenantCommit(ctx, &pb.BackupImportTenantCommitRequest{TransferId: id})
+				if err != nil {
+					return nil, mapGRPCError("ImportTenant", err)
+				}
+				return enrollconv.TenantImportResult(resp), nil
+			},
+			Abort: func(ctx context.Context, id string) error {
+				_, err := t.client.BackupImportTenantAbort(ctx, &pb.BackupImportTenantAbortRequest{TransferId: id})
+				return err
+			},
+		}.Run(ctx, req.Bundle)
 	}
 	resp, err := t.client.BackupImportTenant(ctx, enrollconv.TenantImportRequest(req))
 	if err != nil {
