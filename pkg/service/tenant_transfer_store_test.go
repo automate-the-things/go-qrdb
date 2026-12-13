@@ -78,6 +78,8 @@ func (f undoingTransferTenants) UndoCreateTenant(_ context.Context, id string) e
 	return nil
 }
 
+func (undoingTransferTenants) UndoAvailable() error { return nil }
+
 func newTransferManager(t *testing.T) *database.Manager {
 	t.Helper()
 	mgr := databasetest.NewManager(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir())
@@ -101,6 +103,14 @@ func fakeTransferOnboarding(tenants TenantTransferTenants) TenantTransferStoreOp
 			info, err := tenants.CreateTenant(ctx, req.ID, req.Name, req.IsolationType, tenanttest.FirstAdmin())
 			if err != nil {
 				return nil, err
+			}
+			if req.beforeActivate != nil {
+				if err := req.beforeActivate(ctx, info); err != nil {
+					if u, ok := tenants.(tenantUndoer); ok {
+						_ = u.UndoCreateTenant(ctx, req.ID)
+					}
+					return nil, err
+				}
 			}
 			return &OnboardTenantResult{Tenant: info, Admin: TenantAdminCredential{Username: req.AdminUsername}}, nil
 		})
@@ -177,7 +187,7 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	}
 
 	dstMgr := newTransferManager(t)
-	dstTenants := newFakeTransferTenants()
+	dstTenants := undoingTransferTenants{newFakeTransferTenants()}
 	importer := newTenantExportService(t)
 	dstStore := NewTenantTransferStore(dstMgr, dstTenants, withBackendViews(dstMgr), fakeTransferOnboarding(dstTenants))
 	SetTenantTransferStore(importer, dstStore, dstStore)
@@ -449,7 +459,7 @@ func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
 			dstViews := newFakeDatabaseViews()
 			dstViews.raft["acme"] = tc.dst == tenant.IsolationRaft
 			dstMgr := newTransferManager(t)
-			dstTenants := newFakeTransferTenants()
+			dstTenants := undoingTransferTenants{newFakeTransferTenants()}
 			importer := newTenantExportService(t)
 			provisioned := &recordingProvisioner{mgr: dstMgr}
 			dstStore := NewTenantTransferStore(dstMgr, dstTenants, withBackendViews(dstMgr), fakeTransferOnboarding(dstTenants),
@@ -535,18 +545,20 @@ func (p *recordingProvisioner) DropForTenant(ctx context.Context, name string) e
 	return nil
 }
 
-// TestTenantTransferStore_DeleteImportedTenantDropsThroughProvisioner drops
-// a failed import's databases through the provisioner that created them.
-func TestTenantTransferStore_DeleteImportedTenantDropsThroughProvisioner(t *testing.T) {
+// TestTenantTransferStore_DropImportedDatabasesDropsThroughProvisioner
+// drops only the named databases, through the provisioner that created
+// them; the tenant's other databases stay.
+func TestTenantTransferStore_DropImportedDatabasesDropsThroughProvisioner(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTransferManager(t)
-	tenants := newFakeTransferTenants()
+	tenants := undoingTransferTenants{newFakeTransferTenants()}
 	provisioned := &recordingProvisioner{mgr: mgr}
 	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), fakeTransferOnboarding(tenants),
 		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
-	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
 		t.Fatalf("CreateImportedTenant: %v", err)
 	}
+	seedTransferDatabase(t, mgr, "acme", "keep", map[string]string{"k": "v"})
 	snapshot, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory}, nil)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
@@ -554,55 +566,61 @@ func TestTenantTransferStore_DeleteImportedTenantDropsThroughProvisioner(t *test
 	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", snapshot); err != nil {
 		t.Fatalf("RestoreTenantDatabase: %v", err)
 	}
-	if err := store.DeleteImportedTenant(ctx, "acme"); err != nil {
-		t.Fatalf("DeleteImportedTenant: %v", err)
+	if err := store.DropImportedDatabases(ctx, "acme", []string{"orders"}); err != nil {
+		t.Fatalf("DropImportedDatabases: %v", err)
 	}
 	if len(provisioned.dropped) != 1 || provisioned.dropped[0] != "orders" {
 		t.Fatalf("dropped through the provisioner = %v, want [orders]", provisioned.dropped)
 	}
-	if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
-		t.Fatalf("databases of acme remain: %v", names)
+	if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 1 || names[0] != "keep" {
+		t.Fatalf("databases of acme = %v, want [keep]", names)
 	}
 }
 
-// TestTenantTransferStore_DeleteImportedTenant drops the imported
-// databases and undoes the create, so the same id can be imported again.
-func TestTenantTransferStore_DeleteImportedTenant(t *testing.T) {
+// TestTenantTransferStore_FailedRestoreUndoesCreate fails the restore run
+// inside the create: the create is undone, never deleted, so the same id
+// can be imported again.
+func TestTenantTransferStore_FailedRestoreUndoesCreate(t *testing.T) {
 	ctx := context.Background()
-	for _, undo := range []bool{true, false} {
-		mgr := newTransferManager(t)
-		fake := newFakeTransferTenants()
-		var tenants TenantTransferTenants = fake
-		if undo {
-			tenants = undoingTransferTenants{fake}
-		}
-		store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), fakeTransferOnboarding(tenants))
-		if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
-			t.Fatalf("CreateImportedTenant: %v", err)
-		}
-		snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory},
-			[]tenantDatabasePair{{Key: []byte("k"), Value: []byte("v")}})
-		if err != nil {
-			t.Fatalf("encode: %v", err)
-		}
-		if err := store.RestoreTenantDatabase(ctx, "acme", "orders", snap); err != nil {
-			t.Fatalf("RestoreTenantDatabase: %v", err)
-		}
-		if err := store.DeleteImportedTenant(ctx, "acme"); err != nil {
-			t.Fatalf("DeleteImportedTenant: %v", err)
-		}
-		if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
-			t.Fatalf("undo=%t: databases left behind: %v", undo, names)
-		}
-		if _, err := fake.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
-			t.Fatalf("undo=%t: tenant left behind (err=%v)", undo, err)
-		}
-		if undo && (len(fake.undone) != 1 || len(fake.deleted) != 0) {
-			t.Fatalf("undo=%t: undone=%v deleted=%v, want the create undone", undo, fake.undone, fake.deleted)
-		}
-		if !undo && len(fake.deleted) != 1 {
-			t.Fatalf("undo=%t: deleted=%v, want the tenant deleted", undo, fake.deleted)
-		}
+	mgr := newTransferManager(t)
+	fake := newFakeTransferTenants()
+	tenants := undoingTransferTenants{fake}
+	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), fakeTransferOnboarding(tenants))
+	boom := errors.New("restore failed")
+	_, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"},
+		func(context.Context) error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("CreateImportedTenant = %v, want the restore failure", err)
+	}
+	if _, err := fake.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("tenant left behind (err=%v)", err)
+	}
+	if len(fake.undone) != 1 || len(fake.deleted) != 0 {
+		t.Fatalf("undone=%v deleted=%v, want the create undone", fake.undone, fake.deleted)
+	}
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
+		t.Fatalf("second CreateImportedTenant: %v", err)
+	}
+}
+
+// TestTenantTransferStore_FailedRestoreDropsItsDatabase fails a restore
+// after it created its database: the restore drops that database itself.
+func TestTenantTransferStore_FailedRestoreDropsItsDatabase(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTransferManager(t)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants(), withBackendViews(mgr))
+	snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Leases: map[int64]int64{7: 60}},
+		[]tenantDatabasePair{{Key: []byte("k"), Value: []byte("v"), Lease: 7}})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	// The backend view has no MVCC state machine, so the leased pair is
+	// refused after the database was created.
+	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", snap); err == nil {
+		t.Fatal("RestoreTenantDatabase of a leased pair without an MVCC view succeeded")
+	}
+	if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("databases left behind: %v", names)
 	}
 }
 
@@ -622,6 +640,12 @@ func (refusingAdminUsers) CreateUser(context.Context, *user.CreateUserRequest) (
 // through a real tenant-create service over deps.
 func importTransferFixture(t *testing.T, deps TenantOnboardingDeps) ([]byte, *BackupService, *database.Manager) {
 	t.Helper()
+	// The tenant-undo feature is active on a one-node roster, so an undone
+	// create leaves the id free to be created again: an import refuses a
+	// target whose undo would retire it.
+	undo := deps.Tenants.(tenant.UndoWiring)
+	undo.SetTenantUndoGate(func() error { return nil })
+	undo.SetUndoCleanupRoster("node-1", func(context.Context) ([]string, error) { return []string{"node-1"}, nil })
 	srcMgr := newTransferManager(t)
 	seedTransferDatabase(t, srcMgr, "acme", "orders", map[string]string{"o/1": "widget"})
 	seedTransferDatabase(t, srcMgr, "acme", "users", map[string]string{"u/alice": "admin"})

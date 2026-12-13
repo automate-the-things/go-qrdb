@@ -230,10 +230,10 @@ func TestTenantTransferStore_ImportedLeasedKeyExpires(t *testing.T) {
 
 	dst := newFakeDatabaseViews()
 	dstMgr := newTransferManager(t)
-	tenants := newFakeTransferTenants()
+	tenants := undoingTransferTenants{newFakeTransferTenants()}
 	store := NewTenantTransferStore(dstMgr, tenants, fakeTransferOnboarding(tenants))
 	store.SetDatabaseViews(dst)
-	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
 		t.Fatalf("CreateImportedTenant: %v", err)
 	}
 	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {
@@ -269,9 +269,9 @@ func TestTenantTransferStore_KVOnlyViewRoundTrip(t *testing.T) {
 		t.Fatalf("SnapshotTenantDatabase: %v", err)
 	}
 	dstMgr := newTransferManager(t)
-	tenants := newFakeTransferTenants()
+	tenants := undoingTransferTenants{newFakeTransferTenants()}
 	dst := NewTenantTransferStore(dstMgr, tenants, withBackendViews(dstMgr), fakeTransferOnboarding(tenants))
-	if _, err := dst.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
+	if _, err := dst.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
 		t.Fatalf("CreateImportedTenant: %v", err)
 	}
 	if err := dst.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {

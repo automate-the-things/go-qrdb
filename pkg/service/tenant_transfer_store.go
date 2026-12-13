@@ -21,7 +21,6 @@ import (
 type TenantTransferTenants interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 	CreateTenant(ctx context.Context, id, name string, isolationType tenant.IsolationType, opts ...tenant.CreateTenantOption) (*tenant.TenantInfo, error)
-	DeleteTenant(ctx context.Context, tenantID string) error
 }
 
 // TenantTransferDatabases is the part of the database manager the tenant
@@ -35,9 +34,10 @@ type TenantTransferDatabases interface {
 
 // tenantUndoer is the tenant service's UndoCreateTenant: a rollback of a
 // create that, where the tenant-undo feature is active, leaves the id
-// free to import again.
+// free to import again. UndoAvailable answers whether it is active.
 type tenantUndoer interface {
 	UndoCreateTenant(ctx context.Context, tenantID string) error
+	UndoAvailable() error
 }
 
 // TenantTransferStore is the TenantDatabaseSource and TenantImportTarget
@@ -410,9 +410,19 @@ func (e *TenantDatabaseEngineContentError) Error() string {
 // tenant behind. The tenant's id, name and rung are the import's; nothing
 // about the admin comes from the bundle. An import that names no admin is
 // refused as a create that names none is.
-func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest) (*OnboardTenantResult, error) {
+func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest, restore func(ctx context.Context) error) (*OnboardTenantResult, error) {
 	if firstAdmin == nil || firstAdmin.AdminUsername == "" {
 		return nil, &TenantOnboardingFieldError{Field: "admin_username"}
+	}
+	// A failed import is rolled back by undoing the create, which leaves
+	// the tenant ID free for the retry. Deleting the tenant instead would
+	// write a retirement tombstone, so without an undo nothing is created.
+	undoer, ok := s.tenants.(tenantUndoer)
+	if !ok {
+		return nil, &TenantImportUndoUnavailableError{TenantID: tenantID}
+	}
+	if err := undoer.UndoAvailable(); err != nil {
+		return nil, &TenantImportUndoUnavailableError{TenantID: tenantID, Err: err}
 	}
 	var onboarding TenantOnboardingServicer
 	if s.onboarding != nil {
@@ -423,11 +433,36 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 	}
 	req := *firstAdmin
 	req.ID, req.Name, req.IsolationType = tenantID, name, isolation
-	return onboarding.OnboardTenant(ctx, &req)
+	ran := false
+	req.beforeActivate = func(context.Context, *tenant.TenantInfo) error {
+		ran = true
+		if restore == nil {
+			return nil
+		}
+		// The restore is bounded by the import's own context, not by the
+		// onboarding's budget: a large tenant takes longer than a create.
+		return restore(ctx)
+	}
+	created, err := onboarding.OnboardTenant(ctx, &req)
+	if err != nil {
+		return nil, err
+	}
+	if !ran {
+		// The onboarding activated the tenant without running the
+		// restore: undo it rather than publish a tenant without its data.
+		refused := &TenantImportRestoreSkippedError{TenantID: tenantID}
+		if undoErr := undoer.UndoCreateTenant(context.WithoutCancel(ctx), tenantID); undoErr != nil {
+			return nil, errors.Join(refused, &TenantImportRollbackError{TenantID: tenantID, Err: undoErr})
+		}
+		return nil, refused
+	}
+	return created, nil
 }
 
 // RestoreTenantDatabase creates the database for tenantID and writes the
-// snapshot's pairs into it.
+// snapshot's pairs into it. A restore that fails undoes what it wrote: a
+// database it created is dropped, and the keys it wrote into the implicit
+// default database are deleted.
 func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantID, name string, data []byte) error {
 	cfg, pairs, err := decodeTenantDatabaseSnapshot(data)
 	if err != nil {
@@ -441,7 +476,13 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		if name != tenant.DefaultDatabase {
 			return &TenantDatabaseSnapshotError{Reason: "only the default database is implicit"}
 		}
-		return s.restorePairs(tctx, tenantID, name, cfg, pairs)
+		written, err := s.restorePairs(tctx, tenantID, name, cfg, pairs)
+		if err != nil {
+			if undoErr := s.deletePairs(context.WithoutCancel(tctx), tenantID, name, written); undoErr != nil {
+				return errors.Join(err, &TenantImportRollbackError{TenantID: tenantID, Err: undoErr})
+			}
+		}
+		return err
 	}
 	dbCfg := database.DatabaseConfig{
 		Name:         name,
@@ -482,34 +523,62 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		}
 		return refused
 	}
-	return s.restorePairs(tctx, tenantID, name, cfg, pairs)
+	if _, err := s.restorePairs(tctx, tenantID, name, cfg, pairs); err != nil {
+		if dropErr := s.dropDatabase(context.WithoutCancel(tctx), name); dropErr != nil {
+			return errors.Join(err, &TenantImportRollbackError{TenantID: tenantID, Err: dropErr})
+		}
+		return err
+	}
+	return nil
 }
 
 // restorePairs writes a snapshot's pairs, with their leases, through
 // (tenantID, name)'s data-plane view.
-func (s *TenantTransferStore) restorePairs(tctx context.Context, tenantID, name string, cfg tenantDatabaseSnapshotConfig, pairs []tenantDatabasePair) error {
+func (s *TenantTransferStore) restorePairs(tctx context.Context, tenantID, name string, cfg tenantDatabaseSnapshotConfig, pairs []tenantDatabasePair) ([]string, error) {
 	if len(pairs) == 0 {
-		return nil
+		return nil, nil
 	}
 	mvcc, kv, err := s.databaseView(tenantID, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	granted, err := s.grantSnapshotLeases(tctx, tenantID, name, mvcc, cfg.Leases)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	written := make([]string, 0, len(pairs))
 	for _, pair := range pairs {
+		// A write that errored may still have landed; count it written.
+		written = append(written, string(pair.Key))
 		if pair.Lease == 0 {
 			err = kv.Put(tctx, string(pair.Key), pair.Value)
 		} else {
 			_, err = mvcc.PutWithLease(tctx, string(pair.Key), pair.Value, granted[pair.Lease])
 		}
 		if err != nil {
-			return err
+			return written, err
 		}
 	}
-	return nil
+	return written, nil
+}
+
+// deletePairs deletes keys a failed restore wrote through (tenantID,
+// name)'s data-plane view.
+func (s *TenantTransferStore) deletePairs(tctx context.Context, tenantID, name string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	_, kv, err := s.databaseView(tenantID, name)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, key := range keys {
+		if err := kv.Delete(tctx, key); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // grantSnapshotLeases grants, on the destination, one lease per lease the
@@ -634,8 +703,6 @@ func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string
 	return pairs, nil
 }
 
-// DeleteImportedTenant drops every database of tenantID, then undoes the
-// tenant's create.
 // dropDatabase drops one of the tenant's databases (tctx carries the
 // tenant) through the provisioner when one is installed.
 func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) error {
@@ -645,25 +712,22 @@ func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) er
 	return s.dbs.DropForTenant(tctx, name)
 }
 
-func (s *TenantTransferStore) DeleteImportedTenant(ctx context.Context, tenantID string) error {
-	names, err := s.dbs.TenantDatabases(ctx, tenantID)
-	if err != nil {
-		return err
-	}
+// DropImportedDatabases drops the named databases of tenantID: the ones a
+// failed import created. The tenant's other databases are never touched.
+func (s *TenantTransferStore) DropImportedDatabases(ctx context.Context, tenantID string, names []string) error {
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	var errs []error
 	for _, name := range names {
+		if name == tenant.DefaultDatabase {
+			// The default database has no record to drop; its restore is
+			// the last, and one that failed removed its own keys.
+			continue
+		}
 		if err := s.dropDatabase(tctx, name); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	if u, ok := s.tenants.(tenantUndoer); ok {
-		return u.UndoCreateTenant(ctx, tenantID)
-	}
-	return s.tenants.DeleteTenant(ctx, tenantID)
+	return errors.Join(errs...)
 }
 
 // tenantDatabaseSnapshotVersion is the format version of a tenant
