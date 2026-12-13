@@ -250,6 +250,23 @@ func TestJoinAttestation_AttestationIsBoundToTheAdmittedIdentity(t *testing.T) {
 	}
 }
 
+// A join that names no Raft address is refused before the verifier runs, even
+// when the attestation names no address either: equal empty strings bind the
+// evidence to nothing.
+func TestJoinAttestation_EmptyRaftAddressIsRefused(t *testing.T) {
+	f := newJoinGateFixture(t)
+	att := f.attest(t, 7, 4)
+	att.RaftAddr = ""
+	err := f.gate.Admit(context.Background(), 7, 4, "", joinIdentity(4), att)
+	requireJoinRefused(t, err, JoinAttestationIdentityMismatch)
+	if !strings.Contains(err.Error(), "no Raft address") {
+		t.Fatalf("refusal %v does not say the join names no Raft address", err)
+	}
+	if f.seen != nil {
+		t.Fatal("the verifier was consulted for a join that names no Raft address")
+	}
+}
+
 // A nonce is not replaced while it is valid: a second request for the same
 // group and replica is refused, and the first nonce still admits the join.
 // Once it expires, a fresh one is issued and the expired one admits nothing.

@@ -341,6 +341,8 @@ func (g *JoinAttestationGate) AdmitFor(ctx context.Context, shardID, replicaID u
 		return refuse(JoinAttestationIdentityMismatch, fmt.Errorf("attestation names replica %d", att.ReplicaID))
 	case identity == "":
 		return refuse(JoinAttestationIdentityMismatch, errors.New("the join names no node identity to bind the attestation to"))
+	case raftAddr == "":
+		return refuse(JoinAttestationIdentityMismatch, errors.New("the join names no Raft address"))
 	case !equalConstantTime(att.Identity, identity):
 		return refuse(JoinAttestationIdentityMismatch, errors.New("attestation names another node identity"))
 	case !equalConstantTime(att.RaftAddr, raftAddr):
