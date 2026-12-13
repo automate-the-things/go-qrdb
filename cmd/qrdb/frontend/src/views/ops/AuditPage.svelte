@@ -51,14 +51,16 @@
   let sheet = $derived(routerStore.sheet ?? "");
 
   /**
-   * The events of the last load that succeeded, null before one has. Only a
+   * The keyed rows of events, computed once per response (setEvents): the
+   * table and the sheet share them, so no event is fingerprinted twice.
+   */
+  let rows = $state.raw<Row[]>([]);
+  /**
+   * The rows of the last load that succeeded, null before one has. Only a
    * successful load decides whether an open sheet's event is gone: a failed
    * refresh keeps the sheet and the event it shows.
    */
-  let loadedOk = $state<WireAuditEvent[] | null>(null);
-
-  let rows = $derived(auditRows(events));
-  let okRows = $derived(loadedOk === null ? null : auditRows(loadedOk));
+  let okRows = $state.raw<Row[] | null>(null);
   let selected = $derived(selectedRow(sheet, okRows ?? rows));
 
   // An open event that a filter or refetch dropped from the list closes, so
@@ -116,6 +118,12 @@
    */
   let requestGen = 0;
 
+  /** Replaces the loaded events and their keyed rows in one step. */
+  function setEvents(next: WireAuditEvent[]): void {
+    events = next;
+    rows = auditRows(next);
+  }
+
   async function fetchEvents(): Promise<void> {
     const gen = ++requestGen;
     loading = true;
@@ -123,13 +131,13 @@
     try {
       const page = await client.audit.query(buildFilter());
       if (!isCurrentRequest(gen, requestGen)) return;
-      events = [...page.events];
+      setEvents([...page.events]);
       total = page.total;
       nextCursor = page.next ?? "";
-      loadedOk = events;
+      okRows = rows;
     } catch (err: unknown) {
       if (!isCurrentRequest(gen, requestGen)) return;
-      events = [];
+      setEvents([]);
       total = 0;
       nextCursor = "";
       if (isUnavailable(err)) unavailable = true;
@@ -151,9 +159,9 @@
       // A cursor page's total counts the events from the cursor onward
       // (-1 means the server does not know it).
       total = page.total >= 0 ? events.length + page.total : page.total;
-      events = [...events, ...page.events];
+      setEvents([...events, ...page.events]);
       nextCursor = page.next ?? "";
-      loadedOk = events;
+      okRows = rows;
     } catch (err: unknown) {
       if (!isCurrentRequest(gen, requestGen)) return;
       showToast("error", `${errorText(err)}.`);

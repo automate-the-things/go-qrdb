@@ -170,6 +170,33 @@ test.describe("Admin - Audit Log", () => {
     await expect(page).not.toHaveURL(/[?&]sheet=/);
   });
 
+  test("an open event sheet stays on its event when the event moves row (#1824)", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("admin").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    // alice's event is the second row of the unfiltered list.
+    const rowsBefore = page.locator("table tbody tr");
+    await expect(rowsBefore).toHaveCount(2);
+    await expect(rowsBefore.nth(1)).toContainText("alice");
+    await rowsBefore.nth(1).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(sheet.getByText("req-2")).toBeVisible();
+    await expect(page).toHaveURL(/[?&]sheet=audit-/);
+    const sheetURL = page.url();
+
+    // The filter keeps alice's event and makes it the first row.
+    await submitActorFilter(page, "alice");
+    await expect(page.locator("table tbody tr")).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await expect(page.locator("table tbody tr").first()).toContainText("alice");
+
+    // The sheet still shows that event under the same URL.
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeVisible();
+    await expect(sheet.getByText("req-2")).toBeVisible();
+    await expect(page).toHaveURL(sheetURL);
+  });
+
   test("an older query answering after a newer one leaves the open event sheet (#1824)", async ({ page }) => {
     await navigateToAuditLog(page);
 
