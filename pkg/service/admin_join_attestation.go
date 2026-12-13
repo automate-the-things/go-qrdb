@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"time"
 
+	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
+
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 )
 
@@ -101,7 +103,7 @@ func (s *AdminService) IssueJoinNonce(shardID, replicaID uint64) ([]byte, error)
 	if s.joinAttestation == nil {
 		return nil, &cluster.JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationUnavailable}
 	}
-	lead, err := s.joinLeadership(shardID)
+	lead, err := s.joinLeadership(shardID, replicaID)
 	if err != nil {
 		return nil, err
 	}
@@ -109,24 +111,75 @@ func (s *AdminService) IssueJoinNonce(shardID, replicaID uint64) ([]byte, error)
 }
 
 // joinLeadership is the leader and Raft term this node sees for shardID,
-// the leadership a join nonce is bound to.
-func (s *AdminService) joinLeadership(shardID uint64) (cluster.JoinLeadership, error) {
-	leaderID, _, err := s.host.LeaderID(shardID)
+// the leadership a join nonce is bound to and every proposal for an
+// admitted join is checked against. Only the leader answers: no known
+// leader, or a leader that is not this node's replica of shardID, is
+// refused with *NotLeaderError. The leader and term are read twice and
+// must agree, so a leadership change between the reads is refused
+// (cluster.JoinAttestationLeadershipChanged) rather than mixed into one
+// observation.
+func (s *AdminService) joinLeadership(shardID, replicaID uint64) (cluster.JoinLeadership, error) {
+	first, err := s.readJoinLeadership(shardID)
 	if err != nil {
-		return cluster.JoinLeadership{}, s.translateMembershipError("join-nonce", err)
+		return cluster.JoinLeadership{}, err
+	}
+	if first.LeaderReplicaID == 0 {
+		return cluster.JoinLeadership{}, &NotLeaderError{ShardID: shardID}
+	}
+	local, ok := s.localReplicaID(shardID)
+	if !ok || local != first.LeaderReplicaID {
+		return cluster.JoinLeadership{}, &NotLeaderError{ShardID: shardID, LeaderID: first.LeaderReplicaID}
+	}
+	again, err := s.readJoinLeadership(shardID)
+	if err != nil {
+		return cluster.JoinLeadership{}, err
+	}
+	if again != first {
+		return cluster.JoinLeadership{}, &cluster.JoinAttestationError{
+			ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationLeadershipChanged,
+			Err: fmt.Errorf("leader %d term %d, then leader %d term %d", first.LeaderReplicaID, first.Term, again.LeaderReplicaID, again.Term),
+		}
+	}
+	return first, nil
+}
+
+// readJoinLeadership reads shardID's leader and term once; an unknown
+// leader reads as leader 0.
+func (s *AdminService) readJoinLeadership(shardID uint64) (cluster.JoinLeadership, error) {
+	leaderID, known, err := s.host.LeaderID(shardID)
+	if err != nil {
+		return cluster.JoinLeadership{}, s.translateMembershipError("join-leadership", err)
+	}
+	if !known {
+		leaderID = 0
 	}
 	_, term, err := s.host.GetShardRaftState(shardID)
 	if err != nil {
-		return cluster.JoinLeadership{}, s.translateMembershipError("join-nonce", err)
+		return cluster.JoinLeadership{}, s.translateMembershipError("join-leadership", err)
 	}
 	return cluster.JoinLeadership{LeaderReplicaID: leaderID, Term: term}, nil
+}
+
+// localReplicaID is this host's replica ID in shardID, false when the
+// shard is not loaded here.
+func (s *AdminService) localReplicaID(shardID uint64) (uint64, bool) {
+	info := s.host.NodeHostInfo(quicraft.NodeHostInfoOption{SkipLogInfo: true})
+	if info == nil {
+		return 0, false
+	}
+	for _, si := range info.ShardInfoList {
+		if si.ShardID == shardID {
+			return si.ReplicaID, true
+		}
+	}
+	return 0, false
 }
 
 // admitJoin asks the gate to admit att under the leadership this node sees
 // now, and returns ctx carrying the admission's deadline, which every
 // membership proposal made for the join checks first (checkJoinDeadline).
 func (s *AdminService) admitJoin(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, att *cluster.JoinAttestation) (context.Context, error) {
-	lead, err := s.joinLeadership(shardID)
+	lead, err := s.joinLeadership(shardID, replicaID)
 	if err != nil {
 		return ctx, err
 	}

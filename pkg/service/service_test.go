@@ -1191,6 +1191,7 @@ func TestAdminService_PromoteMember_GatedNeedsAttestation(t *testing.T) {
 			proposed++
 			return newCompletedRequestState(quicraft.RequestResult{}), nil
 		},
+		getNodeHostInfoFn: localReplicaInfo(1, 1),
 	}
 	gate := mustJoinGate(t, cluster.JoinAttestationConfig{
 		Verifier: cluster.JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att cluster.JoinAttestation) (auth.VerifiedAttestation, error) {
@@ -1236,6 +1237,14 @@ func TestAdminService_PromoteMember_GatedNeedsAttestation(t *testing.T) {
 // gatedPromoteFixture is a mock host whose shard 1 holds observer 3, an
 // AdminService gated with a verifier that runs onVerify and admits evidence
 // covering the nonce, a clock the test moves, and a count of proposals.
+// localReplicaInfo is a mockHost getNodeHostInfoFn that reports replicaID as
+// this host's replica of shardID.
+func localReplicaInfo(shardID, replicaID uint64) func(quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
+	return func(quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
+		return &quicraft.NodeHostInfo{ShardInfoList: []quicraft.ShardInfo{{ShardID: shardID, ReplicaID: replicaID}}}
+	}
+}
+
 type gatedPromoteFixture struct {
 	host     *mockHost
 	svc      *AdminService
@@ -1260,6 +1269,8 @@ func newGatedPromoteFixture(t *testing.T) *gatedPromoteFixture {
 			f.proposed++
 			return newCompletedRequestState(quicraft.RequestResult{}), nil
 		},
+		// The mock's default leader is replica 1: this host's replica.
+		getNodeHostInfoFn: localReplicaInfo(1, 1),
 	}
 	gate := mustJoinGate(t, cluster.JoinAttestationConfig{
 		Now: func() time.Time { return f.now },
@@ -1306,10 +1317,15 @@ func TestAdminService_JoinNonceBoundToLeaderAndTerm(t *testing.T) {
 
 	att := f.attest(t)
 	leader = 2
-	requireJoinReason(t, f.svc.PromoteMemberAttested(ctx, 1, 3, att), cluster.JoinAttestationLeadershipChanged)
+	// Leadership moved off this host: the join is refused here, and the new
+	// leader holds no nonce this one issued.
+	var nle *NotLeaderError
+	if err := f.svc.PromoteMemberAttested(ctx, 1, 3, att); !errors.As(err, &nle) || nle.LeaderID != 2 {
+		t.Fatalf("PromoteMemberAttested after the leader moved to replica 2 = %v; want *NotLeaderError naming 2", err)
+	}
 
+	// The same nonce, back on its leader but in a new term.
 	leader = 1
-	att = f.attest(t)
 	term = 8
 	requireJoinReason(t, f.svc.PromoteMemberAttested(ctx, 1, 3, att), cluster.JoinAttestationLeadershipChanged)
 	if f.proposed != 0 {
@@ -1321,6 +1337,58 @@ func TestAdminService_JoinNonceBoundToLeaderAndTerm(t *testing.T) {
 	}
 	if f.proposed != 1 {
 		t.Fatalf("an admitted promotion proposed %d config change(s), want 1", f.proposed)
+	}
+}
+
+// Only the leader issues a join nonce or admits a join: a follower, a host
+// that knows no leader, and a host whose leader or term changes between its
+// two reads are refused, and no nonce is issued.
+func TestAdminService_JoinLeadershipIsTheLocalLeaderOnly(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	ctx := context.Background()
+
+	f.host.getLeaderIDFn = func(uint64) (uint64, bool, error) { return 2, true, nil }
+	var nle *NotLeaderError
+	if _, err := f.svc.IssueJoinNonce(1, 3); !errors.As(err, &nle) || nle.LeaderID != 2 {
+		t.Fatalf("IssueJoinNonce on a follower = %v; want *NotLeaderError naming replica 2", err)
+	}
+	if _, err := f.svc.admitJoin(ctx, 1, 3, gatedObserverAddr, gatedObserverID, &cluster.JoinAttestation{}); !errors.As(err, &nle) {
+		t.Fatalf("admitJoin on a follower = %v; want *NotLeaderError", err)
+	}
+
+	f.host.getLeaderIDFn = func(uint64) (uint64, bool, error) { return 0, false, nil }
+	if _, err := f.svc.IssueJoinNonce(1, 3); !errors.As(err, &nle) || nle.LeaderID != 0 {
+		t.Fatalf("IssueJoinNonce with no known leader = %v; want *NotLeaderError naming none", err)
+	}
+	f.host.getLeaderIDFn = func(uint64) (uint64, bool, error) { return 1, false, nil }
+	if _, err := f.svc.IssueJoinNonce(1, 3); !errors.As(err, &nle) {
+		t.Fatalf("IssueJoinNonce with a leader ID but none known = %v; want *NotLeaderError", err)
+	}
+
+	f.host.getLeaderIDFn = func(uint64) (uint64, bool, error) { return 1, true, nil }
+	f.host.getNodeHostInfoFn = func(quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo { return &quicraft.NodeHostInfo{} }
+	if _, err := f.svc.IssueJoinNonce(1, 3); !errors.As(err, &nle) {
+		t.Fatalf("IssueJoinNonce on a host without the shard = %v; want *NotLeaderError", err)
+	}
+	f.host.getNodeHostInfoFn = localReplicaInfo(1, 1)
+
+	term := uint64(7)
+	f.host.getShardRaftStateFn = func(uint64) (uint64, uint64, error) {
+		t := term
+		term++
+		return 0, t, nil
+	}
+	_, err := f.svc.IssueJoinNonce(1, 3)
+	requireJoinReason(t, err, cluster.JoinAttestationLeadershipChanged)
+	if _, err := f.svc.admitJoin(ctx, 1, 3, gatedObserverAddr, gatedObserverID, &cluster.JoinAttestation{}); err == nil {
+		t.Fatal("admitJoin with the term moving between reads was admitted")
+	} else {
+		requireJoinReason(t, err, cluster.JoinAttestationLeadershipChanged)
+	}
+
+	f.host.getShardRaftStateFn = func(uint64) (uint64, uint64, error) { return 0, 7, nil }
+	if _, err := f.svc.IssueJoinNonce(1, 3); err != nil {
+		t.Fatalf("IssueJoinNonce on the settled local leader = %v", err)
 	}
 }
 
