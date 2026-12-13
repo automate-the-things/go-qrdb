@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sort"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
 
 // kvServer implements etcdserverpb.KVServer by delegating to qrdb's
@@ -235,6 +237,12 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if errors.As(err, &tooLarge) {
 		return nil, status.Error(codes.ResourceExhausted, "txn: "+err.Error())
 	}
+	var noLease *service.LeaseNotFoundError
+	if errors.As(err, &noLease) {
+		// A put naming a lease the database does not own, as etcd answers
+		// a put naming a lease it does not hold.
+		return nil, rpctypes.ErrGRPCLeaseNotFound
+	}
 	if err != nil {
 		return nil, revisionStatus("txn", err)
 	}
@@ -277,6 +285,11 @@ func txnCompares(in []*pb.Compare) ([]service.Compare, error) {
 			cmp.Target, cmp.ModRevision = service.CompareModRevision, c.GetModRevision()
 		case pb.Compare_VALUE:
 			cmp.Target, cmp.Value = service.CompareValue, c.GetValue()
+			// etcd fails a value compare on an absent key whatever its
+			// operand, empty value included; the service compares an
+			// absent key's value as empty. A version > 0 compare on the
+			// same key, evaluated in the same apply, fails it there.
+			out = append(out, service.Compare{Key: c.Key, Target: service.CompareVersion, Result: service.CompareGreater})
 		default:
 			return nil, status.Errorf(codes.Unimplemented, "txn compare on target %s is not supported", c.Target)
 		}
@@ -306,8 +319,11 @@ type txnStep struct {
 	// read is the index of the service op whose answer is the step's read
 	// (the range itself, or the prev_kv read), -1 for none.
 	read int
-	// write is the index of the step's put or delete, -1 for a range.
+	// write is the index of the step's put, -1 for none.
 	write int
+	// deletes are the indexes of a delete-range's ranged deletes: its range
+	// without the SQLite keyspace, which an etcd delete never removes.
+	deletes []int
 }
 
 // txnPlan is one branch of an etcd Txn translated to service ops.
@@ -331,8 +347,71 @@ func refuseReservedTxnKey(op string, key, rangeEnd []byte) error {
 	return status.Errorf(codes.InvalidArgument, "txn %s: key %q is in the reserved 0x00 namespace", op, key)
 }
 
+// refuseSQLiteTxnWrite refuses, as InvalidArgument, a Txn put of a SQLite
+// database's key before anything is proposed. The transaction service is
+// also the SQLite VFS's own entry point and admits page writes, so the guard
+// GuardedMVCC applies to a plain put is applied here, at the etcd boundary.
+func refuseSQLiteTxnWrite(op string, key []byte) error {
+	if err := sqlitevfs.RefuseKey(key); err != nil {
+		return status.Errorf(codes.InvalidArgument, "txn %s: %v", op, err)
+	}
+	return nil
+}
+
+// sqliteKeyspace bounds the keys a SQLite database's pages and metadata live
+// under (sqlitevfs.RefuseRange): an etcd delete never removes them.
+var sqliteKeyspace = [2][]byte{[]byte("sqlite/"), []byte("sqlite0")}
+
+// deleteRangesOutsideSQLite returns [start, end) without the SQLite keyspace:
+// the one range itself when it does not overlap it, else the parts below and
+// above it, possibly none. A delete of one SQLite key ([key, key+"\x00")) is
+// refused instead, as GuardedMVCC.Delete refuses it.
+func deleteRangesOutsideSQLite(start, end []byte) ([][2][]byte, error) {
+	if sqlitevfs.RefuseRange(start, end) == nil {
+		return [][2][]byte{{start, end}}, nil
+	}
+	if err := refuseSQLiteTxnWrite("delete", start); err != nil && bytes.Equal(end, append(append([]byte(nil), start...), 0)) {
+		return nil, err
+	}
+	var out [][2][]byte
+	if bytes.Compare(start, sqliteKeyspace[0]) < 0 {
+		out = append(out, [2][]byte{start, sqliteKeyspace[0]})
+	}
+	if bytes.Compare(end, sqliteKeyspace[1]) > 0 {
+		lo := start
+		if bytes.Compare(lo, sqliteKeyspace[1]) < 0 {
+			lo = sqliteKeyspace[1]
+		}
+		out = append(out, [2][]byte{lo, end})
+	}
+	return out, nil
+}
+
+// refuseDuplicateTxnKeys refuses, as etcd does (rpctypes.ErrGRPCDuplicateKey),
+// a branch that puts one key twice or puts a key a delete of the same branch
+// covers: every write of a branch lands at one revision, and the revision
+// history keeps one entry per key and revision, so the second write would
+// overwrite the first's history entry and lose its watch event on replay.
+func refuseDuplicateTxnKeys(puts [][]byte, dels [][2][]byte) error {
+	seen := make(map[string]bool, len(puts))
+	for _, k := range puts {
+		if seen[string(k)] {
+			return rpctypes.ErrGRPCDuplicateKey
+		}
+		seen[string(k)] = true
+		for _, d := range dels {
+			if bytes.Compare(k, d[0]) >= 0 && bytes.Compare(k, d[1]) < 0 {
+				return rpctypes.ErrGRPCDuplicateKey
+			}
+		}
+	}
+	return nil
+}
+
 func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 	p := &txnPlan{}
+	var puts [][]byte
+	var dels [][2][]byte
 	for _, op := range in {
 		step := txnStep{op: op, read: -1, write: -1}
 		switch o := op.Request.(type) {
@@ -356,6 +435,10 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			if err := refuseReservedTxnKey("put", r.Key, nil); err != nil {
 				return nil, err
 			}
+			if err := refuseSQLiteTxnWrite("put", r.Key); err != nil {
+				return nil, err
+			}
+			puts = append(puts, r.Key)
 			if r.PrevKv {
 				step.read = p.add(txnReadOp(r.Key, nil))
 			}
@@ -379,7 +462,16 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 				// an absent key, as etcd's delete does.
 				end = append(append([]byte(nil), start...), 0)
 			}
-			step.write = p.add(service.Op{Type: service.OpDelete, Key: start, RangeEnd: end})
+			dels = append(dels, [2][]byte{start, end})
+			// A SQLite database's keys are written only through its VFS:
+			// the delete covers the rest of its range.
+			parts, err := deleteRangesOutsideSQLite(start, end)
+			if err != nil {
+				return nil, err
+			}
+			for _, part := range parts {
+				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: part[1]}))
+			}
 			p.writes = true
 		case *pb.RequestOp_RequestTxn:
 			return nil, status.Error(codes.Unimplemented, "nested txn is not supported")
@@ -387,6 +479,9 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			return nil, status.Error(codes.Unimplemented, "unknown operation type")
 		}
 		p.steps = append(p.steps, step)
+	}
+	if err := refuseDuplicateTxnKeys(puts, dels); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
@@ -423,12 +518,20 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponsePut{ResponsePut: put}})
 		case *pb.RequestOp_RequestDeleteRange:
-			del := &pb.DeleteRangeResponse{
-				Header:  header,
-				Deleted: resp.Responses[step.write].Deleted,
+			del := &pb.DeleteRangeResponse{Header: header}
+			for _, i := range step.deletes {
+				del.Deleted += resp.Responses[i].Deleted
 			}
 			if o.RequestDeleteRange.PrevKv {
-				del.PrevKvs = kvsToEtcd(read.Kvs)
+				// The keys the delete removed: the SQLite keys its range
+				// read are left in place.
+				prev := make([]*service.KeyValue, 0, len(read.Kvs))
+				for _, kv := range read.Kvs {
+					if sqlitevfs.RefuseKey(kv.Key) == nil {
+						prev = append(prev, kv)
+					}
+				}
+				del.PrevKvs = kvsToEtcd(prev)
 			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
 		}
@@ -438,9 +541,13 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 
 // txnRangeResponse answers an etcd range op from the read the transaction
 // answered: the request's limit, count_only and keys_only are applied to the
-// keys the read returned, in key order.
+// keys the read returned, in key order. The engine visits a range's keys by
+// length and then by bytes, so they are put in byte order before the limit
+// is applied: a limit takes the first keys in etcd's order, and a client
+// paging on from the last key it saw skips none.
 func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.ResponseHeader) *pb.RangeResponse {
-	kvs := read.Kvs
+	kvs := append([]*service.KeyValue(nil), read.Kvs...)
+	sort.SliceStable(kvs, func(i, j int) bool { return bytes.Compare(kvs[i].Key, kvs[j].Key) < 0 })
 	resp := &pb.RangeResponse{Header: header, Count: read.Count}
 	if resp.Count == 0 {
 		// A get of one key (OpGet) reports no count; the count is the

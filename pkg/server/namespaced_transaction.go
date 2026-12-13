@@ -53,6 +53,10 @@ type namespacedTransactionService struct {
 	dbGuard
 	inner  service.TransactionServicer
 	prefix string
+	// leases is the lease ownership of the namespace: a put may attach only
+	// a lease the namespace owns, as namespacedMVCCService.PutWithLease
+	// requires. Nil owns no lease.
+	leases leaseOwnership
 }
 
 // Compile-time interface check.
@@ -71,6 +75,49 @@ func newNamespacedTransactionService(inner service.TransactionServicer, prefix s
 func (s *namespacedTransactionService) Unwrap() service.TransactionServicer {
 	return s.inner
 }
+
+// requireOwnedLeases refuses, before anything is proposed, a put in any
+// branch (nested ones included) that attaches a lease this namespace does
+// not own: on a shared shard the engine accepts any live lease, so without
+// this a transaction could attach another database's lease to its key, learn
+// that the lease exists, and let its owner or its expiry delete the key. The
+// refusal is the *service.LeaseNotFoundError namespacedMVCCService.PutWithLease
+// answers, marked not stored.
+func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			switch {
+			case op.Type == service.OpTxn && op.Txn != nil:
+				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
+					return err
+				}
+			case op.Type == service.OpPut && op.LeaseID != 0:
+				var err error
+				if s.leases == nil {
+					err = &service.LeaseNotFoundError{LeaseID: op.LeaseID}
+				} else {
+					err = s.leases.requireOwned(ctx, op.LeaseID)
+				}
+				if err != nil {
+					return leaseRefusalError{err: err}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// leaseRefusalError is a lease-ownership refusal raised before anything is
+// proposed: it unwraps to the refusal and matches service.ErrNotStored, so
+// the quota and SQLite admission wrappers give their reservations back.
+type leaseRefusalError struct{ err error }
+
+func (e leaseRefusalError) Error() string { return e.err.Error() }
+
+func (e leaseRefusalError) Unwrap() error { return e.err }
+
+// Is reports the refusal as proven not stored.
+func (e leaseRefusalError) Is(target error) bool { return target == service.ErrNotStored }
 
 // prefixCompares returns a copy of compares with each key namespaced. A
 // compare targets a single existing key's metadata, and an absent (nil or
@@ -192,6 +239,9 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
 		return nil, err
 	}
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	prefixedSuccess := s.prefixOps(successOps)
 	prefixedFailure := s.prefixOps(failureOps)
 	resp, err := s.inner.Execute(ctx, prefixedCompares, prefixedSuccess, prefixedFailure)
@@ -210,6 +260,9 @@ func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, comp
 		return nil, err
 	}
 	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	prefixedSuccess := s.prefixOps(successOps)
