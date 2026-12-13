@@ -1025,6 +1025,11 @@ func openManifest(gcm cipher.AEAD, sealed, aad []byte, backupID string) (*backup
 	if err := json.Unmarshal(plain, &manifest); err != nil {
 		return nil, &BackupManifestInvalidError{BackupID: backupID}
 	}
+	if manifest.RunMode == "" {
+		// Format version 1 predates run_mode: only a raft node wrote it,
+		// so an absent mode is a raft backup and a raft node restores it.
+		manifest.RunMode = BackupRunModeRaft
+	}
 	return &manifest, nil
 }
 
