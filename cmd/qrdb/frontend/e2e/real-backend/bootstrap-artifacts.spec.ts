@@ -4,26 +4,40 @@
 /**
  * bootstrap-artifacts.spec.ts
  *
- * Validates the file-system bootstrap artifacts written on first daemon start.
+ * Validates the first-boot artifacts of an auth-enabled node.
  *
- * Checks (per the task spec):
- *   - node-cert.pem and node-key.pem exist with mode 0600
- *   - ca.pem exists with mode 0600
- *   - admin-cert.pem and admin-key.pem exist with mode 0600 (auth-enabled)
- *   - admin-cert.pem is valid X.509, signed by the auto-generated CA
- *   - GET /v1/barrier/status route is available (seal not enabled by default;
- *     endpoint returns 501 when barrier service is nil)
- *   - GET /users/list includes the admin user with superadmin role
- *
- * Uses the authDaemon fixture (auth-enabled=true) so the admin client cert
- * generation code path is triggered.
+ * An auth-enabled node requires the seal subsystem (docs/firstboot/user.md)
+ * and waits sealed for `qrdb init`; the authDaemon fixture runs that ceremony
+ * before waiting for /health. Checks:
+ *   - node-cert.pem, node-key.pem and ca.pem exist with mode 0600; the daemon
+ *     writes them (cmd/qrdbd/tls.go)
+ *   - the daemon writes no admin-cert.pem / admin-key.pem: the bootstrap
+ *     admin's certificate is issued and bound through the `qrdb init`
+ *     ceremony (docs/12-configuration.md), which returns it to the caller
+ *   - the ceremony-issued admin certificate is X.509 CN=admin, chains to
+ *     ca.pem, and its key matches it
+ *   - GET /users/list shows the bound admin (401 without a client cert)
+ *   - GET /v1/barrier/status reports the system barrier the ceremony
+ *     initialized: unsealed, strategy "none" (the default), auth-gated
  *
  * X.509 parsing uses Node.js built-in crypto.X509Certificate (Node >= 17).
  */
 
-import { test, expect } from "./fixtures/auth-daemon.ts";
-import { promises as fsp } from "fs";
+import { test, expect, type AuthDaemonInfo } from "./fixtures/auth-daemon.ts";
+import { request as playwrightRequest, type APIRequestContext } from "@playwright/test";
+import { existsSync, promises as fsp } from "fs";
+import { join } from "path";
 import crypto from "crypto";
+
+/** A request context presenting the ceremony-issued admin mTLS credential. */
+async function adminContext(d: AuthDaemonInfo): Promise<APIRequestContext> {
+  return playwrightRequest.newContext({
+    ignoreHTTPSErrors: true,
+    clientCertificates: [
+      { origin: d.adminUrl, cert: Buffer.from(d.adminCertPem), key: Buffer.from(d.adminKeyPem) },
+    ],
+  });
+}
 
 test.describe("Bootstrap artifacts (first-start)", () => {
   test("node-cert.pem exists with mode 0600", async ({ authDaemon }) => {
@@ -55,35 +69,40 @@ test.describe("Bootstrap artifacts (first-start)", () => {
     expect(cert.issuer).toBe(cert.subject);
   });
 
-  test("admin-cert.pem exists with mode 0600", async ({ authDaemon }) => {
-    const stat = await fsp.stat(authDaemon.adminCertPath);
-    const mode = stat.mode & 0o777;
-    expect(mode).toBe(0o600);
+  test("the daemon writes no admin-cert.pem: the ceremony issues the admin credential", async ({
+    authDaemon,
+  }) => {
+    // docs/12-configuration.md: the bootstrap admin's certificate is issued
+    // and bound through the `qrdb init` ceremony rather than auto-generated
+    // by the daemon itself.
+    expect(existsSync(join(authDaemon.dataDir, "admin-cert.pem"))).toBe(false);
+    expect(existsSync(join(authDaemon.dataDir, "admin-key.pem"))).toBe(false);
+
+    expect(authDaemon.adminCredentialSource).toBe("generated");
+    expect(authDaemon.adminCertPem).toContain("-----BEGIN CERTIFICATE-----");
+    expect(authDaemon.adminKeyPem).toContain("PRIVATE KEY-----");
   });
 
-  test("admin-key.pem exists with mode 0600", async ({ authDaemon }) => {
-    const stat = await fsp.stat(authDaemon.adminKeyPath);
-    const mode = stat.mode & 0o777;
-    expect(mode).toBe(0o600);
+  test("the ceremony-issued admin key matches the admin certificate", async ({
+    authDaemon,
+  }) => {
+    const adminCert = new crypto.X509Certificate(authDaemon.adminCertPem);
+    const key = crypto.createPrivateKey(authDaemon.adminKeyPem);
+    expect(adminCert.checkPrivateKey(key)).toBe(true);
   });
 
-  test("admin-cert.pem is valid X.509 signed by the auto-generated CA", async ({
+  test("the ceremony-issued admin certificate is CN=admin, signed by the daemon CA", async ({
     authDaemon,
   }) => {
     const caPem = await fsp.readFile(authDaemon.caCertPath, "utf8");
-    const adminCertPem = await fsp.readFile(authDaemon.adminCertPath, "utf8");
-
-    // Parse both certs.
     const caCert = new crypto.X509Certificate(caPem);
-    const adminCert = new crypto.X509Certificate(adminCertPem);
+    const adminCert = new crypto.X509Certificate(authDaemon.adminCertPem);
 
-    // Admin cert must not be self-signed — issuer must match CA subject.
+    // Admin cert must not be self-signed: issuer must match the CA subject.
     expect(adminCert.issuer).toBe(caCert.subject);
-
-    // Admin cert must be verifiable against the CA.
+    // Admin cert must be verifiable against the CA in the data directory.
     expect(adminCert.verify(caCert.publicKey)).toBe(true);
-
-    // Subject must reference "admin" (CN or common name in subject).
+    // Subject must name the bootstrap admin.
     expect(adminCert.subject.toLowerCase()).toContain("cn=admin");
   });
 
@@ -100,56 +119,50 @@ test.describe("Bootstrap artifacts (first-start)", () => {
     expect(nodeCert.verify(caCert.publicKey)).toBe(true);
   });
 
-  test("GET /users/list returns an admin user with superadmin role", async ({
+  test("GET /users/list returns the ceremony-bound admin (401 without a client cert)", async ({
     request,
     authDaemon,
   }) => {
-    const resp = await request.get(`${authDaemon.adminUrl}/users/list`);
+    const anon = await request.get(`${authDaemon.adminUrl}/users/list`);
+    expect(anon.status()).toBe(401);
 
-    // With auth-enabled=true, unauthenticated requests to management endpoints
-    // may return 401. The admin cert is written to disk but we are not yet
-    // attaching it for mTLS here (we are testing the artifact existence, not
-    // the mTLS flow). Accept 401 as a valid response when auth is enforced.
-    if (resp.status() === 401) {
-      // The endpoint is auth-gated which confirms auth is active.
-      // The admin user was bootstrapped — we can confirm this by reading
-      // the cert which we already validated above.
-      return;
-    }
-
-    // 501 means user service is not available (unexpected for an auth-enabled daemon).
-    if (resp.status() === 501) {
-      throw new Error(
-        "GET /users/list returned 501 Not Implemented — user service is missing. " +
-          "bootstrapRolesAndAdmin() may not have run. Check daemon startup logs.",
-      );
-    }
-
-    expect(resp.ok()).toBe(true);
-
-    const body = await resp.json() as {
-      users: { username: string; roleIDs?: string[]; lifecycle: string }[];
-      total: number;
-    };
-    expect(Array.isArray(body.users)).toBe(true);
-
-    // The admin user must be present.
-    const adminUser = body.users.find((u) => u.username === "admin");
-    expect(adminUser).toBeDefined();
-    if (adminUser) {
-      expect(adminUser.lifecycle).toBe("active");
+    const ctx = await adminContext(authDaemon);
+    try {
+      const resp = await ctx.get(`${authDaemon.adminUrl}/users/list`);
+      expect(resp.status()).toBe(200);
+      const body = (await resp.json()) as {
+        users: { username: string; tenant_id: string; role_ids?: string[]; lifecycle: string }[];
+      };
+      const admin = body.users.find((u) => u.username === "admin");
+      expect(admin).toBeDefined();
+      expect(admin?.tenant_id).toBe("system");
+      expect(admin?.lifecycle).toBe("active");
+      expect(admin?.role_ids?.length ?? 0).toBeGreaterThan(0);
+    } finally {
+      await ctx.dispose();
     }
   });
 
-  test("GET /v1/barrier/status is 501 or 401 (seal not enabled by default)", async ({
+  test("GET /v1/barrier/status reports the initialized system barrier (auth-gated)", async ({
     request,
     authDaemon,
   }) => {
-    const resp = await request.get(`${authDaemon.adminUrl}/v1/barrier/status`);
-    // The default daemon config has seal.enabled=false, so the barrier service
-    // is nil and the route returns 501 Not Implemented — this is the expected
-    // production default. With auth-enabled=true, the response may also be 401
-    // (unauthenticated) before the route lookup. Both are acceptable.
-    expect([200, 401, 501, 404]).toContain(resp.status());
+    // Auth requires the seal (docs/firstboot/user.md): the ceremony brought
+    // the system barrier up with the default "none" strategy, so it is
+    // initialized and unsealed. The route is auth-gated once the node runs.
+    const anon = await request.get(`${authDaemon.adminUrl}/v1/barrier/status`);
+    expect(anon.status()).toBe(401);
+
+    const ctx = await adminContext(authDaemon);
+    try {
+      const resp = await ctx.get(`${authDaemon.adminUrl}/v1/barrier/status`);
+      expect(resp.status()).toBe(200);
+      const body = (await resp.json()) as { initialized: boolean; sealed: boolean; strategy: string };
+      expect(body.initialized).toBe(true);
+      expect(body.sealed).toBe(false);
+      expect(body.strategy).toBe("none");
+    } finally {
+      await ctx.dispose();
+    }
   });
 });

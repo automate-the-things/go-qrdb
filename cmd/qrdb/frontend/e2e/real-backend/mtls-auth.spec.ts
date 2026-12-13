@@ -4,17 +4,17 @@
 /**
  * mtls-auth.spec.ts
  *
- * End-to-end mTLS *authentication* flow. The existing bootstrap-artifacts spec
- * only verifies that the admin client certificate exists on disk and is a valid
- * X.509 chained to the CA — it explicitly does NOT attach the cert for an
- * authenticated request. This spec closes that gap: it performs real mTLS
- * requests with Playwright's per-origin clientCertificates and asserts the
- * identity/authorization outcome.
+ * End-to-end mTLS *authentication* flow: real mTLS requests with Playwright's
+ * per-origin clientCertificates, asserting the identity/authorization outcome.
  *
  * Daemon: auth-enabled=true (TLS listener defaults to verify-the-cert-if-given).
- * Management endpoints require an authenticated identity, so:
- *   - no client cert        -> 401 (unauthenticated)
- *   - admin client cert     -> 200, resolved as the bootstrapped admin (CN=admin)
+ * The daemon writes no admin certificate: the authDaemon fixture runs the
+ * first-boot ceremony (what `qrdb init` does), which issues and binds the
+ * bootstrap admin's credential (docs/12-configuration.md) and returns it; the
+ * fixture saves the client's copy outside the data directory, as an operator
+ * saves `qrdb init`'s. Management endpoints require an authenticated identity:
+ *   - no client cert                    -> 401 (unauthenticated)
+ *   - ceremony-issued admin client cert -> 200, resolved as the bound admin
  */
 
 import { test, expect } from "./fixtures/auth-daemon.ts";
@@ -33,8 +33,8 @@ test.describe("mTLS authentication", () => {
     playwright,
     authDaemon,
   }) => {
-    // A dedicated request context that presents the bootstrapped admin mTLS
-    // client certificate for the daemon's origin.
+    // A dedicated request context that presents the ceremony-issued admin
+    // mTLS client certificate (the client's saved copy) for the daemon's origin.
     const ctx = await playwright.request.newContext({
       ignoreHTTPSErrors: true,
       clientCertificates: [
@@ -65,16 +65,19 @@ test.describe("mTLS authentication", () => {
     }
   });
 
-  test("the admin client certificate is CN=admin and chains to the daemon CA", async ({
+  test("the admin client certificate is the ceremony-issued CN=admin and chains to the daemon CA", async ({
     authDaemon,
   }) => {
     // Sanity-check the material actually used for the authenticated request
-    // above: it must be the admin identity, signed by the auto-generated CA.
+    // above: it is the credential the ceremony issued (not a file the daemon
+    // wrote), names the admin, and is signed by the daemon's CA.
     const crypto = await import("crypto");
     const [adminPem, caPem] = await Promise.all([
       fsp.readFile(authDaemon.adminCertPath, "utf8"),
       fsp.readFile(authDaemon.caCertPath, "utf8"),
     ]);
+    expect(adminPem).toBe(authDaemon.adminCertPem);
+    expect(authDaemon.adminCredentialSource).toBe("generated");
     const adminCert = new crypto.X509Certificate(adminPem);
     const caCert = new crypto.X509Certificate(caPem);
     expect(adminCert.subject.toLowerCase()).toContain("cn=admin");

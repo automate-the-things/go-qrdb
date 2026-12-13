@@ -5,28 +5,33 @@
  * bootstrap-idempotency.spec.ts
  *
  * Validates restart safety: running the daemon a second time against the
- * same data directory must not recreate the admin user, regenerate the
- * bootstrap PKI artifacts (admin-cert.pem / admin-key.pem / ca.pem), or
- * lose committed KV state.
+ * same data directory must not recreate or rebind the admin user, regenerate
+ * the node/CA PKI artifacts the daemon writes (node-cert.pem / node-key.pem /
+ * ca.pem), or lose committed KV state.
  *
- * The suite spawns its own auth-enabled daemon, captures bootstrap state,
- * stops it with SIGTERM, restarts it against the same data directory and
- * ports, and asserts idempotency. The historical restart-hang bug (daemon
- * stalled after "admin client certificate already exists" on second boot)
- * is fixed; a hung restart now fails the beforeAll health wait.
+ * The suite spawns its own auth-enabled daemon. An auth-enabled node requires
+ * the seal (docs/firstboot/user.md) and its first start waits sealed for
+ * `qrdb init`, so the first boot runs that ceremony (default barrier strategy
+ * "none", generated admin credential) before waiting for /health. The daemon
+ * writes no admin certificate: the ceremony issues and binds it
+ * (docs/12-configuration.md) and the suite holds it in memory. The suite then
+ * captures bootstrap state, stops the daemon with SIGTERM, restarts it against
+ * the same data directory and ports, and asserts idempotency; a hung restart
+ * fails the beforeAll health wait.
  *
- * Authenticated calls present the bootstrap admin mTLS cert; the user
+ * Authenticated calls present the ceremony-issued admin mTLS cert; the user
  * lookup uses GET /users/by-username/admin (UsersRead).
  */
 
 import { test, expect } from "@playwright/test";
 import { spawn, type ChildProcess } from "child_process";
 import { createHash } from "crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { findFreePort } from "./fixtures/daemon-helpers.ts";
+import { findFreePort, waitForSealedWindow } from "./fixtures/daemon-helpers.ts";
+import { initializeCeremony, type CeremonyAdminCredential } from "./fixtures/auth-daemon.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -43,6 +48,7 @@ interface UserResponse {
   tenant_id: string;
   role_ids: string[];
   lifecycle: string;
+  cert_bindings?: { thumbprint: string; kind: string }[];
   created_at: string;
   updated_at: string;
 }
@@ -52,12 +58,15 @@ interface ArtifactState {
   mtimeMs: number;
 }
 
-const ARTIFACTS = ["admin-cert.pem", "admin-key.pem", "ca.pem"] as const;
+/** The PKI artifacts the daemon itself writes on first boot (cmd/qrdbd/tls.go). */
+const ARTIFACTS = ["node-cert.pem", "node-key.pem", "ca.pem"] as const;
 
 let dataDir: string;
 let adminUrl: string;
 let ports: { admin: number; raft: number; grpc: number };
 let proc: ChildProcess | null = null;
+/** The bootstrap admin credential the first-boot ceremony issued. */
+let adminCred: CeremonyAdminCredential;
 
 let firstBootArtifacts: Record<string, ArtifactState>;
 let firstBootAdmin: UserResponse;
@@ -90,8 +99,8 @@ async function adminHttps(
       {
         method,
         rejectUnauthorized: false,
-        cert: readFileSync(join(dataDir, "admin-cert.pem")),
-        key: readFileSync(join(dataDir, "admin-key.pem")),
+        cert: adminCred.adminCertPem,
+        key: adminCred.adminKeyPem,
         headers: contentType ? { "Content-Type": contentType } : {},
       },
       (res) => {
@@ -178,8 +187,12 @@ test.beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "qrdb-idem-e2e-"));
   adminUrl = `https://127.0.0.1:${admin}`;
 
-  // First boot: bootstrap PKI + admin user, then commit a KV entry.
+  // First boot: the node writes its PKI and waits sealed; the ceremony
+  // (what `qrdb init` does) brings the barrier up and binds the admin. Then
+  // commit a KV entry.
   proc = startDaemon();
+  await waitForSealedWindow(adminUrl, 60_000);
+  adminCred = await initializeCeremony(adminUrl);
   await waitHealth(60_000);
 
   firstBootArtifacts = captureArtifacts();
@@ -217,6 +230,9 @@ test.afterAll(async () => {
 
 test.describe("Bootstrap idempotency (restart safety)", () => {
   test("restart does not regenerate bootstrap PKI artifacts", () => {
+    // The daemon never writes an admin credential, on either boot.
+    expect(existsSync(join(dataDir, "admin-cert.pem"))).toBe(false);
+    expect(existsSync(join(dataDir, "admin-key.pem"))).toBe(false);
     const after = captureArtifacts();
     for (const name of ARTIFACTS) {
       expect(after[name].sha256, `${name} content changed across restart`).toBe(
@@ -236,6 +252,9 @@ test.describe("Bootstrap idempotency (restart safety)", () => {
     expect(admin.created_at).toBe(firstBootAdmin.created_at);
     expect(admin.tenant_id).toBe(firstBootAdmin.tenant_id);
     expect(admin.role_ids).toEqual(firstBootAdmin.role_ids);
+    // The ceremony's binding survives: the same credential still
+    // authenticates (this request) and the bound certificate is unchanged.
+    expect(admin.cert_bindings).toEqual(firstBootAdmin.cert_bindings);
     expect(admin.lifecycle).toBe("active");
   });
 
