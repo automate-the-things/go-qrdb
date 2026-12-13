@@ -3,7 +3,7 @@
   SPDX-License-Identifier: Apache-2.0
 
   Audit (#/ops/audit-log): the compliance-grade audit events with filters
-  and cursor paging, an event's detail (?sheet=audit-<n>), and the audit
+  and cursor paging, an event's detail (?sheet=audit-<key>), and the audit
   chain and replicated-chain verifies.
 -->
 <script lang="ts">
@@ -47,14 +47,42 @@
   let replicatedResult = $state<ChainContinuityResult | null>(null);
 
   let sheet = $derived(routerStore.sheet ?? "");
+
+  /**
+   * An event's key, built from the event's own fields and URL-encoded, so an
+   * open sheet names the event and not its position in the list: after a
+   * refetch the sheet shows the same event or closes, never another one.
+   */
+  function eventKey(e: AuditEvent): string {
+    return encodeURIComponent(
+      JSON.stringify([
+        e.timestamp,
+        e.actor,
+        e.action,
+        e.resource,
+        e.requestID ?? "",
+        e.prevHash ?? "",
+        e.tenantID ?? "",
+      ]),
+    );
+  }
+
+  type Row = AuditEvent & { readonly key: string };
+  /** The events with their keys; a repeat of an identical event gets its occurrence number (~2, ~3, ...). */
+  let rows = $derived.by((): Row[] => {
+    const seen = new Map<string, number>();
+    return events.map((e) => {
+      const base = eventKey(e);
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      return { ...e, key: n === 1 ? base : `${base}~${n}` };
+    });
+  });
   let selected = $derived.by((): AuditEvent | null => {
     if (!sheet.startsWith("audit-")) return null;
-    const index = Number(sheet.slice("audit-".length));
-    return Number.isSafeInteger(index) ? (events[index] ?? null) : null;
+    const key = sheet.slice("audit-".length);
+    return rows.find((r) => r.key === key) ?? null;
   });
-
-  type Row = AuditEvent & { readonly index: number };
-  let rows = $derived<Row[]>(events.map((e, index) => ({ ...e, index })));
 
   const columns: Column<Row>[] = [
     { id: "timestamp", label: "Time", mono: true, sortable: true },
@@ -271,11 +299,11 @@
     <Table
       {columns}
       {rows}
-      rowkey={(r) => String(r.index)}
+      rowkey={(r) => r.key}
       caption="Audit events"
       filterable
       pageSize={20}
-      onrowclick={(r) => openSheet(`audit-${r.index}`)}
+      onrowclick={(r) => openSheet(`audit-${r.key}`)}
       data-testid="audit-table"
     >
       {#snippet empty()}No audit events match these filters.{/snippet}

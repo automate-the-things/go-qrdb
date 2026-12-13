@@ -121,6 +121,36 @@ test.describe("Admin - Audit Log", () => {
     await expect(page.getByText("Request ID")).toBeVisible();
   });
 
+  test("an open event sheet follows its event across a refetch (#1824)", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("admin").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.locator("table tbody tr").filter({ hasText: "admin" }).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeVisible();
+    await expect(sheet.getByText("unseal on barrier")).toBeVisible();
+
+    // Refetch with the actor filter while the sheet stays open: the sheet may
+    // make the form inert, so the filter is set and submitted in the page.
+    await page.evaluate(() => {
+      const input = document.querySelector<HTMLInputElement>('[data-testid="audit-filter-actor"]');
+      const form = document.querySelector<HTMLFormElement>('[data-testid="audit-filters"]');
+      if (input === null || form === null) throw new Error("audit filter form not found");
+      input.value = "alice";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      form.requestSubmit();
+    });
+    await expect(page.locator("table tbody tr")).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await expect(page.locator("table tbody")).toContainText("alice");
+
+    // admin's event left the list, so its sheet closes; alice's never shows.
+    await expect(page.getByText("create on tenant:acme")).toHaveCount(0);
+    await expect(page.getByText("req-2")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeHidden();
+  });
+
   test("refresh button reloads events", async ({ page }) => {
     await navigateToAuditLog(page);
 
