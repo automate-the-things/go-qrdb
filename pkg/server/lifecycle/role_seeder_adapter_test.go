@@ -24,6 +24,11 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // TestRoleSeederAdapter_ReconcileBuiltInRoles_Succeeds proves the adapter
@@ -66,6 +71,143 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_NilSharedStorePropagatesError(t
 	if !errors.As(err, &nilInner) {
 		t.Fatalf("ReconcileBuiltInRoles with a nil shared store = %v (%T), want *kvstore.NilInnerStoreError", err, err)
 	}
+}
+
+
+// seededIdentityKeys returns the identity-index keys under prefix in shared,
+// leaving out the teardown fences: a fence is neither a claim nor an entry.
+func seededIdentityKeys(t *testing.T, shared kvstore.KVStore, prefix string) []string {
+	t.Helper()
+	keys, err := shared.List(context.Background(), prefix)
+	if err != nil {
+		t.Fatalf("List(%q): %v", prefix, err)
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if strings.Contains(k, tenant.IdentityIndexKeyspace+"fence/") {
+			continue
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+// assertBuiltInRolesIndexedInSystem checks every built-in role of tenantID
+// has its claim and its per-tenant entry in the system namespace, and that
+// no identity-index key landed in the tenant's own namespace (where the role
+// records and their own __sys: indexes stay).
+func assertBuiltInRolesIndexedInSystem(t *testing.T, shared kvstore.KVStore, tenantID string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, r := range role.BuiltInRoles(tenantID) {
+		claim := "system/" + tenant.IdentityIndexKeyspace + "tenant/role/" + r.ID
+		entry := "system/" + tenant.IdentityIndexKeyspace + "by-tenant/" + tenantID + "/role/" + r.ID
+		for _, k := range []string{claim, entry} {
+			ok, err := shared.Exists(ctx, k)
+			if err != nil {
+				t.Fatalf("Exists(%q): %v", k, err)
+			}
+			if !ok {
+				t.Errorf("built-in role %q: %q is missing", r.Name, k)
+			}
+		}
+	}
+	if keys := seededIdentityKeys(t, shared, tenantID+"/"+tenant.IdentityIndexKeyspace); len(keys) != 0 {
+		t.Errorf("identity keys under the tenant namespace: %v", keys)
+	}
+}
+
+// assertNoIdentityKeysFor checks no claim of tenantID's built-in roles and no
+// per-tenant entry of tenantID remain.
+func assertNoIdentityKeysFor(t *testing.T, shared kvstore.KVStore, tenantID string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, r := range role.BuiltInRoles(tenantID) {
+		claim := "system/" + tenant.IdentityIndexKeyspace + "tenant/role/" + r.ID
+		ok, err := shared.Exists(ctx, claim)
+		if err != nil {
+			t.Fatalf("Exists(%q): %v", claim, err)
+		}
+		if ok {
+			t.Errorf("built-in role %q: claim %q remains", r.Name, claim)
+		}
+	}
+	if keys := seededIdentityKeys(t, shared, "system/"+tenant.IdentityIndexKeyspace+"by-tenant/"+tenantID+"/"); len(keys) != 0 {
+		t.Errorf("per-tenant entries remain: %v", keys)
+	}
+}
+
+// TestRoleSeederAdapter_ClaimsLandInTheSystemNamespace proves the seeded
+// built-in roles are indexed where the index lives and DeleteTenant releases:
+// the claim and per-tenant entry under "system/", the role records under the
+// tenant's own namespace. The release here is the one DeleteTenant runs.
+func TestRoleSeederAdapter_ClaimsLandInTheSystemNamespace(t *testing.T) {
+	ctx := context.Background()
+	shared := newGuardedMemKVStore()
+	if err := (roleSeederAdapter{shared: shared}).ReconcileBuiltInRoles(ctx, "acme"); err != nil {
+		t.Fatalf("ReconcileBuiltInRoles: %v", err)
+	}
+	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+
+	system, err := kvstore.NewNamespacedKVStore(shared, "system/")
+	if err != nil {
+		t.Fatalf("NewNamespacedKVStore: %v", err)
+	}
+	index, err := tenant.NewIdentityIndex(system)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	releaser, ok := index.(tenant.IdentityReleaser)
+	if !ok {
+		t.Fatal("the identity index is not an IdentityReleaser")
+	}
+	if err := releaser.RemoveTenantClaims(ctx, "acme"); err != nil {
+		t.Fatalf("RemoveTenantClaims: %v", err)
+	}
+	assertNoIdentityKeysFor(t, shared, "acme")
+}
+
+// TestCreateTenant_SeededRolesAreReleasedByDeleteTenant runs the seeder the
+// way the node wires it, through CreateTenant, and the release through
+// DeleteTenant with the node's identity teardown wiring.
+func TestCreateTenant_SeededRolesAreReleasedByDeleteTenant(t *testing.T) {
+	ctx := context.Background()
+	shared := newGuardedMemKVStore()
+	strategy, err := seal.NewSoftwareStrategy(ctx, []byte("seeder-system-passphrase"))
+	if err != nil {
+		t.Fatalf("NewSoftwareStrategy: %v", err)
+	}
+	system, err := seal.NewStorageBarrier(discardLog(), seal.NewMemoryBackend(),
+		seal.BarrierConfig{RootKeyPath: "system/root-key"}, strategy)
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	if err := system.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize (system): %v", err)
+	}
+	reg, _, _ := sealtest.PooledRegistry(t, system)
+	svc, err := tenant.NewTenantService(seal.NewMemoryBackend(), reg, discardLog(),
+		tenant.WithRoleSeeder(roleSeederAdapter{shared: shared}))
+	if err != nil {
+		t.Fatalf("NewTenantService: %v", err)
+	}
+	resolver, err := tenant.NewStoreResolver(shared, nil, svc)
+	if err != nil {
+		t.Fatalf("NewStoreResolver: %v", err)
+	}
+	if err := wireIdentityTeardown(svc, resolver, nil); err != nil {
+		t.Fatalf("wireIdentityTeardown: %v", err)
+	}
+
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	assertBuiltInRolesIndexedInSystem(t, shared, "acme")
+
+	if err := svc.DeleteTenant(ctx, "acme"); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+	assertNoIdentityKeysFor(t, shared, "acme")
 }
 
 // ---------------------------------------------------------------------------
@@ -174,20 +316,28 @@ func (m *guardedMemKVStore) PutIfAbsent(_ context.Context, key string, value []b
 
 // CompareAndDelete implements kvstore.AtomicKVStore.
 func (m *guardedMemKVStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	// Under m.mu, as a guarded batch is: sync.Map's own CompareAndDelete
+	// compares values with ==, which a []byte cannot do.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	current, ok := m.data.Load(key)
 	if !ok || !bytes.Equal(current.([]byte), expected) {
 		return false, nil
 	}
-	return m.data.CompareAndDelete(key, current), nil
+	m.data.Delete(key)
+	return true, nil
 }
 
 // CompareAndSwap implements kvstore.AtomicKVStore.
 func (m *guardedMemKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	current, ok := m.data.Load(key)
 	if !ok || !bytes.Equal(current.([]byte), expected) {
 		return false, nil
 	}
-	return m.data.CompareAndSwap(key, current, append([]byte(nil), next...)), nil
+	m.data.Store(key, append([]byte(nil), next...))
+	return true, nil
 }
 
 // PutAllIfUnchanged implements kvstore.GuardedBatchKVStore in terms of
@@ -219,6 +369,10 @@ func (m *guardedMemKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvs
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			m.data.Delete(w.Key)
+			continue
+		}
 		m.data.Store(w.Key, append([]byte(nil), w.Value...))
 	}
 	return true, nil
