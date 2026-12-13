@@ -1043,6 +1043,19 @@ func (e *TransactionGetRangeEndError) Error() string {
 		" carries a range end it cannot read (in a transaction the range end must sort after the key; a batch get reads one key)"
 }
 
+// TransactionCompareRangeEndError is returned when a transaction compare
+// carries a range end that does not sort after its key, so it names no key
+// range. The request is refused before anything is proposed.
+type TransactionCompareRangeEndError struct {
+	Key []byte
+}
+
+// Error returns a human-readable description of the inverted compare range.
+func (e *TransactionCompareRangeEndError) Error() string {
+	return "service: transaction compare of key " + strconv.Quote(string(e.Key)) +
+		" carries a range end that does not sort after the key"
+}
+
 // ---------------------------------------------------------------------------
 // Import errors
 // ---------------------------------------------------------------------------
