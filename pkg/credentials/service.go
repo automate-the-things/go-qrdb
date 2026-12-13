@@ -150,6 +150,9 @@ type serviceTestHooks struct {
 	// bindPublished runs in BindStoreFrom after the new store and its
 	// pending move are published and before admitMu is released.
 	bindPublished func()
+	// afterReadValue runs in ReadCredential after the value is read and
+	// before the metadata is read again.
+	afterReadValue func()
 }
 
 // waiterDelivery is what submitManual hands a blocked retriever: its own
