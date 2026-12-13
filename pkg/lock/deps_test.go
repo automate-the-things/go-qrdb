@@ -50,7 +50,6 @@ func TestApplyRangeOptions_AppliesAllOptions(t *testing.T) {
 	}
 }
 
-
 func TestApplyRangeOptions_OpenEndAndMaxResultBytes(t *testing.T) {
 	ro := ApplyRangeOptions([]RangeOption{WithOpenEnd(), WithMaxResultBytes(4096)})
 	if !ro.OpenEnd {
