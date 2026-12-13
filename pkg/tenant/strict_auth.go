@@ -30,9 +30,10 @@ import (
 // so on such a node an explicit strict policy is refused where it is set: a
 // tenant created or updated with TenantIsolationPolicyStrict, the
 // cluster.IsolationPolicy verb setting a strict floor, and, at boot, a
-// persisted tenant record whose own policy is strict. The floor a FIPS-140
-// build applies at boot (lifecycle.ApplyFIPSIsolationFloor) is not a verb and
-// is not refused here.
+// persisted tenant record whose own policy is strict. A tenant that would
+// inherit a strict floor is refused at create and update, and a strict floor
+// -- set by the verb, by configuration or by a FIPS-140 build at boot -- is
+// refused while a tenant other than the system tenant would inherit it.
 
 // StrictIsolationAuthDisabledError refuses strict isolation on a node whose
 // authentication is disabled. TenantID names the tenant whose own policy is
@@ -94,11 +95,49 @@ func WithAuthenticationDisabled() TenantServiceOption {
 	return func(s *TenantService) { s.authDisabled = true }
 }
 
-// refuseStrictPolicyWithoutAuth refuses policy p for tenantID when it is
-// strict and the node runs with authentication disabled.
-func (p authPosture) refuseStrictPolicyWithoutAuth(op, tenantID string, policy TenantIsolationPolicy) error {
-	if p.authDisabled && policy == TenantIsolationPolicyStrict {
+// refuseStrictPolicyWithoutAuth refuses, on a node with authentication
+// disabled, a tenant whose EFFECTIVE policy would be strict: its own policy
+// is strict, or it inherits a strict cluster floor (read through floor). The
+// system tenant inherits no floor here, as at boot
+// (RefuseStrictTenantsWithoutAuth). A floor that cannot be read refuses too.
+func (p authPosture) refuseStrictPolicyWithoutAuth(ctx context.Context, op, tenantID string, policy TenantIsolationPolicy, floor func(context.Context) (ClusterIsolationPolicy, error)) error {
+	if !p.authDisabled {
+		return nil
+	}
+	if policy == TenantIsolationPolicyStrict {
 		return &StrictIsolationAuthDisabledError{TenantID: tenantID, Op: op}
+	}
+	if tenantid.IsSystem(tenantID) {
+		return nil
+	}
+	current, err := floor(ctx)
+	if err != nil {
+		return fmt.Errorf("tenant isolation: %s: reading the cluster isolation floor on a node with authentication disabled: %w", op, err)
+	}
+	if EffectiveIsolationPolicy(current, policy) == ClusterIsolationPolicyStrict {
+		return &StrictIsolationAuthDisabledError{TenantID: tenantID, Op: op}
+	}
+	return nil
+}
+
+// refuseStrictFloorWithoutAuth refuses, on a node with authentication
+// disabled, a strict cluster floor while the registry holds a tenant other
+// than the system tenant: that tenant would inherit the floor and be served
+// with no authorizer. Every floor write goes through it -- the
+// cluster.IsolationPolicy verb, the configured floor and the floor a
+// FIPS-140 build applies at boot.
+func (p authPosture) refuseStrictFloorWithoutAuth(ctx context.Context, next ClusterIsolationPolicy, list func(context.Context) ([]TenantInfo, error)) error {
+	if !p.authDisabled || next != ClusterIsolationPolicyStrict {
+		return nil
+	}
+	tenants, err := list(ctx)
+	if err != nil {
+		return fmt.Errorf("tenant isolation: floor: listing tenants on a node with authentication disabled: %w", err)
+	}
+	for i := range tenants {
+		if !tenantid.IsSystem(tenants[i].ID) {
+			return &StrictIsolationAuthDisabledError{TenantID: tenants[i].ID, Op: "floor"}
+		}
 	}
 	return nil
 }

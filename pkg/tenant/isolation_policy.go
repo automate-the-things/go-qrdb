@@ -295,6 +295,9 @@ func (s *TenantService) SetClusterIsolationPolicy(ctx context.Context, next Clus
 	if current == next {
 		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
 	}
+	if err := s.refuseStrictFloorWithoutAuth(ctx, next, s.floorTenants); err != nil {
+		return err
+	}
 	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
 		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
 	})
@@ -325,6 +328,9 @@ func (s *kvTenantService) SetClusterIsolationPolicy(ctx context.Context, next Cl
 	}
 	if current == next {
 		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
+	}
+	if err := s.refuseStrictFloorWithoutAuth(ctx, next, s.floorTenants); err != nil {
+		return err
 	}
 	return s.guardedFloor(ctx, s.store, next, s.floorTenants, func(ctx context.Context) error {
 		return setClusterIsolationPolicy(ctx, backend, s.isolationFloorGate, next)
