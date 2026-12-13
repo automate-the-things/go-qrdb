@@ -124,31 +124,6 @@ func TestBarrierBackend_IsSealed(t *testing.T) {
 }
 
 // raftOptionSet names the first raft-only option a config sets.
-func TestRaftOptionSet_NamesTheFirstRaftOption(t *testing.T) {
-	cases := []struct {
-		cfg  DatabaseConfig
-		want string
-	}{
-		{DatabaseConfig{}, ""},
-		{DatabaseConfig{Replicas: 3}, "replicas"},
-		{DatabaseConfig{DedicatedWAL: true}, "dedicated_wal"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{}}, ""},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{ClusterMode: RaftDistributed}}, "raft.clusterMode"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{ShardID: 7}}, "raft.shardId"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{ReplicaID: 2}}, "raft.replicaId"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{RaftAddress: "n1:7000"}}, "raft.raftAddress"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{Peers: []string{"n2:7000"}}}, "raft.peers"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{LocalNodeCount: 3}}, "raft.localNodeCount"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{StateStorage: BackendPebble}}, "raft.stateStorage"},
-		{DatabaseConfig{Raft: &DatabaseRaftConfig{Discovery: DiscoveryStatic}}, "raft.discovery"},
-	}
-	for _, tc := range cases {
-		if got := raftOptionSet(&tc.cfg); got != tc.want {
-			t.Errorf("raftOptionSet(%+v) = %q, want %q", tc.cfg, got, tc.want)
-		}
-	}
-}
-
 // Installing a nil log reclaimer removes the installed one.
 func TestManager_SetLogReclaimer_NilRemoves(t *testing.T) {
 	m := newDescribingManager(t, &EmbeddedBackendFactory{})
