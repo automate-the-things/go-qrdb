@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
@@ -843,6 +844,774 @@ func TestTenantDatabaseSnapshot_Codec(t *testing.T) {
 		var snapErr *TenantDatabaseSnapshotError
 		if _, _, err := decodeTenantDatabaseSnapshot(b); !errors.As(err, &snapErr) {
 			t.Fatalf("%s: err = %v, want *TenantDatabaseSnapshotError", name, err)
+		}
+	}
+}
+
+// TestTenantTransferStore_RefusesRemoteDatabase refuses, at export, a
+// database that proxies to a remote server: the bundle carries no
+// connection, so the destination could not create it.
+func TestTenantTransferStore_RefusesRemoteDatabase(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTransferManager(t)
+	if _, err := mgr.Create(database.DatabaseConfig{
+		TenantID: "acme", Name: "proxied", Backend: database.BackendMemory, Mode: database.ModeRemote,
+		Connection: &database.DatabaseConnectionConfig{Transport: "grpc", Address: "db.example:7443"},
+	}); err != nil {
+		t.Fatalf("create remote database: %v", err)
+	}
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr))
+	exporter := newTenantExportService(t)
+	SetTenantTransferStore(exporter, store, store)
+
+	_, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE5)})
+	var remote *TenantDatabaseRemoteError
+	if !errors.As(err, &remote) || remote.TenantID != "acme" || remote.Database != "proxied" {
+		t.Fatalf("ExportTenantBundle = %v, want a TenantDatabaseRemoteError for acme/proxied", err)
+	}
+}
+
+// dedicatedWALSnapshot exports acme/orders, created with a dedicated WAL.
+func dedicatedWALSnapshot(t *testing.T) []byte {
+	t.Helper()
+	mgr := newTransferManager(t)
+	if _, err := mgr.Create(database.DatabaseConfig{TenantID: "acme", Name: "orders", Backend: database.BackendMemory, DedicatedWAL: true}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationRaft})
+	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr))
+	snap, err := store.SnapshotTenantDatabase(context.Background(), "acme", "orders")
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+	cfg, _, err := decodeTenantDatabaseSnapshot(snap)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !cfg.DedicatedWAL {
+		t.Fatal("the snapshot dropped the database's dedicated WAL")
+	}
+	return snap
+}
+
+// clearingProvisioner creates a database but reports it without the
+// dedicated WAL asked for, as a destination that cannot place one does.
+type clearingProvisioner struct{ recordingProvisioner }
+
+func (p *clearingProvisioner) CreateForTenant(ctx context.Context, cfg database.DatabaseConfig) (*database.DatabaseInfo, error) {
+	if _, err := p.recordingProvisioner.CreateForTenant(ctx, cfg); err != nil {
+		return nil, err
+	}
+	return &database.DatabaseInfo{Name: cfg.Name, DedicatedWAL: false}, nil
+}
+
+// TestTenantTransferStore_DedicatedWAL carries a database's dedicated WAL
+// through the snapshot, restores it on a destination that honours it, and
+// refuses one that cannot: a tenant off the raft rung, or a provisioner
+// that clears the flag (whose database is dropped again).
+func TestTenantTransferStore_DedicatedWAL(t *testing.T) {
+	ctx := context.Background()
+	snap := dedicatedWALSnapshot(t)
+
+	t.Run("raft destination", func(t *testing.T) {
+		mgr := newTransferManager(t)
+		tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationRaft})
+		store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr))
+		if err := store.RestoreTenantDatabase(ctx, "acme", "orders", snap); err != nil {
+			t.Fatalf("RestoreTenantDatabase: %v", err)
+		}
+		db, err := mgr.GetOwned("orders", "acme")
+		if err != nil || !db.Config().DedicatedWAL {
+			t.Fatalf("restored database = %v (%v), want a dedicated WAL", db, err)
+		}
+	})
+
+	t.Run("barrier destination", func(t *testing.T) {
+		mgr := newTransferManager(t)
+		tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationBarrier})
+		store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr))
+		err := store.RestoreTenantDatabase(ctx, "acme", "orders", snap)
+		var wal *TenantDatabaseDedicatedWALError
+		if !errors.As(err, &wal) || wal.Database != "orders" {
+			t.Fatalf("RestoreTenantDatabase = %v, want a TenantDatabaseDedicatedWALError", err)
+		}
+		if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+			t.Fatalf("a refused restore created %v", names)
+		}
+	})
+
+	t.Run("flag cleared", func(t *testing.T) {
+		mgr := newTransferManager(t)
+		tenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", IsolationType: tenant.IsolationRaft})
+		prov := &clearingProvisioner{recordingProvisioner{mgr: mgr}}
+		store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr),
+			WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return prov }))
+		err := store.RestoreTenantDatabase(ctx, "acme", "orders", snap)
+		var wal *TenantDatabaseDedicatedWALError
+		if !errors.As(err, &wal) {
+			t.Fatalf("RestoreTenantDatabase = %v, want a TenantDatabaseDedicatedWALError", err)
+		}
+		if len(prov.dropped) != 1 || prov.dropped[0] != "orders" {
+			t.Fatalf("dropped = %v, want the database without its dedicated WAL dropped", prov.dropped)
+		}
+	})
+}
+
+// exportAcmeViews exports tenant acme from a store over srcViews, whose
+// catalog holds the databases named in catalogued.
+func exportAcmeViews(t *testing.T, srcViews TenantDatabaseViews, catalogued ...string) (*TenantExportResult, error) {
+	t.Helper()
+	srcMgr := newTransferManager(t)
+	for _, name := range catalogued {
+		seedTransferDatabase(t, srcMgr, "acme", name, nil)
+	}
+	exporter := newTenantExportService(t)
+	srcStore := NewTenantTransferStore(srcMgr, newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix}))
+	SetTenantTransferStore(exporter, srcStore, srcStore)
+	SetTenantTransferViews(exporter, srcViews)
+	return exporter.ExportTenantBundle(context.Background(), ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE4)})
+}
+
+// TestTenantTransferStore_DefaultDatabaseRoundTrip proves the tenant's
+// default database, which a client writes by naming no database and which
+// has no catalog record, is exported and imported with the catalogued
+// ones, and that the import creates no catalog record for it.
+func TestTenantTransferStore_DefaultDatabaseRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	srcViews := newFakeDatabaseViews()
+	defaults := map[string]string{"settings/theme": "dark", "k": "v"}
+	orders := map[string]string{"o/1": "widget"}
+	putThroughView(t, srcViews, "acme", "", defaults)
+	putThroughView(t, srcViews, "acme", "orders", orders)
+	exported, err := exportAcmeViews(t, srcViews, "orders")
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+	if got := exported.Databases; len(got) != 2 || got[0] != "orders" || got[1] != tenant.DefaultDatabase {
+		t.Fatalf("exported databases = %v, want [orders %s]", got, tenant.DefaultDatabase)
+	}
+
+	dstViews := newFakeDatabaseViews()
+	dstMgr := newTransferManager(t)
+	dstTenants := undoingTransferTenants{newFakeTransferTenants()}
+	importer := newTenantExportService(t)
+	provisioned := &recordingProvisioner{mgr: dstMgr}
+	dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants),
+		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
+	dstStore.SetDatabaseViews(dstViews)
+	SetTenantTransferStore(importer, dstStore, dstStore)
+	if _, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationPrefix, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}}); err != nil {
+		t.Fatalf("ImportTenantBundle: %v", err)
+	}
+	if got := readThroughView(t, dstViews, "acme", ""); !equalStringMaps(got, defaults) {
+		t.Fatalf("default database = %v, want %v", got, defaults)
+	}
+	if got := readThroughView(t, dstViews, "acme", "orders"); !equalStringMaps(got, orders) {
+		t.Fatalf("orders = %v, want %v", got, orders)
+	}
+	if got := provisioned.created; len(got) != 1 || got[0] != "orders" {
+		t.Fatalf("databases created = %v, want [orders]", got)
+	}
+}
+
+// TestTenantTransferStore_EmptyDefaultDatabaseNotExported proves a tenant
+// that never wrote its default database exports only its catalogued ones.
+func TestTenantTransferStore_EmptyDefaultDatabaseNotExported(t *testing.T) {
+	srcViews := newFakeDatabaseViews()
+	putThroughView(t, srcViews, "acme", "orders", map[string]string{"o/1": "widget"})
+	exported, err := exportAcmeViews(t, srcViews, "orders")
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+	if got := exported.Databases; len(got) != 1 || got[0] != "orders" {
+		t.Fatalf("exported databases = %v, want [orders]", got)
+	}
+}
+
+// TestTenantTransferStore_DefaultDatabaseRefusedOnRaft proves a bundle
+// carrying the tenant's default database is refused on the raft rung,
+// where every database is its own shard and none is placed under the
+// default's empty name, and that the refusal leaves no tenant behind.
+func TestTenantTransferStore_DefaultDatabaseRefusedOnRaft(t *testing.T) {
+	ctx := context.Background()
+	srcViews := newFakeDatabaseViews()
+	putThroughView(t, srcViews, "acme", "", map[string]string{"k": "v"})
+	putThroughView(t, srcViews, "acme", "orders", map[string]string{"o/1": "widget"})
+	exported, err := exportAcmeViews(t, srcViews, "orders")
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+
+	dstViews := newFakeDatabaseViews()
+	dstViews.raft["acme"] = true
+	dstMgr := newTransferManager(t)
+	dstTenants := undoingTransferTenants{newFakeTransferTenants()}
+	importer := newTenantExportService(t)
+	provisioned := &recordingProvisioner{mgr: dstMgr}
+	dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants),
+		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
+	dstStore.SetDatabaseViews(dstViews)
+	SetTenantTransferStore(importer, dstStore, dstStore)
+	_, err = importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationRaft, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", BarrierAutoUnseal: true}})
+	var refused *TenantDatabaseDefaultUnsupportedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("ImportTenantBundle err = %v, want *TenantDatabaseDefaultUnsupportedError", err)
+	}
+	if _, err := dstTenants.GetTenant(ctx, "acme"); err == nil {
+		t.Fatal("the refused import left tenant acme behind")
+	}
+	if names, _ := dstMgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("the refused import left databases %v behind", names)
+	}
+}
+
+// engineContentViews adds index and time-series engines to the fake
+// views, holding the named indexes and metrics for every database.
+type engineContentViews struct {
+	*fakeDatabaseViews
+	indexes []string
+	metrics []string
+}
+
+func (v engineContentViews) IndexService(string, string) (IndexServicer, error) {
+	return listedIndexes{names: v.indexes}, nil
+}
+
+func (v engineContentViews) TimeSeriesService(string, string) (TimeSeriesServicer, error) {
+	if v.metrics == nil {
+		return nil, &CapabilityUnsupportedError{Message: "timeseries: not implemented on this server"}
+	}
+	return listedMetrics{names: v.metrics}, nil
+}
+
+type listedIndexes struct {
+	IndexServicer
+	names []string
+}
+
+func (l listedIndexes) ListIndexes(context.Context) ([]string, error) { return l.names, nil }
+
+type listedMetrics struct {
+	TimeSeriesServicer
+	names []string
+}
+
+func (l listedMetrics) ListMetricsWithConsistency(context.Context, string, int, consistency.ReadOptions) ([]string, error) {
+	return l.names, nil
+}
+
+// TestTenantTransferStore_RefusesEngineContent proves a database holding
+// secondary indexes or time-series points, which live outside the
+// namespace a snapshot reads, is refused with a typed error before any
+// bundle is made, and that engines holding nothing, or not served, let
+// the export through.
+func TestTenantTransferStore_RefusesEngineContent(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		indexes, metrics []string
+		refused          string
+	}{
+		{name: "index", indexes: []string{"by_email"}, refused: "secondary indexes"},
+		{name: "time series", metrics: []string{"cpu"}, refused: "time-series points"},
+		{name: "empty engines", metrics: []string{}},
+		{name: "no time series engine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			views := newFakeDatabaseViews()
+			putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
+			res, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, indexes: tc.indexes, metrics: tc.metrics}, "orders")
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("ExportTenantBundle: %v", err)
+				}
+				return
+			}
+			var refused *TenantDatabaseEngineContentError
+			if !errors.As(err, &refused) || refused.Content != tc.refused || refused.Database != "orders" {
+				t.Fatalf("ExportTenantBundle = %v, want *TenantDatabaseEngineContentError for %s", err, tc.refused)
+			}
+			if res != nil {
+				t.Fatal("a refused export returned a bundle")
+			}
+		})
+	}
+}
+
+// importAdminRequest names an imported tenant's first admin by a fresh CSR.
+func importAdminRequest(t *testing.T) *OnboardTenantRequest {
+	t.Helper()
+	_, csrPEM, err := certtest.NewCSR("imported-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &OnboardTenantRequest{AdminUsername: "admin", AdminCSRPEM: csrPEM}
+}
+
+var errInjectedCreate = errors.New("injected database create failure")
+
+// failOnceProvisioner creates through the manager, records the importing
+// tenant's status at each create, and fails the first create of failOn.
+type failOnceProvisioner struct {
+	recordingProvisioner
+	tenants  TenantTransferTenants
+	failOn   string
+	failed   bool
+	statuses []tenant.Status
+}
+
+func (p *failOnceProvisioner) CreateForTenant(ctx context.Context, cfg database.DatabaseConfig) (*database.DatabaseInfo, error) {
+	if info, err := p.tenants.GetTenant(ctx, "acme"); err == nil {
+		p.statuses = append(p.statuses, info.Status)
+	}
+	if cfg.Name == p.failOn && !p.failed {
+		p.failed = true
+		return nil, errInjectedCreate
+	}
+	return p.recordingProvisioner.CreateForTenant(ctx, cfg)
+}
+
+// TestTenantTransferStore_FailedImportRetries fails an import's second
+// database restore: the tenant stayed provisioning while its databases
+// were written, the rollback drops only the database the import created
+// and undoes the tenant create, and the same bundle then imports.
+func TestTenantTransferStore_FailedImportRetries(t *testing.T) {
+	ctx := context.Background()
+	deps := newOnboardingDeps(t)
+	bundle, _, _ := importTransferFixture(t, deps)
+
+	dstMgr := newTransferManager(t)
+	prov := &failOnceProvisioner{recordingProvisioner: recordingProvisioner{mgr: dstMgr}, tenants: deps.Tenants, failOn: "users"}
+	onboarding := NewTenantOnboardingService(deps)
+	importer := newTenantExportService(t)
+	dstStore := NewTenantTransferStore(dstMgr, deps.Tenants, withBackendViews(dstMgr),
+		WithTenantImportOnboarding(func() TenantOnboardingServicer { return onboarding }),
+		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return prov }))
+	SetTenantTransferStore(importer, dstStore, dstStore)
+	opts := ImportTenantOptions{Bundle: bundle, Isolation: tenant.IsolationPrefix, FirstAdmin: importAdminRequest(t)}
+
+	_, err := importer.ImportTenantBundle(ctx, opts)
+	if !errors.Is(err, errInjectedCreate) {
+		t.Fatalf("ImportTenantBundle = %v, want the injected create failure", err)
+	}
+	var importErr *TenantImportError
+	if !errors.As(err, &importErr) || importErr.Database != "users" {
+		t.Fatalf("ImportTenantBundle = %v, want a TenantImportError naming users", err)
+	}
+	for i, st := range prov.statuses {
+		if st != tenant.StatusProvisioning {
+			t.Fatalf("restore %d saw the tenant %q, want it provisioning until every restore commits", i, st)
+		}
+	}
+	if len(prov.statuses) != 2 {
+		t.Fatalf("restores seen = %d, want 2", len(prov.statuses))
+	}
+	if len(prov.dropped) != 1 || prov.dropped[0] != "orders" {
+		t.Fatalf("dropped = %v, want only the database the import created", prov.dropped)
+	}
+	if _, err := deps.Tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("tenant left behind (err=%v)", err)
+	}
+	if names, _ := dstMgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("databases left behind: %v", names)
+	}
+
+	opts.FirstAdmin = importAdminRequest(t)
+	imported, err := importer.ImportTenantBundle(ctx, opts)
+	if err != nil {
+		t.Fatalf("second ImportTenantBundle: %v", err)
+	}
+	if imported.TenantID != "acme" {
+		t.Fatalf("imported = %+v", imported)
+	}
+	info, err := deps.Tenants.GetTenant(ctx, "acme")
+	if err != nil || info.Status != tenant.StatusActive {
+		t.Fatalf("imported tenant = %+v (%v), want active", info, err)
+	}
+	names, _ := dstMgr.TenantDatabases(ctx, "acme")
+	sort.Strings(names)
+	if len(names) != 2 || names[0] != "orders" || names[1] != "users" {
+		t.Fatalf("imported databases = %v, want [orders users]", names)
+	}
+	if got := readTransferDatabase(t, dstMgr, "acme", "users"); got["u/alice"] != "admin" {
+		t.Fatalf("users = %v, want the bundle's pair", got)
+	}
+}
+
+// TestTenantTransferStore_ImportRefusesWithoutUndo refuses an import, before
+// any tenant is created, on a tenant service that cannot undo a create: a
+// rollback would otherwise have to delete the tenant, which retires its ID.
+func TestTenantTransferStore_ImportRefusesWithoutUndo(t *testing.T) {
+	ctx := context.Background()
+	srcMgr := newTransferManager(t)
+	seedTransferDatabase(t, srcMgr, "acme", "orders", map[string]string{"o/1": "widget"})
+	srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	exporter := newTenantExportService(t)
+	srcStore := NewTenantTransferStore(srcMgr, srcTenants, withBackendViews(srcMgr))
+	SetTenantTransferStore(exporter, srcStore, srcStore)
+	exported, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE6)})
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+
+	dstMgr := newTransferManager(t)
+	dstTenants := newFakeTransferTenants()
+	onboarded := false
+	importer := newTenantExportService(t)
+	dstStore := NewTenantTransferStore(dstMgr, dstTenants, withBackendViews(dstMgr),
+		WithTenantImportOnboarding(func() TenantOnboardingServicer {
+			return onboardingFunc(func(context.Context, *OnboardTenantRequest) (*OnboardTenantResult, error) {
+				onboarded = true
+				return nil, errors.New("onboarding must not run")
+			})
+		}))
+	SetTenantTransferStore(importer, dstStore, dstStore)
+	_, err = importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationPrefix, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}})
+	var undo *TenantImportUndoUnavailableError
+	if !errors.As(err, &undo) {
+		t.Fatalf("ImportTenantBundle = %v, want a TenantImportUndoUnavailableError", err)
+	}
+	if onboarded || len(dstTenants.deleted) != 0 {
+		t.Fatalf("onboarded=%t deleted=%v, want nothing created and nothing deleted", onboarded, dstTenants.deleted)
+	}
+}
+
+// TestTenantTransferStore_RefusesSelfManagedDedicatedImport refuses, before
+// any tenant is created, an import onto a dedicated rung whose barrier
+// would be self-managed: that barrier is created sealed and uninitialised,
+// so nothing could be restored into it until its admin initialises it. The
+// refusal names the staged import such a tenant needs.
+func TestTenantTransferStore_RefusesSelfManagedDedicatedImport(t *testing.T) {
+	ctx := context.Background()
+	srcMgr := newTransferManager(t)
+	seedTransferDatabase(t, srcMgr, "acme", "orders", map[string]string{"o/1": "widget"})
+	srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	exporter := newTenantExportService(t)
+	srcStore := NewTenantTransferStore(srcMgr, srcTenants, withBackendViews(srcMgr))
+	SetTenantTransferStore(exporter, srcStore, srcStore)
+	exported, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE7)})
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+
+	for _, iso := range []tenant.IsolationType{tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft} {
+		t.Run(string(iso), func(t *testing.T) {
+			dstMgr := newTransferManager(t)
+			dstTenants := undoingTransferTenants{newFakeTransferTenants()}
+			onboarded := 0
+			importer := newTenantExportService(t)
+			base := fakeTransferOnboarding(dstTenants)
+			dstStore := NewTenantTransferStore(dstMgr, dstTenants, withBackendViews(dstMgr), base)
+			inner := dstStore.onboarding
+			dstStore.onboarding = func() TenantOnboardingServicer {
+				return onboardingFunc(func(ctx context.Context, req *OnboardTenantRequest) (*OnboardTenantResult, error) {
+					onboarded++
+					return inner().OnboardTenant(ctx, req)
+				})
+			}
+			SetTenantTransferStore(importer, dstStore, dstStore)
+
+			_, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: iso,
+				FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}})
+			var selfManaged *TenantImportSelfManagedBarrierError
+			if !errors.As(err, &selfManaged) || selfManaged.TenantID != "acme" || selfManaged.Isolation != iso {
+				t.Fatalf("ImportTenantBundle = %v, want a TenantImportSelfManagedBarrierError for %s", err, iso)
+			}
+			if !strings.Contains(err.Error(), "staged import") {
+				t.Fatalf("refusal %q does not name the staged import", err)
+			}
+			if onboarded != 0 {
+				t.Fatalf("onboarding ran %d times, want the refusal before any create", onboarded)
+			}
+			if _, err := dstTenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+				t.Fatalf("tenant created (err=%v)", err)
+			}
+
+			// With a system-managed barrier the same bundle imports.
+			if _, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: iso,
+				FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", BarrierAutoUnseal: true}}); err != nil {
+				t.Fatalf("auto-unseal ImportTenantBundle: %v", err)
+			}
+			if onboarded != 1 {
+				t.Fatalf("onboarding ran %d times, want 1", onboarded)
+			}
+		})
+	}
+}
+
+// backendViews is a TenantDatabaseViews over each database's own backend
+// in a manager, for the store tests that seed and read the backend.
+type backendViews struct {
+	mgr *database.Manager
+}
+
+// MVCCService refuses as a node whose state machine is not MVCC does
+// (--sm pebble): the store reads and writes through the KV view instead.
+func (v backendViews) MVCCService(string, string) (MVCCKVServicer, error) {
+	return nil, &MVCCBackendRequiredError{}
+}
+
+func (v backendViews) LeaseService(string, string) (LeaseServicer, error) {
+	return nil, &MVCCBackendRequiredError{}
+}
+
+func (v backendViews) KVService(tenantID, db string) (KVServicer, error) {
+	if db == "" {
+		// The tenant's default database: never written in these tests.
+		return &backendView{db: nil}, nil
+	}
+	d, err := v.mgr.GetOwned(db, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &backendView{db: d}, nil
+}
+
+// withBackendViews installs backendViews over mgr on the store.
+func withBackendViews(mgr *database.Manager) TenantTransferStoreOption {
+	return func(s *TenantTransferStore) { s.SetDatabaseViews(backendViews{mgr: mgr}) }
+}
+
+type backendView struct {
+	MVCCKVServicer
+	db *database.Database
+}
+
+func (b *backendView) Put(ctx context.Context, key string, value []byte) error {
+	return b.db.Backend().Put(ctx, []byte(key), value)
+}
+
+func (b *backendView) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := b.db.Backend().Get(ctx, []byte(key))
+	if err != nil || v == nil {
+		return nil, &KeyNotFoundError{Key: key}
+	}
+	return v, nil
+}
+
+func (b *backendView) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	if b.db == nil {
+		return nil, nil
+	}
+	kvs, err := b.db.Backend().Range(ctx, []byte{}, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, kv := range kvs {
+		if strings.HasPrefix(string(kv.Key), prefix) {
+			keys = append(keys, string(kv.Key))
+		}
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+func TestTenantTransferStore_RefusesWithoutViews(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTransferManager(t)
+	seedTransferDatabase(t, mgr, "acme", "orders", map[string]string{"k": "v"})
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix}))
+	var refused *TenantTransferViewsNotInstalledError
+	if _, err := store.SnapshotTenantDatabase(ctx, "acme", "orders"); !errors.As(err, &refused) {
+		t.Fatalf("SnapshotTenantDatabase err = %v, want *TenantTransferViewsNotInstalledError", err)
+	}
+	empty, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RestoreTenantDatabase(ctx, "acme", "fresh", empty); !errors.As(err, &refused) {
+		t.Fatalf("RestoreTenantDatabase err = %v, want *TenantTransferViewsNotInstalledError", err)
+	}
+	if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 1 {
+		t.Fatalf("a refused restore created a database: %v", names)
+	}
+}
+
+// vanishingView lists a key its Get then reports missing: a delete
+// between the listing and the read.
+type vanishingView struct{ backendView }
+
+func (v *vanishingView) ListAll(context.Context, string) ([]string, error) {
+	return []string{"a", "gone"}, nil
+}
+
+func (v *vanishingView) Get(_ context.Context, key string) ([]byte, error) {
+	if key == "gone" {
+		return nil, &KeyNotFoundError{Key: key}
+	}
+	return []byte("1"), nil
+}
+
+type vanishingViews struct{}
+
+func (vanishingViews) MVCCService(string, string) (MVCCKVServicer, error) {
+	return nil, &MVCCBackendRequiredError{}
+}
+
+func (vanishingViews) LeaseService(string, string) (LeaseServicer, error) {
+	return nil, &MVCCBackendRequiredError{}
+}
+
+func (vanishingViews) KVService(string, string) (KVServicer, error) {
+	return &vanishingView{}, nil
+}
+
+func TestTenantTransferStore_KeyDeletedDuringSnapshotIsAnError(t *testing.T) {
+	mgr := newTransferManager(t)
+	seedTransferDatabase(t, mgr, "acme", "orders", nil)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants())
+	store.SetDatabaseViews(vanishingViews{})
+	_, err := store.SnapshotTenantDatabase(context.Background(), "acme", "orders")
+	var changed *TenantDatabaseChangedError
+	if !errors.As(err, &changed) {
+		t.Fatalf("err = %v, want *TenantDatabaseChangedError", err)
+	}
+}
+
+// snapshotThroughFake reads acme/orders from views after seed puts its
+// pairs through the database's view.
+func snapshotThroughFake(t *testing.T, views *fakeDatabaseViews, seed func(view *fakeDatabaseView)) ([]byte, error) {
+	t.Helper()
+	mgr := newTransferManager(t)
+	seedTransferDatabase(t, mgr, "acme", "orders", nil)
+	store := NewTenantTransferStore(mgr, newFakeTransferTenants())
+	store.SetDatabaseViews(views)
+	seed(views.view("acme", "orders"))
+	return store.SnapshotTenantDatabase(context.Background(), "acme", "orders")
+}
+
+// TestTenantTransferStore_SnapshotIsOnePointInTime updates two keys
+// together while the snapshot is being read: the snapshot holds both old
+// values, never one old and one new.
+func TestTenantTransferStore_SnapshotIsOnePointInTime(t *testing.T) {
+	ctx := context.Background()
+	views := newFakeDatabaseViews()
+	data, err := snapshotThroughFake(t, views, func(view *fakeDatabaseView) {
+		for _, k := range []string{"a", "b"} {
+			if err := view.Put(ctx, k, []byte("old")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		views.onRevision = func() {
+			for _, k := range []string{"a", "b"} {
+				if err := view.Put(ctx, k, []byte("new")); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	})
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+	_, pairs, err := decodeTenantDatabaseSnapshot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pairs) != 2 || string(pairs[0].Value) != "old" || string(pairs[1].Value) != "old" {
+		t.Fatalf("snapshot = %+v, want both keys at their old value", pairs)
+	}
+}
+
+// TestTenantTransferStore_SnapshotOfCompactedRevisionFails fails the
+// export when its pinned revision is compacted under the read.
+func TestTenantTransferStore_SnapshotOfCompactedRevisionFails(t *testing.T) {
+	views := newFakeDatabaseViews()
+	_, err := snapshotThroughFake(t, views, func(view *fakeDatabaseView) {
+		if err := view.Put(context.Background(), "a", []byte("1")); err != nil {
+			t.Fatal(err)
+		}
+		views.onRevision = func() {
+			views.mu.Lock()
+			views.compacted = views.rev + 1
+			views.mu.Unlock()
+		}
+	})
+	var compacted *RevisionCompactedError
+	if !errors.As(err, &compacted) {
+		t.Fatalf("err = %v, want *RevisionCompactedError", err)
+	}
+}
+
+// TestTenantTransferStore_ImportedLeasedKeyExpires exports a key attached
+// to a lease and imports it: the imported key is attached to a lease with
+// the TTL it had left, and is gone once that lease expires. A key with
+// no lease is still there.
+func TestTenantTransferStore_ImportedLeasedKeyExpires(t *testing.T) {
+	ctx := context.Background()
+	src := newFakeDatabaseViews()
+	data, err := snapshotThroughFake(t, src, func(view *fakeDatabaseView) {
+		l, err := fakeLeases{views: src}.Grant(ctx, 45)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := view.PutWithLease(ctx, "session", []byte("s"), l.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Put(ctx, "durable", []byte("d")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+
+	dst := newFakeDatabaseViews()
+	dstMgr := newTransferManager(t)
+	tenants := undoingTransferTenants{newFakeTransferTenants()}
+	store := NewTenantTransferStore(dstMgr, tenants, fakeTransferOnboarding(tenants))
+	store.SetDatabaseViews(dst)
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
+		t.Fatalf("CreateImportedTenant: %v", err)
+	}
+	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	view := dst.view("acme", "orders")
+	kvs, _, _, err := view.Range(ctx, []byte("session"), nil)
+	if err != nil || len(kvs) != 1 || kvs[0].LeaseID == 0 {
+		t.Fatalf("imported leased key = %+v, %v; want one key attached to a lease", kvs, err)
+	}
+	if l, err := (fakeLeases{views: dst}).TimeToLive(ctx, kvs[0].LeaseID); err != nil || l.RemainingTTL != 45 {
+		t.Fatalf("imported lease = %+v, %v; want 45s remaining", l, err)
+	}
+	dst.expire(kvs[0].LeaseID)
+	if _, err := view.Get(ctx, "session"); err == nil {
+		t.Fatal("the imported leased key outlived its lease")
+	}
+	if v, err := view.Get(ctx, "durable"); err != nil || string(v) != "d" {
+		t.Fatalf("unleased key = %q, %v", v, err)
+	}
+}
+
+// TestTenantTransferStore_KVOnlyViewRoundTrip exports and imports through
+// a node whose state machine is not MVCC (--sm pebble): the store reads
+// and writes through the KV view.
+func TestTenantTransferStore_KVOnlyViewRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	srcMgr := newTransferManager(t)
+	seedTransferDatabase(t, srcMgr, "acme", "orders", map[string]string{"k1": "v1", "k2": "v2"})
+	src := NewTenantTransferStore(srcMgr, newFakeTransferTenants(), withBackendViews(srcMgr))
+	data, err := src.SnapshotTenantDatabase(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("SnapshotTenantDatabase: %v", err)
+	}
+	dstMgr := newTransferManager(t)
+	tenants := undoingTransferTenants{newFakeTransferTenants()}
+	dst := NewTenantTransferStore(dstMgr, tenants, withBackendViews(dstMgr), fakeTransferOnboarding(tenants))
+	if _, err := dst.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}, nil); err != nil {
+		t.Fatalf("CreateImportedTenant: %v", err)
+	}
+	if err := dst.RestoreTenantDatabase(ctx, "acme", "orders", data); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	d, err := dstMgr.GetOwned("orders", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"k1": "v1", "k2": "v2"} {
+		if v, err := d.Backend().Get(ctx, []byte(k)); err != nil || string(v) != want {
+			t.Fatalf("%s = %q, %v; want %q", k, v, err, want)
 		}
 	}
 }
