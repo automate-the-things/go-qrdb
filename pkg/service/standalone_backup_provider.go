@@ -2339,9 +2339,6 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	if len(opts.TargetShards) > 0 {
 		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
 	}
-	if opts.Online && len(opts.Tenants) == 0 && len(opts.Databases) == 0 {
-		return nil, &BackupFullRestoreOnlineError{BackupID: opts.BackupID}
-	}
 	entry, err := s.loadEntry(ctx, opts.BackupID)
 	if err != nil {
 		return nil, err
@@ -2372,6 +2369,11 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	}
 
 	full := len(opts.Tenants) == 0 && len(opts.Databases) == 0
+	if full && opts.Online {
+		// The run mode is checked first: no selection makes a backup of
+		// the other mode restorable here, so that refusal names the cause.
+		return nil, &BackupFullRestoreOnlineError{BackupID: opts.BackupID}
+	}
 	if full && !manifest.WholeNode {
 		// A full restore (the boot path's) recovers the node: a backup of
 		// selected tenants or databases cannot serve it.
