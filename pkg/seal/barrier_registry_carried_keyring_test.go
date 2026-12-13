@@ -2,6 +2,7 @@ package seal
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -138,5 +139,24 @@ func TestRestoreVolumeTenants_NoPostureNoCarriedKeyringStaysSelfManaged(t *testi
 	}
 	if autoUnseal, found, err := reg.loadTenantBarrierPosture(ctx, tenantID); err != nil || !found || autoUnseal {
 		t.Fatalf("restored posture = auto %v found %v err %v, want self-managed", autoUnseal, found, err)
+	}
+}
+
+// A carried keyring that does not install fails the boot restore and stays
+// carried, rather than leaving the tenant behind a stale record its
+// recovery holders cannot open while the restore reports success.
+func TestRestoreVolumeTenants_CarriedKeyringInstallFailureIsReturned(t *testing.T) {
+	ctx := context.Background()
+	const tenantID = "vol-badkeyring"
+
+	reg, _ := wipedNodeRegistry(t, tenantID)
+	reg.SetCarriedRecoveryKeyrings(map[string][]byte{tenantID: []byte("not a keyring")})
+	err := reg.RestoreVolumeTenants(ctx)
+	var installErr *CarriedKeyringInstallError
+	if !errors.As(err, &installErr) || installErr.TenantID != tenantID {
+		t.Fatalf("RestoreVolumeTenants = %v; want a CarriedKeyringInstallError for %s", err, tenantID)
+	}
+	if !reg.hasCarriedKeyring(tenantID) {
+		t.Fatal("the keyring was consumed by a failed install")
 	}
 }

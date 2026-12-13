@@ -199,20 +199,13 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 	}
 	// The backup's carried tenant recovery keyrings (plan 1777 F18, part
 	// 3), read from its authenticated manifest once the shard decrypted
-	// (so a wrong key is reported as the decrypt failure it is); the tenant
-	// barrier registry installs them over the pool's stale records once it
-	// exists.
+	// (so a wrong key is reported as the decrypt failure it is). They are
+	// handed to the boot only once this backup's shard import succeeded
+	// (below); the tenant barrier registry installs them over the pool's
+	// stale records once it exists.
 	carried, err := bs.CarriedTenantKeyrings(ctx, f.restoreBackupID, f.restoreDecryptionKeyRef)
 	if err != nil {
 		return &RestoreBackupError{Phase: "read-tenant-keyrings", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
-	}
-	for _, k := range carried {
-		if k.AutoUnseal && len(k.Keyring) > 0 {
-			if f.carriedKeyrings == nil {
-				f.carriedKeyrings = make(map[string][]byte, len(carried))
-			}
-			f.carriedKeyrings[k.TenantID] = k.Keyring
-		}
 	}
 
 	slog.Info("offline restore: bootstrapping shard before import", "backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
@@ -225,12 +218,23 @@ func restoreShardFromBackup(ctx context.Context, f *startFlags, host *quicraft.H
 
 	slog.Info("offline restore: importing backup artifact", "backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID, "bytes", len(data))
 	if err := provider.RestoreShard(ctx, shardCfg.ShardID, data); err != nil {
-		if errors.Is(err, logdb.ErrSnapshotOutOfDate) {
-			slog.Warn("offline restore: backup does not advance the shard's already-recorded snapshot; "+
-				"treating as already applied and starting from the existing state",
-				"backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
-		} else {
+		if !errors.Is(err, logdb.ErrSnapshotOutOfDate) {
 			return &RestoreBackupError{Phase: "import", BackupID: f.restoreBackupID, ShardID: shardCfg.ShardID, Err: err}
+		}
+		// The shard keeps its newer state, so the backup's older recovery
+		// keyrings are not offered to the tenant barrier registry: only the
+		// import that took this backup's data hands its keyrings over.
+		slog.Warn("offline restore: backup does not advance the shard's already-recorded snapshot; "+
+			"treating as already applied and starting from the existing state without its carried keyrings",
+			"backup_id", f.restoreBackupID, "shard_id", shardCfg.ShardID)
+	} else {
+		for _, k := range carried {
+			if k.AutoUnseal && len(k.Keyring) > 0 {
+				if f.carriedKeyrings == nil {
+					f.carriedKeyrings = make(map[string][]byte, len(carried))
+				}
+				f.carriedKeyrings[k.TenantID] = k.Keyring
+			}
 		}
 	}
 
