@@ -16,6 +16,9 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
+	"sort"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -67,19 +70,235 @@ type roleSeederAdapter struct {
 // as ONE guarded batch, as firstboot's own stores do, closes that window
 // here too, so every caller that can seed a tenant's built-in roles agrees
 // on the SAME atomicity guarantee.
+//
+// The role records live in the tenant's namespace, but the identity claims
+// and their per-tenant entries live in the system tenant's, where every
+// other claim lives and where DeleteTenant's RemoveTenantClaims lists them
+// (Codex round 4 on #2075): an entry under the tenant's own namespace would
+// survive the tenant's deletion. identityRoutedStore sends each key to its
+// namespace and keeps the claim and the records in ONE guarded batch over
+// the shared store, which holds both namespaces.
 func (a roleSeederAdapter) ReconcileBuiltInRoles(ctx context.Context, tenantID string) error {
-	ns, err := kvstore.NewNamespacedKVStore(a.shared, tenant.IdentityNamespace(tenantID))
+	store, err := newIdentityRoutedStore(a.shared, tenantID)
 	if err != nil {
 		return err
 	}
-	idx, err := tenant.NewIdentityIndex(ns)
+	idx, err := tenant.NewIdentityIndex(store)
 	if err != nil {
 		return err
 	}
-	store, err := role.NewStore(ns, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
+	roles, err := role.NewStore(store, role.WithIdentityIndex(idx), role.WithAtomicIdentity())
 	if err != nil {
 		return err
 	}
-	_, err = store.ReconcileBuiltInRoles(ctx, tenantID)
+	_, err = roles.ReconcileBuiltInRoles(ctx, tenantID)
 	return err
+}
+
+
+// identityRoutedStore is the role seeder's store for one tenant. A key under
+// tenant.IdentityIndexKeyspace (a claim, a per-tenant entry, a teardown
+// fence) lives in the system tenant's namespace, where the resolved identity
+// index and DeleteTenant's RemoveTenantClaims read it; every other key lives
+// in the tenant's namespace. A guarded batch qualifies each key with its own
+// namespace and runs as ONE batch on the shared store, so the claim and the
+// role records still commit together.
+type identityRoutedStore struct {
+	// KVStore is the tenant's namespace. It serves the index queries, which
+	// name role records only.
+	kvstore.KVStore
+	tenantAtomic kvstore.AtomicKVStore
+	system       kvstore.AtomicKVStore
+	shared       kvstore.MultiGuardedBatchKVStore
+	tenantPrefix string
+	systemPrefix string
+}
+
+// errSeederStoreNotAtomic is returned when the shared store cannot run the
+// guarded batches and compare-and-swap writes the seeder's claims need.
+var errSeederStoreNotAtomic = errors.New("lifecycle: the role seeder's shared store has no guarded batch")
+
+func newIdentityRoutedStore(shared kvstore.KVStore, tenantID string) (*identityRoutedStore, error) {
+	tenantPrefix := tenant.IdentityNamespace(tenantID)
+	systemPrefix := tenant.IdentityNamespace("")
+	tenantNS, err := kvstore.NewNamespacedKVStore(shared, tenantPrefix)
+	if err != nil {
+		return nil, err
+	}
+	systemNS, err := kvstore.NewNamespacedKVStore(shared, systemPrefix)
+	if err != nil {
+		return nil, err
+	}
+	multi, ok := shared.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		return nil, errSeederStoreNotAtomic
+	}
+	tenantAtomic, ok := tenantNS.(kvstore.AtomicKVStore)
+	if !ok {
+		return nil, errSeederStoreNotAtomic
+	}
+	systemAtomic, ok := systemNS.(kvstore.AtomicKVStore)
+	if !ok {
+		return nil, errSeederStoreNotAtomic
+	}
+	return &identityRoutedStore{
+		KVStore:      tenantNS,
+		tenantAtomic: tenantAtomic,
+		system:       systemAtomic,
+		shared:       multi,
+		tenantPrefix: tenantPrefix,
+		systemPrefix: systemPrefix,
+	}, nil
+}
+
+func isIdentityKey(key string) bool {
+	return strings.HasPrefix(key, tenant.IdentityIndexKeyspace)
+}
+
+// spansIdentity reports whether a listing of prefix reaches into the identity
+// keyspace without being confined to it ("" or "__sys:"): it must read both
+// namespaces.
+func spansIdentity(prefix string) bool {
+	return strings.HasPrefix(tenant.IdentityIndexKeyspace, prefix) && prefix != tenant.IdentityIndexKeyspace
+}
+
+func (s *identityRoutedStore) route(key string) kvstore.AtomicKVStore {
+	if isIdentityKey(key) {
+		return s.system
+	}
+	return s.tenantAtomic
+}
+
+func (s *identityRoutedStore) qualify(key string) string {
+	if isIdentityKey(key) {
+		return s.systemPrefix + key
+	}
+	return s.tenantPrefix + key
+}
+
+// Put implements kvstore.KVStore.
+func (s *identityRoutedStore) Put(ctx context.Context, key string, value []byte) error {
+	return s.route(key).Put(ctx, key, value)
+}
+
+// Get implements kvstore.KVStore.
+func (s *identityRoutedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	return s.route(key).Get(ctx, key)
+}
+
+// Delete implements kvstore.KVStore.
+func (s *identityRoutedStore) Delete(ctx context.Context, key string) error {
+	return s.route(key).Delete(ctx, key)
+}
+
+// Exists implements kvstore.KVStore.
+func (s *identityRoutedStore) Exists(ctx context.Context, key string) (bool, error) {
+	return s.route(key).Exists(ctx, key)
+}
+
+// List implements kvstore.KVStore. A prefix inside the identity keyspace
+// lists the system namespace; one that spans it lists the tenant's keys
+// outside it and the system namespace's identity keys.
+func (s *identityRoutedStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if isIdentityKey(prefix) {
+		return s.system.List(ctx, prefix)
+	}
+	keys, err := s.tenantAtomic.List(ctx, prefix)
+	if err != nil || !spansIdentity(prefix) {
+		return keys, err
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if !isIdentityKey(k) {
+			out = append(out, k)
+		}
+	}
+	identity, err := s.system.List(ctx, tenant.IdentityIndexKeyspace)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, identity...)
+	sort.Strings(out)
+	return out, nil
+}
+
+// Scan implements kvstore.KVStore, routed as List is.
+func (s *identityRoutedStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if isIdentityKey(prefix) {
+		return s.system.Scan(ctx, prefix, fn)
+	}
+	if !spansIdentity(prefix) {
+		return s.tenantAtomic.Scan(ctx, prefix, fn)
+	}
+	if err := s.tenantAtomic.Scan(ctx, prefix, func(key string, value []byte) error {
+		if isIdentityKey(key) {
+			return nil
+		}
+		return fn(key, value)
+	}); err != nil {
+		return err
+	}
+	return s.system.Scan(ctx, tenant.IdentityIndexKeyspace, fn)
+}
+
+// PutIfAbsent implements kvstore.AtomicKVStore.
+func (s *identityRoutedStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.route(key).PutIfAbsent(ctx, key, value)
+}
+
+// CompareAndDelete implements kvstore.AtomicKVStore.
+func (s *identityRoutedStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.route(key).CompareAndDelete(ctx, key, expected)
+}
+
+// CompareAndSwap implements kvstore.AtomicKVStore.
+func (s *identityRoutedStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return s.route(key).CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s *identityRoutedStore) qualifyWrites(writes []kvstore.KV) ([]kvstore.KV, error) {
+	out := make([]kvstore.KV, len(writes))
+	for i, w := range writes {
+		if w.Key == "" {
+			return nil, &kvstore.EmptyKeyError{Field: "write", Index: i}
+		}
+		w.Key = s.qualify(w.Key)
+		out[i] = w
+	}
+	return out, nil
+}
+
+// PutAllIfUnchanged implements kvstore.GuardedBatchKVStore as one batch on
+// the shared store.
+func (s *identityRoutedStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	if guardKey == "" {
+		return false, &kvstore.EmptyKeyError{Field: "guard", Index: 0}
+	}
+	qualified, err := s.qualifyWrites(writes)
+	if err != nil {
+		return false, err
+	}
+	return s.shared.PutAllIfUnchanged(ctx, s.qualify(guardKey), guardValue, qualified)
+}
+
+// PutAllIfAllUnchanged implements kvstore.MultiGuardedBatchKVStore as one
+// batch on the shared store.
+func (s *identityRoutedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	qualifiedGuards := make([]kvstore.Guard, len(guards))
+	for i, g := range guards {
+		if g.Key == "" {
+			return false, &kvstore.EmptyKeyError{Field: "guard", Index: i}
+		}
+		qualifiedGuards[i] = kvstore.Guard{Key: s.qualify(g.Key), Value: g.Value}
+	}
+	qualified, err := s.qualifyWrites(writes)
+	if err != nil {
+		return false, err
+	}
+	return s.shared.PutAllIfAllUnchanged(ctx, qualifiedGuards, qualified)
+}
+
+// HasGuardedBatch reports the shared store's guarded batch.
+func (s *identityRoutedStore) HasGuardedBatch() bool {
+	return kvstore.HasGuardedBatch(s.shared)
 }
