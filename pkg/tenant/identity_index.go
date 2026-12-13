@@ -403,8 +403,8 @@ func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 		store: func(ctx context.Context) (kvstore.KVStore, error) {
 			return resolver.Resolve(ctx, tenantid.System)
 		},
-		home:            home,
-		live:            live,
+		home:          home,
+		live:          live,
 		noHomeLocator: home == nil,
 	}, nil
 }
@@ -519,9 +519,18 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	if !ok {
 		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
 	}
-	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
-	if !ok || !reportsGuardedBatch(store) {
-		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
+	// A deletable tenant's claim carries its per-tenant entry, and the two are
+	// written in one guarded batch; a store without one is refused, never
+	// downgraded to two writes. The system tenant's claim is a single key, so
+	// PutIfAbsent is already atomic for it and a store whose state machine has
+	// no transaction plane still serves it.
+	var batch kvstore.MultiGuardedBatchKVStore
+	if takesTenantEntry(tenantID) {
+		b, ok := store.(kvstore.MultiGuardedBatchKVStore)
+		if !ok || !reportsGuardedBatch(store) {
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
+		}
+		batch = b
 	}
 
 	token, terr := newClaimToken(tenantID)
@@ -541,18 +550,24 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	// one the entry can name.
 	writes := []kvstore.KV{{Key: key, Value: []byte(token)}}
 	entry := ""
-	if takesTenantEntry(tenantID) {
+	if batch != nil {
 		entry = identityTenantEntryKey(tenantID, kind, id)
 		writes = append(writes, kvstore.KV{Key: entry, Value: []byte(token)})
 	}
 	guards := []kvstore.Guard{{Key: key}}
+	claim := func() (bool, error) {
+		if batch == nil {
+			return atomicStore.PutIfAbsent(ctx, key, []byte(token))
+		}
+		return batch.PutAllIfAllUnchanged(ctx, guards, writes)
+	}
 
 	// Two attempts, not a loop: a refused claim whose holder has since been
 	// released (a concurrent delete) is retried once, rather than reported as
 	// a conflict with nobody. A second refusal with no holder is contention,
 	// and reporting that is more honest than spinning.
 	for attempt := 0; attempt < 2; attempt++ {
-		applied, perr := batch.PutAllIfAllUnchanged(ctx, guards, writes)
+		applied, perr := claim()
 		if perr != nil {
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 		}

@@ -313,7 +313,6 @@ func TestRecord_WritesClaimAndTenantEntryTogether(t *testing.T) {
 	}
 }
 
-
 // claimGateStore holds every write of claimKey at a gate until the test
 // releases it, in arrival order, so two Records of one id can be interleaved
 // exactly.

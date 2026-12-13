@@ -39,6 +39,38 @@ type fakeKVStore struct {
 	m  map[string][]byte
 }
 
+// PutAllIfAllUnchanged applies writes only while every guard holds (a nil
+// Value meaning absent), all under the store's lock: the guarded batch the
+// identity index takes a claim and its per-tenant entry with (go-qrdb#1787).
+func (s *fakeKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, g := range guards {
+		cur, ok := s.m[g.Key]
+		if g.Value == nil {
+			if ok {
+				return false, nil
+			}
+			continue
+		}
+		if !ok || !bytes.Equal(cur, g.Value) {
+			return false, nil
+		}
+	}
+	for _, w := range writes {
+		s.m[w.Key] = append([]byte(nil), w.Value...)
+	}
+	return true, nil
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *fakeKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
 func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]byte)} }
 
 func (s *fakeKVStore) Put(ctx context.Context, k string, v []byte) error {
@@ -194,6 +226,11 @@ type fakeResolver struct {
 	sealed  map[string]bool
 }
 
+// InHome makes this resolver a tenant.HomeLocator, so the identity index
+// takes claims for the tenants it serves (go-qrdb#1787). Every claim is kept
+// in the shared store here, as these tests read it there.
+func (r *fakeResolver) InHome(context.Context, string) (bool, error) { return false, nil }
+
 func (r *fakeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
 	if r.sealed[tenantID] {
 		return nil, tenant.ErrTenantSealed
@@ -235,7 +272,9 @@ func TestRoutingUserService_BarrierTenantUsesOwnStore(t *testing.T) {
 	}
 	const identityIndexPrefix = "__sys:identity_idx/tenant/"
 	for k, v := range shared.m {
-		if !strings.HasPrefix(k, identityIndexPrefix) {
+		// The claim's per-tenant entry (by-tenant/, go-qrdb#1787) is an index
+		// key too, holding the same token.
+		if !strings.HasPrefix(k, "__sys:identity_idx/") {
 			t.Fatalf("shared store holds non-index key %q (leak)", k)
 		}
 		// The value is the tenant plus an opaque generation token — the token
