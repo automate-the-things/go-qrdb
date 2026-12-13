@@ -69,29 +69,42 @@
     return typeof v === "object" ? JSON.stringify(v) : String(v);
   }
 
+  // Each query, and each change of database, takes the next generation. A
+  // query applies its success, failure and completion only while its
+  // generation is still the current one, so a query still pending when the
+  // user moves to another database never fills that database's session.
+  let generation = 0;
+
   // A different database starts a fresh session.
   $effect(() => {
     void database.name;
+    generation += 1;
     query = DEFAULT_QUERY;
     result = null;
     queryError = null;
     queryHistory = [];
+    executing = false;
   });
 
   async function executeQuery(): Promise<void> {
     const q = query.trim();
     if (q === "") return;
+    generation += 1;
+    const mine = generation;
     executing = true;
     queryError = null;
     result = null;
     try {
-      result = await client.sql.query(query, database.name);
+      const answer = await client.sql.query(query, database.name);
+      if (mine !== generation) return;
+      result = answer;
       if (!queryHistory.includes(q)) queryHistory = [q, ...queryHistory.slice(0, HISTORY_LIMIT - 1)];
     } catch (err: unknown) {
+      if (mine !== generation) return;
       queryError = err instanceof Error ? err.message : "Query failed";
       showToast("error", queryError);
     } finally {
-      executing = false;
+      if (mine === generation) executing = false;
     }
   }
 
@@ -103,6 +116,7 @@
   }
 
   function clearResults(): void {
+    generation += 1;
     result = null;
     queryError = null;
   }
