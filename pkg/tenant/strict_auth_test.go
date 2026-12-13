@@ -209,6 +209,45 @@ func TestRefuseStrictTenantsWithoutAuth_UnreadableFloor(t *testing.T) {
 	}
 }
 
+
+// TestKVCreateTenant_PersistsIsolationPolicy pins that the seal-disabled
+// service persists an explicit strict policy in the tenant's initial record,
+// refuses an unknown policy value before committing, and refuses strict on a
+// node with authentication disabled.
+func TestKVCreateTenant_PersistsIsolationPolicy(t *testing.T) {
+	ctx := context.Background()
+	svc, store := newAuthDisabledKVService(t)
+	svc.SetAuthenticationDisabled(false)
+
+	info, err := svc.CreateTenant(ctx, "strictco", "Strict", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
+	if err != nil {
+		t.Fatalf("CreateTenant(strict): %v", err)
+	}
+	if info.IsolationPolicy != TenantIsolationPolicyStrict {
+		t.Fatalf("created IsolationPolicy = %q; want strict", info.IsolationPolicy)
+	}
+	got, err := svc.GetTenant(ctx, "strictco")
+	if err != nil || got.IsolationPolicy != TenantIsolationPolicyStrict {
+		t.Fatalf("GetTenant = %+v, %v; want the strict policy persisted", got, err)
+	}
+
+	_, err = svc.CreateTenant(ctx, "loose", "Loose", IsolationPrefix, WithIsolationPolicy("loose"), testFirstAdmin())
+	var invalid *InvalidIsolationPolicyError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("CreateTenant(loose) = %v; want *InvalidIsolationPolicyError", err)
+	}
+	if rec, _ := store.Get(ctx, metadataPrefix+"loose"); rec != nil {
+		t.Fatal("a refused create committed a tenant record")
+	}
+
+	svc.SetAuthenticationDisabled(true)
+	_, err = svc.CreateTenant(ctx, "strict2", "Strict2", IsolationPrefix, WithIsolationPolicy(TenantIsolationPolicyStrict), testFirstAdmin())
+	requireStrictAuthRefusal(t, err, "create", "strict2")
+	if rec, _ := store.Get(ctx, metadataPrefix+"strict2"); rec != nil {
+		t.Fatal("a refused strict create committed a tenant record")
+	}
+}
+
 func TestRefuseStrictTenantsWithoutAuth_NoRegistry(t *testing.T) {
 	if err := RefuseStrictTenantsWithoutAuth(context.Background(), struct{}{}); err != nil {
 		t.Fatalf("RefuseStrictTenantsWithoutAuth(no registry) = %v; want nil", err)
