@@ -306,6 +306,26 @@ func TestAwaitLeaderTransfer_ReturnsTheGivenTimeoutError(t *testing.T) {
 	}
 }
 
+func TestAwaitLeaderTransfer_AsksAgainOnlyOnce(t *testing.T) {
+	// A target that never takes over (stopped, partitioned) must not keep
+	// the leader in transfer for the whole bound: it refuses proposals while
+	// a transfer is active, so the wait asks again once and then only polls.
+	var retries atomic.Int32
+	timeoutErr := &LeaderTransferTimeoutError{ShardID: 1, FromReplicaID: 1, ToReplicaID: 3,
+		Timeout: 2*defaultLeaderTransferRetryInterval + time.Second}
+	err := awaitLeaderTransfer(context.Background(),
+		func() (uint64, bool, error) { return 1, true, nil },
+		func(id uint64) bool { return id == 3 },
+		func() { retries.Add(1) },
+		timeoutErr)
+	if err != timeoutErr {
+		t.Fatalf("got %v, want the timeout error it was given", err)
+	}
+	if got := retries.Load(); got != 1 {
+		t.Fatalf("retry called %d times over %v, want 1", got, timeoutErr.Timeout)
+	}
+}
+
 func TestAwaitLeaderTransfer_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -691,12 +691,16 @@ const (
 	// while waiting for a requested transfer to complete.
 	defaultLeaderTransferWaitInterval = 100 * time.Millisecond
 
-	// defaultLeaderTransferRetryInterval is how often awaitLeaderTransfer
-	// asks for the transfer again while it has not settled. go-quicraft
-	// sends a single TimeoutNow per request, and a target inside its
-	// post-restart vote hold-down ignores it; the transfer then times out
-	// on the leader and is the caller's to retry.
-	defaultLeaderTransferRetryInterval = time.Second
+	// defaultLeaderTransferRetryInterval is how long after the first
+	// request awaitLeaderTransfer asks once more for a transfer that has
+	// not settled. go-quicraft sends a single TimeoutNow per request, and a
+	// target inside its post-restart vote hold-down ignores it; the
+	// transfer then times out on the leader and is the caller's to retry.
+	// It asks only once: the leader refuses every proposal while a transfer
+	// is active (ErrTransferInProgress), so asking again throughout the
+	// wait would hold its writes, membership keepalives included, for the
+	// whole bound when the target never takes over.
+	defaultLeaderTransferRetryInterval = 2 * time.Second
 )
 
 // transferLeadershipAwayFromRemoved requests a leadership transfer away from
@@ -772,10 +776,12 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 // timeoutErr.Timeout has passed without that, and ctx.Err() if ctx ends
 // first.
 //
-// While unsettled it calls retry every defaultLeaderTransferRetryInterval to
-// ask for the transfer again: the leader sends the target one TimeoutNow per
-// request, and a target that has just restarted refuses it during its vote
-// hold-down, so a single request can lapse without a transfer. retry's
+// If still unsettled defaultLeaderTransferRetryInterval after it starts, it
+// calls retry once to ask for the transfer again: the leader sends the target
+// one TimeoutNow per request, and a target that has just restarted refuses it
+// during its vote hold-down, so a single request can lapse without a
+// transfer. It never asks a third time, because the leader refuses proposals
+// for as long as a transfer is active. retry's
 // errors are not reported (a transfer still in progress, or a leader that
 // already changed, refuses the repeat); the poll decides the outcome. A nil
 // retry never asks again.
@@ -793,7 +799,7 @@ func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, err
 		}
 		if retry != nil && !now.Before(nextRetry) {
 			retry()
-			nextRetry = now.Add(defaultLeaderTransferRetryInterval)
+			retry = nil
 		}
 		select {
 		case <-ctx.Done():
