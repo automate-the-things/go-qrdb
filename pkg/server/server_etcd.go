@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/shard"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
@@ -95,6 +96,7 @@ func startEtcd(s *Server, tenantID, dbName string, cfg *database.EtcdConfig) (Et
 	if s.adminSvc != nil {
 		opts = append(opts, etcd.WithAdmin(s.adminSvc))
 	}
+	opts = append(opts, etcd.WithServingGroup(etcdServingGroup(db)))
 
 	srv := etcd.NewServer(dbName, cfg.ListenAddr, opts...)
 	if err := srv.Start(); err != nil {
@@ -134,6 +136,16 @@ func etcdScopedServices(reg service.Registry, owner, db string) ([]etcd.ServerOp
 		return nil, err
 	}
 	return opts, nil
+}
+
+// etcdServingGroup returns the Raft group that serves db: its own dedicated
+// group when it has one, else the system group (shard.ShardKV) whose shared
+// store holds its keyspace.
+func etcdServingGroup(db *database.Database) uint64 {
+	if id := db.ShardID(); id != 0 {
+		return id
+	}
+	return shard.ShardKV
 }
 
 // isCapabilityRefusal reports whether err is the registry's "this database
