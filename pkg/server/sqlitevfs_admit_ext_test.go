@@ -129,6 +129,28 @@ func TestSQLiteAdmitTxn_RangedDeleteOverMetaIsRefused(t *testing.T) {
 			if _, err := svcs.Transaction.Execute(t.Context(), nil, []service.Op{outside}, nil); err != nil {
 				t.Fatalf("ranged delete outside the SQLite keyspace: %v", err)
 			}
+			// A ranged delete that excludes SQLite (an etcd all-keys
+			// delete) is not refused: it removes the ordinary keys and
+			// leaves every database's keys, so nothing changes the count.
+			if _, err := svcs.Transaction.Execute(t.Context(), nil, []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: []byte("v")}}, nil); err != nil {
+				t.Fatalf("put k: %v", err)
+			}
+			for what, op := range map[string]service.Op{
+				"from below": {Type: service.OpDelete, Key: []byte("a"), RangeEnd: []byte("z"), ExcludeSQLite: true},
+				"to the end": {Type: service.OpDelete, Key: []byte{1}, RangeEnd: []byte{0}, OpenEnd: true, ExcludeSQLite: true},
+			} {
+				if _, err := svcs.Transaction.Execute(t.Context(), nil, []service.Op{op}, nil); err != nil {
+					t.Fatalf("ranged delete %s excluding SQLite: %v", what, err)
+				}
+				live := liveMetas(t, w, dbs...)
+				if usage, _ := fakes.counts(); usage != 2 || live != 2 {
+					t.Fatalf("after the ranged delete %s excluding SQLite: usage %d, live databases %d, want 2 and 2", what, usage, live)
+				}
+			}
+			got, err := svcs.Transaction.Execute(t.Context(), nil, []service.Op{{Type: service.OpGet, Key: []byte("k")}}, nil)
+			if err != nil || len(got.Responses[0].Kvs) != 0 {
+				t.Fatalf("k after the deletes excluding SQLite: %+v, %v; want it removed", got, err)
+			}
 		})
 	}
 }

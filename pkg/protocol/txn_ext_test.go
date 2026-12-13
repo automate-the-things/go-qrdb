@@ -366,3 +366,17 @@ func TestTxnExt_ReadOptions(t *testing.T) {
 		})
 	}
 }
+
+
+// TestReadOptions_SQLiteNamespace round-trips a delete's SQLite namespace and
+// pins that a namespace without ExcludeSQLite is refused.
+func TestReadOptions_SQLiteNamespace(t *testing.T) {
+	want := ReadOptions{ExcludeSQLite: true, SQLiteNamespace: "t1/db/"}
+	got, err := DecodeReadOptions(EncodeReadOptions(want))
+	if err != nil || got != want {
+		t.Fatalf("round trip = %+v, %v; want %+v", got, err, want)
+	}
+	bad := append(EncodeReadOptions(ReadOptions{OpenEnd: true}), "t1/db/"...)
+	_, err = DecodeReadOptions(bad)
+	wantInvalid(t, err, "SQLite namespace without ExcludeSQLite")
+}

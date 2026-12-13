@@ -290,6 +290,9 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 			} else if op.OpenEnd {
 				op.RangeEnd = []byte{0}
 			}
+			// The store sees the namespaced keys: a SQLite database's keys
+			// are this prefix, then "sqlite/".
+			op.SQLiteNamespace = []byte(s.prefix)
 		} else {
 			op.Key = prefixKeyBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixBytes(op.RangeEnd, s.prefix)

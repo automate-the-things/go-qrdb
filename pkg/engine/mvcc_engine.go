@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -2236,7 +2237,7 @@ func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, op protocol.DecodedOp, ov
 		return [][]byte{op.Key}, nil
 	}
 	// A delete excluding SQLite leaves every key a database owns.
-	del := txnDeletedRange{start: string(op.Key), end: string(op.RangeEnd), open: op.Read.OpenEnd, excludeSQLite: op.Read.ExcludeSQLite}
+	del := newTxnDeletedRange(op)
 	stored, _, err := txnMatchKeys(batch, op, 0, func(key string) bool { return !del.covers(key) })
 	if err != nil {
 		return nil, err
@@ -2457,10 +2458,24 @@ type txnStagedPuts struct {
 
 // txnDeletedRange is a ranged delete a branch staged: [start, end), or every
 // key from start on when open, less the SQLite keys excludeSQLite leaves.
+// A namespaced store's SQLite keys carry the database namespace
+// (sqliteNamespace) before "sqlite/".
 type txnDeletedRange struct {
-	start, end    string
-	open          bool
-	excludeSQLite bool
+	start, end      string
+	open            bool
+	excludeSQLite   bool
+	sqliteNamespace string
+}
+
+// newTxnDeletedRange returns the range a ranged delete op removes.
+func newTxnDeletedRange(op protocol.DecodedOp) txnDeletedRange {
+	return txnDeletedRange{
+		start:           string(op.Key),
+		end:             string(op.RangeEnd),
+		open:            op.Read.OpenEnd,
+		excludeSQLite:   op.Read.ExcludeSQLite,
+		sqliteNamespace: op.Read.SQLiteNamespace,
+	}
 }
 
 // covers reports whether the delete removes key.
@@ -2468,13 +2483,17 @@ func (d txnDeletedRange) covers(key string) bool {
 	if key < d.start || (!d.open && key >= d.end) {
 		return false
 	}
-	return !d.excludeSQLite || !sqliteOwnedKey(key)
+	return !d.excludeSQLite || !sqliteOwnedKey(key, d.sqliteNamespace)
 }
 
 // sqliteOwnedKey reports whether key belongs to a SQLite database, which
-// only its VFS writes (sqlitevfs.DatabaseOfKey).
-func sqliteOwnedKey(key string) bool {
-	_, owned := sqlitevfs.DatabaseOfKey([]byte(key))
+// only its VFS writes: less the namespace prefix of a namespaced store, a
+// key sqlitevfs.DatabaseOfKey owns.
+func sqliteOwnedKey(key, namespace string) bool {
+	if !strings.HasPrefix(key, namespace) {
+		return false
+	}
+	_, owned := sqlitevfs.DatabaseOfKey([]byte(key[len(namespace):]))
 	return owned
 }
 
@@ -2494,7 +2513,7 @@ func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
 			p.deletedKeys[string(op.Key)] = struct{}{}
 			return
 		}
-		d := txnDeletedRange{start: string(op.Key), end: string(op.RangeEnd), open: op.Read.OpenEnd, excludeSQLite: op.Read.ExcludeSQLite}
+		d := newTxnDeletedRange(op)
 		var gone []string
 		p.puts.Ascend(d.start, func(key string, _ int64) bool {
 			if !d.open && key >= d.end {

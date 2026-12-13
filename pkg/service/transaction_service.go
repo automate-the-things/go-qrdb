@@ -452,6 +452,11 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	if len(op.Key) == 0 {
 		return nil, &InvalidKeyError{Field: "op"}
 	}
+	if op.OpenEnd && len(op.RangeEnd) == 0 {
+		// An open end is a range: every confinement check reads a range by
+		// its range end, so an open end without one is refused.
+		return nil, &InvalidKeyError{Field: "open-ended op range end"}
+	}
 	var (
 		encoded []byte
 		err     error
@@ -504,6 +509,9 @@ func readOptionsOf(op Op) (protocol.ReadOptions, bool) {
 	case OpDelete:
 		ro.OpenEnd = op.OpenEnd
 		ro.ExcludeSQLite = op.ExcludeSQLite && len(op.RangeEnd) > 0
+		if ro.ExcludeSQLite {
+			ro.SQLiteNamespace = string(op.SQLiteNamespace)
+		}
 	}
 	return ro, ro != protocol.ReadOptions{}
 }
