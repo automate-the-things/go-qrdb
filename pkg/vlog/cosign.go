@@ -272,11 +272,15 @@ func (c *Cosigner) PublicKey() ed25519.PublicKey {
 
 // Resume starts c from a recorded last cosigned checkpoint of size and
 // root, so the next checkpoint it signs must extend that one. It refuses a
-// root that is not a SHA-256 tree hash, and a cosigner that has already
-// signed: its own state is newer than any record.
+// root that is not a SHA-256 tree hash, a size of 0 with a root other than
+// the RFC 6962 empty-tree root, and a cosigner that has already signed: its
+// own state is newer than any record. A refusal leaves c's state as it was.
 func (c *Cosigner) Resume(size uint64, root []byte) error {
 	if len(root) != sha256.Size {
 		return &InvalidCosignerError{Reason: "recorded root is " + strconv.Itoa(len(root)) + " bytes, want " + strconv.Itoa(sha256.Size)}
+	}
+	if size == 0 && !bytes.Equal(root, hasher.EmptyRoot()) {
+		return &InvalidCosignerError{Reason: "recorded size 0 with a root other than the empty-tree root"}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -297,12 +301,13 @@ func (c *Cosigner) Last() (size uint64, root []byte, ok bool) {
 
 // Sign returns note, a checkpoint the log signed, with c's cosignature at
 // now added as its last signature line. It refuses a note the log's key
-// named logKeyName did not sign or whose origin is not the log's, and, with
-// *CheckpointNotExtendingError, a checkpoint smaller than the last one c
-// cosigned, of the same size with another root, or larger without a
-// consistency proof from the last one that proof.VerifyConsistency accepts.
-// The first checkpoint c signs needs no proof. A refusal leaves c's state
-// as it was.
+// named logKeyName did not sign or whose origin is not the log's, a
+// checkpoint of size 0 whose root is not the RFC 6962 empty-tree root,
+// and, with *CheckpointNotExtendingError, a checkpoint smaller than the
+// last one c cosigned, of the same size with another root, or larger
+// without a consistency proof from the last one that
+// proof.VerifyConsistency accepts. The first checkpoint c signs needs no
+// proof. A refusal leaves c's state as it was.
 func (c *Cosigner) Sign(note []byte, consistency [][]byte, now time.Time) ([]byte, error) {
 	if _, err := c.log.VerifyCheckpoint(c.logKeyName, note); err != nil {
 		return nil, err
@@ -313,6 +318,9 @@ func (c *Cosigner) Sign(note []byte, consistency [][]byte, now time.Time) ([]byt
 	}
 	if len(cp.Root) != sha256.Size {
 		return nil, malformedCheckpoint("root hash is " + strconv.Itoa(len(cp.Root)) + " bytes, want " + strconv.Itoa(sha256.Size))
+	}
+	if cp.Size == 0 && !bytes.Equal(cp.Root, hasher.EmptyRoot()) {
+		return nil, malformedCheckpoint("size 0 with a root other than the empty-tree root")
 	}
 	for _, s := range cp.Signatures {
 		if s.KeyName == c.name && s.KeyHash == c.keyHash {
