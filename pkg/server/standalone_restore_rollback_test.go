@@ -287,13 +287,12 @@ func TestStandaloneTenantHooks_DiscardReleasesTheTenantFully(t *testing.T) {
 	}
 }
 
-// TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant fails the
-// restored tenant's barrier initialization: the tenant's data root still
-// holds a root key (its barrier was released from the registry, its
-// assignment and data kept), so the registration reopens it and Initialize
-// refuses with ErrAlreadyInitialized. Create reports the failure and the
-// registration is reversed fully -- no barrier in the registry, no volume
-// assignment or reservation, no tenant home.
+// TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant creates a
+// tenant over a data root that still holds the released tenant's data (its
+// barrier was released from the registry, its assignment and data kept).
+// Create refuses before any barrier opens there: the target is not empty.
+// Nothing is registered and no home exists, and the surviving data keeps its
+// assignment, so the refusal never orphans the volume it found.
 func TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant(t *testing.T) {
 	ctx := context.Background()
 	reg := newVolumePooledRegistry(t)
@@ -313,15 +312,19 @@ func TestStandaloneTenantHooks_FailedInitializeLeavesNoTenant(t *testing.T) {
 		t.Fatalf("ReleaseTenant: %v", err)
 	}
 	err := hooks.Create(ctx, acmeUnit(true))
-	if !errors.Is(err, seal.ErrAlreadyInitialized) {
-		t.Fatalf("Create over a data root holding a root key = %v, want ErrAlreadyInitialized", err)
+	var notEmpty *service.RestoreTargetNotEmptyError
+	if !errors.As(err, &notEmpty) {
+		t.Fatalf("Create over a data root holding data = %v, want RestoreTargetNotEmptyError", err)
+	}
+	var occupied *seal.TenantLocationOccupiedError
+	if !errors.As(err, &occupied) {
+		t.Fatalf("Create over a data root holding data = %v, want TenantLocationOccupiedError", err)
 	}
 	if _, err := reg.GetTenant("acme"); err == nil {
-		t.Fatal("the failed tenant's barrier is still registered")
+		t.Fatal("the refused tenant's barrier is registered")
 	}
-	var notFound *volume.AssignmentNotFoundError
-	if _, err := alloc.Resolve(ctx, "acme"); !errors.As(err, &notFound) {
-		t.Fatalf("Resolve after the failed Create = %v, want AssignmentNotFoundError (assignment and reservation released)", err)
+	if _, err := alloc.Resolve(ctx, "acme"); err != nil {
+		t.Fatalf("Resolve after the refused Create = %v, want the surviving data's assignment kept", err)
 	}
 	if _, err := hooks.Home(ctx, "acme"); err == nil {
 		t.Fatal("the failed tenant still has a home")
