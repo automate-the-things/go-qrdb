@@ -314,7 +314,6 @@ func TestValidateConfiguredDatabases_RefusesEtcdWithoutRaftBeforeProvisioning(t 
 	require.Error(t, getErr, "the first entry was provisioned before the etcd entry was refused")
 }
 
-
 // A configured entry is never left to the node's default backend:
 // DatabaseConfig.Validate refuses an entry that names none, so an etcd entry
 // without a backend is refused with the rest of the list, before
