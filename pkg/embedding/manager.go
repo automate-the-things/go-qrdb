@@ -143,7 +143,7 @@ func (m *Manager) GetProvider(name string) (Provider, error) {
 // successful results in the cache.
 func (m *Manager) Embed(ctx context.Context, text string) ([]float32, error) {
 	if m.cache != nil {
-		if cached, ok := m.cache.get(text); ok {
+		if cached, ok := m.cache.get(m.config.Provider, m.config.Model, text); ok {
 			return cached, nil
 		}
 	}
@@ -166,7 +166,7 @@ func (m *Manager) Embed(ctx context.Context, text string) ([]float32, error) {
 	embedding := result.Embeddings[0]
 
 	if m.cache != nil {
-		m.cache.put(text, embedding)
+		m.cache.put(m.config.Provider, m.config.Model, text, embedding)
 	}
 
 	return embedding, nil
@@ -192,7 +192,7 @@ func (m *Manager) EmbedBatch(ctx context.Context, texts []string) ([][]float32, 
 
 	if m.cache != nil {
 		for i, text := range texts {
-			if cached, ok := m.cache.get(text); ok {
+			if cached, ok := m.cache.get(m.config.Provider, m.config.Model, text); ok {
 				results[i] = cached
 			} else {
 				uncachedTexts = append(uncachedTexts, text)
@@ -219,7 +219,7 @@ func (m *Manager) EmbedBatch(ctx context.Context, texts []string) ([][]float32, 
 			results[idx] = embedding
 
 			if m.cache != nil {
-				m.cache.put(uncachedTexts[i], embedding)
+				m.cache.put(m.config.Provider, m.config.Model, uncachedTexts[i], embedding)
 			}
 		}
 	}
@@ -339,15 +339,23 @@ func newManagerCache(capacity, ttlSeconds int, compress bool) (*managerCache, er
 	return c, nil
 }
 
-// hashKey returns a hex-encoded SHA-256 hash of the text for use as a map key.
-func (c *managerCache) hashKey(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return fmt.Sprintf("%x", sum)
+// hashKey returns a hex-encoded SHA-256 hash of provider, model and text
+// (NUL-separated) for use as a map key, so one text embedded by two providers
+// or two models never shares an entry.
+func (c *managerCache) hashKey(provider, model, text string) string {
+	h := sha256.New()
+	h.Write([]byte(provider))
+	h.Write([]byte{0x00})
+	h.Write([]byte(model))
+	h.Write([]byte{0x00})
+	h.Write([]byte(text))
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// get retrieves the embedding for text if it exists and has not expired.
-func (c *managerCache) get(text string) ([]float32, bool) {
-	k := c.hashKey(text)
+// get retrieves the embedding for (provider, model, text) if it exists and
+// has not expired.
+func (c *managerCache) get(provider, model, text string) ([]float32, bool) {
+	k := c.hashKey(provider, model, text)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -380,9 +388,10 @@ func (c *managerCache) get(text string) ([]float32, bool) {
 	return embedding, true
 }
 
-// put stores an embedding for text, evicting the LRU entry if at capacity.
-func (c *managerCache) put(text string, embedding []float32) {
-	k := c.hashKey(text)
+// put stores an embedding for (provider, model, text), evicting the LRU entry
+// if at capacity.
+func (c *managerCache) put(provider, model, text string, embedding []float32) {
+	k := c.hashKey(provider, model, text)
 
 	encoded, compressed, err := c.encode(embedding)
 	if err != nil {

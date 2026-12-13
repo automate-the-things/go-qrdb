@@ -126,9 +126,14 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 	// never answers another tenant's lookup (ruling 1350).
 	tenantID := tenant.FromContext(ctx)
 
+	// The cache is keyed by the resolved provider name too: two providers
+	// serving the same model name never share an entry, and a request naming
+	// the default provider and one naming none share one.
+	providerName := s.resolveProviderName(req.Provider)
+
 	// Fast path: all texts are in the cache.
 	if s.cache != nil && len(req.Texts) > 0 {
-		if cached, ok := s.tryCache(tenantID, model, req.Texts); ok {
+		if cached, ok := s.tryCache(tenantID, providerName, model, req.Texts); ok {
 			return &EmbedResponse{
 				Embeddings: cached,
 				Model:      model,
@@ -146,7 +151,7 @@ func (s *embeddingService) Embed(ctx context.Context, req *EmbedRequest) (*Embed
 	if s.cache != nil {
 		for i, text := range req.Texts {
 			if i < len(result.Embeddings) {
-				s.cache.Put(tenantID, model, text, result.Embeddings[i])
+				s.cache.Put(tenantID, providerName, model, text, result.Embeddings[i])
 			}
 		}
 	}
@@ -297,13 +302,24 @@ func (s *embeddingService) resolveProvider(name string) (EmbeddingProvider, erro
 	return provider, nil
 }
 
+// resolveProviderName returns the provider name a request resolves to: name,
+// or the default provider's name when name is empty.
+func (s *embeddingService) resolveProviderName(name string) string {
+	if name != "" {
+		return name
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.defaultProvider
+}
+
 // tryCache attempts to retrieve all embeddings from the cache. It returns the
 // complete slice of embeddings and true only when every text is cached;
 // otherwise it returns nil and false.
-func (s *embeddingService) tryCache(tenantID, model string, texts []string) ([][]float32, bool) {
+func (s *embeddingService) tryCache(tenantID, providerName, model string, texts []string) ([][]float32, bool) {
 	embeddings := make([][]float32, len(texts))
 	for i, text := range texts {
-		vec, ok := s.cache.Get(tenantID, model, text)
+		vec, ok := s.cache.Get(tenantID, providerName, model, text)
 		if !ok {
 			return nil, false
 		}

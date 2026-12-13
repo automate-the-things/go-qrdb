@@ -66,9 +66,9 @@ func TestNewCache_ZeroCapacity(t *testing.T) {
 func TestCache_PutAndGet_Hit(t *testing.T) {
 	c := mustCache(t, 10)
 	vec := []float32{0.1, 0.2, 0.3}
-	c.Put("tenant-a", "m1", "hello", vec)
+	c.Put("tenant-a", "p", "m1", "hello", vec)
 
-	got, ok := c.Get("tenant-a", "m1", "hello")
+	got, ok := c.Get("tenant-a", "p", "m1", "hello")
 	if !ok {
 		t.Fatal("expected cache hit")
 	}
@@ -84,7 +84,7 @@ func TestCache_PutAndGet_Hit(t *testing.T) {
 
 func TestCache_Get_Miss(t *testing.T) {
 	c := mustCache(t, 10)
-	got, ok := c.Get("tenant-a", "m1", "nonexistent")
+	got, ok := c.Get("tenant-a", "p", "m1", "nonexistent")
 	if ok {
 		t.Error("expected cache miss")
 	}
@@ -95,16 +95,40 @@ func TestCache_Get_Miss(t *testing.T) {
 
 func TestCache_ModelKeyIsolation(t *testing.T) {
 	c := mustCache(t, 10)
-	c.Put("tenant-a", "model-a", "text", []float32{1.0})
-	c.Put("tenant-a", "model-b", "text", []float32{2.0})
+	c.Put("tenant-a", "p", "model-a", "text", []float32{1.0})
+	c.Put("tenant-a", "p", "model-b", "text", []float32{2.0})
 
-	a, ok := c.Get("tenant-a", "model-a", "text")
+	a, ok := c.Get("tenant-a", "p", "model-a", "text")
 	if !ok || a[0] != 1.0 {
 		t.Error("model-a entry incorrect")
 	}
-	b, ok := c.Get("tenant-a", "model-b", "text")
+	b, ok := c.Get("tenant-a", "p", "model-b", "text")
 	if !ok || b[0] != 2.0 {
 		t.Error("model-b entry incorrect")
+	}
+}
+
+// TestCache_ProviderKeyIsolation proves two providers serving the same model
+// name never answer each other's lookups (#2095): a shared entry would return
+// one provider's vector space for the other.
+func TestCache_ProviderKeyIsolation(t *testing.T) {
+	c := mustCache(t, 10)
+	c.Put("tenant-a", "openai", "m", "text", []float32{1.0})
+	c.Put("tenant-a", "ollama", "m", "text", []float32{2.0})
+
+	if cacheKey("tenant-a", "openai", "m", "text") == cacheKey("tenant-a", "ollama", "m", "text") {
+		t.Fatal("two providers share one cache key")
+	}
+	a, ok := c.Get("tenant-a", "openai", "m", "text")
+	if !ok || a[0] != 1.0 {
+		t.Errorf("openai entry = %v, %v; want [1], true", a, ok)
+	}
+	b, ok := c.Get("tenant-a", "ollama", "m", "text")
+	if !ok || b[0] != 2.0 {
+		t.Errorf("ollama entry = %v, %v; want [2], true", b, ok)
+	}
+	if got := c.Stats().Size; got != 2 {
+		t.Errorf("Size = %d, want 2 (one entry per provider)", got)
 	}
 }
 
@@ -113,21 +137,21 @@ func TestCache_ModelKeyIsolation(t *testing.T) {
 // ruling 1350): a shared entry would be a cross-tenant oracle.
 func TestCache_TenantKeyIsolation(t *testing.T) {
 	c := mustCache(t, 10)
-	c.Put("tenant-a", "m", "secret text", []float32{1.0})
+	c.Put("tenant-a", "p", "m", "secret text", []float32{1.0})
 
-	if _, ok := c.Get("tenant-b", "m", "secret text"); ok {
+	if _, ok := c.Get("tenant-b", "p", "m", "secret text"); ok {
 		t.Fatal("tenant-b read an entry tenant-a stored")
 	}
-	if cacheKey("tenant-a", "m", "secret text") == cacheKey("tenant-b", "m", "secret text") {
+	if cacheKey("tenant-a", "p", "m", "secret text") == cacheKey("tenant-b", "p", "m", "secret text") {
 		t.Fatal("two tenants share one cache key")
 	}
 
-	c.Put("tenant-b", "m", "secret text", []float32{2.0})
-	a, ok := c.Get("tenant-a", "m", "secret text")
+	c.Put("tenant-b", "p", "m", "secret text", []float32{2.0})
+	a, ok := c.Get("tenant-a", "p", "m", "secret text")
 	if !ok || a[0] != 1.0 {
 		t.Errorf("tenant-a entry = %v, %v; want [1], true", a, ok)
 	}
-	b, ok := c.Get("tenant-b", "m", "secret text")
+	b, ok := c.Get("tenant-b", "p", "m", "secret text")
 	if !ok || b[0] != 2.0 {
 		t.Errorf("tenant-b entry = %v, %v; want [2], true", b, ok)
 	}
@@ -138,10 +162,10 @@ func TestCache_TenantKeyIsolation(t *testing.T) {
 
 func TestCache_Update_ExistingEntry(t *testing.T) {
 	c := mustCache(t, 10)
-	c.Put("tenant-a", "m", "k", []float32{1.0})
-	c.Put("tenant-a", "m", "k", []float32{9.9}) // update
+	c.Put("tenant-a", "p", "m", "k", []float32{1.0})
+	c.Put("tenant-a", "p", "m", "k", []float32{9.9}) // update
 
-	got, ok := c.Get("tenant-a", "m", "k")
+	got, ok := c.Get("tenant-a", "p", "m", "k")
 	if !ok {
 		t.Fatal("expected hit after update")
 	}
@@ -160,47 +184,47 @@ func TestCache_Update_ExistingEntry(t *testing.T) {
 
 func TestCache_LRUEviction_AtCapacity(t *testing.T) {
 	c := mustCache(t, 3)
-	c.Put("tenant-a", "m", "a", []float32{1})
-	c.Put("tenant-a", "m", "b", []float32{2})
-	c.Put("tenant-a", "m", "c", []float32{3})
+	c.Put("tenant-a", "p", "m", "a", []float32{1})
+	c.Put("tenant-a", "p", "m", "b", []float32{2})
+	c.Put("tenant-a", "p", "m", "c", []float32{3})
 
 	// "a" is LRU; inserting "d" must evict "a".
-	c.Put("tenant-a", "m", "d", []float32{4})
+	c.Put("tenant-a", "p", "m", "d", []float32{4})
 
-	if _, ok := c.Get("tenant-a", "m", "a"); ok {
+	if _, ok := c.Get("tenant-a", "p", "m", "a"); ok {
 		t.Error("expected 'a' to be evicted")
 	}
-	if _, ok := c.Get("tenant-a", "m", "d"); !ok {
+	if _, ok := c.Get("tenant-a", "p", "m", "d"); !ok {
 		t.Error("expected 'd' to be present")
 	}
 }
 
 func TestCache_LRUEviction_PromotesOnGet(t *testing.T) {
 	c := mustCache(t, 3)
-	c.Put("tenant-a", "m", "a", []float32{1})
-	c.Put("tenant-a", "m", "b", []float32{2})
-	c.Put("tenant-a", "m", "c", []float32{3})
+	c.Put("tenant-a", "p", "m", "a", []float32{1})
+	c.Put("tenant-a", "p", "m", "b", []float32{2})
+	c.Put("tenant-a", "p", "m", "c", []float32{3})
 
 	// Access "a" to promote it; "b" becomes LRU.
-	c.Get("tenant-a", "m", "a")
+	c.Get("tenant-a", "p", "m", "a")
 
 	// Adding "d" should evict "b", not "a".
-	c.Put("tenant-a", "m", "d", []float32{4})
+	c.Put("tenant-a", "p", "m", "d", []float32{4})
 
-	if _, ok := c.Get("tenant-a", "m", "b"); ok {
+	if _, ok := c.Get("tenant-a", "p", "m", "b"); ok {
 		t.Error("expected 'b' to be evicted after 'a' was promoted")
 	}
-	if _, ok := c.Get("tenant-a", "m", "a"); !ok {
+	if _, ok := c.Get("tenant-a", "p", "m", "a"); !ok {
 		t.Error("expected 'a' to still be present after promotion")
 	}
 }
 
 func TestCache_LRUEviction_EvictionCounter(t *testing.T) {
 	c := mustCache(t, 2)
-	c.Put("tenant-a", "m", "a", []float32{1})
-	c.Put("tenant-a", "m", "b", []float32{2})
-	c.Put("tenant-a", "m", "c", []float32{3}) // evicts "a"
-	c.Put("tenant-a", "m", "d", []float32{4}) // evicts "b"
+	c.Put("tenant-a", "p", "m", "a", []float32{1})
+	c.Put("tenant-a", "p", "m", "b", []float32{2})
+	c.Put("tenant-a", "p", "m", "c", []float32{3}) // evicts "a"
+	c.Put("tenant-a", "p", "m", "d", []float32{4}) // evicts "b"
 
 	stats := c.Stats()
 	if stats.Evictions != 2 {
@@ -214,11 +238,11 @@ func TestCache_LRUEviction_EvictionCounter(t *testing.T) {
 
 func TestCache_Stats_HitsAndMisses(t *testing.T) {
 	c := mustCache(t, 10)
-	c.Put("tenant-a", "m", "k", []float32{1})
+	c.Put("tenant-a", "p", "m", "k", []float32{1})
 
-	c.Get("tenant-a", "m", "k")    // hit
-	c.Get("tenant-a", "m", "k")    // hit
-	c.Get("tenant-a", "m", "nope") // miss
+	c.Get("tenant-a", "p", "m", "k")    // hit
+	c.Get("tenant-a", "p", "m", "k")    // hit
+	c.Get("tenant-a", "p", "m", "nope") // miss
 
 	stats := c.Stats()
 	if stats.Hits != 2 {
@@ -234,8 +258,8 @@ func TestCache_Stats_HitsAndMisses(t *testing.T) {
 
 func TestCache_Stats_AfterClear(t *testing.T) {
 	c := mustCache(t, 10)
-	c.Put("tenant-a", "m", "k", []float32{1})
-	c.Get("tenant-a", "m", "k")
+	c.Put("tenant-a", "p", "m", "k", []float32{1})
+	c.Get("tenant-a", "p", "m", "k")
 	c.Clear()
 
 	stats := c.Stats()
@@ -251,12 +275,12 @@ func TestCache_Stats_AfterClear(t *testing.T) {
 func TestCache_Clear_RemovesAllEntries(t *testing.T) {
 	c := mustCache(t, 10)
 	for i := 0; i < 5; i++ {
-		c.Put("tenant-a", "m", fmt.Sprintf("k%d", i), []float32{float32(i)})
+		c.Put("tenant-a", "p", "m", fmt.Sprintf("k%d", i), []float32{float32(i)})
 	}
 	c.Clear()
 
 	for i := 0; i < 5; i++ {
-		if _, ok := c.Get("tenant-a", "m", fmt.Sprintf("k%d", i)); ok {
+		if _, ok := c.Get("tenant-a", "p", "m", fmt.Sprintf("k%d", i)); ok {
 			t.Errorf("expected key k%d to be gone after Clear", i)
 		}
 	}
@@ -281,8 +305,8 @@ func TestCache_ConcurrentReadWrite(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < iterations; i++ {
 				key := fmt.Sprintf("g%d-k%d", g, i%10)
-				c.Put("tenant-a", "model", key, []float32{float32(i)})
-				c.Get("tenant-a", "model", key)
+				c.Put("tenant-a", "p", "model", key, []float32{float32(i)})
+				c.Get("tenant-a", "p", "model", key)
 			}
 		}()
 	}

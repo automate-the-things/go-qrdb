@@ -698,10 +698,31 @@ func TestNewManagerCache_NegativeCapacity(t *testing.T) {
 
 func TestManagerCache_HashKey_Distinct(t *testing.T) {
 	c, _ := newManagerCache(10, 0, false)
-	k1 := c.hashKey("hello")
-	k2 := c.hashKey("world")
+	k1 := c.hashKey("p", "m", "hello")
+	k2 := c.hashKey("p", "m", "world")
 	if k1 == k2 {
 		t.Error("different inputs produced the same hash")
+	}
+}
+
+// TestManagerCache_HashKey_ProviderAndModel proves the Manager cache keys an
+// entry by provider and model as well as text (#2095): one text embedded by
+// two providers, or by two models, never shares an entry.
+func TestManagerCache_HashKey_ProviderAndModel(t *testing.T) {
+	c, _ := newManagerCache(10, 0, false)
+	if c.hashKey("openai", "m", "hello") == c.hashKey("ollama", "m", "hello") {
+		t.Error("keys differing only in provider collide")
+	}
+	if c.hashKey("p", "m1", "hello") == c.hashKey("p", "m2", "hello") {
+		t.Error("keys differing only in model collide")
+	}
+
+	c.put("openai", "m", "hello", []float32{1})
+	if _, ok := c.get("ollama", "m", "hello"); ok {
+		t.Error("ollama lookup answered by the openai entry")
+	}
+	if _, ok := c.get("openai", "m2", "hello"); ok {
+		t.Error("model m2 lookup answered by the model m entry")
 	}
 }
 
@@ -711,7 +732,7 @@ func TestManagerCache_HashKey_Distinct(t *testing.T) {
 
 func TestManagerCache_GetMiss(t *testing.T) {
 	c, _ := newManagerCache(10, 0, false)
-	_, ok := c.get("nonexistent")
+	_, ok := c.get("p", "m", "nonexistent")
 	if ok {
 		t.Error("expected cache miss for unknown key")
 	}
@@ -723,9 +744,9 @@ func TestManagerCache_GetMiss(t *testing.T) {
 func TestManagerCache_PutAndGet(t *testing.T) {
 	c, _ := newManagerCache(10, 0, false)
 	vec := []float32{1.0, 2.0, 3.0}
-	c.put("hello", vec)
+	c.put("p", "m", "hello", vec)
 
-	got, ok := c.get("hello")
+	got, ok := c.get("p", "m", "hello")
 	if !ok {
 		t.Fatal("expected cache hit")
 	}
@@ -744,10 +765,10 @@ func TestManagerCache_PutAndGet(t *testing.T) {
 
 func TestManagerCache_UpdateExisting(t *testing.T) {
 	c, _ := newManagerCache(10, 0, false)
-	c.put("key", []float32{1.0})
-	c.put("key", []float32{9.9}) // overwrite same key
+	c.put("p", "m", "key", []float32{1.0})
+	c.put("p", "m", "key", []float32{9.9}) // overwrite same key
 
-	got, ok := c.get("key")
+	got, ok := c.get("p", "m", "key")
 	if !ok {
 		t.Fatal("expected cache hit after update")
 	}
@@ -761,17 +782,17 @@ func TestManagerCache_UpdateExisting(t *testing.T) {
 
 func TestManagerCache_LRUEviction(t *testing.T) {
 	c, _ := newManagerCache(3, 0, false)
-	c.put("a", []float32{1})
-	c.put("b", []float32{2})
-	c.put("c", []float32{3})
+	c.put("p", "m", "a", []float32{1})
+	c.put("p", "m", "b", []float32{2})
+	c.put("p", "m", "c", []float32{3})
 
 	// "a" is LRU; inserting "d" must evict "a".
-	c.put("d", []float32{4})
+	c.put("p", "m", "d", []float32{4})
 
-	if _, ok := c.get("a"); ok {
+	if _, ok := c.get("p", "m", "a"); ok {
 		t.Error("expected 'a' to be evicted (LRU)")
 	}
-	if _, ok := c.get("d"); !ok {
+	if _, ok := c.get("p", "m", "d"); !ok {
 		t.Error("expected 'd' to be present after eviction")
 	}
 	if c.size() != 3 {
@@ -781,20 +802,20 @@ func TestManagerCache_LRUEviction(t *testing.T) {
 
 func TestManagerCache_LRUPromotion(t *testing.T) {
 	c, _ := newManagerCache(3, 0, false)
-	c.put("a", []float32{1})
-	c.put("b", []float32{2})
-	c.put("c", []float32{3})
+	c.put("p", "m", "a", []float32{1})
+	c.put("p", "m", "b", []float32{2})
+	c.put("p", "m", "c", []float32{3})
 
 	// Access "a" to promote it; "b" becomes LRU.
-	c.get("a")
+	c.get("p", "m", "a")
 
 	// Adding "d" should evict "b", not "a".
-	c.put("d", []float32{4})
+	c.put("p", "m", "d", []float32{4})
 
-	if _, ok := c.get("b"); ok {
+	if _, ok := c.get("p", "m", "b"); ok {
 		t.Error("expected 'b' to be evicted after 'a' was promoted")
 	}
-	if _, ok := c.get("a"); !ok {
+	if _, ok := c.get("p", "m", "a"); !ok {
 		t.Error("expected 'a' to still be present after promotion")
 	}
 }
@@ -805,10 +826,10 @@ func TestManagerCache_LRUPromotion(t *testing.T) {
 
 func TestManagerCache_Clear_RemovesEntries(t *testing.T) {
 	c, _ := newManagerCache(10, 0, false)
-	c.put("a", []float32{1})
-	c.put("b", []float32{2})
-	c.get("a") // hit
-	c.get("x") // miss
+	c.put("p", "m", "a", []float32{1})
+	c.put("p", "m", "b", []float32{2})
+	c.get("p", "m", "a") // hit
+	c.get("p", "m", "x") // miss
 
 	c.clear()
 
@@ -821,7 +842,7 @@ func TestManagerCache_Clear_RemovesEntries(t *testing.T) {
 	if c.misses() != 0 {
 		t.Errorf("expected misses=0 after clear, got %d", c.misses())
 	}
-	if _, ok := c.get("a"); ok {
+	if _, ok := c.get("p", "m", "a"); ok {
 		t.Error("expected 'a' gone after clear")
 	}
 }
@@ -829,7 +850,7 @@ func TestManagerCache_Clear_RemovesEntries(t *testing.T) {
 func TestManagerCache_Clear_ResetsList(t *testing.T) {
 	c, _ := newManagerCache(5, 0, false)
 	for i := 0; i < 5; i++ {
-		c.put("k", []float32{float32(i)})
+		c.put("p", "m", "k", []float32{float32(i)})
 	}
 	c.clear()
 
@@ -848,15 +869,15 @@ func TestManagerCache_Clear_ResetsList(t *testing.T) {
 
 func TestManagerCache_TTLExpiry(t *testing.T) {
 	c, _ := newManagerCache(10, 1, false) // TTL = 1 second
-	c.put("hello", []float32{1.0})
+	c.put("p", "m", "hello", []float32{1.0})
 
 	// Back-date the entry to simulate TTL expiry (same package access).
-	k := c.hashKey("hello")
+	k := c.hashKey("p", "m", "hello")
 	c.mu.Lock()
 	c.items[k].timestamp = time.Now().Add(-2 * time.Second)
 	c.mu.Unlock()
 
-	_, ok := c.get("hello")
+	_, ok := c.get("p", "m", "hello")
 	if ok {
 		t.Error("expected TTL-expired entry to be a miss")
 	}
@@ -871,14 +892,14 @@ func TestManagerCache_TTLExpiry(t *testing.T) {
 
 func TestManagerCache_NoTTL_DoesNotExpire(t *testing.T) {
 	c, _ := newManagerCache(10, 0, false) // TTL = 0 disables expiry
-	c.put("hello", []float32{1.0})
+	c.put("p", "m", "hello", []float32{1.0})
 
-	k := c.hashKey("hello")
+	k := c.hashKey("p", "m", "hello")
 	c.mu.Lock()
 	c.items[k].timestamp = time.Now().Add(-9999 * time.Second)
 	c.mu.Unlock()
 
-	_, ok := c.get("hello")
+	_, ok := c.get("p", "m", "hello")
 	if !ok {
 		t.Error("expected cache hit when TTL is disabled (ttl=0)")
 	}
@@ -956,9 +977,9 @@ func TestManagerCacheDecode_InvalidGzip(t *testing.T) {
 func TestManagerCache_PutAndGet_WithCompression(t *testing.T) {
 	c, _ := newManagerCache(10, 0, true)
 	vec := make([]float32, 512) // zeros compress well
-	c.put("big-vector", vec)
+	c.put("p", "m", "big-vector", vec)
 
-	got, ok := c.get("big-vector")
+	got, ok := c.get("p", "m", "big-vector")
 	if !ok {
 		t.Fatal("expected cache hit for compressed entry")
 	}
