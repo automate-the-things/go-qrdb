@@ -74,7 +74,7 @@ func TestWatch_FragmentBoundsEncodedSize(t *testing.T) {
 	defer cancel()
 	cr := &pb.WatchCreateRequest{Key: []byte("k/"), RangeEnd: []byte("k0"), StartRevision: 1 << 40, Fragment: true}
 	svc := &mockWatchServicer{watchFn: hub.Watch, watchPrefixFn: hub.WatchPrefix}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), watchSvc: svc, clusterID: 1, memberID: 2}
 	w, err := srv.openWatch(ctx, cr)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestWatch_FragmentBoundsEncodedSize(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.forwardEvents(stream, 1, w, func() {}, func(error) {})
+		forward(srv, stream, 1, w, func(error) {})
 	}()
 
 	var sent []*pb.WatchResponse

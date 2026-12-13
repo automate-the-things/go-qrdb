@@ -208,9 +208,13 @@ func TestWatch_RevisionReadFailsEndsStream(t *testing.T) {
 		name string
 		open func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error)
 		reqs []*pb.WatchRequest
+		// open keeps the stream open: the watch's forwarder answers a
+		// cancel, after the request loop has read it.
+		keepOpen bool
 	}{
 		{
-			name: "cancel",
+			name:     "cancel",
+			keepOpen: true,
 			open: func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
 				return &createdAtWatcher{mockWatcher: newMockWatcher(1, 0), created: 7}, nil
 			},
@@ -251,7 +255,9 @@ func TestWatch_RevisionReadFailsEndsStream(t *testing.T) {
 			for _, r := range tc.reqs {
 				stream.recvCh <- r
 			}
-			close(stream.recvCh)
+			if !tc.keepOpen {
+				close(stream.recvCh)
+			}
 			if err := srv.Watch(stream); !errors.Is(err, readErr) {
 				t.Fatalf("Watch err = %v, want %v", err, readErr)
 			}
@@ -306,7 +312,7 @@ func TestNotifyProgress_DefaultInterval(t *testing.T) {
 // require-leader stream stops when the stream's context ends, without
 // reporting the leader lost.
 func TestMonitorLeader_StopsWithStreamContext(t *testing.T) {
-	srv := &watchServer{hasLeader: func(context.Context) bool { return true }, leaderCheckInterval: time.Hour}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), hasLeader: func(context.Context) bool { return true }, leaderCheckInterval: time.Hour}
 	ctx, cancel := context.WithCancel(metadata.NewIncomingContext(context.Background(),
 		metadata.Pairs(rpctypes.MetadataRequireLeaderKey, rpctypes.MetadataHasLeader)))
 	done := make(chan struct{})

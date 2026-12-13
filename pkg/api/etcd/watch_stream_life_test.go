@@ -37,11 +37,17 @@ type createdAtWatcher struct {
 	created int64
 }
 
-func (w *createdAtWatcher) CreatedRevision() int64 { return w.created }
+func (w *createdAtWatcher) CreatedRevision() (int64, bool) { return w.created, true }
 
 // revisionMVCC answers rev as the database's current revision.
 func revisionMVCC(rev int64) *mockMVCCKVServicer {
 	return &mockMVCCKVServicer{currentRevisionFn: func(context.Context) (int64, error) { return rev, nil }}
+}
+
+// forward runs srv's forwarder for watch id over w on stream, as the stream's
+// request loop starts it, with no ID to release.
+func forward(srv *watchServer, stream pb.Watch_WatchServer, id int64, w watch.Watcher, fail func(error)) {
+	srv.forwardEvents(&serialWatchStream{Watch_WatchServer: stream}, id, &streamWatch{w: w, stop: func() {}}, func() {}, fail)
 }
 
 func createReq(key string, id int64, progress bool) *pb.WatchRequest {
@@ -198,7 +204,7 @@ func TestWatch_RequireLeaderGroupLosesLeaderWithLiveWatch(t *testing.T) {
 func TestWatch_ProgressNotifierStopsOnCancel(t *testing.T) {
 	w := &progressWatcher{mockWatcher: newMockWatcher(1, 0)}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()
@@ -221,7 +227,7 @@ func TestWatch_ProgressNotifierStopsOnCancel(t *testing.T) {
 func TestWatch_ProgressNotifierStopsWhenWatchEnds(t *testing.T) {
 	w := &progressWatcher{mockWatcher: newMockWatcher(1, 0)}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()

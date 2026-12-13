@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/watchmode"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
 
@@ -225,7 +226,7 @@ func TestWatch_ReplayProgressRequests_Coalesce(t *testing.T) {
 func TestHub_AttachHistory_CancelsWatchesAcrossRevisionChange(t *testing.T) {
 	h := NewHub()
 	h.MarkNotified(5)
-	w, err := h.Watch(context.Background(), "k", WithCancelOnRecovery())
+	w, err := h.Watch(watchmode.WithRevisionStream(context.Background()), "k")
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -261,7 +262,7 @@ func TestHub_AttachHistory_CancelsWatchesAcrossRevisionChange(t *testing.T) {
 
 // TestHub_AttachHistory_UncompactedWatchEndsRecovered: a watch cancelled by a
 // recovery none of whose keys was compacted -- or with no history attached --
-// ends with ErrWatchRecovered, never a compaction at the recovered revision.
+// ends with errWatchRecovered, never a compaction at the recovered revision.
 func TestHub_AttachHistory_UncompactedWatchEndsRecovered(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -273,15 +274,15 @@ func TestHub_AttachHistory_UncompactedWatchEndsRecovered(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewHub()
 			h.MarkNotified(5)
-			w, err := h.Watch(context.Background(), "k", WithCancelOnRecovery())
+			w, err := h.Watch(watchmode.WithRevisionStream(context.Background()), "k")
 			if err != nil {
 				t.Fatalf("Watch: %v", err)
 			}
 			defer w.Close()
 			h.AttachHistory(tc.r, 9)
 			drainUntilClosed(t, w)
-			if !errors.Is(w.Err(), ErrWatchRecovered) {
-				t.Fatalf("Err = %v, want ErrWatchRecovered", w.Err())
+			if !errors.Is(w.Err(), errWatchRecovered) {
+				t.Fatalf("Err = %v, want errWatchRecovered", w.Err())
 			}
 		})
 	}

@@ -156,13 +156,19 @@ func NewServer(dbName, addr string, opts ...ServerOption) *Server {
 // RequestAuthorizer is set: the etcd Auth service is a stub, so either gap
 // would serve the database to anyone who can reach the port. It also
 // refuses, with *RevisionHistoryRequiredError, when the MVCC service reports
-// that its state machine keeps no revision history.
+// that its state machine keeps no revision history, and when a Watch service
+// is set without the MVCC service its responses read the revision from.
 func (s *Server) Start() error {
 	if s.opts.tlsConfig == nil || s.opts.authorizer == nil {
 		return &AuthRequiredError{Database: s.dbName}
 	}
 	if !keepsRevisionHistory(s.opts.mvccSvc) {
 		return &StartError{Addr: s.addr, Err: &RevisionHistoryRequiredError{}}
+	}
+	if s.opts.watchSvc != nil && s.opts.mvccSvc == nil {
+		// Every watch response carries the database's revision, which only
+		// the MVCC service reads.
+		return &StartError{Addr: s.addr, Err: errNoRevisionSource}
 	}
 	lis, err := net.Listen("tcp", s.addr)
 	if err != nil {

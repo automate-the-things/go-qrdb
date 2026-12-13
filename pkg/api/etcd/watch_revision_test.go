@@ -20,6 +20,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 
@@ -49,18 +50,27 @@ func TestWatch_CreatedAndCanceledCarryCurrentRevision(t *testing.T) {
 		CancelRequest: &pb.WatchCancelRequest{WatchId: 7},
 	}}
 	stream.recvErr = io.EOF
-	close(stream.recvCh)
-	_ = srv.Watch(stream)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Watch(stream)
+	}()
 
+	// The watch's forwarder answers the cancel once the watcher has ended;
+	// the stream stays open until it has.
 	var created, canceled *pb.WatchResponse
-	for _, r := range stream.getSent() {
-		switch {
-		case r.Created:
-			created = r
-		case r.Canceled:
-			canceled = r
+	for deadline := time.Now().Add(5 * time.Second); canceled == nil && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		for _, r := range stream.getSent() {
+			switch {
+			case r.Created:
+				created = r
+			case r.Canceled:
+				canceled = r
+			}
 		}
 	}
+	close(stream.recvCh)
+	<-done
 	if created == nil || created.Header.Revision != rev {
 		t.Fatalf("Created = %+v, want header revision %d", created, rev)
 	}

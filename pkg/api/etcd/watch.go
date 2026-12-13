@@ -29,6 +29,7 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/internal/watchmode"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -150,17 +151,23 @@ func receive(stream pb.Watch_WatchServer, done <-chan struct{}) <-chan received 
 type streamWatch struct {
 	w    watch.Watcher
 	stop context.CancelFunc
+	// cancelled is set by the stream's cancel request for the watch. The
+	// watch's forwarder then sends no more events and, once the watcher's
+	// channel closes, answers the request with Canceled.
+	cancelled atomic.Bool
 }
 
-// end closes the watch and stops its notifier.
-func (sw streamWatch) end() {
+// end closes the watch and stops its notifier. It is idempotent.
+func (sw *streamWatch) end() {
 	sw.stop()
 	_ = sw.w.Close()
 }
 
 // serialWatchStream serializes Send on one Watch stream. gRPC forbids
 // concurrent sends on a stream, and a stream's responses come from its
-// request loop and from one forwarding goroutine per watch.
+// request loop and from one forwarding goroutine per watch. It is the
+// stream's one writer: whatever must reach the wire as a unit, or be
+// ordered against a response, is done under its lock.
 type serialWatchStream struct {
 	pb.Watch_WatchServer
 	mu sync.Mutex
@@ -173,6 +180,21 @@ func (s *serialWatchStream) Send(resp *pb.WatchResponse) error {
 	return s.Watch_WatchServer.Send(resp)
 }
 
+// sendUnit sends resps back to back under one hold of the lock, so no other
+// watch's response lands between them: a revision's fragments reach the
+// client as one sequence it can reassemble.
+func (s *serialWatchStream) sendUnit(resps []*pb.WatchResponse) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, resp := range resps {
+		if err := s.Watch_WatchServer.Send(resp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+
 // invalidWatchID is the watch ID etcd answers a failed create with.
 const invalidWatchID = -1
 
@@ -183,6 +205,10 @@ const errDuplicateWatchID = "mvcc: duplicate watch ID provided on the WatchStrea
 // errNoProgress refuses a create whose watch cannot answer a progress
 // request.
 const errNoProgress = "watch cannot answer progress requests"
+
+// errNoRevisionSource ends a watch stream whose listener has no MVCC service
+// to read the revision its responses carry.
+var errNoRevisionSource = errors.New("etcd: watch has no revision source: the listener has no MVCC service")
 
 // Watch handles the bidirectional Watch stream. Each stream can
 // create/cancel multiple watches identified by watch IDs.
@@ -195,11 +221,11 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 
 	var (
 		mu      sync.Mutex
-		watches = make(map[int64]streamWatch) // watchID -> watch
+		watches = make(map[int64]*streamWatch) // watchID -> watch
 		nextID  = int64(1)
 		// failed closes on the first forwarder that cannot read the
-		// current revision, and the stream ends with its error, failErr,
-		// as it does on the request loop's own reads.
+		// current revision or send, and the stream ends with its error,
+		// failErr, as it does on the request loop's own reads and sends.
 		failed   = make(chan struct{})
 		failErr  error
 		failOnce sync.Once
@@ -302,18 +328,19 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			}
 
 			wctx, stop := context.WithCancel(ctx)
-			sw := streamWatch{w: w, stop: stop}
+			sw := &streamWatch{w: w, stop: stop}
 			mu.Lock()
 			watches[watchID] = sw
 			mu.Unlock()
-			// finish ends the watch's notifier and frees its ID once
-			// forwarding is over, before any Canceled response: a client
-			// may reuse the ID as soon as it reads one.
+			// release frees the watch's ID. The forwarder runs it under the
+			// stream's writer, right after the watch's last response, so
+			// the ID stays taken -- a create naming it is refused as a
+			// duplicate -- until the client has been sent everything of
+			// this watch, and a create that reuses it is answered after.
 			id := watchID
-			finish := func() {
-				stop()
+			release := func() {
 				mu.Lock()
-				if cur, ok := watches[id]; ok && cur.w == w {
+				if cur, ok := watches[id]; ok && cur == sw {
 					delete(watches, id)
 				}
 				mu.Unlock()
@@ -328,20 +355,28 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			}
 
 			// Start goroutine to forward events.
-			go s.forwardEvents(stream, watchID, w, finish, fail)
+			go s.forwardEvents(stream, watchID, sw, release, fail)
 			if cr.ProgressNotify {
 				s.liveNotifiers.Add(1)
 				go s.notifyProgress(wctx, w)
 			}
 
 		case *pb.WatchRequest_CancelRequest:
+			// A live watch's forwarder answers the cancel: it sends no
+			// event once the flag is set and, when the watcher's channel
+			// has closed, sends Canceled and frees the ID as one step. Only
+			// a cancel naming no live watch is answered here.
 			cancelID := uv.CancelRequest.WatchId
 			mu.Lock()
-			if sw, ok := watches[cancelID]; ok {
+			sw, live := watches[cancelID]
+			if live {
+				sw.cancelled.Store(true)
 				sw.end()
-				delete(watches, cancelID)
 			}
 			mu.Unlock()
+			if live {
+				continue
+			}
 
 			rev, revErr := s.currentRevision(ctx)
 			if revErr != nil {
@@ -411,6 +446,10 @@ const watchFragmentBytes = 1536 * 1024
 // confinement that wrap prefix watches wrap the range alike. cr's
 // range_end is above key (Watch refuses the rest).
 func (s *watchServer) openWatch(ctx context.Context, cr *pb.WatchCreateRequest) (watch.Watcher, error) {
+	// Every etcd watch is a revision stream: its events of a revision travel
+	// in one response, and it is cancelled when the store recovers from a
+	// snapshot, as etcd cancels its watches on a restore.
+	ctx = watchmode.WithRevisionStream(ctx)
 	opts := watchOptions(cr)
 	switch {
 	case len(cr.RangeEnd) == 0:
@@ -426,10 +465,9 @@ func (s *watchServer) openWatch(ctx context.Context, cr *pb.WatchCreateRequest) 
 }
 
 // watchOptions maps cr's start revision, prev_kv, filters and fragment to
-// the hub's watch options. Every etcd watch is cancelled when the store
-// recovers from a snapshot, as etcd cancels its watches on a restore.
+// the hub's watch options.
 func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
-	opts := []watch.WatchOption{watch.WithCancelOnRecovery()}
+	var opts []watch.WatchOption
 	if cr.StartRevision > 0 {
 		opts = append(opts, watch.WithStartRevision(cr.StartRevision))
 	}
@@ -532,12 +570,13 @@ func compactedResponse(clusterID, memberID uint64, rev, id int64, err error) (*p
 }
 
 // currentRevision is the database's current revision, which etcd carries in
-// the header of its watch responses. A listener with no MVCC service answers
-// 0. A failed read is returned, never answered as revision 0: the stream
-// ends with it.
+// the header of its watch responses. A failed read is returned, never
+// answered as revision 0: the stream ends with it. So is a missing MVCC
+// service, the revision's only source (Start refuses a Watch service without
+// one).
 func (s *watchServer) currentRevision(ctx context.Context) (int64, error) {
 	if s.mvccSvc == nil {
-		return 0, nil
+		return 0, errNoRevisionSource
 	}
 	return s.mvccSvc.CurrentRevision(ctx)
 }
@@ -552,42 +591,31 @@ func (s *watchServer) createdRevision(ctx context.Context, w watch.Watcher) (int
 }
 
 // forwardEvents reads from a qrdb Watcher and sends etcd WatchResponses
-// on the stream. The goroutine exits when the watcher's event channel
-// is closed or a send error occurs. A watch that ends for a reason -- the
-// compaction floor outrunning its replay, an overflowed consumer -- is
-// cancelled on the stream so the client learns it ended: with the floor as
-// CompactRevision for a compaction, else with the reason. A watch closed
-// cleanly (a cancel request, the stream ending) sends nothing here.
+// on the stream. A revision's fragments are sent as one unit (sendUnit), so
+// no other watch's response lands between them on a stream that multiplexes
+// several watches. The goroutine exits when the watcher's event channel
+// closes or a send fails; a failed send is handed to the stream's owner
+// (fail), which ends the stream with it.
 //
-// finish runs once forwarding is over, whatever ended it: it ends the
-// watch's own context (its progress notifier) and frees its ID. A Canceled
-// response carries the current revision; when it cannot be read, fail hands
-// the error to the stream's owner, which ends the stream with it, and no
-// Canceled response is sent.
-func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watcher watch.Watcher, finish func(), fail func(error)) {
+// Whatever ended it, the forwarder then closes the watcher and stops its
+// progress notifier, and ends the watch on the stream as one step under the
+// stream's writer: it frees the watch's ID (release) and sends the watch's
+// last response, so the ID is free only once that response is on its way
+// and a create reusing it is answered after it. A watch that ended for a
+// reason -- the compaction floor outrunning its replay, an overflowed
+// consumer, a snapshot recovery -- is cancelled with the floor as
+// CompactRevision for a compaction, else with the reason; a watch the client
+// cancelled is answered with Canceled; a watch closed with its stream sends
+// nothing. A Canceled response carries the current revision; when it cannot
+// be read, fail ends the stream with the error and nothing is sent.
+func (s *watchServer) forwardEvents(stream *serialWatchStream, id int64, sw *streamWatch, release func(), fail func(error)) {
+	watcher := sw.w
 	defer func() {
-		finish()
-		err := watcher.Err()
-		if err == nil {
-			return
-		}
-		rev, revErr := s.currentRevision(stream.Context())
-		if revErr != nil {
-			fail(revErr)
-			return
-		}
-		if compacted, ok := compactedResponse(s.clusterID, s.memberID, rev, id, err); ok {
-			_ = stream.Send(compacted)
-			return
-		}
-		_ = stream.Send(&pb.WatchResponse{
-			Header:       responseHeader(s.clusterID, s.memberID, rev, 0),
-			WatchId:      id,
-			Canceled:     true,
-			CancelReason: err.Error(),
-		})
+		sw.end()
+		s.endWatch(stream, id, sw, release, fail)
 	}()
 
+	var pending []*pb.WatchResponse
 	for resp := range watcher.Events() {
 		// The hub's Created response opens a replay; etcd's created
 		// response was already sent when the watch was opened, and a
@@ -614,13 +642,80 @@ func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watch
 			etcdEvents = append(etcdEvents, etcdEvt)
 		}
 
-		if sendErr := stream.Send(&pb.WatchResponse{
+		pending = append(pending, &pb.WatchResponse{
 			Header:   responseHeader(s.clusterID, s.memberID, resp.Revision, 0),
 			WatchId:  id,
 			Events:   etcdEvents,
 			Fragment: resp.Fragment,
-		}); sendErr != nil {
+		})
+		if resp.Fragment {
+			// More of this revision follows; it goes out with its last part.
+			continue
+		}
+		unit := pending
+		pending = nil
+		if sw.cancelled.Load() {
+			// The client cancelled the watch: nothing more of it is sent
+			// but its Canceled response.
+			continue
+		}
+		if sendErr := stream.sendUnit(unit); sendErr != nil {
+			fail(sendErr)
 			return
 		}
+	}
+}
+
+// endWatch ends watch id on the stream once its forwarder is done: under the
+// stream's writer it frees the ID and sends the watch's last response, if it
+// has one (see forwardEvents). Whether the client cancelled the watch is read
+// with the ID's release, under the lock the request loop sets it under, so a
+// cancel request is either seen here or finds the ID free and is answered by
+// the request loop -- never both, never neither.
+func (s *watchServer) endWatch(stream *serialWatchStream, id int64, sw *streamWatch, release func(), fail func(error)) {
+	err := sw.w.Err()
+	var (
+		rev    int64
+		revErr error
+		read   bool
+	)
+	readRevision := func() {
+		if !read {
+			rev, revErr = s.currentRevision(stream.Context())
+			read = true
+		}
+	}
+	// The revision is read before the writer is taken when a last response
+	// is already known to be due; a cancel request that races the release
+	// reads it under the writer.
+	if err != nil || sw.cancelled.Load() {
+		readRevision()
+	}
+
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+	release()
+	if err == nil && !sw.cancelled.Load() {
+		// Closed with its stream: nothing to say.
+		return
+	}
+	readRevision()
+	if revErr != nil {
+		fail(revErr)
+		return
+	}
+	last, ok := compactedResponse(s.clusterID, s.memberID, rev, id, err)
+	if !ok {
+		last = &pb.WatchResponse{
+			Header:   responseHeader(s.clusterID, s.memberID, rev, 0),
+			WatchId:  id,
+			Canceled: true,
+		}
+		if err != nil {
+			last.CancelReason = err.Error()
+		}
+	}
+	if sendErr := stream.Watch_WatchServer.Send(last); sendErr != nil {
+		fail(sendErr)
 	}
 }

@@ -216,19 +216,20 @@ func AnswersProgress(w Watcher) bool {
 // created at: the hub's notified revision when it registered, so every change
 // at or below it reached the watchers before this one existed and every later
 // change reaches it. A hub's watchers report it, and a wrapping watcher
-// forwards the question to the watcher it wraps.
+// forwards the question to the watcher it wraps, availability included: a
+// wrapper of a watcher that cannot say reports false, never revision zero.
 type CreatedRevisionReporter interface {
-	CreatedRevision() int64
+	CreatedRevision() (int64, bool)
 }
 
 // CreatedRevision returns the revision w was created at and reports whether
-// w knows it (it is a CreatedRevisionReporter).
+// w knows it.
 func CreatedRevision(w Watcher) (int64, bool) {
 	r, ok := w.(CreatedRevisionReporter)
 	if !ok {
 		return 0, false
 	}
-	return r.CreatedRevision(), true
+	return r.CreatedRevision()
 }
 
 // ---------------------------------------------------------------------------
@@ -252,10 +253,6 @@ type WatchOptions struct {
 	// FragmentBytes, when positive, splits a multi-event response whose
 	// encoded size exceeds it into several responses (see WithFragment).
 	FragmentBytes int
-
-	// CancelOnRecovery ends the watch when a snapshot recovery replaces the
-	// store under it (see WithCancelOnRecovery).
-	CancelOnRecovery bool
 }
 
 // WatchOption configures a watch request.
@@ -304,18 +301,6 @@ func WithRange(start, end []byte) WatchOption {
 		o.RangeStart = append([]byte(nil), start...)
 		o.RangeEnd = append([]byte(nil), end...)
 		o.HasRange = true
-	}
-}
-
-// WithCancelOnRecovery ends the watch when a snapshot recovery replaces the
-// store under it, as Hub.AttachHistory describes: with the compaction floor
-// of its keys as a CompactedError, or ErrWatchRecovered when none of them was
-// compacted. A watch that reports revisions to its client (an etcd watch,
-// whose progress responses vouch for every revision below them) asks for it,
-// since it may have missed changes across the recovery.
-func WithCancelOnRecovery() WatchOption {
-	return func(o *WatchOptions) {
-		o.CancelOnRecovery = true
 	}
 }
 

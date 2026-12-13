@@ -167,9 +167,8 @@ func (w *hardConfinedFilteredWatcher) RequestProgress() { watch.RequestProgress(
 func (w *hardConfinedFilteredWatcher) AnswersProgress() bool { return watch.AnswersProgress(w.inner) }
 
 // CreatedRevision forwards to the watcher it wraps; 0 when that one cannot say.
-func (w *hardConfinedFilteredWatcher) CreatedRevision() int64 {
-	rev, _ := watch.CreatedRevision(w.inner)
-	return rev
+func (w *hardConfinedFilteredWatcher) CreatedRevision() (int64, bool) {
+	return watch.CreatedRevision(w.inner)
 }
 
 func (h *hardConfinedWatch) WatchEntity(ctx context.Context, req *WatchEntityRequest) (<-chan WatchEntityEvent, error) {
