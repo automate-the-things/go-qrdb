@@ -16,8 +16,12 @@ package watch
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
 
 // ---------------------------------------------------------------------------
@@ -187,5 +191,198 @@ func TestWatch_StartRevision_ProgressNotify_NoWatermarkOnCompactionRace(t *testi
 		case <-deadline:
 			t.Fatal("timed out waiting for the watcher to be evicted after the compaction race")
 		}
+	}
+}
+
+// TestWatch_StartRevision_ProgressNotify_NoWatermarkAfterOverflow: a replay
+// that overflows the watcher's buffer cancels it, and no Progress follows the
+// gap, even when the consumer has made room by the time the replay ends.
+func TestWatch_StartRevision_ProgressNotify_NoWatermarkAfterOverflow(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		h := NewHub(WithEventBufferSize(2))
+		fh := &fakeHistory{current: 6, gate: make(chan struct{}), firstN: 3}
+		for rev := int64(1); rev <= 6; rev++ {
+			fh.changes = append(fh.changes, fakeChange{rev, "k", false, "v"})
+		}
+		h.SetHistory(fh)
+		ctx, cancel := context.WithCancel(context.Background())
+		w, err := h.Watch(ctx, "k", WithStartRevision(1), WithProgressNotify())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Created and revision 1 fill the buffer; revision 2 overflows it and
+		// the replay stops at the gate.
+		deadline := time.Now().Add(3 * time.Second)
+		for w.Err() == nil {
+			if time.Now().After(deadline) {
+				t.Fatal("replay did not overflow the buffer")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		<-w.Events()
+		<-w.Events()
+		close(fh.gate)
+		for resp := range w.Events() {
+			if resp.Progress {
+				t.Fatalf("iteration %d: Progress %+v after the overflow", i, resp)
+			}
+		}
+		if !errors.Is(w.Err(), ErrWatcherOverflow) {
+			t.Fatalf("Err = %v, want ErrWatcherOverflow", w.Err())
+		}
+		cancel()
+	}
+}
+
+// liveHistory is a HistoryReplayer safe for concurrent use, written as a test
+// commits: add records a change and raises the current revision.
+type liveHistory struct {
+	mu      sync.Mutex
+	current int64
+	changes []fakeChange
+}
+
+func (l *liveHistory) add(rev int64, key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.changes = append(l.changes, fakeChange{rev, key, false, "v"})
+	if rev > l.current {
+		l.current = rev
+	}
+}
+
+func (l *liveHistory) CurrentRevision() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.current
+}
+
+func (l *liveHistory) CompactedRevision(_, _ []byte) int64 { return 0 }
+
+func (l *liveHistory) Replay(startRev, endRev int64, keyMatch func([]byte) bool, _ bool, fn func(*Event) bool) error {
+	l.mu.Lock()
+	changes := append([]fakeChange(nil), l.changes...)
+	l.mu.Unlock()
+	for _, c := range changes {
+		if c.rev < startRev || c.rev > endRev || !keyMatch([]byte(c.key)) {
+			continue
+		}
+		if !fn(&Event{Type: EventPut, Kv: &kv.KeyValue{Key: []byte(c.key), Value: []byte(c.value), ModRevision: c.rev}}) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// commit adds a change to history and notifies the hub of it, as a store
+// does after a batch commits.
+func (l *liveHistory) commit(h *Hub, rev int64, key string) {
+	l.add(rev, key)
+	h.NotifyPut([]byte(key), &kv.KeyValue{Key: []byte(key), Value: []byte("v"), ModRevision: rev}, nil)
+}
+
+// awaitProgress reads w until a Progress at or past rev and returns what it
+// read, failing if the watch closes or nothing comes in time.
+func awaitProgress(t *testing.T, w Watcher, rev int64) []WatchResponse {
+	t.Helper()
+	var got []WatchResponse
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case resp, ok := <-w.Events():
+			if !ok {
+				t.Fatalf("watch closed (%v) before a Progress at %d; got %+v", w.Err(), rev, got)
+			}
+			got = append(got, resp)
+			if resp.Progress && resp.Revision >= rev {
+				return got
+			}
+		case <-deadline:
+			t.Fatalf("no Progress at or past %d; got %+v", rev, got)
+		}
+	}
+}
+
+// TestWatch_LiveProgress_StartRevisionZero: a live-only watch with
+// WithProgressNotify gets Progress during the live phase, past a write
+// outside its range.
+func TestWatch_LiveProgress_StartRevisionZero(t *testing.T) {
+	h := NewHub(WithProgressInterval(5 * time.Millisecond))
+	lh := &liveHistory{current: 5}
+	h.SetHistory(lh)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := h.WatchPrefix(ctx, "app/", WithProgressNotify())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lh.commit(h, 6, "other/x")
+	for _, r := range awaitProgress(t, w, 6) {
+		if len(r.Events) != 0 {
+			t.Fatalf("event %+v on a watch whose range was not written", r)
+		}
+	}
+}
+
+// TestWatch_LiveProgress_StartRevisionPositive: after the replay's watermark,
+// a start-revision watch keeps getting Progress as the store moves on.
+func TestWatch_LiveProgress_StartRevisionPositive(t *testing.T) {
+	h := NewHub(WithProgressInterval(5 * time.Millisecond))
+	lh := &liveHistory{}
+	lh.add(2, "app/a")
+	lh.add(5, "other/x")
+	h.SetHistory(lh)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := h.WatchPrefix(ctx, "app/", WithStartRevision(1), WithProgressNotify())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := awaitProgress(t, w, 5)
+	if len(got) != 3 || len(got[1].Events) != 1 || got[1].Revision != 2 {
+		t.Fatalf("got %+v, want Created, the event at 2, then Progress at 5", got)
+	}
+	lh.commit(h, 6, "other/y")
+	awaitProgress(t, w, 6)
+	lh.commit(h, 7, "app/b")
+	got = awaitProgress(t, w, 7)
+	if len(got) < 2 || len(got[0].Events) != 1 || got[0].Revision != 7 {
+		t.Fatalf("got %+v, want the event at 7 before Progress at 7", got)
+	}
+}
+
+// TestWatch_LiveProgress_NeverAheadOfDelivery: a revision of two keys in the
+// range, of which only the first has been delivered, holds Progress below it
+// until the second is delivered too.
+func TestWatch_LiveProgress_NeverAheadOfDelivery(t *testing.T) {
+	h := NewHub(WithProgressInterval(2 * time.Millisecond))
+	lh := &liveHistory{current: 4}
+	h.SetHistory(lh)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w, err := h.WatchPrefix(ctx, "app/", WithProgressNotify())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lh.commit(h, 5, "other/x")
+	awaitProgress(t, w, 5)
+	// Revision 6 commits two keys; the hub has been told of the first only.
+	lh.add(6, "app/b")
+	lh.commit(h, 6, "app/a")
+	timeout := time.After(100 * time.Millisecond)
+	for done := false; !done; {
+		select {
+		case resp := <-w.Events():
+			if resp.Progress && resp.Revision >= 6 {
+				t.Fatalf("Progress at %d while revision 6 is half delivered", resp.Revision)
+			}
+		case <-timeout:
+			done = true
+		}
+	}
+	h.NotifyPut([]byte("app/b"), &kv.KeyValue{Key: []byte("app/b"), Value: []byte("v"), ModRevision: 6}, nil)
+	got := awaitProgress(t, w, 6)
+	if len(got) < 2 || len(got[0].Events) != 1 || string(got[0].Events[0].Kv.Key) != "app/b" {
+		t.Fatalf("got %+v, want the second event of revision 6 before Progress at 6", got)
 	}
 }
