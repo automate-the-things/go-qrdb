@@ -239,7 +239,6 @@ func TestWithWebUI(t *testing.T) {
 	}
 }
 
-
 // TestWithBundledWebUI: the bundled web UI stores the handler and opts the
 // REST server into public bootstrap routes; WithWebUI alone does not.
 func TestWithBundledWebUI(t *testing.T) {

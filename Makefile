@@ -181,26 +181,36 @@ endif
 ifeq ($(WITH_AZURE_ARCHIVE),1)
   BUILD_TAGS += azurearchive
 endif
+# Go accepts a comma-separated -tags list as well as a space-separated one, so
+# a GO_BUILD_TAGS or BUILD_TAGS given as codec_json,raft,qrdbd_webui is split
+# into words before any filter-out below: a filter-out of qrdbd_webui must see
+# qrdbd_webui as a word of its own. tag_comma/tag_space are defined here,
+# before their first use, because a := expands at once.
+tag_comma := ,
+tag_empty :=
+tag_space := $(tag_empty) $(tag_empty)
+# BUILD_TAG_LIST is BUILD_TAGS as space-separated words, whichever separator it was given with.
+BUILD_TAG_LIST = $(strip $(subst $(tag_comma),$(tag_space),$(BUILD_TAGS)))
 # GO_BUILD_TAGS, when set, replaces the composed tag set, except for the optional WITH_ flags re-added below.
 ifneq ($(strip $(GO_BUILD_TAGS)),)
-  BUILD_TAGS := $(strip $(GO_BUILD_TAGS))
+  BUILD_TAGS := $(strip $(subst $(tag_comma),$(tag_space),$(GO_BUILD_TAGS)))
 endif
 # A WITH_ flag named by print-optional-test-tags is added on top of GO_BUILD_TAGS.
 ifeq ($(WITH_QRDB_FTS),1)
-  BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAGS)) qrdb_fts)
+  BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAG_LIST)) qrdb_fts)
 endif
 ifeq ($(WITH_QRDBD_WEBUI),1)
-  BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAGS)) qrdbd_webui)
+  BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAG_LIST)) qrdbd_webui)
 endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in `make build`: the tag set above, GO_BUILD_TAGS included, plus qrdbd_webui.
-WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAGS)) qrdbd_webui)
+WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAG_LIST)) qrdbd_webui)
 # HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
-HEADLESS_TAGS := $(strip $(filter-out qrdbd_webui desktop production webkit2_41,$(BUILD_TAGS)))
-DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)
+HEADLESS_TAGS := $(strip $(filter-out qrdbd_webui desktop production webkit2_41,$(BUILD_TAG_LIST)))
+DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAG_LIST)
 # The desktop e2e tier's `wails dev` tags: the desktop build without
 # `production` (wails dev adds its own `dev` tag) and always with the embedded
 # server the tier connects to.
-DESKTOP_DEV_TAGS := desktop webkit2_41 $(filter-out qrdb_embedded,$(BUILD_TAGS)) qrdb_embedded
+DESKTOP_DEV_TAGS := desktop webkit2_41 $(filter-out qrdb_embedded,$(BUILD_TAG_LIST)) qrdb_embedded
 
 # Build tag flags for go commands
 TAG_FLAG         := $(if $(strip $(BUILD_TAGS)),-tags "$(strip $(BUILD_TAGS))",)
@@ -1931,10 +1941,10 @@ LINT_TAGS  := $(subst $(space),$(comma),$(strip $(BUILD_TAGS)))
 MIN_TAGS   := $(subst $(space),$(comma),$(strip $(REQUIRED_TAGS)))
 
 # Reduced tag rungs, filtered from BUILD_TAGS.
-NOMYSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql,$(BUILD_TAGS))))
-NOPGSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_pgsql,$(BUILD_TAGS))))
-NOSQLFAMILY_TAGS  := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql qrdb_pgsql qrdb_sql,$(BUILD_TAGS))))
-NOETCD_TAGS       := $(subst $(space),$(comma),$(strip $(filter-out qrdb_etcd,$(BUILD_TAGS))))
+NOMYSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql,$(BUILD_TAG_LIST))))
+NOPGSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_pgsql,$(BUILD_TAG_LIST))))
+NOSQLFAMILY_TAGS  := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql qrdb_pgsql qrdb_sql,$(BUILD_TAG_LIST))))
+NOETCD_TAGS       := $(subst $(space),$(comma),$(strip $(filter-out qrdb_etcd,$(BUILD_TAG_LIST))))
 
 # ACTIONLINT_VERSION comes from scripts/tool-pins.sh.
 export ACTIONLINT_VERSION

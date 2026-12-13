@@ -187,28 +187,32 @@ done
 #     UI tags, for qrdbd and for the production CLI (bin/qrdb), whatever the
 #     caller's GO_BUILD_TAGS or WITH_QRDBD_WEBUI ask for.
 # ---------------------------------------------------------------------------
-if [ -f "$D/build-headless" ]; then
+# The default profile is pinned on the command line (SQL on, no caller tag
+# set), so the assertion holds whatever the caller's own WITH_QRDB_SQL or
+# GO_BUILD_TAGS: `make test-build-webui WITH_QRDB_SQL=0` passes those to this
+# make through MAKEFLAGS, and a command-line value here overrides them.
+if dry_as headless-default build-headless WITH_QRDB_SQL=1 GO_BUILD_TAGS=; then
     for build in qrdbd_build cli_build; do
-        line=$("$build" "$D/build-headless")
+        line=$("$build" "$D/headless-default")
         if printf '%s\n' "$line" | grep -q -- '-tags "[^"]*qrdb_sql'; then
             ok "make build-headless ($build) keeps the default feature tags"
         else
             bad "make build-headless ($build) drops the default feature tags: $line"
         fi
     done
-    line=$(cli_build "$D/build-headless")
+    line=$(cli_build "$D/headless-default")
     if printf '%s\n' "$line" | grep -qE -- '-o bin/qrdb ' && ! printf '%s\n' "$line" | grep -qE 'desktop|webkit2_41|production'; then
         ok "make build-headless builds the headless production CLI bin/qrdb"
     else
         bad "make build-headless does not build a headless bin/qrdb: $line"
     fi
-    if grep -q 'qrdb-cli' "$D/build-headless"; then
+    if grep -q 'qrdb-cli' "$D/headless-default"; then
         bad "make build-headless builds the e2e fixture CLI"
     else
         ok "make build-headless does not build the e2e fixture CLI"
     fi
 fi
-for args in "GO_BUILD_TAGS=codec_json qrdbd_webui" "WITH_QRDBD_WEBUI=1"; do
+for args in "GO_BUILD_TAGS=codec_json qrdbd_webui" "GO_BUILD_TAGS=codec_json,raft,qrdbd_webui" "WITH_QRDBD_WEBUI=1"; do
     dry_as headless-tags build-headless "$args" || continue
     if grep -q 'qrdbd_webui' "$D/headless-tags"; then
         bad "make build-headless $args keeps qrdbd_webui"
@@ -218,6 +222,16 @@ for args in "GO_BUILD_TAGS=codec_json qrdbd_webui" "WITH_QRDBD_WEBUI=1"; do
         ok "make build-headless $args drops qrdbd_webui"
     fi
     case $args in
+        GO_BUILD_TAGS=*,*)
+            # Go takes a comma-separated tag list too; the Makefile splits it
+            # into words before it filters, so qrdbd_webui goes and the rest
+            # of the caller's tags stay.
+            if qrdbd_build "$D/headless-tags" | grep -q -- '-tags "codec_json raft"'; then
+                ok "make build-headless keeps the rest of a comma-separated GO_BUILD_TAGS"
+            else
+                bad "make build-headless $args: $(qrdbd_build "$D/headless-tags")"
+            fi
+            ;;
         GO_BUILD_TAGS=*)
             if qrdbd_build "$D/headless-tags" | grep -q -- '-tags "codec_json"'; then
                 ok "make build-headless keeps the rest of a caller's GO_BUILD_TAGS"
