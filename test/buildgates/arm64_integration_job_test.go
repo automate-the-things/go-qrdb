@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +54,20 @@ type arm64Workflow struct {
 			} `yaml:"with"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
+}
+
+// arm64PrebuiltKeys are the variables that put integration-image on its
+// prebuilt path (it-image-step): IT_PREBUILT=1, or an IT_IMAGE that is a
+// sha256: image ID or an @sha256: reference, which skips docker-build-it
+// whatever IT_PREBUILT says. The arm64 job sets neither, anywhere its suite
+// step reads them: the prebuilt integration image is amd64.
+var arm64PrebuiltKeys = []struct {
+	name  string
+	inRun *regexp.Regexp
+	why   string
+}{
+	{"IT_PREBUILT", regexp.MustCompile(`IT_PREBUILT`), "the prebuilt integration image is amd64; the job builds its own"},
+	{"IT_IMAGE", regexp.MustCompile(`(^|[^A-Za-z0-9_])IT_IMAGE\b`), "an IT_IMAGE override (a sha256: ID or @sha256: reference) takes integration-image's prebuilt path, the amd64 image; the job builds its own"},
 }
 
 // arm64SuiteCall is the command the arm64 job's suite step runs.
@@ -111,12 +126,13 @@ func arm64JobProblems(body []byte) []string {
 			problems = append(problems, arm64IntegrationJob+" needs "+n+", which integration-standalone does not: it would not run exactly when that job does")
 		}
 	}
-	const prebuilt = "IT_PREBUILT"
-	if _, ok := wf.Env[prebuilt]; ok {
-		problems = append(problems, "ci.yml sets "+prebuilt+" in the workflow env: "+arm64IntegrationJob+" would run on the amd64 prebuilt integration image; it builds its own")
-	}
-	if _, ok := job.Env[prebuilt]; ok {
-		problems = append(problems, arm64IntegrationJob+" sets "+prebuilt+" in its env: the prebuilt integration image is amd64; the job builds its own")
+	for _, k := range arm64PrebuiltKeys {
+		if _, ok := wf.Env[k.name]; ok {
+			problems = append(problems, "ci.yml sets "+k.name+" in the workflow env: "+arm64IntegrationJob+" "+k.why)
+		}
+		if _, ok := job.Env[k.name]; ok {
+			problems = append(problems, arm64IntegrationJob+" sets "+k.name+" in its env: "+k.why)
+		}
 	}
 	runs := 0
 	for _, s := range job.Steps {
@@ -125,11 +141,13 @@ func arm64JobProblems(body []byte) []string {
 			if strings.TrimSpace(s.If) != "" {
 				problems = append(problems, arm64IntegrationJob+"'s step "+s.Name+" runs integration-test-standalone under if: "+s.If+": the suite step runs whenever the job does")
 			}
-			if strings.Contains(s.Run, prebuilt) {
-				problems = append(problems, arm64IntegrationJob+" runs integration-test-standalone with "+prebuilt+": the prebuilt integration image is amd64; the job builds its own")
-			}
-			if _, ok := s.Env[prebuilt]; ok {
-				problems = append(problems, arm64IntegrationJob+"'s step "+s.Name+" sets "+prebuilt+" in its env: the prebuilt integration image is amd64; the job builds its own")
+			for _, k := range arm64PrebuiltKeys {
+				if k.inRun.MatchString(s.Run) {
+					problems = append(problems, arm64IntegrationJob+" runs integration-test-standalone with "+k.name+": "+k.why)
+				}
+				if _, ok := s.Env[k.name]; ok {
+					problems = append(problems, arm64IntegrationJob+"'s step "+s.Name+" sets "+k.name+" in its env: "+k.why)
+				}
 			}
 		}
 		if s.With.Name == "it-image" || strings.Contains(s.Run, "ci-image.sh load") || strings.Contains(s.Run, "it-image:") {
@@ -186,6 +204,10 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 		"prebuilt job env": {"    timeout-minutes: 180\n", "    timeout-minutes: 180\n    env:\n      IT_PREBUILT: \"1\"\n"},
 		"prebuilt step env": {"      - name: Integration tests (standalone stack, arm64)\n        run: |\n",
 			"      - name: Integration tests (standalone stack, arm64)\n        env:\n          IT_PREBUILT: \"1\"\n        run: |\n"},
+		"image job env": {"    timeout-minutes: 180\n", "    timeout-minutes: 180\n    env:\n      IT_IMAGE: ${{ needs.integration-image.outputs.it_id }}\n"},
+		"image step env": {"      - name: Integration tests (standalone stack, arm64)\n        run: |\n",
+			"      - name: Integration tests (standalone stack, arm64)\n        env:\n          IT_IMAGE: ${{ needs.integration-image.outputs.it_id }}\n        run: |\n"},
+		"image on make line": {`make integration-test-standalone INT_PROJECT="$INT_PROJECT"` + "\n", `make integration-test-standalone INT_PROJECT="$INT_PROJECT" IT_IMAGE=sha256:abc` + "\n"},
 	}
 	// The need cases edit the job's own needs line, found from its head
 	// whatever the order of its entries.
@@ -236,7 +258,8 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 			mutated = body[:i] + strings.Replace(body[i:], c.old, c.new, 1)
 		}
 		switch name {
-		case "prebuilt image", "no suite", "suite disabled", "suite commented", "prebuilt job env", "prebuilt step env":
+		case "prebuilt image", "no suite", "suite disabled", "suite commented", "prebuilt job env", "prebuilt step env",
+			"image job env", "image step env", "image on make line":
 			mutated = body[:i] + strings.Replace(body[i:], c.old, c.new, 1)
 		}
 		if mutated == body {
@@ -322,5 +345,62 @@ func TestArm64IntegrationJob_SuiteRuns(t *testing.T) {
 		if suite != 1 {
 			t.Errorf("the suite step ran make integration-test-standalone %d times, want 1; make calls:\n%s", suite, calls)
 		}
+	}
+}
+
+// ghaExpr is a GitHub Actions expression in an env value.
+var ghaExpr = regexp.MustCompile(`\$\{\{[^}]*\}\}`)
+
+// TestArm64IntegrationJob_NativeImage proves the arm64 job builds its own
+// image: `make -n integration-image` under the suite step's effective env
+// (workflow, job and step env merged, each ${{ }} value a sha256: digest so
+// an override shows) reaches docker-build-it, never the prebuilt lookup. The
+// same dry run with IT_IMAGE=sha256:abc reaches the lookup: the check can
+// fail.
+func TestArm64IntegrationJob_NativeImage(t *testing.T) {
+	var wf arm64Workflow
+	if err := gocodecyaml.New[arm64Workflow]().Unmarshal(workflowFiles(t)[ciFile], &wf); err != nil {
+		t.Fatalf("ci.yml: %v", err)
+	}
+	job, ok := wf.Jobs[arm64IntegrationJob]
+	if !ok {
+		t.Fatalf("ci.yml has no job %s", arm64IntegrationJob)
+	}
+	var stepEnv map[string]any
+	for _, st := range job.Steps {
+		if runsSuite(st.Run) {
+			stepEnv = st.Env
+		}
+	}
+	merged := map[string]string{}
+	for _, m := range []map[string]any{wf.Env, job.Env, stepEnv} {
+		for k, v := range m {
+			merged[k] = ghaExpr.ReplaceAllString(fmt.Sprint(v), "sha256:0123456789abcdef")
+		}
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); k != "IT_IMAGE" && k != "IT_PREBUILT" {
+			env = append(env, kv)
+		}
+	}
+	for k, v := range merged {
+		env = append(env, k+"="+v)
+	}
+	dryRun := func(extra ...string) string {
+		run := exec.Command("make", append([]string{"-n", "-s", "integration-image", "INT_PROJECT=cr2316c-probe"}, extra...)...)
+		run.Dir = repoRoot(t)
+		run.Env = env
+		out, err := run.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n integration-image %v: %v\n%s", extra, err, out)
+		}
+		return string(out)
+	}
+	if out := dryRun(); !strings.Contains(out, "docker-build-it") || strings.Contains(out, "docker image inspect") {
+		t.Errorf("under %s's env integration-image does not build its own image (want docker-build-it, no docker image inspect):\n%s", arm64IntegrationJob, out)
+	}
+	if out := dryRun("IT_IMAGE=sha256:abc"); !strings.Contains(out, "docker image inspect") || strings.Contains(out, "docker-build-it") {
+		t.Errorf("IT_IMAGE=sha256:abc does not take the prebuilt path; the native-path check proves nothing:\n%s", out)
 	}
 }
