@@ -1310,7 +1310,7 @@ service QRDBService {
     // "operator-access" or "strict". An unset floor reads as
     // "operator-access".
     rpc GetClusterIsolationPolicy(GetClusterIsolationPolicyRequest) returns (ClusterIsolationPolicyResponse) {
-        option (qrdb.v1.permission) = "tenants:read";
+        option (qrdb.v1.permission) = "tenants:read:cross";
     }
 
     // SetClusterIsolationPolicy sets the cluster-wide isolation floor. It is

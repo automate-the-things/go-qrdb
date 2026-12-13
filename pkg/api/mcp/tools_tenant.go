@@ -37,7 +37,7 @@ func tenantTools(svc tenant.TenantServicer, onboarding service.TenantOnboardingS
 		{Tool: toolTenantGet(), Perm: permission.TenantsRead, Handler: handleTenantGet(svc, mw)},
 		{Tool: toolTenantList(), Perm: permission.TenantsList, Handler: handleTenantList(svc, mw)},
 		{Tool: toolTenantUpdate(), Perm: permission.TenantsUpdate, Handler: handleTenantUpdate(svc, mw)},
-		{Tool: toolClusterIsolationPolicyGet(), Perm: permission.TenantsRead, Handler: handleClusterIsolationPolicyGet(svc)},
+		{Tool: toolClusterIsolationPolicyGet(), Perm: permission.TenantsReadCross, Handler: handleClusterIsolationPolicyGet(svc)},
 		{Tool: toolClusterIsolationPolicySet(), Perm: permission.TenantsUpdateCross, Handler: handleClusterIsolationPolicySet(svc)},
 		{Tool: toolTenantDelete(), Perm: permission.TenantsDelete, Handler: handleTenantDelete(svc, mw)},
 		{Tool: toolTenantUpdateQuotas(), Perm: permission.TenantsSetQuotas, Handler: handleTenantUpdateQuotas(svc, mw)},

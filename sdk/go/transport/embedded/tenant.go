@@ -492,7 +492,7 @@ func (t *Transport) GetClusterIsolationPolicy(ctx context.Context) (string, erro
 	if t.tenantSvc == nil {
 		return "", &NilServiceError{Service: "TenantServicer"}
 	}
-	if err := t.authorizeTenantSelf(ctx, permission.TenantsRead); err != nil {
+	if err := t.authorizeTenantSelf(ctx, permission.TenantsReadCross); err != nil {
 		return "", err
 	}
 	if err := tenant.RequireStrictIsolation(t.tenantSvc); err != nil {
