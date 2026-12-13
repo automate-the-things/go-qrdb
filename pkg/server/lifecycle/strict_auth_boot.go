@@ -24,12 +24,14 @@ import (
 
 // RefuseStrictTenantsWithoutAuth is the start check of a node whose
 // authentication is disabled (Infra.AuthEnabled false): a persisted tenant
-// whose own isolation policy is strict refuses the start with
+// whose effective isolation policy is strict -- its own policy, or the
+// stored cluster floor it inherits -- refuses the start with
 // *tenant.StrictIsolationAuthDisabledError, since the node would bind every
-// caller to the tenant it names. A tenant list that cannot be read is
-// retried for the same bound as the isolation floor and then refuses the
-// start. A node with authentication enabled passes without a read. The floor
-// a FIPS-140 build applies (ApplyFIPSIsolationFloor) is not checked here.
+// caller to the tenant it names. A tenant list or floor that cannot be read
+// is retried for the same bound as the isolation floor and then refuses the
+// start. A node with authentication enabled passes without a read. The
+// stored floor includes the strict floor a FIPS-140 build applied on an
+// earlier start (ApplyFIPSIsolationFloor).
 func RefuseStrictTenantsWithoutAuth(ctx context.Context, svc any) error {
 	return refuseStrictTenantsWithoutAuth(ctx, svc, defaultFloorRetry)
 }
