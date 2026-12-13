@@ -2043,6 +2043,7 @@ type txnPlan struct {
 // (protocol.EncodeTxnResult). Nothing is staged until every refusal check has
 // passed, as in handleTransaction.
 func (e *MVCCEngine) handleTxnExtended(s *mvcc.Store, lr *lease.Lessor, batch storage.Batch, txn *protocol.DecodedTransaction) (sm.Result, []Notification, error) {
+	resolveOpenRangeEnds(txn)
 	allCompares, allOps := txnTreeKeys(txn)
 	if res, refused := statemachine.ReservedKeyRefusal(allOps...); refused {
 		return res, nil, nil
@@ -2097,6 +2098,33 @@ func (e *MVCCEngine) handleTxnExtended(s *mvcc.Store, lr *lease.Lessor, batch st
 		return sm.Result{}, nil, err
 	}
 	return sm.Result{Value: uint64(rev), Data: data}, notifs, nil
+}
+
+// openRangeEnd is the bound etcd's range end of one 0x00 byte, "every key
+// from Key on", stands for in a transaction: it sorts after every key a
+// client may name, binary keys of any 0xff run included, since none is
+// longer than protocol.MaxClientKeyLength.
+var openRangeEnd = bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength+1)
+
+// resolveOpenRangeEnds replaces, in a transaction and every nested one, each
+// compare's and op's range end of one 0x00 byte with openRangeEnd, so the
+// compares, reads, deletes and read budget all see the same unbounded range.
+func resolveOpenRangeEnds(txn *protocol.DecodedTransaction) {
+	for i := range txn.Compares {
+		if bytes.Equal(txn.Compares[i].RangeEnd, []byte{0}) {
+			txn.Compares[i].RangeEnd = openRangeEnd
+		}
+	}
+	for _, branch := range [][]protocol.DecodedOp{txn.SuccessOps, txn.FailureOps} {
+		for i := range branch {
+			switch {
+			case branch[i].Type == protocol.OpMVCCTxn && branch[i].Txn != nil:
+				resolveOpenRangeEnds(branch[i].Txn)
+			case bytes.Equal(branch[i].RangeEnd, []byte{0}):
+				branch[i].RangeEnd = openRangeEnd
+			}
+		}
+	}
 }
 
 // txnTreeKeys returns the compare keys and op keys of a transaction and of
