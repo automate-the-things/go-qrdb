@@ -670,17 +670,19 @@ func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notificatio
 	if e.hub == nil {
 		return
 	}
+	changes := make([]watch.Change, 0, len(notifications))
 	for _, n := range notifications {
 		switch n.EventType {
 		case service.EventPut:
-			e.hub.NotifyPut(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventPut, Key: n.Key, KV: n.KV, PrevKV: n.PrevKV})
 		case service.EventDelete:
-			e.hub.NotifyDelete(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventDelete, Key: n.Key, KV: n.KV, PrevKV: n.PrevKV})
 		}
 	}
-	// Every change of the batch at rev is with the watchers: a progress
-	// response may now report rev.
-	e.hub.MarkNotified(rev)
+	// The batch's changes reach the watchers as a unit, each revision's
+	// events in one response, and only then may a progress response report
+	// rev (watch.Hub.Publish).
+	e.hub.Publish(rev, changes)
 }
 
 // ---------------------------------------------------------------------------

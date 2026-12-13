@@ -44,6 +44,8 @@ type watcher struct {
 	// fragmentBytes is the watch's fragment limit (WatchOptions.FragmentBytes),
 	// applied when finishReplay hands staged events over.
 	fragmentBytes int
+	// cancelOnRecovery is WatchOptions.CancelOnRecovery.
+	cancelOnRecovery bool
 
 	// createdRevision is the hub's notified revision when the watcher was
 	// registered: every change at or below it reached the watchers before
@@ -54,7 +56,8 @@ type watcher struct {
 	// deliverMu serialises the channel sends of events and progress
 	// responses, so a progress response never reports a revision below an
 	// event already queued ahead of it. lastQueued is the highest revision of
-	// an event response queued on the channel; deliverMu guards it.
+	// a response -- events or progress -- queued on the channel, so progress
+	// never moves backwards; deliverMu guards it.
 	deliverMu  sync.Mutex
 	lastQueued int64
 
@@ -125,6 +128,7 @@ func newWatcher(id uint64, key, rangeEnd []byte, opts WatchOptions, bufferSize i
 		startRevision: opts.StartRevision,
 		filters:       opts.Filters,
 		fragmentBytes: opts.FragmentBytes,
+		cancelOnRecovery: opts.CancelOnRecovery,
 		replayDone:    make(chan struct{}),
 		deregistered:  make(chan struct{}),
 	}
@@ -279,18 +283,25 @@ func (w *watcher) send(resp WatchResponse) {
 // outcomes send() documents (enqueue / drop-on-cancel / evict-on-overflow). It
 // is called both from notify() (under the shard read lock) and from the replay
 // goroutine (guarded by replayDone so cleanup cannot close events beneath it).
+//
+// A response carrying several events of one revision is split by the
+// watcher's fragment limit, and its parts are queued under one hold of
+// deliverMu, so no progress response lands between them.
 func (w *watcher) deliver(resp WatchResponse) {
 	w.deliverMu.Lock()
 	defer w.deliverMu.Unlock()
-	w.enqueue(resp)
+	for _, part := range fragment(resp, w.fragmentBytes) {
+		w.enqueue(part)
+	}
 }
 
-// enqueue is deliver's channel send; deliverMu is held. An event response
-// that is queued raises lastQueued to its revision.
+// enqueue is deliver's channel send; deliverMu is held. A response that is
+// queued -- events or progress -- raises lastQueued to its revision, so a
+// later progress response never reports a lower one.
 func (w *watcher) enqueue(resp WatchResponse) {
 	select {
 	case w.events <- resp:
-		if len(resp.Events) > 0 && resp.Revision > w.lastQueued {
+		if resp.Revision > w.lastQueued {
 			w.lastQueued = resp.Revision
 		}
 	case <-w.ctx.Done():
@@ -369,9 +380,7 @@ func (w *watcher) finishReplay(failed bool) {
 			}
 			resp.Events = events
 		}
-		for _, part := range fragment(resp, w.fragmentBytes) {
-			w.deliver(part)
-		}
+		w.deliver(resp)
 	}
 	w.staging = nil
 	if failed {

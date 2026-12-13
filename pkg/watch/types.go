@@ -235,6 +235,10 @@ type WatchOptions struct {
 	// FragmentBytes, when positive, splits a multi-event response whose
 	// encoded size exceeds it into several responses (see WithFragment).
 	FragmentBytes int
+
+	// CancelOnRecovery ends the watch when a snapshot recovery replaces the
+	// store under it (see WithCancelOnRecovery).
+	CancelOnRecovery bool
 }
 
 // WatchOption configures a watch request.
@@ -283,6 +287,18 @@ func WithRange(start, end []byte) WatchOption {
 		o.RangeStart = append([]byte(nil), start...)
 		o.RangeEnd = append([]byte(nil), end...)
 		o.HasRange = true
+	}
+}
+
+// WithCancelOnRecovery ends the watch when a snapshot recovery replaces the
+// store under it, as Hub.AttachHistory describes: with the compaction floor
+// of its keys as a CompactedError, or ErrWatchRecovered when none of them was
+// compacted. A watch that reports revisions to its client (an etcd watch,
+// whose progress responses vouch for every revision below them) asks for it,
+// since it may have missed changes across the recovery.
+func WithCancelOnRecovery() WatchOption {
+	return func(o *WatchOptions) {
+		o.CancelOnRecovery = true
 	}
 }
 

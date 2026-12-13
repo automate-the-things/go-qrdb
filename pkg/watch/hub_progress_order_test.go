@@ -219,22 +219,28 @@ func TestWatch_ReplayProgressRequests_Coalesce(t *testing.T) {
 
 // TestHub_AttachHistory_CancelsWatchesAcrossRevisionChange: attaching history
 // at a revision other than the notified one cancels every registered watch
-// before the revision is published; attaching at the same revision keeps
-// them.
+// that asked for it before the revision is published, with the new history's
+// compaction floor for its keys; attaching at the same revision keeps them,
+// and a watch that did not ask lives on.
 func TestHub_AttachHistory_CancelsWatchesAcrossRevisionChange(t *testing.T) {
 	h := NewHub()
 	h.MarkNotified(5)
-	w, err := h.Watch(context.Background(), "k")
+	w, err := h.Watch(context.Background(), "k", WithCancelOnRecovery())
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
 	defer w.Close()
+	native, err := h.WatchPrefix(context.Background(), "k")
+	if err != nil {
+		t.Fatalf("WatchPrefix: %v", err)
+	}
+	defer native.Close()
 
 	h.AttachHistory(&fakeHistory{current: 5}, 5)
 	if err := w.Err(); err != nil {
 		t.Fatalf("attach at the notified revision ended the watch: %v", err)
 	}
-	h.AttachHistory(&fakeHistory{current: 9}, 9)
+	h.AttachHistory(&fakeHistory{current: 9, compacted: 4}, 9)
 	RequestProgress(w)
 	for _, resp := range drainUntilClosed(t, w) {
 		if resp.Progress {
@@ -242,10 +248,41 @@ func TestHub_AttachHistory_CancelsWatchesAcrossRevisionChange(t *testing.T) {
 		}
 	}
 	var compacted *CompactedError
-	if !errors.As(w.Err(), &compacted) || compacted.CompactRevision != 9 {
-		t.Fatalf("Err = %v, want compacted at 9", w.Err())
+	if !errors.As(w.Err(), &compacted) || compacted.CompactRevision != 4 {
+		t.Fatalf("Err = %v, want compacted at the floor 4", w.Err())
 	}
 	if got := h.notified.Load(); got != 9 {
 		t.Fatalf("notified = %d, want 9", got)
+	}
+	if err := native.Err(); err != nil {
+		t.Fatalf("a watch that did not ask was ended: %v", err)
+	}
+}
+
+// TestHub_AttachHistory_UncompactedWatchEndsRecovered: a watch cancelled by a
+// recovery none of whose keys was compacted -- or with no history attached --
+// ends with ErrWatchRecovered, never a compaction at the recovered revision.
+func TestHub_AttachHistory_UncompactedWatchEndsRecovered(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		r    HistoryReplayer
+	}{
+		{"uncompacted history", &fakeHistory{current: 9}},
+		{"no history", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHub()
+			h.MarkNotified(5)
+			w, err := h.Watch(context.Background(), "k", WithCancelOnRecovery())
+			if err != nil {
+				t.Fatalf("Watch: %v", err)
+			}
+			defer w.Close()
+			h.AttachHistory(tc.r, 9)
+			drainUntilClosed(t, w)
+			if !errors.Is(w.Err(), ErrWatchRecovered) {
+				t.Fatalf("Err = %v, want ErrWatchRecovered", w.Err())
+			}
+		})
 	}
 }

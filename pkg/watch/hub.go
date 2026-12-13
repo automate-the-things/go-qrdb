@@ -32,6 +32,7 @@ package watch
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 
@@ -61,6 +62,16 @@ type Hub struct {
 	// response carries it, so it never runs ahead of an event a watcher has
 	// yet to be handed.
 	notified atomic.Int64
+
+	// pubMu makes the publication of a revision a unit. Publish holds it for
+	// writing from a batch's first matched event to the batch's notified
+	// revision, and AttachHistory from a recovery's first cancellation to the
+	// recovered revision's publication. Registration, RequestProgress and a
+	// watcher's deregistration hold it for reading, so a watch registers, and
+	// a progress response reads the notified revision, only between whole
+	// revisions -- never with a revision half handed out -- and no watcher's
+	// channel closes while Publish hands it a batch's events.
+	pubMu sync.RWMutex
 
 	// bufferSize is every watcher's event buffer, in responses; see
 	// WithEventBufferSize.
@@ -116,36 +127,74 @@ func (h *Hub) SetHistory(r HistoryReplayer) {
 // store's current revision, as the notified revision. It is called with no
 // batch being applied: at start-up and at the end of a snapshot recovery. A
 // recovery replaces history wholesale, so a watch live across it was handed
-// none of the changes between the revision the hub had notified and rev; when
-// rev differs from that revision, every registered watch is cancelled with
-// rev as its compaction floor BEFORE rev is published, so no progress
+// none of the changes between the revision the hub had notified and rev. When
+// rev differs from that revision, every registered watch that asked for it
+// (WithCancelOnRecovery) is cancelled BEFORE rev is published, so no progress
 // response can report rev to a watch that never received what lies below it.
+// A watch that did not ask keeps the hub's earlier behaviour and lives on.
+//
+// The whole transition holds pubMu for writing: a watch registers either
+// before it, and is cancelled, or after it, created at rev.
 func (h *Hub) AttachHistory(r HistoryReplayer, rev int64) {
+	h.pubMu.Lock()
+	defer h.pubMu.Unlock()
 	if rev != h.notified.Load() {
-		h.cancelAll(&CompactedError{CompactRevision: rev})
+		h.cancelForRecovery(r)
 	}
 	h.notified.Store(rev)
 	h.SetHistory(r)
 }
 
-// cancelAll ends every registered watch with err. Each shard's write lock
-// fences the cancellation: a RequestProgress or notify that takes the shard
-// lock afterwards finds the watch's context done.
-func (h *Hub) cancelAll(err error) {
+// cancelForRecovery ends every registered watch that asked to be cancelled
+// on recovery (WithCancelOnRecovery) with recoveryErr. Each shard's write
+// lock fences the cancellation: a RequestProgress or notify that takes the
+// shard lock afterwards finds the watch's context done.
+func (h *Hub) cancelForRecovery(r HistoryReplayer) {
 	for _, sh := range h.shards {
 		sh.mu.Lock()
 		for _, ws := range sh.exactWatches {
 			for _, w := range ws {
-				w.setErr(err)
-				w.cancel()
+				w.cancelForRecovery(r)
 			}
 		}
 		for _, w := range sh.prefixWatches {
-			w.setErr(err)
-			w.cancel()
+			w.cancelForRecovery(r)
 		}
 		sh.mu.Unlock()
 	}
+}
+
+// cancelForRecovery cancels w, if it asked to be, with recoveryErr(r, w).
+func (w *watcher) cancelForRecovery(r HistoryReplayer) {
+	if !w.cancelOnRecovery {
+		return
+	}
+	w.setErr(recoveryErr(r, w.key, w.rangeEnd))
+	w.cancel()
+}
+
+// ErrWatchRecovered ends a watch that asked to be cancelled on recovery
+// (WithCancelOnRecovery) when a snapshot recovery replaced the store under it
+// and no revision of its keys was compacted: it may have missed changes, and
+// its client can watch again from the revision after the last one it
+// received.
+var ErrWatchRecovered = errors.New("qrdb/watch: store recovered from a snapshot; watch again from the last revision received")
+
+// recoveryErr is the error a watch cancelled by a snapshot recovery ends
+// with. The recovered history still holds every revision above its
+// compaction floor for the watch's keys, so a watch whose keys were compacted
+// ends with that floor as its CompactedError -- the revision its client can
+// watch again from -- and never with the recovered revision, which would
+// skip every revision between the two. A watch whose keys were never
+// compacted ends with ErrWatchRecovered: its client can watch again from the
+// revision after the last one it received.
+func recoveryErr(r HistoryReplayer, key, rangeEnd []byte) error {
+	if r != nil {
+		if floor := r.CompactedRevision(key, rangeEnd); floor > 0 {
+			return &CompactedError{CompactRevision: floor}
+		}
+	}
+	return ErrWatchRecovered
 }
 
 // shard holds a subset of watchers to reduce lock contention. Each
@@ -207,12 +256,14 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	w.beginCleanup()
 
 	sh := h.getShard([]byte(key))
+	h.pubMu.RLock()
 	sh.mu.Lock()
 	keyStr := key
 	w.createdRevision = h.notified.Load()
 	sh.exactWatches[keyStr] = append(sh.exactWatches[keyStr], w)
 	boundary := h.captureReplayBoundary(replay)
 	sh.mu.Unlock()
+	h.pubMu.RUnlock()
 
 	h.watchCount.Add(1)
 
@@ -261,11 +312,13 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	// Prefix watchers are stored in the shard for their start key, the
 	// shard removeWatcher looks in.
 	sh := h.getShard(w.key)
+	h.pubMu.RLock()
 	sh.mu.Lock()
 	w.createdRevision = h.notified.Load()
 	sh.prefixWatches = append(sh.prefixWatches, w)
 	boundary := h.captureReplayBoundary(replay)
 	sh.mu.Unlock()
+	h.pubMu.RUnlock()
 
 	h.watchCount.Add(1)
 
@@ -394,10 +447,7 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 				if len(pending) == 0 {
 					return
 				}
-				resp := WatchResponse{WatchID: int64(w.id), Events: pending, Revision: pendingRev}
-				for _, part := range fragment(resp, wo.FragmentBytes) {
-					w.deliver(part)
-				}
+				w.deliver(WatchResponse{WatchID: int64(w.id), Events: pending, Revision: pendingRev})
 				w.advanceDeliverFloor(pendingRev)
 				pending = nil
 			}
@@ -534,9 +584,14 @@ func (w *watcher) RequestProgress() {
 	if h == nil {
 		return
 	}
-	// Under the shard read lock, as notify sends: cleanup deregisters under
-	// the write lock before it closes the channel, so a watch whose context
-	// is live here cannot have its channel closed under this send.
+	// Under pubMu's read lock, so the notified revision read here is a whole
+	// revision: no Publish is between handing out a batch's events and
+	// marking it notified. Under the shard read lock, as notify sends:
+	// cleanup deregisters under the write lock before it closes the channel,
+	// so a watch whose context is live here cannot have its channel closed
+	// under this send.
+	h.pubMu.RLock()
+	defer h.pubMu.RUnlock()
 	sh := h.getShard(w.key)
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
@@ -607,12 +662,22 @@ func (h *Hub) Close() {
 
 // notify dispatches an event to all matching watchers (exact + prefix).
 func (h *Hub) notify(key []byte, eventType EventType, kvVal, prevKv *kv.KeyValue) {
+	h.forEachMatch(key, func(w *watcher) {
+		if resp, ok := eventResponse(w, eventType, kvVal, prevKv); ok {
+			w.send(resp)
+		}
+	})
+}
+
+// forEachMatch calls fn for every watcher whose scope holds key, under the
+// read lock of the shard that registers it.
+func (h *Hub) forEachMatch(key []byte, fn func(w *watcher)) {
 	// Check exact watchers in the shard for this key.
 	sh := h.getShard(key)
 	sh.mu.RLock()
 	if watchers, ok := sh.exactWatches[string(key)]; ok {
 		for _, w := range watchers {
-			h.sendEvent(w, eventType, kvVal, prevKv)
+			fn(w)
 		}
 	}
 	sh.mu.RUnlock()
@@ -624,22 +689,74 @@ func (h *Hub) notify(key []byte, eventType EventType, kvVal, prevKv *kv.KeyValue
 		s.mu.RLock()
 		for _, w := range s.prefixWatches {
 			if matchesRange(key, w.key, w.rangeEnd) {
-				h.sendEvent(w, eventType, kvVal, prevKv)
+				fn(w)
 			}
 		}
 		s.mu.RUnlock()
 	}
 }
 
-// sendEvent constructs an event and sends it to the watcher, applying
-// any configured filters.
-func (h *Hub) sendEvent(w *watcher, eventType EventType, kvVal, prevKv *kv.KeyValue) {
+// Change is one committed change of a batch Publish hands to the watchers.
+type Change struct {
+	Type   EventType
+	Key    []byte
+	KV     *kv.KeyValue
+	PrevKV *kv.KeyValue
+}
+
+// Publish hands a committed batch's changes, at revisions up to rev, to the
+// matching watchers, then records rev as notified (MarkNotified). Each
+// watcher is handed each revision's matching events as one response, split
+// only by its fragment limit, so no response -- event or progress -- lands
+// between two events of one revision. The batch holds pubMu for writing
+// throughout: a watch registers, and a progress response reads the notified
+// revision, either before the batch or after all of it.
+func (h *Hub) Publish(rev int64, changes []Change) {
+	h.pubMu.Lock()
+	defer h.pubMu.Unlock()
+	var order []*watcher
+	pending := make(map[*watcher][]WatchResponse)
+	for _, c := range changes {
+		h.forEachMatch(c.Key, func(w *watcher) {
+			resp, ok := eventResponse(w, c.Type, c.KV, c.PrevKV)
+			if !ok {
+				return
+			}
+			if _, seen := pending[w]; !seen {
+				order = append(order, w)
+			}
+			pending[w] = appendToRevision(pending[w], resp)
+		})
+	}
+	// No watcher handed an event can close its channel before pubMu is
+	// released: cleanupOnCancel deregisters under its read lock.
+	for _, w := range order {
+		for _, resp := range pending[w] {
+			w.send(resp)
+		}
+	}
+	h.MarkNotified(rev)
+}
+
+// appendToRevision appends resp to resps, merging its events into the last
+// response when both are of one revision.
+func appendToRevision(resps []WatchResponse, resp WatchResponse) []WatchResponse {
+	if n := len(resps); n > 0 && resps[n-1].Revision == resp.Revision {
+		resps[n-1].Events = append(resps[n-1].Events, resp.Events...)
+		return resps
+	}
+	return append(resps, resp)
+}
+
+// eventResponse builds w's response for one change, and reports false when
+// one of w's filters drops it.
+func eventResponse(w *watcher, eventType EventType, kvVal, prevKv *kv.KeyValue) (WatchResponse, bool) {
 	// Apply filters: skip events matching a filter.
 	if eventType == EventPut && w.hasFilter(WatchFilterNoPut) {
-		return
+		return WatchResponse{}, false
 	}
 	if eventType == EventDelete && w.hasFilter(WatchFilterNoDelete) {
-		return
+		return WatchResponse{}, false
 	}
 
 	event := &Event{
@@ -656,11 +773,11 @@ func (h *Hub) sendEvent(w *watcher, eventType EventType, kvVal, prevKv *kv.KeyVa
 		rev = kvVal.ModRevision
 	}
 
-	w.send(WatchResponse{
+	return WatchResponse{
 		WatchID:  int64(w.id),
 		Events:   []*Event{event},
 		Revision: rev,
-	})
+	}, true
 }
 
 // cleanupOnCancel waits for a watcher's context to be cancelled, then
@@ -672,7 +789,11 @@ func (h *Hub) cleanupOnCancel(w *watcher) {
 	// lock, so once it returns no new notify can reach this watcher and every
 	// live send already in flight has completed under the read lock it waited
 	// on — which is exactly the state Close publishes to its caller.
+	// Under pubMu's read lock: a Publish handing this watcher a batch's
+	// events finishes before it is deregistered and its channel closed.
+	h.pubMu.RLock()
 	h.removeWatcher(w)
+	h.pubMu.RUnlock()
 	// Free the watcher's slot before Close returns, so a caller that closes
 	// one watch and opens another at the cap is not refused.
 	if w.holdsSlot {
