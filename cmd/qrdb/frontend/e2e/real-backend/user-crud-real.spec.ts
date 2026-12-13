@@ -86,11 +86,9 @@ test.describe("User CRUD (real backend)", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    if (createResp.status() === 501) {
-      console.info("[user-crud-real] User service not available (501). Skipping.");
-      return;
-    }
-
+    // The setup create must succeed: a 501 or any other refusal fails the
+    // case instead of passing it unexercised.
+    expect(createResp.status(), await createResp.text()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const getResp = await request.get(`${daemon.adminUrl}/users/${user.id}`);
@@ -111,11 +109,9 @@ test.describe("User CRUD (real backend)", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    if (createResp.status() === 501) {
-      console.info("[user-crud-real] User service not available (501). Skipping.");
-      return;
-    }
-
+    // The setup create must succeed: a 501 or any other refusal fails the
+    // case instead of passing it unexercised.
+    expect(createResp.status(), await createResp.text()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const deleteResp = await request.delete(
@@ -136,11 +132,9 @@ test.describe("User CRUD (real backend)", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    if (createResp.status() === 501) {
-      console.info("[user-crud-real] User service not available (501). Skipping.");
-      return;
-    }
-
+    // The setup create must succeed: a 501 or any other refusal fails the
+    // case instead of passing it unexercised.
+    expect(createResp.status(), await createResp.text()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const updateResp = await request.put(`${daemon.adminUrl}/users/${user.id}`, {

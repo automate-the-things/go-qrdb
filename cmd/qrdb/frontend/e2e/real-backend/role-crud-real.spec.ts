@@ -82,11 +82,9 @@ test.describe("Role CRUD (real backend)", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    if (createResp.status() === 501) {
-      console.info("[role-crud-real] Role service not available (501). Skipping.");
-      return;
-    }
-
+    // The setup create must succeed: a 501 or any other refusal fails the
+    // case instead of passing it unexercised.
+    expect(createResp.status(), await createResp.text()).toBe(201);
     const role = await createResp.json() as RoleResponse;
 
     const getResp = await request.get(`${daemon.adminUrl}/roles/${role.id}`);
@@ -108,11 +106,9 @@ test.describe("Role CRUD (real backend)", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    if (createResp.status() === 501) {
-      console.info("[role-crud-real] Role service not available (501). Skipping.");
-      return;
-    }
-
+    // The setup create must succeed: a 501 or any other refusal fails the
+    // case instead of passing it unexercised.
+    expect(createResp.status(), await createResp.text()).toBe(201);
     const role = await createResp.json() as RoleResponse;
 
     const deleteResp = await request.delete(
@@ -133,11 +129,9 @@ test.describe("Role CRUD (real backend)", () => {
       headers: { "Content-Type": "application/json" },
     });
 
-    if (createResp.status() === 501) {
-      console.info("[role-crud-real] Role service not available (501). Skipping.");
-      return;
-    }
-
+    // The setup create must succeed: a 501 or any other refusal fails the
+    // case instead of passing it unexercised.
+    expect(createResp.status(), await createResp.text()).toBe(201);
     const role = await createResp.json() as RoleResponse;
 
     const updateResp = await request.put(`${daemon.adminUrl}/roles/${role.id}`, {
