@@ -28,7 +28,6 @@ type MoveShardLifecycle interface {
 	ListStarted() []StartedShard
 }
 
-
 // MoveShardRoots is implemented by a MoveShardLifecycle whose shards record
 // the data directory they started under (the raft factory: go-quicraft pins
 // it in each replica's bootstrap record). A move names the roots it copied
@@ -224,7 +223,6 @@ func (c *MoveStoreCloser) RelocateTenantDataDirs(ctx context.Context, tenantID, 
 	}
 	return nil
 }
-
 
 // ExpectTenantRootMove names the roots a move copied tenantID's tree between
 // before a settle or abort reopens its stores under toRoot, so a reopened
