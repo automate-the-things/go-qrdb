@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -248,7 +249,100 @@ func (s *CredentialService) openStore(st Store) (Store, error) {
 	if opened == nil || isTypedNilStore(opened) {
 		return nil, &OperationError{Op: "open credential backend " + s.backend.Descriptor().Name, Cause: ErrNilStore}
 	}
+	if _, local := s.backend.(localBackend); !local {
+		if gate, ok := st.(sealReporter); ok {
+			// A remote backend's store does not pass through the bound
+			// store, so it would serve values while the node is sealed:
+			// every call keeps the bound store's seal check.
+			return sealCheckedStore{Store: opened, gate: gate}, nil
+		}
+	}
 	return opened, nil
+}
+
+// sealReporter is a bound store that reports the node's seal state (the
+// seal barrier itself, or a data-plane store gated on it).
+type sealReporter interface {
+	IsSealed() bool
+}
+
+// sealCheckedStore is the store a non-local backend opens, gated on the
+// seal state of the store the node bound: every call is refused with
+// seal.ErrSealed while that store reports sealed, and a read that a seal
+// overtakes in flight returns no bytes.
+type sealCheckedStore struct {
+	Store
+	gate sealReporter
+}
+
+func (s sealCheckedStore) open() error {
+	if s.gate.IsSealed() {
+		return seal.ErrSealed
+	}
+	return nil
+}
+
+func (s sealCheckedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := s.open(); err != nil {
+		return nil, err
+	}
+	b, err := s.Store.Get(ctx, key)
+	if sealErr := s.open(); sealErr != nil {
+		clear(b)
+		return nil, sealErr
+	}
+	return b, err
+}
+
+func (s sealCheckedStore) Put(ctx context.Context, key string, value []byte) error {
+	if err := s.open(); err != nil {
+		return err
+	}
+	return s.Store.Put(ctx, key, value)
+}
+
+func (s sealCheckedStore) Delete(ctx context.Context, key string) error {
+	if err := s.open(); err != nil {
+		return err
+	}
+	return s.Store.Delete(ctx, key)
+}
+
+func (s sealCheckedStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := s.open(); err != nil {
+		return nil, err
+	}
+	keys, err := s.Store.List(ctx, prefix)
+	if sealErr := s.open(); sealErr != nil {
+		return nil, sealErr
+	}
+	return keys, err
+}
+
+func (s sealCheckedStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := s.open(); err != nil {
+		return false, err
+	}
+	return s.Store.PutIfAbsent(ctx, key, value)
+}
+
+func (s sealCheckedStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := s.open(); err != nil {
+		return false, err
+	}
+	return s.Store.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s sealCheckedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if err := s.open(); err != nil {
+		return false, err
+	}
+	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// HasGuardedBatch reports what the opened store reports.
+func (s sealCheckedStore) HasGuardedBatch() bool {
+	return kvstore.HasGuardedBatch(s.Store)
 }
 
 // custody is the class the service records with every version it writes.

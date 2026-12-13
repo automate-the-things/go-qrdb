@@ -2083,6 +2083,12 @@ func (s sealGatedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvsto
 	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
+// IsSealed reports the system barrier's seal state, so a credential
+// backend that opens its own store keeps this gate.
+func (s sealGatedStore) IsSealed() bool {
+	return s.barrier.IsSealed()
+}
+
 // HasGuardedBatch reports what the credential store under the seal gate
 // reports (kvstore.GuardedBatchReporter).
 func (s sealGatedStore) HasGuardedBatch() bool {
