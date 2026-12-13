@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -68,5 +69,30 @@ func TestStandaloneUnits_StrictTenantKeyNeedsTheBarrierRegistry(t *testing.T) {
 	var unavailable *service.BackupTenantKeyUnavailableError
 	if !errors.As(err, &unavailable) || unavailable.TenantID != "acme" || key != nil {
 		t.Fatalf("strict TenantKey without barriers = %v, %v; want *BackupTenantKeyUnavailableError for acme", key, err)
+	}
+}
+
+
+func TestStandaloneUnits_StrictTenantKeyRefusesTheNoneStrategy(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	if _, err := reg.RegisterTenantPooledWithStrategy(ctx, "acme", seal.NewNoneStrategy()); err != nil {
+		t.Fatalf("RegisterTenantPooledWithStrategy: %v", err)
+	}
+	if err := reg.InitializeTenantWithStrategy(ctx, "acme", seal.NewNoneStrategy(), seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenantWithStrategy: %v", err)
+	}
+	units := NewStandaloneUnits(nil)
+	units.AttachTenants(reg, nil)
+	units.AttachCatalog(failingIsolationCatalog{info: &tenant.TenantInfo{ID: "acme"}, floor: tenant.ClusterIsolationPolicyStrict})
+	key, err := units.TenantKey(ctx, "acme")
+	var unavailable *service.BackupTenantKeyUnavailableError
+	if !errors.As(err, &unavailable) || key != nil {
+		t.Fatalf("strict TenantKey over a none-strategy barrier = %v, %v; want *BackupTenantKeyUnavailableError", key, err)
+	}
+	// A tenant that is not strict keeps the operator's key.
+	units.AttachCatalog(failingIsolationCatalog{info: &tenant.TenantInfo{ID: "acme"}})
+	if key, err := units.TenantKey(ctx, "acme"); err != nil || key != nil {
+		t.Fatalf("non-strict TenantKey over a none-strategy barrier = %v, %v; want the operator's key", key, err)
 	}
 }
