@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -445,8 +446,9 @@ func TestCluster_FIPSFounderAbsent_NodeRefusesToServe(t *testing.T) {
 		if !strings.Contains(out, floorUnconfirmedMarker) {
 			t.Fatalf("node %d: exit does not report the unconfirmed floor", i+1)
 		}
+		inactive := inactiveFeatureList(out)
 		for _, f := range lifecycle.IsolationFloorFeatures() {
-			if !strings.Contains(out, "features not activated: "+string(f)) {
+			if !slices.Contains(inactive, string(f)) {
 				t.Fatalf("node %d: refusal does not name the inactive feature %s", i+1, f)
 			}
 		}
@@ -454,6 +456,26 @@ func TestCluster_FIPSFounderAbsent_NodeRefusesToServe(t *testing.T) {
 			t.Fatalf("node %d set the floor or served before refusing", i+1)
 		}
 	}
+}
+
+// inactiveFeatureList is the feature names of the first "features not
+// activated: a, b" refusal in out, or nil when out holds none.
+func inactiveFeatureList(out string) []string {
+	const marker = "features not activated: "
+	i := strings.Index(out, marker)
+	if i < 0 {
+		return nil
+	}
+	list, _, _ := strings.Cut(out[i+len(marker):], "\n")
+	var names []string
+	for _, name := range strings.Split(list, ", ") {
+		// The refusal may be wrapped: a name ends at its first separator.
+		if end := strings.IndexAny(name, " ;:)\"\t"); end >= 0 {
+			name = name[:end]
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // TestCluster_FIPSRestart_FloorAlreadyStrict: once the floor is strict and
