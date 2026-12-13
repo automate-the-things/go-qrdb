@@ -52,11 +52,34 @@ func tenantOwns(tenantID, owner string) bool {
 	return owner == tenantID
 }
 
+// TenantVectorsExporter is a TenantVectorPorter that exports several
+// tenants' namespaces at one point of its store: a capture of several
+// units takes their vector parts together, since a vector write does not
+// wait on any unit's write fence.
+type TenantVectorsExporter interface {
+	// ExportTenantsVectors returns ExportTenantVectors of each of
+	// tenantIDs, in order, all read at one point of the store.
+	ExportTenantsVectors(ctx context.Context, tenantIDs []string) ([][]byte, error)
+}
+
+var _ TenantVectorsExporter = (*vectorService)(nil)
+
 // ExportTenantVectors reads tenantID's namespaces under the service's
 // lifecycle lock held exclusively: every storage step of a vector write
 // runs under that lock shared (admit), so the export is one point of the
 // store, and the backup holds it inside its write fence.
 func (v *vectorService) ExportTenantVectors(ctx context.Context, tenantID string) ([]byte, error) {
+	out, err := v.ExportTenantsVectors(ctx, []string{tenantID})
+	if err != nil {
+		return nil, err
+	}
+	return out[0], nil
+}
+
+// ExportTenantsVectors reads each of tenantIDs' namespaces under one hold
+// of the service's lifecycle lock, so every export is the same point of
+// the store.
+func (v *vectorService) ExportTenantsVectors(ctx context.Context, tenantIDs []string) ([][]byte, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.closed {
@@ -66,6 +89,18 @@ func (v *vectorService) ExportTenantVectors(ctx context.Context, tenantID string
 	if err != nil {
 		return nil, fmt.Errorf("list vector namespaces: %w", err)
 	}
+	out := make([][]byte, len(tenantIDs))
+	for i, tenantID := range tenantIDs {
+		if out[i], err = v.exportTenantLocked(ctx, tenantID, all); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// exportTenantLocked is ExportTenantVectors of tenantID over the store's
+// namespaces all; the caller holds v.mu exclusively.
+func (v *vectorService) exportTenantLocked(ctx context.Context, tenantID string, all []vector.NamespaceInfo) ([]byte, error) {
 	var out []vectorUnitNamespace
 	for _, info := range all {
 		owner, logical := unscopedNamespace(info.Name)

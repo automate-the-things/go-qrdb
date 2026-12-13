@@ -747,18 +747,11 @@ func (p *LocalUnitProvider) capture(ctx context.Context, units []BackupUnit) (_ 
 	}
 	// A whole unit's vector namespaces are read inside the fence, so the
 	// vector part is the same cut as the store and shard parts.
-	vectorParts := make([][]byte, len(selected))
-	for i, src := range selected {
-		if src.VectorPart == nil || len(src.Unit.Databases) != 0 {
-			continue
-		}
-		data, vecErr := src.VectorPart.Export(ctx)
-		if vecErr != nil {
-			release()
-			closeAll()
-			return nil, false, &BackupCreateError{Err: fmt.Errorf("unit %s: vector store: %w", src.Unit.Name(), vecErr)}
-		}
-		vectorParts[i] = data
+	vectorParts, vecErr := exportVectorParts(ctx, selected)
+	if vecErr != nil {
+		release()
+		closeAll()
+		return nil, false, vecErr
 	}
 	release()
 	defer closeAll()
@@ -1406,6 +1399,72 @@ type StandaloneVectorPart interface {
 	// Import writes an export back under the tenant and rebuilds each
 	// namespace's index; revert takes the import back out.
 	Import(ctx context.Context, data []byte) (revert func(context.Context) error, err error)
+}
+
+// StandaloneTenantVectorPart is a StandaloneVectorPart over one tenant of
+// a TenantVectorPorter. A capture exports the parts of one porter that is
+// a TenantVectorsExporter together, at one point of its store: a vector
+// write waits on no unit's write fence, so parts exported one by one could
+// hold a later write to one unit without an earlier one to another.
+type StandaloneTenantVectorPart interface {
+	StandaloneVectorPart
+	// TenantVectors returns the part's porter and tenant.
+	TenantVectors() (TenantVectorPorter, string)
+}
+
+// exportVectorParts exports the vector part of each whole unit of
+// selected (a database selection carries none), by index: the parts of
+// one TenantVectorsExporter in one export, any other part on its own.
+func exportVectorParts(ctx context.Context, selected []StandaloneUnitSource) ([][]byte, error) {
+	out := make([][]byte, len(selected))
+	type group struct {
+		exporter TenantVectorsExporter
+		at       []int
+		tenants  []string
+	}
+	var groups []*group
+	for i, src := range selected {
+		if src.VectorPart == nil || len(src.Unit.Databases) != 0 {
+			continue
+		}
+		if tp, ok := src.VectorPart.(StandaloneTenantVectorPart); ok {
+			porter, tenantID := tp.TenantVectors()
+			if exp, ok := porter.(TenantVectorsExporter); ok {
+				var g *group
+				for _, have := range groups {
+					if have.exporter == exp {
+						g = have
+						break
+					}
+				}
+				if g == nil {
+					g = &group{exporter: exp}
+					groups = append(groups, g)
+				}
+				g.at = append(g.at, i)
+				g.tenants = append(g.tenants, tenantID)
+				continue
+			}
+		}
+		data, err := src.VectorPart.Export(ctx)
+		if err != nil {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: vector store: %w", src.Unit.Name(), err)}
+		}
+		out[i] = data
+	}
+	for _, g := range groups {
+		data, err := g.exporter.ExportTenantsVectors(ctx, g.tenants)
+		if err == nil && len(data) != len(g.at) {
+			err = fmt.Errorf("export returned %d parts for %d tenants", len(data), len(g.at))
+		}
+		if err != nil {
+			return nil, &BackupCreateError{Err: fmt.Errorf("unit %s: vector store: %w", selected[g.at[0]].Unit.Name(), err)}
+		}
+		for j, i := range g.at {
+			out[i] = data[j]
+		}
+	}
+	return out, nil
 }
 
 // BackupVectorStoreError refuses a capture covering a tenant's vector
