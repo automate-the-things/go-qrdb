@@ -246,20 +246,12 @@ export function grantStatement(database: string, req: SQLGrantRequest): string {
 }
 
 /**
- * Builds a REVOKE statement scoped to database (and optionally a table and
- * columns). withGrantOption also revokes GRANT OPTION on the same target.
- */
-export function revokeStatement(database: string, req: SQLGrantRequest): string {
-    return revokeStatements(database, req).join('; ');
-}
-
-/**
  * The REVOKE statements for req, in the order the SDK sends them. One
  * statement, except ALL PRIVILEGES with GRANT OPTION: the parser refuses
  * "REVOKE ALL PRIVILEGES ON ..." and any list beside ALL, so that is
  * "REVOKE ALL ON ..." then "REVOKE GRANT OPTION ON ...".
  */
-export function revokeStatements(database: string, req: SQLGrantRequest): string[] {
+function revokeStatements(database: string, req: SQLGrantRequest): string[] {
     // The privilege list and the target are built apart and joined once: the
     // composed text is never split again, so a quoted name holding " ON "
     // cannot move the target.
@@ -301,47 +293,82 @@ export function revokeStatementForGrant(line: string): string | null {
 }
 
 /** The REVOKE statements that remove one SHOW GRANTS line, in send order; null when the line names nothing to revoke. */
-export function revokeStatementsForGrant(line: string): string[] | null {
+function revokeStatementsForGrant(line: string): string[] | null {
     const g = parseGrantLine(line);
     if (g === null) return null;
-    const data = g.privs === 'USAGE' ? [] : [g.privs];
+    const data = g.privs.length === 1 && g.privs[0] === 'USAGE' ? [] : g.privs;
     if ((data.length === 0 && !g.option) || g.on === '*.*') return null;
     return splitRevoke(data, g.option, g.on, g.account);
 }
 
-/** One SHOW GRANTS line split into its privilege list, target, account and grant option; null when it is not that shape. */
-function parseGrantLine(line: string): { privs: string; on: string; account: string; option: boolean } | null {
+/** The privilege names a SHOW GRANTS privilege list may hold, longest first so ALL PRIVILEGES is tried before a prefix. */
+const LISTED_PRIVILEGES = SQL_PRIVILEGES.filter((p) => p !== 'GRANT OPTION').sort((a, b) => b.length - a.length);
+
+/**
+ * One SHOW GRANTS line split into its privilege list, target, account and
+ * grant option; null when it is not exactly that shape.
+ *
+ * The whole line is parsed, never searched: the privilege list must be
+ * supported names, each optionally followed by a list of backtick-quoted
+ * columns, and nothing may follow the account or WITH GRANT OPTION. The
+ * returned privileges are rebuilt from the parsed names and columns, so the
+ * REVOKE made from them holds no text the line carried beyond that.
+ */
+function parseGrantLine(line: string): { privs: string[]; on: string; account: string; option: boolean } | null {
     const text = line.trim();
     if (!text.startsWith('GRANT ')) return null;
-    // The privilege list ends at the first ON outside a quoted identifier: a
-    // column named `a ON b` must not move the split.
-    const at = indexOutsideBackticks(text, ' ON ', 'GRANT '.length);
-    if (at < 0) return null;
+    let at = 'GRANT '.length;
+    const privs: string[] = [];
+    for (;;) {
+        const name = LISTED_PRIVILEGES.find((p) => text.startsWith(p, at));
+        if (name === undefined) return null;
+        at += name.length;
+        let item: string = name;
+        if (text.startsWith(' (', at)) {
+            // Columns qualify a data privilege only; never ALL PRIVILEGES or USAGE.
+            if (name === 'ALL PRIVILEGES' || name === 'USAGE') return null;
+            at += ' ('.length;
+            const columns: string[] = [];
+            for (;;) {
+                const ident = QUOTED_IDENT_AT.exec(text.slice(at));
+                if (!ident) return null;
+                columns.push(ident[0]);
+                at += ident[0].length;
+                if (text.startsWith(', ', at)) {
+                    at += ', '.length;
+                    continue;
+                }
+                if (text[at] !== ')') return null;
+                at += 1;
+                break;
+            }
+            item = `${name} (${columns.join(', ')})`;
+        }
+        privs.push(item);
+        if (text.startsWith(', ', at)) {
+            at += ', '.length;
+            continue;
+        }
+        if (text.startsWith(' ON ', at)) {
+            at += ' ON '.length;
+            break;
+        }
+        return null;
+    }
+    // ALL PRIVILEGES and USAGE each stand alone in a SHOW GRANTS line.
+    if (privs.length > 1 && privs.some((p) => p === 'ALL PRIVILEGES' || p === 'USAGE')) return null;
     // The account must be exactly one quoted name at host %: a line whose
     // account text would name several accounts is refused, never replayed.
-    const m = GRANT_TAIL.exec(text.slice(at + ' ON '.length));
+    const m = GRANT_TAIL.exec(text.slice(at));
     if (!m) return null;
-    return { privs: text.slice('GRANT '.length, at), on: m[1], account: m[2], option: Boolean(m[3]) };
+    return { privs, on: m[1], account: m[2], option: Boolean(m[3]) };
 }
 
-
 const QUOTED_IDENT = '`(?:[^`]|``)*`';
+const QUOTED_IDENT_AT = new RegExp(`^${QUOTED_IDENT}`);
 const GRANT_TAIL = new RegExp(
     `^((?:${QUOTED_IDENT}|\\*)\\.(?:${QUOTED_IDENT}|\\*)) TO (${QUOTED_IDENT}@\`%\`)( WITH GRANT OPTION)?$`,
 );
-
-/** Index of needle in s at or after from, skipping backtick-quoted text. */
-function indexOutsideBackticks(s: string, needle: string, from: number): number {
-    let quoted = false;
-    for (let i = from; i < s.length; i++) {
-        if (s[i] === '`') {
-            quoted = !quoted;
-            continue;
-        }
-        if (!quoted && s.startsWith(needle, i)) return i;
-    }
-    return -1;
-}
 
 /** The schema and privilege helpers both clients mount on their SQLClient. */
 export type SQLSchemaMethods = Omit<SQLClient, 'query'>;
