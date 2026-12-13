@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 )
 
 // hardConfinedPrefixes are "__sys:cluster_ca/" and "__sys:cert_ca/", the
@@ -142,6 +143,16 @@ var hardConfinedMaterialPrefixes = []string{
 // embedded caller holding only kv:put must not forge, read, replace or
 // delete either around roles:assign. First boot reads and writes them
 // through the node's raw store, never the wrapped one.
+//
+// database.CatalogKeyPrefix holds the database catalog: one record per
+// database, which every node follows as it applies a change to it
+// (pkg/server/lifecycle's catalog watch), opening the database it names,
+// moving or disabling its etcd listener, or releasing it and removing its
+// directory when the record is deleted. A record forged, replaced or deleted
+// through the embedded KV would open, reconfigure or remove a database with
+// no databases:* authorization, so the whole prefix is refused.
+// database.KVCatalog writes it through the node's own store, never through
+// the embedded decorators, and its own scans are rooted at this prefix.
 var hardConfinedWholePrefixes = []string{
 	InternalKeyPrefixSystem + "credentials/",
 	credentials.MigrationClaimPrefix,
@@ -154,6 +165,7 @@ var hardConfinedWholePrefixes = []string{
 	delegationPolicyConfinedPrefix,
 	pendingSystemSOConfinedKey,
 	pendingAdminCertConfinedKey,
+	database.CatalogKeyPrefix,
 }
 
 // pendingSystemSOConfinedKey is the raw key of the ceremony -> first-boot

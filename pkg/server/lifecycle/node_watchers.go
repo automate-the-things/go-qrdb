@@ -29,7 +29,10 @@ import (
 //     tenant's CA stops being cached and trusted promptly rather than aging
 //     out by TTL alone;
 //   - undone-tenant acknowledgement (startUndoneWatch), so a create of an
-//     undone id is not held until this node's next deleted-tenant reconcile.
+//     undone id is not held until this node's next deleted-tenant reconcile;
+//
+// Database catalog following is not among them: it opens databases, so it
+// starts only once boot has opened its own (StartCatalogWatch).
 //
 // The tenant home roster watch is not started here: it changes Raft
 // configuration, so it starts only once the raft host is composed
@@ -40,8 +43,9 @@ import (
 // context. n.Stop ends every watcher this starts and waits for it, before it
 // closes anything the watcher reads through. A watcher that fails to start
 // does not stop the others; their
-// errors are joined. Neither is fatal to the node: an undone id still clears
-// at the next reconcile-deleted-tenants pass, and Key B still ages out.
+// errors are joined. None is fatal to the node: an undone id still clears
+// at the next reconcile-deleted-tenants pass, Key B still ages out, and an
+// access to a database still follows its catalog record.
 func StartNodeWatchers(ctx context.Context, n *Node) error {
 	return errors.Join(
 		WatchCertProviderEvictions(ctx, n),
