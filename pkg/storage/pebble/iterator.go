@@ -118,6 +118,14 @@ func (it *pebbleIterator) sealedAfterCopy(vals ...[]byte) error {
 // so whether a key lies in a range) is not revealed across the seal.
 func (it *pebbleIterator) moved(ok bool) bool {
 	if !ok {
+		// A positioning call that failed on a read leaves the cause in the
+		// Pebble iterator's error; end-of-iteration leaves it nil. Record it
+		// now, so Error reports it ahead of a seal or a store Close that
+		// comes later -- either would otherwise be the answer, and the read
+		// error that actually stopped the iterator would be lost.
+		if err := it.iter.Error(); err != nil {
+			it.recordErr(err)
+		}
 		return false
 	}
 	if err := it.sealedAfterCopy(); err != nil {

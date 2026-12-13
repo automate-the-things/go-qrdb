@@ -142,9 +142,12 @@ func TestIteratorError_RaceWithStoreCloseRecordingPebbleError(t *testing.T) {
 	if !ok {
 		t.Fatalf("iterator is %T, want *pebbleIterator", it)
 	}
-	if pit.err != nil {
-		t.Fatalf("the step recorded %v; the error must be held only by the Pebble iterator", pit.err)
+	if pit.err == nil {
+		t.Fatal("the failed seek did not record the Pebble iterator's error")
 	}
+	// Leave the error held only by the Pebble iterator, as the store's Close
+	// finds it, so Close's recording races the Error reads below.
+	pit.err = nil
 
 	done := make(chan error)
 	go func() { done <- s.Close() }()
@@ -195,6 +198,30 @@ func TestIteratorError_KeepsFirstErrorAcrossSeal(t *testing.T) {
 	if err := fresh.Error(); !errors.As(err, &sealedErr) {
 		t.Fatalf("fresh iterator Error under the seal = %v, want a *SealedError", err)
 	}
+}
+
+// TestIteratorError_FailedSeekKeepsItsErrorAcrossSealAndClose: a positioning
+// call that fails on a read records the Pebble error at once, so a barrier
+// seal and then the store's Close that follow it do not mask it.
+func TestIteratorError_FailedSeekKeepsItsErrorAcrossSealAndClose(t *testing.T) {
+	var armed, sealed atomic.Bool
+	s := failingValueStore(t, &armed, &sealed)
+	it := s.NewIterator(nil)
+	armed.Store(true)
+	if it.SeekToFirst() {
+		t.Fatal("SeekToFirst positioned through a failing read")
+	}
+	armed.Store(false)
+	wantInjected(t, "after the failed seek", it.Error())
+
+	sealed.Store(true)
+	wantInjected(t, "after the seal", it.Error())
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("store Close: %v", err)
+	}
+	wantInjected(t, "after store Close", it.Error())
+	_ = it.Close()
 }
 
 // TestIteratorRecordErr_KeepsFirst pins that a later failure never replaces
