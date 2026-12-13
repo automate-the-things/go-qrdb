@@ -78,35 +78,101 @@ func (s *namespacedTransactionService) Unwrap() service.TransactionServicer {
 	return s.inner
 }
 
-// requireOwnedLeases refuses, before anything is proposed, a put in any
-// branch (nested ones included) that attaches a lease this namespace does
-// not own: on a shared shard the engine accepts any live lease, so without
-// this a transaction could attach another database's lease to its key, learn
-// that the lease exists, and let its owner or its expiry delete the key. The
-// refusal is the *service.LeaseNotFoundError namespacedMVCCService.PutWithLease
-// answers, marked not stored.
-func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
-	for _, ops := range opSets {
-		for _, op := range ops {
-			switch {
-			case op.Type == service.OpTxn && op.Txn != nil:
-				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
-					return err
-				}
-			case op.Type == service.OpPut && op.LeaseID != 0:
-				var err error
-				if s.leases == nil {
-					err = &service.LeaseNotFoundError{LeaseID: op.LeaseID}
-				} else {
-					err = s.leases.requireOwned(ctx, op.LeaseID)
-				}
-				if err != nil {
-					return leaseRefusalError{err: leaseLookupRefusal(op.LeaseID, err)}
-				}
+// ownLeases returns ops, nested ones included, with every put's lease this
+// namespace does not own (never granted, expired, revoked or another
+// database's) replaced by a negative sentinel no lease ever has, recorded in
+// unowned against the lease it replaced. On a shared shard the engine
+// accepts any live lease, so a transaction could otherwise attach another
+// database's lease to its key, learn that the lease exists, and let its
+// owner or its expiry delete the key. The store refuses a sentinel only when
+// the branch that runs puts it, atomically with the compares, so a lease in
+// the branch that does not run never changes the result, and a foreign lease
+// answers exactly as an absent one: unownedLeaseRefusal answers that refusal
+// as the lease's. A lookup that fails for another reason refuses the
+// transaction before anything is proposed, marked not stored.
+func (s *namespacedTransactionService) ownLeases(ctx context.Context, unowned map[int64]int64, ops []service.Op) ([]service.Op, error) {
+	var out []service.Op
+	for i, op := range ops {
+		switch {
+		case op.Type == service.OpTxn && op.Txn != nil:
+			success, err := s.ownLeases(ctx, unowned, op.Txn.Success)
+			if err != nil {
+				return nil, err
 			}
+			failure, err := s.ownLeases(ctx, unowned, op.Txn.Failure)
+			if err != nil {
+				return nil, err
+			}
+			if sameOps(success, op.Txn.Success) && sameOps(failure, op.Txn.Failure) {
+				continue
+			}
+			nested := *op.Txn
+			nested.Success, nested.Failure = success, failure
+			op.Txn = &nested
+		case op.Type == service.OpPut && op.LeaseID > 0:
+			var err error
+			if s.leases == nil {
+				err = &service.LeaseNotFoundError{LeaseID: op.LeaseID}
+			} else {
+				err = s.leases.requireOwned(ctx, op.LeaseID)
+			}
+			if err == nil {
+				continue
+			}
+			if refusal := leaseLookupRefusal(op.LeaseID, err); !isLeaseNotFound(refusal) {
+				// A lookup that failed says nothing of the lease.
+				return nil, leaseRefusalError{err: refusal}
+			}
+			sentinel := -int64(len(unowned) + 1)
+			unowned[sentinel] = op.LeaseID
+			op.LeaseID = sentinel
+		default:
+			continue
+		}
+		if out == nil {
+			out = append([]service.Op(nil), ops...)
+		}
+		out[i] = op
+	}
+	if out == nil {
+		return ops, nil
+	}
+	return out, nil
+}
+
+// sameOps reports whether a and b are the same slice.
+func sameOps(a, b []service.Op) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
+// isLeaseNotFound reports whether err answers a lease as not found.
+func isLeaseNotFound(err error) bool {
+	var notFound *service.LeaseNotFoundError
+	return errors.As(err, &notFound)
+}
+
+// unownedLeaseRefusal answers the store's refusal of a sentinel lease
+// ownLeases put in place of an unowned one as the refusal of that lease, the
+// *service.LeaseNotFoundError namespacedMVCCService.PutWithLease answers,
+// marked not stored: the branch that ran named it, and nothing was applied.
+// Any other error passes unchanged.
+func unownedLeaseRefusal(err error, unowned map[int64]int64) error {
+	if err == nil || len(unowned) == 0 {
+		return err
+	}
+	var svcNotFound *service.LeaseNotFoundError
+	if errors.As(err, &svcNotFound) {
+		if id, ok := unowned[svcNotFound.LeaseID]; ok {
+			return leaseRefusalError{err: &service.LeaseNotFoundError{LeaseID: id}}
 		}
 	}
-	return nil
+	var notFound *lease.NotFoundError
+	if errors.As(err, &notFound) {
+		if id, ok := unowned[notFound.ID]; ok {
+			return leaseRefusalError{err: &service.LeaseNotFoundError{LeaseID: id}}
+		}
+	}
+	return err
 }
 
 // leaseRefusalError is a lease-ownership refusal raised before anything is
@@ -213,14 +279,15 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 			continue
 		}
 		if isRangeOp(op) {
-			open := service.IsOpenRangeEnd(op.RangeEnd)
 			op.Key = prefixStartBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
-			if succ := prefixSuccessor(s.prefix); open && succ != nil {
-				// etcd's open end is every key from Key on: inside the
-				// namespace, every key of it from Key on.
+			if succ := prefixSuccessor(s.prefix); op.OpenEnd && succ != nil {
+				// An open end is every key from Key on: inside the
+				// namespace, every key of it from Key on. A literal range
+				// end, a single 0x00 byte included, is prefixed as it is.
 				op.RangeEnd = succ
-			} else if open {
+				op.OpenEnd = false
+			} else if op.OpenEnd {
 				op.RangeEnd = []byte{0}
 			}
 		} else {
@@ -263,14 +330,18 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
 		return nil, err
 	}
-	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+	unowned := make(map[int64]int64)
+	if successOps, err = s.ownLeases(ctx, unowned, successOps); err != nil {
+		return nil, err
+	}
+	if failureOps, err = s.ownLeases(ctx, unowned, failureOps); err != nil {
 		return nil, err
 	}
 	prefixedSuccess := s.prefixOps(successOps)
 	prefixedFailure := s.prefixOps(failureOps)
 	resp, err := s.inner.Execute(ctx, prefixedCompares, prefixedSuccess, prefixedFailure)
 	if err != nil {
-		return nil, err
+		return nil, unownedLeaseRefusal(err, unowned)
 	}
 	return s.stripResponse(resp), nil
 }
@@ -286,14 +357,18 @@ func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, comp
 	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
 		return nil, err
 	}
-	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+	unowned := make(map[int64]int64)
+	if successOps, err = s.ownLeases(ctx, unowned, successOps); err != nil {
+		return nil, err
+	}
+	if failureOps, err = s.ownLeases(ctx, unowned, failureOps); err != nil {
 		return nil, err
 	}
 	prefixedSuccess := s.prefixOps(successOps)
 	prefixedFailure := s.prefixOps(failureOps)
 	resp, err := s.inner.ExecuteWithMode(ctx, prefixedCompares, prefixedSuccess, prefixedFailure, mode)
 	if err != nil {
-		return nil, err
+		return nil, unownedLeaseRefusal(err, unowned)
 	}
 	return s.stripResponse(resp), nil
 }

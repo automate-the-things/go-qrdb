@@ -463,6 +463,96 @@ func (h *Hub) NotifyDelete(key []byte, kvVal, prevKv *kv.KeyValue) {
 	h.notify(key, EventDelete, kvVal, prevKv)
 }
 
+// Change is one put or delete of a committed batch, as NotifyChanges takes
+// it: Kv is the new state (the tombstone for a delete), PrevKv the state it
+// replaced.
+type Change struct {
+	Type   EventType
+	Key    []byte
+	Kv     *kv.KeyValue
+	PrevKv *kv.KeyValue
+}
+
+// NotifyChanges dispatches the changes of a committed batch, in order. The
+// consecutive changes of one revision (Kv.ModRevision) are one write, a
+// transaction's every op included, so each watcher matching any of them
+// receives one response carrying all of its events of that revision, as
+// etcd delivers a transaction, never one response per event: a client that
+// acts on each response would otherwise see the transaction half applied.
+func (h *Hub) NotifyChanges(changes []Change) {
+	if h.watchCount.Load() == 0 || len(changes) == 0 {
+		return
+	}
+	// Every shard's read lock is held across the sends, taken in shard
+	// order; a writer takes one shard's lock at a time, so the order
+	// cannot deadlock, and a watcher's cleanup cannot close its channel
+	// under a send (see watcher.send).
+	for i := range h.shards {
+		h.shards[i].mu.RLock()
+	}
+	defer func() {
+		for i := range h.shards {
+			h.shards[i].mu.RUnlock()
+		}
+	}()
+	for start := 0; start < len(changes); {
+		rev := changeRevision(changes[start])
+		end := start + 1
+		for end < len(changes) && changeRevision(changes[end]) == rev {
+			end++
+		}
+		h.notifyRevision(rev, changes[start:end])
+		start = end
+	}
+}
+
+// changeRevision is the revision a change was written at.
+func changeRevision(c Change) int64 {
+	if c.Kv == nil {
+		return 0
+	}
+	return c.Kv.ModRevision
+}
+
+// notifyRevision sends each watcher matching any of changes, all written at
+// rev, one response with its events among them in order. The caller holds
+// every shard's read lock.
+func (h *Hub) notifyRevision(rev int64, changes []Change) {
+	var order []*watcher
+	events := make(map[*watcher][]*Event)
+	add := func(w *watcher, c Change) {
+		if c.Type == EventPut && w.hasFilter(WatchFilterNoPut) {
+			return
+		}
+		if c.Type == EventDelete && w.hasFilter(WatchFilterNoDelete) {
+			return
+		}
+		event := &Event{Type: c.Type, Kv: c.Kv}
+		if w.prevKV {
+			event.PrevKv = c.PrevKv
+		}
+		if _, seen := events[w]; !seen {
+			order = append(order, w)
+		}
+		events[w] = append(events[w], event)
+	}
+	for _, c := range changes {
+		for _, w := range h.getShard(c.Key).exactWatches[string(c.Key)] {
+			add(w, c)
+		}
+		for i := range h.shards {
+			for _, w := range h.shards[i].prefixWatches {
+				if matchesRange(c.Key, w.key, w.rangeEnd) {
+					add(w, c)
+				}
+			}
+		}
+	}
+	for _, w := range order {
+		w.send(WatchResponse{WatchID: int64(w.id), Events: events[w], Revision: rev})
+	}
+}
+
 // WatchCount returns the number of active watchers.
 func (h *Hub) WatchCount() uint64 {
 	return h.watchCount.Load()

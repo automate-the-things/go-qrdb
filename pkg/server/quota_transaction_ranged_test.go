@@ -91,25 +91,33 @@ func TestQuotaTransactionService_RangedDeleteCredits(t *testing.T) {
 	}
 }
 
-// TestWithRangedDeletePrevKV pins which ops get prev_kv: ranged deletes the
-// caller did not flag, never a single-key delete (an empty, non-nil RangeEnd
-// included), a put or a read, and never the caller's own slice.
-func TestWithRangedDeletePrevKV(t *testing.T) {
-	in := []service.Op{
+// TestRangedDeleteBytes pins which answers credit: the DeletedBytes of the
+// ranged deletes of the branch that ran, never a single-key delete's (an
+// empty, non-nil RangeEnd included), a put's or a read's, and nothing from a
+// response of another shape. The credit needs no prev_kv, so a ranged delete
+// whose removed values would pass the reply limit is credited all the same.
+func TestRangedDeleteBytes(t *testing.T) {
+	ops := []service.Op{
 		{Type: service.OpDelete, Key: []byte("a"), RangeEnd: []byte("b")},
 		{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("")},
 		{Type: service.OpPut, Key: []byte("p"), Value: []byte("v")},
 		{Type: service.OpRange, Key: []byte("a"), RangeEnd: []byte("z")},
+		{Type: service.OpDelete, Key: []byte("c"), RangeEnd: []byte("d")},
 	}
-	out, set := withRangedDeletePrevKV(in)
-	if !set || !out[0].PrevKV || out[1].PrevKV || out[2].PrevKV || out[3].PrevKV {
-		t.Fatalf("withRangedDeletePrevKV = %+v, %v; want prev_kv on the ranged delete only", out, set)
+	resp := &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{
+		{Deleted: 3, DeletedBytes: 1 << 30},
+		{Deleted: 1, DeletedBytes: 5},
+		{DeletedBytes: 7},
+		{DeletedBytes: 11},
+		{Deleted: 1, DeletedBytes: 13},
+	}}
+	if got := rangedDeleteBytes(resp, ops); got != 1<<30+13 {
+		t.Fatalf("rangedDeleteBytes = %d, want %d", got, 1<<30+13)
 	}
-	if in[0].PrevKV {
-		t.Fatal("withRangedDeletePrevKV changed the caller's ops")
+	if got := rangedDeleteBytes(resp, ops[:2]); got != 0 {
+		t.Fatalf("rangedDeleteBytes of a mismatched response = %d, want 0", got)
 	}
-	single := in[1:]
-	if out, set := withRangedDeletePrevKV(single); set || &out[0] != &single[0] {
-		t.Fatal("ops without a ranged delete were not returned as is")
+	if got := rangedDeleteBytes(nil, ops); got != 0 {
+		t.Fatalf("rangedDeleteBytes(nil) = %d, want 0", got)
 	}
 }
