@@ -1940,8 +1940,12 @@ separately. A configured database after the first, or one created at runtime,
 therefore adds no gap of its own; on a standalone node the first configured
 database's backend *is* the node's store. A database with `backend: objstore`
 and no `objstore` block opens a store of its own in the node's bucket
-(`lifecycle.DatabaseObjstoreOpener`); with the seal on, its bucket objects and
-local files are encrypted under the node encryptor, as the node store's are,
+(`lifecycle.DatabaseObjstoreOpener`); with the seal on, a system-tenant
+database's bucket objects and local files are encrypted under the node
+encryptor, as the node store's are, and any other tenant's under its tenant
+barrier's key, resolved at each open (`lifecycle.NewNodeObjstoreTenantEncryptor`;
+a sealed tenant barrier is `lifecycle.ObjstoreBarrierSealedError`, an
+unresolved one `lifecycle.ObjstoreTenantKeyError`, never a node-key fallback),
 so it adds no `unencryptedAtRest` entry either. A seal-enabled node's database
 manager refuses an `objstore` database with its own `objstore` block
 (`database.WithSealedNode`, `database.SealedNodeBackendError`), so no
