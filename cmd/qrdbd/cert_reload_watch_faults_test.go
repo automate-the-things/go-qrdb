@@ -5,29 +5,33 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/fsnotify/fsnotify"
 )
 
-// lockListing leaves dir traversable but unreadable: its files still open,
-// but the directory itself cannot be watched.
-func lockListing(t *testing.T, dir string) {
+// refuseWatch makes watchDir fail for dir, as a directory the process may not
+// watch would, and restores the real watch when the test ends. It does not
+// depend on file permissions, so the test runs the same as root or not.
+func refuseWatch(t *testing.T, dir string) {
 	t.Helper()
-	if err := os.Chmod(dir, 0o100); err != nil {
-		t.Fatal(err)
+	watch := watchDir
+	t.Cleanup(func() { watchDir = watch })
+	watchDir = func(w *fsnotify.Watcher, d string) error {
+		if d == dir {
+			return &os.PathError{Op: "watch", Path: d, Err: os.ErrPermission}
+		}
+		return watch(w, d)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 }
 
 // A reloader whose certificate or key directory cannot be watched refuses to
 // start rather than serve a certificate it would never see rotated.
 func TestNewCertReloader_UnwatchableDirectory(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root watches any directory")
-	}
 	certPEM, keyPEM := testCertPair(t)
 
 	shared := t.TempDir()
 	certPath, keyPath := writeCertFiles(t, shared, certPEM, keyPEM)
-	lockListing(t, shared)
+	refuseWatch(t, shared)
 	var cre *CertReloadError
 	if r, err := NewCertReloader(certPath, keyPath, testLogger()); r != nil || !errors.As(err, &cre) || cre.Path != shared {
 		t.Fatalf("unwatchable cert dir = %v, %v; want a *CertReloadError naming %s", r, err, shared)
@@ -42,7 +46,7 @@ func TestNewCertReloader_UnwatchableDirectory(t *testing.T) {
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lockListing(t, keyDir)
+	refuseWatch(t, keyDir)
 	if r, err := NewCertReloader(certPath, keyPath, testLogger()); r != nil || !errors.As(err, &cre) || cre.Path != keyDir {
 		t.Fatalf("unwatchable key dir = %v, %v; want a *CertReloadError naming %s", r, err, keyDir)
 	}
