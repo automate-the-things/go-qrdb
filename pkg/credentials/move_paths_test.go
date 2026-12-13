@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,11 +81,15 @@ func hasDelete(writes []kvstore.KV) bool {
 	return false
 }
 
+// storeKeys lists st's credential records. The key-wrap key records
+// (KeyringKeyPrefix) are left out: a sealed store writes them on its first
+// write and keeps them, so a withdrawn or refused move leaves them behind
+// while it leaves no credential record.
 func storeKeys(t *testing.T, st Store) []string {
 	t.Helper()
 	keys, err := st.List(context.Background(), "")
 	require.NoError(t, err)
-	return keys
+	return slices.DeleteFunc(keys, func(k string) bool { return strings.HasPrefix(k, KeyringKeyPrefix) })
 }
 
 func cancelledContext() context.Context {
