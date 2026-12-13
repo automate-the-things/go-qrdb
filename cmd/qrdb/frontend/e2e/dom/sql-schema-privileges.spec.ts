@@ -38,8 +38,16 @@ async function openSQL(page: Page): Promise<void> {
   await page.locator("aside").getByText("shop", { exact: true }).first().click();
   const tools = page.getByRole("tablist", { name: "Database tools" });
   await tools.getByText("Settings", { exact: true }).click();
-  await page.locator("input.toggle").first().check();
-  await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  // MySQL is a role="switch" button (as in sql-browser-roundtrip.spec.ts).
+  // Each test opens the tab, so enable it only when it is still off: a
+  // second click would turn it off again.
+  const mysql = page.getByTestId("db-protocols").getByRole("switch", { name: "MySQL" });
+  await expect(mysql).toBeVisible({ timeout: LOAD_TIMEOUT });
+  if ((await mysql.getAttribute("aria-checked")) !== "true") {
+    await mysql.click();
+    await expect(page.getByText(/MySQL enabled/i).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  }
+  await expect(mysql).toHaveAttribute("aria-checked", "true");
   await tools.getByText("SQL Browser").click();
   await expect(page.getByRole("tablist", { name: "SQL sections" })).toBeVisible({ timeout: LOAD_TIMEOUT });
 }

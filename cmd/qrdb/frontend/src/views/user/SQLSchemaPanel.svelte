@@ -120,7 +120,7 @@
       <EmptyState
         icon={Table2}
         title="No tables"
-        description={loading ? "Loading tables…" : "This database has no tables yet. Create one with CREATE TABLE in the Query tab."}
+        description={loading ? "Loading tables…" : "This database has no tables yet. Create one with CREATE TABLE over a MySQL or PostgreSQL connection to this database."}
       />
     {/snippet}
   </Table>
@@ -150,7 +150,7 @@
         data-testid="sql-schema-indexes"
       >
         {#snippet empty()}
-          <p class="p-4 text-sm text-lichen">This table has no indexes. Add one with CREATE INDEX in the Query tab.</p>
+          <p class="p-4 text-sm text-lichen">This table has no indexes. Add one with CREATE INDEX over a MySQL or PostgreSQL connection to this database.</p>
         {/snippet}
       </Table>
     </div>
