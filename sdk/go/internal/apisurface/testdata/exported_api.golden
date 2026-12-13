@@ -207,7 +207,6 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.Scan	method(ctx context.Conte
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanCompoundIndex	method(ctx context.Context, indexName string, prefixValues [][]byte, rangeStart []byte, rangeEnd []byte) (map[string][][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AtomicKVStore.ScanIndex	method(ctx context.Context, indexName string, start []byte, end []byte) (map[string][][]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel	type = github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel
-github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.AtLeast	method (T)(minimum github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevel.Valid	method (T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.AttestationLevelHardware	const github.com/jeremyhahn/go-qrdb/pkg/auth.AttestationLevel = "hardware"

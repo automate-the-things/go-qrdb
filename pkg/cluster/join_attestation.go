@@ -231,7 +231,7 @@ func NewJoinAttestationGate(cfg JoinAttestationConfig) (*JoinAttestationGate, er
 	if !cfg.MinLevel.Valid() {
 		return nil, fmt.Errorf("cluster: join attestation: unknown minimum level %q", cfg.MinLevel)
 	}
-	if !cfg.MinLevel.AtLeast(auth.AttestationLevelSoftware) {
+	if !levelAtLeast(cfg.MinLevel, auth.AttestationLevelSoftware) {
 		// A minimum of none would admit evidence that proves nothing.
 		return nil, fmt.Errorf("cluster: join attestation: minimum level %q proves nothing; need %q or %q",
 			cfg.MinLevel, auth.AttestationLevelSoftware, auth.AttestationLevelHardware)
@@ -268,6 +268,14 @@ func (g *JoinAttestationGate) IssueNonceFor(shardID, replicaID uint64, lead Join
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
+	// A nonce issued under another leadership of this group can no longer be
+	// redeemed (AdmitFor refuses it), so it neither blocks a replacement nor
+	// counts toward the group's quota.
+	for k, n := range g.nonces {
+		if k.shardID == shardID && n.lead != lead {
+			delete(g.nonces, k)
+		}
+	}
 	key := joinNonceKey{shardID, replicaID}
 	if _, ok := g.nonces[key]; ok {
 		return nil, fmt.Errorf("%w: group %d replica %d", ErrJoinNonceOutstanding, shardID, replicaID)
@@ -359,7 +367,7 @@ func (g *JoinAttestationGate) AdmitFor(ctx context.Context, shardID, replicaID u
 	if err := verified.Validate(); err != nil {
 		return refuse(JoinAttestationUnverified, err)
 	}
-	if !verified.Level.AtLeast(g.cfg.MinLevel) {
+	if !levelAtLeast(verified.Level, g.cfg.MinLevel) {
 		return refuse(JoinAttestationUnverified, fmt.Errorf("proved %s, need %s", verified.Level, g.cfg.MinLevel))
 	}
 	deadline := issued.expires
@@ -385,4 +393,27 @@ func (g *JoinAttestationGate) Expired(a JoinAdmission) bool {
 // equalConstantTime reports a == b in time independent of where they differ.
 func equalConstantTime(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// levelRank orders the defined attestation levels: none < software <
+// hardware. An undefined level ranks below none, so it satisfies no minimum.
+func levelRank(l auth.AttestationLevel) int {
+	switch l {
+	case auth.AttestationLevelNone:
+		return 0
+	case auth.AttestationLevelSoftware:
+		return 1
+	case auth.AttestationLevelHardware:
+		return 2
+	default:
+		return -1
+	}
+}
+
+// levelAtLeast reports whether l is a defined level that proves at least as
+// much as minimum. An undefined l, or an undefined minimum, is never
+// satisfied. It is private to join admission: the public attestation level
+// type carries no ordering.
+func levelAtLeast(l, minimum auth.AttestationLevel) bool {
+	return minimum.Valid() && levelRank(l) >= levelRank(minimum)
 }
