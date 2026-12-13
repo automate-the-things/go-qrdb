@@ -317,7 +317,7 @@ import type {
 import type { AuditFilter, AuditPage, AuditVerifyResult, ChainContinuityResult } from './audit.js';
 import { NotImplementedError } from './errors.js';
 import { parsePrometheusText } from './metrics.js';
-import { sqlSchemaMethods } from './sql-schema.js';
+import { sqlResultFromWire, sqlSchemaMethods } from './sql-schema.js';
 import {
     createGroupWire,
     groupFromWire,
@@ -1740,9 +1740,11 @@ export class WailsClient implements Client {
 
     /** @inheritdoc */
     get sql(): SQLClient {
-        const b = wrapBindings(getBindings().main.SQLBinding);
+        // wrapErrors, not wrapBindings: wrapBindings camelCases every key, and
+        // row keys are SQL column names that must arrive verbatim.
+        const b = wrapErrors(getBindings().main.SQLBinding);
         const query = async (query: string, database: string): Promise<SQLQueryResult> => {
-            return b.Execute(query, database) as Promise<SQLQueryResult>;
+            return sqlResultFromWire(await b.Execute(query, database));
         };
         return { query, ...sqlSchemaMethods(query) };
     }
