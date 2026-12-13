@@ -255,7 +255,6 @@ type WatchOptions struct {
 	// FragmentBytes, when positive, splits a multi-event response whose
 	// encoded size exceeds it into several responses (see WithFragment).
 	FragmentBytes int
-
 }
 
 // WatchOption configures a watch request.

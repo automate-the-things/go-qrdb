@@ -198,7 +198,7 @@ func TestWatch_RequireLeaderGroupLosesLeaderWithLiveWatch(t *testing.T) {
 func TestWatch_ProgressNotifierStopsOnCancel(t *testing.T) {
 	w := &progressWatcher{mockWatcher: newMockWatcher(1, 0)}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()
@@ -221,7 +221,7 @@ func TestWatch_ProgressNotifierStopsOnCancel(t *testing.T) {
 func TestWatch_ProgressNotifierStopsWhenWatchEnds(t *testing.T) {
 	w := &progressWatcher{mockWatcher: newMockWatcher(1, 0)}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()

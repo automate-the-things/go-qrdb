@@ -123,19 +123,19 @@ type watcher struct {
 func newWatcher(id uint64, key, rangeEnd []byte, opts WatchOptions, bufferSize int, parentCtx context.Context) *watcher {
 	ctx, cancel := context.WithCancel(parentCtx)
 	w := &watcher{
-		id:               id,
-		key:              key,
-		rangeEnd:         rangeEnd,
-		events:           make(chan WatchResponse, bufferSize),
-		ctx:              ctx,
-		cancel:           cancel,
-		prevKV:           opts.PrevKV,
-		startRevision:    opts.StartRevision,
-		filters:          opts.Filters,
-		fragmentBytes:    opts.FragmentBytes,
-		revisionStream:   watchmode.IsRevisionStream(parentCtx),
-		replayDone:       make(chan struct{}),
-		deregistered:     make(chan struct{}),
+		id:             id,
+		key:            key,
+		rangeEnd:       rangeEnd,
+		events:         make(chan WatchResponse, bufferSize),
+		ctx:            ctx,
+		cancel:         cancel,
+		prevKV:         opts.PrevKV,
+		startRevision:  opts.StartRevision,
+		filters:        opts.Filters,
+		fragmentBytes:  opts.FragmentBytes,
+		revisionStream: watchmode.IsRevisionStream(parentCtx),
+		replayDone:     make(chan struct{}),
+		deregistered:   make(chan struct{}),
 	}
 	// Default: live-only (unsynced == false). A replaying watcher is switched to
 	// unsynced by the hub before it is registered (beginReplay); here replayDone
