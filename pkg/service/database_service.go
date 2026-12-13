@@ -2134,10 +2134,14 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 	// without notice).
 	//
 	// Phase 5 G1: a strict tenant never has a log under a node key, so every
-	// one of its databases is a raft group on a dedicated WAL. A request
-	// without one, or on a backend that cannot carry one, is refused rather
-	// than upgraded silently; the entitlement and quota checks below still
-	// apply to the dedicated WAL it does request. A volume tenant's log is
+	// one of its databases is a raft group on a dedicated WAL, with no
+	// opt-in: a raft request without the flag is given one, and a backend
+	// that cannot carry one is refused. A group whose dedicated WAL cannot
+	// be opened does not start (database.TenantWALUnavailableError), never
+	// falling back to the shared WAL. The forced WAL counts against
+	// MaxDedicatedWALGroups but needs no dedicated_wal entitlement, as the
+	// tenant's home group needs none (plan 1565, Q3 option C); an explicit
+	// opt-in keeps both checks. A volume tenant's log is
 	// already under its own key on its own tenant-encrypted host (the WAL
 	// serving that mode), so its creates carry no per-database WAL and the
 	// requirement is met by the isolation mode itself.
@@ -2152,19 +2156,21 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 			}
 		}
 	}
+	forcedDedicatedWAL := false
 	if strictTenant && !volumeTenant {
 		if cfg.Backend != database.BackendRaft {
 			return nil, &database.StrictTenantDedicatedWALRequiredError{Name: cfg.Name, Tenant: tenantID, Backend: string(cfg.Backend)}
 		}
 		if !cfg.DedicatedWAL {
-			return nil, &database.StrictTenantDedicatedWALRequiredError{Name: cfg.Name, Tenant: tenantID}
+			cfg.DedicatedWAL = true
+			forcedDedicatedWAL = true
 		}
 	}
 	if cfg.DedicatedWAL {
 		if cfg.Backend != database.BackendRaft {
 			cfg.DedicatedWAL = false
 		} else {
-			if s.entitlementChecker != nil {
+			if s.entitlementChecker != nil && !forcedDedicatedWAL {
 				if err := s.entitlementChecker.CheckFeature(ctx, tenantID, quota.FeatureDedicatedWAL); err != nil {
 					return nil, err
 				}
