@@ -109,6 +109,93 @@ test.describe("SQL schema and privileges (desktop)", () => {
     await expect(grants.getByText(SHOP_LINE, { exact: true })).toHaveCount(0, { timeout: LOAD_TIMEOUT });
   });
 
+  test("the grant form sends the account name as entered, spaces included", async ({ page }) => {
+    await openSection(page, "shop", "Privileges");
+
+    // A stored account name may begin or end with spaces; trimming it would
+    // grant to another account.
+    const form = page.getByTestId("sql-grant-form");
+    await form.getByRole("textbox", { name: "Account" }).fill(" alice ");
+    await form.getByLabel("SELECT", { exact: true }).check();
+    await form.getByLabel("Table", { exact: true }).selectOption("kv");
+    await form.getByRole("button", { name: "Grant" }).click();
+    await page.getByTestId("sql-grant-confirm").getByRole("button", { name: "Grant" }).click();
+    await expect.poll(() => privilegeStatements(page), { timeout: LOAD_TIMEOUT }).toEqual([
+      "GRANT SELECT ON `shop`.`kv` TO ' alice '@'%'",
+    ]);
+
+    // A blank entry is still refused.
+    await form.getByRole("textbox", { name: "Account" }).fill("   ");
+    await form.getByRole("button", { name: "Grant" }).click();
+    await expect(page.getByTestId("sql-grant-error")).toHaveText("Enter the account to grant to.");
+    expect(await privilegeStatements(page)).toHaveLength(1);
+  });
+
+  test("GRANT OPTION is offered at database scope only and the confirm states its database-wide authority", async ({ page }) => {
+    await openSection(page, "shop", "Privileges");
+
+    const form = page.getByTestId("sql-grant-form");
+    const option = form.getByTestId("sql-grant-option");
+    await form.getByRole("textbox", { name: "Account" }).fill("alice");
+    await form.getByLabel("SELECT", { exact: true }).check();
+
+    // At table scope the box is disabled: GRANT OPTION is database-wide.
+    await form.getByLabel("Table", { exact: true }).selectOption("kv");
+    await expect(option).toBeDisabled();
+    await expect(form.getByText(/GRANT OPTION is database-wide: pick "Every table in shop" to grant it/)).toBeVisible();
+
+    // At database scope the confirm says what the option confers.
+    await form.getByLabel("Table", { exact: true }).selectOption("");
+    await expect(option).toBeEnabled();
+    await option.check();
+    await expect(form.getByText(/may grant and revoke any privilege on shop, for any account/)).toBeVisible();
+    await form.getByRole("button", { name: "Grant" }).click();
+    const confirm = page.getByTestId("sql-grant-confirm");
+    await expect(confirm.getByText(/WITH GRANT OPTION lets the account grant and revoke any privilege on shop, for any account/)).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await confirm.getByRole("button", { name: "Grant" }).click();
+    await expect.poll(() => privilegeStatements(page), { timeout: LOAD_TIMEOUT }).toEqual([
+      "GRANT SELECT ON `shop`.* TO 'alice'@'%' WITH GRANT OPTION",
+    ]);
+  });
+
+  test("a grant lookup older than the refresh after a revoke never puts the revoked grant back", async ({ page }) => {
+    await page.evaluate(() => {
+      const go = (window as unknown as { go: { main: { SQLBinding: { Execute: (q: string, db: string) => Promise<unknown> } } } }).go;
+      return go.main.SQLBinding.Execute("GRANT SELECT ON `shop`.`kv` TO 'alice'@'%'", "shop");
+    });
+    await openSection(page, "shop", "Privileges");
+    const account = page.getByTestId("sql-privileges").getByRole("textbox", { name: "Account" }).first();
+    await account.fill("alice");
+    await page.getByRole("button", { name: "Show grants" }).click();
+    const grants = page.getByTestId("sql-grants");
+    await expect(grants.getByText(SHOP_LINE, { exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    // A second lookup is answered (with the grant) but its response is held.
+    await holdCall(page, "SQLBinding.Execute:SHOW GRANTS");
+    await page.getByRole("button", { name: "Show grants" }).click();
+    await expect.poll(() => heldCallCount(page, "SQLBinding.Execute:SHOW GRANTS")).toBe(1);
+    // Later lookups are not held: park the held one aside.
+    await page.evaluate(() => {
+      const w = window as unknown as { __QRDB_MOCK_HOLDS__: Record<string, unknown>; __parked__?: unknown };
+      w.__parked__ = w.__QRDB_MOCK_HOLDS__["SQLBinding.Execute:SHOW GRANTS"];
+      delete w.__QRDB_MOCK_HOLDS__["SQLBinding.Execute:SHOW GRANTS"];
+    });
+
+    // Revoke it; the refresh after the revoke shows no grant.
+    await grants.getByRole("button", { name: "Revoke" }).click();
+    await page.getByTestId("sql-revoke-confirm").getByRole("button", { name: "Revoke" }).click();
+    await expect(page.getByText("This account holds no grants.")).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    // The older response lands last and must be dropped.
+    await page.evaluate(() => (window as unknown as { __parked__: { open: () => void } }).__parked__.open());
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))));
+    await expect(page.getByText(SHOP_LINE, { exact: true })).toHaveCount(0);
+    await expect(page.getByText("This account holds no grants.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show grants" })).toBeEnabled();
+  });
+
   test("a grant lookup still pending when the database changes never lands under the new database", async ({ page }) => {
     // alice holds a grant on shop, none on depot.
     await page.evaluate(() => {

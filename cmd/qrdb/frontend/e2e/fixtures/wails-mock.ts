@@ -3532,10 +3532,12 @@ let authFactorSetVersion = 0;
               };
             }
             if (/^SHOW\s+GRANTS\b/i.test(q)) {
-              await maybeHold("SQLBinding.Execute:SHOW GRANTS");
+              // The answer is taken when the request arrives, as a server
+              // would: a held lookup returns the grants of that moment.
               const who = /FOR\s+'((?:[^']|'')*)'@'%'/i.exec(q)?.[1]?.replace(/''/g, "'") ?? "admin";
               const col = `Grants for ${who}@%`;
-              const lines = grantsOf(_database ?? "", who);
+              const lines = [...grantsOf(_database ?? "", who)];
+              await maybeHold("SQLBinding.Execute:SHOW GRANTS");
               return { columns: [col], rows: lines.map((l) => ({ [col]: l })), rowCount: lines.length, duration: "0.4ms" };
             }
             const grantM = /^GRANT\s+(.+?)\s+ON\s+(\S+)\s+TO\s+'((?:[^']|'')*)'@'%'(\s+WITH\s+GRANT\s+OPTION)?$/i.exec(q);
