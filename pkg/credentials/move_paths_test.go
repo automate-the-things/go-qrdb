@@ -324,7 +324,6 @@ func TestMoveCredential_WithdrawFailureReportsBothErrors(t *testing.T) {
 	}
 }
 
-
 func TestMoveCredential_RefusesATargetOfAnotherTenant(t *testing.T) {
 	ctx := context.Background()
 	al := &fakeAuditLogger{}

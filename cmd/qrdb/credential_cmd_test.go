@@ -845,7 +845,6 @@ func TestCredentialGCCmd_Error(t *testing.T) {
 	}
 }
 
-
 // destroyRecordingCredSvc serves the lifecycle verbs on the credential mock
 // and keeps per-version data, so a destroy can be checked by what remains.
 type destroyRecordingCredSvc struct {

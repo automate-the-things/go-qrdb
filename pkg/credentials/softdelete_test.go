@@ -294,7 +294,6 @@ func TestLifecycle_ConcurrentMetaWritesAllLand(t *testing.T) {
 	assert.Equal(t, map[string]string{"a": "1"}, info.Metadata)
 }
 
-
 // TestLifecycle_GateInactiveRefusesEveryMutation: until the cluster gate says
 // every member reads lifecycle metadata, soft delete, undelete, destroy and
 // set-metadata are refused with *LifecycleInactiveError and write nothing.

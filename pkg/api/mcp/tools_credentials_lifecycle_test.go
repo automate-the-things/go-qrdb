@@ -225,7 +225,6 @@ func TestCredentialLifecycleTool_UnmarshalableArgumentsAreToolError(t *testing.T
 	}
 }
 
-
 // TestCredentialLifecycleTool_MisspelledSelectorRefused: "version" in place of
 // "versions" on the destroy tool would decode as no versions, which destroys
 // every retained version. The unknown name is refused and nothing is destroyed.
@@ -243,7 +242,7 @@ func TestCredentialLifecycleTool_MisspelledSelectorRefused(t *testing.T) {
 	}
 	for tool := range lifecycleToolOps {
 		l := newMCPLifecycleFake()
-		res, err := lifecycleCall(t, l, tool, map[string]any{"name": "db", "nmae": "x"})
+		res, err := lifecycleCall(t, l, tool, map[string]any{"name": "db", "label": "x"})
 		if err != nil || !res.IsError || l.op != "" {
 			t.Fatalf("%s: unknown argument not refused (err %v, res %+v, op %q)", tool, err, res, l.op)
 		}
