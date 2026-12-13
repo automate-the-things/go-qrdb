@@ -17,6 +17,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
@@ -72,6 +73,9 @@ func NewTransactionService(host Host, shardID uint64) TransactionServicer {
 // operation set through Raft consensus. When all compares succeed, successOps
 // are applied; otherwise failureOps are applied.
 func (s *TransactionService) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
+	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
+		return nil, &EncodeRequestError{Err: &TransactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
@@ -104,6 +108,9 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 // Raft consensus. When all compares succeed, successOps are applied;
 // otherwise failureOps are applied.
 func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
+	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
+		return nil, &EncodeRequestError{Err: &TransactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
 	}
@@ -143,6 +150,42 @@ func (s *TransactionService) encodeTransactionCommand(compares []Compare, succes
 		flags |= protocol.CmdFlagTxnExtended
 	}
 	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, flags)
+}
+
+// TransactionDepthError reports a transaction that nests deeper than one
+// entry may carry (protocol.MaxTxnDepth). It is refused before proposal: the
+// decoder refuses such an entry at apply time, which would stop the group.
+type TransactionDepthError struct {
+	// Depth is how deep the request nests; Max is the bound.
+	Depth, Max int
+}
+
+func (e *TransactionDepthError) Error() string {
+	return fmt.Sprintf("transaction nests %d levels deep, at most %d", e.Depth, e.Max)
+}
+
+// txnDepth is how many levels of nested transactions the branches hold: 0
+// for none. It looks no deeper than protocol.MaxTxnDepth+1 levels, so a
+// hostile request costs a bounded stack.
+func txnDepth(opSets ...[]Op) int {
+	return txnDepthUpTo(protocol.MaxTxnDepth+1, opSets...)
+}
+
+func txnDepthUpTo(limit int, opSets ...[]Op) int {
+	deepest := 0
+	for _, ops := range opSets {
+		for _, op := range ops {
+			if op.Type != OpTxn || op.Txn == nil {
+				continue
+			}
+			d := 1
+			if limit > 1 {
+				d += txnDepthUpTo(limit-1, op.Txn.Success, op.Txn.Failure)
+			}
+			deepest = max(deepest, d)
+		}
+	}
+	return deepest
 }
 
 // uniqueCheckFlags returns the flag trailer an OpTransaction or OpBatch

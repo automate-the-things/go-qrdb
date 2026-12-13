@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -43,7 +44,7 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if s.txSvc == nil {
 		return nil, status.Error(codes.Unimplemented, "transactions not available")
 	}
-	txn, err := txnFromEtcd(req.Compare, req.Success, req.Failure)
+	txn, err := txnFromEtcd(req.Compare, req.Success, req.Failure, 0)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -54,19 +55,14 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	return s.txnToEtcd(req.Success, req.Failure, resp)
 }
 
-// TxnRequestError reports an etcd Txn the transaction service cannot express.
-type TxnRequestError struct {
-	// Reason names what is refused.
-	Reason string
-}
-
-func (e *TxnRequestError) Error() string {
-	return "etcd txn: " + e.Reason
-}
-
 // txnFromEtcd translates an etcd transaction, nested ones included, into the
-// transaction service's compares and ops.
-func txnFromEtcd(compares []*pb.Compare, success, failure []*pb.RequestOp) (*service.TxnOp, error) {
+// transaction service's compares and ops. depth is how deep this
+// transaction nests; one deeper than protocol.MaxTxnDepth is refused before
+// anything is proposed.
+func txnFromEtcd(compares []*pb.Compare, success, failure []*pb.RequestOp, depth int) (*service.TxnOp, error) {
+	if depth > protocol.MaxTxnDepth {
+		return nil, &InvalidRequestError{Detail: fmt.Sprintf("txn: nested more than %d levels deep", protocol.MaxTxnDepth)}
+	}
 	txn := &service.TxnOp{}
 	for _, c := range compares {
 		cmp, err := compareFromEtcd(c)
@@ -76,10 +72,10 @@ func txnFromEtcd(compares []*pb.Compare, success, failure []*pb.RequestOp) (*ser
 		txn.Compares = append(txn.Compares, cmp)
 	}
 	var err error
-	if txn.Success, err = opsFromEtcd(success); err != nil {
+	if txn.Success, err = opsFromEtcd(success, depth); err != nil {
 		return nil, err
 	}
-	if txn.Failure, err = opsFromEtcd(failure); err != nil {
+	if txn.Failure, err = opsFromEtcd(failure, depth); err != nil {
 		return nil, err
 	}
 	return txn, nil
@@ -87,7 +83,7 @@ func txnFromEtcd(compares []*pb.Compare, success, failure []*pb.RequestOp) (*ser
 
 func compareFromEtcd(c *pb.Compare) (service.Compare, error) {
 	if len(c.Key) == 0 {
-		return service.Compare{}, &TxnRequestError{Reason: "compare key is required"}
+		return service.Compare{}, &InvalidRequestError{Detail: "compare key is required"}
 	}
 	cmp := service.Compare{Key: c.Key, RangeEnd: rangeEndFromEtcd(c.RangeEnd)}
 	switch c.Result {
@@ -100,7 +96,7 @@ func compareFromEtcd(c *pb.Compare) (service.Compare, error) {
 	case pb.Compare_NOT_EQUAL:
 		cmp.Result = service.CompareNotEqual
 	default:
-		return service.Compare{}, &TxnRequestError{Reason: fmt.Sprintf("unknown compare result %d", c.Result)}
+		return service.Compare{}, &InvalidRequestError{Detail: fmt.Sprintf("unknown compare result %d", c.Result)}
 	}
 	switch c.Target {
 	case pb.Compare_VERSION:
@@ -114,7 +110,7 @@ func compareFromEtcd(c *pb.Compare) (service.Compare, error) {
 	case pb.Compare_LEASE:
 		cmp.Target, cmp.Lease = service.CompareLease, c.GetLease()
 	default:
-		return service.Compare{}, &TxnRequestError{Reason: fmt.Sprintf("unknown compare target %d", c.Target)}
+		return service.Compare{}, &InvalidRequestError{Detail: fmt.Sprintf("unknown compare target %d", c.Target)}
 	}
 	return cmp, nil
 }
@@ -128,10 +124,10 @@ func rangeEndFromEtcd(end []byte) []byte {
 	return end
 }
 
-func opsFromEtcd(reqs []*pb.RequestOp) ([]service.Op, error) {
+func opsFromEtcd(reqs []*pb.RequestOp, depth int) ([]service.Op, error) {
 	ops := make([]service.Op, 0, len(reqs))
 	for _, r := range reqs {
-		op, err := opFromEtcd(r)
+		op, err := opFromEtcd(r, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -140,42 +136,42 @@ func opsFromEtcd(reqs []*pb.RequestOp) ([]service.Op, error) {
 	return ops, nil
 }
 
-func opFromEtcd(r *pb.RequestOp) (service.Op, error) {
+func opFromEtcd(r *pb.RequestOp, depth int) (service.Op, error) {
 	switch o := r.Request.(type) {
 	case *pb.RequestOp_RequestRange:
 		g := o.RequestRange
 		if len(g.Key) == 0 {
-			return service.Op{}, &TxnRequestError{Reason: "range key is required"}
+			return service.Op{}, &InvalidRequestError{Detail: "range key is required"}
 		}
 		if g.Limit != 0 || g.Revision != 0 || g.SortOrder != pb.RangeRequest_NONE || g.SortTarget != pb.RangeRequest_KEY ||
 			g.KeysOnly || g.CountOnly || g.MinModRevision != 0 || g.MaxModRevision != 0 || g.MinCreateRevision != 0 || g.MaxCreateRevision != 0 {
-			return service.Op{}, &TxnRequestError{Reason: "a range in a transaction takes no limit, revision, sort, keys_only, count_only or revision filter"}
+			return service.Op{}, &InvalidRequestError{Detail: "a range in a transaction takes no limit, revision, sort, keys_only, count_only or revision filter"}
 		}
 		return service.Op{Type: service.OpGet, Key: g.Key, RangeEnd: rangeEndFromEtcd(g.RangeEnd)}, nil
 	case *pb.RequestOp_RequestPut:
 		p := o.RequestPut
 		if len(p.Key) == 0 {
-			return service.Op{}, &TxnRequestError{Reason: "put key is required"}
+			return service.Op{}, &InvalidRequestError{Detail: "put key is required"}
 		}
 		if p.IgnoreValue || p.IgnoreLease {
-			return service.Op{}, &TxnRequestError{Reason: "a put in a transaction takes no ignore_value or ignore_lease"}
+			return service.Op{}, &InvalidRequestError{Detail: "a put in a transaction takes no ignore_value or ignore_lease"}
 		}
 		return service.Op{Type: service.OpPut, Key: p.Key, Value: p.Value, LeaseID: p.Lease, PrevKV: p.PrevKv}, nil
 	case *pb.RequestOp_RequestDeleteRange:
 		d := o.RequestDeleteRange
 		if len(d.Key) == 0 {
-			return service.Op{}, &TxnRequestError{Reason: "delete key is required"}
+			return service.Op{}, &InvalidRequestError{Detail: "delete key is required"}
 		}
 		return service.Op{Type: service.OpDelete, Key: d.Key, RangeEnd: rangeEndFromEtcd(d.RangeEnd), PrevKV: d.PrevKv}, nil
 	case *pb.RequestOp_RequestTxn:
 		t := o.RequestTxn
-		nested, err := txnFromEtcd(t.Compare, t.Success, t.Failure)
+		nested, err := txnFromEtcd(t.Compare, t.Success, t.Failure, depth+1)
 		if err != nil {
 			return service.Op{}, err
 		}
 		return service.Op{Type: service.OpTxn, Txn: nested}, nil
 	default:
-		return service.Op{}, &TxnRequestError{Reason: "unknown operation type"}
+		return service.Op{}, &InvalidRequestError{Detail: "unknown operation type"}
 	}
 }
 
