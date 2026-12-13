@@ -26,14 +26,22 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 )
 
-// errGateShut is the refusal fakeGate returns while shut.
+// errGateShut is the refusal fakeGate returns while shut, and a pass it
+// admitted returns once the barrier seals.
 var errGateShut = errors.New("gate shut")
 
-// fakeGate refuses with errGateShut while shut is set. A pass it admitted
-// refuses once its Readable has run readsBeforeSeal times (0: never), as
-// when the barrier seals while the admitted call traverses the database.
+// errEpisode is the write refusal of a pass the barrier sealed under, after
+// that seal's episode has ended (Readable admits again, Writable never).
+var errEpisode = errors.New("sealed episode began during the call")
+
+// fakeGate refuses Enter with errGateShut while shut is set. A pass it
+// admitted refuses its Readable while sealed is set, or once Readable has
+// run readsBeforeSeal times (0: never), as when the barrier seals while the
+// admitted call traverses the database; and its Writable while
+// episodeEnded is set, as when a seal began and ended during the call.
 type fakeGate struct {
-	shut            atomic.Bool
+	shut, sealed    atomic.Bool
+	episodeEnded    atomic.Bool
 	readsBeforeSeal int64
 	entered, done   atomic.Int64
 	reads           atomic.Int64
@@ -50,21 +58,43 @@ func (g *fakeGate) Enter() (Pass, error) {
 		return nil, errGateShut
 	}
 	g.entered.Add(1)
-	return fakePass{g: g}, nil
+	return &fakePass{g: g}, nil
+}
+
+// Issued reports whether pass is a live pass g admitted.
+func (g *fakeGate) Issued(pass Pass) bool {
+	p, ok := pass.(*fakePass)
+	return ok && p.g == g && !p.ended.Load()
 }
 
 // fakePass is one call fakeGate admitted.
-type fakePass struct{ g *fakeGate }
+type fakePass struct {
+	g     *fakeGate
+	ended atomic.Bool
+}
 
-func (p fakePass) Readable() error {
+func (p *fakePass) Readable() error {
 	n := p.g.reads.Add(1)
-	if p.g.shut.Load() || (p.g.readsBeforeSeal > 0 && n > p.g.readsBeforeSeal) {
+	if p.g.sealed.Load() || (p.g.readsBeforeSeal > 0 && n > p.g.readsBeforeSeal) {
 		return errGateShut
 	}
 	return nil
 }
 
-func (p fakePass) Done() { p.g.done.Add(1) }
+func (p *fakePass) Writable() error {
+	if err := p.Readable(); err != nil {
+		return err
+	}
+	if p.g.episodeEnded.Load() {
+		return errEpisode
+	}
+	return nil
+}
+
+func (p *fakePass) Done() {
+	p.ended.Store(true)
+	p.g.done.Add(1)
+}
 
 // TestIndex_GateRefusesEveryKeyTouchingMethod checks a gated index calls the
 // gate before every key-touching method, returns its error unchanged, and
@@ -142,9 +172,16 @@ func TestIndex_ClosedCheckPrecedesGate(t *testing.T) {
 // re-check their pass while they iterate and before they return: a pass
 // that refuses after the call was admitted, as when the barrier seals during
 // an sstable read, refuses the call with its error and no keys, whether the
-// traversal is shorter or longer than gateStride (#1821).
+// traversal is shorter or longer than gateStride (#1821). The short
+// traversal passes its first check and refuses its final one; the long one
+// passes its first check and its first in-loop check and refuses the second
+// in-loop check, so it fails if the in-loop checks are removed.
 func TestIndex_SealDuringTraversalRefusesWithNoKeys(t *testing.T) {
-	for _, n := range []int{3, 3 * gateStride} {
+	for _, tc := range []struct {
+		n               int
+		readsBeforeSeal int64
+	}{{3, 1}, {3 * gateStride, 2}} {
+		n := tc.n
 		db := openPebble(t)
 		plain, err := New(db, "by_team", false, index.IndexValueTypeString)
 		if err != nil {
@@ -169,8 +206,8 @@ func TestIndex_SealDuringTraversalRefusesWithNoKeys(t *testing.T) {
 				return len(keys), err
 			},
 		} {
-			// The pass admits the call's first check, then the barrier seals.
-			gate := &fakeGate{readsBeforeSeal: 1}
+			// The pass admits the call's first checks, then the barrier seals.
+			gate := &fakeGate{readsBeforeSeal: tc.readsBeforeSeal}
 			gated, err := New(db, "by_team", false, index.IndexValueTypeString, WithGate(gate))
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -187,21 +224,21 @@ func TestIndex_SealDuringTraversalRefusesWithNoKeys(t *testing.T) {
 }
 
 // TestIndex_AdmittedViewTakesNoAdmission checks the view Admitted returns
-// enters no admission of its own, re-runs the check it was given, and
-// leaves the index's own gate in force for its direct calls (#1821).
+// under a live pass of the index's own gate enters no admission of its
+// own, runs that pass's checks, and leaves the index's own gate in force
+// for its direct calls (#1821).
 func TestIndex_AdmittedViewTakesNoAdmission(t *testing.T) {
 	gate := &fakeGate{}
 	gated, err := New(openPebble(t), "by_team", true, index.IndexValueTypeString, WithGate(gate))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	var sealed atomic.Bool
-	view := gated.Admitted(func() error {
-		if sealed.Load() {
-			return errGateShut
-		}
-		return nil
-	})
+	pass, err := gate.Enter()
+	if err != nil {
+		t.Fatalf("Enter: %v", err)
+	}
+	defer pass.Done()
+	view := gated.Admitted(pass, nil)
 	if err := view.Put([]byte("member/1"), []byte("red")); err != nil {
 		t.Fatalf("view Put: %v", err)
 	}
@@ -211,8 +248,8 @@ func TestIndex_AdmittedViewTakesNoAdmission(t *testing.T) {
 	if _, err := view.Scan(nil, nil); err != nil {
 		t.Fatalf("view Scan: %v", err)
 	}
-	if gate.entered.Load() != 0 {
-		t.Fatalf("view calls entered the gate %d times; want none", gate.entered.Load())
+	if gate.entered.Load() != 1 {
+		t.Fatalf("view calls entered the gate %d times; want none", gate.entered.Load()-1)
 	}
 
 	// The gate closing does not refuse the admitted view.
@@ -224,8 +261,8 @@ func TestIndex_AdmittedViewTakesNoAdmission(t *testing.T) {
 		t.Fatalf("direct GetAll after the gate shut = %v; want the gate's refusal", err)
 	}
 
-	// An actual seal refuses the view through its check.
-	sealed.Store(true)
+	// An actual seal refuses the view through its pass.
+	gate.sealed.Store(true)
 	for name, call := range map[string]func() error{
 		"Put":    func() error { return view.Put([]byte("member/2"), []byte("blue")) },
 		"Delete": func() error { return view.Delete([]byte("member/1"), []byte("red")) },
@@ -301,5 +338,192 @@ func TestIndex_GateFixedAtConstruction(t *testing.T) {
 	wg.Wait()
 	if own.entered.Load() != calls || other.entered.Load() != 0 {
 		t.Fatalf("own gate entered %d, other %d; want %d and 0", own.entered.Load(), other.entered.Load(), calls)
+	}
+}
+
+// TestIndex_AdmittedWithoutOwnLivePassTakesTheGate checks a view Admitted
+// returns for a nil pass, a pass another gate admitted, or one of the
+// index's own passes whose Done has run gets no ungated standing: each of
+// its calls enters the index's gate, so a shut gate refuses it, and a
+// call through an open gate takes and releases one admission (#1821).
+func TestIndex_AdmittedWithoutOwnLivePassTakesTheGate(t *testing.T) {
+	other := &fakeGate{}
+	foreign, err := other.Enter()
+	if err != nil {
+		t.Fatalf("Enter: %v", err)
+	}
+	defer foreign.Done()
+	for name, pass := range map[string]func(own *fakeGate) Pass{
+		"nil":     func(*fakeGate) Pass { return nil },
+		"foreign": func(*fakeGate) Pass { return foreign },
+		"ended": func(own *fakeGate) Pass {
+			p, err := own.Enter()
+			if err != nil {
+				t.Fatalf("Enter: %v", err)
+			}
+			p.Done()
+			return p
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := &fakeGate{}
+			gated, err := New(openPebble(t), "by_team", false, index.IndexValueTypeString, WithGate(gate))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			view := gated.Admitted(pass(gate), nil)
+			entered := gate.entered.Load()
+			if err := view.Put([]byte("member/1"), []byte("red")); err != nil {
+				t.Fatalf("view Put through an open gate: %v", err)
+			}
+			if got := gate.entered.Load() - entered; got != 1 {
+				t.Fatalf("view Put entered the gate %d times; want 1", got)
+			}
+
+			gate.shut.Store(true)
+			for call, fn := range map[string]func() error{
+				"Put":    func() error { return view.Put([]byte("member/2"), []byte("blue")) },
+				"Delete": func() error { return view.Delete([]byte("member/1"), []byte("red")) },
+				"Clear":  view.Clear,
+				"Get": func() error {
+					_, err := view.Get([]byte("red"))
+					return err
+				},
+				"Scan": func() error {
+					_, err := view.Scan(nil, nil)
+					return err
+				},
+				"GetAll": func() error {
+					_, err := view.GetAll()
+					return err
+				},
+			} {
+				if err := fn(); !errors.Is(err, errGateShut) {
+					t.Errorf("%s view %s through a shut gate = %v; want the gate's refusal", name, call, err)
+				}
+			}
+		})
+	}
+}
+
+// TestIndex_WriteRefusedAfterSealedEpisodeEnded checks every change an
+// index call makes runs the pass's write check immediately before it
+// writes: a call admitted before a sealed episode that began and ended
+// while it was in flight (its reads admitted again, its writes never)
+// writes nothing, direct or through an admitted view (#1821).
+func TestIndex_WriteRefusedAfterSealedEpisodeEnded(t *testing.T) {
+	for _, unique := range []bool{false, true} {
+		db := openPebble(t)
+		gate := &fakeGate{}
+		gated, err := New(db, "by_team", unique, index.IndexValueTypeString, WithGate(gate))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		plain, err := New(db, "by_team", unique, index.IndexValueTypeString)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if err := plain.Put([]byte("member/1"), []byte("red")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		pass, err := gate.Enter()
+		if err != nil {
+			t.Fatalf("Enter: %v", err)
+		}
+		view := gated.Admitted(pass, nil)
+		gate.episodeEnded.Store(true)
+
+		for name, call := range map[string]func() error{
+			"Put":         func() error { return gated.Put([]byte("member/2"), []byte("blue")) },
+			"Delete":      func() error { return gated.Delete([]byte("member/1"), []byte("red")) },
+			"Clear":       gated.Clear,
+			"view Put":    func() error { return view.Put([]byte("member/3"), []byte("green")) },
+			"view Delete": func() error { return view.Delete([]byte("member/1"), []byte("red")) },
+			"view Clear":  view.Clear,
+		} {
+			if err := call(); !errors.Is(err, errEpisode) {
+				t.Errorf("unique=%v %s after a sealed episode ended = %v; want the write check's refusal", unique, name, err)
+			}
+		}
+		// Reads are admitted again once the episode has ended.
+		if keys, err := gated.Get([]byte("red")); err != nil || len(keys) != 1 {
+			t.Errorf("unique=%v Get after the episode = %q, %v; want member/1", unique, keys, err)
+		}
+		pass.Done()
+		all, err := plain.GetAll()
+		if err != nil || len(all) != 1 || string(all[0]) != "member/1" {
+			t.Errorf("unique=%v key set after the refused writes = %q, %v; want only member/1", unique, all, err)
+		}
+	}
+}
+
+// TestIndex_GetAllChecksAfterSort checks GetAll's final seal check runs
+// after it sorts the keys, immediately before it returns them: a seal that
+// lands during the sort refuses the call with no keys (#1821).
+func TestIndex_GetAllChecksAfterSort(t *testing.T) {
+	gate := &fakeGate{}
+	gated, err := New(openPebble(t), "by_team", false, index.IndexValueTypeString, WithGate(gate))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, k := range []string{"member/2", "member/1"} {
+		if err := gated.Put([]byte(k), []byte("red")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+	getAllSortedHook = func() { gate.sealed.Store(true) }
+	defer func() { getAllSortedHook = nil }()
+	keys, err := gated.GetAll()
+	if !errors.Is(err, errGateShut) || len(keys) != 0 {
+		t.Fatalf("GetAll sealed during its sort = %q, %v; want no keys and the pass's refusal", keys, err)
+	}
+}
+
+// TestIndex_AdmittedBatchStagesWrites checks a view Admitted returns over
+// a caller's indexed batch reads through the batch and stages its writes
+// into it: nothing reaches the database until the caller commits, and a
+// batch the caller drops leaves the database as it was (#1821).
+func TestIndex_AdmittedBatchStagesWrites(t *testing.T) {
+	db := openPebble(t)
+	idx, err := New(db, "by_team", true, index.IndexValueTypeString)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := idx.Put([]byte("member/1"), []byte("red")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	dropped := db.NewIndexedBatch()
+	view := idx.Admitted(nil, dropped)
+	if err := view.Delete([]byte("member/1"), []byte("red")); err != nil {
+		t.Fatalf("view Delete: %v", err)
+	}
+	// The unique check reads the staged delete: red is free in the batch.
+	if err := view.Put([]byte("member/2"), []byte("red")); err != nil {
+		t.Fatalf("view Put over the staged delete: %v", err)
+	}
+	if keys, err := view.Get([]byte("red")); err != nil || len(keys) != 1 || string(keys[0]) != "member/2" {
+		t.Fatalf("view Get = %q, %v; want member/2 from the batch", keys, err)
+	}
+	if keys, err := idx.Get([]byte("red")); err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+		t.Fatalf("database Get before the commit = %q, %v; want member/1", keys, err)
+	}
+	_ = dropped.Close()
+	if keys, err := idx.Get([]byte("red")); err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+		t.Fatalf("database Get after the batch was dropped = %q, %v; want member/1", keys, err)
+	}
+
+	committed := db.NewIndexedBatch()
+	if err := idx.Admitted(nil, committed).Clear(); err != nil {
+		t.Fatalf("view Clear: %v", err)
+	}
+	if all, err := idx.GetAll(); err != nil || len(all) != 1 {
+		t.Fatalf("database GetAll before the commit = %q, %v; want member/1", all, err)
+	}
+	if err := committed.Commit(nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if all, err := idx.GetAll(); err != nil || len(all) != 0 {
+		t.Fatalf("database GetAll after the committed clear = %q, %v; want none", all, err)
 	}
 }

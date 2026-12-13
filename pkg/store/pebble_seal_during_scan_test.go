@@ -40,7 +40,13 @@ type sealOnReadFS struct {
 	armed  bool
 	target string // the sstable whose next read seals
 	fired  bool
+	// failRead makes the armed read fail after it seals, as when the key
+	// leaves memory mid-read and the sstable can no longer be decrypted.
+	failRead bool
 }
+
+// errSSTableRead is the read error an armed failRead read returns.
+var errSSTableRead = errors.New("sstable read failed under the seal")
 
 func (fs *sealOnReadFS) Quiesce() *quiesce.Gate { return &fs.gate }
 func (fs *sealOnReadFS) BarrierSealed() bool    { return fs.sealed.Load() }
@@ -81,14 +87,17 @@ func (fs *sealOnReadFS) didFire() bool {
 	return fs.fired
 }
 
-func (fs *sealOnReadFS) read(name string) {
+// read seals the barrier if name is the armed sstable, and reports
+// whether the read must then fail.
+func (fs *sealOnReadFS) read(name string) bool {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if !fs.armed || fs.target != name {
-		return
+		return false
 	}
 	fs.armed, fs.fired = false, true
 	fs.sealed.Store(true)
+	return fs.failRead
 }
 
 type sealOnReadFile struct {
@@ -99,7 +108,9 @@ type sealOnReadFile struct {
 
 func (f *sealOnReadFile) ReadAt(p []byte, off int64) (int, error) {
 	n, err := f.File.ReadAt(p, off)
-	f.fs.read(f.name)
+	if f.fs.read(f.name) {
+		return 0, errSSTableRead
+	}
 	return n, err
 }
 
@@ -167,7 +178,8 @@ func TestPebbleStore_PrefixAndListQueryRefusedAfterSealGateClose(t *testing.T) {
 // they iterate: a barrier that seals during an sstable read the call makes
 // refuses the call with a *SealedError and none of the keys it read
 // (#1821). The index holds its entries in two sstables, and the barrier
-// seals as the call reads the second.
+// seals as the call reads the second. In the failed-read cases that read
+// then fails too, and the call still reports the seal, not the read error.
 func TestPebbleStore_IndexReadsRefusedWhenSealedDuringRead(t *testing.T) {
 	cases := []struct {
 		name string
@@ -186,46 +198,52 @@ func TestPebbleStore_IndexReadsRefusedWhenSealedDuringRead(t *testing.T) {
 			return len(keys), err
 		}},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			fs := &sealOnReadFS{FS: vfs.NewMem()}
-			s := NewPebbleStateMachine(&pebble.Options{FS: fs})
-			if _, err := s.Open(context.Background(), "sm", nil); err != nil {
-				t.Fatalf("Open: %v", err)
+	for _, failRead := range []bool{false, true} {
+		for _, c := range cases {
+			name := c.name
+			if failRead {
+				name += "/failed-read"
 			}
-			defer func() { _ = s.Close(context.Background()) }()
-			create, err := protocol.EncodeIndexCreateOpts("by_team", "team", protocol.IndexCreateOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: create}}, make([]sm.Result, 1)); err != nil {
-				t.Fatalf("Update index create: %v", err)
-			}
-			idx := s.indexes["by_team"]
-			for half := 0; half < 2; half++ {
-				for i := half * 5; i < half*5+5; i++ {
-					if err := idx.Put([]byte(fmt.Sprintf("member/%02d", i)), []byte("red")); err != nil {
-						t.Fatalf("index Put: %v", err)
+			t.Run(name, func(t *testing.T) {
+				fs := &sealOnReadFS{FS: vfs.NewMem(), failRead: failRead}
+				s := NewPebbleStateMachine(&pebble.Options{FS: fs})
+				if _, err := s.Open(context.Background(), "sm", nil); err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				defer func() { _ = s.Close(context.Background()) }()
+				create, err := protocol.EncodeIndexCreateOpts("by_team", "team", protocol.IndexCreateOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: create}}, make([]sm.Result, 1)); err != nil {
+					t.Fatalf("Update index create: %v", err)
+				}
+				idx := s.indexes["by_team"]
+				for half := 0; half < 2; half++ {
+					for i := half * 5; i < half*5+5; i++ {
+						if err := idx.Put([]byte(fmt.Sprintf("member/%02d", i)), []byte("red")); err != nil {
+							t.Fatalf("index Put: %v", err)
+						}
+					}
+					if err := s.Sync(); err != nil {
+						t.Fatalf("Sync: %v", err)
 					}
 				}
-				if err := s.Sync(); err != nil {
-					t.Fatalf("Sync: %v", err)
-				}
-			}
 
-			fs.armLastTable(t)
-			got, err := c.call(idx)
-			if !fs.didFire() {
-				t.Fatalf("the read never reached the second sstable, so the barrier did not seal during it (got %d, %v)", got, err)
-			}
-			var sealed *pebbleStorage.SealedError
-			if !errors.As(err, &sealed) {
-				t.Fatalf("index %s across the seal = %d keys, %v; want a *SealedError", c.name, got, err)
-			}
-			if got != 0 {
-				t.Fatalf("index %s across the seal returned %d keys with its refusal", c.name, got)
-			}
-		})
+				fs.armLastTable(t)
+				got, err := c.call(idx)
+				if !fs.didFire() {
+					t.Fatalf("the read never reached the second sstable, so the barrier did not seal during it (got %d, %v)", got, err)
+				}
+				var sealed *pebbleStorage.SealedError
+				if !errors.As(err, &sealed) {
+					t.Fatalf("index %s across the seal = %d keys, %v; want a *SealedError", c.name, got, err)
+				}
+				if got != 0 {
+					t.Fatalf("index %s across the seal returned %d keys with its refusal", c.name, got)
+				}
+			})
+		}
 	}
 }
 
