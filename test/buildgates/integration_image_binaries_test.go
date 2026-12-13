@@ -165,7 +165,6 @@ func TestStagePackages(t *testing.T) {
 	}
 }
 
-
 // integrationPrebuild is one build the integration stage runs so the feature
 // runs find it in the build cache instead of compiling it (#2314): a shell
 // command of one of the stage's RUN instructions starts with cmd and ends with
