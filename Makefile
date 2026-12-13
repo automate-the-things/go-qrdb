@@ -2602,9 +2602,20 @@ DEVCONTAINER_BUILD_FLAGS = \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
+	--build-arg IT_HARNESS_TAGS="$(IT_HARNESS_TAGS)" \
 	$(DEVCACHE_SECRETS) \
 	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
+
+# IT_HARNESS_TAGS is qrdbdharness.DefaultBuildTags: the tags the integration
+# suite's harness builds qrdbd and qrdb under. The integration image prebuilds
+# both with them (#2314); test/buildgates/integration_image_binaries_test.go
+# fails when the two differ.
+IT_HARNESS_TAGS := codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql
+
+.PHONY: print-it-harness-tags
+print-it-harness-tags:
+	@echo '$(IT_HARNESS_TAGS)'
 
 # concurrent-load tolerates a concurrent build of the same content-tagged image.
 concurrent-load = || { status=$$?; id=$$(docker image inspect -f '{{.Id}}' '$(1)' 2>/dev/null) || exit $$status; echo "==> a concurrent build loaded $(1) first"; $(if $(2),printf '%s\n' "$$id" > '$(2)';) }
