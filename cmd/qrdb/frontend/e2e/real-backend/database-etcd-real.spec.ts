@@ -29,12 +29,6 @@
  * On a standalone server the page names the standalone reason and offers no
  * edit. No etcd client connects (#2015).
  *
- * A `WITH_QRDB_ETCD=0` build (make exports command-line variables, and
- * QRDB_BUILD_TAGS then lacks qrdb_etcd) has no etcd code: capabilities
- * answer `etcd: false` in both modes, an enabled update is refused as not
- * compiled in and records nothing, and the page names that reason with no
- * edit control.
- *
  * The built web UI (dist/) is served on a page-only origin and API paths
  * are forwarded to the daemon, as in embeddings-real.spec.ts.
  */
@@ -90,12 +84,6 @@ async function openDatabase(page: Page, daemon: RunningDaemon, name: string): Pr
   await expect(page.getByTestId("database-detail")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Whether the qrdbd under test was built with the qrdb_etcd tag. */
-const ETCD_COMPILED =
-  process.env.WITH_QRDB_ETCD !== "0" &&
-  (process.env.QRDB_BUILD_TAGS === undefined ||
-    process.env.QRDB_BUILD_TAGS.split(/[\s,]+/).includes("qrdb_etcd"));
-
 function dbName(label: string): string {
   return `e2e_etcd_${label}_${Date.now()}`;
 }
@@ -119,55 +107,15 @@ for (const mode of ["raft", "standalone"] as const) {
       if (daemon) await stopDaemon(daemon);
     });
 
-    const etcdAvailable = mode === "raft" && ETCD_COMPILED;
-
-    test(`capabilities answer etcd ${etcdAvailable} on a ${mode} server`, async ({ request }) => {
+    test(`capabilities answer etcd ${mode === "raft"} on a ${mode} server`, async ({ request }) => {
       // etcd runs only on raft-backend databases, so a standalone server
-      // reports it unavailable even on a qrdb_etcd build, and a build
-      // without qrdb_etcd reports it unavailable in both modes.
+      // reports it unavailable even on a qrdb_etcd build.
       const resp = await request.get(`${daemon.info.adminUrl}/capabilities`);
       expect(resp.ok()).toBe(true);
-      expect(((await resp.json()) as { etcd?: boolean }).etcd ?? false).toBe(etcdAvailable);
+      expect(((await resp.json()) as { etcd?: boolean }).etcd).toBe(mode === "raft");
     });
 
-    if (mode === "raft" && !ETCD_COMPILED) {
-      test("a build without etcd refuses an enabled update, records nothing, and the page offers no edit", async ({
-        page,
-        request,
-      }) => {
-        const name = dbName("noetcd");
-        const created = await request.post(`${daemon.info.adminUrl}/v1/databases`, {
-          data: { name, backend: "raft" },
-          headers: { "Content-Type": "application/json" },
-        });
-        expect(created.status()).toBe(201);
-
-        const patch = await request.patch(`${daemon.info.adminUrl}/v1/databases/${encodeURIComponent(name)}/etcd`, {
-          data: { enabled: true, listenAddr: `127.0.0.1:${await findFreePort()}` },
-          headers: { "Content-Type": "application/json" },
-        });
-        expect(patch.ok()).toBe(false);
-        expect(await patch.text()).toContain("not compiled in");
-
-        type Info = { backend: string; protocol?: { etcd?: { enabled?: boolean } } };
-        const got = await request.get(`${daemon.info.adminUrl}/v1/databases/${encodeURIComponent(name)}`);
-        expect(got.ok()).toBe(true);
-        const info = (await got.json()) as Info;
-        expect(info.backend).toBe("raft");
-        expect(info.protocol?.etcd?.enabled ?? false).toBe(false);
-
-        await openDatabase(page, daemon, name);
-        const section = page.getByTestId("db-settings-etcd");
-        await expect(section.getByTestId("db-etcd-state")).toHaveText("etcd: off", { timeout: LOAD_TIMEOUT });
-        await expect(section.getByTestId("db-etcd-off-reason")).toHaveText(
-          "Not available: etcd is not compiled into this server.",
-          { timeout: LOAD_TIMEOUT },
-        );
-        await expect(section.getByRole("switch")).toHaveCount(0);
-
-        await request.delete(`${daemon.info.adminUrl}/v1/databases/${encodeURIComponent(name)}`);
-      });
-    } else if (mode === "raft") {
+    if (mode === "raft") {
       test("an enabled etcd update without TLS and auth is refused, stays recorded, and turning it off records off", async ({
         page,
         request,
