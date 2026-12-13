@@ -72,12 +72,8 @@ func TestWebUIHandler_DaemonServesBundle(t *testing.T) {
 		base = fmt.Sprintf("https://%s", net.JoinHostPort(testBindHost, strconv.Itoa(p.admin)))
 		return runStartLaunch(t, f, hookFired(serving))
 	})
-	defer func() {
-		if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
-			t.Errorf("runStart returned an error after a clean shutdown: %v", err)
-		}
-		resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
-	}()
+	// A failed assertion below stops the daemon through startDaemon's
+	// shutdown guard; a passing run stops it at the end.
 
 	client, err := daemonCAClient(dir)
 	require.NoError(t, err)
@@ -98,4 +94,9 @@ func TestWebUIHandler_DaemonServesBundle(t *testing.T) {
 	code, body = get(asset)
 	require.Equal(t, http.StatusOK, code, "GET %s from the daemon", asset)
 	require.Equal(t, string(want), body, "GET %s is not the embedded asset", asset)
+
+	if err := signalUntilReturn(t, done, syscall.SIGTERM); err != nil {
+		t.Fatalf("runStart returned an error after a clean shutdown: %v", err)
+	}
+	resetSignalHandlers(syscall.SIGINT, syscall.SIGTERM)
 }
