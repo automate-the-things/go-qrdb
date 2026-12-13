@@ -1292,6 +1292,42 @@ func newGatedPromoteFixture(t *testing.T) *gatedPromoteFixture {
 	return f
 }
 
+// TestAdminService_StartShard_GatedMultiVoterBootstrapIsRefused proves a
+// gated AdminService refuses to bootstrap a group that names other voters,
+// before the host starts anything, and still starts a one-member bootstrap
+// and a join.
+func TestAdminService_StartShard_GatedMultiVoterBootstrapIsRefused(t *testing.T) {
+	var started []bool
+	host := &mockHost{
+		startShardFn: func(_ map[uint64]string, join bool, _ sm.CreateFunc, _ config.Config) error {
+			started = append(started, join)
+			return nil
+		},
+	}
+	gate := mustJoinGate(t, cluster.JoinAttestationConfig{})
+	svc := NewAdminService(host, WithStateMachineFactory(dummyCreateFunc), WithJoinAttestation(gate))
+	ctx := context.Background()
+
+	err := svc.StartShard(ctx, &StartShardRequest{
+		ShardID: 1, ReplicaID: 1,
+		Members: map[uint64]string{1: "127.0.0.1:9100", 2: "127.0.0.1:9101", 3: "127.0.0.1:9102"},
+	})
+	requireJoinReason(t, err, cluster.JoinAttestationMissing)
+	if len(started) != 0 {
+		t.Fatalf("a refused bootstrap started the shard %d time(s)", len(started))
+	}
+
+	if err := svc.StartShard(ctx, &StartShardRequest{ShardID: 1, ReplicaID: 1, Members: map[uint64]string{1: "127.0.0.1:9100"}}); err != nil {
+		t.Fatalf("StartShard(one-member bootstrap) = %v", err)
+	}
+	if err := svc.StartShard(ctx, &StartShardRequest{ShardID: 2, ReplicaID: 4, Join: true}); err != nil {
+		t.Fatalf("StartShard(join) = %v", err)
+	}
+	if want := []bool{false, true}; !reflect.DeepEqual(started, want) {
+		t.Fatalf("started (join flags) = %v; want %v", started, want)
+	}
+}
+
 func (f *gatedPromoteFixture) attest(t *testing.T) *cluster.JoinAttestation {
 	t.Helper()
 	nonce, err := f.svc.IssueJoinNonce(1, 3)

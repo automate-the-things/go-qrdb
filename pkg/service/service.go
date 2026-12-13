@@ -1739,6 +1739,14 @@ func (s *AdminService) StartShard(ctx context.Context, req *StartShardRequest) e
 	if req.ShardID >= shard.UserMin {
 		return &UserRangeShardError{ShardID: req.ShardID}
 	}
+	// With a join-attestation gate set, a bootstrap that names other
+	// members starts a voting group whose voters no gate admitted: refuse
+	// it, as addObserverReplica refuses an unattested replica, before any
+	// identity lookup or start. A one-member bootstrap admits no one, and a
+	// join start runs a replica the leader admitted through the gate.
+	if s.joinAttestation != nil && !req.Join && len(req.Members) > 1 {
+		return s.joinAttestation.Admit(ctx, req.ShardID, req.ReplicaID, req.Members[req.ReplicaID], "", nil)
+	}
 	if s.smFactory == nil {
 		return &NoStateMachineFactoryError{}
 	}
