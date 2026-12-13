@@ -20,15 +20,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -235,6 +238,24 @@ func TestTxn_ServiceErrorsMapToStatus(t *testing.T) {
 		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{})
 		if status.Code(err) != c.want {
 			t.Errorf("%s: code = %v (%v), want %v", c.name, status.Code(err), err, c.want)
+		}
+	}
+}
+
+// TestTxn_LeaseNotFoundIsEtcdsError: a put whose lease was never granted,
+// expired or was revoked answers etcd's lease-not-found status, whether the
+// service or the lessor names it and however it is wrapped.
+func TestTxn_LeaseNotFoundIsEtcdsError(t *testing.T) {
+	put := &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("k"), Value: []byte("v"), Lease: 7}}}}}
+	for name, svcErr := range map[string]error{
+		"service":         &service.LeaseNotFoundError{LeaseID: 7},
+		"wrapped service": fmt.Errorf("apply: %w", &service.LeaseNotFoundError{LeaseID: 7}),
+		"lessor":          &lease.NotFoundError{ID: 7},
+	} {
+		tx := &recordingTx{err: svcErr}
+		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), put)
+		if !errors.Is(err, rpctypes.ErrGRPCLeaseNotFound) {
+			t.Errorf("%s: err = %v, want %v", name, err, rpctypes.ErrGRPCLeaseNotFound)
 		}
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"fmt"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -245,6 +246,9 @@ func txnStatus(err error) error {
 	var inactive *feature.NotActiveError
 	if errors.As(err, &inactive) {
 		return status.Error(codes.Unavailable, "txn: "+err.Error())
+	}
+	if isLeaseNotFound(err) {
+		return rpctypes.ErrGRPCLeaseNotFound
 	}
 	return revisionStatus("txn", err)
 }
