@@ -228,12 +228,21 @@ type ChainFileLogger struct {
 	// durableSize, unsynced rewritten and fsynced. A recovery that fails
 	// leaves the logger poisoned and the caller refused -- fail closed.
 	//
-	// unsynced is kept only with syncPerWrite; without it nothing is synced
-	// per write, so nothing is poisoned. Read and written under l.mu.
+	// unsynced is kept only with syncPerWrite. Without it the only fsync is
+	// rotate's: it syncs the appends first (markDurable), so its anchor is
+	// the only unsynced byte a failed anchor fsync poisons. Read and written
+	// under l.mu.
 	durableSize   int64
 	durableDigest [sha256.Size]byte
 	unsynced      []byte
 	poisoned      bool
+
+	// torn holds the bytes of a rotation anchor that was written short. They
+	// are in the file after unsynced but are not a record: l.size and
+	// prevDigest do not count them, and recoverPoisoned truncates them away
+	// instead of rewriting them, so the next record starts on a line of its
+	// own. Read and written under l.mu.
+	torn []byte
 
 	// activeInfo is the identity of the file openFile opened at l.path. A
 	// recovery reopens l.path by NAME and truncates it, so it first proves
@@ -337,6 +346,7 @@ func (l *ChainFileLogger) markDurable() {
 	l.durableSize = l.size
 	l.durableDigest = l.prevDigest
 	l.unsynced = l.unsynced[:0]
+	l.torn = nil
 }
 
 // syncTracked fsyncs the active file. A success marks everything appended
@@ -398,6 +408,14 @@ func (l *ChainFileLogger) recoverPoisoned() error {
 		return fail(fmt.Errorf("active file is %d bytes, shorter than the %d synced before the failed fsync",
 			info.Size(), l.durableSize))
 	}
+	// Every byte past the durable offset must be one this logger appended
+	// and still holds: the unsynced records, then a torn rotation anchor.
+	// A tail longer than that, or one that differs from it, holds bytes
+	// another writer appended -- and may have synced -- after the failed
+	// fsync. Truncating would destroy them; refuse and stay poisoned.
+	if err := l.checkTailAccounted(f, info.Size()); err != nil {
+		return fail(err)
+	}
 	if err := f.Truncate(l.durableSize); err != nil {
 		return fail(err)
 	}
@@ -420,6 +438,35 @@ func (l *ChainFileLogger) recoverPoisoned() error {
 		"path", l.path, "durable_offset", l.durableSize, "rewritten_bytes", len(l.unsynced),
 		"durable_prev_hash", expectedPrevHash(l.durableDigest))
 	l.markDurable()
+	return nil
+}
+
+
+// checkTailAccounted reports whether the bytes of f in [durableSize, size)
+// are a prefix of what this logger appended since its last good fsync:
+// l.unsynced followed by l.torn. A shorter tail is the expected result of a
+// failed fsync dropping pages; a longer or different one is not this
+// logger's to truncate.
+func (l *ChainFileLogger) checkTailAccounted(f *os.File, size int64) error {
+	tail := size - l.durableSize
+	known := int64(len(l.unsynced) + len(l.torn))
+	if tail > known {
+		return fmt.Errorf("active file holds %d bytes past the synced offset %d, more than the %d this logger wrote; refusing to truncate another writer's records",
+			tail, l.durableSize, known)
+	}
+	if tail == 0 {
+		return nil
+	}
+	got := make([]byte, tail)
+	if _, err := f.ReadAt(got, l.durableSize); err != nil {
+		return err
+	}
+	want := make([]byte, 0, known)
+	want = append(append(want, l.unsynced...), l.torn...)
+	if !bytes.Equal(got, want[:tail]) {
+		return fmt.Errorf("the %d bytes past the synced offset %d are not the ones this logger wrote; refusing to truncate them",
+			tail, l.durableSize)
+	}
 	return nil
 }
 
@@ -897,43 +944,88 @@ func (l *ChainFileLogger) rotate() error {
 				"record carries this same prevHash; this entry is the handoff from this side",
 		},
 	}
-	anchorLine, anchorErr := json.Marshal(anchor)
+	// WITHOUT PER-WRITE SYNC the appends since the last fsync are not
+	// retained in l.unsynced, so a failed anchor fsync could not tell which
+	// of them it lost. Sync them first: the anchor is then the only byte a
+	// failed anchor fsync can take, and recoverPoisoned can rewrite it. A
+	// failure here stops the rotation without poisoning -- this mode never
+	// promised those appends were durable -- and a later rotation retries.
+	// The descriptor the failure came from is still replaced: openFile
+	// re-folds the chain from the records the file actually holds.
+	if !l.syncPerWrite {
+		if err := l.sync(); err != nil {
+			if cerr := l.f.Close(); cerr != nil {
+				slog.Warn("audit: closing the descriptor whose fsync failed", "path", l.path, "error", cerr)
+			}
+			l.f = nil
+			return &FileError{Path: l.path, Err: errors.Join(fmt.Errorf("pre-rotation fsync: %w", err), l.openFile())}
+		}
+		l.markDurable()
+	}
+
+	anchorJSON, anchorErr := json.Marshal(anchor)
+	var anchorLine []byte
+	anchorN := 0
+	var anchorWriteErr error
 	if anchorErr != nil {
 		// Practically unreachable -- every field is marshalable -- but the
 		// anchor is the only record of the cross-file chain handoff, so its
-		// loss is stated rather than discarded.
+		// loss is stated rather than discarded. Nothing is written: a blank
+		// line is not a record.
 		slog.Error("audit: cannot marshal chain anchor", "path", l.path, "error", anchorErr)
+	} else {
+		anchorLine = append(anchorJSON, '\n')
+		// Through the write seam, like every other append, so a test can
+		// shorten it.
+		anchorN, anchorWriteErr = l.write(anchorLine)
+		if anchorWriteErr == nil && anchorN != len(anchorLine) {
+			anchorWriteErr = io.ErrShortWrite
+		}
+		if anchorWriteErr != nil {
+			slog.Error("audit: chain anchor not written; the rotation stops", "path", l.path,
+				"written", anchorN, "len", len(anchorLine), "error", anchorWriteErr)
+		}
 	}
-	anchorLine = append(anchorLine, '\n')
-	anchorN, anchorWriteErr := l.f.Write(anchorLine)
-	if anchorWriteErr != nil {
-		slog.Error("audit: chain anchor not written; the cross-file chain handoff for this "+
-			"rotation is lost", "path", l.path, "error", anchorWriteErr)
+	// A SHORT ANCHOR IS NOT A RECORD. Its prefix carries no newline, so the
+	// next append would join it into one line that will not unmarshal -- the
+	// next event swallowed. Its bytes are kept as l.torn, NOT as unsynced and
+	// not in l.size or prevDigest, and the logger is poisoned so that
+	// recoverPoisoned truncates them away before anything else is appended.
+	retainAnchor := func() {
+		if anchorWriteErr == nil && anchorN > 0 {
+			l.size += int64(anchorN)
+			l.unsynced = append(l.unsynced, anchorLine[:anchorN]...)
+			if canonical, cerr := canonicalJSON(anchor); cerr == nil {
+				l.prevDigest = chainDigest(l.prevDigest, canonical)
+			}
+			return
+		}
+		if anchorN > 0 {
+			l.torn = append(l.torn[:0], anchorLine[:anchorN]...)
+			l.poisoned = true
+		}
 	}
 	if err := l.sync(); err != nil {
 		slog.Error("audit: chain anchor not durable", "path", l.path, "error", err)
 		// A FAILED ANCHOR FSYNC POISONS THE DESCRIPTOR exactly as a failed
-		// append's does (go-qrdb#1972): the anchor bytes, in the page cache
-		// only, may already be gone. Renaming now would archive a file whose
-		// tail nobody can vouch for, out of reach of recoverPoisoned, which
-		// works on the active name. So the rotation stops here: the anchor
-		// is accounted as an unsynced record of the ACTIVE file, the logger
-		// is poisoned, and the caller's next step rewrites it on a fresh
-		// descriptor. The anchor then sits mid-file, the same readable state
-		// a failed rename leaves (go-qrdb#452), and a later rotation retries.
-		if l.syncPerWrite {
-			l.size += int64(anchorN)
-			if anchorN > 0 {
-				l.unsynced = append(l.unsynced, anchorLine[:anchorN]...)
-			}
-			if anchorErr == nil && anchorN == len(anchorLine) {
-				if canonical, cerr := canonicalJSON(anchor); cerr == nil {
-					l.prevDigest = chainDigest(l.prevDigest, canonical)
-				}
-			}
-			l.poisoned = true
-			return &FileError{Path: l.path, Err: fmt.Errorf("chain anchor fsync: %w", err)}
-		}
+		// append's does (go-qrdb#1972), with or without per-write sync: the
+		// anchor bytes, in the page cache only, may already be gone.
+		// Renaming now would archive a file whose tail nobody can vouch for,
+		// out of reach of recoverPoisoned, which works on the active name.
+		// So the rotation stops here: a complete anchor is accounted as an
+		// unsynced record of the ACTIVE file, the logger is poisoned, and the
+		// caller's next step rewrites it on a fresh descriptor. The anchor
+		// then sits mid-file, the same readable state a failed rename leaves
+		// (go-qrdb#452), and a later rotation retries.
+		retainAnchor()
+		l.poisoned = true
+		return &FileError{Path: l.path, Err: fmt.Errorf("chain anchor fsync: %w", err)}
+	}
+	if anchorWriteErr != nil {
+		// The anchor did not land whole: no handoff is recorded, so the file
+		// must not be archived. A torn prefix poisons (see above).
+		retainAnchor()
+		return &FileError{Path: l.path, Err: fmt.Errorf("chain anchor write: %w", anchorWriteErr)}
 	}
 
 	// CLOSE IS CAPTURED, NEVER RETURNED EARLY. os.File.Close releases the
