@@ -33,6 +33,7 @@ type fakeRejoinHost struct {
 	stopErr   error
 	removeErr map[uint64]error
 	startErr  error
+	clearErr  error
 
 	startMembers map[uint64]string
 	startJoin    bool
@@ -57,6 +58,13 @@ func (f *fakeRejoinHost) StartShard(members map[uint64]string, join bool, _ sm.C
 	return f.startErr
 }
 
+// clearApp is the RejoinClearAppStore the tests pass; it records its call in
+// the same sequence as the host's.
+func (f *fakeRejoinHost) clearApp(_ context.Context, shardID uint64) error {
+	f.calls = append(f.calls, fmt.Sprintf("clear-app %d", shardID))
+	return f.clearErr
+}
+
 func rejoinConfig() quicraftconfig.Config {
 	return quicraftconfig.Config{
 		ShardID:          7,
@@ -68,6 +76,10 @@ func rejoinConfig() quicraftconfig.Config {
 func TestRejoinFromGroupRefusesBeforeTouchingTheHost(t *testing.T) {
 	noIdentities := rejoinConfig()
 	noIdentities.MemberIdentities = nil
+	selfOnly := rejoinConfig()
+	selfOnly.MemberIdentities = map[uint64]string{12: "node-c"}
+	othersUnnamed := rejoinConfig()
+	othersUnnamed.MemberIdentities = map[uint64]string{1: "", 12: "node-c"}
 
 	cases := []struct {
 		name    string
@@ -78,12 +90,14 @@ func TestRejoinFromGroupRefusesBeforeTouchingTheHost(t *testing.T) {
 		{name: "nothing discarded", discard: nil, cfg: rejoinConfig(), want: ErrRejoinNothingDiscarded},
 		{name: "empty discard list", discard: []uint64{}, cfg: rejoinConfig(), want: ErrRejoinNothingDiscarded},
 		{name: "no member identities", discard: []uint64{3}, cfg: noIdentities, want: ErrRejoinNoMemberIdentities},
+		{name: "identities name only the rejoining replica", discard: []uint64{3}, cfg: selfOnly, want: ErrRejoinSelfOnlyIdentities},
+		{name: "identities name no other member's identity", discard: []uint64{3}, cfg: othersUnnamed, want: ErrRejoinSelfOnlyIdentities},
 		{name: "discard names the new replica", discard: []uint64{3, 12}, cfg: rejoinConfig(), want: ErrRejoinSameReplicaID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &fakeRejoinHost{}
-			err := RejoinFromGroup(context.Background(), h, tc.discard, nil, tc.cfg)
+			err := RejoinFromGroup(context.Background(), h, tc.discard, h.clearApp, nil, tc.cfg)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("RejoinFromGroup error = %v, want %v", err, tc.want)
 			}
@@ -91,6 +105,20 @@ func TestRejoinFromGroupRefusesBeforeTouchingTheHost(t *testing.T) {
 				t.Fatalf("a refused rejoin touched the host: %v", h.calls)
 			}
 		})
+	}
+}
+
+// TestRejoinFromGroupRefusesWithoutAppStoreClear: a rejoin that cannot clear
+// the application's store is refused before the host is touched, so no
+// rolled-back store survives a rejoin.
+func TestRejoinFromGroupRefusesWithoutAppStoreClear(t *testing.T) {
+	h := &fakeRejoinHost{}
+	err := RejoinFromGroup(context.Background(), h, []uint64{3}, nil, nil, rejoinConfig())
+	if !errors.Is(err, ErrRejoinNoAppStoreClear) {
+		t.Fatalf("RejoinFromGroup error = %v, want %v", err, ErrRejoinNoAppStoreClear)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("a refused rejoin touched the host: %v", h.calls)
 	}
 }
 
@@ -106,10 +134,10 @@ func TestRejoinFromGroupStopsDiscardsThenJoins(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &fakeRejoinHost{stopErr: tc.stopErr}
 			cfg := rejoinConfig()
-			if err := RejoinFromGroup(context.Background(), h, []uint64{3, 4}, nil, cfg); err != nil {
+			if err := RejoinFromGroup(context.Background(), h, []uint64{3, 4}, h.clearApp, nil, cfg); err != nil {
 				t.Fatalf("RejoinFromGroup: %v", err)
 			}
-			want := []string{"stop 7", "remove 7/3", "remove 7/4", "start 7/12"}
+			want := []string{"stop 7", "remove 7/3", "remove 7/4", "clear-app 7", "start 7/12"}
 			if !reflect.DeepEqual(h.calls, want) {
 				t.Fatalf("host calls = %v, want %v", h.calls, want)
 			}
@@ -127,6 +155,7 @@ func TestRejoinFromGroupStopsAtTheFailedStep(t *testing.T) {
 	stopFail := errors.New("stop failed")
 	removeFail := errors.New("remove failed")
 	startFail := errors.New("start failed")
+	clearFail := errors.New("clear failed")
 
 	cases := []struct {
 		name      string
@@ -147,15 +176,21 @@ func TestRejoinFromGroupStopsAtTheFailedStep(t *testing.T) {
 			wantCalls: []string{"stop 7", "remove 7/3", "remove 7/4"},
 		},
 		{
+			name:      "clearing the application store fails",
+			host:      &fakeRejoinHost{clearErr: clearFail},
+			want:      clearFail,
+			wantCalls: []string{"stop 7", "remove 7/3", "remove 7/4", "clear-app 7"},
+		},
+		{
 			name:      "join fails",
 			host:      &fakeRejoinHost{startErr: startFail},
 			want:      startFail,
-			wantCalls: []string{"stop 7", "remove 7/3", "remove 7/4", "start 7/12"},
+			wantCalls: []string{"stop 7", "remove 7/3", "remove 7/4", "clear-app 7", "start 7/12"},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := RejoinFromGroup(context.Background(), tc.host, []uint64{3, 4}, nil, rejoinConfig())
+			err := RejoinFromGroup(context.Background(), tc.host, []uint64{3, 4}, tc.host.clearApp, nil, rejoinConfig())
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("RejoinFromGroup error = %v, want %v", err, tc.want)
 			}

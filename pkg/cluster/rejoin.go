@@ -50,6 +50,15 @@ type RejoinHost interface {
 
 var _ RejoinHost = (*quicraft.Host)(nil)
 
+// RejoinClearAppStore removes the application's persistent store for
+// shardID on this host: the state the replica's state machine keeps outside
+// the Raft data SyncRemoveData drops. A rolled-back store would otherwise be
+// opened again by the rejoined replica's state machine, beside the group's
+// snapshot. It runs with the shard stopped and must leave no state behind;
+// an application whose state machine keeps nothing on disk passes a func
+// that returns nil.
+type RejoinClearAppStore func(ctx context.Context, shardID uint64) error
+
 var (
 	// ErrRejoinSameReplicaID refuses a rejoin under the replica ID whose
 	// state is being discarded.
@@ -61,22 +70,38 @@ var (
 	// member identities, the anchor a joining replica takes its bootstrap
 	// snapshot from.
 	ErrRejoinNoMemberIdentities = errors.New("cluster: a rejoin needs the group's member identities")
+	// ErrRejoinSelfOnlyIdentities refuses a rejoin whose member identities
+	// name no member but the rejoining replica: it has no other member to
+	// take its bootstrap snapshot from.
+	ErrRejoinSelfOnlyIdentities = errors.New("cluster: a rejoin's member identities must name a member other than the rejoining replica")
+	// ErrRejoinNoAppStoreClear refuses a rejoin with no RejoinClearAppStore:
+	// the application's own store would survive the discard.
+	ErrRejoinNoAppStoreClear = errors.New("cluster: a rejoin needs a func that clears the application's persistent store")
 )
 
 // RejoinFromGroup stops cfg.ShardID on h if it runs, removes the local data
 // of every replica ID in discard (the IDs this host ever held in the group),
-// and starts cfg.ReplicaID with join=true, so its state comes only from the
+// clears the application's persistent store for the shard (clearApp), and
+// starts cfg.ReplicaID with join=true, so its state comes only from the
 // group. cfg.ReplicaID must already be admitted by the leader and must not be
 // in discard, and cfg.MemberIdentities must name the group's other members,
 // the anchor a joining replica takes its bootstrap snapshot from. An empty
 // discard is refused (ErrRejoinNothingDiscarded), as is a cfg with no
-// MemberIdentities (ErrRejoinNoMemberIdentities), before h is touched.
-func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, create sm.CreateFunc, cfg quicraftconfig.Config) error {
+// MemberIdentities (ErrRejoinNoMemberIdentities), one whose MemberIdentities
+// name only cfg.ReplicaID (ErrRejoinSelfOnlyIdentities) and a nil clearApp
+// (ErrRejoinNoAppStoreClear), before h is touched.
+func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, clearApp RejoinClearAppStore, create sm.CreateFunc, cfg quicraftconfig.Config) error {
 	if len(discard) == 0 {
 		return fmt.Errorf("%w: group %d", ErrRejoinNothingDiscarded, cfg.ShardID)
 	}
 	if len(cfg.MemberIdentities) == 0 {
 		return fmt.Errorf("%w: group %d", ErrRejoinNoMemberIdentities, cfg.ShardID)
+	}
+	if !namesAnotherMember(cfg.MemberIdentities, cfg.ReplicaID) {
+		return fmt.Errorf("%w: group %d replica %d", ErrRejoinSelfOnlyIdentities, cfg.ShardID, cfg.ReplicaID)
+	}
+	if clearApp == nil {
+		return fmt.Errorf("%w: group %d", ErrRejoinNoAppStoreClear, cfg.ShardID)
 	}
 	for _, id := range discard {
 		if id == cfg.ReplicaID {
@@ -91,8 +116,21 @@ func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, create
 			return fmt.Errorf("cluster: rejoin group %d: discard replica %d: %w", cfg.ShardID, id, err)
 		}
 	}
+	if err := clearApp(ctx, cfg.ShardID); err != nil {
+		return fmt.Errorf("cluster: rejoin group %d: clear the application store: %w", cfg.ShardID, err)
+	}
 	if err := h.StartShard(nil, true, create, cfg); err != nil {
 		return fmt.Errorf("cluster: rejoin group %d as replica %d: %w", cfg.ShardID, cfg.ReplicaID, err)
 	}
 	return nil
+}
+
+// namesAnotherMember reports whether ids names a member other than self.
+func namesAnotherMember(ids map[uint64]string, self uint64) bool {
+	for id, identity := range ids {
+		if id != self && identity != "" {
+			return true
+		}
+	}
+	return false
 }

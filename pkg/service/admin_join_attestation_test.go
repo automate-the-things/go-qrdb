@@ -17,8 +17,10 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -353,11 +355,39 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 
 	h = joiner.open(t)
 	cfg := quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 5, MemberIdentities: f.identities}
-	if err := cluster.RejoinFromGroup(ctx, h, []uint64{4}, f.createFn, cfg); err != nil {
+	var cleared []uint64
+	clearApp := func(_ context.Context, shardID uint64) error {
+		cleared = append(cleared, shardID)
+		return nil
+	}
+	if err := cluster.RejoinFromGroup(ctx, h, []uint64{4}, clearApp, f.createFn, cfg); err != nil {
 		t.Fatalf("RejoinFromGroup = %v", err)
+	}
+	if !slices.Equal(cleared, []uint64{shard.ShardKV}) {
+		t.Fatalf("RejoinFromGroup cleared the application store of %v; want [%d]", cleared, shard.ShardKV)
 	}
 	if got := waitSameState(t, leader, h); got == oldHash {
 		t.Fatal("the rejoined replica serves its rolled-back disk's state")
+	}
+
+	// The group is exactly the three founders and the new replica 5 as
+	// voters: the retired 4 is removed, and nothing else was added.
+	m, err := leader.SyncGetShardMembership(ctx, shard.ShardKV)
+	if err != nil {
+		t.Fatalf("SyncGetShardMembership: %v", err)
+	}
+	wantVoters := map[uint64]string{5: joiner.addr}
+	for i := range 3 {
+		wantVoters[uint64(i+1)] = f.nodes[i].addr
+	}
+	if !maps.Equal(m.Nodes, wantVoters) {
+		t.Fatalf("voters after the rejoin = %v; want exactly %v", m.Nodes, wantVoters)
+	}
+	if len(m.Observers) != 0 || len(m.Witnesses) != 0 {
+		t.Fatalf("observers %v, witnesses %v after the rejoin; want none", m.Observers, m.Witnesses)
+	}
+	if !maps.Equal(m.Removed, map[uint64]struct{}{4: {}}) {
+		t.Fatalf("removed after the rejoin = %v; want exactly [4]", m.Removed)
 	}
 
 	// The discarded replica ID cannot be started again on this host.
@@ -370,11 +400,15 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 // is refused before the host is touched.
 func TestRejoin_RefusesTheDiscardedReplicaID(t *testing.T) {
 	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 4, MemberIdentities: map[uint64]string{1: "node-1"}}
-	err := cluster.RejoinFromGroup(context.Background(), nil, []uint64{4}, nil, cfg)
+	err := cluster.RejoinFromGroup(context.Background(), nil, []uint64{4}, noAppStore, nil, cfg)
 	if !errors.Is(err, cluster.ErrRejoinSameReplicaID) {
 		t.Fatalf("RejoinFromGroup(same id) = %v; want ErrRejoinSameReplicaID", err)
 	}
 }
+
+// noAppStore is the RejoinClearAppStore of a state machine that keeps
+// nothing on disk.
+func noAppStore(context.Context, uint64) error { return nil }
 
 // A rejoin that discards nothing, or names no member identities to take
 // its snapshot from, is refused before it touches the host (nil here).
@@ -382,16 +416,24 @@ func TestRejoin_RefusesEmptyDiscardAndNoMemberIdentities(t *testing.T) {
 	ctx := context.Background()
 	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 5, MemberIdentities: map[uint64]string{1: "node-1"}}
 	for _, discard := range [][]uint64{nil, {}} {
-		if err := cluster.RejoinFromGroup(ctx, nil, discard, nil, cfg); !errors.Is(err, cluster.ErrRejoinNothingDiscarded) {
+		if err := cluster.RejoinFromGroup(ctx, nil, discard, noAppStore, nil, cfg); !errors.Is(err, cluster.ErrRejoinNothingDiscarded) {
 			t.Fatalf("RejoinFromGroup(discard %v) = %v; want ErrRejoinNothingDiscarded", discard, err)
 		}
 	}
 	for _, ids := range []map[uint64]string{nil, {}} {
 		bare := cfg
 		bare.MemberIdentities = ids
-		if err := cluster.RejoinFromGroup(ctx, nil, []uint64{4}, nil, bare); !errors.Is(err, cluster.ErrRejoinNoMemberIdentities) {
+		if err := cluster.RejoinFromGroup(ctx, nil, []uint64{4}, noAppStore, nil, bare); !errors.Is(err, cluster.ErrRejoinNoMemberIdentities) {
 			t.Fatalf("RejoinFromGroup(MemberIdentities %v) = %v; want ErrRejoinNoMemberIdentities", ids, err)
 		}
+	}
+	self := cfg
+	self.MemberIdentities = map[uint64]string{5: "node-5"}
+	if err := cluster.RejoinFromGroup(ctx, nil, []uint64{4}, noAppStore, nil, self); !errors.Is(err, cluster.ErrRejoinSelfOnlyIdentities) {
+		t.Fatalf("RejoinFromGroup(MemberIdentities naming only itself) = %v; want ErrRejoinSelfOnlyIdentities", err)
+	}
+	if err := cluster.RejoinFromGroup(ctx, nil, []uint64{4}, nil, nil, cfg); !errors.Is(err, cluster.ErrRejoinNoAppStoreClear) {
+		t.Fatalf("RejoinFromGroup(no app store clear) = %v; want ErrRejoinNoAppStoreClear", err)
 	}
 }
 
