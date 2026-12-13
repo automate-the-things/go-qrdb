@@ -254,6 +254,15 @@ func TestWithBundledWebUI(t *testing.T) {
 	if plain.webUIPublic {
 		t.Error("WithWebUI made the web UI bootstrap public")
 	}
+	// Options apply in order: a later WithWebUI replaces the bundled handler
+	// and must not inherit its public bootstrap.
+	other := &stubWebUI{}
+	var replaced serverOptions
+	WithBundledWebUI(ui)(&replaced)
+	WithWebUI(other)(&replaced)
+	if replaced.webUI != other || replaced.webUIPublic {
+		t.Errorf("WithBundledWebUI then WithWebUI stored webUI=%v public=%v, want the replacement and not public", replaced.webUI, replaced.webUIPublic)
+	}
 }
 
 // TestWithWebUI_NilHandlerAllowed verifies that a nil WebUI handler is

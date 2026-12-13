@@ -1271,9 +1271,14 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 
 // WithWebUI attaches an http.Handler that serves an embedded web UI from the
 // REST server. Non-API requests are forwarded to this handler, behind
-// authentication like any other request.
+// authentication like any other request. Options apply in order: WithWebUI
+// after WithBundledWebUI replaces the bundled handler and takes its public
+// bootstrap away, so the replacement stays behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(o *serverOptions) { o.webUI = h }
+	return func(o *serverOptions) {
+		o.webUI = h
+		o.webUIPublic = false
+	}
 }
 
 // WithBundledWebUI attaches the bundled web UI (qrdbd's embedded build) as

@@ -99,6 +99,9 @@ func TestWebUIBootstrap_CustomWebUIStaysBehindAuth(t *testing.T) {
 		{"WithWebUI only", []ServerOption{WithWebUI(webUIBundle())}, http.StatusUnauthorized},
 		{"bundled opt-in", []ServerOption{WithWebUI(webUIBundle()), WithPublicWebUIBootstrap()}, http.StatusOK},
 		{"opt-in without a web UI", []ServerOption{WithPublicWebUIBootstrap()}, http.StatusUnauthorized},
+		// Options apply in order: a custom handler that replaces the bundled
+		// one after the opt-in stays behind authentication.
+		{"custom WithWebUI after the bundled opt-in", []ServerOption{WithWebUI(webUIBundle()), WithPublicWebUIBootstrap(), WithWebUI(webUIBundle())}, http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mw := authmw.New(&allowAllAuthorizer{}, authmw.WithRoleResolver(authtest.BuiltInRoles(t)))

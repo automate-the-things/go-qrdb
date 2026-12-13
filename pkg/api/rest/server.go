@@ -1011,9 +1011,15 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 //
 // The fallback sits behind authentication like any other request: a caller
 // without a credential gets 401. Only WithPublicWebUIBootstrap makes the
-// page and its assets public.
+// page and its assets public, and only for the handler set before it:
+// options apply in order, and WithWebUI clears an earlier
+// WithPublicWebUIBootstrap, so a handler that replaces the bundled one stays
+// behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(s *Server) { s.webUI = h }
+	return func(s *Server) {
+		s.webUI = h
+		s.webUIPublic = false
+	}
 }
 
 // WithPublicWebUIBootstrap makes the web UI's page ("/", "/index.html"), icon
