@@ -136,7 +136,7 @@ func TestNewReadOnlyTable_IndexedAccessIsReadOnly(t *testing.T) {
 		assert.Equal(t, want[i].ID(), got[i].ID())
 	}
 	assert.Equal(t, "PRIMARY", got[0].ID())
-	assert.Equal(t, inner.PreciseMatch(), ia.PreciseMatch(), "PreciseMatch passes through")
+	assert.False(t, ia.PreciseMatch(), "the read-only surface always keeps the WHERE filter")
 	_, ok = wrapped.(sqle.IndexedTable)
 	assert.False(t, ok, "readOnlyTable itself must not satisfy sql.IndexedTable")
 
@@ -224,4 +224,31 @@ func TestReadOnlyProvider_IndexedSelectsReturnTheRightRows(t *testing.T) {
 	require.Error(t, err)
 	_, _, err = execQuery(ro, "shop", "DELETE FROM orders WHERE id = 2")
 	require.Error(t, err)
+}
+
+// TestReadOnlyTable_EntityWithoutIndexServiceKeepsTheFilter pins the case
+// that made the read-only surface keep every WHERE filter: an entity table
+// built without an index service advertises its indexed fields and claims a
+// precise match, yet answers a lookup on one with every partition. Behind
+// the read-only wrapper the analyzer is told the match is not precise, so
+// it filters the rows the fallback returns instead of trusting them.
+func TestReadOnlyTable_EntityWithoutIndexServiceKeepsTheFilter(t *testing.T) {
+	inner := NewEntityTable(&mockKVService{}, tenant.ComposeNamespace("tenant1", ""), testRegistration(), nil)
+	ctx := newTestContext()
+	advertised, err := inner.GetIndexes(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, advertised, "the entity table advertises its indexed fields")
+	require.True(t, inner.PreciseMatch(), "and claims its lookups are precise")
+
+	wrapped := newReadOnlyTable(inner).(sqle.IndexAddressable)
+	assert.False(t, wrapped.PreciseMatch(), "the read-only wrapper never lets the analyzer drop the filter")
+
+	// The lookup it would be trusted with returns the unfiltered partition.
+	indexed := wrapped.IndexedAccess(ctx, sqle.IndexLookup{Index: advertised[0]})
+	require.NotNil(t, indexed)
+	iter, err := indexed.LookupPartitions(ctx, sqle.IndexLookup{Index: advertised[0]})
+	require.NoError(t, err)
+	p, err := iter.Next(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "default", string(p.Key()), "without an index service every row's partition is returned")
 }
