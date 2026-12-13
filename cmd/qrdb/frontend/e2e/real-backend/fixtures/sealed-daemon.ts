@@ -127,8 +127,7 @@ function writeSealConfig(
     "storage:",
     "  volume_pools:",
     "    - name: default",
-    `      paths: ["${poolDir}"]`,
-    "      strategy: round_robin",
+    `      path: "${poolDir}"`,
   );
 
   writeFileSync(configPath, lines.join("\n") + "\n", { mode: 0o600 });
