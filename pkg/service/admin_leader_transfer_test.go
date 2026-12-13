@@ -143,6 +143,30 @@ func TestAdminService_TransferLeadership_Timeout(t *testing.T) {
 	}
 }
 
+func TestAdminService_TransferLeadership_AsksAgainOnlyOnce(t *testing.T) {
+	// A target that never answers, as when it is stopped: the leader refuses
+	// proposals while each request is armed, so the wait asks again once,
+	// half-way through, and not on a period that keeps the leader refusing
+	// writes for the whole wait.
+	var requests atomic.Int32
+	host := &mockHost{
+		getLeaderIDFn: func(uint64) (uint64, bool, error) { return 1, true, nil },
+		requestLeaderTransferFn: func(context.Context, uint64, uint64) error {
+			requests.Add(1)
+			return nil
+		},
+	}
+	svc := &AdminService{host: host, leaderTransferTimeout: 600 * time.Millisecond}
+
+	var lte *LeaderTransferTimeoutError
+	if err := svc.TransferLeadership(context.Background(), 1, 3); !errors.As(err, &lte) {
+		t.Fatalf("got %T (%v), want *LeaderTransferTimeoutError", err, err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("RequestLeaderTransfer called %d times, want 2 (the request and one repeat)", got)
+	}
+}
+
 func TestAdminService_TransferLeadership_DefaultTimeout(t *testing.T) {
 	// The bound is the shared default when none is set; a ctx that ends
 	// first returns its own error rather than waiting it out.

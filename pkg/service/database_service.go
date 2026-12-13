@@ -690,13 +690,6 @@ const (
 	// transferLeadershipAwayFromRemoved uses between LeaderReplicaID calls
 	// while waiting for a requested transfer to complete.
 	defaultLeaderTransferWaitInterval = 100 * time.Millisecond
-
-	// defaultLeaderTransferRetryInterval is how often awaitLeaderTransfer
-	// asks for the transfer again while it has not settled. go-quicraft
-	// sends a single TimeoutNow per request, and a target inside its
-	// post-restart vote hold-down ignores it; the transfer then times out
-	// on the leader and is the caller's to retry.
-	defaultLeaderTransferRetryInterval = time.Second
 )
 
 // transferLeadershipAwayFromRemoved requests a leadership transfer away from
@@ -772,17 +765,24 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 // timeoutErr.Timeout has passed without that, and ctx.Err() if ctx ends
 // first.
 //
-// While unsettled it calls retry every defaultLeaderTransferRetryInterval to
-// ask for the transfer again: the leader sends the target one TimeoutNow per
+// While unsettled at half of timeoutErr.Timeout it calls retry, once, to ask
+// for the transfer again: the leader sends the target one TimeoutNow per
 // request, and a target that has just restarted refuses it during its vote
-// hold-down, so a single request can lapse without a transfer. retry's
-// errors are not reported (a transfer still in progress, or a leader that
-// already changed, refuses the repeat); the poll decides the outcome. A nil
-// retry never asks again.
+// hold-down, so a single request can lapse without a transfer. Once, and not
+// on a period, because a leader refuses every proposal while a transfer is
+// armed until its election timeout lapses: a request repeated as soon as
+// the last one lapsed keeps a leader whose target never answers (a stopped
+// replica) refusing writes for the whole wait, long enough for the members'
+// leased advertisements to expire. At the half-way point the first request
+// has lapsed (one election timeout, 2 s by default, within the 5 s default
+// wait) and the repeat lapses by the time the wait ends, so the next call
+// finds no transfer in progress. retry's errors are not reported (a
+// transfer still in progress, or a leader that already changed, refuses the
+// repeat); the poll decides the outcome. A nil retry never asks again.
 func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, error), settled func(leaderID uint64) bool, retry func(), timeoutErr *LeaderTransferTimeoutError) error {
 	start := time.Now()
 	deadline := start.Add(timeoutErr.Timeout)
-	nextRetry := start.Add(defaultLeaderTransferRetryInterval)
+	retryAt := start.Add(timeoutErr.Timeout / 2)
 	for {
 		if id, ok, err := leaderOf(); err == nil && ok && settled(id) {
 			return nil
@@ -791,9 +791,9 @@ func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, err
 		if now.After(deadline) {
 			return timeoutErr
 		}
-		if retry != nil && !now.Before(nextRetry) {
+		if retry != nil && !now.Before(retryAt) {
 			retry()
-			nextRetry = now.Add(defaultLeaderTransferRetryInterval)
+			retry = nil
 		}
 		select {
 		case <-ctx.Done():
