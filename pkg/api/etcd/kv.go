@@ -215,6 +215,9 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if s.txSvc == nil {
 		return nil, status.Error(codes.Unimplemented, "transactions not available")
 	}
+	if len(req.Compare) > maxTxnOps || len(req.Success) > maxTxnOps || len(req.Failure) > maxTxnOps {
+		return nil, rpctypes.ErrGRPCTooManyOps
+	}
 	compares, err := txnCompares(req.Compare)
 	if err != nil {
 		return nil, err
@@ -362,9 +365,19 @@ type txnPlan struct {
 // readOptionsInactive reports whether err is the transaction service's
 // refusal of read options the cluster has not activated, made before
 // anything was proposed.
+//
+// The service checks the extended format's gate (EtcdTxn) before the read
+// options' own, so a cluster that has activated neither reports EtcdTxn: a
+// refusal of either gate retries the unshaped plan, which then meets
+// whichever gate the features it still needs require.
+// maxTxnOps is the most compares, and the most ops of either branch, one Txn
+// may carry: etcd's default --max-txn-ops, answered over it as etcd answers
+// (rpctypes.ErrGRPCTooManyOps), before anything is planned.
+const maxTxnOps = 128
+
 func readOptionsInactive(err error) bool {
 	var inactive *feature.NotActiveError
-	return errors.As(err, &inactive) && inactive.Feature == featuregate.EtcdTxnReadOptions
+	return errors.As(err, &inactive) && (inactive.Feature == featuregate.EtcdTxnReadOptions || inactive.Feature == featuregate.EtcdTxn)
 }
 
 // refuseReservedTxnKey refuses, as InvalidArgument, a Txn key or range in the
@@ -396,20 +409,48 @@ func refuseSQLiteTxnWrite(op string, key []byte) error {
 // covers: every write of a branch lands at one revision, and the revision
 // history keeps one entry per key and revision, so the second write would
 // overwrite the first's history entry and lose its watch event on replay.
+//
+// The deletes are merged into sorted disjoint intervals first, so each put is
+// checked by one binary search: O((puts + deletes) log deletes).
 func refuseDuplicateTxnKeys(puts [][]byte, dels [][2][]byte) error {
+	covered := mergeTxnDeleteRanges(dels)
 	seen := make(map[string]bool, len(puts))
 	for _, k := range puts {
 		if seen[string(k)] {
 			return rpctypes.ErrGRPCDuplicateKey
 		}
 		seen[string(k)] = true
-		for _, d := range dels {
-			if bytes.Compare(k, d[0]) >= 0 && (d[1] == nil || bytes.Compare(k, d[1]) < 0) {
-				return rpctypes.ErrGRPCDuplicateKey
-			}
+		// The last interval starting at or below k is the only one that
+		// can cover it.
+		i := sort.Search(len(covered), func(i int) bool { return bytes.Compare(covered[i][0], k) > 0 }) - 1
+		if i >= 0 && (covered[i][1] == nil || bytes.Compare(k, covered[i][1]) < 0) {
+			return rpctypes.ErrGRPCDuplicateKey
 		}
 	}
 	return nil
+}
+
+// mergeTxnDeleteRanges returns the union of dels, each [start, end) with a
+// nil end for every key from start on, as sorted disjoint intervals.
+func mergeTxnDeleteRanges(dels [][2][]byte) [][2][]byte {
+	if len(dels) == 0 {
+		return nil
+	}
+	sorted := append([][2][]byte(nil), dels...)
+	sort.Slice(sorted, func(i, j int) bool { return bytes.Compare(sorted[i][0], sorted[j][0]) < 0 })
+	out := [][2][]byte{sorted[0]}
+	for _, d := range sorted[1:] {
+		last := &out[len(out)-1]
+		if last[1] != nil && bytes.Compare(d[0], last[1]) > 0 {
+			out = append(out, d)
+			continue
+		}
+		// d starts inside, or right at the end of, the last interval.
+		if last[1] != nil && (d[1] == nil || bytes.Compare(d[1], last[1]) > 0) {
+			last[1] = d[1]
+		}
+	}
+	return out
 }
 
 // txnBranch translates one branch of an etcd Txn. With shaped, a range's
