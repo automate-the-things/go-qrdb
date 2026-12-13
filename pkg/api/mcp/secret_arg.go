@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 
@@ -116,14 +117,54 @@ func stringArg(req mcp.CallToolRequest, name string) (value string, present bool
 	return s, true, nil
 }
 
+// isSecretArgKey reports whether key names one of names in either secret
+// form, name or name_b64, in any case. encoding/json matches an object key
+// to a struct field case-insensitively (Unicode simple folding, the folding
+// strings.EqualFold applies), so "SO_PIN" or "So_Pin_B64" would reach a
+// so_pin field through a struct decode as surely as "so_pin" does.
+func isSecretArgKey(key string, names ...string) bool {
+	for _, name := range names {
+		if strings.EqualFold(key, name) || strings.EqualFold(key, name+secretB64Suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// argsWithoutSecrets returns a shallow copy of args without every key
+// isSecretArgKey matches against names, for a struct decode that must never
+// see a secret: the secrets are read through secretArg alone.
+func argsWithoutSecrets(args map[string]any, names ...string) map[string]any {
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		if !isSecretArgKey(k, names...) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// deleteSecretArgs removes from args, in place, every key isSecretArgKey
+// matches against names, so nothing that later reads the request's
+// arguments finds the secret in any form or case.
+func deleteSecretArgs(args map[string]any, names ...string) {
+	for k := range args {
+		if isSecretArgKey(k, names...) {
+			delete(args, k)
+		}
+	}
+}
+
 // pinArg reads a PIN argument through secretArg, so a PIN travels in the
 // same two forms a barrier secret does, and seals it into the
 // *secure.Secret the services take (QR-3a (c), ruling 1888). secure.NewSecret wipes
 // the decoded bytes on every path and wipePIN runs on them again on return,
 // so no Go string copy of the PIN is made here; an absent or empty PIN is
-// nil. The caller destroys the Secret.
+// nil. Once read, both forms of name, in every case, are removed from the
+// request's arguments. The caller destroys the Secret.
 func pinArg(ctx context.Context, req mcp.CallToolRequest, name string) (*secure.Secret, error) {
 	b, err := secretArg(req, name)
+	deleteSecretArgs(req.GetArguments(), name)
 	if err != nil {
 		return nil, err
 	}

@@ -57,9 +57,15 @@ func mcpOptionalThumbprint(ctx context.Context) string {
 	return mtls.Thumbprint(tlsState.PeerCertificates[0].Raw)
 }
 
-// decodeHolderArgs maps a share-holder tool's arguments onto its request.
+// holderPINArgs are the PIN arguments a holder tool reads through pinArg
+// alone; decodeHolderArgs keeps both forms of each, in every case, out of
+// its struct decode.
+var holderPINArgs = []string{"so_pin", "user_pin"}
+
+// decodeHolderArgs maps a share-holder tool's arguments, less every PIN
+// argument, onto its request.
 func decodeHolderArgs(tool string, req mcp.CallToolRequest, v any) error {
-	if err := wire.DecodeArgs(req.GetArguments(), v, wire.HolderJSONFields...); err != nil {
+	if err := wire.DecodeArgs(argsWithoutSecrets(req.GetArguments(), holderPINArgs...), v, wire.HolderJSONFields...); err != nil {
 		return &ToolError{Tool: tool, Err: err}
 	}
 	return nil
@@ -74,9 +80,9 @@ func decodeHolderSOPINArgs(ctx context.Context, tool string, req mcp.CallToolReq
 	if err := decodeHolderArgs(tool, req, v); err != nil {
 		return nil, err
 	}
-	// The struct decode above may have filled *soPIN from "so_pin"
-	// (Secret.UnmarshalJSON allocates a buffer); pinArg is the one reader
-	// of both PIN forms, so that buffer is wiped and dropped.
+	// decodeHolderArgs keeps every PIN argument out of the struct decode;
+	// *soPIN is wiped and dropped regardless, so pinArg is the one reader
+	// of both PIN forms.
 	wipePIN(*soPIN)
 	*soPIN = nil
 	sealed, err := pinArg(ctx, req, "so_pin")

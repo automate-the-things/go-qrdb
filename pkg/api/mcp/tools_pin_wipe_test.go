@@ -135,14 +135,13 @@ func TestMCPTools_WipeDecodedPINs(t *testing.T) {
 			args: map[string]any{"domain": "unseal", "username": "carol"},
 		},
 	}
-	// so_pin is decoded twice by the holder tools: once by the struct
-	// decode (the buffer decodeHolderSOPINArgs replaces) and once by
-	// pinArg; so_pin_b64 only by pinArg.
+	// Each form is decoded once, by pinArg: decodeHolderArgs keeps every
+	// PIN argument out of the struct decode.
 	pinForms := map[string]struct {
 		key, value string
 		buffers    int
 	}{
-		"so_pin":     {"so_pin", pin, 2},
+		"so_pin":     {"so_pin", pin, 1},
 		"so_pin_b64": {"so_pin_b64", pinB64, 1},
 	}
 
@@ -175,8 +174,8 @@ func TestMCPTools_WipeDecodedPINs(t *testing.T) {
 			}
 		}
 
-		// Both forms at once: pinArg refuses, and the buffer the struct
-		// decode already allocated from so_pin is still wiped.
+		// Both forms at once: pinArg refuses before it decodes either, and
+		// the struct decode never allocated a PIN buffer to wipe.
 		t.Run(name+"/both_forms_refused", func(t *testing.T) {
 			seen := recordWipePIN(t)
 			args := map[string]any{"so_pin": pin, "so_pin_b64": pinB64}
@@ -191,7 +190,7 @@ func TestMCPTools_WipeDecodedPINs(t *testing.T) {
 			if svc.calls != 0 {
 				t.Fatal("the service was reached from a refused call")
 			}
-			assertRecordedWiped(t, name+"/both_forms_refused", *seen, 1)
+			assertRecordedWiped(t, name+"/both_forms_refused", *seen, 0)
 		})
 	}
 
