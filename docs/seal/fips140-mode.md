@@ -307,9 +307,36 @@ the embedded transport.
 
 ### The system tenant under the strict isolation floor
 
-A FIPS build raises the cluster-wide isolation floor to `strict` as
-`qrdbd start` brings the node up (`fips140.Enabled()` in `cmd/qrdbd/start.go`),
-before first boot creates the system tenant. The floor governs isolated tenants
+A FIPS node forces the cluster-wide isolation floor to `strict`, whatever
+`tenant.isolation_policy` says (a different configured value is logged as
+`tenant.isolation_policy overridden: FIPS 140-3 mode requires the strict
+cluster floor`). The floor step runs after the node's feature gate starts and
+before first boot and before the node serves (`preBootOrder.run` in
+`cmd/qrdbd/start_order.go`):
+
+1. A stored floor already `strict` ends the step without waiting. A restart,
+   and a node joining a cluster that set the floor, read it and go on.
+2. On a clustered node that advertises its features, the step waits for
+   `lifecycle.IsolationFloorFeatures()` (today `guarded-writes`) to activate
+   cluster-wide (`Gate.WaitActivated`). A standalone node has no gate and does
+   not wait.
+3. The step writes the floor through `lifecycle.EnsureIsolationFloor`, which
+   logs `cluster isolation-policy floor applied` with `isolation_policy=strict`.
+
+The wait and the write share one bound, `lifecycle.IsolationFloorWait` (30
+seconds, not configurable). A FIPS node that cannot confirm the floor within it
+does not start: `qrdbd start` exits non-zero with
+`*lifecycle.IsolationFloorUnconfirmedError`, `cluster isolation floor "strict"
+not confirmed (stored floor: operator-access): featuregate: features not
+activated: guarded-writes: context deadline exceeded` on a new cluster (an
+unset floor reads as `operator-access`), naming the features still inactive,
+and serves nothing.
+Every voter must advertise a feature before it activates, so a cluster started
+with a founder absent, or on a transport without the lease capability, refuses
+at the bound. The embedded node does the same in `FirstBoot` and
+`FirstBootWithCeremony` (`sdk/go/node/firstboot.go`), which return the error.
+
+The floor governs isolated tenants
 only; first boot creates the system tenant as a prefix tenant under it, and a
 second create returns `ErrTenantAlreadyExists`
 (`TestTenantService_CreateTenant_S2_SystemTenantUnderStrictFloor`,
