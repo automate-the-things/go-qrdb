@@ -2949,6 +2949,15 @@ func (s *DatabaseService) scaleUp(ctx context.Context, tenantID, name string, db
 		}
 	}
 
+	// With a join-attestation gate set, addObserverReplica refuses every
+	// replica this scale would add (placement carries no attestation):
+	// refuse with its refusal now, before the leader wait, the quota
+	// reservation and the placement plan, so a refused scale-up reserves
+	// nothing.
+	if s.joinAttestation != nil {
+		return nil, s.joinAttestation.Admit(ctx, p.ShardID, placement.MaxReplicaID(p)+1, "", "", nil)
+	}
+
 	// AddObserver below is hard-rejected by go-quicraft until the shard
 	// reports a known Raft leader. At RF=1 -- the common scale-up starting
 	// point -- the sole replica has not necessarily campaigned and won its

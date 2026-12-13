@@ -1892,6 +1892,40 @@ func TestAddObserverReplica_RefusedWithJoinAttestationGate(t *testing.T) {
 	}
 }
 
+// TestScaleForTenant_RefusedWithJoinAttestationGate proves a gated scale-up
+// is refused with addObserverReplica's refusal before it reserves quota or
+// writes a placement.
+func TestScaleForTenant_RefusedWithJoinAttestationGate(t *testing.T) {
+	t.Parallel()
+
+	svc, store, f := newScaleDatabaseService(t, healthyNodes("n1", "n2", "n3"),
+		&quota.Quotas{MaxReplicasPerGroup: 10, MaxTotalReplicas: 100}, nil)
+	createScaleDB(t, svc, "db1", 2)
+	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	WithDatabaseJoinAttestation(gate)(svc)
+	incBefore, decBefore := f.incTotal, f.decTotal
+
+	_, err = svc.ScaleForTenant(scaleCtx(), "db1", 3)
+	var je *cluster.JoinAttestationError
+	if !errors.As(err, &je) || je.Reason != cluster.JoinAttestationMissing {
+		t.Fatalf("ScaleForTenant error = %v; want *cluster.JoinAttestationError(missing)", err)
+	}
+	if f.incTotal != incBefore || f.decTotal != decBefore {
+		t.Errorf("refused scale-up changed quota usage: increments %d -> %d, decrements %d -> %d; want none",
+			incBefore, f.incTotal, decBefore, f.decTotal)
+	}
+	p, err := store.Get(scaleCtx(), scaleTenantID, "db1")
+	if err != nil {
+		t.Fatalf("placement Get: %v", err)
+	}
+	if p.RF != 2 || len(p.Replicas) != 2 {
+		t.Errorf("placement after a refused scale-up has RF %d and %d replicas; want 2 and 2", p.RF, len(p.Replicas))
+	}
+}
+
 // TestRemoveReplicaFromGroup_RejectsStaleCurrentSnapshot is
 // TestAddObserverReplica_RejectsStaleCurrentSnapshot's mirror for the
 // scale-down / MOVE-source removal path.
