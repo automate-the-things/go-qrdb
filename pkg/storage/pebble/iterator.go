@@ -248,7 +248,7 @@ func (it *pebbleIterator) Value() []byte {
 	}
 	v, err := it.iter.ValueAndErr()
 	if err != nil {
-		it.err = err
+		it.recordErr(err)
 		return nil
 	}
 	out := make([]byte, len(v))
@@ -261,13 +261,26 @@ func (it *pebbleIterator) Value() []byte {
 	return out
 }
 
+// recordErr keeps err as the iterator's error unless one is already recorded:
+// Error reports the first failure, not the last.
+func (it *pebbleIterator) recordErr(err error) {
+	if it.err == nil {
+		it.err = err
+	}
+}
+
 // Error returns any accumulated error encountered during iteration, or the
-// error that prevented iterator creation.
+// error that prevented iterator creation. It reports the first error
+// recorded: a store Close that releases the iterator afterwards does not mask
+// it with *storage.ClosedError.
 func (it *pebbleIterator) Error() error {
 	if !it.enter() {
 		// The store's Close released the iterator under it.
 		if it.sealed != nil {
 			return it.sealed
+		}
+		if it.err != nil {
+			return &storage.IteratorError{Err: it.err}
 		}
 		return &storage.ClosedError{}
 	}
