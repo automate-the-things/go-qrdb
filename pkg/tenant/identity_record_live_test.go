@@ -196,22 +196,22 @@ func TestRecord_LivenessReadFailureFailsClosed(t *testing.T) {
 	}
 }
 
-// cancelOnCleanupStore cancels the request context as soon as a refused
-// Record's first cleanup write lands, and refuses every call made on a
-// cancelled context: a caller that cancels (or a stop) between two cleanup
-// writes.
+// cancelOnCleanupStore refuses every call made on a cancelled context, as a
+// store whose request was cancelled does, and counts the cleanup writes a
+// refused Record makes: the guarded delete batches that applied and the
+// single-key CompareAndDeletes attempted.
 type cancelOnCleanupStore struct {
 	*kvstoretest.GuardedMemoryStore
-	cancel context.CancelFunc
+	deleteBatches int
+	singleDeletes int
 }
 
 func (s *cancelOnCleanupStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	s.singleDeletes++
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	deleted, err := s.GuardedMemoryStore.CompareAndDelete(ctx, key, expected)
-	s.cancel()
-	return deleted, err
+	return s.GuardedMemoryStore.CompareAndDelete(ctx, key, expected)
 }
 
 func (s *cancelOnCleanupStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
@@ -219,10 +219,8 @@ func (s *cancelOnCleanupStore) PutAllIfAllUnchanged(ctx context.Context, guards 
 		return false, err
 	}
 	applied, err := s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
-	for _, w := range writes {
-		if w.Delete {
-			s.cancel()
-		}
+	if applied && err == nil && len(writes) > 0 && writes[0].Delete {
+		s.deleteBatches++
 	}
 	return applied, err
 }
@@ -235,13 +233,14 @@ func (l *tombstoneAfterClaim) deletedAt(context.Context, string) (time.Time, boo
 	return time.Time{}, l.deleted, nil
 }
 
-// A refused Record takes its claim and its per-tenant entry back together:
-// a cancel landing after the first cleanup write cannot leave the entry
-// behind once the teardown has finished (go-qrdb#1787).
+// A refused Record takes its claim and its per-tenant entry back together, on
+// a context its caller cannot cancel: the caller cancels after the claim
+// committed and before the cleanup runs, and the cleanup still deletes both
+// keys in one guarded batch, with no single-key delete (go-qrdb#1787).
 func TestRecord_RefusalCleanupSurvivesCancel(t *testing.T) {
 	reqCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	store := &cancelOnCleanupStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), cancel: cancel}
+	store := &cancelOnCleanupStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
 	idx, err := NewIdentityIndex(store)
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
@@ -249,8 +248,97 @@ func TestRecord_RefusalCleanupSurvivesCancel(t *testing.T) {
 	kv := idx.(*kvIdentityIndex)
 	live := &tombstoneAfterClaim{}
 	kv.live = live
-	kv.afterClaim = func() { live.deleted = true }
+	kv.afterClaim = func() {
+		live.deleted = true
+		cancel()
+	}
 	_, err = kv.Record(reqCtx, IdentityUser, "u-1", "acme")
 	assertTenantDeleted(t, err)
+	if reqCtx.Err() == nil {
+		t.Fatalf("the request context was not cancelled before the cleanup")
+	}
 	assertNoClaimOrEntry(t, context.Background(), kv, IdentityUser, "u-1", "acme")
+	if store.deleteBatches != 1 || store.singleDeletes != 0 {
+		t.Fatalf("cleanup ran %d guarded delete batches and %d single deletes, want one batch and none",
+			store.deleteBatches, store.singleDeletes)
+	}
+}
+
+var errAmbiguousCommit = errors.New("injected lost reply")
+
+// ambiguousCommitStore applies the next claim batch and then reports an
+// error, as a store does whose reply was lost after the write committed;
+// with dropWrite set it reports the error without applying.
+type ambiguousCommitStore struct {
+	*kvstoretest.GuardedMemoryStore
+	armed     bool
+	dropWrite bool
+}
+
+func (s *ambiguousCommitStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if !s.armed || (len(writes) > 0 && writes[0].Delete) {
+		return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	}
+	s.armed = false
+	if s.dropWrite {
+		return false, errAmbiguousCommit
+	}
+	if _, err := s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes); err != nil {
+		return false, err
+	}
+	return false, errAmbiguousCommit
+}
+
+// A claim batch that committed but reported an error is read back, not
+// assumed lost: a live tenant's create succeeds with the claim it wrote, and
+// a deleted tenant's claim and entry are taken back like any refused claim
+// (go-qrdb#1787). A batch that reported an error and wrote nothing returns
+// the error.
+func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
+	ctx := context.Background()
+	newIndex := func(t *testing.T, store *ambiguousCommitStore) (*kvIdentityIndex, *tombstoneAfterClaim) {
+		t.Helper()
+		idx, err := NewIdentityIndex(store)
+		if err != nil {
+			t.Fatalf("NewIdentityIndex: %v", err)
+		}
+		kv := idx.(*kvIdentityIndex)
+		live := &tombstoneAfterClaim{}
+		kv.live = live
+		return kv, live
+	}
+
+	t.Run("live tenant", func(t *testing.T) {
+		store := &ambiguousCommitStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
+		kv, _ := newIndex(t, store)
+		token, err := kv.Record(ctx, IdentityUser, "u-1", "acme")
+		if err != nil {
+			t.Fatalf("Record after a committed batch reported an error: %v", err)
+		}
+		claim, held, err := kv.Lookup(ctx, IdentityUser, "u-1")
+		if err != nil || !held || claim.Token != token {
+			t.Fatalf("claim = %+v held=%v err=%v, want the token Record returned (%q)", claim, held, err, token)
+		}
+		if got := getString(t, ctx, store, identityTenantEntryKey("acme", IdentityUser, "u-1")); got != token {
+			t.Fatalf("entry = %q, want %q", got, token)
+		}
+	})
+
+	t.Run("tombstoned tenant", func(t *testing.T) {
+		store := &ambiguousCommitStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true}
+		kv, live := newIndex(t, store)
+		kv.afterClaim = func() { live.deleted = true }
+		_, err := kv.Record(ctx, IdentityUser, "u-1", "acme")
+		assertTenantDeleted(t, err)
+		assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
+	})
+
+	t.Run("nothing written", func(t *testing.T) {
+		store := &ambiguousCommitStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), armed: true, dropWrite: true}
+		kv, _ := newIndex(t, store)
+		if _, err := kv.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, errAmbiguousCommit) {
+			t.Fatalf("Record = %v, want the batch error", err)
+		}
+		assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
+	})
 }

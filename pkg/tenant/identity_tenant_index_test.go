@@ -437,26 +437,42 @@ func (r resolveOnlyResolver) Resolve(context.Context, string) (kvstore.KVStore, 
 	return r.store, nil
 }
 
-// An index over a resolver that is not a HomeLocator could not write the
-// per-tenant entry a deletable tenant's claim needs, so NewResolvedIdentityIndex
-// refuses the resolver at construction: the wiring fails, never a create
-// (go-qrdb#1787). Nothing is resolved or written.
-func TestNewResolvedIdentityIndex_RefusesAResolverThatIsNotAHomeLocator(t *testing.T) {
+// An index over a resolver that is not a HomeLocator cannot write the
+// per-tenant entry a deletable tenant's claim needs, but it can serve lookups:
+// NewResolvedIdentityIndex builds it, and only Record and PrepareClaim refuse
+// a deletable tenant, writing nothing (go-qrdb#1787). The system tenant takes
+// no entry and is served.
+func TestResolvedIdentityIndex_WithoutHomeLocatorRefusesOnlyEntryWrites(t *testing.T) {
 	ctx := context.Background()
 	store := kvstoretest.NewGuardedMemoryStore()
 	index, err := NewResolvedIdentityIndex(resolveOnlyResolver{store: store})
-	if !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
-		t.Fatalf("NewResolvedIdentityIndex = (%v, %v), want ErrIdentityIndexNoHomeLocator", index, err)
+	if err != nil {
+		t.Fatalf("NewResolvedIdentityIndex: %v; a resolver that is not a HomeLocator still builds an index", err)
 	}
-	if index != nil {
-		t.Fatalf("a refused resolver still built an index: %v", index)
+	// The system tenant takes no entry: its claim is written and read back.
+	if _, err := index.Record(ctx, IdentityUser, "sys-1", tenantid.System); err != nil {
+		t.Fatalf("Record for the system tenant: %v", err)
 	}
-	keys, err := store.List(ctx, "")
+	if claim, held, err := index.Lookup(ctx, IdentityUser, "sys-1"); err != nil || !held || claim.Tenant != tenantid.System {
+		t.Fatalf("Lookup = %+v held=%v err=%v, want the system tenant's claim", claim, held, err)
+	}
+	before, err := store.List(ctx, "")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if len(keys) != 0 {
-		t.Fatalf("a refused construction wrote %v", keys)
+	// A deletable tenant's claim and entry are refused, and write nothing.
+	if _, err := index.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
+		t.Fatalf("Record for acme = %v, want ErrIdentityIndexNoHomeLocator", err)
+	}
+	if _, _, err := index.PrepareClaim(IdentityUser, "u-2", "acme"); !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
+		t.Fatalf("PrepareClaim for acme = %v, want ErrIdentityIndexNoHomeLocator", err)
+	}
+	after, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("a refused write changed the store:\nbefore %v\nafter  %v", before, after)
 	}
 }
 

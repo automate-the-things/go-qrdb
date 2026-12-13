@@ -377,9 +377,21 @@ func (e *TenantDeletedAuditPendingError) Is(target error) bool {
 // took on the id since is left alone. The entry is deleted after its claim,
 // so a pass that stops between the two leaves the entry, and a re-issued
 // delete finds it again. Claims and entries already gone are not an error.
+//
+// The entries are enumerated with List, which returns every key under the
+// prefix, not with Scan, which the state machine backends cap (10,000 by
+// default): a capped pass would report success with claims left. Each
+// entry's token is then read with Get, which returns a read fault, where a
+// prefix scan may skip a key it could not read; any read fault fails the
+// release, so a delete never reports a tenant's claims gone while one
+// survives. A tenant id that is not a valid id (a slash-bearing id names a
+// prefix inside another tenant's entries) is refused before any key is built.
 func (i *kvIdentityIndex) RemoveTenantClaims(ctx context.Context, tenantID string) error {
 	if tenantID == "" || !takesTenantEntry(tenantID) {
 		return nil
+	}
+	if err := i.checkEntryTenant(tenantID, false); err != nil {
+		return &IdentityIndexError{Op: "release", Err: err}
 	}
 	store, err := i.store(ctx)
 	if err != nil {
@@ -390,14 +402,26 @@ func (i *kvIdentityIndex) RemoveTenantClaims(ctx context.Context, tenantID strin
 		return &IdentityIndexError{Op: "release", Err: ErrIdentityStoreNotAtomic}
 	}
 	prefix := identityTenantEntriesPrefix(tenantID)
-	entries := map[string]string{}
-	if err := store.Scan(ctx, prefix, func(key string, value []byte) error {
-		entries[key] = string(value)
-		return nil
-	}); err != nil {
+	keys, err := store.List(ctx, prefix)
+	if err != nil {
 		return &IdentityIndexError{Op: "release", Err: err}
 	}
-	for entry, token := range entries {
+	for _, entry := range keys {
+		if !strings.HasPrefix(entry, prefix) {
+			// Fail closed: a key outside the prefix names no claim this
+			// pass can find, and skipping it could report success with the
+			// tenant's claims left.
+			return &IdentityIndexError{Op: "release", Err: &unexpectedEntryKeyError{Key: entry, Prefix: prefix}}
+		}
+		stored, err := store.Get(ctx, entry)
+		if err != nil {
+			return &IdentityIndexError{Op: "release", ID: strings.TrimPrefix(entry, prefix), Err: err}
+		}
+		if len(stored) == 0 {
+			// Gone since the listing: a concurrent release took it.
+			continue
+		}
+		token := string(stored)
 		// The entry key's tail is the claim's "{kind}/{id}".
 		kindID := strings.TrimPrefix(entry, prefix)
 		claim := identityIndexKeyPrefix + kindID
@@ -415,6 +439,17 @@ func (i *kvIdentityIndex) RemoveTenantClaims(ctx context.Context, tenantID strin
 		}
 	}
 	return nil
+}
+
+// unexpectedEntryKeyError reports a listed per-tenant entry key outside the
+// prefix it was listed under.
+type unexpectedEntryKeyError struct {
+	Key    string
+	Prefix string
+}
+
+func (e *unexpectedEntryKeyError) Error() string {
+	return "tenant: listed identity entry " + e.Key + " is outside " + e.Prefix
 }
 
 // auditTeardown is the TeardownAuditor over an audit sink. It delivers to
