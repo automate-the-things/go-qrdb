@@ -423,7 +423,7 @@ build-frontend: build-sdk install-frontend
 	cd cmd/qrdb/frontend && npm run build
 
 # test-typescript installs, typechecks, tests and builds the TypeScript SDK, then runs svelte-check, the frontend's
-# node --test unit tests and the mocked Playwright tier.
+# unit tests (Playwright's unit tier, playwright.unit.config.ts) and the mocked Playwright tier.
 # PLAYWRIGHT_SHARD (k/N, CI's test-typescript matrix) runs Playwright's shard k of N alone; the SDK's tsc and
 # vitest and svelte-check run in shard 1 only, every shard building the SDK and the bundle the tier serves.
 # Unset, the target runs all of it.
