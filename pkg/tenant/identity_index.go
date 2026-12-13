@@ -572,7 +572,7 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 		}
 		if applied {
-			if lerr := i.refuseIfNotLive(ctx, atomicStore, key, entry, token, tenantID); lerr != nil {
+			if lerr := i.refuseIfNotLive(ctx, atomicStore, batch, key, entry, token, tenantID); lerr != nil {
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: lerr}
 			}
 			return token, nil
@@ -595,7 +595,7 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 // claims afterwards (RemoveTenantClaims); Record writes its claim and per-tenant
 // entry in one batch first and reads the tombstone afterwards. Both go through one linearizable store
 // order, so either the tombstone read here sees the teardown's tombstone, and
-// the claim is taken back with CompareAndDelete and the create refused, or the
+// the claim and its entry are taken back (takeBackClaim) and the create refused, or the
 // read ran before the tombstone was written, so the claim and its entry were
 // written before it too, and the removal, which lists the tenant's entries
 // after the tombstone, finds and removes it.
@@ -605,7 +605,7 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 // Any tombstone refuses: a retired id is retired for good, and an undone
 // create's tombstone is removed before its id is created again
 // (commitCreate). A failed read refuses too: fail closed.
-func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.AtomicKVStore, key, entry, token, tenantID string) error {
+func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.AtomicKVStore, batch kvstore.MultiGuardedBatchKVStore, key, entry, token, tenantID string) error {
 	if i.live == nil || tenantid.IsSystem(tenantID) {
 		return nil
 	}
@@ -620,19 +620,46 @@ func (i *kvIdentityIndex) refuseIfNotLive(ctx context.Context, store kvstore.Ato
 	if err == nil {
 		refusal = &TenantDeletedError{TenantID: tenantID, DeletedAt: at}
 	}
-	// Take the claim back, then its entry. Only this token is removed: the
-	// teardown may already have taken them, and a later holder's claim is not
-	// ours. The entry goes too, since a teardown that listed the tenant's
-	// entries before it was written cannot remove it.
-	if _, derr := store.CompareAndDelete(ctx, key, []byte(token)); derr != nil {
+	// Take the claim and its entry back. The entry goes too, since a
+	// teardown that listed the tenant's entries before it was written cannot
+	// remove it. The take-back runs on a context the request cannot cancel:
+	// the teardown has already finished or will not see this entry, so a
+	// cleanup the caller's cancel stopped halfway would leave the entry for
+	// good.
+	cleanup := context.WithoutCancel(ctx)
+	if derr := takeBackClaim(cleanup, store, batch, key, entry, token); derr != nil {
 		return errors.Join(refusal, derr)
 	}
-	if entry != "" {
-		if _, derr := store.CompareAndDelete(ctx, entry, []byte(token)); derr != nil {
-			return errors.Join(refusal, derr)
+	return refusal
+}
+
+// takeBackClaim removes a refused claim at key and its per-tenant entry, each
+// only while it still holds token: the teardown may already have taken one of
+// them, and a later holder's claim is not ours. A deletable tenant's claim and
+// entry go in ONE guarded batch, so a stop between two writes cannot leave the
+// entry behind. When that batch is refused (one of the two is already gone or
+// replaced), each is removed on its own guard instead.
+func takeBackClaim(ctx context.Context, store kvstore.AtomicKVStore, batch kvstore.MultiGuardedBatchKVStore, key, entry, token string) error {
+	if entry != "" && batch != nil {
+		guards := []kvstore.Guard{{Key: key, Value: []byte(token)}, {Key: entry, Value: []byte(token)}}
+		writes := []kvstore.KV{{Key: key, Delete: true}, {Key: entry, Delete: true}}
+		applied, err := batch.PutAllIfAllUnchanged(ctx, guards, writes)
+		if err != nil {
+			return err
+		}
+		if applied {
+			return nil
 		}
 	}
-	return refusal
+	if _, err := store.CompareAndDelete(ctx, key, []byte(token)); err != nil {
+		return err
+	}
+	if entry != "" {
+		if _, err := store.CompareAndDelete(ctx, entry, []byte(token)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Forget implements IdentityIndex. It releases only a claim the named tenant

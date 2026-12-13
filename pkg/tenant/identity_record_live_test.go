@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
@@ -193,4 +194,64 @@ func TestRecord_LivenessReadFailureFailsClosed(t *testing.T) {
 	if _, err := kv.Record(ctx, IdentityUser, "u-2", ""); err != nil {
 		t.Fatalf("Record for the system tenant: %v", err)
 	}
+}
+
+
+// cancelOnCleanupStore cancels the request context as soon as a refused
+// Record's first cleanup write lands, and refuses every call made on a
+// cancelled context: a caller that cancels (or a stop) between two cleanup
+// writes.
+type cancelOnCleanupStore struct {
+	*kvstoretest.GuardedMemoryStore
+	cancel context.CancelFunc
+}
+
+func (s *cancelOnCleanupStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	deleted, err := s.GuardedMemoryStore.CompareAndDelete(ctx, key, expected)
+	s.cancel()
+	return deleted, err
+}
+
+func (s *cancelOnCleanupStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	applied, err := s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	for _, w := range writes {
+		if w.Delete {
+			s.cancel()
+		}
+	}
+	return applied, err
+}
+
+// tombstoneAfterClaim answers "deleted" once afterClaim has run: the tenant's
+// DeleteTenant lands between Record's claim and its liveness check.
+type tombstoneAfterClaim struct{ deleted bool }
+
+func (l *tombstoneAfterClaim) deletedAt(context.Context, string) (time.Time, bool, error) {
+	return time.Time{}, l.deleted, nil
+}
+
+// A refused Record takes its claim and its per-tenant entry back together:
+// a cancel landing after the first cleanup write cannot leave the entry
+// behind once the teardown has finished (go-qrdb#1787).
+func TestRecord_RefusalCleanupSurvivesCancel(t *testing.T) {
+	reqCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &cancelOnCleanupStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), cancel: cancel}
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	live := &tombstoneAfterClaim{}
+	kv.live = live
+	kv.afterClaim = func() { live.deleted = true }
+	_, err = kv.Record(reqCtx, IdentityUser, "u-1", "acme")
+	assertTenantDeleted(t, err)
+	assertNoClaimOrEntry(t, context.Background(), kv, IdentityUser, "u-1", "acme")
 }
