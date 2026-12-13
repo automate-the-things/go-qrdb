@@ -297,3 +297,75 @@ func TestParseTime(t *testing.T) {
 		})
 	}
 }
+
+
+func TestTenantImportRequest(t *testing.T) {
+	tests := []struct {
+		name string
+		req  *transport.TenantImportRequest
+		want *pb.BackupImportTenantRequest
+	}{
+		{name: "nil", req: nil, want: &pb.BackupImportTenantRequest{}},
+		{name: "empty", req: &transport.TenantImportRequest{}, want: &pb.BackupImportTenantRequest{}},
+		{
+			name: "every field",
+			req: &transport.TenantImportRequest{
+				Bundle: []byte("bundle"), Isolation: "raft", DecryptionKeyRef: "key-ref",
+				BarrierAutoUnseal: true, VolumePool: "pool",
+				AdminUsername: "admin", AdminCSRPEM: "csr", AdminCertPEM: "cert",
+				AdminChainPEM: "chain", TrustAnchorsPEM: "anchors",
+			},
+			want: &pb.BackupImportTenantRequest{
+				Bundle: []byte("bundle"), Isolation: "raft", DecryptionKeyRef: "key-ref",
+				BarrierAutoUnseal: true, VolumePool: "pool",
+				AdminUsername: "admin", AdminCsrPem: "csr", AdminCertPem: "cert",
+				AdminChainPem: "chain", TrustAnchorsPem: "anchors",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := TenantImportRequest(tt.req)
+			if got == nil {
+				t.Fatal("TenantImportRequest() = nil, want a request")
+			}
+			if string(got.GetBundle()) != string(tt.want.GetBundle()) ||
+				got.GetIsolation() != tt.want.GetIsolation() ||
+				got.GetDecryptionKeyRef() != tt.want.GetDecryptionKeyRef() ||
+				got.GetBarrierAutoUnseal() != tt.want.GetBarrierAutoUnseal() ||
+				got.GetVolumePool() != tt.want.GetVolumePool() ||
+				got.GetAdminUsername() != tt.want.GetAdminUsername() ||
+				got.GetAdminCsrPem() != tt.want.GetAdminCsrPem() ||
+				got.GetAdminCertPem() != tt.want.GetAdminCertPem() ||
+				got.GetAdminChainPem() != tt.want.GetAdminChainPem() ||
+				got.GetTrustAnchorsPem() != tt.want.GetTrustAnchorsPem() {
+				t.Errorf("TenantImportRequest() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTenantImportResult(t *testing.T) {
+	got := TenantImportResult(&pb.BackupImportTenantResponse{
+		BundleId: "b1", TenantId: "t1", Isolation: "volume", Databases: []string{"d1", "d2"},
+		Admin: &pb.TenantAdminCredential{UserId: 3, Username: "admin", CertPem: "cert", Thumbprint: "tp"},
+	})
+	if got == nil || got.BundleID != "b1" || got.TenantID != "t1" || got.Isolation != "volume" ||
+		!slices.Equal(got.Databases, []string{"d1", "d2"}) {
+		t.Fatalf("TenantImportResult() = %+v, want b1, t1, volume, [d1 d2]", got)
+	}
+	if got.Admin == nil || got.Admin.UserID != 3 || got.Admin.Username != "admin" ||
+		got.Admin.CertPEM != "cert" || got.Admin.Thumbprint != "tp" {
+		t.Errorf("TenantImportResult().Admin = %+v, want admin's credential", got.Admin)
+	}
+}
+
+func TestTenantImportResult_Nil(t *testing.T) {
+	got := TenantImportResult(nil)
+	if got == nil {
+		t.Fatal("TenantImportResult(nil) = nil, want an empty result")
+	}
+	if got.BundleID != "" || got.TenantID != "" || got.Isolation != "" || len(got.Databases) != 0 || got.Admin != nil {
+		t.Errorf("TenantImportResult(nil) = %+v, want an empty result", got)
+	}
+}
