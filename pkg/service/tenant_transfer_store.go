@@ -260,6 +260,12 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 	if err != nil && !implicit {
 		return nil, err
 	}
+	// A remote database's data lives on another server, reached through a
+	// connection the bundle does not carry: the destination could not
+	// create it.
+	if !implicit && db.Config().Mode == database.ModeRemote {
+		return nil, &TenantDatabaseRemoteError{TenantID: tenantID, Database: name}
+	}
 	if err := s.refuseEngineContent(ctx, tenantID, name); err != nil {
 		return nil, err
 	}
@@ -276,6 +282,7 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 		Protocol:     cfg.Protocol,
 		Mode:         cfg.Mode,
 		StorageCodec: cfg.StorageCodec,
+		DedicatedWAL: cfg.DedicatedWAL,
 		Leases:       leases,
 	}, pairs)
 }
@@ -364,6 +371,34 @@ type TenantDatabaseEngineContentError struct {
 	Content  string
 }
 
+// TenantDatabaseRemoteError refuses to export a database in remote mode:
+// its data is on another server, and the bundle carries no connection a
+// destination could create it with.
+type TenantDatabaseRemoteError struct {
+	TenantID string
+	Database string
+}
+
+func (e *TenantDatabaseRemoteError) Error() string {
+	return "service: tenant " + e.TenantID + " database " + e.Database +
+		" is in remote mode; a tenant bundle carries no connection to restore it with"
+}
+
+// TenantDatabaseDedicatedWALError refuses to import a database whose Raft
+// log was kept in a dedicated WAL under the tenant's key onto a
+// destination that cannot keep one: a tenant off the raft rung, or a host
+// that creates the database without it.
+type TenantDatabaseDedicatedWALError struct {
+	TenantID  string
+	Database  string
+	Isolation tenant.IsolationType
+}
+
+func (e *TenantDatabaseDedicatedWALError) Error() string {
+	return "service: tenant " + e.TenantID + " database " + e.Database +
+		" keeps its Raft log in a dedicated WAL, which the destination (" + string(e.Isolation) + " isolation) cannot keep"
+}
+
 func (e *TenantDatabaseEngineContentError) Error() string {
 	return "service: tenant " + e.TenantID + " database " + e.Database + " holds " + e.Content + ", which a tenant bundle does not carry; drop them or move them out before the export"
 }
@@ -414,14 +449,38 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		Protocol:     cfg.Protocol,
 		Mode:         cfg.Mode,
 		StorageCodec: cfg.StorageCodec,
+		DedicatedWAL: cfg.DedicatedWAL,
 	}
+	if cfg.DedicatedWAL {
+		info, err := s.tenants.GetTenant(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		if info.IsolationType != tenant.IsolationRaft {
+			return &TenantDatabaseDedicatedWALError{TenantID: tenantID, Database: name, Isolation: info.IsolationType}
+		}
+	}
+	honoured := false
 	if p := s.provisioner(); p != nil {
-		_, err = p.CreateForTenant(tctx, dbCfg)
+		var info *database.DatabaseInfo
+		if info, err = p.CreateForTenant(tctx, dbCfg); err == nil && info != nil {
+			honoured = info.DedicatedWAL
+		}
 	} else {
-		_, err = s.dbs.CreateForTenant(tctx, dbCfg)
+		var db *database.Database
+		if db, err = s.dbs.CreateForTenant(tctx, dbCfg); err == nil && db != nil {
+			honoured = db.Config().DedicatedWAL
+		}
 	}
 	if err != nil {
 		return err
+	}
+	if cfg.DedicatedWAL && !honoured {
+		refused := &TenantDatabaseDedicatedWALError{TenantID: tenantID, Database: name, Isolation: tenant.IsolationRaft}
+		if dropErr := s.dropDatabase(tctx, name); dropErr != nil {
+			return errors.Join(refused, dropErr)
+		}
+		return refused
 	}
 	return s.restorePairs(tctx, tenantID, name, cfg, pairs)
 }
@@ -577,19 +636,24 @@ func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string
 
 // DeleteImportedTenant drops every database of tenantID, then undoes the
 // tenant's create.
+// dropDatabase drops one of the tenant's databases (tctx carries the
+// tenant) through the provisioner when one is installed.
+func (s *TenantTransferStore) dropDatabase(tctx context.Context, name string) error {
+	if p := s.provisioner(); p != nil {
+		return p.DropForTenant(tctx, name)
+	}
+	return s.dbs.DropForTenant(tctx, name)
+}
+
 func (s *TenantTransferStore) DeleteImportedTenant(ctx context.Context, tenantID string) error {
 	names, err := s.dbs.TenantDatabases(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
-	drop := s.dbs.DropForTenant
-	if p := s.provisioner(); p != nil {
-		drop = p.DropForTenant
-	}
 	var errs []error
 	for _, name := range names {
-		if err := drop(tctx, name); err != nil {
+		if err := s.dropDatabase(tctx, name); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -604,7 +668,7 @@ func (s *TenantTransferStore) DeleteImportedTenant(ctx context.Context, tenantID
 
 // tenantDatabaseSnapshotVersion is the format version of a tenant
 // database snapshot.
-const tenantDatabaseSnapshotVersion = 3
+const tenantDatabaseSnapshotVersion = 4
 
 // tenantDatabaseSnapshotConfig is the part of a database's configuration
 // a snapshot carries. Node-local placement (data directory, owner node,
@@ -614,6 +678,9 @@ type tenantDatabaseSnapshotConfig struct {
 	Protocol     database.ProtocolConfig `json:"protocol"`
 	Mode         database.DatabaseMode   `json:"mode,omitempty"`
 	StorageCodec string                  `json:"storage_codec,omitempty"`
+	// DedicatedWAL keeps the database's Raft log in a WAL under the
+	// tenant's own key; an import refuses a destination that cannot.
+	DedicatedWAL bool `json:"dedicated_wal,omitempty"`
 	// ImplicitDefault marks the tenant's default database, which has no
 	// catalog record: an import writes its keys without creating it.
 	ImplicitDefault bool `json:"implicit_default,omitempty"`
