@@ -27,10 +27,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 )
 
 const (
@@ -58,12 +61,35 @@ var teardownTargets = []string{
 	"integration-test-embedding",
 	"integration-test-rag-ollama",
 	"docker-down-it",
+	"docker-sweep-it",
 	"_integration-server-logs",
 }
+
+// precleanStages are the teardownTargets whose recipe pre-cleans its
+// compose project before the stage starts. Each pre-clean goes through
+// int-preclean, which fails the stage on a timeout or a leftover container
+// or volume: a pre-clean on `; true` let the stage run unbounded
+// `docker compose up` on the daemon that just hung, or on stale volumes.
+var precleanStages = []string{
+	"integration-test-standalone",
+	"integration-test-cluster",
+	"integration-test-gpu",
+	"integration-test-embedding",
+	"integration-test-rag-ollama",
+}
+
+const (
+	// precleanRef is how a stage recipe calls the pre-clean helper.
+	precleanRef = "$(int-preclean)"
+	// precleanFailLine is the start of the line int-preclean prints before
+	// it fails the stage.
+	precleanFailLine = "pre-clean: project "
+)
 
 var (
 	teardownTimeoutDef = regexp.MustCompile(`(?m)^INT_TEARDOWN_TIMEOUT\s*[:?]?=\s*(\S*)\s*$`)
 	teardownHelperDef  = regexp.MustCompile(`(?m)^int-teardown-run\s*[:?]?=(.*)$`)
+	precleanHelperDef  = regexp.MustCompile(`(?m)^int-preclean\s*[:?]?=(.*)$`)
 	// teardownDockerCall matches a docker call that removes a stack or an
 	// image or dumps a stack's logs, within one shell command, and the
 	// volume sweep (scripts/ci-sweep-volumes.sh), whose docker volume calls
@@ -91,6 +117,18 @@ func logicalLines(recipe []string) []string {
 	return out
 }
 
+// callLead returns the part of the shell command in line that precedes the
+// call at index at: what follows its last ;, &&, || or $$( .
+func callLead(line string, at int) string {
+	lead := line[:at]
+	for _, sep := range []string{";", "&&", "||", "$$("} {
+		if i := strings.LastIndex(lead, sep); i >= 0 {
+			lead = lead[i+len(sep):]
+		}
+	}
+	return lead
+}
+
 // teardownProblems returns every way makefile leaves an integration
 // teardown docker call unbounded, or lets one fail its target.
 func teardownProblems(makefile string) []string {
@@ -113,6 +151,23 @@ func teardownProblems(makefile string) []string {
 			}
 		}
 	}
+	pre := precleanHelperDef.FindAllStringSubmatch(makefile, -1)
+	switch {
+	case len(pre) != 1:
+		problems = append(problems, "int-preclean is defined "+strconv.Itoa(len(pre))+" times, not once")
+	default:
+		h := pre[0][1]
+		for _, want := range []string{"down -v", "ps -a -q", "docker volume ls -q --filter", "label=com.docker.compose.project=", "-eq 124", "-eq 137", precleanFailLine, "stage not started", "return 1"} {
+			if !strings.Contains(h, want) {
+				problems = append(problems, "int-preclean does not contain "+strconv.Quote(want)+": it must run down -v, ps -a -q and docker volume ls under "+teardownHelperRef+" and fail the stage (return 1) on a timeout or a leftover (#2149)")
+			}
+		}
+		for _, call := range []string{"down -v", "ps -a -q", "docker volume ls"} {
+			if i := strings.Index(h, call); i >= 0 && !strings.Contains(callLead(h, i), teardownHelperRef) {
+				problems = append(problems, "int-preclean runs "+strconv.Quote(call)+" without "+teardownHelperRef+" (#2149)")
+			}
+		}
+	}
 	for _, target := range teardownTargets {
 		recipe := makeRecipe(makefile, target)
 		if len(recipe) == 0 {
@@ -120,16 +175,20 @@ func teardownProblems(makefile string) []string {
 			continue
 		}
 		calls := 0
+		stage := slices.Contains(precleanStages, target)
+		precleans := 0
 		for _, line := range logicalLines(recipe) {
+			if stage && strings.Contains(line, precleanRef) {
+				precleans++
+				calls++
+			}
 			for _, loc := range teardownDockerCall.FindAllStringIndex(line, -1) {
 				calls++
-				lead := line[:loc[0]]
-				for _, sep := range []string{";", "&&", "||", "$$("} {
-					if i := strings.LastIndex(lead, sep); i >= 0 {
-						lead = lead[i+len(sep):]
-					}
-				}
+				lead := callLead(line, loc[0])
 				call := strconv.Quote(line[loc[0]:loc[1]])
+				if stage && strings.HasSuffix(line[loc[0]:loc[1]], "down") {
+					problems = append(problems, "stage "+target+" runs "+call+" outside "+precleanRef+": a pre-clean that times out or leaves the project must fail the stage (#2149)")
+				}
 				if !strings.Contains(lead, teardownHelperRef) && !strings.Contains(lead, teardownTimeoutCall) {
 					problems = append(problems, "target "+target+" runs "+call+" without "+teardownHelperRef+" or "+teardownTimeoutCall+" (#2149)")
 				}
@@ -140,6 +199,9 @@ func teardownProblems(makefile string) []string {
 		}
 		if calls == 0 {
 			problems = append(problems, "target "+target+" has no docker teardown call")
+		}
+		if stage && precleans != 1 {
+			problems = append(problems, "stage "+target+" pre-cleans through "+precleanRef+" "+strconv.Itoa(precleans)+" times, not once (#2149)")
 		}
 	}
 	return problems
@@ -163,9 +225,17 @@ func TestTeardownTimeout(t *testing.T) {
 func TestTeardownTimeout_CanFail(t *testing.T) {
 	const good = "INT_TEARDOWN_TIMEOUT ?= 300\n" +
 		`int-teardown-run = int_td() { timeout -k 5 $(INT_TEARDOWN_TIMEOUT) "$$@"; td_rc=$$?; if [ $$td_rc -eq 124 ] || [ $$td_rc -eq 137 ]; then echo "teardown: $$* timed out after $(INT_TEARDOWN_TIMEOUT)s"; fi; return $$td_rc; }; int_td` + "\n"
+	const preclean = `int-preclean = int_pc() { p=$$1; shift; $(int-teardown-run) "$$@" down -v; rc=$$?; if [ $$rc -eq 124 ] || [ $$rc -eq 137 ]; then why=t; fi; ` +
+		`o=$$($(int-teardown-run) "$$@" ps -a -q); v=$$($(int-teardown-run) docker volume ls -q --filter label=com.docker.compose.project=$$p); ` +
+		`if [ -n "$$why$$o$$v" ]; then echo "pre-clean: project $$p is not clean; stage not started"; return 1; fi; }; int_pc` + "\n"
 	var b strings.Builder
 	b.WriteString(good)
+	b.WriteString(preclean)
 	for _, target := range teardownTargets {
+		if slices.Contains(precleanStages, target) {
+			b.WriteString(target + ":\n\t@cd x && $(int-preclean) x docker compose -p x\n\t@$(MAKE) integration-down\n\n")
+			continue
+		}
 		b.WriteString(target + ":\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true\n\n")
 	}
 	clean := b.String()
@@ -189,11 +259,19 @@ func TestTeardownTimeout_CanFail(t *testing.T) {
 			"_integration-server-logs:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true\n\t@for s in a; do \\\n\t\tdocker compose -p x logs --tail=200 \"$$s\" || true; \\\n\tdone", 1),
 		"failure kept": strings.Replace(clean, "integration-down:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true",
 			"integration-down:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v", 1),
-		"two definitions": clean + "INT_TEARDOWN_TIMEOUT := 60\n",
-		"no timeout":      strings.Replace(clean, "timeout -k 5 $(INT_TEARDOWN_TIMEOUT) ", "", 1),
-		"no report":       strings.Replace(clean, "-eq 137", "-eq 1", 1),
-		"too long":        strings.Replace(clean, "?= 300", "?= 7200", 1),
-		"target gone":     strings.Replace(clean, "integration-test-gpu:", "integration-test-gpu-old:", 1),
+		"two definitions":   clean + "INT_TEARDOWN_TIMEOUT := 60\n",
+		"no timeout":        strings.Replace(clean, "timeout -k 5 $(INT_TEARDOWN_TIMEOUT) ", "", 1),
+		"no report":         strings.Replace(clean, "-eq 137", "-eq 1", 1),
+		"too long":          strings.Replace(clean, "?= 300", "?= 7200", 1),
+		"target gone":       strings.Replace(clean, "integration-test-gpu:", "integration-test-gpu-old:", 1),
+		"sweep target gone": strings.Replace(clean, "docker-sweep-it:", "docker-sweep-it-old:", 1),
+		"stage pre-clean on ; true": strings.Replace(clean, "integration-test-standalone:\n\t@cd x && $(int-preclean) x docker compose -p x",
+			"integration-test-standalone:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v 2>/dev/null; true", 1),
+		"stage without pre-clean":     strings.Replace(clean, "integration-test-rag-ollama:\n\t@cd x && $(int-preclean) x docker compose -p x\n", "integration-test-rag-ollama:\n", 1),
+		"pre-clean passes on timeout": strings.Replace(clean, "return 1;", "return 0;", 1),
+		"pre-clean unbounded":         strings.Replace(clean, `$(int-teardown-run) "$$@" down -v`, `"$$@" down -v`, 1),
+		"pre-clean keeps volumes":     strings.Replace(clean, "docker volume ls -q --filter", "true", 1),
+		"pre-clean twice":             clean + "int-preclean := true\n",
 	}
 	for name, mk := range cases {
 		if mk == clean {
@@ -202,6 +280,47 @@ func TestTeardownTimeout_CanFail(t *testing.T) {
 		if len(teardownProblems(mk)) == 0 {
 			t.Errorf("%s: no problem reported", name)
 		}
+	}
+}
+
+// sweepOwnProblems returns every ci.yml step that runs
+// `ci-sweep-volumes.sh --own` itself: its docker volume calls hang on a
+// daemon that stops answering, so a step sweeps a project's volumes through
+// make docker-sweep-it (or docker-down-it), under the teardown bound.
+func sweepOwnProblems(body []byte) []string {
+	var wf arm64Workflow
+	if err := gocodecyaml.New[arm64Workflow]().Unmarshal(body, &wf); err != nil {
+		return []string{"ci.yml: not parseable YAML: " + err.Error()}
+	}
+	var problems []string
+	for name, job := range wf.Jobs {
+		for _, st := range job.Steps {
+			for _, l := range strings.Split(st.Run, "\n") {
+				l = strings.TrimSpace(l)
+				if !strings.HasPrefix(l, "#") && strings.Contains(l, "ci-sweep-volumes.sh --own") {
+					problems = append(problems, "ci.yml job "+name+" step "+strconv.Quote(st.Name)+" runs "+strconv.Quote(l)+" unbounded: use make docker-sweep-it (#2149)")
+				}
+			}
+		}
+	}
+	return problems
+}
+
+func TestTeardownTimeout_CISweep(t *testing.T) {
+	for _, p := range sweepOwnProblems(workflowFiles(t)[ciFile]) {
+		t.Error(p)
+	}
+}
+
+func TestTeardownTimeout_CISweep_CanFail(t *testing.T) {
+	body := string(workflowFiles(t)[ciFile])
+	const bounded = `make docker-sweep-it IT_PROJECT="$IT_PROJECT"`
+	mutated := strings.Replace(body, bounded, "scripts/ci-sweep-volumes.sh --own", 1)
+	if mutated == body {
+		t.Fatalf("ci.yml has no %q", bounded)
+	}
+	if len(sweepOwnProblems([]byte(mutated))) == 0 {
+		t.Error("a bare ci-sweep-volumes.sh --own in the soak teardown: no problem reported")
 	}
 }
 
@@ -239,6 +358,8 @@ func TestTeardownTimeout_MakeRuns(t *testing.T) {
 				"-p cr2316a-probe-x down", "teardown: env IT_PROJECT=cr2316a-probe-x scripts/ci-sweep-volumes.sh --own"}},
 		{[]string{"_integration-server-logs", "INT_PROJECT=cr2316a-probe"},
 			[]string{"teardown: docker compose -p cr2316a-probe logs --no-color --tail=200 qrdbd ", "teardown: docker compose -p cr2316a-probe logs --no-color --tail=200 qrdbd-shamir "}},
+		{[]string{"docker-sweep-it", "IT_PROJECT=cr2316b-probe"},
+			[]string{"teardown: env IT_PROJECT=cr2316b-probe scripts/ci-sweep-volumes.sh --own"}},
 	}
 	for _, r := range runs {
 		target := r.args[0]
@@ -263,6 +384,47 @@ func TestTeardownTimeout_MakeRuns(t *testing.T) {
 			}
 			if !ok {
 				t.Errorf("%s output has no line with %q ... timed out after 1s:\n%s", target, want, out)
+			}
+		}
+	}
+
+	// A stage's pre-clean fails the stage, fast, when the daemon hangs or the
+	// project keeps a container or a volume, and the stage never reaches its
+	// compose up. -o integration-image skips the image build the stage
+	// needs first: only the recipe runs, against the stub docker.
+	stubs := []struct {
+		name, script, reason string
+	}{
+		{"hung", "exec sleep 60\n", "(down -v timed out after 1s)"},
+		{"container left", "case \"$*\" in *' ps -a -q'*) echo c1 ;; esac\nexit 0\n", "(containers left: c1)"},
+		{"volume left", "case \"$*\" in *'volume ls'*) echo v1 ;; esac\nexit 0\n", "(volumes left: v1)"},
+	}
+	for _, st := range stubs {
+		dir := t.TempDir()
+		log := filepath.Join(dir, "docker.log")
+		script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n" + st.script
+		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		run := exec.Command("make", "-s", "-o", "integration-image", "integration-test-standalone", "INT_PROJECT=cr2316b-probe", "INT_TEARDOWN_TIMEOUT=1")
+		run.Dir = root
+		run.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		start := time.Now()
+		out, err := run.CombinedOutput()
+		if err == nil {
+			t.Errorf("%s: integration-test-standalone passed its pre-clean:\n%s", st.name, out)
+		}
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("%s: integration-test-standalone took %s with INT_TEARDOWN_TIMEOUT=1", st.name, d)
+		}
+		want := precleanFailLine + "cr2316b-probe is not clean " + st.reason + "; stage not started"
+		if !strings.Contains(string(out), want) {
+			t.Errorf("%s: output has no %q:\n%s", st.name, want, out)
+		}
+		calls, _ := os.ReadFile(log)
+		for _, c := range strings.Split(string(calls), "\n") {
+			if strings.Contains(c, " up ") || strings.Contains(c, " run ") {
+				t.Errorf("%s: the stage reached docker %s after a failed pre-clean", st.name, c)
 			}
 		}
 	}
