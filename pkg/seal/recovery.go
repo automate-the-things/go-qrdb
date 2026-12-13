@@ -57,7 +57,7 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	if exists {
 		return nil, ErrRecoveryKeysExist
 	}
-	rootKey, err := b.masterKeyBuffer(ctx)
+	rootKey, err := b.recoveryRootKey(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +68,22 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 		return nil, err
 	}
 	return &RecoveryKeyResult{ShareCount: params.ShareCount, Threshold: params.Threshold, TotalShares: params.TotalShares}, nil
+}
+
+// recoveryRootKey returns the key GenerateRecoveryKeys wraps in the recovery
+// domain: the barrier's root key or, for a barrier in no-encryption mode, a
+// fresh random key of the same size. A no-encryption barrier holds no root
+// key at all, fresh or restarted (its RootKey answers ErrNoRootKeyAvailable),
+// yet a recover over it still needs a key the quorum reconstructs: it stamps
+// the no-encryption sealed blob with that key and unseals through it (see
+// stampNoneOriginSealedState), and the no-encryption strategy accepts any
+// key, so the random one authenticates the recover exactly as a root key
+// would. The caller owns the buffer and must destroy it.
+func (b *StorageBarrier) recoveryRootKey(ctx context.Context) (*secure.Buffer, error) {
+	if active, _ := b.activeStrategy.Load().(StrategyID); active == StrategyNone {
+		return newUnsealKey()
+	}
+	return b.masterKeyBuffer(ctx)
 }
 
 // unsealFromRootKey unseals the EpochBarrier with a root key a completed
