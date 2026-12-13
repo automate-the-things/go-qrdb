@@ -647,5 +647,3 @@ func TestPrivilegeService_PinnedMutationStopsWhenGenerationMoved(t *testing.T) {
 		AtGeneration: &current,
 	}))
 }
-
-
