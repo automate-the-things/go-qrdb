@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
+	"github.com/jeremyhahn/go-qrdb/pkg/index/pebbleindex"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
@@ -49,6 +50,8 @@ func TestIsNodeLocalKey_ReplicatedTablesAreNeverNodeLocal(t *testing.T) {
 		{"an import-staging chunk is replicated, not node-local", importstage.ChunkKey("sess", 3), false},
 		{"an import-staging session record is replicated, not node-local", importstage.MetaKey("sess"), false},
 		{"an import-staging tenant-index entry is replicated, not node-local", importstage.TenantIndexKey("acme", "sess"), false},
+		{"an index generation key is replicated, not node-local", generationStart("by_color", 2), false},
+		{"an index generation state record is replicated, not node-local", pebbleindex.GenerationStateKey("by_color"), false},
 		{"an ordinary user key is not node-local at all", []byte("acme/widget"), false},
 	}
 	for _, tt := range tests {
@@ -58,4 +61,10 @@ func TestIsNodeLocalKey_ReplicatedTablesAreNeverNodeLocal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// generationStart returns the first key of generation gen of name.
+func generationStart(name string, gen uint64) []byte {
+	start, _ := pebbleindex.GenerationRange(name, gen)
+	return start
 }

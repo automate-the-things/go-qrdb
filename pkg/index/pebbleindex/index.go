@@ -45,7 +45,8 @@ const entityKeyLenSize = 4
 // extract the variable-length entity key. That is generation 0, the layout
 // every index has used since before generations; an index of a generation
 // g >= 1 (WithGeneration) replaces the "idx:" + name + ":" part with
-// "idxg:" + uint32BE(len(name)) + name + uint64BE(g) + ":". Index does not
+// "\x00idxg:" + uint32BE(len(name)) + name + uint64BE(g) + ":", in the
+// reserved 0x00 namespace no user key may name. Index does not
 // own the PebbleDB instance and will not close it.
 //
 // When valueType is index.IndexValueTypeNumeric, field values are encoded as
@@ -132,7 +133,7 @@ func WithGeneration(gen uint64) Option {
 // GenerationRange returns the half-open key range [start, end) holding
 // every key of generation gen of the index named name: the original
 // "idx:" + name + ":" range for generation 0, the generation's own range
-// under "idxg:" otherwise. A range never holds another generation's keys or
+// under "\x00idxg:" otherwise. A range never holds another generation's keys or
 // another index's keys of a generation >= 1.
 func GenerationRange(name string, gen uint64) (start, end []byte) {
 	if gen == 0 {
@@ -168,6 +169,81 @@ func LatestGeneration(r pebble.Reader, name string) (uint64, error) {
 		return 0, err
 	}
 	return gen, iter.Close()
+}
+
+// IsGenerationKey reports whether k is a key of some generation g >= 1 of
+// any index or a generation state record (GenerationStateKey). Both lie in
+// the reserved 0x00 namespace.
+func IsGenerationKey(k []byte) bool { return indexkey.IsGenerationKey(k) }
+
+// AllGenerationsRange returns the half-open key range [start, end) holding
+// the keys of every generation g >= 1 of every index, and no state record.
+func AllGenerationsRange() (start, end []byte) {
+	start = []byte(indexkey.GenerationPrefix)
+	return start, indexkey.Successor(start)
+}
+
+// ParseGenerationKey returns the index name and the generation of key, a
+// key of some generation g >= 1 of any index, and false when key is not
+// one.
+func ParseGenerationKey(key []byte) (string, uint64, bool) {
+	return indexkey.ParseGenerationKey(key)
+}
+
+// GenerationStateKey returns the key of the generation state record of the
+// index named name.
+func GenerationStateKey(name string) []byte { return indexkey.GenerationStateKey(name) }
+
+// GenerationState is the generation state record of one index name: the
+// generation its published index lives in (0 for the original layout or
+// none published), and the highest generation any create of the name has
+// built, published or not, so the next build picks a generation above it.
+type GenerationState struct {
+	Published uint64
+	High      uint64
+}
+
+// generationStateSize is the width of an encoded GenerationState.
+const generationStateSize = 16
+
+// Encode returns st's record value: Published then High, each uint64BE.
+func (st GenerationState) Encode() []byte {
+	b := make([]byte, 0, generationStateSize)
+	for _, v := range []uint64{st.Published, st.High} {
+		for shift := 56; shift >= 0; shift -= 8 {
+			b = append(b, byte(v>>uint(shift)))
+		}
+	}
+	return b
+}
+
+// ErrGenerationState is the error ReadGenerationState returns for a state
+// record whose value is not an encoded GenerationState.
+var ErrGenerationState = errors.New("pebbleindex: malformed generation state record")
+
+// ReadGenerationState returns the generation state record of the index
+// named name that r holds, and false when r holds none.
+func ReadGenerationState(r pebble.Reader, name string) (GenerationState, bool, error) {
+	val, closer, err := r.Get(GenerationStateKey(name))
+	if errors.Is(err, pebble.ErrNotFound) {
+		return GenerationState{}, false, nil
+	}
+	if err != nil {
+		return GenerationState{}, false, err
+	}
+	defer func() { _ = closer.Close() }()
+	if len(val) != generationStateSize {
+		return GenerationState{}, false, ErrGenerationState
+	}
+	var st GenerationState
+	for i, c := range val {
+		if i < 8 {
+			st.Published = st.Published<<8 | uint64(c)
+		} else {
+			st.High = st.High<<8 | uint64(c)
+		}
+	}
+	return st, true, nil
 }
 
 // Generation returns the generation the index's keys live in
@@ -312,6 +388,21 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig, opts ..
 		gate:            o.gate,
 		generation:      o.generation,
 	}, nil
+}
+
+// AtGeneration returns a new Index over p's database with p's name,
+// configuration and gate whose keys live in generation gen. p is
+// unchanged; the caller closes it once nothing uses it.
+func (p *Index) AtGeneration(gen uint64) *Index {
+	return &Index{
+		db:              p.db,
+		name:            p.name,
+		unique:          p.unique,
+		valueType:       p.valueType,
+		caseInsensitive: p.caseInsensitive,
+		gate:            p.gate,
+		generation:      gen,
+	}
 }
 
 // encodeValue encodes a raw field value according to the index value type.
