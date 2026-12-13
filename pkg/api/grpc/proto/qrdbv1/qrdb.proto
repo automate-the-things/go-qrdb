@@ -4751,6 +4751,10 @@ message BarrierStatusResponse {
     // cluster_migration is the node barrier's cluster-wide encryption
     // migration in progress; absent when none is, and on a sealed node.
     ClusterMigrationState cluster_migration = 9;
+    // seal_disabled is true on a node started with seal.enabled=false: it
+    // runs without a barrier and refuses every verb that would change one,
+    // so a client offers no initialize or enable-encryption.
+    bool seal_disabled = 10;
 }
 
 // ClusterMigrationState is a barrier's cluster-wide encryption migration in

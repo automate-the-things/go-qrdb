@@ -2342,6 +2342,13 @@ export interface SealStatus {
      */
     readonly clusterMigration?: ClusterMigration;
     /**
+     * True when the node runs with seal.enabled: false. Its barrier reports
+     * strategy "none" but can never be sealed or have encryption enabled in
+     * place (the server refuses enable-encryption with 501). Absent otherwise
+     * and from a server that does not report it.
+     */
+    readonly sealDisabled?: boolean;
+    /**
      * True only from the desktop (Wails) binding when the node refused status
      * with 503 SEALED: its own barrier is unsealed, but a cluster seal holds
      * it, so only the cluster unseal is admitted. Over HTTP the same refusal

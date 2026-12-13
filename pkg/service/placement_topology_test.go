@@ -193,7 +193,7 @@ func TestAddObserverReplica_ServingSetRefusesNodeOutside(t *testing.T) {
 	store, db := servingSetStore(t)
 	ctx := context.Background()
 	outside := placement.Replica{ReplicaID: 3, NodeID: "n3", RaftAddr: "n3", State: placement.ReplicaStateObserver}
-	_, placementFailed, err := addObserverReplica(ctx, nil, store, db, outside)
+	_, placementFailed, err := addObserverReplica(ctx, nil, store, db, outside, nil)
 	var sse *placement.ServingSetError
 	if !errors.As(err, &sse) {
 		t.Fatalf("addObserverReplica on n3: err = %v, want *placement.ServingSetError", err)
@@ -216,7 +216,7 @@ func TestAddObserverReplica_ServingSetAdmitsSharedTenantAnywhere(t *testing.T) {
 		t.Fatalf("Put: %v", err)
 	}
 	r := placement.Replica{ReplicaID: 2, NodeID: "n3", RaftAddr: "n3", State: placement.ReplicaStateObserver}
-	if _, _, err := addObserverReplica(ctx, nil, store, shared, r); err != nil {
+	if _, _, err := addObserverReplica(ctx, nil, store, shared, r, nil); err != nil {
 		t.Fatalf("shared tenant's replica on n3: %v", err)
 	}
 }

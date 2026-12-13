@@ -3360,7 +3360,7 @@ func runStart(f *startFlags) (err error) {
 				serverOpts = append(serverOpts, server.WithRAG(svcNode.RAG))
 			}
 			if h := webUIHandler(); h != nil {
-				serverOpts = append(serverOpts, server.WithWebUI(h))
+				serverOpts = append(serverOpts, server.WithBundledWebUI(h))
 			}
 
 			// Build per-database service registry for multi-database routing.

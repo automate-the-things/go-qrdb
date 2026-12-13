@@ -142,6 +142,7 @@ func (t *Transport) BarrierStatus(ctx context.Context) (*transport.BarrierStatus
 		ShamirTotal:      int(resp.GetShamirTotal()),
 		ClusterSeal:      sealconv.FromProto(resp.GetClusterSeal()),
 		ClusterMigration: sealconv.MigrationFromProto(resp.GetClusterMigration()),
+		SealDisabled:     resp.GetSealDisabled(),
 	}, nil
 }
 
