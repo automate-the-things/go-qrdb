@@ -137,6 +137,9 @@ func TestReadOptionsFor_LinearizableBeatsInheritedFollowerRead(t *testing.T) {
 		{"metadata linearizable then follower_read", withMD("linearizable", "follower_read"), unspecified, consistency.Linearizable},
 		{"body strong, inherited follower_read", withMD("follower_read"), strong, consistency.Strong},
 		{"body strong, inherited follower_read and linearizable", withMD("follower_read", "linearizable"), strong, consistency.Strong},
+		{"metadata strong then follower_read", withMD("strong", "follower_read"), unspecified, consistency.Strong},
+		{"metadata follower_read then strong", withMD("follower_read", "strong"), unspecified, consistency.Strong},
+		{"metadata follower_read, strong and linearizable", withMD("follower_read", "strong", "linearizable"), unspecified, consistency.Linearizable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			opts, ok := readOptionsFor(c.ctx, c.level)

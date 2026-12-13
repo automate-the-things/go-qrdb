@@ -62,7 +62,7 @@ func readOptionsFor(ctx context.Context, level pb.ConsistencyLevel) (consistency
 		return readOptionsFromProto(level)
 	}
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		follower, linearizable := false, false
+		follower, linearizable, strong := false, false, false
 		for _, v := range md.Get(consistencyMetadataKey) {
 			switch l, err := consistency.ParseLevel(v); {
 			case err != nil:
@@ -70,13 +70,19 @@ func readOptionsFor(ctx context.Context, level pb.ConsistencyLevel) (consistency
 				follower = true
 			case l == consistency.Linearizable:
 				linearizable = true
+			case l == consistency.Strong:
+				strong = true
 			}
 		}
 		// Metadata values accumulate as a context is passed on, so an
-		// inherited follower_read can sit beside the call's own linearizable;
-		// linearizable wins whichever order the two arrived in.
+		// inherited follower_read can sit beside the call's own linearizable
+		// or strong; the leader-served level wins whichever order they
+		// arrived in, linearizable over strong.
 		if follower && linearizable {
 			return consistency.ReadOptions{Consistency: consistency.Linearizable}, true
+		}
+		if follower && strong {
+			return consistency.ReadOptions{Consistency: consistency.Strong}, true
 		}
 		if follower {
 			return consistency.ReadOptions{Consistency: consistency.FollowerRead}, true
