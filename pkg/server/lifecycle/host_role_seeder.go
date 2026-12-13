@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -35,6 +36,142 @@ func (e *HostRoleSeederError) Error() string {
 // record.
 type tenantLookup interface {
 	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+}
+
+// errTenantGone is the seeder's answer for a tenant that does not exist,
+// whether it never did, was deleted before the call, or was deleted while
+// the call's writes were in flight (the tombstone fence refused them).
+func errTenantGone(tenantID string) *HostRoleSeederError {
+	return &HostRoleSeederError{TenantID: tenantID, Reason: "tenant does not exist"}
+}
+
+// tenantFencedKVStore is the shared store a BuiltInRoleSeeder writes
+// through, with every write made conditional, in the same guarded batch, on
+// the tenant's deletion tombstone still holding the value read when the
+// call began. Tenant deletion writes the tombstone before it removes the
+// metadata record and reclaims the keyspace, so a role write that commits
+// after the delete is refused, and one that committed before it is
+// reclaimed by the teardown: no role outlives the tenant. The tombstone and
+// the identity namespace are keys of the same replicated system store, so
+// the guard and the write commit together.
+//
+// Reads pass through unchanged. A guarded write the fence refuses answers
+// errTenantGone rather than "not applied", so the role store never mistakes
+// a deleted tenant for a lost race on one of its own guards.
+type tenantFencedKVStore struct {
+	kvstore.KVStore
+	multi    kvstore.MultiGuardedBatchKVStore
+	tenantID string
+	fence    kvstore.Guard
+}
+
+var (
+	_ kvstore.AtomicKVStore            = (*tenantFencedKVStore)(nil)
+	_ kvstore.MultiGuardedBatchKVStore = (*tenantFencedKVStore)(nil)
+	_ kvstore.GuardedBatchReporter     = (*tenantFencedKVStore)(nil)
+)
+
+// newTenantFencedKVStore reads tenantID's tombstone from shared and returns
+// the store that fences every write on it. A shared store without a guarded
+// batch cannot fence and is refused.
+func newTenantFencedKVStore(ctx context.Context, shared kvstore.KVStore, tenantID string) (*tenantFencedKVStore, error) {
+	multi, ok := shared.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "shared store has no guarded batch to fence role writes on the tenant's deletion"}
+	}
+	key := tenant.TombstonePrefix + tenantID
+	current, err := shared.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &tenantFencedKVStore{
+		KVStore:  shared,
+		multi:    multi,
+		tenantID: tenantID,
+		fence:    kvstore.Guard{Key: key, Value: current},
+	}, nil
+}
+
+// apply commits writes under guards plus the fence. A batch refused while
+// the fence no longer holds answers errTenantGone; one refused on the
+// caller's own guards answers applied=false, as the inner store would.
+func (f *tenantFencedKVStore) apply(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	all := make([]kvstore.Guard, 0, len(guards)+1)
+	all = append(all, guards...)
+	all = append(all, f.fence)
+	applied, err := f.multi.PutAllIfAllUnchanged(ctx, all, writes)
+	if err != nil || applied {
+		return applied, err
+	}
+	current, err := f.KVStore.Get(ctx, f.fence.Key)
+	if err != nil {
+		return false, err
+	}
+	if (current == nil) != (f.fence.Value == nil) || !bytes.Equal(current, f.fence.Value) {
+		return false, errTenantGone(f.tenantID)
+	}
+	return false, nil
+}
+
+// applyUnconditional commits writes that carry no guard of their own.
+func (f *tenantFencedKVStore) applyUnconditional(ctx context.Context, writes []kvstore.KV) error {
+	applied, err := f.apply(ctx, nil, writes)
+	if err == nil && !applied {
+		// Only the fence guards the batch, yet apply found it holding: the
+		// store refused a write it should have made.
+		return errors.New("host built-in role seeder: tenant " + f.tenantID + ": fenced write not applied")
+	}
+	return err
+}
+
+// Put implements kvstore.KVStore, fenced.
+func (f *tenantFencedKVStore) Put(ctx context.Context, key string, value []byte) error {
+	return f.applyUnconditional(ctx, []kvstore.KV{{Key: key, Value: value}})
+}
+
+// Delete implements kvstore.KVStore, fenced.
+func (f *tenantFencedKVStore) Delete(ctx context.Context, key string) error {
+	return f.applyUnconditional(ctx, []kvstore.KV{{Key: key, Delete: true}})
+}
+
+// PutIfAbsent implements kvstore.AtomicKVStore, fenced.
+func (f *tenantFencedKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return f.apply(ctx, []kvstore.Guard{{Key: key}}, []kvstore.KV{{Key: key, Value: value}})
+}
+
+// CompareAndDelete implements kvstore.AtomicKVStore, fenced. A nil expected
+// value matches only a present, empty value, never an absent key.
+func (f *tenantFencedKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return f.apply(ctx, []kvstore.Guard{{Key: key, Value: presentValue(expected)}}, []kvstore.KV{{Key: key, Delete: true}})
+}
+
+// CompareAndSwap implements kvstore.AtomicKVStore, fenced. An absent key is
+// never created.
+func (f *tenantFencedKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return f.apply(ctx, []kvstore.Guard{{Key: key, Value: presentValue(expected)}}, []kvstore.KV{{Key: key, Value: next}})
+}
+
+// PutAllIfUnchanged implements kvstore.GuardedBatchKVStore, fenced.
+func (f *tenantFencedKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return f.apply(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+// PutAllIfAllUnchanged implements kvstore.MultiGuardedBatchKVStore, fenced.
+func (f *tenantFencedKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return f.apply(ctx, guards, writes)
+}
+
+// HasGuardedBatch reports what the shared store reports.
+func (f *tenantFencedKVStore) HasGuardedBatch() bool {
+	return kvstore.HasGuardedBatch(f.multi)
+}
+
+// presentValue is v as a guard value that requires the key to be present.
+func presentValue(v []byte) []byte {
+	if v == nil {
+		return []byte{}
+	}
+	return v
 }
 
 // BuiltInRoleSeeder creates or reconciles a tenant's built-in role set
@@ -81,13 +218,41 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	if s.tenants == nil {
 		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "node not composed: tenant service not bound"}
 	}
-	if _, err := s.tenants.GetTenant(ctx, tenantID); err != nil {
+	// The fence is read BEFORE the lookup: a delete that lands between the
+	// two changes the tombstone this call then guards on, so every write
+	// below is refused. Read after the lookup, it could already hold the
+	// deleting tombstone and fence nothing.
+	fenced, err := newTenantFencedKVStore(ctx, s.shared, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	info, err := s.tenants.GetTenant(ctx, tenantID)
+	if err != nil {
 		if errors.Is(err, tenant.ErrTenantNotFound) {
-			return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "tenant does not exist"}
+			return nil, errTenantGone(tenantID)
 		}
 		return nil, err
 	}
-	ns, err := kvstore.NewNamespacedKVStore(s.shared, tenant.IdentityNamespace(tenantID))
+	// A tenant this node refuses to serve (its pool or catalog Assignment
+	// does not resolve here) has nothing opened for it: no role is seeded.
+	if info != nil && info.Refusal != nil {
+		return nil, info.Refusal
+	}
+	report, err := s.reconcile(ctx, fenced, tenantID)
+	var gone *HostRoleSeederError
+	if errors.As(err, &gone) {
+		// The tenant was deleted while its roles were converging: the
+		// tombstone fence refused every write after the delete, and the
+		// teardown reclaims any made before it. The tenant is skipped.
+		return nil, gone
+	}
+	return report, err
+}
+
+// reconcile converges tenantID's built-ins through fenced, the shared store
+// with every write guarded on the tenant's tombstone.
+func (s *BuiltInRoleSeeder) reconcile(ctx context.Context, fenced kvstore.KVStore, tenantID string) (*role.ReconcileReport, error) {
+	ns, err := kvstore.NewNamespacedKVStore(fenced, tenant.IdentityNamespace(tenantID))
 	if err != nil {
 		return nil, err
 	}

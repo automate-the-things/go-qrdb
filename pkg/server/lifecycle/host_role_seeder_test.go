@@ -228,3 +228,113 @@ func TestBuiltInRoleSeeder_SystemTenantRefusedBeforeLookup(t *testing.T) {
 		t.Errorf("system tenant refused as absent, want refused as a reserved id: %v", refused)
 	}
 }
+
+// hookTenants is a tenantLookup that knows tenant id and runs after, if
+// set, once its lookup has answered: the window in which a concurrent
+// delete can land between the seeder's existence check and its writes.
+type hookTenants struct {
+	id      string
+	refusal error
+	after   func()
+}
+
+func (h hookTenants) GetTenant(_ context.Context, tenantID string) (*tenant.TenantInfo, error) {
+	if tenantID != h.id {
+		return nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+	}
+	if h.after != nil {
+		h.after()
+	}
+	return &tenant.TenantInfo{ID: tenantID, Refusal: h.refusal}, nil
+}
+
+// identityKeys lists every key shared holds under tenantID's identity
+// namespace.
+func identityKeys(t *testing.T, shared kvstore.KVStore, tenantID string) []string {
+	t.Helper()
+	keys, err := shared.List(context.Background(), tenant.IdentityNamespace(tenantID))
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	return keys
+}
+
+// TestBuiltInRoleSeeder_TenantDeletedAfterLookupWritesNothing: a tenant
+// deleted after the seeder's existence check and before its role writes
+// (the delete's tombstone lands in that window) gets no role: every write is
+// fenced on the tombstone, and the call answers the tenant as not existing.
+func TestBuiltInRoleSeeder_TenantDeletedAfterLookupWritesNothing(t *testing.T) {
+	shared := newGuardedMemKVStore()
+	deleteTenant := func() {
+		// tenant deletion's first durable step: the tombstone fence.
+		if err := shared.Put(context.Background(), tenant.TombstonePrefix+"acme", []byte(`{"deleted_at":"now"}`)); err != nil {
+			t.Fatalf("tombstone: %v", err)
+		}
+	}
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme", after: deleteTenant}}
+
+	report, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	var refused *HostRoleSeederError
+	if !errors.As(err, &refused) || refused.Reason != "tenant does not exist" || refused.TenantID != "acme" {
+		t.Fatalf("ReconcileBuiltInRoles = %v (%T), want the tenant answered as not existing", err, err)
+	}
+	if report != nil {
+		t.Fatalf("report = %+v, want none for a deleted tenant", report)
+	}
+	if keys := identityKeys(t, shared, "acme"); len(keys) != 0 {
+		t.Fatalf("a deleted tenant got identity writes: %v", keys)
+	}
+}
+
+// TestBuiltInRoleSeeder_FenceHoldsOnAnUnchangedTombstone: the fence is the
+// tombstone's value when the call began, not its absence, so a live tenant
+// whose id carries an older tombstone (a deletion undone) is still seeded.
+func TestBuiltInRoleSeeder_FenceHoldsOnAnUnchangedTombstone(t *testing.T) {
+	shared := newGuardedMemKVStore()
+	if err := shared.Put(context.Background(), tenant.TombstonePrefix+"acme", []byte(`{"state":"undone"}`)); err != nil {
+		t.Fatalf("tombstone: %v", err)
+	}
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme"}}
+	if _, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme"); err != nil {
+		t.Fatalf("ReconcileBuiltInRoles: %v", err)
+	}
+	names := roleNames(t, tenantRoleStore(t, shared, "acme"), "acme")
+	for _, want := range []string{role.RoleNameAdmin} {
+		if !names[want] {
+			t.Fatalf("role %q not seeded; have %v", want, names)
+		}
+	}
+}
+
+// TestBuiltInRoleSeeder_RefusedTenantIsNotSeeded: a tenant this node
+// refuses to serve (TenantInfo.Refusal) is answered with that refusal and
+// gets no role.
+func TestBuiltInRoleSeeder_RefusedTenantIsNotSeeded(t *testing.T) {
+	shared := newGuardedMemKVStore()
+	refusal := errors.New("pool vol-a not open on this node")
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme", refusal: refusal}}
+
+	report, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	if !errors.Is(err, refusal) {
+		t.Fatalf("ReconcileBuiltInRoles = %v, want the tenant's refusal", err)
+	}
+	if report != nil {
+		t.Fatalf("report = %+v, want none for a refused tenant", report)
+	}
+	if keys := identityKeys(t, shared, "acme"); len(keys) != 0 {
+		t.Fatalf("a refused tenant got identity writes: %v", keys)
+	}
+}
+
+// TestBuiltInRoleSeeder_UnguardedStoreRefused: a shared store with no
+// guarded batch cannot fence the writes on the tenant's deletion, so the
+// seeder refuses rather than write unfenced.
+func TestBuiltInRoleSeeder_UnguardedStoreRefused(t *testing.T) {
+	shared := struct{ kvstore.KVStore }{newGuardedMemKVStore()}
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme"}}
+	_, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	var refused *HostRoleSeederError
+	if !errors.As(err, &refused) {
+		t.Fatalf("ReconcileBuiltInRoles over an unguarded store = %v (%T), want *HostRoleSeederError", err, err)
+	}
+}
