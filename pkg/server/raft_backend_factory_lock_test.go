@@ -13,8 +13,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // lockTestDeadline bounds a call that must not wait on another caller's
@@ -924,5 +926,94 @@ func TestRaftBackendFactory_PurgeWaitHonorsTheCallersContext(t *testing.T) {
 	f.mu.Unlock()
 	if fenced {
 		t.Fatal("the purge fence is still installed after the purge ended")
+	}
+}
+
+// TestRaftBackendFactory_CloseShardByIDStopsTheShardUnderItsName: a
+// placement delete names only the shard. A shard id this host does not run
+// names no database and leaves the running shard alone. Without purge the
+// shard stops and its data directory stays, so it restarts on its own data;
+// with purge the directory is removed too. CloseShardIfOwned without purge
+// keeps the directory the same way.
+func TestRaftBackendFactory_CloseShardByIDStopsTheShardUnderItsName(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	src.add("rt", "a", shardOfa, dataRoot)
+	ctx := context.Background()
+	start := func() string {
+		t.Helper()
+		if _, err := f.Services(ctx, "rt", "a"); err != nil {
+			t.Fatalf("Services(a) = %v, want the shard started", err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.shards[raftShardKey{tenantID: "rt", database: "a"}].dataDir
+	}
+	running := []StartedShard{{TenantID: "rt", Database: "a", ShardID: shardOfa}}
+
+	dataDir := start()
+	if db, err := f.CloseShardByID("rt", shardOfb, true); err != nil || db != "" {
+		t.Fatalf("CloseShardByID(shard not on this host) = %q, %v, want \"\", nil", db, err)
+	}
+	if got := f.ListOnHost(); !slices.Equal(got, running) {
+		t.Fatalf("ListOnHost = %v, want %v still running", got, running)
+	}
+
+	if db, err := f.CloseShardByID("rt", shardOfa, false); err != nil || db != "a" {
+		t.Fatalf("CloseShardByID(a, no purge) = %q, %v, want \"a\", nil", db, err)
+	}
+	if got := f.ListOnHost(); len(got) != 0 {
+		t.Fatalf("ListOnHost = %v, want none after the stop", got)
+	}
+	if _, err := os.Stat(dataDir); err != nil {
+		t.Fatalf("data dir after a stop without purge: %v, want it kept", err)
+	}
+
+	if got := start(); got != dataDir {
+		t.Fatalf("restarted data dir = %q, want %q", got, dataDir)
+	}
+	if other, err := f.CloseShardIfOwned("rt", "a", shardOfa, false); err != nil || other != 0 {
+		t.Fatalf("CloseShardIfOwned(a, no purge) = %d, %v, want 0, nil", other, err)
+	}
+	if got := f.ListOnHost(); len(got) != 0 {
+		t.Fatalf("ListOnHost = %v, want none after the owner's stop", got)
+	}
+	if _, err := os.Stat(dataDir); err != nil {
+		t.Fatalf("data dir after the owner's stop without purge: %v, want it kept", err)
+	}
+
+	start()
+	if db, err := f.CloseShardByID("rt", shardOfa, true); err != nil || db != "a" {
+		t.Fatalf("CloseShardByID(a, purge) = %q, %v, want \"a\", nil", db, err)
+	}
+	if got := f.ListOnHost(); len(got) != 0 {
+		t.Fatalf("ListOnHost = %v, want none after the purge", got)
+	}
+	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
+		t.Fatalf("data dir after the purge: %v, want it removed", err)
+	}
+}
+
+// TestRaftBackendFactory_HomeGroupNamesTheHomeShard: a tenant's home group is
+// the factory's host adapter and the shard of its home database; a tenant
+// the factory cannot serve names no home group.
+func TestRaftBackendFactory_HomeGroupNamesTheHomeShard(t *testing.T) {
+	f, reg, src := newRaftFactory(t)
+	dataRoot, _ := registerVolumeTenant(t, reg, "rt")
+	ctx := context.Background()
+	if _, _, err := f.HomeGroup(ctx, "unregistered"); err == nil {
+		t.Fatal("HomeGroup(unregistered tenant) = nil error, want the services refusal")
+	}
+
+	src.add("rt", database.TenantHomeName, shardOfa, dataRoot)
+	host, shardID, err := f.HomeGroup(ctx, "rt")
+	if err != nil {
+		t.Fatalf("HomeGroup(rt) = %v, want the home group", err)
+	}
+	if shardID != shardOfa {
+		t.Fatalf("HomeGroup(rt) shard = %d, want the home database's shard %d", shardID, shardOfa)
+	}
+	if host == nil || host != service.Host(f.adapter) {
+		t.Fatalf("HomeGroup(rt) host = %v, want the factory's host adapter", host)
 	}
 }
