@@ -36,7 +36,10 @@ if (isDesktop()) {
 both clients. qrdb serves no schema or privilege route: each method composes
 a MySQL statement and sends it through `client.sql.query`, so it needs the
 same `kv:range` permission, and every table, column and account name is
-quoted by the SDK, never concatenated.
+quoted by the SDK, never concatenated. `grant`, `revoke` and `revokeGrant`
+also need `databases:update`: the query path checks it before every `GRANT`
+and `REVOKE`, a database's first one included, and then the database's own
+catalog requires database-wide `GRANT OPTION` once it has one.
 
 | Method | Statement |
 |---|---|

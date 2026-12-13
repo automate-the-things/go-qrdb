@@ -44,6 +44,9 @@ func newSQLService(s *Server) service.SQLServicer {
 		sqlquery.WithReadOnly(),
 		sqlquery.WithRegistry(s.buildServiceRegistry()),
 	}
+	if s.opts.authMW != nil {
+		opts = append(opts, sqlquery.WithPrivilegeAuthorizer(s.opts.authMW))
+	}
 	if s.config.SQL.DefaultDatabase != "" {
 		opts = append(opts, sqlquery.WithSharedDefaultDatabase(s.config.SQL.DefaultDatabase))
 	}

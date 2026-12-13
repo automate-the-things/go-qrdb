@@ -18,6 +18,7 @@ package privilege
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 
@@ -59,18 +60,46 @@ const (
 	mutationRevoke
 )
 
-// mutationApplier applies one grantee's worth of a mutation.
-type mutationApplier func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant) error
+// mutationApplier applies one grantee's worth of a mutation, pinned to the
+// catalog generation it was authorized at (nil: unpinned).
+type mutationApplier func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant, at *uint64) error
+
+// maxReauthorizations bounds how many times one grantee's mutation is
+// re-authorized after another mutation moved the catalog under it.
+const maxReauthorizations = 8
+
+// mutationGateKey carries a transport's MutationGate on the context.
+type mutationGateKey struct{}
+
+// MutationGate decides whether the caller behind ctx may administer
+// privileges at all. It is asked before every GRANT and REVOKE, the first
+// mutation of a database with no catalog yet included, and before the
+// catalog's own GRANT OPTION check, which an unarmed database cannot make.
+type MutationGate func(ctx context.Context) error
+
+// WithMutationGate returns ctx carrying gate. A transport whose callers are
+// not all entitled to administer privileges (the HTTP SQL query path, which
+// is authorized for reads) installs one; a context without a gate leaves the
+// decision to the catalog alone, as the MySQL wire does.
+func WithMutationGate(ctx context.Context, gate MutationGate) context.Context {
+	return context.WithValue(ctx, mutationGateKey{}, gate)
+}
+
+// mutationGateOf returns the gate ctx carries, nil when none.
+func mutationGateOf(ctx context.Context) MutationGate {
+	gate, _ := ctx.Value(mutationGateKey{}).(MutationGate)
+	return gate
+}
 
 // mutationAppliers dispatches a mutationKind onto the service call that
 // performs it. Both calls take the same shape, which is why one node type
 // serves GRANT and REVOKE.
 var mutationAppliers = map[mutationKind]mutationApplier{
-	mutationGrant: func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant) error {
-		return svc.Grant(ctx, &service.GrantPrivilegesRequest{Database: database, Grantee: grantee, Grants: grants})
+	mutationGrant: func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant, at *uint64) error {
+		return svc.Grant(ctx, &service.GrantPrivilegesRequest{Database: database, Grantee: grantee, Grants: grants, AtGeneration: at})
 	},
-	mutationRevoke: func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant) error {
-		return svc.Revoke(ctx, &service.RevokePrivilegesRequest{Database: database, Grantee: grantee, Revokes: grants})
+	mutationRevoke: func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant, at *uint64) error {
+		return svc.Revoke(ctx, &service.RevokePrivilegesRequest{Database: database, Grantee: grantee, Revokes: grants, AtGeneration: at})
 	},
 }
 
@@ -165,16 +194,42 @@ func (n *mutationNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, err
 	if err != nil {
 		return nil, err
 	}
-	if err := n.authorizeTarget(ctx, database); err != nil {
-		return nil, err
+	if gate := mutationGateOf(ctx); gate != nil {
+		if err := gate(ctx); err != nil {
+			return nil, err
+		}
 	}
-	apply := mutationAppliers[n.kind]
 	for _, grantee := range n.spec.grantees {
-		if err := apply(ctx, svc, database, grantee, n.spec.grants); err != nil {
+		if err := n.applyAuthorized(ctx, svc, database, grantee); err != nil {
 			return nil, err
 		}
 	}
 	return sqle.RowsToRowIter(sqle.NewRow(types.NewOkResult(0))), nil
+}
+
+// applyAuthorized applies the mutation for one grantee at the catalog
+// generation its authorization was decided at. When another mutation moves
+// the catalog between the check and the commit -- two callers racing to make
+// the first grant of an unarmed database, say -- the commit is refused and
+// the caller is authorized again against the catalog that won, so neither
+// grant lands on an authorization the catalog no longer gives.
+func (n *mutationNode) applyAuthorized(ctx *sqle.Context, svc service.PrivilegeServicer, database, grantee string) error {
+	apply := mutationAppliers[n.kind]
+	for attempt := 1; ; attempt++ {
+		generation, pinned, err := n.authorizeTarget(ctx, database)
+		if err != nil {
+			return err
+		}
+		var at *uint64
+		if pinned {
+			at = &generation
+		}
+		err = apply(ctx, svc, database, grantee, n.spec.grants, at)
+		var moved *service.PrivilegeGenerationMovedError
+		if !errors.As(err, &moved) || attempt == maxReauthorizations {
+			return err
+		}
+	}
 }
 
 // authorizeTarget requires GRANT OPTION at the database tier of the database
@@ -185,19 +240,23 @@ func (n *mutationNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, err
 // resolved target is checked here, after the plan names it, so the catalog
 // changed is always the catalog authorized. An exempt session (the system
 // tenant, or no identity) is not checked, as everywhere else.
-func (n *mutationNode) authorizeTarget(ctx *sqle.Context, database string) error {
+//
+// It returns the catalog generation the decision was made at, which the
+// mutation is pinned to; pinned is false for an exempt session, whose
+// mutation needs no authorization to stay current.
+func (n *mutationNode) authorizeTarget(ctx *sqle.Context, database string) (generation uint64, pinned bool, err error) {
 	p := principalOf(ctx.Session)
 	if p.exempt {
-		return nil
+		return 0, false, nil
 	}
 	snap, err := (&handler{registry: n.registry}).resolve(ctx, p, database)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	if snap.permitsDatabase(service.PrivilegeGrantOption) {
-		return nil
+		return snap.generation, true, nil
 	}
-	return errDatabaseAccessDenied(p.grantee, database)
+	return 0, false, errDatabaseAccessDenied(p.grantee, database)
 }
 
 // ---------------------------------------------------------------------------
