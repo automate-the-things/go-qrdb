@@ -69,9 +69,9 @@ browser storage; the SDK only holds in-memory client state.
 ## Test Strategy
 
 The package test command is `npm test` inside `sdk/typescript`; it runs
-`tsc -p tsconfig.test.json` and `vitest run`. The repository frontend runs its
-browser and desktop-facing suite from `cmd/qrdb/frontend` with `npm run
-test:e2e` or `npm run test:e2e:real`.
+`tsc -p tsconfig.test.json` and `vitest run`. The console front end runs its
+browser and desktop-facing suite in the qrdb-console repository
+(https://github.com/automate-the-things/qrdb-console).
 
 The feature integration target is `make integration-test-typescript-sdk`. In
 the Go integration mapping it is an empty target because this SDK is covered by
