@@ -516,6 +516,38 @@ func TestJoinAttestation_PriorTermNonceDoesNotBlockIssue(t *testing.T) {
 	}
 }
 
+
+// A request that read leadership in term N, then reached the gate after the
+// same host issued nonces in term N+1, is refused and leaves the N+1 nonces
+// redeemable (issue #2327, review of #2290).
+func TestJoinAttestation_DelayedOlderTermRequestKeepsCurrentNonces(t *testing.T) {
+	f := newJoinGateFixture(t)
+	termN := JoinLeadership{LeaderReplicaID: 1, Term: 3}
+	termN1 := JoinLeadership{LeaderReplicaID: 1, Term: 4}
+	if _, err := f.gate.IssueNonceFor(7, 4, termN); err != nil {
+		t.Fatalf("IssueNonceFor(term N): %v", err)
+	}
+	current, err := f.gate.IssueNonceFor(7, 5, termN1)
+	if err != nil {
+		t.Fatalf("IssueNonceFor(term N+1): %v", err)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 6, termN); !errors.Is(err, ErrJoinNonceSuperseded) {
+		t.Fatalf("IssueNonceFor(term N) after term N+1 = %v; want ErrJoinNonceSuperseded", err)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 6, JoinLeadership{LeaderReplicaID: 2, Term: 4}); !errors.Is(err, ErrJoinNonceSuperseded) {
+		t.Fatalf("IssueNonceFor(another leader, term N+1) = %v; want ErrJoinNonceSuperseded", err)
+	}
+	f.gate.mu.Lock()
+	n, ok := f.gate.nonces[joinNonceKey{7, 5}]
+	f.gate.mu.Unlock()
+	if !ok || n.lead != termN1 || string(n.value) != string(current) {
+		t.Fatalf("term N+1 nonce for replica 5 lost after a superseded request (present=%v)", ok)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 6, termN1); err != nil {
+		t.Fatalf("IssueNonceFor(term N+1) for another replica: %v", err)
+	}
+}
+
 // TestJoinAttestation_AdmissionCarriesDeadline proves the admission's deadline
 // is the earlier of the nonce's expiry and the evidence's age bound, and that
 // Expired turns true exactly at it.

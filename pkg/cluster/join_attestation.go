@@ -72,6 +72,12 @@ var (
 	// ErrJoinNonceLimit refuses a nonce while the group, or the leader as a
 	// whole, holds as many outstanding nonces as it allows.
 	ErrJoinNonceLimit = errors.New("cluster: join nonce: too many nonces outstanding")
+
+	// ErrJoinNonceSuperseded refuses a nonce request that observed an older
+	// leadership of the group than one the gate has already issued under: a
+	// delayed request from a past term neither mints a nonce nor invalidates
+	// the current term's nonces. The joiner asks again.
+	ErrJoinNonceSuperseded = errors.New("cluster: join nonce: leadership superseded")
 )
 
 // JoinAttestationReason names why a join was refused.
@@ -218,6 +224,9 @@ type JoinAttestationGate struct {
 
 	mu     sync.Mutex
 	nonces map[joinNonceKey]joinNonce
+	// leads is the newest leadership each group has issued a nonce under;
+	// a request observing an older one is refused (ErrJoinNonceSuperseded).
+	leads map[uint64]JoinLeadership
 }
 
 // NewJoinAttestationGate returns a gate for cfg, filling its defaults. It
@@ -245,7 +254,7 @@ func NewJoinAttestationGate(cfg JoinAttestationConfig) (*JoinAttestationGate, er
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}}, nil
+	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}, leads: map[uint64]JoinLeadership{}}, nil
 }
 
 // IssueNonce mints the one nonce replicaID may redeem to join shardID. While
@@ -268,6 +277,15 @@ func (g *JoinAttestationGate) IssueNonceFor(shardID, replicaID uint64, lead Join
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
+	// Requests read leadership before they reach the mutex, so they can
+	// arrive out of term order. One that observed an older term, or another
+	// leader in the newest term, is superseded: it must not delete the
+	// nonces issued under the newer leadership.
+	if latest, ok := g.leads[shardID]; ok && latest != lead && lead.Term <= latest.Term {
+		return nil, fmt.Errorf("%w: group %d replica %d observed leader %d term %d, gate has leader %d term %d",
+			ErrJoinNonceSuperseded, shardID, replicaID, lead.LeaderReplicaID, lead.Term, latest.LeaderReplicaID, latest.Term)
+	}
+	g.leads[shardID] = lead
 	// A nonce issued under another leadership of this group can no longer be
 	// redeemed (AdmitFor refuses it), so it neither blocks a replacement nor
 	// counts toward the group's quota.
