@@ -195,7 +195,7 @@ func verifyPINRecord(pin []byte, record *PINRecord) (bool, error) {
 	}
 }
 
-// observeVerifyKey is a test seam: verifyArgon2id and verifyPBKDF2 hand it
+// observeVerifyKey is a test seam. verifyArgon2id and verifyPBKDF2 hand it
 // the key they derive for the comparison, before their deferred wipe runs, so
 // a test can keep the slice and check it is zero once the verify returns. It
 // does nothing in production.
