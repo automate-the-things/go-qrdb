@@ -524,8 +524,11 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 
 `TenantService.DeleteTenant` and `kvTenantService.DeleteTenant` run the same
 steps in the same order, because keyspace isolation is not a property of
-encryption: a node with the seal subsystem off still has prefix tenants, and
-they are exactly the tenants whose data stayed readable after a delete.
+encryption: a node with the seal subsystem off still has a prefix tenant, its
+`system` tenant, and prefix tenants are exactly the tenants whose data stayed readable
+after a delete. Such a node onboards no new tenant: it has no cluster CA to
+enroll the first admin every tenant but `system` is created with, so REST
+`POST /v1/tenants` answers 501 there (see [api.md](api.md)).
 
 ```
 refuse a RESERVED id
@@ -1215,7 +1218,7 @@ it leaves the key plane off, with a warning.
 | Isolation mode not in `AllowedIsolationModes` | `*EntitlementError` | **yes** |
 | Seal strategy not in `AllowedBarrierModes` | `*EntitlementError` | **yes** — hardware is fail-closed by default |
 | Quota exceeded | `*quota.ExceededError`, before delegating | **yes** |
-| Barrier tier without `storage.volume_pools` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`) | **yes** |
+| Barrier tier without `storage.volume_pools`, at create or on an isolation change to `barrier` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`), 422 / `FailedPrecondition` | **yes** |
 | Unknown tenant, tenant service configured | `*service.TenantNotFoundError`, 404 / `NotFound` | **yes** |
 | Unknown tenant, **no** tenant service | **accepted** — the documented gap above | **no** |
 | Tenant barrier sealed | `*service.BarrierSealedError`, 503 / `Unavailable` | **yes** |

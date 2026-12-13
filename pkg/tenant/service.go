@@ -1430,7 +1430,7 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
 	}
-	if patch.IsolationType == IsolationBarrier && (s.registry == nil || s.registry.VolumeAllocator() == nil) {
+	if patch.IsolationType == IsolationBarrier && (s.registry == nil || !s.registry.HasBarrierPool()) {
 		return nil, seal.ErrPoolNotConfigured
 	}
 

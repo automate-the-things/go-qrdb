@@ -14,13 +14,14 @@
  */
 
 import { test as base } from "@playwright/test";
-import { spawn, type ChildProcess } from "child_process";
+import { execFileSync, spawn, type ChildProcess } from "child_process";
+import { generateKeyPairSync } from "crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import * as net from "net";
-import { supervise, type Supervised } from "./daemon-helpers.ts";
+import { supervise, waitForHealthExported, waitForSealedWindow, type Supervised } from "./daemon-helpers.ts";
 import { startEmbeddingStub, type EmbeddingStub } from "./embedding-stub.ts";
 
 // ES module equivalent of __dirname
@@ -160,6 +161,16 @@ export type DaemonFixtures = {
    * worker like `mvccDaemon` -- see ensureRagDaemon.
    */
   ragDaemon: DaemonInfo;
+  /**
+   * Live daemon info for a daemon that onboards tenants: seal subsystem on
+   * with the "none" strategy (no encryption), auth off, first-boot ceremony
+   * run, so it has the cluster CA that enrolls a tenant's first admin. The
+   * default `daemon` has the seal subsystem off and answers every
+   * POST /v1/tenants with 501 (go-qrdb#2108). It has no volume pool, so it
+   * refuses barrier isolation with 422. Spawned lazily and cached per worker
+   * like `mvccDaemon` -- see ensureOnboardingDaemon.
+   */
+  onboardingDaemon: DaemonInfo;
 };
 
 /**
@@ -181,11 +192,14 @@ function qrdbdBin(): string {
  * ensureMvccDaemon (adds "--sm mvcc"), so the two only ever differ in the
  * one flag that matters for this feature.
  */
-export async function spawnDaemon(extraArgs: string[] = []): Promise<RunningDaemon> {
+export async function spawnDaemon(
+  extraArgs: string[] = [],
+  ready: Readiness = waitForHealth,
+): Promise<RunningDaemon> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= SPAWN_ATTEMPTS; attempt++) {
     try {
-      return await spawnDaemonOnce(extraArgs);
+      return await spawnDaemonOnce(extraArgs, ready);
     } catch (err) {
       lastErr = err;
       // Only a daemon that exited early (e.g. a port taken between
@@ -197,6 +211,13 @@ export async function spawnDaemon(extraArgs: string[] = []): Promise<RunningDaem
   }
   throw lastErr;
 }
+
+/**
+ * Readiness waits for a spawned daemon: waitForHealth for a daemon that boots
+ * straight to serving, waitForSealedWindow for one whose barrier still needs
+ * an initialize call. `stopped` reports the exit of a daemon that died.
+ */
+type Readiness = (adminUrl: string, timeoutMs: number, stopped: () => string | null) => Promise<void>;
 
 /** Spawn attempts, each with fresh ports and a fresh data dir. */
 const SPAWN_ATTEMPTS = 3;
@@ -229,7 +250,7 @@ export async function stopDaemon(d: RunningDaemon): Promise<void> {
  * data dir removed, and the error carries the args, the exit status and the
  * daemon's output tail.
  */
-async function spawnDaemonOnce(extraArgs: string[]): Promise<RunningDaemon> {
+async function spawnDaemonOnce(extraArgs: string[], ready: Readiness): Promise<RunningDaemon> {
   const [adminPort, raftPort, grpcPort] = await Promise.all([
     findFreePort(),
     findFreePort(),
@@ -282,7 +303,7 @@ async function spawnDaemonOnce(extraArgs: string[]): Promise<RunningDaemon> {
   const running: RunningDaemon = { ...sup, info };
 
   try {
-    await waitForHealth(adminUrl, 15_000, sup.exitStatus);
+    await ready(adminUrl, 15_000, sup.exitStatus);
   } catch (err) {
     const exitStatus = sup.exitStatus();
     const exitedEarly = exitStatus !== null;
@@ -453,6 +474,124 @@ export async function shutdownRagDaemon(): Promise<void> {
   rmSync(s.configDir, { recursive: true, force: true });
 }
 
+/** The worker's onboarding daemon and its config dir. */
+interface SharedOnboardingDaemon {
+  daemon: RunningDaemon;
+  configDir: string;
+}
+
+let sharedOnboardingDaemon: SharedOnboardingDaemon | null = null;
+
+/** POSTs a JSON body to url, accepting the daemon's self-signed certificate. */
+async function postJSON(url: string, body: unknown): Promise<{ status: number; text: string }> {
+  const https = await import("https");
+  const payload = JSON.stringify(body);
+  return await new Promise((resolve, reject) => {
+    const req = https.default.request(
+      url,
+      { method: "POST", rejectUnauthorized: false, headers: { "Content-Type": "application/json" } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString() }));
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+/**
+ * ensureOnboardingDaemon spawns (once per worker) a daemon that onboards
+ * tenants. POST /v1/tenants needs tenant onboarding, which needs the cluster
+ * CA, which needs the seal subsystem: the seal-off `daemon` answers 501
+ * (pkg/api/rest/handlers_tenants.go). This daemon runs the seal subsystem
+ * with the "none" strategy (a committed, unencrypted barrier) and auth off,
+ * then runs the first-boot ceremony (what `qrdb init` does; the generated
+ * system admin credential is discarded, auth being off), as the DOM tier's
+ * auth-off daemons do.
+ */
+async function ensureOnboardingDaemon(): Promise<DaemonInfo> {
+  if (sharedOnboardingDaemon !== null) {
+    return sharedOnboardingDaemon.daemon.info;
+  }
+  const configDir = mkdtempSync(join(tmpdir(), "qrdb-e2e-onboarding-config-"));
+  const configPath = join(configDir, "onboarding.yaml");
+  writeFileSync(
+    configPath,
+    ["auth:", "  enabled: false", "seal:", "  enabled: true", '  strategy: "none"', ""].join("\n"),
+    { mode: 0o600 },
+  );
+  let daemon: RunningDaemon;
+  try {
+    const noisePort = await findFreePort();
+    daemon = await spawnDaemon(
+      ["--config", configPath, "--bootstrap-noise-port", String(noisePort)],
+      waitForSealedWindow,
+    );
+  } catch (err) {
+    rmSync(configDir, { recursive: true, force: true });
+    throw err;
+  }
+  try {
+    const init = await postJSON(`${daemon.info.adminUrl}/v1/ceremony/initialize`, {
+      so_pin: "so-pin-real-e2e",
+      user_pin: "user-pin-real-e2e",
+      admin_generate: true,
+    });
+    if (init.status >= 300) {
+      throw new Error(`ceremony initialize returned ${init.status}: ${init.text.slice(0, 300)}`);
+    }
+    await waitForHealthExported(daemon.info.adminUrl, 30_000, daemon.exitStatus);
+  } catch (err) {
+    const tail = daemon.outputTail();
+    await stopDaemon(daemon);
+    rmSync(configDir, { recursive: true, force: true });
+    throw new Error(`[daemon fixture] onboarding daemon setup failed: ${err}\nOutput tail:\n${tail}`, { cause: err });
+  }
+  const shared: SharedOnboardingDaemon = { daemon, configDir };
+  watchShared(daemon, "onboarding daemon", (d) => {
+    if (sharedOnboardingDaemon?.daemon === d) sharedOnboardingDaemon = null;
+    rmSync(configDir, { recursive: true, force: true });
+  });
+  sharedOnboardingDaemon = shared;
+  return daemon.info;
+}
+
+/** Stops the worker's onboarding daemon (waiting for exit) and removes its config dir. */
+export async function shutdownOnboardingDaemon(): Promise<void> {
+  if (sharedOnboardingDaemon === null) return;
+  const s = sharedOnboardingDaemon;
+  sharedOnboardingDaemon = null;
+  await stopDaemon(s.daemon);
+  rmSync(s.configDir, { recursive: true, force: true });
+}
+
+/** A tenant's first admin as POST /v1/tenants names it. */
+export interface FirstAdmin {
+  admin_username: string;
+  admin_csr_pem: string;
+}
+
+/**
+ * firstAdmin returns the first-admin fields of a tenant create: the username
+ * and a PKCS#10 CSR (CN=username) over a fresh P-256 key, which the
+ * onboarding daemon's cluster CA signs. A create that names no first admin
+ * is refused with 400 (docs/multi-tenancy/api.md, row tenant-first-admin).
+ */
+export function firstAdmin(username: string): FirstAdmin {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const dir = mkdtempSync(join(tmpdir(), "qrdb-e2e-csr-"));
+  try {
+    const keyPath = join(dir, "key.pem");
+    writeFileSync(keyPath, privateKey.export({ type: "pkcs8", format: "pem" }).toString(), { mode: 0o600 });
+    const csr = execFileSync("openssl", ["req", "-new", "-sha256", "-key", keyPath, "-subj", `/CN=${username}`]);
+    return { admin_username: username, admin_csr_pem: csr.toString() };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Extended test with daemon fixture
 // ---------------------------------------------------------------------------
@@ -470,7 +609,7 @@ export const test = base.extend<DaemonFixtures, DaemonWorkerFixtures>({
   daemonReaper: [
     async ({}, use) => {
       await use();
-      await Promise.all([shutdownDaemon(), shutdownMvccDaemon(), shutdownRagDaemon()]);
+      await Promise.all([shutdownDaemon(), shutdownMvccDaemon(), shutdownRagDaemon(), shutdownOnboardingDaemon()]);
     },
     { scope: "worker", auto: true },
   ],
@@ -484,6 +623,10 @@ export const test = base.extend<DaemonFixtures, DaemonWorkerFixtures>({
   },
   ragDaemon: async ({}, use) => {
     const info = await ensureRagDaemon();
+    await use(info);
+  },
+  onboardingDaemon: async ({}, use) => {
+    const info = await ensureOnboardingDaemon();
     await use(info);
   },
 });
