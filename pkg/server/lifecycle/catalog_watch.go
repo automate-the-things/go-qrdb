@@ -352,7 +352,6 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
-
 // catalogRecordKey names one catalog record: a tenant's database.
 type catalogRecordKey struct {
 	tenant, name string
