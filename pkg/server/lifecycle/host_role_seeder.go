@@ -45,6 +45,13 @@ func errTenantGone(tenantID string) *HostRoleSeederError {
 	return &HostRoleSeederError{TenantID: tenantID, Reason: "tenant does not exist"}
 }
 
+// notApplied marks a refusal the seeder's fence diagnosed as definite: the
+// batch wrote nothing, so the role store returns it at once rather than
+// reconciling an outcome it believes unknown.
+func notApplied(err *HostRoleSeederError) error {
+	return &kvstore.NotAppliedError{Err: err}
+}
+
 // tenantFencedKVStore is the shared store a BuiltInRoleSeeder writes
 // through, with every write made conditional, in the same guarded batch, on
 // the tenant's deletion tombstone still being absent. Tenant deletion writes the tombstone before it removes the
@@ -54,9 +61,12 @@ func errTenantGone(tenantID string) *HostRoleSeederError {
 // the identity namespace are keys of the same replicated system store, so
 // the guard and the write commit together.
 //
-// Reads pass through unchanged. A guarded write the fence refuses answers
-// errTenantGone rather than "not applied", so the role store never mistakes
-// a deleted tenant for a lost race on one of its own guards.
+// Reads pass through unchanged. A guarded write the fence or the record
+// guard refuses answers errTenantGone (or the record-changed refusal)
+// marked kvstore.ErrNotApplied, rather than a bare "not applied": the role
+// store never mistakes a deleted tenant for a lost race on one of its own
+// guards, and returns the definite refusal at once instead of polling for
+// an ambiguous outcome.
 type tenantFencedKVStore struct {
 	kvstore.KVStore
 	multi    kvstore.MultiGuardedBatchKVStore
@@ -137,17 +147,17 @@ func (f *tenantFencedKVStore) apply(ctx context.Context, guards []kvstore.Guard,
 		return false, err
 	}
 	if tombstone != nil {
-		return false, errTenantGone(f.tenantID)
+		return false, notApplied(errTenantGone(f.tenantID))
 	}
 	record, err := f.KVStore.Get(ctx, f.record.Key)
 	if err != nil {
 		return false, err
 	}
 	if record == nil {
-		return false, errTenantGone(f.tenantID)
+		return false, notApplied(errTenantGone(f.tenantID))
 	}
 	if !bytes.Equal(record, f.record.Value) {
-		return false, &HostRoleSeederError{TenantID: f.tenantID, Reason: "tenant record changed while its roles converged"}
+		return false, notApplied(&HostRoleSeederError{TenantID: f.tenantID, Reason: "tenant record changed while its roles converged"})
 	}
 	return false, nil
 }
@@ -283,6 +293,8 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 		return nil, err
 	}
 	report, err := s.reconcile(ctx, fenced, tenantID)
+	// The fence's refusal arrives marked not applied and wrapped by the
+	// role store; the caller gets the bare *HostRoleSeederError.
 	var gone *HostRoleSeederError
 	if errors.As(err, &gone) {
 		// The tenant was deleted (or its create undone, or its record

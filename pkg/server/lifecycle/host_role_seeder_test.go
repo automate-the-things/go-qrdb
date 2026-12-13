@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -285,10 +286,16 @@ func TestBuiltInRoleSeeder_TenantDeletedAfterLookupWritesNothing(t *testing.T) {
 	}
 	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme", after: deleteTenant}}
 
+	start := time.Now()
 	report, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
-	var refused *HostRoleSeederError
-	if !errors.As(err, &refused) || refused.Reason != "tenant does not exist" || refused.TenantID != "acme" {
-		t.Fatalf("ReconcileBuiltInRoles = %v (%T), want the tenant answered as not existing", err, err)
+	// The refusal is definite (marked not applied): the role store must not
+	// poll its 5 s reconcile window for an outcome it believes unknown.
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("ReconcileBuiltInRoles took %v, want a definite refusal under 2s", took)
+	}
+	refused, ok := err.(*HostRoleSeederError)
+	if !ok || refused.Reason != "tenant does not exist" || refused.TenantID != "acme" {
+		t.Fatalf("ReconcileBuiltInRoles = %v (%T), want the bare refusal answering the tenant as not existing", err, err)
 	}
 	if report != nil {
 		t.Fatalf("report = %+v, want none for a deleted tenant", report)
@@ -312,7 +319,11 @@ func TestBuiltInRoleSeeder_RecordRemovedAfterLookupWritesNothing(t *testing.T) {
 	}
 	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme", after: undoCreate}}
 
+	start := time.Now()
 	report, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("ReconcileBuiltInRoles took %v, want a definite refusal under 2s", took)
+	}
 	var refused *HostRoleSeederError
 	if !errors.As(err, &refused) || refused.Reason != "tenant does not exist" || refused.TenantID != "acme" {
 		t.Fatalf("ReconcileBuiltInRoles = %v (%T), want the tenant answered as not existing", err, err)
@@ -541,6 +552,9 @@ func TestTenantFencedKVStore_TenantGoneWritesNothing(t *testing.T) {
 			if !errors.As(err, &gone) || gone.TenantID != "acme" || gone.Reason != "tenant does not exist" {
 				t.Fatalf("%s = (%v, %v), want the tenant answered as gone", op.name, applied, err)
 			}
+			if !errors.Is(err, kvstore.ErrNotApplied) {
+				t.Fatalf("%s = %v, want the refusal marked kvstore.ErrNotApplied", op.name, err)
+			}
 			if got, want := err.Error(), "host built-in role seeder: tenant acme: tenant does not exist"; got != want {
 				t.Fatalf("Error() = %q, want %q", got, want)
 			}
@@ -579,6 +593,9 @@ func TestTenantFencedKVStore_RecordGuard(t *testing.T) {
 				var refused *HostRoleSeederError
 				if !errors.As(err, &refused) || refused.TenantID != "acme" || refused.Reason != tc.reason {
 					t.Fatalf("%s = (%v, %v), want refusal %q", op.name, applied, err, tc.reason)
+				}
+				if !errors.Is(err, kvstore.ErrNotApplied) {
+					t.Fatalf("%s = %v, want the refusal marked kvstore.ErrNotApplied", op.name, err)
 				}
 				if applied {
 					t.Fatalf("%s applied", op.name)
