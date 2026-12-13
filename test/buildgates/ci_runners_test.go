@@ -484,6 +484,15 @@ func reservedLabelProblem(workflow, job, label string) string {
 		// one a pull_request satisfies (github.event.ref is '' there, #1642).
 		return "the " + releaseLabel + " label is the release pool's, which no job here runs on; a waiver does not open it"
 	}
+	if strings.EqualFold(label, arm64HostedRunner) {
+		// #2155: the hosted arm64 runner runs ci.yml's arm64 standalone
+		// suite and nothing else; a waiver names a self-hosted category,
+		// which this GitHub-hosted label is not.
+		if workflow == ciFile && job == arm64IntegrationJob {
+			return ""
+		}
+		return "the " + arm64HostedRunner + " label is reserved to " + ciFile + "'s " + arm64IntegrationJob + " job whatever the waiver (#2155)"
+	}
 	// GitHub matches runner labels case-insensitively, so QWEN is qwen (#1642).
 	owner, ok := reviewRunnerLabels[strings.ToLower(label)]
 	if !ok || (workflow == reviewWorkflow && job == owner) {
@@ -909,6 +918,8 @@ func TestRunnerProblems_CanFail(t *testing.T) {
 		"a written -p":                            {hostedFile, "make leg", "go test -p 4 ./...", "GOMAXPROCS or -p count"},
 		"a GOMAXPROCS step env":                   {hostedFile, "      - run: make leg", "      - run: make leg\n        env:\n          GOMAXPROCS: \"8\"", "sets GOMAXPROCS in a step's env"},
 		"the arm64 label on another job":          {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ubuntu-24.04-arm", "carries no `# self-hosted: <category>: <reason>` waiver"},
+		"the arm64 label waived in release.yml":   {"release.yml", "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ubuntu-24.04-arm   # self-hosted: hardware: a fixture reason\n    if: github.event.pull_request.head.repo.full_name == github.repository", "label is reserved to ci.yml's " + arm64IntegrationJob + " job whatever the waiver"},
+		"the arm64 label waived in ci.yml":        {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ubuntu-24.04-arm   # self-hosted: hardware: a fixture reason", "label is reserved to ci.yml's " + arm64IntegrationJob + " job whatever the waiver"},
 		"a self-hosted label in ci.yml":           {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: bigdisk", "carries no `# self-hosted: <category>: <reason>` waiver"},
 		"an expression with a waiver":             {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ${{ 'bigdisk' }}  # self-hosted: oversize: a fixture reason", "not the literal ubuntu-latest nor one self-hosted label"},
 		"a review label in ci.yml":                {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: codex  # self-hosted: hardware: a fixture reason", "label is reserved to code-review.yml's review job"},
