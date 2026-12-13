@@ -115,14 +115,41 @@ export function newHolder(username: string, role: HolderRole = "so"): Holder {
 }
 
 /**
+ * newCsr returns a PEM CSR for username whose private key is thrown away:
+ * for an account a test enrols but never signs in as. The key and the CSR
+ * live in a private temporary directory that is removed once the CSR is
+ * read, whether or not openssl succeeded.
+ */
+export function newCsr(username: string): string {
+  const { privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  const dir = mkdtempSync(join(tmpdir(), `qrdb-csr-${username}-`));
+  try {
+    const keyPath = join(dir, "key.pem");
+    const csrPath = join(dir, "csr.pem");
+    writeFileSync(keyPath, privateKey as string, { mode: 0o600 });
+    execFileSync("openssl", ["req", "-new", "-key", keyPath, "-out", csrPath, "-subj", `/CN=${username}`], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return readFileSync(csrPath, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
  * The admin account POST /v1/tenants onboards with the tenant: onboarding
  * refuses a create without admin_username (pkg/service/tenant_onboarding.go
  * OnboardTenant) and enrols the admin from its CSR. Spread into a create
- * body: `{ id, name, ...tenantAdmin(id) }`.
+ * body: `{ id, name, ...tenantAdmin(id) }`. No test signs in as this admin,
+ * so its key is not kept on disk (newCsr).
  */
 export function tenantAdmin(tenantId: string): { admin_username: string; admin_csr_pem: string } {
-  const admin = newHolder(`${tenantId}-admin`);
-  return { admin_username: admin.username, admin_csr_pem: admin.csrPem };
+  const admin_username = `${tenantId}-admin`;
+  return { admin_username, admin_csr_pem: newCsr(admin_username) };
 }
 
 /**

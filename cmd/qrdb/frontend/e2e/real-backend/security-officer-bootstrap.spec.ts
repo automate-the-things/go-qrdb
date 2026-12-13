@@ -11,8 +11,9 @@
  *     never a share or a share index.
  *   - The holder list shows every enrolled holder; after initialization each
  *     has an envelope pending.
- *   - Initialization (`qrdb init`, go-qrdb#548) is share-free: share_count
- *     and each holder's certificate, never a share.
+ *   - Initialization (POST /v1/ceremony/initialize, the call `qrdb init`
+ *     makes, go-qrdb#548) is share-free: share_count and each holder's
+ *     certificate, never a share, checked on the raw JSON.
  *   - Each holder claims its envelope exactly once (CLI); a second claim fails.
  *   - A claim without a client certificate is 401; with another holder's
  *     certificate it is 403.
@@ -32,8 +33,12 @@ import {
   quorum,
   waitForSealed,
   DEFAULT_SO_PIN,
+  DEFAULT_USER_PIN,
   type Holder,
 } from "./fixtures/officer-bootstrap.ts";
+import { waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { writeFileSync } from "fs";
+import { join } from "path";
 
 function fiveHolders(prefix: string): Holder[] {
   return ["a", "b", "c", "d", "e"].map((s, i) => newHolder(`${prefix}-${s}`, i === 0 ? "so" : "custodian"));
@@ -86,21 +91,55 @@ test.describe("Share-holder bootstrap", () => {
   });
 
   test("initialization is share-free: share_count and each holder's certificate, never a share", async ({
+    request,
     shamirDaemon,
   }) => {
     // The init answer reports the share count and, per holder, only who it
     // is and its certificate (transport.CeremonyInitializeResponse) --
-    // never a share, a share index or an envelope.
-    const { response } = await initSystem(shamirDaemon, { strategy: "shamir", holders: fiveHolders("init"), threshold: 3 });
-    expect(response["share_count"]).toBe(5);
+    // never a share, a share index or an envelope. The fields are checked
+    // on the raw JSON POST /v1/ceremony/initialize answers, not on what
+    // the CLI prints, so a field the CLI would drop still fails here
+    // (#2331). Only field names reach an assertion: the answer carries the
+    // generated admin key, and no failure message may quote a value.
+    const holders = fiveHolders("init");
+    const resp = await request.post(`${shamirDaemon.adminUrl}/v1/ceremony/initialize`, {
+      data: {
+        so_pin: DEFAULT_SO_PIN,
+        user_pin: DEFAULT_USER_PIN,
+        threshold: 3,
+        officers: holders.map((h) => ({ username: h.username, role: h.role, csr_pem: h.csrPem })),
+        admin_generate: true,
+      },
+    });
+    expect(resp.status(), "POST /v1/ceremony/initialize status").toBe(200);
+    const raw: unknown = JSON.parse(await resp.text());
+    expect(typeof raw === "object" && raw !== null && !Array.isArray(raw), "answer is a JSON object").toBe(true);
+    const body = raw as Record<string, unknown>;
+    // Init swaps the sealed-window listener for the full server; the
+    // fixture's teardown expects the admin identity where initSystem
+    // leaves it.
+    writeFileSync(join(shamirDaemon.dataDir, "admin-cert.pem"), String(body["admin_cert_pem"] ?? ""), { mode: 0o600 });
+    writeFileSync(join(shamirDaemon.dataDir, "admin-key.pem"), Buffer.from(String(body["admin_key_pem"] ?? ""), "base64"), {
+      mode: 0o600,
+    });
+    await waitForHealthExported(shamirDaemon.adminUrl, 60_000);
+
+    const topKeys = Object.keys(body);
+    expect(body["share_count"], "share_count").toBe(5);
     for (const field of ["share", "shares", "share_bytes", "share_index", "envelope", "envelopes"]) {
-      expect(response[field]).toBeUndefined();
+      expect(topKeys, `top-level field ${field}`).not.toContain(field);
     }
-    const issued = response["holders"] as Record<string, unknown>[];
-    expect(issued).toHaveLength(5);
-    for (const h of issued) {
-      expect(Object.keys(h).sort()).toEqual(["cert_pem", "role", "username"]);
+    const issued = body["holders"];
+    expect(Array.isArray(issued), "holders is an array").toBe(true);
+    const list = issued as unknown[];
+    expect(list.length, "holder count").toBe(5);
+    for (const [i, h] of list.entries()) {
+      expect(typeof h === "object" && h !== null && !Array.isArray(h), `holder ${i} is an object`).toBe(true);
+      expect(Object.keys(h as object).sort(), `holder ${i} fields`).toEqual(["cert_pem", "role", "username"]);
     }
+    expect(list.map((h) => (h as Record<string, unknown>)["username"]).sort(), "holder usernames").toEqual(
+      holders.map((h) => h.username).sort(),
+    );
   });
 
   test("each holder claims exactly once; a second claim fails", async ({ request, shamirDaemon }) => {

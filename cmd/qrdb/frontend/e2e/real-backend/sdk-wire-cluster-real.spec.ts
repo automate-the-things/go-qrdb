@@ -94,7 +94,16 @@ function useCluster(seal: ClusterSealMode): {
   return { cluster: () => cluster!, client: () => client! };
 }
 
+/**
+ * Per-test timeout of the tests that create raft databases: createRaft may
+ * poll for up to 60s while the fresh cluster activates shard IDs, so the
+ * default 30s would end the test first (#2331). 120s leaves room for the
+ * poll and the round-trip calls after it.
+ */
+const RAFT_TEST_TIMEOUT = 120_000;
+
 test.describe("SDK database cluster fields (3-node cluster)", () => {
+  test.describe.configure({ timeout: RAFT_TEST_TIMEOUT });
   const ctx = useCluster("none");
 
   test("create raft, replicas and dedicatedWal round-trip", async () => {
