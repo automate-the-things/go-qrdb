@@ -39,7 +39,7 @@ func newOwnedNode(t *testing.T, ns string) *ownedNode {
 // part is the node's shared store part of tenant t1; its import reloads the
 // engine's revision counter and lessor, as a running node's does.
 func (n *ownedNode) part() sharedStorePart {
-	w := systemWatermark(nil)
+	w := systemWatermark(nil, nil)
 	w.Reload = func() error {
 		if err := n.host.ReloadRevision(); err != nil {
 			return err
