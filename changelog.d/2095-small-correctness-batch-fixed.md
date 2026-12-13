@@ -17,8 +17,10 @@ Fixed:
 - **The chain audit log recovers from a failed fsync and no longer stalls
   writes on idempotent emits (#1972).** After an fsync fails, the next write
   reopens the file, rewrites the bytes since the last durable sync and syncs
-  them before appending, failing closed if it cannot; it refuses to truncate
-  bytes another writer appended after the failed sync. A rotation whose anchor
-  is written short or fails to sync stops before the rename, with or without
-  per-write sync. `EmitOnce` scans the
-  rotation archives without the writer's lock.
+  them before appending, failing closed if it cannot. A trail now has one
+  writer: a second `NewFileLogger` on a path another logger holds open, in this
+  process or another, fails with `ErrTrailInUse` until the first is closed
+  (an exclusive lock on a `<file>.lock` sidecar). A record written short is cut
+  off before the next one is appended. A rotation whose anchor is written short
+  or fails to sync stops before the rename, with or without per-write sync.
+  `EmitOnce` scans the rotation archives without the writer's lock.

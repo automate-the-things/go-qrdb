@@ -34,6 +34,24 @@ func lockFile(f *os.File) error {
 	}
 }
 
+// tryLockFile takes flock(2) LOCK_EX|LOCK_NB on f. It reports false, with a
+// nil error, when another open file description holds the lock.
+func tryLockFile(f *os.File) (bool, error) {
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		switch err {
+		case nil:
+			return true, nil
+		case unix.EWOULDBLOCK:
+			return false, nil
+		case unix.EINTR:
+			continue
+		default:
+			return false, err
+		}
+	}
+}
+
 // unlockFile releases the flock(2) lock on f.
 func unlockFile(f *os.File) error {
 	for {

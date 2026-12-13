@@ -137,57 +137,98 @@ func TestChainFileLogger_AnchorFsyncFailure_PoisonsAndRecovers(t *testing.T) {
 	}
 }
 
-// TestChainFileLogger_FsyncRecovery_RefusesAnotherWritersSyncedBytes: a
-// second logger on the same path appends and syncs after the first one's
-// fsync failed. The first logger's recovery would truncate to its own durable
-// offset and destroy the second's record, so it refuses and stays poisoned.
-func TestChainFileLogger_FsyncRecovery_RefusesAnotherWritersSyncedBytes(t *testing.T) {
-	h := newPoisonHarness(t, func(n int) bool { return n == 1 })
+// TestChainFileLogger_SingleWriter_SecondOpenRefusedUntilClose: the logger
+// is its trail's only writer. A second logger on the same path is refused
+// with ErrTrailInUse while the first is live -- recovery truncates past the
+// synced offset, which is only safe when no other writer can have appended
+// there (go-qrdb#1972) -- and opens normally once the first is closed.
+func TestChainFileLogger_SingleWriter_SecondOpenRefusedUntilClose(t *testing.T) {
+	h := newPoisonHarness(t, func(int) bool { return false })
 	ctx := context.Background()
-	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "during"}); err == nil {
-		t.Fatal("the failed fsync must be reported")
-	}
 
 	other, err := NewFileLogger(h.path)
-	if err != nil {
-		t.Fatalf("second logger: %v", err)
+	if !errors.Is(err, ErrTrailInUse) {
+		if other != nil {
+			_ = other.Close()
+		}
+		t.Fatalf("second NewFileLogger on a live trail = %v; want ErrTrailInUse", err)
 	}
-	t.Cleanup(func() { _ = other.Close() })
-	if err := other.Emit(ctx, AuditEvent{Actor: "b", Action: "other-writer"}); err != nil {
-		t.Fatalf("second logger emit: %v", err)
+	var fe *FileError
+	if !errors.As(err, &fe) || fe.Path != h.path {
+		t.Fatalf("refusal = %v; want a *FileError naming %s", err, h.path)
+	}
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "still-writing"}); err != nil {
+		t.Fatalf("the first logger must keep writing after a refused second open: %v", err)
 	}
 
-	var we *WriteError
-	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "after"}); !errors.As(err, &we) {
-		t.Fatalf("emit over another writer's bytes = %v; want a *WriteError", err)
+	if err := h.l.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
-	data, err := os.ReadFile(h.path)
+	reopened, err := NewFileLogger(h.path)
 	if err != nil {
-		t.Fatalf("read back: %v", err)
+		t.Fatalf("reopen after Close: %v", err)
 	}
-	if !strings.Contains(string(data), `"other-writer"`) {
-		t.Fatalf("recovery destroyed the second writer's synced record: %q", data)
+	t.Cleanup(func() { _ = reopened.Close() })
+	if err := reopened.Emit(ctx, AuditEvent{Actor: "b", Action: "after-reopen"}); err != nil {
+		t.Fatalf("emit after reopen: %v", err)
 	}
-	if !h.l.poisoned {
-		t.Fatal("a refused recovery must leave the logger poisoned")
+	if err := reopened.VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain across the reopen: %v", err)
 	}
 }
 
-// TestChainFileLogger_FsyncRecovery_RefusesAChangedTail: the bytes past the
-// durable offset are as long as the ones this logger wrote but are not them.
-// They are not this logger's to truncate, so recovery refuses.
-func TestChainFileLogger_FsyncRecovery_RefusesAChangedTail(t *testing.T) {
+// TestChainFileLogger_FsyncRecovery_LostPagesAtUnchangedLengthAreRewritten:
+// a failed fsync may drop pages and leave zeros at the file's old length.
+// The sole writer truncates to the synced offset and rewrites what it holds,
+// rather than refusing forever (go-qrdb#1972).
+func TestChainFileLogger_FsyncRecovery_LostPagesAtUnchangedLengthAreRewritten(t *testing.T) {
 	h := newPoisonHarness(t, func(n int) bool { return n == 1 })
 	ctx := context.Background()
 	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "during"}); err == nil {
 		t.Fatal("the failed fsync must be reported")
 	}
+	// The failed fsync dropped a page: the file keeps its length, but part
+	// of the unsynced record reads back as zeros.
 	f, err := os.OpenFile(h.path, os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if _, err := f.WriteAt([]byte("X"), h.l.durableSize); err != nil {
-		t.Fatalf("overwrite: %v", err)
+	if _, err := f.WriteAt(make([]byte, 8), h.l.durableSize+2); err != nil {
+		t.Fatalf("zero a page: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "after"}); err != nil {
+		t.Fatalf("emit after a lost page: %v", err)
+	}
+	if h.l.poisoned {
+		t.Fatal("a recovery that rewrote the lost page must clear the poison")
+	}
+	for _, action := range []string{"before", "during", "after"} {
+		assertEventReadsBack(t, h.l, action)
+	}
+	if err := h.l.VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+// TestChainFileLogger_FsyncRecovery_RefusesALongerTail: bytes past the synced
+// offset beyond everything the logger wrote since are not its own; recovery
+// refuses to truncate them and stays poisoned.
+func TestChainFileLogger_FsyncRecovery_RefusesALongerTail(t *testing.T) {
+	h := newPoisonHarness(t, func(n int) bool { return n == 1 })
+	ctx := context.Background()
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "during"}); err == nil {
+		t.Fatal("the failed fsync must be reported")
+	}
+	f, err := os.OpenFile(h.path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := f.Write([]byte(`{"action":"foreign"}` + "\n")); err != nil {
+		t.Fatalf("append: %v", err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -195,7 +236,14 @@ func TestChainFileLogger_FsyncRecovery_RefusesAChangedTail(t *testing.T) {
 
 	var we *WriteError
 	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "after"}); !errors.As(err, &we) {
-		t.Fatalf("emit over a changed tail = %v; want a *WriteError", err)
+		t.Fatalf("emit over a longer tail = %v; want a *WriteError", err)
+	}
+	data, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if !strings.Contains(string(data), `"foreign"`) {
+		t.Fatalf("recovery truncated bytes it did not write: %q", data)
 	}
 	if !h.l.poisoned {
 		t.Fatal("a refused recovery must leave the logger poisoned")
@@ -392,4 +440,128 @@ func TestChainFileLogger_NoSyncPerWrite_PreRotationSyncFailureReopens(t *testing
 		t.Fatalf("files = %d, want %d", got, files)
 	}
 	assertEventReadsBack(t, l, "during")
+}
+
+
+// TestChainFileLogger_ShortAppend_IsCutBeforeTheNextRecord: a short event
+// write leaves a line prefix with no newline. It is not a record and not an
+// unsynced byte: the next Emit cuts it off before appending, and a recovery
+// from a later failed fsync does not replay it into the record after it.
+func TestChainFileLogger_ShortAppend_IsCutBeforeTheNextRecord(t *testing.T) {
+	h := newPoisonHarness(t, func(n int) bool { return n == 1 })
+	ctx := context.Background()
+	write := h.l.writeFunc
+	h.l.writeFunc = func(p []byte) (int, error) {
+		h.l.writeFunc = write
+		return h.l.f.Write(p[:len(p)/2])
+	}
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "torn"}); err == nil {
+		t.Fatal("a short append must be reported")
+	}
+	if len(h.l.unsynced) != 0 {
+		t.Fatalf("the torn prefix was kept as %d unsynced bytes", len(h.l.unsynced))
+	}
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "during"}); err == nil {
+		t.Fatal("the failed fsync must be reported")
+	}
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "after"}); err != nil {
+		t.Fatalf("emit after the recovery: %v", err)
+	}
+	for _, action := range []string{"before", "during", "after"} {
+		assertEventReadsBack(t, h.l, action)
+	}
+	page, err := h.l.Query(ctx, Filter{Action: "torn"})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(page.Events) != 0 {
+		t.Fatal("the torn record must not read back")
+	}
+	if err := h.l.VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+// TestChainFileLogger_ShortAppend_CutFailureRefusesTheNextRecord: when the
+// torn prefix cannot be cut, the next record is refused rather than joined
+// onto it.
+func TestChainFileLogger_ShortAppend_CutFailureRefusesTheNextRecord(t *testing.T) {
+	h := newPoisonHarness(t, func(int) bool { return false })
+	ctx := context.Background()
+	write := h.l.writeFunc
+	h.l.writeFunc = func(p []byte) (int, error) {
+		h.l.writeFunc = write
+		n, _ := h.l.f.Write(p[:len(p)/2])
+		return n, errors.New("no space left on device")
+	}
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "torn"}); err == nil {
+		t.Fatal("a short append must be reported")
+	}
+	live := h.l.f
+	ro, err := os.Open(h.path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	h.l.f = ro // Truncate on a read-only descriptor fails
+	var we *WriteError
+	err = h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "refused"})
+	h.l.f = live
+	_ = ro.Close()
+	if !errors.As(err, &we) {
+		t.Fatalf("emit over an uncut torn prefix = %v; want a *WriteError", err)
+	}
+	if err := h.l.Emit(ctx, AuditEvent{Actor: "a", Action: "after"}); err != nil {
+		t.Fatalf("emit once the cut succeeds: %v", err)
+	}
+	assertEventReadsBack(t, h.l, "after")
+	if err := h.l.VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+}
+
+// TestChainFileLogger_NoSyncPerWrite_EmptyReopenResumesFromTheDurableDigest:
+// after a successful rotation, a failed pre-rotation fsync that lost every
+// append to the new active file reopens it empty. The next record links to
+// the digest at the last good sync -- the archive's handoff -- not to the
+// lost appends', so the set verifies across the rotation.
+func TestChainFileLogger_NoSyncPerWrite_EmptyReopenResumesFromTheDurableDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.ndjson")
+	l, err := NewFileLogger(path, WithSyncPerWrite(false))
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	ctx := context.Background()
+	emit := func(action string) {
+		t.Helper()
+		if err := l.Emit(ctx, AuditEvent{Actor: "a", Action: action}); err != nil {
+			t.Fatalf("emit %s: %v", action, err)
+		}
+	}
+	emit("first")
+	l.maxBytes = 1
+	emit("rotated") // a real, successful rotation
+	l.maxBytes = 1 << 20
+	emit("lost")
+	if got := countFiles(t, filepath.Dir(path)); got < 3 {
+		t.Fatalf("files = %d; the test needs an archive, the active file and the lock", got)
+	}
+
+	l.syncFunc = func() error {
+		l.syncFunc = nil
+		if err := os.Truncate(path, 0); err != nil {
+			t.Errorf("truncate: %v", err)
+		}
+		return errors.New("input/output error")
+	}
+	l.maxBytes = 1
+	emit("after")
+
+	assertEventReadsBack(t, l, "after")
+	if err := l.VerifyChain(ctx); err != nil {
+		t.Fatalf("VerifyChain: %v", err)
+	}
+	if _, err := l.VerifyChainSet(ctx); err != nil {
+		t.Fatalf("VerifyChainSet across the rotation: %v", err)
+	}
 }

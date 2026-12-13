@@ -132,6 +132,64 @@ func TestLock_AfterCloseIsTypedError(t *testing.T) {
 	}
 }
 
+
+func TestTryLock_RefusedWhileAnotherHolds_GrantedAfterUnlock(t *testing.T) {
+	first, path := openTemp(t)
+	second, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open second: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+
+	if ok, err := first.TryLock(); !ok || err != nil {
+		t.Fatalf("first TryLock = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := second.TryLock(); ok || err != nil {
+		t.Fatalf("second TryLock while first holds = %v, %v; want false, nil", ok, err)
+	}
+	if err := first.Unlock(); err != nil {
+		t.Fatalf("Unlock: %v", err)
+	}
+	if ok, err := second.TryLock(); !ok || err != nil {
+		t.Fatalf("second TryLock after Unlock = %v, %v; want true, nil", ok, err)
+	}
+}
+
+func TestTryLock_AfterCloseIsTypedError(t *testing.T) {
+	l, path := openTemp(t)
+	if err := l.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	ok, err := l.TryLock()
+	var fe *Error
+	if ok || !errors.As(err, &fe) || fe.Op != "lock" || fe.Path != path || fe.Unwrap() == nil {
+		t.Fatalf("TryLock after Close = %v, %v; want false and *Error with Op lock", ok, err)
+	}
+}
+
+
+func TestFromFile_LocksTheAdoptedFile(t *testing.T) {
+	held, path := openTemp(t)
+	if ok, err := held.TryLock(); !ok || err != nil {
+		t.Fatalf("TryLock = %v, %v; want true, nil", ok, err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	adopted := FromFile(f)
+	t.Cleanup(func() { _ = adopted.Close() })
+	if ok, err := adopted.TryLock(); ok || err != nil {
+		t.Fatalf("adopted TryLock while held = %v, %v; want false, nil", ok, err)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if ok, err := adopted.TryLock(); !ok || err != nil {
+		t.Fatalf("adopted TryLock after Close = %v, %v; want true, nil", ok, err)
+	}
+}
+
 func TestUnlock_AfterCloseIsTypedError(t *testing.T) {
 	l, path := openTemp(t)
 	if err := l.Close(); err != nil {
