@@ -1020,10 +1020,24 @@ func shardPrefixes(src StandaloneUnitSource) [][]byte {
 	if len(src.Unit.Databases) == 0 {
 		return out
 	}
+	// The selected databases' drop-fence markers sit in the shard that
+	// holds their data (see selected); each key ends in its namespace's
+	// separator, so as a prefix it selects that marker alone.
+	out = append(out, fenceMarkerKeys(src)...)
 	if lo, ok := src.Shard.(StandaloneShardLeaseOwners); !ok || !lo.RenamesLeaseOwners() {
 		return out
 	}
 	return append(out, ownerPrefixes(src)...)
+}
+
+// fenceMarkerKeys returns the drop-fence marker key (DropFenceKey) of each
+// database src's selection names.
+func fenceMarkerKeys(src StandaloneUnitSource) [][]byte {
+	out := make([][]byte, 0, len(src.Unit.Databases))
+	for _, db := range src.Unit.Databases {
+		out = append(out, []byte(DropFenceKey(src.Unit.TenantID, db)))
+	}
+	return out
 }
 
 // LeaseOwnerKey returns the logical key of the ownership record of lease
@@ -1474,6 +1488,16 @@ func selected(src StandaloneUnitSource, withKeys bool) (scan [][]byte, keep func
 			for _, k := range src.DatabaseKeys(db) {
 				exact[string(k)] = true
 			}
+		}
+	}
+	if withKeys {
+		// A database's drop-fence marker names the incarnation its guarded
+		// writes compare against: it travels with the database, or the
+		// restored database reads but refuses every guarded write. Like
+		// the catalog record it does not decide emptiness: a dropped
+		// name's tombstone leaves no data behind.
+		for _, k := range fenceMarkerKeys(src) {
+			exact[string(k)] = true
 		}
 	}
 	selects := func(key []byte) bool { return exact[string(key)] || hasAnyKeyPrefix(key, prefixes) }
