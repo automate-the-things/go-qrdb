@@ -20,6 +20,7 @@ import {
   injectError,
   clearError,
   holdCall,
+  heldCallCount,
   releaseCall,
 } from "./fixtures/wails-mock.ts";
 import { webTest } from "./fixtures/web-mode-mock.ts";
@@ -57,16 +58,11 @@ async function seedUser(page: Page, username: string, tenant: string = "default"
       const go = w.go as {
         main: {
           UserBinding: {
-            Create: (req: {
-              username: string;
-              tenant_id?: string;
-            }) => Promise<{ id: string }>;
+            Create: (req: { username: string; tenant_id?: string }) => Promise<{ id: string }>;
           };
         };
       };
-      return go.main.UserBinding.Create({ username: u, tenant_id: t }).then(
-        (r) => r.id,
-      );
+      return go.main.UserBinding.Create({ username: u, tenant_id: t }).then((r) => r.id);
     },
     { u: username, t: tenant },
   );
@@ -448,6 +444,76 @@ test.describe("Admin - User Management", () => {
       await expect(page.getByText("No users found.")).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
+    });
+
+    /** Opens another user's sheet through the URL, as a deep link does. */
+    async function switchSheet(page: Page, id: string): Promise<void> {
+      await page.evaluate((uid: string) => {
+        window.location.hash = `#/access/users?sheet=user-${uid}`;
+      }, id);
+      await expect(page).toHaveURL(new RegExp(`sheet=user-${id}`));
+    }
+
+    test("a save that answers after another user opened keeps that sheet open", async ({
+      page,
+    }) => {
+      await navigateToUsers(page);
+      await seedUser(page, "save-first");
+      const secondId = await seedUser(page, "save-second");
+      await openUser(page, "save-first");
+      await page.getByPlaceholder("Enter username").fill("save-renamed");
+
+      await holdCall(page, "UserBinding.Update");
+      await page.getByTestId("user-save").click();
+      await expect.poll(() => heldCallCount(page, "UserBinding.Update")).toBe(1);
+
+      // The second user opens and is edited before the first save answers.
+      await switchSheet(page, secondId);
+      const username = page.getByPlaceholder("Enter username");
+      await expect(username).toHaveValue("save-second");
+      await page.getByPlaceholder("Optional display name").fill("Second, unsaved");
+      expect(await releaseCall(page, "UserBinding.Update")).toBe(1);
+
+      // The list refreshes with the first save; the second sheet stays open
+      // with its edits.
+      await expect(
+        page.getByTestId("users-table-row").filter({ hasText: "save-renamed" }),
+      ).toHaveCount(1, {
+        timeout: LOAD_TIMEOUT,
+      });
+      await expect(page).toHaveURL(new RegExp(`sheet=user-${secondId}`));
+      await expect(page.getByTestId("user-sheet")).toBeVisible();
+      await expect(username).toHaveValue("save-second");
+      await expect(page.getByPlaceholder("Optional display name")).toHaveValue("Second, unsaved");
+    });
+
+    test("a delete that answers after another user opened keeps that sheet open", async ({
+      page,
+    }) => {
+      await navigateToUsers(page);
+      await seedUser(page, "gone-first");
+      const secondId = await seedUser(page, "kept-second");
+      await openUser(page, "gone-first");
+
+      await holdCall(page, "UserBinding.Delete");
+      const del = page.getByTestId("user-delete");
+      await del.click();
+      await del.click();
+      await expect.poll(() => heldCallCount(page, "UserBinding.Delete")).toBe(1);
+
+      await switchSheet(page, secondId);
+      await expect(page.getByPlaceholder("Enter username")).toHaveValue("kept-second");
+      await page.getByPlaceholder("Optional display name").fill("Kept, unsaved");
+      expect(await releaseCall(page, "UserBinding.Delete")).toBe(1);
+
+      await expect(
+        page.getByTestId("users-table-row").filter({ hasText: "gone-first" }),
+      ).toHaveCount(0, {
+        timeout: LOAD_TIMEOUT,
+      });
+      await expect(page).toHaveURL(new RegExp(`sheet=user-${secondId}`));
+      await expect(page.getByTestId("user-sheet")).toBeVisible();
+      await expect(page.getByPlaceholder("Optional display name")).toHaveValue("Kept, unsaved");
     });
 
     test("adds a certificate binding", async ({ page }) => {

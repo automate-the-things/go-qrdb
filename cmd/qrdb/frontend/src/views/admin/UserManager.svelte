@@ -209,8 +209,13 @@
   }
 
   /** The user sheet created, saved or deleted its user. */
-  function sheetDone(): void {
-    closeSheet();
+  /**
+   * A sheet's save or delete finished. It closes the sheet it started from
+   * only while that sheet is still open: another user's sheet opened in the
+   * meantime keeps its edits. The list refreshes either way.
+   */
+  function sheetDone(startedOn: string): void {
+    if ((routerStore.sheet ?? "") === startedOn) closeSheet();
     void fetchUsers();
   }
 

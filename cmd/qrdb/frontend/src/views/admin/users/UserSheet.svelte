@@ -13,6 +13,7 @@
   import { showToast } from "$stores/toast.svelte.ts";
   import TenantSelect from "../../../components/admin/TenantSelect.svelte";
   import { Button, Field, Sheet, Skeleton, TextInput } from "../../../components/ui/index.ts";
+  import { routerStore } from "../../../lib/router/index.ts";
   import { defaultTenantId, errorText } from "../tenantDefault.ts";
   import UserCertBindingsSection from "./UserCertBindingsSection.svelte";
   import UserLifecycleSection from "./UserLifecycleSection.svelte";
@@ -29,8 +30,12 @@
     /** The user to edit; null creates one. */
     userId: string | null;
     onclose: () => void;
-    /** The user was created, saved or deleted: the sheet's work is done. */
-    onsaved: () => void;
+    /**
+     * The user was created, saved or deleted: the sheet's work is done.
+     * `sheetId` is the sheet this instance was opened on, so a save that
+     * answers after another sheet opened does not close that one.
+     */
+    onsaved: (sheetId: string) => void;
     /** The user changed and the sheet stays open (lifecycle, roles, bindings). */
     onchanged: () => void;
   } = $props();
@@ -47,6 +52,10 @@
   let saving = $state(false);
   let deleting = $state(false);
   let confirmDelete = $state(false);
+
+  // The sheet this instance belongs to, read once: a later sheet replaces
+  // the instance, and a save or delete it started still names this one.
+  const openedOn = routerStore.sheet ?? "";
 
   let isCreate = $derived(userId === null);
   let locked = $derived(existingUser?.system === true);
@@ -112,7 +121,7 @@
         });
         showToast("success", `User "${username}" updated`);
       }
-      onsaved();
+      onsaved(openedOn);
     } catch (err: unknown) {
       showToast("error", errorText(err, "Failed to save user"));
     } finally {
@@ -131,7 +140,7 @@
       deleting = true;
       await client.users.delete(userId);
       showToast("success", `User "${username}" deleted`);
-      onsaved();
+      onsaved(openedOn);
     } catch (err: unknown) {
       showToast("error", errorText(err, "Failed to delete user"));
     } finally {
