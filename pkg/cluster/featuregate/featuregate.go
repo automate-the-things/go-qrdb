@@ -2715,12 +2715,6 @@ func (g *Gate) withdrawRelease(ctx context.Context, kv ActivationKV, key string)
 	return nil
 }
 
-// sourcedEvent is an advertisement event tagged with the store it came from.
-type sourcedEvent struct {
-	source int
-	event  cluster.MemberEvent
-}
-
 // Start runs the startup check, seeds the advertisement view from every
 // store in adverts -- the feature advertisements, and the member
 // registrations when dynamic membership keeps them -- and starts the
@@ -2765,15 +2759,17 @@ func (g *Gate) Start(ctx context.Context, kv ActivationKV, adverts ...cluster.Me
 	g.activate(ctx, kv)
 	g.stores.Store(&admissionStores{kv: kv, adverts: slices.Clone(adverts)})
 
-	events := make(chan sourcedEvent, 64)
+	// changed wakes the run loop after a follower folded an event into
+	// the view; one pending wake covers any number of events.
+	changed := make(chan struct{}, 1)
 	g.started = true
 	g.cancel = cancel
 	for i, store := range adverts {
 		g.wg.Add(1)
-		go g.follow(runCtx, i, store, watches[i], events)
+		go g.follow(runCtx, i, store, watches[i], changed)
 	}
 	g.wg.Add(1)
-	go g.run(runCtx, kv, adverts, events)
+	go g.run(runCtx, kv, adverts, changed)
 	return nil
 }
 
@@ -2830,12 +2826,12 @@ func (g *Gate) Close() error {
 	return nil
 }
 
-// follow forwards one store's advertisement events, re-subscribing on the
+// follow applies one store's advertisement events, re-subscribing on the
 // refresh interval when its watch is unavailable or ends.
-func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipStore, ch <-chan cluster.MemberEvent, out chan<- sourcedEvent) {
+func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipStore, ch <-chan cluster.MemberEvent, changed chan<- struct{}) {
 	defer g.wg.Done()
 	for {
-		if ch != nil && !g.forward(ctx, source, ch, out) {
+		if ch != nil && !g.forward(ctx, source, ch, changed) {
 			return
 		}
 		select {
@@ -2851,9 +2847,16 @@ func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipS
 	}
 }
 
-// forward relays ch until it closes (true: re-subscribe) or ctx ends
-// (false). It does not rely on the store closing ch when ctx ends.
-func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.MemberEvent, out chan<- sourcedEvent) bool {
+// forward folds each event of ch into the view as it arrives and wakes the
+// run loop, until ch closes (true: re-subscribe) or ctx ends (false). It
+// does not rely on the store closing ch when ctx ends.
+//
+// The event is applied here, not in the run loop: an activation round there
+// waits on linearizable reads and proposals that can take many seconds, and a
+// node's withdrawal must reach the view -- and the log -- at once rather than
+// after that round. The wake never blocks; one pending wake covers every
+// event folded in before the loop takes it.
+func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.MemberEvent, changed chan<- struct{}) bool {
 	for {
 		select {
 		case <-ctx.Done():
@@ -2862,20 +2865,21 @@ func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.Member
 			if !ok {
 				return true
 			}
+			g.apply(source, ev)
 			select {
-			case out <- sourcedEvent{source: source, event: ev}:
-			case <-ctx.Done():
-				return false
+			case changed <- struct{}{}:
+			default:
 			}
 		}
 	}
 }
 
-// run applies advertisement events and refreshes on a timer. Each pass first
+// run re-evaluates the gate whenever a follower changed the view and on a
+// timer, which also refreshes the view from the stores. Each pass first
 // adopts the activations this replica has applied (adoptApplied): the
 // linearizable reads after it wait on a leader, and can take many seconds on
 // a slow disk or across a leader change, while the local read does not.
-func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.MembershipStore, events <-chan sourcedEvent) {
+func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.MembershipStore, changed <-chan struct{}) {
 	defer g.wg.Done()
 	ticker := time.NewTicker(g.refresh)
 	defer ticker.Stop()
@@ -2883,8 +2887,7 @@ func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.Membe
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-events:
-			g.apply(ev.source, ev.event)
+		case <-changed:
 			g.adoptApplied(ctx, kv)
 			g.activate(ctx, kv)
 		case <-ticker.C:

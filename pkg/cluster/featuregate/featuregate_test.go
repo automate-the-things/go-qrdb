@@ -406,6 +406,85 @@ func TestGate_RolledBackNodeStopsCountingWhenItsLeaseExpires(t *testing.T) {
 		"the dedicated shard kept requiring the feature after a member's advertisement lapsed")
 }
 
+// stallingKV is a memKV whose linearizable list of the decisions blocks,
+// once armed, until released or its caller's context ends: an activation
+// round waiting on a leader that is slow to answer.
+type stallingKV struct {
+	*memKV
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newStallingKV() *stallingKV {
+	return &stallingKV{memKV: newMemKV(), entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (k *stallingKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	if prefix == DecisionPrefix && k.armed.Load() {
+		k.once.Do(func() { close(k.entered) })
+		select {
+		case <-k.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return k.memKV.ListAll(ctx, prefix)
+}
+
+// TestGate_WithdrawalIsAppliedWhileAnActivationRoundWaits pins that a
+// node's withdrawn advertisement reaches the view, and the log, while the
+// gate's activation round is still waiting on the system shard: a graceful
+// stop must be seen by the peers at once, not after a round whose reads can
+// take many seconds (TestCluster_GracefulShutdownWithdrawsTheAdvertisement).
+func TestGate_WithdrawalIsAppliedWhileAnActivationRoundWaits(t *testing.T) {
+	store, kv := newLeaseStore(), newStallingKV()
+	store.advertise(t, 2, "n2:7000", SupportedNames()...)
+	store.advertise(t, 3, "n3:7000", SupportedNames()...)
+	var buf syncBuffer
+	g, err := New(Config{Self: Self{ReplicaID: 1}, SystemShardID: systemShard, Members: threeNodes(),
+		RefreshInterval: time.Hour, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	require.NoError(t, err)
+	require.NoError(t, g.Start(context.Background(), kv, store))
+	t.Cleanup(func() {
+		close(kv.release)
+		_ = g.Close()
+	})
+
+	kv.armed.Store(true)
+	store.advertise(t, 2, "n2:7001", SupportedNames()...) // wakes the run loop into a round
+	select {
+	case <-kv.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the advertisement event never started an activation round")
+	}
+
+	store.expire(3)
+	const withdrawn = `msg="feature gate: node withdrew its advertisement" node_id=3`
+	eventually(t, func() bool { return strings.Contains(buf.String(), withdrawn) },
+		"node 3's withdrawal waited for the stalled activation round")
+}
+
+// syncBuffer is a bytes.Buffer safe for a logger writing from the gate's
+// goroutines while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // A binary refuses to start under a cluster that activated a feature it
 // does not implement.
 func TestGate_RefusesToStartUnderAnUnknownActivatedFeature(t *testing.T) {
