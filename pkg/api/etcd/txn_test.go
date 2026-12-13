@@ -596,11 +596,22 @@ func TestTxn_DeleteRangeIsOneExtendedTransaction(t *testing.T) {
 	if d := absent.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 0 {
 		t.Fatalf("delete of an absent key = %+v, want Deleted 0", d)
 	}
-	if txn := rec.lastTxn(t); len(txn.SuccessOps) != 1 || string(txn.SuccessOps[0].RangeEnd) != "b/1\x00" {
-		t.Fatalf("single-key delete proposed %+v, want the range [b/1, b/1\\x00)", txn.SuccessOps)
+	// A single-key delete is the key itself with prev_kv, in the extended
+	// format: counted, and priced by the quota wrapper's get of its key.
+	if txn := rec.lastTxn(t); txn.Flags&protocol.CmdFlagTxnExtended == 0 || len(txn.SuccessOps) != 1 ||
+		string(txn.SuccessOps[0].Key) != "b/1" || len(txn.SuccessOps[0].RangeEnd) != 0 || txn.SuccessOps[0].Flags&protocol.OpFlagPrevKV == 0 {
+		t.Fatalf("single-key delete proposed %+v (flags %#x), want an extended delete of b/1 alone with prev_kv", txn.SuccessOps, txn.Flags)
 	}
 	if after := s.get(t, "a").Header.Revision; absent.Header.Revision != before || after != before {
 		t.Fatalf("delete of an absent key wrote revision %d (store %d -> %d), want no write", absent.Header.Revision, before, after)
+	}
+	present := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		deleteOp(&pb.DeleteRangeRequest{Key: []byte("a")})}})
+	if d := present.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 1 || len(d.PrevKvs) != 0 {
+		t.Fatalf("delete of a present key = %+v, want Deleted 1 without prev_kvs", d)
+	}
+	if got := s.get(t, "a"); len(got.Kvs) != 0 {
+		t.Fatal("a survived its single-key delete")
 	}
 }
 
