@@ -31,12 +31,14 @@ import (
 )
 
 // engineHost proposes every command to a real MVCC engine as the next
-// applied entry. Its cluster features are active unless inactive is set.
+// applied entry. Its cluster features are active unless inactive is set or
+// off names them.
 type engineHost struct {
 	service.Host
 	eng       *engine.MVCCEngine
 	index     uint64
 	inactive  bool
+	off       map[feature.Feature]bool
 	proposals int
 }
 
@@ -54,7 +56,9 @@ func (h *engineHost) ProposeWithMode(ctx context.Context, shardID uint64, cmd []
 	return h.SyncPropose(ctx, shardID, cmd)
 }
 
-func (h *engineHost) FeatureEnabled(uint64, feature.Feature) bool { return !h.inactive }
+func (h *engineHost) FeatureEnabled(_ uint64, f feature.Feature) bool {
+	return !h.inactive && !h.off[f]
+}
 
 func newEngineTxn(t *testing.T) (service.TransactionServicer, *engineHost) {
 	t.Helper()

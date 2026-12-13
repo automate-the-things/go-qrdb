@@ -2197,8 +2197,8 @@ func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protoc
 
 // visibleRange reads [key, end) at rev without the reserved and forged keys
 // no caller may see.
-func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte) ([]*service.KeyValue, error) {
-	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end)
+func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, error) {
+	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2216,7 +2216,7 @@ func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte
 // the keys live at cur, as changed by the entry's earlier steps (overlay). An
 // absent key deletes nothing.
 func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.DecodedOp, overlay map[string]bool) ([][]byte, error) {
-	if len(op.RangeEnd) == 0 {
+	if len(op.RangeEnd) == 0 && !op.Read.OpenEnd {
 		if live, ok := overlay[string(op.Key)]; ok {
 			if live {
 				return [][]byte{op.Key}, nil
@@ -2229,7 +2229,8 @@ func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.De
 		}
 		return [][]byte{op.Key}, nil
 	}
-	kvs, err := visibleRange(s, batch, cur, op.Key, op.RangeEnd)
+	end, bounds := txnReadBounds(op)
+	kvs, err := visibleRange(s, batch, cur, op.Key, end, append(bounds, service.WithKeysOnly())...)
 	if err != nil {
 		return nil, err
 	}
@@ -2239,7 +2240,7 @@ func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.De
 	}
 	for k, isLive := range overlay {
 		kb := []byte(k)
-		if bytes.Compare(kb, op.Key) >= 0 && bytes.Compare(kb, op.RangeEnd) < 0 {
+		if bytes.Compare(kb, op.Key) >= 0 && (op.Read.OpenEnd || bytes.Compare(kb, op.RangeEnd) < 0) {
 			live[k] = isLive
 		}
 	}
@@ -2384,6 +2385,16 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 			staged.stage(op)
 			continue
 		}
+		if op.Flags&protocol.OpFlagReadOptions != 0 {
+			var err error
+			if total, err = staged.chargeShaped(s, batch, rev, op, total); err != nil {
+				return sm.Result{}, false, err
+			}
+			if total > service.MaxReplyBytes {
+				return txnReadRefusalResult(total), true, nil
+			}
+			continue
+		}
 		total = staged.charge(op, total)
 		if total > service.MaxReplyBytes {
 			return txnReadRefusalResult(total), true, nil
@@ -2465,6 +2476,143 @@ func (p *txnStagedPuts) charge(read protocol.DecodedOp, total int64) int64 {
 	return total
 }
 
+// chargeShaped adds to total the reply bytes of a read carrying
+// protocol.ReadOptions, charging only the answer the read asked for: none for
+// a count-only read; for the rest, the first Limit keys in byte order of
+// those the read matches (stored and staged alike), each at its key alone
+// for a keys-only read, else at its key and value. A staged put is charged
+// at the entry it stages. It stops as soon as total passes
+// service.MaxReplyBytes.
+func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int64, read protocol.DecodedOp, total int64) (int64, error) {
+	if read.Read.CountOnly {
+		return total, nil
+	}
+	stored, err := txnReadMatches(s, batch, rev, read)
+	if err != nil {
+		return total, err
+	}
+	// cost is each matched key's entry bytes; -1 marks a stored key whose
+	// value is read only if the limit keeps it.
+	cost := make(map[string]int64, len(stored))
+	keys := make([]string, 0, len(stored))
+	for _, kv := range stored {
+		cost[string(kv.Key)] = -1
+		keys = append(keys, string(kv.Key))
+	}
+	p.ascendRead(read, func(key string, n int64) {
+		if _, ok := cost[key]; !ok {
+			keys = append(keys, key)
+		}
+		cost[key] = n
+	})
+	sort.Strings(keys)
+	if read.Read.Limit > 0 && int64(len(keys)) > read.Read.Limit {
+		keys = keys[:read.Read.Limit]
+	}
+	for _, key := range keys {
+		n := cost[key]
+		switch {
+		case read.Read.KeysOnly:
+			n = service.TxnReplyKVBytes + int64(len(key))
+		case n < 0:
+			kvs, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil)
+			if err != nil {
+				return total, err
+			}
+			n = service.TxnReplyKVBytes + int64(len(key))
+			if len(kvs) == 1 {
+				n += int64(len(kvs[0].Value))
+			}
+		}
+		total += n
+		if total > service.MaxReplyBytes {
+			return total, nil
+		}
+	}
+	return total, nil
+}
+
+// ascendRead visits, in key order, the staged puts a read covers: its key
+// alone for a get, else [Key, RangeEnd), or every key from Key on for an open
+// end (protocol.ReadOptions.OpenEnd, or etcd's single 0x00 range end).
+func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key string, n int64)) {
+	if len(read.RangeEnd) == 0 && !read.Read.OpenEnd {
+		if n, ok := p.puts.Get(string(read.Key)); ok {
+			p.visited++
+			visit(string(read.Key), n)
+		}
+		return
+	}
+	toEnd := read.Read.OpenEnd || bytes.Equal(read.RangeEnd, []byte{0})
+	end := string(read.RangeEnd)
+	p.puts.Ascend(string(read.Key), func(key string, n int64) bool {
+		if !toEnd && key >= end {
+			return false
+		}
+		p.visited++
+		visit(key, n)
+		return true
+	})
+}
+
+// txnReadBounds returns the range end and range options a transaction read
+// or delete scans with: nil and WithOpenEnd for an open end, nil alone for a
+// single key, else its range end.
+func txnReadBounds(op protocol.DecodedOp) ([]byte, []service.RangeOption) {
+	if op.Read.OpenEnd {
+		return nil, []service.RangeOption{service.WithOpenEnd()}
+	}
+	if len(op.RangeEnd) > 0 {
+		return op.RangeEnd, nil
+	}
+	return nil, nil
+}
+
+// txnReadMatches returns every key a read carrying protocol.ReadOptions
+// matches at rev, keys only (no values), in byte order and without the
+// reserved and forged keys no caller may see. The store visits a range's
+// keys by length and then by bytes; a limit takes the first keys in byte
+// order, so they are sorted before it is applied.
+func txnReadMatches(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedOp) ([]*service.KeyValue, error) {
+	end, bounds := txnReadBounds(op)
+	kvs, err := visibleRange(s, batch, rev, op.Key, end, append(bounds, service.WithKeysOnly())...)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(kvs, func(i, j int) bool { return bytes.Compare(kvs[i].Key, kvs[j].Key) < 0 })
+	return kvs, nil
+}
+
+// txnReadShaped answers a read carrying protocol.ReadOptions. Its count is
+// every visible key it matches; it answers the first Limit of them in byte
+// order, without values for keys-only and none at all for count-only. Only
+// the values of the keys it answers are read.
+func txnReadShaped(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedOp) (protocol.TxnReadResult, error) {
+	matches, err := txnReadMatches(s, batch, rev, op)
+	if err != nil {
+		return protocol.TxnReadResult{}, err
+	}
+	count := int64(len(matches))
+	if op.Read.CountOnly {
+		return protocol.TxnReadResult{Count: count}, nil
+	}
+	if op.Read.Limit > 0 && count > op.Read.Limit {
+		matches = matches[:op.Read.Limit]
+	}
+	if op.Read.KeysOnly {
+		return protocol.TxnReadResult{Kvs: matches, Count: count}, nil
+	}
+	kvs := make([]*service.KeyValue, 0, len(matches))
+	for _, m := range matches {
+		got, _, _, err := s.RangeInBatchAt(batch, rev, m.Key, nil)
+		if err != nil {
+			return protocol.TxnReadResult{}, err
+		}
+		kvs = append(kvs, got...)
+	}
+	return protocol.TxnReadResult{Kvs: kvs, Count: count}, nil
+}
+
 // txnReadRefusalResult is the non-fatal refusal of a transaction whose reply
 // crossed service.MaxReplyBytes at read bytes.
 func txnReadRefusalResult(read int64) sm.Result {
@@ -2478,6 +2626,9 @@ func txnReadRefusalResult(read int64) sm.Result {
 // read's start key was refused before the branch ran, and a range spanning
 // them answers as though they were absent.
 func txnRead(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedOp) (protocol.TxnReadResult, error) {
+	if op.Flags&protocol.OpFlagReadOptions != 0 {
+		return txnReadShaped(s, batch, rev, op)
+	}
 	var end []byte
 	if len(op.RangeEnd) > 0 {
 		end = op.RangeEnd

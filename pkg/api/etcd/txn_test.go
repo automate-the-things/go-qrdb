@@ -765,27 +765,51 @@ func TestTxn_AllKeysPairIsNotRefusedAsReserved(t *testing.T) {
 	}
 }
 
-// A Txn read cannot carry a limit, so its reply is capped at
-// service.MaxReplyBytes; a read past the cap is refused as ResourceExhausted
-// and nothing in the transaction commits, even when the RangeRequest asks
-// for one key.
+// A Txn read's reply is capped at service.MaxReplyBytes, charged on the
+// answer the read asks for: a whole range past the cap is refused as
+// ResourceExhausted and nothing in the transaction commits, while the same
+// range with a limit, keys_only or count_only is answered.
 func TestTxn_ReadPastMaxReplyBytesIsResourceExhausted(t *testing.T) {
 	s := newTxnStack(t)
 	value := strings.Repeat("v", 1<<20)
-	for i := 0; i*(1<<20) <= service.MaxReplyBytes; i++ {
-		s.put(t, fmt.Sprintf("big/%02d", i), value)
+	n := 0
+	for ; n*(1<<20) <= service.MaxReplyBytes; n++ {
+		s.put(t, fmt.Sprintf("big/%02d", n), value)
 	}
-	for _, limit := range []int64{0, 1} {
-		_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
-			rangeOp(&pb.RangeRequest{Key: []byte("big/"), RangeEnd: []byte("big0"), Limit: limit}),
-			putOp("written", "v"),
-		}})
-		if status.Code(err) != codes.ResourceExhausted {
-			t.Fatalf("limit %d: err = %v, want ResourceExhausted", limit, err)
-		}
+	_, err := s.kv.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("big/"), RangeEnd: []byte("big0")}),
+		putOp("written", "v"),
+	}})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("whole range: err = %v, want ResourceExhausted", err)
 	}
 	if got := s.get(t, "written"); len(got.Kvs) != 0 {
 		t.Fatalf("a refused txn wrote %q", got.Kvs[0].Value)
+	}
+	for _, req := range []*pb.RangeRequest{
+		{Key: []byte("big/"), RangeEnd: []byte("big0"), Limit: 1},
+		{Key: []byte("big/"), RangeEnd: []byte("big0"), KeysOnly: true},
+		{Key: []byte("big/"), RangeEnd: []byte("big0"), CountOnly: true},
+	} {
+		resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{rangeOp(req)}})
+		got := resp.Responses[0].GetResponseRange()
+		if got.Count != int64(n) {
+			t.Fatalf("%v: count %d, want %d", req, got.Count, n)
+		}
+		switch {
+		case req.Limit == 1:
+			if len(got.Kvs) != 1 || string(got.Kvs[0].Key) != "big/00" || len(got.Kvs[0].Value) != 1<<20 || !got.More {
+				t.Fatalf("limit 1: %d kvs, more %v", len(got.Kvs), got.More)
+			}
+		case req.KeysOnly:
+			if len(got.Kvs) != n || len(got.Kvs[0].Value) != 0 {
+				t.Fatalf("keys_only: %d kvs", len(got.Kvs))
+			}
+		default:
+			if len(got.Kvs) != 0 || got.More {
+				t.Fatalf("count_only: %d kvs, more %v", len(got.Kvs), got.More)
+			}
+		}
 	}
 }
 

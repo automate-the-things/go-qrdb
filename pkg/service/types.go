@@ -183,6 +183,7 @@ var (
 	WithCountOnly      = lock.WithCountOnly
 	WithKeysOnly       = lock.WithKeysOnly
 	WithMaxResultBytes = lock.WithMaxResultBytes
+	WithOpenEnd        = lock.WithOpenEnd
 	ApplyRangeOptions  = lock.ApplyRangeOptions
 )
 
