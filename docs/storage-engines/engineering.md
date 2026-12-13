@@ -558,7 +558,8 @@ the same status.
 > Built since: a database's `backend: objstore` with no `objstore` block opens
 > the same layout through `lifecycle.DatabaseObjstoreOpener`, under the bucket
 > prefix `db-<instance>` (OS-7 A, phase 2; OS-1 A and OS-3 A), sealed under the
-> node barrier; a database with its own `objstore` block opens the flat engine
+> node barrier for the system tenant and under the tenant's key for any other
+> tenant; a database with its own `objstore` block opens the flat engine
 > through the factory's `objstoredb.Open` opener, and a sealed node refuses it
 > (`database.SealedNodeBackendError`).
 
