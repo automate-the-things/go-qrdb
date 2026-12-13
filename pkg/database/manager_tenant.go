@@ -131,7 +131,7 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			infos = append(infos, remoteInfo(meta))
 			continue
 		}
-		db, err := m.openRecord(key, meta)
+		db, err := m.openRecord(ctx, key, meta)
 		if err != nil {
 			m.logger.Warn("database recorded in the catalog did not open",
 				slog.String("tenant", tenantID),

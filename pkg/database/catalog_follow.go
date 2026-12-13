@@ -57,11 +57,17 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 	if _, held := m.ownerRefusal(key, meta); held {
 		return nil
 	}
-	_, err = m.openRecord(key, meta)
+	_, err = m.openRecord(ctx, key, meta)
 	var opening *AlreadyExistsError
 	if errors.As(err, &opening) {
-		// Another operation on this node holds the name (a create here
-		// whose record this is, say): it stores the entry itself.
+		// Another operation on this node held the name past the wait (a
+		// create here whose record this is, say): it stores the entry
+		// itself.
+		return nil
+	}
+	if errors.As(err, &notFound) {
+		// A drop held the name while this waited, and the record it read
+		// is gone or names another incarnation: there is nothing to open.
 		return nil
 	}
 	return err
