@@ -345,7 +345,6 @@ func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
 	})
 }
 
-
 // A Record that read the tenant's teardown fence, then paused while a whole
 // teardown ran (tombstone, fence, entry sweep), cannot commit its batch: the
 // fence moved, so the batch is refused before anything is written, and the

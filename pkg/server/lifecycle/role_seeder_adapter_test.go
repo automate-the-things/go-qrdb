@@ -73,7 +73,6 @@ func TestRoleSeederAdapter_ReconcileBuiltInRoles_NilSharedStorePropagatesError(t
 	}
 }
 
-
 // seededIdentityKeys returns the identity-index keys under prefix in shared,
 // leaving out the teardown fences: a fence is neither a claim nor an entry.
 func seededIdentityKeys(t *testing.T, shared kvstore.KVStore, prefix string) []string {

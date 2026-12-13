@@ -77,7 +77,6 @@ func (s *fakeKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gu
 
 func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]byte)} }
 
-
 // sharedClaimAndEntry reports whether shared holds the identity claim on id
 // and tenantID's per-tenant entry for it. It asks Exists, so a key a batch
 // deleted is absent rather than an empty value.
