@@ -60,34 +60,67 @@ type Index struct {
 	// over an index holding the match.
 	caseInsensitive bool
 	closed          atomic.Bool
-	// gate, when set, is checked before every call that touches p.db: the
-	// in-depth seal gate, so a store whose barrier seals refuses index reads
-	// and writes here as well as at its own entry points.
+	// gate, when set, admits every call that touches p.db: the in-depth
+	// seal gate, so a store whose barrier seals refuses index reads and
+	// writes here as well as at its own entry points. It is set once, by
+	// New or NewWithConfig, and never changed.
 	gate Gate
 }
 
-// Gate is a seal gate consulted before every key-touching Index method.
-// Check returns nil to proceed, or an error the method returns unchanged.
-// *pebble.SealWatch (pkg/storage/pebble) implements it.
+// Pass is one call a Gate admitted. Readable is re-run while the call
+// traverses the database and once before it returns, so a seal that lands
+// mid-call refuses it with no keys; it returns nil to continue, or an error
+// the method returns unchanged. Done ends the call; it is called exactly
+// once. *pebble.Admission (pkg/storage/pebble) implements it.
+type Pass interface {
+	Readable() error
+	Done()
+}
+
+// Gate is a seal gate every key-touching Index method enters after the
+// closed check and before any database access. Enter admits the call, or
+// refuses it with an error the method returns unchanged. The admission
+// spans the call's whole database access, so a seal's drain waits for an
+// admitted call while a call made after the gate closed is refused.
 type Gate interface {
-	Check() error
+	Enter() (Pass, error)
+}
+
+// options is the construction config an Option sets. It is private to New
+// and NewWithConfig, which copy it into the Index they return: an Option
+// never reaches a live Index.
+type options struct {
+	gate Gate
 }
 
 // Option configures an Index at construction.
-type Option func(*Index)
+type Option func(*options)
 
-// WithGate makes every key-touching method call g.Check() after the closed
-// check and before any database access, returning its error unchanged.
+// WithGate makes every key-touching method enter g after the closed check
+// and before any database access (see Gate).
 func WithGate(g Gate) Option {
-	return func(p *Index) { p.gate = g }
+	return func(o *options) { o.gate = g }
 }
 
-// checkGate returns the gate's verdict, or nil when the index has no gate.
-func (p *Index) checkGate() error {
+// gateStride is how many keys a traversal reads between two re-checks of
+// its pass; every traversal re-checks once more before it returns.
+const gateStride = 64
+
+// admitAll is the check of a call no gate admitted: it refuses nothing.
+func admitAll() error { return nil }
+
+// enter admits one call through the gate and returns the check the call
+// re-runs while it traverses the database, and the release that ends it.
+// An index without a gate admits every call.
+func (p *Index) enter() (check func() error, done func(), err error) {
 	if p.gate == nil {
-		return nil
+		return admitAll, func() {}, nil
 	}
-	return p.gate.Check()
+	pass, err := p.gate.Enter()
+	if err != nil {
+		return nil, nil, err
+	}
+	return pass.Readable, pass.Done, nil
 }
 
 // New creates a new PebbleDB-backed index with the given name. The caller
@@ -127,17 +160,18 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig, opts ..
 	if err := config.CheckEncoding(); err != nil {
 		return nil, err
 	}
-	p := &Index{
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return &Index{
 		db:              db,
 		name:            name,
 		unique:          config.Unique,
 		valueType:       config.ValueType,
 		caseInsensitive: !config.CaseSensitive && config.ValueType != index.IndexValueTypeNumeric,
-	}
-	for _, opt := range opts {
-		opt(p)
-	}
-	return p, nil
+		gate:            o.gate,
+	}, nil
 }
 
 // encodeValue encodes a raw field value according to the index value type.
@@ -219,7 +253,20 @@ func (p *Index) Put(entityKey []byte, fieldValue []byte) error {
 	if p.closed.Load() {
 		return &index.ClosedError{Name: p.name}
 	}
-	if err := p.checkGate(); err != nil {
+	check, done, err := p.enter()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return p.put(check, entityKey, fieldValue)
+}
+
+// put is Put inside an admitted call whose seal check is check.
+func (p *Index) put(check func() error, entityKey []byte, fieldValue []byte) error {
+	if p.closed.Load() {
+		return &index.ClosedError{Name: p.name}
+	}
+	if err := check(); err != nil {
 		return err
 	}
 	if fieldValue == nil {
@@ -232,7 +279,7 @@ func (p *Index) Put(entityKey []byte, fieldValue []byte) error {
 	}
 
 	if p.unique {
-		existing, err := p.getEntityKeys(encoded)
+		existing, err := p.getEntityKeys(check, encoded)
 		if err != nil {
 			return err
 		}
@@ -261,7 +308,20 @@ func (p *Index) Get(fieldValue []byte) ([][]byte, error) {
 	if p.closed.Load() {
 		return nil, &index.ClosedError{Name: p.name}
 	}
-	if err := p.checkGate(); err != nil {
+	check, done, err := p.enter()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return p.get(check, fieldValue)
+}
+
+// get is Get inside an admitted call whose seal check is check.
+func (p *Index) get(check func() error, fieldValue []byte) ([][]byte, error) {
+	if p.closed.Load() {
+		return nil, &index.ClosedError{Name: p.name}
+	}
+	if err := check(); err != nil {
 		return nil, err
 	}
 	if fieldValue == nil {
@@ -273,7 +333,7 @@ func (p *Index) Get(fieldValue []byte) ([][]byte, error) {
 		return [][]byte{}, nil // non-numeric value; nothing to find
 	}
 
-	keys, err := p.getEntityKeys(encoded)
+	keys, err := p.getEntityKeys(check, encoded)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +349,20 @@ func (p *Index) Delete(entityKey []byte, fieldValue []byte) error {
 	if p.closed.Load() {
 		return &index.ClosedError{Name: p.name}
 	}
-	if err := p.checkGate(); err != nil {
+	check, done, err := p.enter()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return p.delete(check, entityKey, fieldValue)
+}
+
+// delete is Delete inside an admitted call whose seal check is check.
+func (p *Index) delete(check func() error, entityKey []byte, fieldValue []byte) error {
+	if p.closed.Load() {
+		return &index.ClosedError{Name: p.name}
+	}
+	if err := check(); err != nil {
 		return err
 	}
 	if fieldValue == nil {
@@ -318,7 +391,22 @@ func (p *Index) Scan(start, end []byte) (map[string][][]byte, error) {
 	if p.closed.Load() {
 		return nil, &index.ClosedError{Name: p.name}
 	}
-	if err := p.checkGate(); err != nil {
+	check, done, err := p.enter()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return p.scan(check, start, end)
+}
+
+// scan is Scan inside an admitted call whose seal check is check: it
+// re-runs check every gateStride keys and once before it returns, and a
+// refusal returns no keys.
+func (p *Index) scan(check func() error, start, end []byte) (map[string][][]byte, error) {
+	if p.closed.Load() {
+		return nil, &index.ClosedError{Name: p.name}
+	}
+	if err := check(); err != nil {
 		return nil, err
 	}
 
@@ -353,7 +441,13 @@ func (p *Index) Scan(start, end []byte) (map[string][][]byte, error) {
 	defer func() { _ = iter.Close() }()
 
 	result := make(map[string][][]byte)
+	n := 0
 	for iter.First(); iter.Valid(); iter.Next() {
+		if n++; n%gateStride == 0 {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
 		fv, ek, parseErr := p.parseKey(iter.Key())
 		if parseErr != nil {
 			return nil, parseErr
@@ -362,6 +456,9 @@ func (p *Index) Scan(start, end []byte) (map[string][][]byte, error) {
 		result[key] = append(result[key], ek)
 	}
 	if err := iter.Error(); err != nil {
+		return nil, err
+	}
+	if err := check(); err != nil {
 		return nil, err
 	}
 
@@ -374,7 +471,21 @@ func (p *Index) GetAll() ([][]byte, error) {
 	if p.closed.Load() {
 		return nil, &index.ClosedError{Name: p.name}
 	}
-	if err := p.checkGate(); err != nil {
+	check, done, err := p.enter()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return p.getAll(check)
+}
+
+// getAll is GetAll inside an admitted call whose seal check is check, re-run
+// as scan re-runs it.
+func (p *Index) getAll(check func() error) ([][]byte, error) {
+	if p.closed.Load() {
+		return nil, &index.ClosedError{Name: p.name}
+	}
+	if err := check(); err != nil {
 		return nil, err
 	}
 
@@ -392,7 +503,13 @@ func (p *Index) GetAll() ([][]byte, error) {
 
 	seen := make(map[string]struct{})
 	var keys [][]byte
+	n := 0
 	for iter.First(); iter.Valid(); iter.Next() {
+		if n++; n%gateStride == 0 {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
 		ek, extractErr := extractEntityKey(iter.Key())
 		if extractErr != nil {
 			return nil, extractErr
@@ -406,6 +523,9 @@ func (p *Index) GetAll() ([][]byte, error) {
 		}
 	}
 	if err := iter.Error(); err != nil {
+		return nil, err
+	}
+	if err := check(); err != nil {
 		return nil, err
 	}
 
@@ -422,7 +542,22 @@ func (p *Index) Clear() error {
 	if p.closed.Load() {
 		return &index.ClosedError{Name: p.name}
 	}
-	if err := p.checkGate(); err != nil {
+	check, done, err := p.enter()
+	if err != nil {
+		return err
+	}
+	defer done()
+	return p.clear(check)
+}
+
+// clear is Clear inside an admitted call whose seal check is check: it
+// re-runs check before it commits the deletes, so a refused clear removes
+// nothing.
+func (p *Index) clear(check func() error) error {
+	if p.closed.Load() {
+		return &index.ClosedError{Name: p.name}
+	}
+	if err := check(); err != nil {
 		return err
 	}
 
@@ -451,6 +586,9 @@ func (p *Index) Clear() error {
 	if err := iter.Error(); err != nil {
 		return err
 	}
+	if err := check(); err != nil {
+		return err
+	}
 
 	return batch.Commit(pebble.Sync)
 }
@@ -465,7 +603,7 @@ func (p *Index) Close() error {
 
 // getEntityKeys scans all entity keys for a specific field value using
 // a prefix iterator.
-func (p *Index) getEntityKeys(fieldValue []byte) ([][]byte, error) {
+func (p *Index) getEntityKeys(check func() error, fieldValue []byte) ([][]byte, error) {
 	prefix := p.buildValuePrefix(fieldValue)
 	upper := indexkey.Successor(prefix)
 
@@ -479,7 +617,13 @@ func (p *Index) getEntityKeys(fieldValue []byte) ([][]byte, error) {
 	defer func() { _ = iter.Close() }()
 
 	var keys [][]byte
+	n := 0
 	for iter.First(); iter.Valid(); iter.Next() {
+		if n++; n%gateStride == 0 {
+			if err := check(); err != nil {
+				return nil, err
+			}
+		}
 		ek, extractErr := extractEntityKey(iter.Key())
 		if extractErr != nil {
 			return nil, extractErr
@@ -489,6 +633,9 @@ func (p *Index) getEntityKeys(fieldValue []byte) ([][]byte, error) {
 		keys = append(keys, keyCopy)
 	}
 	if err := iter.Error(); err != nil {
+		return nil, err
+	}
+	if err := check(); err != nil {
 		return nil, err
 	}
 
@@ -613,3 +760,48 @@ func (p *Index) parseKey(key []byte) (fieldValue []byte, entityKey []byte, err e
 
 // Compile-time assertion.
 var _ index.Index = (*Index)(nil)
+
+// Admitted returns a view of p for calls made inside an operation the
+// caller has already admitted through p's gate, such as a store's update or
+// lookup holding its own admission: the view's methods enter no admission
+// of their own, which a gate closing while the operation drains would
+// refuse, and re-run check, the admitted operation's seal check, where p's
+// methods re-run their own pass's. p itself, and its gate, are unchanged. A
+// nil check refuses nothing.
+func (p *Index) Admitted(check func() error) index.Index {
+	if check == nil {
+		check = admitAll
+	}
+	return &admittedIndex{p: p, check: check}
+}
+
+// admittedIndex is the view Admitted returns.
+type admittedIndex struct {
+	p     *Index
+	check func() error
+}
+
+func (a *admittedIndex) Name() string   { return a.p.Name() }
+func (a *admittedIndex) IsUnique() bool { return a.p.IsUnique() }
+func (a *admittedIndex) Close() error   { return a.p.Close() }
+func (a *admittedIndex) Clear() error   { return a.p.clear(a.check) }
+
+func (a *admittedIndex) Put(entityKey []byte, fieldValue []byte) error {
+	return a.p.put(a.check, entityKey, fieldValue)
+}
+
+func (a *admittedIndex) Get(fieldValue []byte) ([][]byte, error) {
+	return a.p.get(a.check, fieldValue)
+}
+
+func (a *admittedIndex) Delete(entityKey []byte, fieldValue []byte) error {
+	return a.p.delete(a.check, entityKey, fieldValue)
+}
+
+func (a *admittedIndex) Scan(start, end []byte) (map[string][][]byte, error) {
+	return a.p.scan(a.check, start, end)
+}
+
+func (a *admittedIndex) GetAll() ([][]byte, error) {
+	return a.p.getAll(a.check)
+}
