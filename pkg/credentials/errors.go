@@ -73,6 +73,11 @@ var (
 	// DestroyCredentialVersions wiped; the version number stays recorded.
 	ErrVersionDestroyed = errors.New("credentials: credential version destroyed")
 
+	// ErrLifecycleInactive is matched by *LifecycleInactiveError: a
+	// lifecycle mutation (soft delete, undelete, destroy, metadata) refused
+	// while a cluster member may not understand lifecycle metadata.
+	ErrLifecycleInactive = errors.New("credentials: credential lifecycle not active on every cluster member")
+
 	// ErrInvalidMetadata is returned when per-credential metadata exceeds
 	// its limits or holds an empty key.
 	ErrInvalidMetadata = errors.New("credentials: invalid credential metadata")
@@ -205,6 +210,25 @@ func (e *InvalidBackendError) Error() string {
 	}
 	return msg
 }
+
+// LifecycleInactiveError reports a lifecycle mutation refused because the
+// cluster gate (SetSealedFormatGate) does not yet say every member reads
+// this release's credential records. A member that predates them ignores
+// the delete, destroy and metadata fields, so it would serve a deleted or
+// destroyed credential and drop the fields on its next write. errors.Is
+// matches ErrLifecycleInactive.
+type LifecycleInactiveError struct {
+	// Op is the refused operation.
+	Op string
+}
+
+// Error implements error.
+func (e *LifecycleInactiveError) Error() string {
+	return "credentials: " + e.Op + ": credential lifecycle not active on every cluster member"
+}
+
+// Unwrap returns ErrLifecycleInactive.
+func (e *LifecycleInactiveError) Unwrap() error { return ErrLifecycleInactive }
 
 // Unwrap returns ErrInvalidBackend and Cause.
 func (e *InvalidBackendError) Unwrap() []error {
