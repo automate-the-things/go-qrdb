@@ -1880,26 +1880,37 @@ func (s *Server) routeIf(enabled bool, method, pattern string, perm permission.P
 	s.recordStaticRoute(method, pattern, h)
 }
 
-// webUIBootstrapRoutes are the GET routes that load the embedded web UI: its
-// page and the bundle's hashed assets. They are public so a browser without a
-// client certificate or session can load the app and reach invitation
-// redemption (the no-login verb) from it; every API route still authenticates.
-var webUIBootstrapRoutes = []string{"/", "/index.html", "/favicon.ico", "/assets/*"}
-
-// registerWebUIBootstrap registers webUIBootstrapRoutes as public routes
-// served by the embedded web UI, when one is configured. Without a web UI
-// none of them is registered, so "/" stays an authenticated 404. A route a
-// capability module already registered stays the module's.
+// registerWebUIBootstrap registers the GET routes that load the embedded web
+// UI -- its page and the bundle's hashed assets -- as public routes, when a
+// web UI is configured. They are public so a browser without a client
+// certificate or session can load the app and reach invitation redemption
+// (the no-login verb) from it; every API route still authenticates. Each
+// path is spelled as a literal so test/buildgates' public-surface gate sees
+// and reviews it. Without a web UI none of them is registered, so "/" stays an
+// authenticated 404. A route a capability module already registered stays the
+// module's.
 func (s *Server) registerWebUIBootstrap() {
 	if s.webUI == nil {
 		return
 	}
-	for _, pattern := range webUIBootstrapRoutes {
-		if _, taken := s.routeOwners[authmw.RESTRouteKey(http.MethodGet, pattern)]; taken {
-			continue
-		}
-		s.public(http.MethodGet, pattern, s.webUI.ServeHTTP)
+	if s.webUIRouteFree("/") {
+		s.public(http.MethodGet, "/", s.webUI.ServeHTTP)
 	}
+	if s.webUIRouteFree("/index.html") {
+		s.public(http.MethodGet, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree("/favicon.ico") {
+		s.public(http.MethodGet, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree("/assets/*") {
+		s.public(http.MethodGet, "/assets/*", s.webUI.ServeHTTP)
+	}
+}
+
+// webUIRouteFree reports whether no route is registered yet for GET pattern.
+func (s *Server) webUIRouteFree(pattern string) bool {
+	_, taken := s.routeOwners[authmw.RESTRouteKey(http.MethodGet, pattern)]
+	return !taken
 }
 
 // public registers a route that is reachable WITHOUT authentication. The

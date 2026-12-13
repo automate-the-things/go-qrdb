@@ -123,6 +123,13 @@ var restPublicAllowlist = map[string]struct{}{
 	// whose effective registration mode is open, never the system tenant
 	// (row 1861, ruling 1873 item 461).
 	"POST /v1/registrations": {},
+	// Embedded web UI bootstrap, registered only when the web UI is built in:
+	// a browser without a credential loads the app; every API route still
+	// authenticates.
+	"GET /":            {}, // the web UI's page.
+	"GET /index.html":  {}, // the web UI's page by name (the file server redirects it to "/").
+	"GET /favicon.ico": {}, // the web UI's icon.
+	"GET /assets/*":    {}, // the web UI bundle's hashed JS/CSS assets.
 }
 
 // TestPublicSurface_REST_ExactAllowlist scans pkg/api/rest/server.go for
