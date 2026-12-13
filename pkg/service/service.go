@@ -1121,12 +1121,6 @@ type AdminService struct {
 	// replica to take over; zero means defaultLeaderTransferWaitTimeout.
 	leaderTransferTimeout time.Duration
 
-	// leaderTransferWindow is how long the leader keeps one transfer request
-	// open before it aborts it; TransferLeadership asks again only while a
-	// request made now lapses before its wait ends. Zero means
-	// defaultLeaderTransferWindow.
-	leaderTransferWindow time.Duration
-
 	// tenantReplicaHosts lists the started isolated-tenant hosts whose
 	// replicas StateHashes reports beside this host's (see
 	// SetTenantReplicaHosts). It is bound late, after the server's tenant
