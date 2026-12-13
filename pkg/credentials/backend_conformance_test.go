@@ -69,7 +69,11 @@ func newFakeRemote(options map[string]string) (credentials.Backend, error) {
 
 func (*fakeRemote) Descriptor() credentials.BackendDescriptor { return fakeRemoteDescriptor }
 
-func (f *fakeRemote) Open(credentials.Store) (credentials.Store, error) { return f.remote, nil }
+// Open keeps each tenant's records under its own namespace of the one
+// deployment, as a cloud secret manager keeps them under a tenant path.
+func (f *fakeRemote) Open(tenant string, _ credentials.Store) (credentials.Store, error) {
+	return credentials.NamespacedStore(f.remote, tenant)
+}
 
 // newFakeDeployment creates a remote deployment named after t and returns
 // its name and its store.
@@ -101,12 +105,12 @@ var localDescriptor = credentials.BackendDescriptor{
 func TestConformance_Local(t *testing.T) {
 	credtest.Run(t, credtest.Target{
 		Backend: localDescriptor,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			shared := newMemoryStore(t)
 			var nodes []*credentials.CredentialService
 			for range 2 {
 				svc, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier},
-					shared, slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source))
+					shared, slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source), credentials.WithTenant(tenant))
 				require.NoError(t, err)
 				nodes = append(nodes, svc)
 			}
@@ -124,7 +128,7 @@ func TestConformance_LocalReplicated(t *testing.T) {
 	}
 	credtest.Run(t, credtest.Target{
 		Backend: localDescriptor,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			ctx := context.Background()
 			// NewCluster forms the system shard the credential store
 			// replicates through.
@@ -139,7 +143,7 @@ func TestConformance_LocalReplicated(t *testing.T) {
 				systemStore, ok := backend.(credentials.Store)
 				require.True(t, ok, "the replicated seal backend is a credential store")
 				svc, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier},
-					nil, slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source))
+					nil, slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source), credentials.WithTenant(tenant))
 				require.NoError(t, err)
 				require.NoError(t, svc.BindStore(ctx, systemStore))
 				nodes = append(nodes, svc)
@@ -153,17 +157,17 @@ func TestConformance_LocalReplicated(t *testing.T) {
 // backend: two services, each bound to its own local store, keep their
 // records in one remote deployment.
 func TestConformance_FakeRemote(t *testing.T) {
+	deployment, _ := newFakeDeployment(t)
 	credtest.Run(t, credtest.Target{
 		Backend: fakeRemoteDescriptor,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
-			deployment, _ := newFakeDeployment(t)
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			var nodes []*credentials.CredentialService
 			for range 2 {
 				svc, err := credentials.NewCredentialService(&credentials.Config{
 					Strategy:       credentials.StrategyBarrier,
 					Backend:        fakeRemoteName,
 					BackendOptions: map[string]string{"deployment": deployment},
-				}, newMemoryStore(t), slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source))
+				}, newMemoryStore(t), slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source), credentials.WithTenant(tenant))
 				require.NoError(t, err)
 				nodes = append(nodes, svc)
 			}

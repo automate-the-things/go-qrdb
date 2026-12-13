@@ -32,14 +32,16 @@ type Target struct {
 	// returns must report it.
 	Backend credentials.BackendDescriptor
 
-	// Open returns at least two barrier-strategy credential services that
-	// keep their records in one deployment of the backend, as the nodes of
-	// one cluster see it, each with source as its rotation value source.
-	// Run calls it once, and every subtest uses its own credential names.
-	Open func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService
+	// Open returns at least two barrier-strategy credential services of the
+	// tenant tenant (credentials.WithTenant) that keep their records in one
+	// deployment of the backend, as the nodes of one cluster see it, each
+	// with source as its rotation value source. Run calls it once for each
+	// of two tenants, on the same deployment: the backend keeps each
+	// tenant's records apart. Every subtest uses its own credential names.
+	Open func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService
 }
 
-// Run runs the conformance suite against target.
+// Run runs the conformance suite against target, on two tenants.
 func Run(t *testing.T, target Target) {
 	t.Helper()
 	if target.Open == nil {
@@ -55,10 +57,15 @@ func Run(t *testing.T, target Target) {
 		c.Add(1)
 		return secure.NewBufferFromBytes([]byte(name + "-rotated"))
 	}
-	nodes := target.Open(t, source)
-	if len(nodes) < 2 {
-		t.Fatalf("credtest: Open returned %d services, want at least 2", len(nodes))
+	open := func(tenant string) []*credentials.CredentialService {
+		nodes := target.Open(t, tenant, source)
+		if len(nodes) < 2 {
+			t.Fatalf("credtest: Open returned %d services for tenant %s, want at least 2", len(nodes), tenant)
+		}
+		return nodes
 	}
+	nodes := open(TenantA)
+	other := open(TenantB)
 	draws := func(name string) int32 {
 		n, ok := drawn.Load(name)
 		if !ok {
@@ -77,6 +84,35 @@ func Run(t *testing.T, target Target) {
 	t.Run("delete removes every version", func(t *testing.T) { testDelete(t, nodes) })
 	t.Run("rotation claim", func(t *testing.T) { testRotationClaim(t, target.Backend, nodes, draws) })
 	t.Run("release on evidence", func(t *testing.T) { testReleaseOnEvidence(t, target.Backend, nodes) })
+	t.Run("tenants stay apart", func(t *testing.T) { testTenants(t, target.Backend, nodes, other) })
+}
+
+// The tenants Run opens services for: every subtest but the tenant one runs
+// on TenantA.
+const (
+	TenantA = "credtest-tenant-a"
+	TenantB = "credtest-tenant-b"
+)
+
+// testTenants proves the backend keeps each tenant's records apart: a
+// credential one tenant stores is not visible to another storing the same
+// name, while every node of one tenant reads its own tenant's value.
+func testTenants(t *testing.T, want credentials.BackendDescriptor, tenantA, tenantB []*credentials.CredentialService) {
+	ctx := context.Background()
+	const name = "credtest-tenants"
+	mustStore(t, tenantA[0], name, "tenant-a")
+	for i, n := range tenantB {
+		if _, err := n.ReadCredential(ctx, name, 0); !errors.Is(err, credentials.ErrCredentialNotFound) {
+			t.Errorf("node %d of another tenant reads the credential: %v, want ErrCredentialNotFound", i, err)
+		}
+	}
+	mustStore(t, tenantB[0], name, "tenant-b")
+	for _, n := range tenantA {
+		expectRead(t, n, name, 0, "tenant-a", 1, want)
+	}
+	for _, n := range tenantB {
+		expectRead(t, n, name, 0, "tenant-b", 1, want)
+	}
 }
 
 // testReleaseOnEvidence proves the release-on-evidence rule: a
