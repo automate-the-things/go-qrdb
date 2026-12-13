@@ -644,6 +644,31 @@ func TestBackupExportTenantCmd_NoTenantTransfer(t *testing.T) {
 	}
 }
 
+// importAdminArgs is import-tenant's first admin, given as to tenant
+// create: a username and a CSR file.
+func importAdminArgs(t *testing.T) []string {
+	t.Helper()
+	csr := filepath.Join(t.TempDir(), "csr.pem")
+	if err := os.WriteFile(csr, []byte("admin-csr"), 0o600); err != nil {
+		t.Fatalf("write admin CSR: %v", err)
+	}
+	return []string{"--admin-username", "acme-admin", "--admin-csr", csr}
+}
+
+func TestBackupImportTenantCmd_RequiresFirstAdmin(t *testing.T) {
+	inFile := filepath.Join(t.TempDir(), "acme.bundle")
+	if err := os.WriteFile(inFile, []byte("sealed-bundle"), 0o600); err != nil {
+		t.Fatalf("write bundle: %v", err)
+	}
+	svc := &mockTenantTransferService{}
+	if _, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile, "--isolation", "prefix"); err == nil {
+		t.Fatal("expected an error when --admin-username is missing")
+	}
+	if svc.importOpts.Bundle != nil {
+		t.Fatal("an import without its first admin reached the server")
+	}
+}
+
 func TestBackupImportTenantCmd_Success(t *testing.T) {
 	for _, rung := range []string{"prefix", "barrier", "volume", "raft"} {
 		t.Run(rung, func(t *testing.T) {
@@ -652,10 +677,14 @@ func TestBackupImportTenantCmd_Success(t *testing.T) {
 				t.Fatalf("write bundle: %v", err)
 			}
 			svc := &mockTenantTransferService{}
-			out, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile, "--isolation", strings.ToUpper(rung),
-				"--decryption-key-file", "moved.key")
+			args := append([]string{"import-tenant", "--input", inFile, "--isolation", strings.ToUpper(rung),
+				"--decryption-key-file", "moved.key"}, importAdminArgs(t)...)
+			out, err := executeBackupCmd(t, svc, args...)
 			if err != nil {
 				t.Fatalf("backup import-tenant: %v", err)
+			}
+			if fa := svc.importOpts.FirstAdmin; fa == nil || fa.AdminUsername != "acme-admin" || string(fa.AdminCSRPEM) != "admin-csr" {
+				t.Fatalf("import first admin = %+v, want acme-admin with the --admin-csr file's bytes", fa)
 			}
 			if string(svc.importOpts.Bundle) != "sealed-bundle" {
 				t.Fatalf("import sent bundle %q, want the file's bytes", svc.importOpts.Bundle)
@@ -700,7 +729,7 @@ func TestBackupImportTenantCmd_OutputJSON(t *testing.T) {
 	cmd := newBackupCmd()
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(os.Stderr)
-	cmd.SetArgs([]string{"import-tenant", "--input", inFile, "--isolation", "barrier"})
+	cmd.SetArgs(append([]string{"import-tenant", "--input", inFile, "--isolation", "barrier"}, importAdminArgs(t)...))
 	if err := cmd.ExecuteContext(context.Background()); err != nil {
 		t.Fatalf("backup import-tenant --output json: %v", err)
 	}
@@ -716,7 +745,7 @@ func TestBackupImportTenantCmd_InvalidIsolation(t *testing.T) {
 		t.Fatalf("write bundle: %v", err)
 	}
 	svc := &mockTenantTransferService{}
-	_, err := executeBackupCmd(t, svc, "import-tenant", "--input", inFile, "--isolation", "shared")
+	_, err := executeBackupCmd(t, svc, append([]string{"import-tenant", "--input", inFile, "--isolation", "shared"}, importAdminArgs(t)...)...)
 	var rungErr *InvalidIsolationRungError
 	if !errors.As(err, &rungErr) {
 		t.Fatalf("expected *InvalidIsolationRungError, got %v", err)

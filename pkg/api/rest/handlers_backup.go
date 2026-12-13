@@ -225,6 +225,17 @@ type importTenantRequest struct {
 	Bundle           []byte `json:"bundle"`
 	Isolation        string `json:"isolation"`
 	DecryptionKeyRef string `json:"decryption_key_ref,omitempty"`
+
+	// The imported tenant's first admin, given exactly as to POST
+	// /v1/tenants. Nothing about the admin is read from the bundle; an
+	// import without AdminUsername is refused as a create is.
+	BarrierAutoUnseal bool   `json:"barrier_auto_unseal,omitempty"`
+	VolumePool        string `json:"volume_pool,omitempty"`
+	AdminUsername     string `json:"admin_username"`
+	AdminCSRPEM       string `json:"admin_csr_pem,omitempty"`
+	AdminCertPEM      string `json:"admin_cert_pem,omitempty"`
+	AdminChainPEM     string `json:"admin_chain_pem,omitempty"`
+	TrustAnchorsPEM   string `json:"trust_anchors_pem,omitempty"`
 }
 
 // importTenantResponse is the JSON payload returned by
@@ -234,6 +245,8 @@ type importTenantResponse struct {
 	TenantID  string   `json:"tenant_id"`
 	Isolation string   `json:"isolation"`
 	Databases []string `json:"databases"`
+	// Admin is the imported tenant's first admin.
+	Admin *tenantAdminResponse `json:"admin,omitempty"`
 }
 
 // tenantTransfer returns the backup service's tenant export/import side,
@@ -296,17 +309,31 @@ func (s *Server) handleImportTenant(w http.ResponseWriter, r *http.Request) {
 		Bundle:           req.Bundle,
 		Isolation:        tenant.IsolationType(req.Isolation),
 		DecryptionKeyRef: req.DecryptionKeyRef,
+		FirstAdmin: &service.OnboardTenantRequest{
+			BarrierAutoUnseal: req.BarrierAutoUnseal,
+			VolumePool:        req.VolumePool,
+			AdminUsername:     req.AdminUsername,
+			AdminCSRPEM:       []byte(req.AdminCSRPEM),
+			AdminCertPEM:      []byte(req.AdminCertPEM),
+			AdminChainPEM:     []byte(req.AdminChainPEM),
+			TrustAnchorsPEM:   []byte(req.TrustAnchorsPEM),
+		},
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
-	writeJSON(w, importTenantResponse{
+	resp := importTenantResponse{
 		BundleID:  result.BundleID,
 		TenantID:  result.TenantID,
 		Isolation: string(result.Isolation),
 		Databases: result.Databases,
-	})
+	}
+	if result.Admin != nil {
+		admin := tenantAdminToResponse(result.Admin)
+		resp.Admin = &admin
+	}
+	writeJSON(w, resp)
 }
 
 // handleBackupByID dispatches backup operations that carry a backup ID in the

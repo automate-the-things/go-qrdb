@@ -10966,10 +10966,18 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult.Bundle	field [
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult.BundleID	field string `json:"bundle_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantExportResult.Databases	field []string `json:"databases"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.AdminCSRPEM	field string `json:"admin_csr_pem,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.AdminCertPEM	field string `json:"admin_cert_pem,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.AdminChainPEM	field string `json:"admin_chain_pem,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.AdminUsername	field string `json:"admin_username"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.BarrierAutoUnseal	field bool `json:"barrier_auto_unseal,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.Bundle	field []byte `json:"bundle"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.DecryptionKeyRef	field string `json:"decryption_key_ref,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.Isolation	field string `json:"isolation"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.TrustAnchorsPEM	field string `json:"trust_anchors_pem,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportRequest.VolumePool	field string `json:"volume_pool,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.Admin	field *github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantAdminCredential `json:"admin,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.BundleID	field string `json:"bundle_id"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.Databases	field []string `json:"databases"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.TenantImportResult.Isolation	field string `json:"isolation"`

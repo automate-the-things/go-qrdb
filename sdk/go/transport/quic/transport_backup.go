@@ -22,6 +22,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
 )
 
 // Compile-time interface assertion.
@@ -211,18 +212,11 @@ func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImpor
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
-	if req == nil {
-		req = &transport.TenantImportRequest{}
-	}
 	var resp pb.BackupImportTenantResponse
-	if err := t.backupCall(ctx, "ImportTenant", "backup.ImportTenant", &pb.BackupImportTenantRequest{
-		Bundle: req.Bundle, Isolation: req.Isolation, DecryptionKeyRef: req.DecryptionKeyRef,
-	}, &resp); err != nil {
+	if err := t.backupCall(ctx, "ImportTenant", "backup.ImportTenant", enrollconv.TenantImportRequest(req), &resp); err != nil {
 		return nil, err
 	}
-	return &transport.TenantImportResult{
-		BundleID: resp.GetBundleId(), TenantID: resp.GetTenantId(), Isolation: resp.GetIsolation(), Databases: resp.GetDatabases(),
-	}, nil
+	return enrollconv.TenantImportResult(&resp), nil
 }
 
 // backupCall marshals req, calls the QUIC method and unmarshals the reply

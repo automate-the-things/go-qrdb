@@ -22,6 +22,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/internal/enrollconv"
 )
 
 // Compile-time interface assertion.
@@ -170,18 +171,11 @@ func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImpor
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
-	if req == nil {
-		req = &transport.TenantImportRequest{}
-	}
-	resp, err := t.client.BackupImportTenant(ctx, &pb.BackupImportTenantRequest{
-		Bundle: req.Bundle, Isolation: req.Isolation, DecryptionKeyRef: req.DecryptionKeyRef,
-	})
+	resp, err := t.client.BackupImportTenant(ctx, enrollconv.TenantImportRequest(req))
 	if err != nil {
 		return nil, mapGRPCError("ImportTenant", err)
 	}
-	return &transport.TenantImportResult{
-		BundleID: resp.GetBundleId(), TenantID: resp.GetTenantId(), Isolation: resp.GetIsolation(), Databases: resp.GetDatabases(),
-	}, nil
+	return enrollconv.TenantImportResult(resp), nil
 }
 
 // protoToBackupInfo converts a proto BackupInfo to its transport representation.

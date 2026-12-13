@@ -6077,18 +6077,31 @@ message BackupExportTenantResponse {
 // BackupImportTenantRequest carries a bundle and the isolation rung
 // ("prefix", "barrier", "volume" or "raft") to create its tenant on.
 // decryption_key_ref overrides the KEK reference the bundle records.
+// The imported tenant gets its first admin as a created one does: the
+// fields from barrier_auto_unseal on are TenantCreateRequest's, with the
+// same meaning and checks; admin_username is required. Nothing about the
+// admin comes from the bundle.
 message BackupImportTenantRequest {
-    bytes  bundle             = 1;
-    string isolation          = 2;
-    string decryption_key_ref = 3;
+    bytes  bundle              = 1;
+    string isolation           = 2;
+    string decryption_key_ref  = 3;
+    bool   barrier_auto_unseal = 4;
+    string volume_pool         = 5;
+    string admin_username      = 6;
+    string admin_csr_pem       = 7;
+    string admin_cert_pem      = 8;
+    string admin_chain_pem     = 9;
+    string trust_anchors_pem   = 10;
 }
 
-// BackupImportTenantResponse reports the imported tenant.
+// BackupImportTenantResponse reports the imported tenant and its first
+// admin, as TenantCreateResponse reports a created one's.
 message BackupImportTenantResponse {
-    string          bundle_id = 1;
-    string          tenant_id = 2;
-    string          isolation = 3;
-    repeated string databases = 4;
+    string                bundle_id = 1;
+    string                tenant_id = 2;
+    string                isolation = 3;
+    repeated string       databases = 4;
+    TenantAdminCredential admin     = 5;
 }
 
 // ===========================================================================
