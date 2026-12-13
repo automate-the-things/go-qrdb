@@ -442,7 +442,6 @@ func TestChainFileLogger_NoSyncPerWrite_PreRotationSyncFailureReopens(t *testing
 	assertEventReadsBack(t, l, "during")
 }
 
-
 // TestChainFileLogger_ShortAppend_IsCutBeforeTheNextRecord: a short event
 // write leaves a line prefix with no newline. It is not a record and not an
 // unsynced byte: the next Emit cuts it off before appending, and a recovery

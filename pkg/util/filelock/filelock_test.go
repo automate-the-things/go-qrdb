@@ -132,7 +132,6 @@ func TestLock_AfterCloseIsTypedError(t *testing.T) {
 	}
 }
 
-
 func TestTryLock_RefusedWhileAnotherHolds_GrantedAfterUnlock(t *testing.T) {
 	first, path := openTemp(t)
 	second, err := Open(path)
@@ -166,7 +165,6 @@ func TestTryLock_AfterCloseIsTypedError(t *testing.T) {
 		t.Fatalf("TryLock after Close = %v, %v; want false and *Error with Op lock", ok, err)
 	}
 }
-
 
 func TestFromFile_LocksTheAdoptedFile(t *testing.T) {
 	held, path := openTemp(t)

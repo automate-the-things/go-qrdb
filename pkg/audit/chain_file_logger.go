@@ -506,7 +506,6 @@ func (l *ChainFileLogger) checkTailAccounted(size int64) error {
 	return nil
 }
 
-
 // stripTorn truncates the active file back to l.size when a short append left
 // a torn line prefix (l.torn) after the last whole record, so the next append
 // starts a line of its own. A poisoned logger is left to recoverPoisoned,
