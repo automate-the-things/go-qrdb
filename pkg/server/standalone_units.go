@@ -304,10 +304,16 @@ func tenantInventory(ctx context.Context, barriers *seal.BarrierRegistry, invent
 	owned := map[string]bool{}
 	// Every tenant's prefixes stay out of the system unit, in scope or not:
 	// ownership is read from the barrier registry and the catalog alone.
+	// They are the prefixes the tenant's unit captures (ownPrefixes): its
+	// namespaces and the ownership records of its leases, which sit
+	// outside them. A lease-owner record left in the system unit would be
+	// restored by the system phase, and the tenant phase would then find
+	// its own target occupied.
 	own := func(id string) {
 		if !owned[id] {
 			owned[id] = true
 			inv.exclude = append(inv.exclude, TenantStorePrefixes(id)...)
+			inv.exclude = append(inv.exclude, []byte(leaseOwnerKeyPrefix+id+"/"))
 		}
 	}
 	for _, id := range barriers.ListTenants() {
