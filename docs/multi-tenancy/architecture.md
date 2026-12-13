@@ -808,7 +808,11 @@ committed meanwhile is kept rather than refused.
   Every cross read, admitted or refused, is recorded in the platform trail
   with the principal and the target tenant, and an admitted read whose record
   cannot be written is refused. There is no cross-tenant create, update or
-  delete of a role or user.
+  delete of a role or user. A role or user create whose `tenant_id` is empty
+  is created in the caller's own tenant, and a list with no `tenantID` lists
+  it; an auth-off daemon's caller is the `system` tenant, so a create naming
+  any other tenant (`default` included) answers 403 `CrossTenantDeniedError`
+  (#2113).
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
