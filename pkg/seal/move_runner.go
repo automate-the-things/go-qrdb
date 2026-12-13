@@ -43,6 +43,14 @@ type TenantSnapshotRelocator interface {
 	RelocateSnapshots(ctx context.Context, tenantID, root string) error
 }
 
+// TenantRootMover is implemented by a TenantStoreCloser whose shards record
+// the directory they started under: a settle or a copied abort names the
+// roots the copy moved the tenant's tree between before it reopens the stores
+// under the second, so each reopened shard's records follow its files.
+type TenantRootMover interface {
+	ExpectTenantRootMove(ctx context.Context, tenantID, fromRoot, toRoot string) error
+}
+
 // TenantDataDirRelocator is implemented by a TenantStoreCloser whose
 // tenant database records name absolute data directories: a settle rewrites
 // each one under fromRoot to the same path under toRoot before it reopens
@@ -145,6 +153,9 @@ func (m *MoveStepRunner) SettleMoveStep(ctx context.Context, step volume.MoveSte
 		// The database records live in the tenant's catalog store behind its
 		// barrier, so they are relocated only once the stores reopen it.
 		m.reg.moveOpenPools.Store(step.TenantID, step.ToPool)
+		if err := m.expectRootMove(ctx, step, false); err != nil {
+			return err
+		}
 		if err := m.stores.OpenTenantStores(ctx, step.TenantID); err != nil {
 			return err
 		}
@@ -154,6 +165,9 @@ func (m *MoveStepRunner) SettleMoveStep(ctx context.Context, step volume.MoveSte
 		return m.relocateSnapshots(ctx, step, false)
 	case step.Phase == volume.MoveStepPhaseAbort && step.Copied:
 		m.reg.moveOpenPools.Delete(step.TenantID)
+		if err := m.expectRootMove(ctx, step, true); err != nil {
+			return err
+		}
 		if err := m.stores.OpenTenantStores(ctx, step.TenantID); err != nil {
 			return err
 		}
@@ -172,6 +186,24 @@ func (m *MoveStepRunner) SettleMoveStep(ctx context.Context, step volume.MoveSte
 // relocateDataDirs rewrites the tenant's recorded database directories onto
 // the root its stores now open from: the destination, or the source when
 // back is true.
+// expectRootMove names to the stores the roots the copy moved the tenant's
+// tree between, before they reopen it: from the source to the destination,
+// or back when back is true.
+func (m *MoveStepRunner) expectRootMove(ctx context.Context, step volume.MoveStep, back bool) error {
+	mover, ok := m.stores.(TenantRootMover)
+	if !ok {
+		return nil
+	}
+	src, dst, err := m.placements(ctx, step)
+	if err != nil {
+		return err
+	}
+	if back {
+		src, dst = dst, src
+	}
+	return mover.ExpectTenantRootMove(ctx, step.TenantID, src, dst)
+}
+
 func (m *MoveStepRunner) relocateDataDirs(ctx context.Context, step volume.MoveStep, back bool) error {
 	rel, ok := m.stores.(TenantDataDirRelocator)
 	if !ok {

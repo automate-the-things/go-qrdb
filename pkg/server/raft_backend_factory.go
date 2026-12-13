@@ -274,6 +274,13 @@ type RaftBackendFactory struct {
 	// observed when the start held mu throughout.
 	starting map[raftShardKey]*startingShard
 
+	// rootMoves names, per tenant, the pool roots a volume move copied the
+	// tenant's tree between, from the settle or abort that reopens it until
+	// that reopen is done (SetTenantRootMove). A shard of the tenant started
+	// meanwhile has its bootstrap record follow its files onto the new root
+	// (followRootMoveLocked). Guarded by mu.
+	rootMoves map[string]shardRootMove
+
 	// generation counts the shards removed from shards (forgetLocked,
 	// CloseAll) and the purges of a database, cached or not (CloseAndPurge).
 	// A start planned with mu released re-checks it before starting: a
@@ -1372,6 +1379,21 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 	if err != nil {
 		return nil, err
 	}
+	unregisterWAL := func() {
+		if registeredWAL != nil {
+			if detached, ok := f.walMux.Unregister(shardID); ok && detached != nil {
+				_ = detached.Close()
+			}
+		}
+	}
+	// A volume move copies the tenant's tree, the WAL holding the shard's
+	// bootstrap record included, onto another pool root; go-quicraft refuses a
+	// start whose DataDir differs from the one that record names. The record
+	// is read through the LogDB that owns the shard, so it is the moved one.
+	if err := f.followRootMoveLocked(tenantID, shardID, replicaID, absDir); err != nil {
+		unregisterWAL()
+		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "relocate-bootstrap", Err: err}
+	}
 
 	shardCfg := quicraftconfig.Config{
 		ShardID:    shardID,
@@ -1392,11 +1414,7 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 		done()
 	}
 	if err != nil {
-		if registeredWAL != nil {
-			if detached, ok := f.walMux.Unregister(shardID); ok && detached != nil {
-				_ = detached.Close()
-			}
-		}
+		unregisterWAL()
 		return nil, &RaftBackendError{TenantID: tenantID, Database: db, Op: "start-shard", Err: err}
 	}
 
@@ -1457,6 +1475,83 @@ func (f *RaftBackendFactory) startShardAsMember(plan *shardStartPlan) (*raftShar
 // DataRoot that holds its per-tenant-KEY WAL store (4d Option C). It is a
 // sibling of the state-machine data so both live under the tenant's encrypted
 // DataRoot subtree.
+// shardRootMove is the pair of pool roots a volume move copied a tenant's
+// tree between: from is the root the tree was copied from, to the root its
+// shards now start under.
+type shardRootMove struct {
+	from, to string
+}
+
+// SetTenantRootMove tells the factory that a volume move copied tenantID's
+// tree from fromRoot to toRoot and is about to restart its shards under
+// toRoot. Until ClearTenantRootMove, a shard of the tenant whose bootstrap
+// record names a DataDir under fromRoot has the record rewritten to the same
+// path under toRoot before it starts. Empty or equal roots clear the move.
+func (f *RaftBackendFactory) SetTenantRootMove(tenantID, fromRoot, toRoot string) error {
+	from, err := filepath.Abs(fromRoot)
+	if err != nil {
+		return err
+	}
+	to, err := filepath.Abs(toRoot)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if fromRoot == "" || toRoot == "" || from == to {
+		delete(f.rootMoves, tenantID)
+		return nil
+	}
+	if f.rootMoves == nil {
+		f.rootMoves = map[string]shardRootMove{}
+	}
+	f.rootMoves[tenantID] = shardRootMove{from: from, to: to}
+	return nil
+}
+
+// ClearTenantRootMove ends the move SetTenantRootMove named for tenantID: a
+// later start of its shards gets go-quicraft's DataDir check unchanged.
+func (f *RaftBackendFactory) ClearTenantRootMove(tenantID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.rootMoves, tenantID)
+}
+
+// followRootMoveLocked rewrites the bootstrap record of the shard's replica
+// to name absDir when a volume move of tenantID is reopening its stores and
+// the record names the same path under the move's source root as absDir
+// names under its destination: the copy moved the files, so the record that
+// names them moves with them. go-quicraft v1.0.0-rc.2 pins a replica's
+// DataDir in that record and refuses a start under any other. Any other
+// mismatch is left for that refusal. The caller holds f.mu.
+func (f *RaftBackendFactory) followRootMoveLocked(tenantID string, shardID, replicaID uint64, absDir string) error {
+	mv, ok := f.rootMoves[tenantID]
+	if !ok || f.walMux == nil {
+		return nil
+	}
+	rec, found, err := f.walMux.GetBootstrap(shardID, replicaID)
+	if err != nil {
+		return err
+	}
+	if !found || rec.DataDir == absDir {
+		return nil
+	}
+	recRel, recUnder := pathUnder(rec.DataDir, mv.from)
+	dirRel, dirUnder := pathUnder(absDir, mv.to)
+	if !recUnder || !dirUnder || recRel != dirRel {
+		return nil
+	}
+	moved := rec.DataDir
+	rec.DataDir = absDir
+	if err := f.walMux.SaveBootstrap(shardID, replicaID, rec); err != nil {
+		return err
+	}
+	f.logger.Info("moved raft shard's bootstrap record follows its files onto the new pool root",
+		slog.String("tenant", tenantID), slog.Uint64("shard_id", shardID), slog.Uint64("replica_id", replicaID),
+		slog.String("from", moved), slog.String("to", absDir))
+	return nil
+}
+
 const dedicatedWALSubdir = "wal"
 
 // openAndRegisterDedicatedWAL opens a dedicated single-barrier WAL under the

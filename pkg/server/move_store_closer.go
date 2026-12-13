@@ -28,6 +28,17 @@ type MoveShardLifecycle interface {
 	ListStarted() []StartedShard
 }
 
+
+// MoveShardRoots is implemented by a MoveShardLifecycle whose shards record
+// the data directory they started under (the raft factory: go-quicraft pins
+// it in each replica's bootstrap record). A move names the roots it copied
+// the tenant's tree between before it reopens the tenant's shards, and clears
+// them once the reopen is done.
+type MoveShardRoots interface {
+	SetTenantRootMove(tenantID, fromRoot, toRoot string) error
+	ClearTenantRootMove(tenantID string)
+}
+
 // MoveBarriers is the part of seal.BarrierRegistry a MoveStoreCloser
 // drives: closing and reopening one tenant's barrier.
 type MoveBarriers interface {
@@ -210,6 +221,23 @@ func (c *MoveStoreCloser) RelocateTenantDataDirs(ctx context.Context, tenantID, 
 	}
 	if err := c.dataDirs.RelocateTenantDataDirs(ctx, tenantID, fromRoot, toRoot); err != nil {
 		return fmt.Errorf("move: relocate the database records of tenant %s: %w", tenantID, err)
+	}
+	return nil
+}
+
+
+// ExpectTenantRootMove names the roots a move copied tenantID's tree between
+// before a settle or abort reopens its stores under toRoot, so a reopened
+// shard's records follow its files. It holds until that reopen is done,
+// across the retries RetryReopen makes. A shard lifecycle that records no
+// data directory ignores it.
+func (c *MoveStoreCloser) ExpectTenantRootMove(_ context.Context, tenantID, fromRoot, toRoot string) error {
+	roots, ok := c.shards.(MoveShardRoots)
+	if !ok || roots == nil {
+		return nil
+	}
+	if err := roots.SetTenantRootMove(tenantID, fromRoot, toRoot); err != nil {
+		return fmt.Errorf("move: name the roots of tenant %s's shards: %w", tenantID, err)
 	}
 	return nil
 }
@@ -502,6 +530,9 @@ func (c *MoveStoreCloser) shardStarted(tenantID, db string) bool {
 
 // finishReopen forgets tenantID's close once its stores serve again.
 func (c *MoveStoreCloser) finishReopen(tenantID string) {
+	if roots, ok := c.shards.(MoveShardRoots); ok && roots != nil {
+		roots.ClearTenantRootMove(tenantID)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.closed, tenantID)
