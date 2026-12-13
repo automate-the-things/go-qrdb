@@ -40,8 +40,11 @@ implementation. It resolves the caller's tenant's store on every call and then
 passes through to that `credentials.CredentialService`. The system tenant's
 store is the node-wide service, bound to the one replicated store on the
 system shard (see "One store per cluster"). A tenant's store is built over its replicated
-home store with `credentials.CredentialService.ForTenant(ctx, home, legacy)`,
-which refuses a nil home store with `ErrNilStore` and a nil barrier with
+home store with `credentials.CredentialService.ForTenant(ctx, tenantID, home, legacy)`,
+which opens the home store through the backend under the tenant's id
+(`Backend.Open(tenant, local)`, so a remote backend keeps each tenant's records
+apart, for example with `credentials.NamespacedStore`), refuses the system
+tenant with `ErrForTenantSystem`, a nil home store with `ErrNilStore` and a nil barrier with
 `ErrNilBarrier`, first migrates the records the tenant barrier holds under the
 old `credentials/` layout into the home store (`MigrateLegacy`, once per
 barrier), and shares the parent's logger, audit logger,

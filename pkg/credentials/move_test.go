@@ -20,8 +20,8 @@ type storeBackend struct {
 	st Store
 }
 
-func (b storeBackend) Descriptor() BackendDescriptor { return b.d }
-func (b storeBackend) Open(Store) (Store, error)     { return b.st, nil }
+func (b storeBackend) Descriptor() BackendDescriptor     { return b.d }
+func (b storeBackend) Open(string, Store) (Store, error) { return b.st, nil }
 
 // failDeleteStore fails every batch that deletes a key once armed: a store
 // that takes writes and refuses the delete of a move's source. With
