@@ -322,7 +322,6 @@ func TestPebbleStateMachine_BatchBackfillFailedCommitDropsTheNewGeneration(t *te
 	}
 }
 
-
 // colorPuts returns puts of n members, member/10 on, whose color field
 // holds a small number, so a string and a numeric index both hold them.
 func colorPuts(n int) [][]byte {
