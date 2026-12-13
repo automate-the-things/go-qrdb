@@ -408,7 +408,7 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 				// self-managed at a fresh pool assignment and the keyring
 				// imported still sealed: only the tenant's own credential
 				// unseals it. Never InitializeTenant.
-				tb, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, false)
+				tb, err := registerFresh(ctx, barriers, u, false)
 				if err != nil {
 					return err
 				}
@@ -417,7 +417,7 @@ func StandaloneTenantHooks(barriers *seal.BarrierRegistry, hosts *TenantHostRegi
 				}
 				return nil
 			}
-			if _, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, true); err != nil {
+			if _, err := registerFresh(ctx, barriers, u, true); err != nil {
 				return err
 			}
 			// A fresh registration is neither initialized nor unsealed: the
@@ -447,7 +447,7 @@ func importRecoveryKeyring(ctx context.Context, barriers *seal.BarrierRegistry, 
 			return &TenantPostureUnknownError{TenantID: u.TenantID}
 		}
 	}
-	tb, err := barriers.RegisterBarrierTenant(ctx, u.TenantID, true)
+	tb, err := registerFresh(ctx, barriers, u, true)
 	if err != nil {
 		return err
 	}
@@ -455,6 +455,20 @@ func importRecoveryKeyring(ctx context.Context, barriers *seal.BarrierRegistry, 
 		return errors.Join(err, discard(ctx, u.TenantID))
 	}
 	return nil
+}
+
+// registerFresh registers the barrier of a tenant a restore recreates
+// (seal.BarrierRegistry.RegisterFreshBarrierTenant): a pool location that
+// already holds data -- a tenant volume that outlived the node's data
+// directory -- refuses the unit as an occupied target before anything is
+// registered, so the restore's discard never reaches that data.
+func registerFresh(ctx context.Context, barriers *seal.BarrierRegistry, u service.BackupUnit, autoUnseal bool) (*seal.TenantBarrier, error) {
+	tb, err := barriers.RegisterFreshBarrierTenant(ctx, u.TenantID, autoUnseal)
+	var occupied *seal.TenantLocationOccupiedError
+	if errors.As(err, &occupied) {
+		return nil, errors.Join(&service.RestoreTargetNotEmptyError{Unit: u.Name()}, err)
+	}
+	return tb, err
 }
 
 // TenantPostureUnknownError refuses to create a restored tenant whose
