@@ -186,9 +186,15 @@ async function createTenant(page: Page): Promise<void> {
   await page.getByTestId("create-tenant-admin-result-done").click();
 }
 
-/** Opens the tenant detail by clicking the list row showing `name`. */
+/**
+ * Opens the tenant detail by clicking the list row showing `name`. The
+ * locator is the table cell: a bare getByText(name) also matches the create
+ * toast (Tenant "<name>" created.), and while the list re-read the create
+ * started is still in flight (a 3-node cluster can take seconds to answer
+ * the create) the toast is the only match, so the click opened nothing.
+ */
 async function openTenant(page: Page, name: string): Promise<void> {
-  await page.getByText(name).first().click();
+  await page.getByRole("cell", { name, exact: true }).click();
   await expect(
     page.getByRole("heading", { name: `Tenant Quotas — ${TENANT_ID}` }),
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
