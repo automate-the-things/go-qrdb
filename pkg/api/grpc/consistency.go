@@ -15,6 +15,10 @@
 package grpc
 
 import (
+	"context"
+
+	"google.golang.org/grpc/metadata"
+
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -36,6 +40,27 @@ func readOptionsFromProto(level pb.ConsistencyLevel) (consistency.ReadOptions, b
 	default:
 		return consistency.ReadOptions{}, false
 	}
+}
+
+// consistencyMetadataKey is the incoming metadata key the SDK's gRPC and
+// Unix-socket transports set to the requested read consistency. The proto
+// enum has no follower-read value, so the SDK encodes a follower read as
+// EVENTUAL in the body and names it here.
+const consistencyMetadataKey = "x-qrdb-consistency"
+
+// readOptionsFor maps a read request's consistency to read options. A
+// follower read named by the x-qrdb-consistency metadata wins over the body's
+// level (which the SDK sends as EVENTUAL for it); any other metadata value
+// leaves the body's level in charge, as readOptionsFromProto maps it.
+func readOptionsFor(ctx context.Context, level pb.ConsistencyLevel) (consistency.ReadOptions, bool) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		for _, v := range md.Get(consistencyMetadataKey) {
+			if l, err := consistency.ParseLevel(v); err == nil && l == consistency.FollowerRead {
+				return consistency.ReadOptions{Consistency: consistency.FollowerRead}, true
+			}
+		}
+	}
+	return readOptionsFromProto(level)
 }
 
 // vectorConsistencyFromProto maps a proto ConsistencyLevel to the vector
