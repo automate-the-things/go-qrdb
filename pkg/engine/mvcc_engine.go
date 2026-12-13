@@ -183,9 +183,10 @@ func (e *MVCCEngine) attachHistory() {
 		h := newMVCCHistoryAdapter(e.store)
 		// History attaches with no batch being applied (start-up, the end
 		// of a snapshot recovery): every committed change is with the
-		// watchers, so the notified watermark starts at the current revision.
-		e.hub.MarkNotified(h.CurrentRevision())
-		e.hub.SetHistory(h)
+		// watchers, so the notified watermark starts at the current
+		// revision. A recovery that moved the store past what the hub's
+		// watches were handed cancels them first (AttachHistory).
+		e.hub.AttachHistory(h, h.CurrentRevision())
 	}
 }
 

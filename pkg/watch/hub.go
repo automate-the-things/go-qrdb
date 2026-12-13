@@ -112,6 +112,43 @@ func (h *Hub) SetHistory(r HistoryReplayer) {
 	h.history.Store(&historyBinding{r: r})
 }
 
+
+// AttachHistory attaches r as the hub's history and publishes rev, the
+// store's current revision, as the notified revision. It is called with no
+// batch being applied: at start-up and at the end of a snapshot recovery. A
+// recovery replaces history wholesale, so a watch live across it was handed
+// none of the changes between the revision the hub had notified and rev; when
+// rev differs from that revision, every registered watch is cancelled with
+// rev as its compaction floor BEFORE rev is published, so no progress
+// response can report rev to a watch that never received what lies below it.
+func (h *Hub) AttachHistory(r HistoryReplayer, rev int64) {
+	if rev != h.notified.Load() {
+		h.cancelAll(&CompactedError{CompactRevision: rev})
+	}
+	h.notified.Store(rev)
+	h.SetHistory(r)
+}
+
+// cancelAll ends every registered watch with err. Each shard's write lock
+// fences the cancellation: a RequestProgress or notify that takes the shard
+// lock afterwards finds the watch's context done.
+func (h *Hub) cancelAll(err error) {
+	for _, sh := range h.shards {
+		sh.mu.Lock()
+		for _, ws := range sh.exactWatches {
+			for _, w := range ws {
+				w.setErr(err)
+				w.cancel()
+			}
+		}
+		for _, w := range sh.prefixWatches {
+			w.setErr(err)
+			w.cancel()
+		}
+		sh.mu.Unlock()
+	}
+}
+
 // shard holds a subset of watchers to reduce lock contention. Each
 // shard manages watchers whose keys hash to that shard index.
 type shard struct {
@@ -173,6 +210,7 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	sh := h.getShard([]byte(key))
 	sh.mu.Lock()
 	keyStr := key
+	w.createdRevision = h.notified.Load()
 	sh.exactWatches[keyStr] = append(sh.exactWatches[keyStr], w)
 	boundary := h.captureReplayBoundary(replay)
 	sh.mu.Unlock()
@@ -225,6 +263,7 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	// shard removeWatcher looks in.
 	sh := h.getShard(w.key)
 	sh.mu.Lock()
+	w.createdRevision = h.notified.Load()
 	sh.prefixWatches = append(sh.prefixWatches, w)
 	boundary := h.captureReplayBoundary(replay)
 	sh.mu.Unlock()
@@ -402,8 +441,7 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 		// it.
 		if h.history.Load() != b {
 			w.setErr(ErrStartRevisionUnsupported)
-			w.finishReplay()
-			w.cancel()
+			w.finishReplay(true)
 			return
 		}
 
@@ -426,13 +464,12 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 		if attemptedReplay {
 			if floor := hr.CompactedRevision(w.key, w.rangeEnd); replayErr != nil || floor >= wo.StartRevision {
 				w.setErr(&CompactedError{CompactRevision: floor})
-				w.finishReplay()
-				w.cancel()
+				w.finishReplay(true)
 				return
 			}
 		}
 
-		w.finishReplay()
+		w.finishReplay(false)
 
 		// Post-replay watermark (#210): finishReplay has just flushed every
 		// staged live event through the deliver floor, so everything through
@@ -444,7 +481,7 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 		// across bounded collection windows (e.g. pkg/api/mcp/tools_watch.go)
 		// needs it.
 		if wo.ProgressNotify {
-			w.deliver(WatchResponse{WatchID: int64(w.id), Revision: boundary, Progress: true})
+			w.deliverProgress(WatchResponse{WatchID: int64(w.id), Revision: boundary, Progress: true})
 		}
 	}()
 }
@@ -484,18 +521,15 @@ func (h *Hub) MarkNotified(rev int64) {
 	}
 }
 
-// NotifiedRevision is the highest revision MarkNotified has recorded.
-func (h *Hub) NotifiedRevision() int64 {
-	return h.notified.Load()
-}
-
 // RequestProgress queues a progress response (Progress set, no events) on
 // the watch, behind every event the hub has already handed it. Its Revision
-// is the hub's notified revision (MarkNotified), or the last revision a
-// start-revision replay delivered when that is higher, so it never runs
-// ahead of an event the watch has yet to deliver. A watch still replaying
-// holds the response in staging and delivers it when the replay ends. A
-// closed watch, or one no hub owns, answers nothing.
+// is the hub's notified revision (MarkNotified), or the highest revision of
+// an event already queued on the watch when that is higher, so it never runs
+// ahead of an event the watch has yet to deliver nor behind one it has. A
+// watch still replaying holds the response in staging, coalesced with any
+// progress request already staged behind its last staged event, and delivers
+// it when the replay ends (or drops it, when the replay fails). A closed
+// watch, or one no hub owns, answers nothing.
 func (w *watcher) RequestProgress() {
 	h := w.hub
 	if h == nil {
@@ -521,21 +555,18 @@ func (w *watcher) RequestProgress() {
 		w.deliverProgress(resp)
 		return
 	}
-	w.staging = append(w.staging, resp)
+	if n := len(w.staging); n > 0 && isProgress(w.staging[n-1]) {
+		// One staged answer serves every request made since the last
+		// staged event: the later revision covers the earlier.
+		if resp.Revision > w.staging[n-1].Revision {
+			w.staging[n-1].Revision = resp.Revision
+		}
+	} else {
+		w.staging = append(w.staging, resp)
+	}
 	w.stagingMu.Unlock()
 }
 
-// deliverProgress delivers a progress response, raised to the last revision
-// a replay delivered when that is higher: everything through it has
-// reached the channel.
-func (w *watcher) deliverProgress(resp WatchResponse) {
-	if w.didReplay {
-		if floor := w.deliverFloor.Load(); floor > resp.Revision {
-			resp.Revision = floor
-		}
-	}
-	w.deliver(resp)
-}
 
 // WatchCount returns the number of active watchers.
 func (h *Hub) WatchCount() uint64 {

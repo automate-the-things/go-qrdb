@@ -71,8 +71,8 @@ func TestHub_MarkNotified_Monotonic(t *testing.T) {
 	h := NewHub()
 	h.MarkNotified(9)
 	h.MarkNotified(4)
-	if got := h.NotifiedRevision(); got != 9 {
-		t.Fatalf("NotifiedRevision = %d, want 9", got)
+	if got := h.notified.Load(); got != 9 {
+		t.Fatalf("notified = %d, want 9", got)
 	}
 }
 
