@@ -109,6 +109,7 @@ var quicToEmbeddedMethod = map[string]string{
 	"admin.Status":                        "Status",
 	"admin.StopShard":                     "StopShard",
 	"admin.TransferLeadership":            "TransferLeadership",
+	"admin.WithdrawFeature":               "WithdrawFeature",
 	"audit.Query":                         "AuditClient.QueryAudit",
 	"audit.VerifyChain":                   "AuditClient.VerifyChain",
 	"audit.VerifyReplicatedChain":         "AuditClient.VerifyReplicatedChain",
