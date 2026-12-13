@@ -166,6 +166,11 @@ func (t tenantVectorPart) Import(ctx context.Context, data []byte) (func(context
 	return t.porter.ImportTenantVectors(ctx, t.tenantID, data)
 }
 
+// TenantVectors implements service.StandaloneTenantVectorPart.
+func (t tenantVectorPart) TenantVectors() (service.TenantVectorPorter, string) {
+	return t.porter, t.tenantID
+}
+
 // vectorPart is the unit's vector part for tenantID, or nil with no porter.
 func vectorPart(p service.TenantVectorPorter, tenantID string) service.StandaloneVectorPart {
 	if p == nil {
