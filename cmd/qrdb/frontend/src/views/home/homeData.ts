@@ -30,6 +30,8 @@ export interface ActionItem {
   readonly view: AdminView;
   /** The sheet to open on that page, if any. */
   readonly sheet?: string;
+  /** The list filter to select on that page (its ?filter=), if any. */
+  readonly filter?: string;
 }
 
 /** Everything Home shows; each part is null when the node does not answer it. */
@@ -165,6 +167,7 @@ export function actionItems(d: HomeData): ActionItem[] {
         .map((u) => u.username)
         .join(", "),
       view: "users",
+      filter: "pending",
     });
   }
   if (d.failedBackups !== null && d.failedBackups.length > 0) {

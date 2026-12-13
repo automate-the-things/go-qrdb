@@ -9,7 +9,7 @@
  * system-admin context) and checks every change on the server:
  *
  *   1. A pending user seeded over REST is found by username and by email
- *      through the UserManager lookup; an unknown name says nobody matched.
+ *      through the Users page lookup, which opens their sheet; an unknown name says nobody matched.
  *   2. Activate moves it pending â†’ active.
  *   3. Suspend asks first (Cancel changes nothing), then moves it
  *      active â†’ suspended; Unsuspend moves it back to active.
@@ -35,7 +35,11 @@ let daemon: DomDaemon | null = null;
 test.beforeEach(async ({ request }) => {
   daemon = await startDaemon({ seal: "none-committed" });
   const resp = await request.post(`${daemon.adminUrl}/v1/ceremony/initialize`, {
-    data: { so_pin: "users-lifecycle-so-pin", user_pin: "users-lifecycle-user-pin", admin_generate: true },
+    data: {
+      so_pin: "users-lifecycle-so-pin",
+      user_pin: "users-lifecycle-user-pin",
+      admin_generate: true,
+    },
   });
   expect(resp.ok(), `ceremony initialize: ${resp.status()} ${await resp.text()}`).toBeTruthy();
   await waitForHealthy(daemon);
@@ -62,13 +66,15 @@ async function openUsersView(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("button", { name: "Users", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  await expect(page.getByTestId("users-create")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Looks a user up through the UserManager username/email form. */
-async function lookUp(page: Page, query: string, by: "username" | "email" = "username"): Promise<void> {
+/** Looks a user up through the Users page's username/email form. */
+async function lookUp(
+  page: Page,
+  query: string,
+  by: "username" | "email" = "username",
+): Promise<void> {
   await page.getByTestId("user-lookup-by").selectOption(by);
   await page.getByTestId("user-lookup-input").fill(query);
   await page.getByTestId("user-lookup-submit").click();
@@ -93,7 +99,13 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI â
 
   // Seed a pending account, as an invitation would leave it.
   const created = await request.post(`${adminUrl}/users`, {
-    data: { username: USERNAME, email: EMAIL, tenant_id: "default", role_ids: [], lifecycle: "pending" },
+    data: {
+      username: USERNAME,
+      email: EMAIL,
+      tenant_id: "default",
+      role_ids: [],
+      lifecycle: "pending",
+    },
     headers: { "Content-Type": "application/json" },
   });
   expect(created.ok(), `POST /users: ${created.status()} ${await created.text()}`).toBeTruthy();
@@ -111,14 +123,18 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI â
 
   // By email: opens the user.
   await lookUp(page, EMAIL, "email");
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await expect(page.getByTestId("user-lifecycle-badge")).toContainText(/pending/i);
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("user-cancel").click();
+  await expect(page.getByTestId("user-sheet")).toBeHidden({ timeout: LOAD_TIMEOUT });
 
   // By username: opens the same user.
   await lookUp(page, USERNAME);
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   const badge = page.getByTestId("user-lifecycle-badge");
   await expect(badge).toContainText(/pending/i);
 
@@ -168,29 +184,39 @@ test("lookup of an email-shaped username finds that account, not the one whose e
       data: { ...u, tenant_id: "default", role_ids: [], lifecycle: "active" },
       headers: { "Content-Type": "application/json" },
     });
-    expect(resp.ok(), `POST /users ${u.username}: ${resp.status()} ${await resp.text()}`).toBeTruthy();
+    expect(
+      resp.ok(),
+      `POST /users ${u.username}: ${resp.status()} ${await resp.text()}`,
+    ).toBeTruthy();
   }
 
   await openUsersView(page);
 
   // By username: the email-shaped username opens its own account.
   await lookUp(page, shaped.username, "username");
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await expect(page.getByTestId("user-email")).toHaveValue(shaped.email);
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("user-cancel").click();
+  await expect(page.getByTestId("user-sheet")).toBeHidden({ timeout: LOAD_TIMEOUT });
 
   // By email: the same text opens the account whose email it is.
   await lookUp(page, other.email, "email");
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await expect(page.getByTestId("user-email")).toHaveValue(other.email);
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("user-cancel").click();
+  await expect(page.getByTestId("user-sheet")).toBeHidden({ timeout: LOAD_TIMEOUT });
 
   // By email, a username that is not an email on file: not found, and the
   // message names the index searched.
   await lookUp(page, shaped.username.replace("carol@", "nobody@"), "email");
-  await expect(page.getByTestId("user-lookup-not-found")).toContainText('No user with email "nobody@example.com"', {
-    timeout: LOAD_TIMEOUT,
-  });
+  await expect(page.getByTestId("user-lookup-not-found")).toContainText(
+    'No user with email "nobody@example.com"',
+    {
+      timeout: LOAD_TIMEOUT,
+    },
+  );
 });

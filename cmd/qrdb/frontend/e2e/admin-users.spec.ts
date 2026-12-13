@@ -35,9 +35,9 @@ const LOAD_TIMEOUT = 10_000;
 /** Navigates to admin mode and clicks the Users sidebar link. */
 async function navigateToUsers(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 
   // Toggle to admin mode
 
@@ -50,11 +50,7 @@ async function navigateToUsers(page: Page): Promise<void> {
  * Seeds a user via the mock binding and returns the created user ID.
  * Must be called before page.goto() or after ensuring mock state is accessible.
  */
-async function seedUser(
-  page: Page,
-  username: string,
-  tenant: string = "default",
-): Promise<string> {
+async function seedUser(page: Page, username: string, tenant: string = "default"): Promise<string> {
   return page.evaluate(
     ({ u, t }: { u: string; t: string }) => {
       const w = window as unknown as Record<string, unknown>;
@@ -90,8 +86,8 @@ test.describe("Admin - User Management", () => {
       // CrudTable shows empty message
       await expect(page.getByText("No users found.")).toBeVisible();
 
-      // Badge should show count of 0
-      await expect(page.locator(".badge-ghost").getByText("0")).toBeVisible();
+      // The All segment should show a count of 0
+      await expect(page.getByRole("radio", { name: "All (0)" })).toBeVisible();
     });
 
     test("displays users in the table after creation", async ({ page }) => {
@@ -109,36 +105,28 @@ test.describe("Admin - User Management", () => {
       await expect(page.getByText("alice")).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(page.getByText("bob")).toBeVisible();
 
-      // Badge should show count of 2
-      await expect(page.locator(".badge-ghost").getByText("2")).toBeVisible();
+      // The All segment should show a count of 2
+      await expect(page.getByRole("radio", { name: "All (2)" })).toBeVisible();
     });
 
-    test("shows Create User button in toolbar", async ({ page }) => {
+    test("shows the Create user button in the header", async ({ page }) => {
       await navigateToUsers(page);
 
-      await expect(
-        page.getByRole("button", { name: "Create User" }),
-      ).toBeVisible();
+      await expect(page.getByTestId("users-create")).toBeVisible();
     });
   });
 
   test.describe("Create user", () => {
-    test("opens create form when Create User button is clicked", async ({
-      page,
-    }) => {
+    test("opens the create sheet when Create user is clicked", async ({ page }) => {
       await navigateToUsers(page);
 
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
-      // UserDetail should show "Create User" heading
-      await expect(
-        page.getByText("Create User", { exact: false }),
-      ).toBeVisible();
+      // The user sheet opens titled "Create user"
+      await expect(page.getByRole("heading", { name: "Create user" })).toBeVisible();
 
-      // Back button should be visible
-      await expect(
-        page.getByRole("button", { name: /^Back$/ }),
-      ).toBeVisible();
+      // The sheet's Cancel button should be visible
+      await expect(page.getByTestId("user-cancel")).toBeVisible();
 
       // Username input should be present
       await expect(page.getByPlaceholder("Enter username")).toBeVisible();
@@ -148,7 +136,7 @@ test.describe("Admin - User Management", () => {
       await navigateToUsers(page);
 
       // Click create
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
       // Fill the form
       await page.getByPlaceholder("Enter username").fill("charlie");
@@ -156,15 +144,15 @@ test.describe("Admin - User Management", () => {
       await page.getByPlaceholder("Optional display name").fill("Charlie C");
 
       // Submit
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("user-save").click();
 
       // Toast should confirm creation
       await expect(page.locator('[role="alert"]')).toBeVisible();
 
       // Should return to user list and show the new user in the table
-      await expect(
-        page.getByText("charlie", { exact: true }),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.getByText("charlie", { exact: true })).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       // The trimmed email and the display name reach the server and load back.
       await page.getByText("charlie", { exact: true }).click();
@@ -175,17 +163,17 @@ test.describe("Admin - User Management", () => {
     test("shows validation when username is empty", async ({ page }) => {
       await navigateToUsers(page);
 
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
       // Leave username empty - the Create button should be disabled
-      const createBtn = page.getByRole("button", { name: "Create" });
+      const createBtn = page.getByTestId("user-save");
       await expect(createBtn).toBeDisabled();
     });
 
     test("cancel returns to user list without creating", async ({ page }) => {
       await navigateToUsers(page);
 
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
       await expect(page.getByPlaceholder("Enter username")).toBeVisible();
 
       // Click Cancel
@@ -205,18 +193,16 @@ test.describe("Admin - User Management", () => {
       },
     });
 
-    test("tenant defaults to the first tenant the server lists", async ({
-      page,
-    }) => {
+    test("tenant defaults to the first tenant the server lists", async ({ page }) => {
       await navigateToUsers(page);
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
 
       const tenantSelect = page.locator("select#user-detail-tenant");
       await expect(tenantSelect).toBeVisible({ timeout: LOAD_TIMEOUT });
       await expect(tenantSelect).toHaveValue("system");
 
       await page.getByPlaceholder("Enter username").fill("dana");
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("user-save").click();
       await expect(page.getByText("dana", { exact: true })).toBeVisible({
         timeout: LOAD_TIMEOUT,
       });
@@ -250,9 +236,7 @@ test.describe("Admin - User Management", () => {
       await expect(usernameInput).toHaveValue("diana");
     });
 
-    test("back button returns to user list from edit form", async ({
-      page,
-    }) => {
+    test("back button returns to user list from edit form", async ({ page }) => {
       await navigateToUsers(page);
 
       await seedUser(page, "eve");
@@ -269,12 +253,10 @@ test.describe("Admin - User Management", () => {
       await expect(page.getByText("Edit User")).toBeVisible();
 
       // Click Back
-      await page.getByRole("button", { name: /^Back$/ }).click();
+      await page.getByTestId("user-cancel").click();
 
       // Should return to user list
-      await expect(
-        page.locator(".badge-ghost").getByText("1"),
-      ).toBeVisible();
+      await expect(page.getByRole("radio", { name: "All (1)" })).toBeVisible();
     });
   });
 
@@ -371,11 +353,11 @@ test.describe("Admin - User Management", () => {
 
       const badge = page.getByTestId("user-lifecycle-badge");
       await expect(badge).toHaveText("active");
-      await expect(badge).toHaveClass(/badge-success/);
+      await expect(badge.locator("[data-tone]")).toHaveAttribute("data-tone", "ok");
       await page.getByTestId("user-disable").click();
       await expect(page.getByTestId("user-enable")).toBeVisible();
       await expect(badge).toHaveText("disabled");
-      await expect(badge).toHaveClass(/badge-error/);
+      await expect(badge.locator("[data-tone]")).toHaveAttribute("data-tone", "danger");
       expect((await mockUser(page, id)).lifecycle).toBe("disabled");
     });
 
@@ -418,7 +400,9 @@ test.describe("Admin - User Management", () => {
             };
           };
         };
-        return w.go.main.UserBinding.Create({ username: u, lifecycle: "pending" }).then((r) => r.id);
+        return w.go.main.UserBinding.Create({ username: u, lifecycle: "pending" }).then(
+          (r) => r.id,
+        );
       }, "pend-user");
       await openUser(page, "pend-user");
 
@@ -459,7 +443,7 @@ test.describe("Admin - User Management", () => {
 
       const del = page.getByTestId("user-delete");
       await del.click();
-      await expect(del).toHaveText("Confirm Delete");
+      await expect(del).toHaveText("Confirm delete");
       await del.click();
       await expect(page.getByText("No users found.")).toBeVisible({
         timeout: LOAD_TIMEOUT,
@@ -494,7 +478,9 @@ test.describe("Admin - User Management", () => {
         const w = window as unknown as {
           go: {
             main: {
-              UserBinding: { AddCertBinding: (id: string, tp: string, n?: number) => Promise<unknown> };
+              UserBinding: {
+                AddCertBinding: (id: string, tp: string, n?: number) => Promise<unknown>;
+              };
             };
           };
           addCertBindingCalls: number;
@@ -512,10 +498,14 @@ test.describe("Admin - User Management", () => {
       await page.getByTestId("user-binding-expiry").fill("1960-01-01T00:00");
       await page.getByTestId("user-binding-add").click();
       await expect(
-        page.locator(".toast .alert.alert-error").filter({ hasText: "Expiry must be a future date" }),
+        page
+          .locator(".toast .alert.alert-error")
+          .filter({ hasText: "Expiry must be a future date" }),
       ).toBeVisible();
       expect(
-        await page.evaluate(() => (window as unknown as { addCertBindingCalls: number }).addCertBindingCalls),
+        await page.evaluate(
+          () => (window as unknown as { addCertBindingCalls: number }).addCertBindingCalls,
+        ),
       ).toBe(0);
       await expect(page.getByTestId("user-binding-row")).toHaveCount(0);
       await expect(page.getByTestId("user-cert-bindings-empty")).toBeVisible();
@@ -534,7 +524,7 @@ test.describe("Admin - User Management", () => {
       await expect(page.getByTestId("user-cert-bindings-empty")).toBeVisible();
 
       // The mock no longer resolves the thumbprint: the lookup says so inline.
-      await page.getByRole("button", { name: /^Back$/ }).click();
+      await page.getByTestId("user-cancel").click();
       await page.getByTestId("user-thumbprint-input").fill("tp-rm-1");
       await page.getByTestId("user-thumbprint-submit").click();
       await expect(page.getByTestId("user-thumbprint-not-found")).toHaveText(
@@ -681,7 +671,9 @@ test.describe("Admin - User Management", () => {
       const box = page.getByTestId("user-role-refused-role");
       await box.click();
       await expect(
-        page.locator(".toast .alert.alert-error").filter({ hasText: "permission denied: roles:assign" }),
+        page
+          .locator(".toast .alert.alert-error")
+          .filter({ hasText: "permission denied: roles:assign" }),
       ).toBeVisible();
       await expect(box).not.toBeChecked();
       await expect(box).toBeEnabled();
@@ -724,7 +716,10 @@ test.describe("Admin - User Management", () => {
       const roleId = await seedRole(page, "race-role");
       await page.evaluate(
         ({ uid, rid }: { uid: string; rid: string }) => {
-          type Binding = { Assign: (u: string, r: string) => Promise<void>; Unassign: (u: string, r: string) => Promise<void> };
+          type Binding = {
+            Assign: (u: string, r: string) => Promise<void>;
+            Unassign: (u: string, r: string) => Promise<void>;
+          };
           const w = window as unknown as {
             go: { main: { RoleBinding: Binding } };
             releaseUnassign?: () => void;
@@ -748,10 +743,14 @@ test.describe("Admin - User Management", () => {
       const box = page.getByTestId("user-role-race-role");
       await expect(box).toBeChecked();
       await box.uncheck();
-      await page.waitForFunction(() => typeof (window as { releaseUnassign?: unknown }).releaseUnassign === "function");
+      await page.waitForFunction(
+        () => typeof (window as { releaseUnassign?: unknown }).releaseUnassign === "function",
+      );
       await page.getByRole("button", { name: /save/i }).click();
       await expect(page.getByText('User "race-user" updated')).toBeVisible();
-      await page.evaluate(() => (window as unknown as { releaseUnassign: () => void }).releaseUnassign());
+      await page.evaluate(() =>
+        (window as unknown as { releaseUnassign: () => void }).releaseUnassign(),
+      );
 
       expect((await mockUser(page, id)).roleIds).not.toContain(roleId);
     });
@@ -764,22 +763,18 @@ test.describe("Admin - User Management", () => {
       await injectError(page, "UserBinding.AddCertBinding", "thumbprint already bound");
       await page.getByTestId("user-binding-thumbprint").fill("tp-err-1");
       await page.getByTestId("user-binding-add").click();
-      await expect(page.locator('[role="alert"]').last()).toContainText(
-        "thumbprint already bound",
-      );
+      await expect(page.locator('[role="alert"]').last()).toContainText("thumbprint already bound");
       await expect(page.getByTestId("user-binding-row")).toHaveCount(0);
       await clearError(page, "UserBinding.AddCertBinding");
     });
   });
 
   test.describe("Error handling", () => {
-    test("displays error toast when user list fails to load", async ({
-      page,
-    }) => {
+    test("displays error toast when user list fails to load", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       // Inject error for user listing
       await injectError(page, "UserBinding.List", "permission denied");
@@ -793,27 +788,23 @@ test.describe("Admin - User Management", () => {
       await expect(alert.locator("span")).toContainText("permission denied");
     });
 
-    test("displays error toast when user creation fails", async ({
-      page,
-    }) => {
+    test("displays error toast when user creation fails", async ({ page }) => {
       await navigateToUsers(page);
 
       // Inject error for user creation
       await injectError(page, "UserBinding.Create", "username already exists");
 
       // Open create form
-      await page.getByRole("button", { name: "Create User" }).click();
+      await page.getByTestId("users-create").click();
       await page.getByPlaceholder("Enter username").fill("duplicate");
 
       // Submit
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByTestId("user-save").click();
 
       // Error toast should appear
       const alert = page.locator('[role="alert"]');
       await expect(alert).toBeVisible({ timeout: 5_000 });
-      await expect(alert.locator("span")).toContainText(
-        "username already exists",
-      );
+      await expect(alert.locator("span")).toContainText("username already exists");
 
       // Clear the error for subsequent tests
       await clearError(page, "UserBinding.Create");
@@ -821,9 +812,9 @@ test.describe("Admin - User Management", () => {
 
     test("recovers from list error after clearing", async ({ page }) => {
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       // Inject error
       await injectError(page, "UserBinding.List", "temporary failure");
@@ -913,20 +904,20 @@ webTest.describe("Admin - User Management (web mode / auth-disabled regression)"
       });
 
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       const usersSidebar = page.locator("aside").getByText("Users");
       await expect(usersSidebar).toBeVisible({ timeout: LOAD_TIMEOUT });
 
       await usersSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Users"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Users")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
-      // Click Create User button.
-      const createBtn = page.getByRole("button", { name: "Create User" });
+      // Open the create sheet.
+      const createBtn = page.getByTestId("users-create");
       if (!(await createBtn.isVisible())) {
         return;
       }
@@ -936,7 +927,7 @@ webTest.describe("Admin - User Management (web mode / auth-disabled regression)"
       const usernameInput = page.getByPlaceholder("Enter username");
       if (await usernameInput.isVisible()) {
         await usernameInput.fill("auth-disabled-test");
-        await page.getByRole("button", { name: "Create" }).click();
+        await page.getByTestId("user-save").click();
       }
 
       // Assert: no 404 toast must appear.
@@ -967,9 +958,9 @@ webTest.describe("Admin - User Management (web mode / auth-disabled regression)"
       });
 
       await page.goto("/");
-      await expect(
-        page.locator(".breadcrumbs").getByText("Home"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       const usersSidebar = page.locator("aside").getByText("Users");
       if (!(await usersSidebar.isVisible())) {
@@ -977,9 +968,9 @@ webTest.describe("Admin - User Management (web mode / auth-disabled regression)"
       }
 
       await usersSidebar.click();
-      await expect(
-        page.locator(".breadcrumbs").getByText("Users"),
-      ).toBeVisible({ timeout: LOAD_TIMEOUT });
+      await expect(page.locator(".breadcrumbs").getByText("Users")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
 
       if (!listCalled) {
         const alert = page.locator('[role="alert"]');

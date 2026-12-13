@@ -30,7 +30,7 @@ import {
   Shield,
   ShieldCheck,
   ShieldQuestion,
-  Users,
+  UserRound,
   UsersRound,
   ScrollText,
 } from "@lucide/svelte";
@@ -94,7 +94,7 @@ export function railGroups(
       title: "Access",
       items: [
         { view: "tenants", label: "Tenants", icon: Building2 },
-        { view: "users", label: "Users", icon: Users },
+        { view: "users", label: "Users", icon: UserRound },
         { view: "invitations", label: "Invitations", icon: MailPlus },
         { view: "roles", label: "Roles", icon: Shield },
         { view: "groups", label: "Groups", icon: UsersRound },
