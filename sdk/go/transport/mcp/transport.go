@@ -756,6 +756,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		Index:       raw.Index,
 		Cluster:     raw.Cluster,
 		Backup:      raw.Backup,
+		BackupScope: raw.BackupScope,
 		Rebalance:   raw.Rebalance,
 		TimeSeries:  raw.TimeSeries,
 		Vector:      raw.Vector,
@@ -1100,6 +1101,7 @@ type serverCapabilities struct {
 	Index       bool   `json:"index"`
 	Cluster     bool   `json:"cluster"`
 	Backup      bool   `json:"backup"`
+	BackupScope bool   `json:"backupScope"`
 	Rebalance   bool   `json:"rebalance"`
 	TimeSeries  bool   `json:"timeSeries"`
 	Vector      bool   `json:"vector"`

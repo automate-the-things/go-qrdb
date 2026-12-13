@@ -2773,6 +2773,10 @@ message CapabilitiesResponse {
     // rag reports the RAG pipeline (docs/rag/api.md): a build with vector
     // support whose configuration names at least one embedding provider.
     bool rag = 22;
+    // backup_scope reports that a backup create or restore honours its
+    // tenants and databases selection. A server without it drops the
+    // selection and works on the whole node.
+    bool backup_scope = 23;
 }
 
 // StartShardRequest is the request payload for StartShard.
