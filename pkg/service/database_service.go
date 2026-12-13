@@ -559,7 +559,7 @@ func addObserverReplica(
 	// Refuse a replica on a node that cannot apply what the group uses
 	// before anything is persisted: a refused add leaves the placement as
 	// it was, so no reconciler starts a shard there.
-	if aerr := admitReplica(raftHost, current.ShardID, r.RaftAddr); aerr != nil {
+	if _, aerr := admitReplica(raftHost, current.ShardID, r.RaftAddr); aerr != nil {
 		return current, nil, false, aerr
 	}
 	updated = clonePlacementWithReplica(current, r)
@@ -1752,16 +1752,24 @@ var isolationBarrierDataPath = map[tenant.IsolationType]string{
 
 // refuseObjstoreIsolation refuses an "objstore" database -- named in the
 // request or defaulted by the node's database_defaults, so cfg is the
-// resolved configuration -- for every tenant that is not prefix-isolated,
-// before any quota reservation or store I/O (plan #1862 Q4 a). Volume and
-// raft isolation serve a tenant's databases from its own store (OD-7), and a
-// barrier-isolated tenant's objects must be sealed under the tenant's key,
-// while a database's objstore store is sealed under the node's.
+// resolved configuration -- for a tenant whose isolation serves every
+// database from a tenant-owned store (isolationBarrierDataPath: volume,
+// raft), before any quota reservation or store I/O (plan #1862 Q4, rulings
+// 1897 and 1954): the node's bucket would hold none of the database's data.
+// Any other isolated tenant, the system tenant included, may create one on
+// the node's one object-storage provider. A barrier-isolated tenant's objects
+// are sealed under its tenant key (EncryptorTenant), never the node's: the
+// opener refuses the open while that barrier is sealed or unresolved
+// (Tenant review of #2167). Only the system tenant's objects take the node key.
 func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.IsolationType) error {
-	if cfg.Backend != database.BackendObjstore || isolation == tenant.IsolationPrefix {
+	if _, tenantStore := isolationBarrierDataPath[isolation]; cfg.Backend != database.BackendObjstore || !tenantStore {
 		return nil
 	}
-	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation)}
+	reason := database.BackendIsolationKeyNamesVisibleDataOutsideRoot
+	if isolation == tenant.IsolationBarrier {
+		reason = database.BackendIsolationNotSealedUnderTenantKey
+	}
+	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation), Reason: reason}
 }
 
 // resolveTenantDataRoot resolves an IsolationVolume / IsolationRaft
@@ -1862,6 +1870,12 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		// Refused before any quota reservation or store I/O.
 		if servedBy, offPath := isolationBarrierDataPath[info.EffectiveIsolationType()]; offPath && cfg.Barrier != nil && cfg.Barrier.Enabled {
 			return nil, &database.BarrierOffDataPathError{Name: cfg.Name, ServedBy: servedBy}
+		}
+		// OD-7: a backend that names its data outside the tenant root
+		// (objstore) breaks volume and raft isolation. Refused before any
+		// quota reservation or provider I/O.
+		if err := database.RefuseIsolationConflict(cfg.Name, s.manager.ResolveDefaults(cfg).Backend, info.EffectiveIsolationType()); err != nil {
+			return nil, err
 		}
 		if err := refuseObjstoreIsolation(s.manager.ResolveDefaults(cfg), info.EffectiveIsolationType()); err != nil {
 			return nil, err

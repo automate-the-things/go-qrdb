@@ -72,6 +72,7 @@ import type {
     ConnectionClient,
     ConnectionManagerClient,
     CredentialClient,
+    DEKClient,
     DaemonClient,
     DatabaseClient,
     EmbeddedServerClient,
@@ -215,6 +216,8 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
     ReconcileRolesResponse,
     ReconcileAllTenantsRolesResponse,
@@ -305,6 +308,9 @@ import type {
     ListVolumePoolTenantsResponse,
     TenantAdminCredential,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
     ConfigInitializedResponse,
     BackupRequest,
     BackupInfo,
@@ -2505,6 +2511,30 @@ export class RestClient implements Client {
                     ...jsonBody({ userId, roleId }),
                 });
             },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                this.ensureConnected();
+                const body: {
+                    identity?: { subject: string; tenant_id: string; roles?: readonly string[] };
+                    resource: string;
+                    action: string;
+                } = { resource: req.resource, action: req.action };
+                if (req.identity) {
+                    body.identity = {
+                        subject: req.identity.subject,
+                        tenant_id: req.identity.tenant_id,
+                        ...(req.identity.roles && req.identity.roles.length > 0
+                            ? { roles: req.identity.roles }
+                            : {}),
+                    };
+                }
+                const decision = await this.fetchJSON<AuthorizeDecision>('/permissions/authorize', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+                return decision.reason
+                    ? { allowed: decision.allowed === true, reason: decision.reason }
+                    : { allowed: decision.allowed === true };
+            },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
@@ -3769,6 +3799,40 @@ export class RestClient implements Client {
                     { method: 'POST' },
                 );
                 return resp.reaped;
+            },
+        };
+    }
+
+    get dek(): DEKClient {
+        return {
+            status: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>(`/v1/dek/status${buildQuery({ tenant_id: tenantId || undefined })}`);
+            },
+            rotate: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/rotate', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined }),
+                });
+            },
+            retire: async (version: number, tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/retire', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined, version }),
+                });
+            },
+            rewrap: async (req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKRewrapResult>('/v1/dek/rewrap', {
+                    method: 'POST',
+                    ...jsonBody({
+                        tenantId: req.tenantId || undefined,
+                        ciphertext: req.ciphertext,
+                        aad: req.aad || undefined,
+                    }),
+                });
             },
         };
     }
