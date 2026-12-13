@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
@@ -46,6 +47,12 @@ type RejoinHost interface {
 	StopShard(shardID uint64) error
 	SyncRemoveData(ctx context.Context, shardID, replicaID uint64) error
 	StartShard(members map[uint64]string, join bool, create sm.CreateFunc, cfg quicraftconfig.Config) error
+	// ShardInfo reports the replica the host runs for a loaded shard
+	// (quicraft.ErrShardNotFound when none is loaded), and HasNodeInfo
+	// whether the host's LogDB holds a replica's durable Raft record: what
+	// RejoinFromGroup reads to recognise a rejoin that already happened.
+	ShardInfo(shardID uint64) (*quicraft.ShardInfo, error)
+	HasNodeInfo(shardID, replicaID uint64) bool
 }
 
 var _ RejoinHost = (*quicraft.Host)(nil)
@@ -89,7 +96,11 @@ var (
 // discard is refused (ErrRejoinNothingDiscarded), as is a cfg with no
 // MemberIdentities (ErrRejoinNoMemberIdentities), one whose MemberIdentities
 // name only cfg.ReplicaID (ErrRejoinSelfOnlyIdentities) and a nil clearApp
-// (ErrRejoinNoAppStoreClear), before h is touched.
+// (ErrRejoinNoAppStoreClear), before h is touched; identities naming only
+// replicas in discard count as naming only cfg.ReplicaID. A host that already
+// runs cfg.ShardID as cfg.ReplicaID, or holds its durable Raft record, has
+// rejoined: RejoinFromGroup returns nil without stopping, discarding or
+// clearing anything, so a retry is safe.
 func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, clearApp RejoinClearAppStore, create sm.CreateFunc, cfg quicraftconfig.Config) error {
 	if len(discard) == 0 {
 		return fmt.Errorf("%w: group %d", ErrRejoinNothingDiscarded, cfg.ShardID)
@@ -97,7 +108,7 @@ func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, clearA
 	if len(cfg.MemberIdentities) == 0 {
 		return fmt.Errorf("%w: group %d", ErrRejoinNoMemberIdentities, cfg.ShardID)
 	}
-	if !namesAnotherMember(cfg.MemberIdentities, cfg.ReplicaID) {
+	if !namesAnotherMember(cfg.MemberIdentities, cfg.ReplicaID, discard) {
 		return fmt.Errorf("%w: group %d replica %d", ErrRejoinSelfOnlyIdentities, cfg.ShardID, cfg.ReplicaID)
 	}
 	if clearApp == nil {
@@ -107,6 +118,19 @@ func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, clearA
 		if id == cfg.ReplicaID {
 			return fmt.Errorf("%w: %d", ErrRejoinSameReplicaID, id)
 		}
+	}
+	// A retry after a rejoin that succeeded (the caller lost the reply, or
+	// crashed after StartShard) finds the host already running the new
+	// replica, or holding its durable record: stopping, discarding and
+	// clearing again would throw away the state the group streamed to it.
+	info, err := h.ShardInfo(cfg.ShardID)
+	switch {
+	case err == nil && info != nil && info.ReplicaID == cfg.ReplicaID:
+		return nil
+	case err != nil && !errors.Is(err, quicraft.ErrShardNotFound):
+		return fmt.Errorf("cluster: rejoin group %d: read the local replica: %w", cfg.ShardID, err)
+	case h.HasNodeInfo(cfg.ShardID, cfg.ReplicaID):
+		return nil
 	}
 	if err := h.StopShard(cfg.ShardID); err != nil && !errors.Is(err, quicraft.ErrShardNotFound) {
 		return fmt.Errorf("cluster: rejoin group %d: stop: %w", cfg.ShardID, err)
@@ -125,13 +149,15 @@ func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, clearA
 	return nil
 }
 
-// namesAnotherMember reports whether ids names a member other than self: a
-// nonzero replica ID that is not self, with a well-formed member identity
+// namesAnotherMember reports whether ids names a member other than self and
+// outside discard: a nonzero replica ID that is neither self nor a replica
+// whose local state the rejoin discards (that replica is gone, so it anchors
+// nothing), with a well-formed member identity
 // (ValidateMemberIdentity). A zero ID names no replica and a malformed
 // identity matches no peer, so neither anchors the rejoin.
-func namesAnotherMember(ids map[uint64]string, self uint64) bool {
+func namesAnotherMember(ids map[uint64]string, self uint64, discard []uint64) bool {
 	for id, identity := range ids {
-		if id != 0 && id != self && ValidateMemberIdentity(identity) == nil {
+		if id != 0 && id != self && !slices.Contains(discard, id) && ValidateMemberIdentity(identity) == nil {
 			return true
 		}
 	}

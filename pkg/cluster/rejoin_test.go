@@ -39,16 +39,45 @@ type fakeRejoinHost struct {
 	startMembers map[uint64]string
 	startJoin    bool
 	startCfg     quicraftconfig.Config
+
+	// running is the replica the host runs for each loaded shard, and
+	// durable the shard/replica pairs whose Raft record its LogDB holds; a
+	// successful StartShard sets both, a SyncRemoveData clears the record.
+	running map[uint64]uint64
+	durable map[[2]uint64]bool
+	infoErr error
+}
+
+func (f *fakeRejoinHost) ShardInfo(shardID uint64) (*quicraft.ShardInfo, error) {
+	if f.infoErr != nil {
+		return nil, f.infoErr
+	}
+	id, ok := f.running[shardID]
+	if !ok {
+		return nil, quicraft.ErrShardNotFound
+	}
+	return &quicraft.ShardInfo{ShardID: shardID, ReplicaID: id}, nil
+}
+
+func (f *fakeRejoinHost) HasNodeInfo(shardID, replicaID uint64) bool {
+	return f.durable[[2]uint64{shardID, replicaID}]
 }
 
 func (f *fakeRejoinHost) StopShard(shardID uint64) error {
 	f.calls = append(f.calls, fmt.Sprintf("stop %d", shardID))
+	if f.stopErr == nil {
+		delete(f.running, shardID)
+	}
 	return f.stopErr
 }
 
 func (f *fakeRejoinHost) SyncRemoveData(_ context.Context, shardID, replicaID uint64) error {
 	f.calls = append(f.calls, fmt.Sprintf("remove %d/%d", shardID, replicaID))
-	return f.removeErr[replicaID]
+	if err := f.removeErr[replicaID]; err != nil {
+		return err
+	}
+	delete(f.durable, [2]uint64{shardID, replicaID})
+	return nil
 }
 
 func (f *fakeRejoinHost) StartShard(members map[uint64]string, join bool, _ sm.CreateFunc, cfg quicraftconfig.Config) error {
@@ -56,7 +85,16 @@ func (f *fakeRejoinHost) StartShard(members map[uint64]string, join bool, _ sm.C
 	f.startMembers = members
 	f.startJoin = join
 	f.startCfg = cfg
-	return f.startErr
+	if f.startErr != nil {
+		return f.startErr
+	}
+	if f.running == nil {
+		f.running = map[uint64]uint64{}
+		f.durable = map[[2]uint64]bool{}
+	}
+	f.running[cfg.ShardID] = cfg.ReplicaID
+	f.durable[[2]uint64{cfg.ShardID, cfg.ReplicaID}] = true
+	return nil
 }
 
 // clearApp is the RejoinClearAppStore the tests pass; it records its call in
@@ -91,6 +129,9 @@ func TestRejoinFromGroupRefusesBeforeTouchingTheHost(t *testing.T) {
 	zeroAnchor.MemberIdentities = map[uint64]string{0: rejoinIdentity(0xa1), 12: rejoinIdentity(0xc3)}
 	malformedAnchor := rejoinConfig()
 	malformedAnchor.MemberIdentities = map[uint64]string{1: "node-a", 2: "spki:abcd", 12: rejoinIdentity(0xc3)}
+	discardedAnchor := rejoinConfig()
+	discardedAnchor.ReplicaID = 5
+	discardedAnchor.MemberIdentities = map[uint64]string{4: rejoinIdentity(0xd4)}
 
 	cases := []struct {
 		name    string
@@ -105,6 +146,7 @@ func TestRejoinFromGroupRefusesBeforeTouchingTheHost(t *testing.T) {
 		{name: "identities name no other member's identity", discard: []uint64{3}, cfg: othersUnnamed, want: ErrRejoinSelfOnlyIdentities},
 		{name: "the only other member is replica ID 0", discard: []uint64{3}, cfg: zeroAnchor, want: ErrRejoinSelfOnlyIdentities},
 		{name: "the other members' identities are malformed", discard: []uint64{3}, cfg: malformedAnchor, want: ErrRejoinSelfOnlyIdentities},
+		{name: "the only other member is a discarded replica", discard: []uint64{4}, cfg: discardedAnchor, want: ErrRejoinSelfOnlyIdentities},
 		{name: "discard names the new replica", discard: []uint64{3, 12}, cfg: rejoinConfig(), want: ErrRejoinSameReplicaID},
 	}
 	for _, tc := range cases {
@@ -161,6 +203,56 @@ func TestRejoinFromGroupStopsDiscardsThenJoins(t *testing.T) {
 				t.Fatalf("StartShard identities = %v, want %v", h.startCfg.MemberIdentities, cfg.MemberIdentities)
 			}
 		})
+	}
+}
+
+// TestRejoinFromGroupRetryAfterSuccessIsNoOp: a second call with the same
+// arguments, after one that succeeded, finds the new replica running (or its
+// durable record) and leaves the host untouched, so a retry cannot wipe the
+// state the group streamed to the rejoined replica.
+func TestRejoinFromGroupRetryAfterSuccessIsNoOp(t *testing.T) {
+	cases := []struct {
+		name    string
+		prepare func(h *fakeRejoinHost)
+	}{
+		{name: "the new replica runs", prepare: func(*fakeRejoinHost) {}},
+		{name: "the new replica is stopped but its record is durable", prepare: func(h *fakeRejoinHost) { delete(h.running, 7) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &fakeRejoinHost{}
+			cfg := rejoinConfig()
+			if err := RejoinFromGroup(context.Background(), h, []uint64{3, 4}, h.clearApp, nil, cfg); err != nil {
+				t.Fatalf("first RejoinFromGroup: %v", err)
+			}
+			tc.prepare(h)
+			h.calls = nil
+			if err := RejoinFromGroup(context.Background(), h, []uint64{3, 4}, h.clearApp, nil, cfg); err != nil {
+				t.Fatalf("retried RejoinFromGroup: %v", err)
+			}
+			if len(h.calls) != 0 {
+				t.Fatalf("a retried rejoin touched the host: %v", h.calls)
+			}
+		})
+	}
+
+	// A host that runs the shard as another replica still rejoins.
+	h := &fakeRejoinHost{running: map[uint64]uint64{7: 3}, durable: map[[2]uint64]bool{{7, 3}: true}}
+	if err := RejoinFromGroup(context.Background(), h, []uint64{3}, h.clearApp, nil, rejoinConfig()); err != nil {
+		t.Fatalf("RejoinFromGroup over replica 3: %v", err)
+	}
+	if want := []string{"stop 7", "remove 7/3", "clear-app 7", "start 7/12"}; !reflect.DeepEqual(h.calls, want) {
+		t.Fatalf("host calls = %v, want %v", h.calls, want)
+	}
+
+	// A ShardInfo failure other than an unloaded shard is returned untouched.
+	readFail := errors.New("host closed")
+	h = &fakeRejoinHost{infoErr: readFail}
+	if err := RejoinFromGroup(context.Background(), h, []uint64{3}, h.clearApp, nil, rejoinConfig()); !errors.Is(err, readFail) {
+		t.Fatalf("RejoinFromGroup error = %v, want %v", err, readFail)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("a failed read touched the host: %v", h.calls)
 	}
 }
 
