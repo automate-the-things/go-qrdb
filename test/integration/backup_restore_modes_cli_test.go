@@ -70,7 +70,7 @@ func TestBackupRestore_CLI_StandaloneAndRaft(t *testing.T) {
 		}
 
 		out, err = runCLIProto(t, sa, proto, "backup", "restore", "--id", saID)
-		expectRefused(t, proto, "standalone restore onto a non-empty node", out, err, "is not empty")
+		expectRefused(t, proto, "standalone full restore online", out, err, "runs only at boot")
 
 		out, err = runCLIProto(t, sa, proto, "backup", "restore", "--id", raftID)
 		expectRefused(t, proto, "standalone restore of a raft backup", out, err, "cannot be restored on a node in mode")
