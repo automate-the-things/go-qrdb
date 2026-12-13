@@ -209,6 +209,171 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	}
 }
 
+// fakeDatabaseViews is a TenantDatabaseViews over in-memory stores shaped
+// as the server's registry shapes them: every prefix-isolated database is
+// a "<tenant>/<db>/" namespace of one shared store, and every
+// raft-isolated database is its own store with no prefix.
+type fakeDatabaseViews struct {
+	mu     sync.Mutex
+	raft   map[string]bool // tenant -> served from per-database shards
+	stores map[string]map[string][]byte
+}
+
+func newFakeDatabaseViews() *fakeDatabaseViews {
+	return &fakeDatabaseViews{raft: map[string]bool{}, stores: map[string]map[string][]byte{}}
+}
+
+func (v *fakeDatabaseViews) MVCCService(tenantID, db string) (MVCCKVServicer, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	store, prefix := "shared", tenant.ComposeNamespace(tenantID, db)
+	if v.raft[tenantID] {
+		store, prefix = "shard:"+tenantID+"/"+db, ""
+	}
+	if v.stores[store] == nil {
+		v.stores[store] = map[string][]byte{}
+	}
+	return &fakeDatabaseView{views: v, store: store, prefix: prefix}, nil
+}
+
+// fakeDatabaseView is one database's view. Only the calls the transfer
+// store makes are implemented; any other panics on the nil embedded
+// interface.
+type fakeDatabaseView struct {
+	MVCCKVServicer
+	views  *fakeDatabaseViews
+	store  string
+	prefix string
+}
+
+func (f *fakeDatabaseView) Put(_ context.Context, key string, value []byte) error {
+	f.views.mu.Lock()
+	defer f.views.mu.Unlock()
+	f.views.stores[f.store][f.prefix+key] = append([]byte(nil), value...)
+	return nil
+}
+
+func (f *fakeDatabaseView) Get(_ context.Context, key string) ([]byte, error) {
+	f.views.mu.Lock()
+	defer f.views.mu.Unlock()
+	value, ok := f.views.stores[f.store][f.prefix+key]
+	if !ok {
+		return nil, &KeyNotFoundError{Key: key}
+	}
+	return append([]byte(nil), value...), nil
+}
+
+func (f *fakeDatabaseView) ListAll(_ context.Context, prefix string) ([]string, error) {
+	f.views.mu.Lock()
+	defer f.views.mu.Unlock()
+	var keys []string
+	for k := range f.views.stores[f.store] {
+		if len(k) >= len(f.prefix+prefix) && k[:len(f.prefix+prefix)] == f.prefix+prefix {
+			keys = append(keys, k[len(f.prefix):])
+		}
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+// TestTenantTransferStore_ExportImportThroughDatabaseViews puts pairs
+// through each database's data-plane view, exports, imports into a fresh
+// tenant on another node, and reads them back through that node's views,
+// for a prefix-isolated and a raft-isolated tenant on either side. The
+// databases' own backends hold none of the data, as on a real node; a
+// pair seeded only there is not exported.
+func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		src, dst tenant.IsolationType
+	}{
+		{name: "prefix to raft", src: tenant.IsolationPrefix, dst: tenant.IsolationRaft},
+		{name: "raft to prefix", src: tenant.IsolationRaft, dst: tenant.IsolationPrefix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			orders := map[string]string{"o/1": "widget", "o/2": "gadget", "o/\x00bin": "\x00\xff"}
+			users := map[string]string{"u/alice": "admin"}
+
+			srcViews := newFakeDatabaseViews()
+			srcViews.raft["acme"] = tc.src == tenant.IsolationRaft
+			srcMgr := newTransferManager(t)
+			seedTransferDatabase(t, srcMgr, "acme", "orders", map[string]string{"backend-only": "not served"})
+			seedTransferDatabase(t, srcMgr, "acme", "users", nil)
+			seedTransferDatabase(t, srcMgr, "other", "orders", nil)
+			putThroughView(t, srcViews, "acme", "orders", orders)
+			putThroughView(t, srcViews, "acme", "users", users)
+			putThroughView(t, srcViews, "other", "orders", map[string]string{"o/1": "not acme's"})
+
+			srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tc.src})
+			exporter := newTenantExportService(t)
+			srcStore := NewTenantTransferStore(srcMgr, srcTenants)
+			srcStore.SetDatabaseViews(srcViews)
+			SetTenantTransferStore(exporter, srcStore, srcStore)
+			exported, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE3)})
+			if err != nil {
+				t.Fatalf("ExportTenantBundle: %v", err)
+			}
+
+			dstViews := newFakeDatabaseViews()
+			dstViews.raft["acme"] = tc.dst == tenant.IsolationRaft
+			dstMgr := newTransferManager(t)
+			dstTenants := newFakeTransferTenants()
+			importer := newTenantExportService(t)
+			dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants))
+			dstStore.SetDatabaseViews(dstViews)
+			SetTenantTransferStore(importer, dstStore, dstStore)
+			if _, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tc.dst, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}}); err != nil {
+				t.Fatalf("ImportTenantBundle: %v", err)
+			}
+
+			if got := readThroughView(t, dstViews, "acme", "orders"); !equalStringMaps(got, orders) {
+				t.Fatalf("orders = %v, want %v", got, orders)
+			}
+			if got := readThroughView(t, dstViews, "acme", "users"); !equalStringMaps(got, users) {
+				t.Fatalf("users = %v, want %v", got, users)
+			}
+			if got := readTransferDatabase(t, dstMgr, "acme", "orders"); len(got) != 0 {
+				t.Fatalf("the import wrote the backend, not the view: %v", got)
+			}
+		})
+	}
+}
+
+func putThroughView(t *testing.T, views *fakeDatabaseViews, tenantID, db string, kvs map[string]string) {
+	t.Helper()
+	view, err := views.MVCCService(tenantID, db)
+	if err != nil {
+		t.Fatalf("MVCCService(%s, %s): %v", tenantID, db, err)
+	}
+	for k, v := range kvs {
+		if err := view.Put(context.Background(), k, []byte(v)); err != nil {
+			t.Fatalf("put %s: %v", k, err)
+		}
+	}
+}
+
+func readThroughView(t *testing.T, views *fakeDatabaseViews, tenantID, db string) map[string]string {
+	t.Helper()
+	view, err := views.MVCCService(tenantID, db)
+	if err != nil {
+		t.Fatalf("MVCCService(%s, %s): %v", tenantID, db, err)
+	}
+	keys, err := view.ListAll(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListAll: %v", err)
+	}
+	got := make(map[string]string, len(keys))
+	for _, k := range keys {
+		v, err := view.Get(context.Background(), k)
+		if err != nil {
+			t.Fatalf("get %s: %v", k, err)
+		}
+		got[k] = string(v)
+	}
+	return got
+}
+
 // TestTenantTransferStore_DeleteImportedTenant drops the imported
 // databases and undoes the create, so the same id can be imported again.
 func TestTenantTransferStore_DeleteImportedTenant(t *testing.T) {
