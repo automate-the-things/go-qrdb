@@ -244,7 +244,9 @@ func TestSharedStorePart_WriteKeysWatermarkHooks(t *testing.T) {
 	}
 
 	// Stage sees the highest revision Of reports; a Reload failure after
-	// the commit is returned, and the revert's Reload runs too.
+	// the commit is returned, and the import takes its commit back (the
+	// caller arms RevertImport only for an import that returned) and
+	// reloads again over the store as it was.
 	var staged int64
 	reloads := 0
 	part.watermark = &service.StandaloneStoreWatermark{
@@ -258,14 +260,14 @@ func TestSharedStorePart_WriteKeysWatermarkHooks(t *testing.T) {
 	if staged != 7 {
 		t.Fatalf("Stage saw highest revision %d, want 7", staged)
 	}
-	if empty, err := part.ScopeEmpty(ctx); err != nil || empty || len(*written) == 0 {
-		t.Fatalf("after the commit: ScopeEmpty = %v, %v, written %d; want records", empty, err, len(*written))
+	if reloads != 2 {
+		t.Fatalf("reloads after the failed import = %d, want 2 (the import's and the one after its undo)", reloads)
 	}
-	if err := part.RevertImport(ctx); !errors.Is(err, reloadErr) || reloads != 2 {
-		t.Fatalf("RevertImport = %v after %d reloads; want %v after 2", err, reloads, reloadErr)
+	if empty, err := part.ScopeEmpty(ctx); err != nil || !empty || len(*written) != 0 {
+		t.Fatalf("after the failed reload: ScopeEmpty = %v, %v, written %d; want the commit taken back", empty, err, len(*written))
 	}
-	if empty, err := part.ScopeEmpty(ctx); err != nil || !empty {
-		t.Fatalf("after the revert: ScopeEmpty = %v, %v; want empty", empty, err)
+	if err := part.RevertImport(ctx); err != nil || reloads != 2 {
+		t.Fatalf("RevertImport = %v after %d reloads; want nothing left to revert", err, reloads)
 	}
 }
 
