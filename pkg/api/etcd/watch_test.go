@@ -26,6 +26,7 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
@@ -773,5 +774,48 @@ func TestWatch_DeferedCleanup(t *testing.T) {
 	mw.mu.Unlock()
 	if !closed {
 		t.Error("expected watcher to be closed by deferred cleanup")
+	}
+}
+
+// idleHistory is a store at revision rev with no change to replay in any
+// watched range: a prefix nobody writes to while the rest of the store moves.
+type idleHistory struct{ rev int64 }
+
+func (h idleHistory) CurrentRevision() int64              { return h.rev }
+func (h idleHistory) CompactedRevision(_, _ []byte) int64 { return 0 }
+func (h idleHistory) Replay(_, _ int64, _ func([]byte) bool, _ bool, _ func(*watch.Event) bool) error {
+	return nil
+}
+
+// TestEtcdClient_ProgressNotifyOnIdlePrefix: an etcd client watching an idle
+// prefix with progress_notify gets an eventless response whose header
+// revision is the store's, so it can advance past revisions written outside
+// its range; without progress_notify it gets nothing.
+func TestEtcdClient_ProgressNotifyOnIdlePrefix(t *testing.T) {
+	const storeRev = 42
+	for name, progress := range map[string]bool{"progress_notify": true, "no progress_notify": false} {
+		t.Run(name, func(t *testing.T) {
+			hub := watch.NewHub()
+			hub.SetHistory(idleHistory{rev: storeRev})
+			w := etcdWatcher(t, &watchServer{watchSvc: service.NewWatchService(hub), clusterID: 1, memberID: 2})
+			opts := []clientv3.OpOption{clientv3.WithPrefix(), clientv3.WithRev(1)}
+			if progress {
+				opts = append(opts, clientv3.WithProgressNotify())
+			}
+			ch := openWatch(t, w, "/idle/", opts...)
+			select {
+			case resp, ok := <-ch:
+				if !progress {
+					t.Fatalf("got %+v (open %v) without progress_notify, want nothing", resp, ok)
+				}
+				if !ok || !resp.IsProgressNotify() || len(resp.Events) != 0 || resp.Header.Revision < storeRev {
+					t.Fatalf("response = %+v (open %v), want an eventless progress response at revision >= %d", resp, ok, storeRev)
+				}
+			case <-time.After(500 * time.Millisecond):
+				if progress {
+					t.Fatal("no progress response on an idle prefix watched with progress_notify")
+				}
+			}
+		})
 	}
 }
