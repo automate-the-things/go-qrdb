@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
@@ -1069,6 +1070,54 @@ func TestGate_ActivationIsLoggedOnlyByTheNodeThatRecordsIt(t *testing.T) {
 	observed := logs(laterActivationKV{existing})
 	assert.Contains(t, observed, "feature activation observed")
 	assert.NotContains(t, observed, "activated cluster-wide")
+}
+
+// Under the committed round the decider acknowledges first and the last
+// member to acknowledge records the activation: that member, not the
+// decider, reports it activated cluster-wide, and exactly once across the
+// cluster; the decider and the other member report observing it.
+func TestGate_RoundCompletedByANonDeciderLogsActivationOnce(t *testing.T) {
+	ctx := context.Background()
+	f := GuardedWrites
+	kv := newMemKV()
+	putDecision(t, kv, f, DecisionActivated, 1)
+	rec := &DecisionRecord{Feature: f, State: DecisionActivated, ReplicaID: 1}
+
+	bufs := map[uint64]*bytes.Buffer{}
+	gates := map[uint64]*Gate{}
+	for _, id := range []uint64{1, 2, 3} {
+		bufs[id] = &bytes.Buffer{}
+		g, err := New(Config{Self: Self{ReplicaID: id, Address: fmt.Sprintf("n%d:7000", id)},
+			SystemShardID: systemShard, Members: threeNodes(), LedgerDir: t.TempDir(),
+			RefreshInterval: time.Hour, Logger: slog.New(slog.NewTextHandler(bufs[id], nil))})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = g.Close() })
+		gates[id] = g
+	}
+
+	// The decider and node 2 acknowledge; the round is incomplete.
+	gates[1].commit(ctx, kv, f, rec)
+	gates[2].commit(ctx, kv, f, rec)
+	require.False(t, kv.has(ActivationPrefix+string(f)))
+	// Node 3, which did not decide, completes the round and records it.
+	gates[3].commit(ctx, kv, f, rec)
+	require.True(t, kv.has(ActivationPrefix+string(f)))
+	// The others learn the activation on their next pass.
+	gates[1].commit(ctx, kv, f, rec)
+	gates[2].commit(ctx, kv, f, rec)
+
+	activated := 0
+	for id, buf := range bufs {
+		require.True(t, gates[id].Activated(f), "node %d not activated", id)
+		n := strings.Count(buf.String(), "feature activated cluster-wide")
+		activated += n
+		if id == 3 {
+			assert.Equal(t, 1, n, "the recording node did not report the activation")
+		} else {
+			assert.Contains(t, buf.String(), "feature activation observed", "node %d", id)
+		}
+	}
+	assert.Equal(t, 1, activated, "activated cluster-wide lines across the nodes")
 }
 
 // TestGate_ActivationsLoaded reports whether the gate has read the cluster's

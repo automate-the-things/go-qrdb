@@ -2986,7 +2986,7 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 		if g.activated[f].Load() || !g.decide(g.systemShard, f, true) {
 			continue
 		}
-		rec, won, err := g.prepareAndDecide(ctx, kv, f)
+		rec, _, err := g.prepareAndDecide(ctx, kv, f)
 		if err != nil {
 			g.logger.Warn("feature gate: activation not decided; retrying on refresh",
 				"feature", string(f), "error", err)
@@ -3000,7 +3000,7 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 				"feature", string(f))
 			continue
 		}
-		g.commit(ctx, kv, f, rec, won)
+		g.commit(ctx, kv, f, rec)
 	}
 }
 
@@ -3061,7 +3061,7 @@ func (g *Gate) prepareAndDecide(ctx context.Context, kv ActivationKV, f feature.
 // its acknowledgement and its activation key. Until the round completes
 // Enabled and Activated stay false, no entry that needs f is proposed,
 // and activate runs commit again on each refresh.
-func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord, won bool) {
+func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord) {
 	if err := g.recordLedger(f); err != nil {
 		g.logger.Error("feature gate: decided feature not committed in the ledger; "+
 			"this node does not enable it until it commits it",
@@ -3082,7 +3082,8 @@ func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, r
 	if err != nil {
 		return
 	}
-	if _, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value); err != nil {
+	recorded, err := kv.PutIfAbsent(ctx, ActivationPrefix+string(f), value)
+	if err != nil {
 		g.logger.Warn("feature gate: activation not recorded; retrying on refresh",
 			"feature", string(f), "error", err)
 		return
@@ -3091,7 +3092,11 @@ func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, r
 		return // adopted meanwhile, and logged there
 	}
 	g.signalChange()
-	if won {
+	// The member whose write created the activation record reports the
+	// activation, whichever member decided it: under the committed round the
+	// decider acknowledges first and the last member to acknowledge records
+	// it. Every other member reports observing it.
+	if recorded {
 		g.logger.Info("feature gate: feature activated cluster-wide", "feature", string(f))
 	} else {
 		g.logger.Info("feature gate: feature activation observed", "feature", string(f))
