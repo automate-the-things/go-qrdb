@@ -24,6 +24,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -244,10 +245,18 @@ func (s *Server) admissionChains() (grpc.UnaryServerInterceptor, grpc.StreamServ
 		grpcapi.ChainStreamServerInterceptors(grpcapi.ClientLimitStreamInterceptor(s.opts.clientLimit), s.streamAuthorize)
 }
 
-// Stop gracefully shuts down the etcd gRPC server.
+// stopGrace bounds how long Stop lets in-flight RPCs finish before it ends
+// them. A Watch or LeaseKeepAlive stream never finishes on its own, so an
+// unbounded GracefulStop would hang a release or a disable of the database's
+// etcd listener for as long as one client keeps a stream open.
+var stopGrace = 5 * time.Second
+
+// Stop shuts down the etcd gRPC server: it stops accepting, lets in-flight
+// RPCs finish for up to stopGrace, then ends whatever is still open (the
+// clients' Watch and LeaseKeepAlive streams above all).
 func (s *Server) Stop() {
 	if s.grpcServer != nil {
-		s.grpcServer.GracefulStop()
+		stopGRPCServer(s.grpcServer, stopGrace)
 	}
 	// Start serves the listener on a goroutine, so a Stop that runs before
 	// that goroutine has handed it to gRPC finds no listener for
@@ -262,6 +271,26 @@ func (s *Server) Stop() {
 		s.listener = nil
 	}
 	s.logger.Info("etcd server stopped", "database", s.dbName)
+}
+
+
+// stopGRPCServer gracefully stops gs, and forcibly once grace has passed:
+// Stop closes every connection, which ends every stream GracefulStop waits
+// on, so the graceful stop returns too.
+func stopGRPCServer(gs *grpc.Server, grace time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		gs.GracefulStop()
+		close(done)
+	}()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		gs.Stop()
+		<-done
+	}
 }
 
 // Addr returns the listener address, or the configured address if
