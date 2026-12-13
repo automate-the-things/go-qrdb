@@ -39,57 +39,29 @@ func (c *leaseCountingTxn) ExecuteWithMode(ctx context.Context, cmps []service.C
 	return c.Execute(ctx, cmps, s, f)
 }
 
-// TestNamespacedTransaction_RefusesAForeignLease proves that two databases
-// sharing one lessor cannot attach each other's leases through a
-// transaction: a put naming another database's lease, at the top level or in
-// a nested branch, in either branch, is refused with
-// *service.LeaseNotFoundError and nothing is forwarded; the owner's put is.
-func TestNamespacedTransaction_RefusesAForeignLease(t *testing.T) {
+// TestNamespacedTransaction_NoLeaseOwnershipRefuses proves a namespace
+// without lease ownership refuses every leased put, nested ones included,
+// before anything is forwarded, proven not stored; and a negative lease ID,
+// which no grant returns, is refused the same way.
+func TestNamespacedTransaction_NoLeaseOwnershipRefuses(t *testing.T) {
 	ctx := context.Background()
-	lessor := newSharedLessor()
-	acmeLeases := newNamespacedLeaseService(lessor, lessor, "acme/app/")
-	globexLeases := newNamespacedLeaseService(lessor, lessor, "globex/app/")
-	granted, err := acmeLeases.Grant(ctx, 30)
-	if err != nil {
-		t.Fatalf("Grant: %v", err)
-	}
 	put := func(id int64) service.Op {
 		return service.Op{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: id}
 	}
-	nested := func(id int64) service.Op {
-		return service.Op{Type: service.OpTxn, Txn: &service.TxnOp{Failure: []service.Op{put(id)}}}
-	}
-	cases := map[string]struct{ success, failure []service.Op }{
-		"top-level success": {success: []service.Op{put(granted.ID)}},
-		"top-level failure": {failure: []service.Op{put(granted.ID)}},
-		"nested":            {success: []service.Op{nested(granted.ID)}},
-	}
-	for name, tc := range cases {
-		inner := &leaseCountingTxn{}
-		globex := newNamespacedTransactionService(inner, "globex/app/")
-		globex.leases = globexLeases
-		var notFound *service.LeaseNotFoundError
-		if _, err := globex.Execute(ctx, nil, tc.success, tc.failure); !errors.As(err, &notFound) || notFound.LeaseID != granted.ID {
-			t.Fatalf("%s: Execute = %v, want *service.LeaseNotFoundError for lease %d", name, err, granted.ID)
-		}
-		if _, err := globex.ExecuteWithMode(ctx, nil, tc.success, tc.failure, writemode.Mode(0)); !errors.As(err, &notFound) {
-			t.Fatalf("%s: ExecuteWithMode = %v, want *service.LeaseNotFoundError", name, err)
-		}
-		if inner.calls != 0 {
-			t.Fatalf("%s: a refused transaction was forwarded %d times", name, inner.calls)
-		}
-	}
-
+	nested := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{Failure: []service.Op{put(5)}}}
 	inner := &leaseCountingTxn{}
 	unowned := newNamespacedTransactionService(inner, "acme/app/")
-	if _, err := unowned.Execute(ctx, nil, []service.Op{put(granted.ID)}, nil); err == nil || inner.calls != 0 {
-		t.Fatalf("no lease ownership: Execute = %v after %d forwards, want a refusal", err, inner.calls)
+	var notFound *service.LeaseNotFoundError
+	if _, err := unowned.Execute(ctx, nil, []service.Op{nested}, nil); !errors.As(err, &notFound) || !errors.Is(err, service.ErrNotStored) {
+		t.Fatalf("no lease ownership: Execute = %v, want *service.LeaseNotFoundError marked not stored", err)
 	}
-
-	acme := newNamespacedTransactionService(inner, "acme/app/")
-	acme.leases = acmeLeases
-	if _, err := acme.Execute(ctx, nil, []service.Op{put(granted.ID), nested(granted.ID)}, []service.Op{put(0)}); err != nil || inner.calls != 1 {
-		t.Fatalf("owner: Execute = %v after %d forwards, want it forwarded", err, inner.calls)
+	owned := newNamespacedTransactionService(inner, "acme/app/")
+	owned.leases = newNamespacedLeaseService(newSharedLessor(), nil, "acme/app/")
+	if _, err := owned.ExecuteWithMode(ctx, nil, nil, []service.Op{put(-3)}, writemode.Mode(0)); !errors.As(err, &notFound) || notFound.LeaseID != -3 {
+		t.Fatalf("negative lease: ExecuteWithMode = %v, want *service.LeaseNotFoundError", err)
+	}
+	if inner.calls != 0 {
+		t.Fatalf("a refused transaction was forwarded %d times", inner.calls)
 	}
 }
 
@@ -140,38 +112,6 @@ func TestNamespacedTransaction_RevokedLeaseIsNotFound(t *testing.T) {
 	}
 }
 
-// TestNamespacedTransaction_ForeignLeaseIsNotStored proves the pre-proposal
-// refusal of a foreign lease is marked service.ErrNotStored, so the quota
-// gives its reservation back, and keeps its *service.LeaseNotFoundError type,
-// through Execute and ExecuteWithMode.
-func TestNamespacedTransaction_ForeignLeaseIsNotStored(t *testing.T) {
-	ctx := context.Background()
-	lessor := newSharedLessor()
-	granted, err := newNamespacedLeaseService(lessor, lessor, "acme/app/").Grant(ctx, 30)
-	if err != nil {
-		t.Fatalf("Grant: %v", err)
-	}
-	globex := newNamespacedTransactionService(&leaseCountingTxn{}, "globex/app/")
-	globex.leases = newNamespacedLeaseService(lessor, lessor, "globex/app/")
-	put := []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: granted.ID}}
-	_, execErr := globex.Execute(ctx, nil, put, nil)
-	_, modeErr := globex.ExecuteWithMode(ctx, nil, put, nil, writemode.Mode(0))
-	for name, err := range map[string]error{"Execute": execErr, "ExecuteWithMode": modeErr} {
-		var notFound *service.LeaseNotFoundError
-		if !errors.Is(err, service.ErrNotStored) || !errors.As(err, &notFound) {
-			t.Fatalf("%s = %v, want *service.LeaseNotFoundError marked ErrNotStored", name, err)
-		}
-	}
-	acct, _ := newTestAccountant(t, nil)
-	q := newQuotaTransactionService(globex, acct, "globex", 1<<20)
-	if _, err := q.Execute(ctx, nil, []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: make([]byte, 64), LeaseID: granted.ID}}, nil); err == nil {
-		t.Fatal("a foreign lease was admitted")
-	}
-	if got := acct.Usage("globex"); got != 0 {
-		t.Fatalf("usage after a refused foreign lease = %d, want 0", got)
-	}
-}
-
 // TestTransaction_RevokedLeaseOnlyFailsItsBranch proves, through the
 // registered services, that a revoked lease named only in the branch that
 // does not run fails nothing, and named in the branch that runs refuses the
@@ -203,6 +143,110 @@ func TestTransaction_RevokedLeaseOnlyFailsItsBranch(t *testing.T) {
 			if _, err := txn.Execute(ctx, nil, leased, plain); !errors.As(err, &notFound) {
 				t.Fatalf("revoked lease in the selected branch: err=%v, want *service.LeaseNotFoundError", err)
 			}
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 1<<20)
+			if _, err := q.Execute(ctx, nil, leased, plain); !errors.As(err, &notFound) || !errors.Is(err, service.ErrNotStored) {
+				t.Fatalf("quota: revoked lease in the selected branch: err=%v, want *service.LeaseNotFoundError not stored", err)
+			}
+			if got := acct.Usage(lockTenantA); got != 0 {
+				t.Fatalf("usage after the apply refused a revoked lease = %d, want 0", got)
+			}
 		})
+	}
+}
+
+// TestTransaction_ForeignLeaseOnlyFailsItsBranch proves, through the
+// registered services, that a lease another database holds -- granted
+// before the proposal or between any check and the apply alike, since the
+// ownership is decided in the applying entry -- fails a transaction only on
+// the branch that runs, nested branches included, as the lease not found,
+// proven not stored so the quota gives its reservation back; and that the
+// owner's leased put applies, bound to its lease, answering one response per
+// op it sent.
+func TestTransaction_ForeignLeaseOnlyFailsItsBranch(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			ctx := t.Context()
+			txn, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			mvcc, err := reg.MVCCService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("MVCCService: %v", err)
+			}
+			foreignLeases, err := reg.LeaseService(lockTenantB, lockTestDB)
+			if err != nil {
+				t.Fatalf("LeaseService(B): %v", err)
+			}
+			foreign, err := foreignLeases.Grant(ctx, 60)
+			if err != nil {
+				t.Fatalf("Grant(B): %v", err)
+			}
+			own := grantLease(t, reg)
+			ownLeases, err := reg.LeaseService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("LeaseService(A): %v", err)
+			}
+			// On a dedicated shard each database has its own lessor, so B's
+			// lease ID may name a lease of A's own; foreign means A's lease
+			// service does not find it.
+			_, ttlErr := ownLeases.TimeToLive(ctx, foreign.ID)
+			foreignHere := ttlErr != nil
+			leased := func(key string, id int64) []service.Op {
+				return []service.Op{{Type: service.OpPut, Key: []byte(key), Value: []byte("v"), LeaseID: id}}
+			}
+			plain := leased("foreign-plain", 0)
+			nestedForeign := []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{Success: leased("foreign-nested", foreign.ID)}}}
+
+			ownNested := []service.Op{{Type: service.OpTxn, Txn: &service.TxnOp{Success: leased("own-nested", own)}}}
+			var resp *service.TransactionResponse
+			if foreignHere {
+				testForeignLease(t, txn, mvcc, foreign.ID, plain, leased, nestedForeign)
+			}
+			resp, err = txn.Execute(ctx, nil, append(leased("own-top", own), ownNested...), nil)
+			if err != nil || !resp.Succeeded || len(resp.Responses) != 2 || resp.Responses[1].Txn == nil || len(resp.Responses[1].Txn.Responses) != 1 {
+				t.Fatalf("owner's leased puts: resp=%+v err=%v, want two responses, the nested one with one", resp, err)
+			}
+			for _, key := range []string{"own-top", "own-nested"} {
+				kv, err := mvcc.GetRevision(ctx, key)
+				if err != nil || kv.LeaseID != own {
+					t.Fatalf("%s: kv=%+v err=%v, want it stored under lease %d", key, kv, err, own)
+				}
+			}
+		})
+	}
+}
+
+// testForeignLease runs TestTransaction_ForeignLeaseOnlyFailsItsBranch's
+// checks of a lease another database holds.
+func testForeignLease(t *testing.T, txn service.TransactionServicer, mvcc service.MVCCKVServicer, foreign int64, plain []service.Op, leased func(string, int64) []service.Op, nestedForeign []service.Op) {
+	t.Helper()
+	ctx := t.Context()
+	resp, err := txn.Execute(ctx, nil, plain, leased("foreign-else", foreign))
+	if err != nil || !resp.Succeeded || len(resp.Responses) != 1 {
+		t.Fatalf("foreign lease in the unselected branch: resp=%+v err=%v, want success with one response", resp, err)
+	}
+	for what, success := range map[string][]service.Op{"top-level": leased("foreign-then", foreign), "nested": append(leased("foreign-sibling", 0), nestedForeign...)} {
+		var notFound *service.LeaseNotFoundError
+		_, err := txn.Execute(ctx, nil, success, nil)
+		if !errors.As(err, &notFound) || notFound.LeaseID != foreign || !errors.Is(err, service.ErrNotStored) {
+			t.Fatalf("%s foreign lease in the selected branch: err=%v, want *service.LeaseNotFoundError{%d} not stored", what, err, foreign)
+		}
+	}
+	for _, key := range []string{"foreign-then", "foreign-sibling", "foreign-nested", "foreign-else"} {
+		if _, err := mvcc.GetRevision(ctx, key); err == nil {
+			t.Fatalf("%s was stored", key)
+		}
+	}
+
+	acct, _ := newTestAccountant(t, nil)
+	q := newQuotaTransactionService(txn, acct, lockTenantA, 1<<20)
+	if _, err := q.Execute(ctx, nil, leased("foreign-quota", foreign), nil); err == nil {
+		t.Fatal("the quota wrapper admitted a foreign lease")
+	}
+	if got := acct.Usage(lockTenantA); got != 0 {
+		t.Fatalf("usage after a refused foreign lease = %d, want 0", got)
 	}
 }

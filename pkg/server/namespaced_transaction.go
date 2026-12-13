@@ -16,6 +16,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -127,31 +128,156 @@ func refuseEmptyNestedCompareKeys(opSets ...[]service.Op) error {
 	return nil
 }
 
-// requireOwnedLeases refuses a put, nested ones included, whose lease
-// another namespace owns, before anything is proposed. A lease the lessor no
-// longer has -- revoked or expired -- is left to the apply, which refuses it
-// only on the branch the compares select, so it fails no transaction whose
-// running branch does not name it. Lease IDs are never reused, so a lease
-// missing now cannot become another namespace's before the apply.
-func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
+// refuseUnguardedLeases refuses, before anything is proposed, a put naming
+// a lease no guard can confine to the namespace: any lease when the
+// namespace has no lease ownership, and a negative lease ID, which no grant
+// returns and which the guards use for their refusals.
+func (s *namespacedTransactionService) refuseUnguardedLeases(opSets ...[]service.Op) error {
 	for _, ops := range opSets {
 		for _, op := range ops {
 			switch {
 			case op.Type == service.OpTxn && op.Txn != nil:
-				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
+				if err := s.refuseUnguardedLeases(op.Txn.Success, op.Txn.Failure); err != nil {
 					return err
 				}
-			case op.Type == service.OpPut && op.LeaseID != 0:
-				if s.leases == nil {
-					return &service.LeaseNotFoundError{LeaseID: op.LeaseID}
-				}
-				if err := s.leases.refuseForeign(ctx, op.LeaseID); err != nil {
-					return err
-				}
+			case op.Type == service.OpPut && op.LeaseID != 0 && (s.leases == nil || op.LeaseID < 0):
+				return &leaseRefusalNotStored{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
 			}
 		}
 	}
 	return nil
+}
+
+// leaseRefusalNotStored marks a lease refusal as proving nothing was stored,
+// keeping its *service.LeaseNotFoundError for errors.As.
+type leaseRefusalNotStored struct {
+	err error
+}
+
+func (e *leaseRefusalNotStored) Error() string { return e.err.Error() }
+
+func (e *leaseRefusalNotStored) Unwrap() error { return e.err }
+
+// Is reports the service.ErrNotStored marker.
+func (e *leaseRefusalNotStored) Is(target error) bool { return target == service.ErrNotStored }
+
+// leaseGuards is where guardLeases placed its lease guards in a branch:
+// guards is how many lead the branch, and nested the guards of each nested
+// transaction, by its position in the branch as the caller wrote it.
+type leaseGuards struct {
+	guards int
+	nested map[int]*nestedLeaseGuards
+}
+
+// nestedLeaseGuards is the lease guards of a nested transaction's branches.
+type nestedLeaseGuards struct {
+	success, failure leaseGuards
+}
+
+func (g leaseGuards) empty() bool {
+	return g.guards == 0 && len(g.nested) == 0
+}
+
+// guardLeases returns the prefixed branch ops led by one guard for each
+// lease its puts name, nested branches guarded in turn. A guard is a nested
+// transaction whose compare holds when the lease still carries this
+// namespace's ownership record; otherwise its failure branch puts under the
+// negated lease ID, which no lease has, and the apply refuses the whole
+// transaction. The ownership is so decided in the entry that applies the
+// put, and only on the branch that runs.
+func (s *namespacedTransactionService) guardLeases(ops []service.Op) ([]service.Op, leaseGuards) {
+	var g leaseGuards
+	var guards []service.Op
+	seen := make(map[int64]bool)
+	body := make([]service.Op, len(ops))
+	for i, op := range ops {
+		switch {
+		case op.Type == service.OpTxn && op.Txn != nil:
+			success, successGuards := s.guardLeases(op.Txn.Success)
+			failure, failureGuards := s.guardLeases(op.Txn.Failure)
+			if !successGuards.empty() || !failureGuards.empty() {
+				if g.nested == nil {
+					g.nested = make(map[int]*nestedLeaseGuards)
+				}
+				g.nested[i] = &nestedLeaseGuards{success: successGuards, failure: failureGuards}
+				op.Txn = &service.TxnOp{Compares: op.Txn.Compares, Success: success, Failure: failure}
+			}
+		case op.Type == service.OpPut && op.LeaseID > 0 && !seen[op.LeaseID] && s.leases != nil:
+			if c, ok := s.leases.ownershipCompare(op.LeaseID); ok {
+				seen[op.LeaseID] = true
+				guards = append(guards, service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
+					Compares: []service.Compare{c},
+					Failure:  []service.Op{{Type: service.OpPut, Key: op.Key, LeaseID: -op.LeaseID}},
+				}})
+			}
+		}
+		body[i] = op
+	}
+	if len(guards) == 0 {
+		return body, g
+	}
+	g.guards = len(guards)
+	return append(guards, body...), g
+}
+
+// unguard removes the guards' responses from resp, the response of the
+// branch g guarded, nested branches included.
+func unguard(resp *service.TransactionResponse, g leaseGuards) {
+	if resp == nil || g.empty() {
+		return
+	}
+	if g.guards > 0 && len(resp.Responses) >= g.guards {
+		resp.Responses = resp.Responses[g.guards:]
+	}
+	for i, n := range g.nested {
+		if i >= len(resp.Responses) || resp.Responses[i].Txn == nil {
+			continue
+		}
+		r := resp.Responses[i].Txn
+		if r.Succeeded {
+			unguard(r, n.success)
+		} else {
+			unguard(r, n.failure)
+		}
+	}
+}
+
+// guardRefusal answers a guard's refusal as the lease it guarded not found,
+// proven not stored: the apply refused the whole transaction.
+func guardRefusal(err error) error {
+	var notFound *service.LeaseNotFoundError
+	if errors.As(err, &notFound) && notFound.LeaseID < 0 {
+		return &leaseRefusalNotStored{err: &service.LeaseNotFoundError{LeaseID: -notFound.LeaseID}}
+	}
+	return err
+}
+
+// execute prefixes and guards a transaction, runs it, and answers it as the
+// caller wrote it.
+func (s *namespacedTransactionService) execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, run func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
+	ctx = s.scope(ctx)
+	prefixedCompares, err := s.prefixCompares(compares)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	if err := s.refuseUnguardedLeases(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	success, successGuards := s.guardLeases(s.prefixOps(successOps))
+	failure, failureGuards := s.guardLeases(s.prefixOps(failureOps))
+	resp, err := run(ctx, prefixedCompares, success, failure)
+	if err != nil {
+		return nil, guardRefusal(err)
+	}
+	if resp.Succeeded {
+		unguard(resp, successGuards)
+	} else {
+		unguard(resp, failureGuards)
+	}
+	return s.stripResponse(resp), nil
 }
 
 // prefixOps returns a copy of ops with each key and range end namespaced.
@@ -214,47 +340,15 @@ func (s *namespacedTransactionService) stripResponse(resp *service.TransactionRe
 // Execute evaluates the prefixed compares and applies the prefixed operations
 // atomically.
 func (s *namespacedTransactionService) Execute(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op) (*service.TransactionResponse, error) {
-	ctx = s.scope(ctx)
-	prefixedCompares, err := s.prefixCompares(compares)
-	if err != nil {
-		return nil, err
-	}
-	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
-		return nil, err
-	}
-	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
-		return nil, service.MarkNotStored(err)
-	}
-	prefixedSuccess := s.prefixOps(successOps)
-	prefixedFailure := s.prefixOps(failureOps)
-	resp, err := s.inner.Execute(ctx, prefixedCompares, prefixedSuccess, prefixedFailure)
-	if err != nil {
-		return nil, err
-	}
-	return s.stripResponse(resp), nil
+	return s.execute(ctx, compares, successOps, failureOps, s.inner.Execute)
 }
 
 // ExecuteWithMode evaluates the prefixed compares and applies the prefixed
 // operations atomically with the specified write durability.
 func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, compares []service.Compare, successOps, failureOps []service.Op, mode writemode.Mode) (*service.TransactionResponse, error) {
-	ctx = s.scope(ctx)
-	prefixedCompares, err := s.prefixCompares(compares)
-	if err != nil {
-		return nil, err
-	}
-	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
-		return nil, err
-	}
-	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
-		return nil, service.MarkNotStored(err)
-	}
-	prefixedSuccess := s.prefixOps(successOps)
-	prefixedFailure := s.prefixOps(failureOps)
-	resp, err := s.inner.ExecuteWithMode(ctx, prefixedCompares, prefixedSuccess, prefixedFailure, mode)
-	if err != nil {
-		return nil, err
-	}
-	return s.stripResponse(resp), nil
+	return s.execute(ctx, compares, successOps, failureOps, func(ctx context.Context, c []service.Compare, success, failure []service.Op) (*service.TransactionResponse, error) {
+		return s.inner.ExecuteWithMode(ctx, c, success, failure, mode)
+	})
 }
 
 // ExecuteEntity evaluates entity-typed compares and applies entity-typed
