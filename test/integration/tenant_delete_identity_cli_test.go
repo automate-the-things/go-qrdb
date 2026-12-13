@@ -378,11 +378,14 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 		if _, err := svc.User.GetUser(keepCtx, keptUser.ID); err != nil {
 			t.Fatalf("[embedded] kept user %d by id %s: %v", keptUser.ID, when, err)
 		}
-		if _, err := client.Roles().GetRole(adminCtx, keptRole.ID); err != nil {
-			t.Fatalf("[embedded] system admin: kept role %s by id %s: %v", keptRole.ID, when, err)
+		// By name in the tenant's own view as well. The system admin is not
+		// asked: it reaches no other tenant's record by id (owner ruling
+		// 2026-10-01), before the delete or after it.
+		if _, err := svc.Role.GetRoleByName(keepCtx, keepID, keptRole.Name); err != nil {
+			t.Fatalf("[embedded] kept role %s by name %s: %v", keptRole.Name, when, err)
 		}
-		if _, err := client.Users().GetUser(adminCtx, keptUser.ID); err != nil {
-			t.Fatalf("[embedded] system admin: kept user %d by id %s: %v", keptUser.ID, when, err)
+		if _, err := svc.User.GetUserByUsername(keepCtx, keepID, keptUser.Username); err != nil {
+			t.Fatalf("[embedded] kept user %s by name %s: %v", keptUser.Username, when, err)
 		}
 	}
 	keepResolves("before the delete")
