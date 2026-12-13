@@ -86,6 +86,23 @@ type watcher struct {
 
 	err    atomic.Pointer[error]
 	closed atomic.Bool
+
+	// Live progress (WithProgressNotify; see Hub.liveProgress). progress is
+	// set at construction; the rest is guarded by progMu, which deliver holds
+	// across its send for a progress watcher, so the counters always describe
+	// what has reached the channel. lastRev is the highest revision of an
+	// event delivered and lastCount how many of its events were delivered;
+	// lastCount -1 marks lastRev as the watch's floor, a revision none of
+	// whose events are this watch's. lastProgress is the last Progress
+	// revision delivered. progressDone is closed when the hub's progress
+	// goroutine for the watcher returns (pre-closed when there is none), and
+	// cleanup waits for it before closing events.
+	progress     bool
+	progMu       sync.Mutex
+	lastRev      int64
+	lastCount    int
+	lastProgress int64
+	progressDone chan struct{}
 }
 
 // newWatcher creates a new watcher with the given configuration. The
@@ -105,7 +122,10 @@ func newWatcher(id uint64, key, rangeEnd []byte, opts WatchOptions, bufferSize i
 		filters:       opts.Filters,
 		replayDone:    make(chan struct{}),
 		deregistered:  make(chan struct{}),
+		progress:      opts.ProgressNotify,
+		progressDone:  make(chan struct{}),
 	}
+	close(w.progressDone)
 	// Default: live-only (unsynced == false). A replaying watcher is switched to
 	// unsynced by the hub before it is registered (beginReplay); here replayDone
 	// is pre-closed so cleanup for a live-only watcher never blocks.
@@ -257,14 +277,62 @@ func (w *watcher) send(resp WatchResponse) {
 // outcomes send() documents (enqueue / drop-on-cancel / evict-on-overflow). It
 // is called both from notify() (under the shard read lock) and from the replay
 // goroutine (guarded by replayDone so cleanup cannot close events beneath it).
+//
+// A cancelled watcher delivers nothing more: after an overflow or a failed
+// replay nothing (a Progress watermark least of all) may follow the gap.
 func (w *watcher) deliver(resp WatchResponse) {
+	if w.ctx.Err() != nil {
+		return
+	}
+	if w.progress {
+		w.progMu.Lock()
+		defer w.progMu.Unlock()
+	}
 	select {
 	case w.events <- resp:
+		if w.progress {
+			w.noteDeliveredLocked(resp)
+		}
 	case <-w.ctx.Done():
 	default:
 		w.setErr(ErrWatcherOverflow)
 		w.cancel()
 	}
+}
+
+// noteDeliveredLocked records resp, just delivered, in the live-progress
+// counters. w.progMu is held.
+func (w *watcher) noteDeliveredLocked(resp WatchResponse) {
+	if resp.Progress {
+		if resp.Revision > w.lastProgress {
+			w.lastProgress = resp.Revision
+		}
+		return
+	}
+	if len(resp.Events) == 0 {
+		return
+	}
+	switch {
+	case resp.Revision > w.lastRev:
+		w.lastRev, w.lastCount = resp.Revision, len(resp.Events)
+	case resp.Revision == w.lastRev && w.lastCount < 0:
+		w.lastCount = len(resp.Events)
+	case resp.Revision == w.lastRev:
+		w.lastCount += len(resp.Events)
+	}
+}
+
+// progressState is a snapshot of the live-progress counters.
+func (w *watcher) progressState() (lastRev int64, lastCount int, lastProgress int64) {
+	w.progMu.Lock()
+	defer w.progMu.Unlock()
+	return w.lastRev, w.lastCount, w.lastProgress
+}
+
+// filteredOut reports whether an event of type t is dropped by the watch's
+// filters.
+func (w *watcher) filteredOut(t EventType) bool {
+	return (t == EventPut && w.hasFilter(WatchFilterNoPut)) || (t == EventDelete && w.hasFilter(WatchFilterNoDelete))
 }
 
 // finishReplay flushes staged live events with a revision strictly greater than
