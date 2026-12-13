@@ -605,6 +605,10 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// dbManager is the node's database manager, which the catalog watch
+	// (startCatalogWatch) drives; nil until BuildServices sets it.
+	dbManager *database.Manager
+
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
 	hostRoleSeeder *BuiltInRoleSeeder
@@ -1174,6 +1178,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })
 	}
+	n.dbManager = dbManager
 
 	// Wire the per-database encryption barrier manager now that the seal
 	// subsystem's BarrierRegistry is available (BuildServices runs after the

@@ -85,7 +85,19 @@ func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	tenantID := tenant.FromContext(ctx)
+	infos, err := m.followTenant(ctx, cat, tenant.FromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	sortInfos(infos)
+	return infos, nil
+}
+
+// followTenant brings this node's entries for tenantID's databases in line
+// with the tenant's catalog records, as ListForTenant describes, and returns
+// what it found, unsorted: every record another node holds as the catalog
+// records it, and every other record as the entry it opened here.
+func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string) ([]DatabaseInfo, error) {
 	metas, err := cat.ListTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -129,7 +141,6 @@ func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 		}
 		infos = append(infos, db.Info())
 	}
-	sortInfos(infos)
 	return infos, nil
 }
 
