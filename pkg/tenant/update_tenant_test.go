@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // TestUpdateTenant_Success verifies that non-empty patch fields are applied and
@@ -49,6 +51,49 @@ func TestUpdateTenant_Success(t *testing.T) {
 	}
 	if got.Name != "New Name" {
 		t.Errorf("persisted Name = %q, want %q", got.Name, "New Name")
+	}
+}
+
+
+// TestUpdateTenant_BarrierWithoutVolumePoolRefused proves an isolation change
+// to barrier on a node whose barrier registry has no volume pool is refused
+// with seal.ErrPoolNotConfigured and leaves the tenant as it was, as
+// CreateTenant refuses a barrier tenant there (go-qrdb#2108). Before the
+// guard the change was written although no barrier could ever be registered
+// for the tenant.
+func TestUpdateTenant_BarrierWithoutVolumePoolRefused(t *testing.T) {
+	ctx := context.Background()
+	system, err := seal.NewStorageBarrier(testLogger(), seal.NewMemoryBackend(), seal.BarrierConfig{
+		RootKeyPath: "system/root-key",
+	}, testSoftwareStrategy(t))
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	if err := system.Initialize(ctx, seal.Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	reg, err := seal.NewBarrierRegistry(testLogger(), system)
+	if err != nil {
+		t.Fatalf("NewBarrierRegistry: %v", err)
+	}
+	svc, err := NewTenantService(seal.NewMemoryBackend(), reg, testLogger())
+	if err != nil {
+		t.Fatalf("NewTenantService: %v", err)
+	}
+	if _, err := svc.CreateTenant(ctx, "t-nopool", "No Pool", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+
+	_, err = svc.UpdateTenant(ctx, "t-nopool", TenantPatch{IsolationType: IsolationBarrier})
+	if !errors.Is(err, seal.ErrPoolNotConfigured) {
+		t.Fatalf("UpdateTenant(barrier) without a volume pool = %v, want seal.ErrPoolNotConfigured", err)
+	}
+	got, err := svc.GetTenant(ctx, "t-nopool")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if got.IsolationType != IsolationPrefix {
+		t.Errorf("isolation after the refused change = %q, want %q", got.IsolationType, IsolationPrefix)
 	}
 }
 
