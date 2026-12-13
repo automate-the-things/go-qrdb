@@ -471,7 +471,6 @@ func takesTenantEntry(tenantID string) bool {
 	return !tenantid.IsSystem(tenantID)
 }
 
-
 // IdentityIndexKeyspace is the prefix every key of the identity index lives
 // under: the claims, the per-tenant entries and the teardown fences. A store
 // that keeps a tenant's records in the tenant's namespace and the index in the
@@ -560,7 +559,6 @@ func readFence(ctx context.Context, store kvstore.KVStore, tenantID string) (kvs
 	}
 	return kvstore.Guard{Key: key, Value: value}, nil
 }
-
 
 // writeFence stores a fresh nonce in tenantID's teardown fence, so every
 // guard a writer took on the fence's earlier value fails.

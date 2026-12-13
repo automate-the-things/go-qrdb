@@ -95,7 +95,6 @@ func (a roleSeederAdapter) ReconcileBuiltInRoles(ctx context.Context, tenantID s
 	return err
 }
 
-
 // identityRoutedStore is the role seeder's store for one tenant. A key under
 // tenant.IdentityIndexKeyspace (a claim, a per-tenant entry, a teardown
 // fence) lives in the system tenant's namespace, where the resolved identity
@@ -159,7 +158,8 @@ func isIdentityKey(key string) bool {
 // keyspace without being confined to it ("" or "__sys:"): it must read both
 // namespaces.
 func spansIdentity(prefix string) bool {
-	return strings.HasPrefix(tenant.IdentityIndexKeyspace, prefix) && prefix != tenant.IdentityIndexKeyspace
+	ks := tenant.IdentityIndexKeyspace
+	return len(prefix) < len(ks) && ks[:len(prefix)] == prefix
 }
 
 func (s *identityRoutedStore) route(key string) kvstore.AtomicKVStore {
