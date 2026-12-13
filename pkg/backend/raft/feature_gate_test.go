@@ -17,9 +17,13 @@
 package raft
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -382,4 +386,113 @@ func TestHostAdapter_ProposeBound_CancelledContext(t *testing.T) {
 			assert.False(t, ran, "an add whose context ended was proposed")
 		})
 	}
+}
+
+
+// mapKV is an in-memory ActivationKV a started gate can write decisions to.
+type mapKV struct {
+	mu   sync.Mutex
+	data map[string][]byte
+}
+
+func (k *mapKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.data[key]; ok {
+		return false, nil
+	}
+	k.data[key] = value
+	return true, nil
+}
+
+func (k *mapKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if current, ok := k.data[key]; !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	k.data[key] = next
+	return true, nil
+}
+
+func (k *mapKV) ListAll(_ context.Context, prefix string) ([]string, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var keys []string
+	for key := range k.data {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+func (k *mapKV) ListStale(ctx context.Context, prefix string) ([]string, error) {
+	return k.ListAll(ctx, prefix)
+}
+
+func (k *mapKV) Delete(_ context.Context, key string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.data, key)
+	return nil
+}
+
+func (k *mapKV) Get(_ context.Context, key string) ([]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	value, ok := k.data[key]
+	if !ok {
+		return nil, errors.New("key not found")
+	}
+	return value, nil
+}
+
+var _ featuregate.ActivationKV = (*mapKV)(nil)
+
+// A host with no gate has no activation to withdraw: WithdrawFeature
+// refuses with *featuregate.UngatedError and an empty record, and writes
+// nothing.
+func TestHostAdapter_WithdrawFeatureWithoutAGate(t *testing.T) {
+	a := NewWithInner(nil, &mockQuicraftHost{})
+	rec, err := a.WithdrawFeature(context.Background(), featuregate.GuardedWrites)
+	var ungated *featuregate.UngatedError
+	require.ErrorAs(t, err, &ungated)
+	assert.Contains(t, err.Error(), "no feature gate")
+	assert.Equal(t, featuregate.DecisionRecord{}, rec)
+}
+
+// A gated host delegates to Gate.WithdrawDecision: it returns the decision
+// record that stands -- withdrawn, naming this member -- and the gate's
+// refusals as they are.
+func TestHostAdapter_WithdrawFeatureAsksTheGate(t *testing.T) {
+	ctx := context.Background()
+	f := featuregate.GuardedWrites
+
+	// An unstarted gate has no store: its refusal comes back unchanged.
+	unstarted := NewWithInner(nil, &mockQuicraftHost{})
+	WithFeatureGate(gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "n2"}}}))(unstarted)
+	rec, err := unstarted.WithdrawFeature(ctx, f)
+	var storeErr *featuregate.StoreError
+	require.ErrorAs(t, err, &storeErr)
+	assert.Equal(t, featuregate.DecisionRecord{}, rec)
+
+	// Member 2 never records the feature, so nothing activates it and
+	// member 1 may withdraw it.
+	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "n2"}}})
+	t.Cleanup(func() { _ = gate.Close() })
+	kv := &mapKV{data: map[string][]byte{}}
+	require.NoError(t, gate.Start(ctx, kv, noAdverts{}))
+	a := New(nil, WithFeatureGate(gate))
+
+	rec, err = a.WithdrawFeature(ctx, f)
+	require.NoError(t, err)
+	assert.Equal(t, featuregate.DecisionRecord{Feature: f, State: featuregate.DecisionWithdrawn, ReplicaID: 1, WithdrawnBy: []uint64{1}}, rec)
+	assert.False(t, a.FeatureEnabled(1, f), "a withdrawn feature is not enabled")
+
+	rec, err = a.WithdrawFeature(ctx, "no_such_feature")
+	var unknown *featuregate.UnknownFeatureError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, featuregate.DecisionRecord{}, rec)
 }
