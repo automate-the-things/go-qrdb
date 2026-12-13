@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/watchmode"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
 
@@ -38,12 +39,12 @@ func noResponse(t *testing.T, w Watcher, what string) {
 }
 
 // TestHub_Publish_RevisionTravelsAsOneResponse: a batch's events of one
-// revision reach a watcher in one response, and the batch's revision is
-// notified only once they are handed over.
+// revision reach a revision-stream watcher in one response, and the batch's
+// revision is notified only once they are handed over.
 func TestHub_Publish_RevisionTravelsAsOneResponse(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
-	w, err := h.WatchPrefix(context.Background(), "p/")
+	w, err := h.WatchPrefix(watchmode.RevisionStream(context.Background()), "p/")
 	if err != nil {
 		t.Fatalf("WatchPrefix: %v", err)
 	}
@@ -68,7 +69,7 @@ func TestHub_Publish_RevisionTravelsAsOneResponse(t *testing.T) {
 func TestHub_Publish_FragmentsALargeRevision(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
-	w, err := h.WatchPrefix(context.Background(), "p/", WithFragment(1))
+	w, err := h.WatchPrefix(watchmode.RevisionStream(context.Background()), "p/", WithFragment(1))
 	if err != nil {
 		t.Fatalf("WatchPrefix: %v", err)
 	}
@@ -77,6 +78,66 @@ func TestHub_Publish_FragmentsALargeRevision(t *testing.T) {
 	got := collectN(t, w, 2)
 	if !got[0].Fragment || got[1].Fragment || got[0].Revision != 3 || got[1].Revision != 3 {
 		t.Fatalf("responses = %+v, want two fragments of revision 3", got)
+	}
+}
+
+// TestHub_Publish_NativeWatchGetsOneResponsePerEvent: a watch that is not a
+// revision stream -- a native, REST or SDK watch -- keeps one response per
+// event, so a transport that writes a response whole is never handed a
+// multi-key transaction as one response larger than any of its events.
+func TestHub_Publish_NativeWatchGetsOneResponsePerEvent(t *testing.T) {
+	h := NewHub()
+	defer h.Close()
+	w, err := h.WatchPrefix(context.Background(), "p/")
+	if err != nil {
+		t.Fatalf("WatchPrefix: %v", err)
+	}
+	defer w.Close()
+	h.Publish(7, []Change{put("p/a", 7), put("p/b", 7)})
+	got := collectN(t, w, 2)
+	for _, resp := range got {
+		if len(resp.Events) != 1 || resp.Revision != 7 || resp.Fragment {
+			t.Fatalf("responses = %+v, want one response per event of revision 7", got)
+		}
+	}
+}
+
+// TestHub_Publish_EmptyHubOnlyAdvancesNotified: with no watch registered a
+// batch touches no shard and still advances the notified revision, and a
+// watch registered after it is created at that revision and handed the next
+// batch.
+func TestHub_Publish_EmptyHubOnlyAdvancesNotified(t *testing.T) {
+	h := NewHub()
+	defer h.Close()
+	// A held shard lock would block a Publish that scanned the shards.
+	sh := h.shards[0]
+	sh.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		h.Publish(4, []Change{put("p/a", 4)})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		sh.mu.Unlock()
+		t.Fatal("Publish on an empty hub scanned the shards")
+	}
+	sh.mu.Unlock()
+	if n := h.notified.Load(); n != 4 {
+		t.Fatalf("notified = %d, want 4", n)
+	}
+	w, err := h.WatchPrefix(context.Background(), "p/")
+	if err != nil {
+		t.Fatalf("WatchPrefix: %v", err)
+	}
+	defer w.Close()
+	if rev, ok := CreatedRevision(w); !ok || rev != 4 {
+		t.Fatalf("CreatedRevision = %d, %v, want 4, true", rev, ok)
+	}
+	h.Publish(5, []Change{put("p/b", 5)})
+	if got := collectN(t, w, 1)[0]; got.Revision != 5 {
+		t.Fatalf("response = %+v, want revision 5", got)
 	}
 }
 
@@ -164,7 +225,7 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
 	h.MarkNotified(5)
-	old, err := h.Watch(context.Background(), "a", WithCancelOnRecovery())
+	old, err := h.Watch(watchmode.RevisionStream(context.Background()), "a")
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -187,7 +248,7 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 	}
 	ch := make(chan Watcher, 1)
 	go func() {
-		w, werr := h.Watch(context.Background(), "b", WithCancelOnRecovery())
+		w, werr := h.Watch(watchmode.RevisionStream(context.Background()), "b")
 		if werr != nil {
 			t.Errorf("Watch: %v", werr)
 		}

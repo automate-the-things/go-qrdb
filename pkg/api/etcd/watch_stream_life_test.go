@@ -37,7 +37,7 @@ type createdAtWatcher struct {
 	created int64
 }
 
-func (w *createdAtWatcher) CreatedRevision() int64 { return w.created }
+func (w *createdAtWatcher) CreatedRevision() (int64, bool) { return w.created, true }
 
 // revisionMVCC answers rev as the database's current revision.
 func revisionMVCC(rev int64) *mockMVCCKVServicer {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/watchmode"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -29,7 +30,7 @@ import (
 // engine on that hub over a store three revisions later -- a snapshot
 // recovery -- whose key prefix "acme/app/" was compacted at floor (none when
 // floor is 0). It returns the watch and the recovered revision.
-func recoverOver(t *testing.T, key string, floor int64, opts ...watch.WatchOption) (watch.Watcher, int64) {
+func recoverOver(t *testing.T, key string, floor int64, stream bool) (watch.Watcher, int64) {
 	t.Helper()
 	hub := watch.NewHub()
 	t.Cleanup(hub.Close)
@@ -40,7 +41,10 @@ func recoverOver(t *testing.T, key string, floor int64, opts ...watch.WatchOptio
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	w, err := hub.Watch(ctx, key, opts...)
+	if stream {
+		ctx = watchmode.RevisionStream(ctx)
+	}
+	w, err := hub.Watch(ctx, key)
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -96,12 +100,12 @@ func awaitRecoveryEnd(t *testing.T, w watch.Watcher) error {
 // hub. A watch that asked to be cancelled on recovery was handed none of the
 // changes the snapshot carries, so it is cancelled before the recovered
 // revision is published: no progress response may report that revision to
-// it. Nothing of its keys was compacted, so it ends with ErrWatchRecovered,
+// it. Nothing of its keys was compacted, so it ends with watchmode.ErrRecovered,
 // never a compaction at the recovered revision.
 func TestMVCCHistory_RecoveryCancelsLiveWatchBeforeProgress(t *testing.T) {
-	w, _ := recoverOver(t, "acme/app/k", 0, watch.WithCancelOnRecovery())
-	if err := awaitRecoveryEnd(t, w); !errors.Is(err, watch.ErrWatchRecovered) {
-		t.Fatalf("watch ended with %v, want ErrWatchRecovered", err)
+	w, _ := recoverOver(t, "acme/app/k", 0, true)
+	if err := awaitRecoveryEnd(t, w); !errors.Is(err, watchmode.ErrRecovered) {
+		t.Fatalf("watch ended with %v, want watchmode.ErrRecovered", err)
 	}
 }
 
@@ -110,7 +114,7 @@ func TestMVCCHistory_RecoveryCancelsLiveWatchBeforeProgress(t *testing.T) {
 // compaction floor for its keys -- the revision its client can watch again
 // from -- and not the recovered revision, which would skip what lies between.
 func TestMVCCHistory_RecoveryReportsTheKeysCompactionFloor(t *testing.T) {
-	w, rev := recoverOver(t, "acme/app/k", 2, watch.WithCancelOnRecovery())
+	w, rev := recoverOver(t, "acme/app/k", 2, true)
 	err := awaitRecoveryEnd(t, w)
 	var compacted *watch.CompactedError
 	if !errors.As(err, &compacted) || compacted.CompactRevision != 2 {
@@ -121,7 +125,7 @@ func TestMVCCHistory_RecoveryReportsTheKeysCompactionFloor(t *testing.T) {
 // TestMVCCHistory_RecoveryKeepsWatchThatDidNotAsk: a watch that did not ask
 // to be cancelled on recovery (a native watch) lives on across it.
 func TestMVCCHistory_RecoveryKeepsWatchThatDidNotAsk(t *testing.T) {
-	w, _ := recoverOver(t, "acme/app/k", 0)
+	w, _ := recoverOver(t, "acme/app/k", 0, false)
 	watch.RequestProgress(w)
 	select {
 	case resp, ok := <-w.Events():
@@ -147,7 +151,7 @@ func TestMVCCHistory_ReattachAtSameRevisionKeepsWatch(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(1, []byte("k"), []byte("v0"), 0)})
 
-	w, err := hub.Watch(context.Background(), "k", watch.WithCancelOnRecovery())
+	w, err := hub.Watch(watchmode.RevisionStream(context.Background()), "k")
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}

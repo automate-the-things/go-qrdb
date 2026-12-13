@@ -244,8 +244,6 @@ func (w *namespacedWatcher) RequestProgress() { watch.RequestProgress(w.inner) }
 // request.
 func (w *namespacedWatcher) AnswersProgress() bool { return watch.AnswersProgress(w.inner) }
 
-// CreatedRevision forwards to the watcher it wraps; 0 when that one cannot say.
-func (w *namespacedWatcher) CreatedRevision() int64 {
-	rev, _ := watch.CreatedRevision(w.inner)
-	return rev
-}
+// CreatedRevision forwards to the watcher it wraps, and reports false when
+// that one cannot say.
+func (w *namespacedWatcher) CreatedRevision() (int64, bool) { return watch.CreatedRevision(w.inner) }

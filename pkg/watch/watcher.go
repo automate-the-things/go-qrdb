@@ -18,6 +18,8 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+
+	"github.com/jeremyhahn/go-qrdb/internal/watchmode"
 )
 
 // defaultEventBufferSize is the channel buffer for watch events of a hub
@@ -44,8 +46,11 @@ type watcher struct {
 	// fragmentBytes is the watch's fragment limit (WatchOptions.FragmentBytes),
 	// applied when finishReplay hands staged events over.
 	fragmentBytes int
-	// cancelOnRecovery is WatchOptions.CancelOnRecovery.
-	cancelOnRecovery bool
+	// revisionStream marks a watch opened under a watchmode.RevisionStream
+	// context: Publish hands it each live revision's events as one response,
+	// and a snapshot recovery cancels it. Other watches get one response per
+	// event and live on across a recovery.
+	revisionStream bool
 
 	// createdRevision is the hub's notified revision when the watcher was
 	// registered: every change at or below it reached the watchers before
@@ -128,7 +133,7 @@ func newWatcher(id uint64, key, rangeEnd []byte, opts WatchOptions, bufferSize i
 		startRevision:    opts.StartRevision,
 		filters:          opts.Filters,
 		fragmentBytes:    opts.FragmentBytes,
-		cancelOnRecovery: opts.CancelOnRecovery,
+		revisionStream:   watchmode.IsRevisionStream(parentCtx),
 		replayDone:       make(chan struct{}),
 		deregistered:     make(chan struct{}),
 	}
@@ -286,29 +291,42 @@ func (w *watcher) send(resp WatchResponse) {
 //
 // A response carrying several events of one revision is split by the
 // watcher's fragment limit, and its parts are queued under one hold of
-// deliverMu, so no progress response lands between them.
+// deliverMu, so no progress response lands between them. The first part that
+// cannot be queued ends the sequence: no later part follows it, so a consumer
+// never reads the closing part (Fragment false) of a revision one of whose
+// parts was dropped.
 func (w *watcher) deliver(resp WatchResponse) {
 	w.deliverMu.Lock()
 	defer w.deliverMu.Unlock()
 	for _, part := range fragment(resp, w.fragmentBytes) {
-		w.enqueue(part)
+		if !w.enqueue(part) {
+			return
+		}
 	}
 }
 
 // enqueue is deliver's channel send; deliverMu is held. A response that is
 // queued -- events or progress -- raises lastQueued to its revision, so a
-// later progress response never reports a lower one.
-func (w *watcher) enqueue(resp WatchResponse) {
+// later progress response never reports a lower one. It reports whether resp
+// was queued. A cancelled watcher queues nothing: the check comes before the
+// select, which would otherwise pick at random between a free slot and the
+// done context, and so could queue a part behind one an overflow dropped.
+func (w *watcher) enqueue(resp WatchResponse) bool {
+	if w.ctx.Err() != nil {
+		return false
+	}
 	select {
 	case w.events <- resp:
 		if resp.Revision > w.lastQueued {
 			w.lastQueued = resp.Revision
 		}
+		return true
 	case <-w.ctx.Done():
 	default:
 		w.setErr(ErrWatcherOverflow)
 		w.cancel()
 	}
+	return false
 }
 
 // deliverProgress queues a progress response. Its revision is raised to the
@@ -336,7 +354,7 @@ func isProgress(resp WatchResponse) bool {
 
 // CreatedRevision is the hub's notified revision when the watcher was
 // registered (see CreatedRevisionReporter).
-func (w *watcher) CreatedRevision() int64 { return w.createdRevision }
+func (w *watcher) CreatedRevision() (int64, bool) { return w.createdRevision, true }
 
 // finishReplay flushes staged live events with a revision strictly greater than
 // the deliver floor (events at or below it were already delivered by the
@@ -347,22 +365,29 @@ func (w *watcher) CreatedRevision() int64 { return w.createdRevision }
 // replay actually delivered — NOT the in-memory boundary — so a staged event
 // for a revision the replay could not see (not yet durable at scan time) is
 // above the floor and is delivered here rather than silently dropped. A failed
-// replay (failed) drops the staged progress responses and cancels the watcher.
+// replay (failed) delivers nothing staged -- neither progress nor live events,
+// which lie above a gap the replay never filled and would let a client resume
+// past it -- and cancels the watcher.
 func (w *watcher) finishReplay(failed bool) {
 	floor := w.deliverFloor.Load()
 	w.stagingMu.Lock()
 	defer w.stagingMu.Unlock()
+	if failed {
+		// Cancelled before the watcher reads as synced, so a RequestProgress
+		// that waited on stagingMu finds the context done and answers nothing,
+		// and a live send that waited there queues nothing.
+		w.staging = nil
+		w.cancel()
+		w.unsynced.Store(false)
+		return
+	}
 	for i := 0; i < len(w.staging); {
 		resp := w.staging[i]
 		i++
 		if isProgress(resp) {
 			// A RequestProgress held while replaying: answered now, behind
-			// everything staged before it -- unless the replay failed, when
-			// the watch is cancelled and a progress response would vouch for
-			// a stream that is not whole.
-			if !failed {
-				w.deliverProgress(resp)
-			}
+			// everything staged before it.
+			w.deliverProgress(resp)
 			continue
 		}
 		if resp.Revision <= floor {
@@ -383,11 +408,6 @@ func (w *watcher) finishReplay(failed bool) {
 		w.deliver(resp)
 	}
 	w.staging = nil
-	if failed {
-		// Cancelled before the watcher reads as synced, so a RequestProgress
-		// that waited on stagingMu finds the context done and answers nothing.
-		w.cancel()
-	}
 	w.unsynced.Store(false)
 }
 
