@@ -285,3 +285,133 @@ func TestPebbleStateMachine_IndexCreateBackfillRefusedBySeal(t *testing.T) {
 		t.Fatalf("unique by_badge Put of a duplicate = %v; want *index.UniqueViolationError", err)
 	}
 }
+
+// TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex checks
+// a create that replaces a populated unique index stages the clear and the
+// rebuild with its update: a seal landing mid-backfill refuses the update
+// and leaves the old index published, open, holding every entry and
+// refusing a duplicate, and the create's retry after the unseal builds the
+// new index whole and retires the old one (#1821).
+func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testing.T) {
+	s, fs := openIndexedSealable(t)
+	const members = 5
+	entries := make([]sm.Entry, 0, members+1)
+	for i := 0; i < members; i++ {
+		put := mustEncode(kv.EncodePut([]byte(fmt.Sprintf("member/%d", i+10)), []byte(fmt.Sprintf(`{"badge":"%d"}`, i+1))))
+		entries = append(entries, sm.Entry{Index: uint64(2 + i), Cmd: put})
+	}
+	create, err := protocol.EncodeIndexCreateOpts("by_badge", "badge", protocol.IndexCreateOptions{Unique: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries = append(entries, sm.Entry{Index: uint64(2 + members), Cmd: create})
+	if err := s.Update(context.Background(), entries, make([]sm.Result, len(entries))); err != nil {
+		t.Fatalf("Update puts and create: %v", err)
+	}
+	old := s.indexes["by_badge"]
+	if all, err := old.GetAll(); err != nil || len(all) != members {
+		t.Fatalf("by_badge before the replace = %q, %v; want all %d members", all, err, members)
+	}
+
+	replace, err := protocol.EncodeIndexCreateOpts("by_badge", "badge", protocol.IndexCreateOptions{Unique: true, Numeric: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inserted := 0
+	backfillEntryHook = func() {
+		if inserted++; inserted == 3 {
+			fs.sealed.Store(true)
+		}
+	}
+	defer func() { backfillEntryHook = nil }()
+	err = s.Update(context.Background(), []sm.Entry{{Index: 20, Cmd: replace}}, make([]sm.Result, 1))
+	backfillEntryHook = nil
+	fs.sealed.Store(false)
+	if inserted < 3 {
+		t.Fatalf("the backfill inserted %d entries; the seal never landed during it", inserted)
+	}
+	wantSealedErr(t, "index replace sealed mid-backfill", err)
+
+	if got := s.indexes["by_badge"]; got != old {
+		t.Fatalf("index replace sealed mid-backfill published %v; want the old index", got)
+	}
+	if s.indexValueTypes["by_badge"] != index.IndexValueTypeString {
+		t.Fatalf("by_badge value type after the refused replace = %v; want the old string type", s.indexValueTypes["by_badge"])
+	}
+	all, err := old.GetAll()
+	if err != nil || len(all) != members {
+		t.Fatalf("old by_badge after the refused replace = %q, %v; want all %d members", all, err, members)
+	}
+	var dup *index.UniqueViolationError
+	if err := old.Put([]byte("member/99"), []byte("3")); !errors.As(err, &dup) {
+		t.Fatalf("old unique by_badge Put of a duplicate = %v; want *index.UniqueViolationError", err)
+	}
+
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 21, Cmd: replace}}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("index replace retried after the unseal: %v", err)
+	}
+	idx := s.indexes["by_badge"]
+	if idx == old || s.indexValueTypes["by_badge"] != index.IndexValueTypeNumeric {
+		t.Fatalf("retried replace did not publish the numeric by_badge")
+	}
+	if all, err := idx.GetAll(); err != nil || len(all) != members {
+		t.Fatalf("by_badge after the retry = %q, %v; want all %d members", all, err, members)
+	}
+	if err := idx.Put([]byte("member/99"), []byte("3")); !errors.As(err, &dup) {
+		t.Fatalf("new unique by_badge Put of a duplicate = %v; want *index.UniqueViolationError", err)
+	}
+	var closed *index.ClosedError
+	if _, err := old.Get([]byte("3")); !errors.As(err, &closed) {
+		t.Fatalf("replaced by_badge Get after the commit = %v; want *index.ClosedError", err)
+	}
+}
+
+// TestPebbleStateMachine_IndexedOverwriteSealedAfterDeleteKeepsOldEntry
+// checks an indexed overwrite stages its index Delete and Put with the
+// record: a seal landing after the Delete of the old entry was staged
+// refuses the Put and the update, and after the unseal the record keeps
+// its old value and a lookup of the old value still finds it (#1821).
+func TestPebbleStateMachine_IndexedOverwriteSealedAfterDeleteKeepsOldEntry(t *testing.T) {
+	s, fs := openIndexedSealable(t)
+	put := mustEncode(kv.EncodePut([]byte("member/20"), []byte(`{"team":"red"}`)))
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: put}}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("Update put: %v", err)
+	}
+	overwrite := mustEncode(kv.EncodePut([]byte("member/20"), []byte(`{"team":"blue"}`)))
+	staged := false
+	indexDeleteStagedHook = func() {
+		staged = true
+		fs.sealed.Store(true)
+	}
+	defer func() { indexDeleteStagedHook = nil }()
+	err := s.Update(context.Background(), []sm.Entry{{Index: 3, Cmd: overwrite}}, make([]sm.Result, 1))
+	indexDeleteStagedHook = nil
+	fs.sealed.Store(false)
+	if !staged {
+		t.Fatalf("the overwrite never staged its index Delete")
+	}
+	wantSealedErr(t, "indexed overwrite sealed after its index Delete", err)
+
+	idx := s.indexes["by_team"]
+	red, err := idx.Get([]byte("red"))
+	if err != nil {
+		t.Fatalf("Get red after the refused overwrite: %v", err)
+	}
+	found := false
+	for _, k := range red {
+		found = found || string(k) == "member/20"
+	}
+	if !found {
+		t.Fatalf("Get red after the refused overwrite = %q; want member/20 still indexed", red)
+	}
+	if blue, err := idx.Get([]byte("blue")); err != nil || len(blue) != 0 {
+		t.Fatalf("Get blue after the refused overwrite = %q, %v; want none", blue, err)
+	}
+	got, err := s.Lookup(context.Background(), []byte("member/20"))
+	if err != nil {
+		t.Fatalf("Lookup member/20: %v", err)
+	}
+	if v, ok := got.([]byte); !ok || string(v) != `{"team":"red"}` {
+		t.Fatalf("member/20 after the refused overwrite = %v; want the red record", got)
+	}
+}
