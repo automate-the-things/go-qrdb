@@ -623,6 +623,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		PostgreSQL:  resp.GetPostgresql(),
 		Etcd:        resp.GetEtcd(),
 		FTS:         resp.GetFts(),
+		RAG:         resp.GetRag(),
 
 		UnencryptedAtRest: resp.GetUnencryptedAtRest(),
 	}, nil

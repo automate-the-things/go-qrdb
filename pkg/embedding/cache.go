@@ -78,10 +78,16 @@ func NewCache(capacity int) (*Cache, error) {
 	return c, nil
 }
 
-// cacheKey returns a 32-character hex string derived from sha256(model + NUL + text).
+// cacheKey returns a 32-character hex string derived from
+// sha256(tenantID + NUL + model + NUL + text). The tenant is part of the key
+// so one tenant's entries never answer another tenant's lookup: a shared
+// entry would tell tenant B, through the cached flag, that tenant A embedded
+// the same text (ruling 1350: tenant-isolated by default).
 // Using a fixed-width key keeps map memory predictable.
-func cacheKey(model, text string) string {
+func cacheKey(tenantID, model, text string) string {
 	h := sha256.New()
+	h.Write([]byte(tenantID))
+	h.Write([]byte{0x00})
 	h.Write([]byte(model))
 	h.Write([]byte{0x00})
 	h.Write([]byte(text))
@@ -89,10 +95,10 @@ func cacheKey(model, text string) string {
 	return hex.EncodeToString(sum[:16]) // 16 bytes → 32 hex chars
 }
 
-// Get returns the cached embedding for (model, text) and true if present,
-// or nil and false if not found.
-func (c *Cache) Get(model, text string) ([]float32, bool) {
-	k := cacheKey(model, text)
+// Get returns the cached embedding for (tenantID, model, text) and true if
+// present, or nil and false if not found.
+func (c *Cache) Get(tenantID, model, text string) ([]float32, bool) {
+	k := cacheKey(tenantID, model, text)
 
 	c.mu.RLock()
 	_, ok := c.items[k]
@@ -121,10 +127,10 @@ func (c *Cache) Get(model, text string) ([]float32, bool) {
 	return entry.embedding, true
 }
 
-// Put stores an embedding for (model, text), evicting the least-recently-used
-// entry if the cache is at capacity.
-func (c *Cache) Put(model, text string, embedding []float32) {
-	k := cacheKey(model, text)
+// Put stores an embedding for (tenantID, model, text), evicting the
+// least-recently-used entry if the cache is at capacity.
+func (c *Cache) Put(tenantID, model, text string, embedding []float32) {
+	k := cacheKey(tenantID, model, text)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

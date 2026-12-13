@@ -1,4 +1,4 @@
-//go:build qrdb_vector
+//go:build qrdb_vector && !integration
 
 package node
 

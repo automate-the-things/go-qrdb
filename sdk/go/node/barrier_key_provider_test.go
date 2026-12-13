@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/lifecycle"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 )
 
 // errKeyProviderRefused stops the barrier init once the provider has been
@@ -60,7 +61,7 @@ func TestStandaloneNode_BarrierKeyProviderReachesTenantService(t *testing.T) {
 	t.Cleanup(func() { _ = n.Close() })
 
 	svc := n.Services().Tenant
-	_, err = svc.CreateTenant(ctx, "acme", "acme", "")
+	_, err = svc.CreateTenant(ctx, "acme", "acme", "", tenanttest.FirstAdmin())
 	require.NoError(t, err)
 	_, err = svc.UpdateEntitlements(ctx, "acme", &quota.Entitlements{AllowedBarrierModes: []string{"test-kms"}})
 	require.NoError(t, err)

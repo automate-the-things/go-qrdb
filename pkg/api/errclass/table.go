@@ -985,6 +985,7 @@ var identityRules = []rule{
 	// RoleNotFoundError, so it must precede that row.
 	as(&role.ReferenceError{}, InvalidArgument),
 	as(&role.NotAssignableError{}, InvalidArgument),
+	as(&role.TenantAgentScopeError{}, InvalidArgument),
 	// The role exists but its delete has begun: it can no longer be granted.
 	as(&role.RoleDeletingError{}, InvalidArgument),
 	// A role-assignment write named a role and the node has no role service
@@ -998,11 +999,16 @@ var identityRules = []rule{
 	as(&role.RoleNotFoundError{}, NotFound),
 	as(&role.RoleNameExistsError{}, AlreadyExists),
 	as(&role.RoleIDExistsError{}, AlreadyExists),
+	// A built-in name held by a role with another id: the tenant is not in
+	// a state the reconcile can converge until an operator renames or
+	// deletes that role.
+	as(&role.BuiltInRoleIDConflictError{}, FailedPrecondition),
 	// Reserved whether or not anything holds it: malformed, not a collision.
 	as(&role.ReservedRoleNameError{}, InvalidArgument),
 	as(&role.SystemRoleImmutableError{}, PermissionDenied),
 	// A grantor may grant only permissions it holds (go-qrdb#1278).
 	as(&role.GrantExceedsHolderError{}, PermissionDenied),
+	as(&role.TenantAgentBuiltInRoleError{}, PermissionDenied),
 	as(&role.ValidationError{}, InvalidArgument),
 	// IAM groups map like their role equivalents.
 	as(&group.GroupNotFoundError{}, NotFound),
@@ -1167,6 +1173,11 @@ var onboardingRules = []rule{
 	as(&service.InvitationFieldError{}, InvalidArgument),
 	as(&service.InvitationKeyInUseError{}, AlreadyExists),
 	as(&service.InvitationAccountActiveError{}, FailedPrecondition),
+	// Self-registration (SPEC row registration-policy). A closed tenant
+	// (unknown, inactive or invite_only) is one indistinguishable denial;
+	// a RegistrationGate denial is a denial too.
+	is(service.ErrRegistrationClosed, PermissionDenied),
+	as(&service.RegistrationDeniedError{}, PermissionDenied),
 }
 
 // tenantRules are the tenant-lifecycle conditions.
@@ -1201,6 +1212,8 @@ var tenantRules = []rule{
 	is(tenant.ErrSystemTenantMustBePrefix, InvalidArgument),
 	is(tenant.ErrNilQuotas, InvalidArgument),
 	is(tenant.ErrNilEntitlements, InvalidArgument),
+	is(tenant.ErrInvalidRegistrationMode, InvalidArgument),
+	is(tenant.ErrSystemTenantRegistrationOpen, InvalidArgument),
 	as(&tenant.InvalidStrategyError{}, InvalidArgument),
 	as(&tenant.InitStatementRequiredError{}, InvalidArgument),
 	// A signed init's statement reference that was never begun, was spent or

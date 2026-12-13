@@ -373,6 +373,60 @@ func (s *Server) handleTenantUpdateEntitlements(ctx context.Context, payload []b
 	return resp, nil
 }
 
+// handleTenantSetRegistration handles tenant.SetRegistration: the tenant's
+// account registration mode, set through the guarded tenant update
+// (tenants:set_registration on the target).
+func (s *Server) handleTenantSetRegistration(ctx context.Context, payload []byte) ([]byte, error) {
+	if s.tenantSvc == nil {
+		return nil, &ServiceNotConfiguredError{Service: "tenant"}
+	}
+	var req pb.TenantSetRegistrationRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	if req.GetMode() == "" {
+		return nil, tenant.ErrInvalidRegistrationMode
+	}
+	patch := tenant.TenantPatch{RegistrationMode: tenant.RegistrationMode(req.GetMode())}
+	if err := s.authorizeTenantUpdate(ctx, req.GetId(), patch); err != nil {
+		return nil, err
+	}
+	info, err := s.tenantSvc.UpdateTenant(ctx, req.GetId(), patch)
+	if err != nil {
+		return nil, err
+	}
+	return s.marshalRegistration(info)
+}
+
+// handleTenantGetRegistration handles tenant.GetRegistration: the tenant's
+// own registration mode and the effective mode Register enforces.
+func (s *Server) handleTenantGetRegistration(ctx context.Context, payload []byte) ([]byte, error) {
+	if s.tenantSvc == nil {
+		return nil, &ServiceNotConfiguredError{Service: "tenant"}
+	}
+	var req pb.TenantGetRegistrationRequest
+	if err := proto.Unmarshal(payload, &req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	if err := s.authorizeTenantTarget(ctx, req.GetId(), permission.TenantsRead); err != nil {
+		return nil, err
+	}
+	info, err := s.tenantSvc.GetTenant(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return s.marshalRegistration(info)
+}
+
+func (s *Server) marshalRegistration(info *tenant.TenantInfo) ([]byte, error) {
+	r := tenant.DescribeRegistration(info, service.RegistrationNodeDefault(s.registration))
+	resp, err := proto.Marshal(&pb.TenantRegistrationResponse{TenantId: r.TenantID, Mode: string(r.Mode), Effective: string(r.Effective)})
+	if err != nil {
+		return nil, &MarshalError{Err: err}
+	}
+	return resp, nil
+}
+
 // tenantInfoToProto converts a tenant.TenantInfo to its protobuf representation.
 func tenantInfoToProto(info *tenant.TenantInfo) *pb.TenantResponse {
 	if info == nil {

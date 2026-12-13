@@ -36,6 +36,8 @@ Plus the **always-on security core** (below). What needs a cluster — etcd
 compatibility, cluster membership, rebalance, shard backup/restore — is
 refused with a typed error whose text names the remedy: `requires mode: raft`.
 [run-modes/architecture.md](run-modes/architecture.md) has the design.
+[run-modes/benchmark.md](run-modes/benchmark.md) measures standalone against
+a one-replica raft group on the same binary, flags and disk.
 
 Standalone is served by the SDK (`node://` /
 `sdk/go/node.NewStandaloneNode`, the flat `embedded://` driver) and the

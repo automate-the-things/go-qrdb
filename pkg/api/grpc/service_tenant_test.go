@@ -26,11 +26,13 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // ---------------------------------------------------------------------------
@@ -760,6 +762,41 @@ func TestGRPC_TenantUpdateEntitlements_SQLiteVFS(t *testing.T) {
 	}
 	if !resp.GetEntitlements().GetAllowDedicatedWal() {
 		t.Errorf("expected AllowDedicatedWal true, got %+v", resp.GetEntitlements())
+	}
+}
+
+// TestGRPC_TenantRegistration_SetThenGet sets acme's registration mode and
+// reads it back, against a real tenant store and registration service.
+func TestGRPC_TenantRegistration_SetThenGet(t *testing.T) {
+	tenants := authtest.NewTenants(t, tenantid.System, "acme")
+	reg := service.NewRegistrationService(service.RegistrationDeps{NodeDefault: tenant.RegistrationModeOpen})
+	client, cleanup := startTestServerWithAll(t, newMockKVService(), newMockAdminService(),
+		WithTenantService(tenants), WithRegistration(reg))
+	defer cleanup()
+	ctx := context.Background()
+
+	got, err := client.TenantGetRegistration(ctx, &pb.TenantGetRegistrationRequest{Id: "acme"})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.GetMode() != string(tenant.RegistrationModeInherit) || got.GetEffective() != string(tenant.RegistrationModeOpen) {
+		t.Fatalf("initial = %v, want inherit/open (node default open)", got)
+	}
+	got, err = client.TenantSetRegistration(ctx, &pb.TenantSetRegistrationRequest{Id: "acme", Mode: string(tenant.RegistrationModeInviteOnly)})
+	if err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if got.GetTenantId() != "acme" || got.GetMode() != string(tenant.RegistrationModeInviteOnly) || got.GetEffective() != string(tenant.RegistrationModeInviteOnly) {
+		t.Fatalf("after set = %v, want acme invite_only/invite_only", got)
+	}
+	if _, err := client.TenantSetRegistration(ctx, &pb.TenantSetRegistrationRequest{Id: "acme"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("set with no mode = %v, want InvalidArgument", err)
+	}
+	// The system tenant is always invite_only, whatever is asked.
+	_, setErr := client.TenantSetRegistration(ctx, &pb.TenantSetRegistrationRequest{Id: tenantid.System, Mode: string(tenant.RegistrationModeOpen)})
+	sys, err := client.TenantGetRegistration(ctx, &pb.TenantGetRegistrationRequest{Id: tenantid.System})
+	if err != nil || sys.GetEffective() != string(tenant.RegistrationModeInviteOnly) {
+		t.Fatalf("system tenant effective after set open (set err %v) = %v (%v), want invite_only", setErr, sys, err)
 	}
 }
 

@@ -1051,6 +1051,25 @@ func TestGRPC_Capabilities(t *testing.T) {
 	}
 }
 
+// TestGRPC_Capabilities_RAG: the response carries rag as the node reports
+// it, both ways, so a client hides its RAG view on a node without it.
+func TestGRPC_Capabilities_RAG(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		adminSvc := newMockAdminService()
+		adminSvc.capsResult = &capabilities.Capabilities{KV: true, Vector: want, RAG: want}
+		client, cleanup := startTestServer(t, newMockKVService(), adminSvc)
+
+		resp, err := client.Capabilities(context.Background(), &pb.CapabilitiesRequest{})
+		cleanup()
+		if err != nil {
+			t.Fatalf("Capabilities (rag=%v): %v", want, err)
+		}
+		if got := resp.GetRag(); got != want {
+			t.Fatalf("rag = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestGRPC_Capabilities_Error(t *testing.T) {
 	adminSvc := newMockAdminService()
 	adminSvc.capsErr = &service.ReadError{Err: errors.New("capabilities failed")}

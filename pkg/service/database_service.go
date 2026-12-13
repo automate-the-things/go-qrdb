@@ -1750,6 +1750,24 @@ var isolationBarrierDataPath = map[tenant.IsolationType]string{
 	tenant.IsolationRaft:   database.ServedByRaftTenantGroup,
 }
 
+// refuseObjstoreIsolation refuses an "objstore" database -- named in the
+// request or defaulted by the node's database_defaults, so cfg is the
+// resolved configuration -- for a tenant whose isolation serves every
+// database from a tenant-owned store (isolationBarrierDataPath: volume,
+// raft), before any quota reservation or store I/O (plan #1862 Q4, rulings
+// 1897 and 1954): the node's bucket would hold none of the database's data.
+// Any other isolated tenant, the system tenant included, may create one on
+// the node's one object-storage provider. A barrier-isolated tenant's objects
+// are sealed under its tenant key (EncryptorTenant), never the node's: the
+// opener refuses the open while that barrier is sealed or unresolved
+// (Tenant review of #2167). Only the system tenant's objects take the node key.
+func refuseObjstoreIsolation(cfg database.DatabaseConfig, isolation tenant.IsolationType) error {
+	if _, tenantStore := isolationBarrierDataPath[isolation]; cfg.Backend != database.BackendObjstore || !tenantStore {
+		return nil
+	}
+	return &database.BackendIsolationConflictError{Name: cfg.Name, Backend: cfg.Backend, Isolation: string(isolation)}
+}
+
 // resolveTenantDataRoot resolves an IsolationVolume / IsolationRaft
 // tenant's local DataRoot via the configured TenantDataRootResolver.
 // Returns ("", nil) when no resolver is configured or volumePool is empty
@@ -1848,6 +1866,9 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		// Refused before any quota reservation or store I/O.
 		if servedBy, offPath := isolationBarrierDataPath[info.EffectiveIsolationType()]; offPath && cfg.Barrier != nil && cfg.Barrier.Enabled {
 			return nil, &database.BarrierOffDataPathError{Name: cfg.Name, ServedBy: servedBy}
+		}
+		if err := refuseObjstoreIsolation(s.manager.ResolveDefaults(cfg), info.EffectiveIsolationType()); err != nil {
+			return nil, err
 		}
 		switch info.IsolationType {
 		case tenant.IsolationVolume:

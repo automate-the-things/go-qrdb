@@ -703,6 +703,37 @@ command is one entry in the same list.
   (a single-node cluster, a volume tenant's host), holds only this binary: it
   uses every feature from the start. A single-node cluster with a transport
   activates at once, since its only member is itself.
+- **Waiting for an activation.** `Gate.WaitActivated(ctx, features...)`
+  returns nil once every named feature is activated, at once if they already
+  are. It waits on the gate's change signal, with no goroutine and no poll. It
+  returns the `*UnsupportedFeatureError` as soon as the gate refuses an
+  activated feature this binary lacks, a `*ConfigError` at once for a feature
+  this binary does not implement, and a `*NotActivatedError` naming the
+  features still inactive when ctx ends.
+
+### The start order
+
+A node starts in one order: feature gate, activation of the features the
+cluster isolation floor needs, the floor, first boot, serve. `qrdbd start`
+starts its gate (`startFeatureGate`) and then runs the floor step
+(`preBootOrder.run`, `cmd/qrdbd/start_order.go`) before first boot and before
+it serves. The step waits with `WaitActivated` for
+`lifecycle.IsolationFloorFeatures()` (today `guarded-writes`), on a node that
+advertises, and only when the floor it wants is not already stored, so a
+restart or a joining node that reads the stored floor does not wait. The wait
+and the floor write share `lifecycle.IsolationFloorWait` (30 seconds).
+
+Activation needs every system-shard member to advertise, so a cluster started
+with a founder absent does not activate. Outside FIPS the node logs `isolation-floor
+features not active yet; the floor write goes on in the background` and
+starts. In FIPS 140-3 mode the floor is a start condition: the node exits
+with `lifecycle.IsolationFloorUnconfirmedError`, naming the inactive features,
+and serves nothing. A transport without the lease capability never
+advertises, so a FIPS node on one refuses at the bound. A standalone node has
+no gate and writes the floor at once. The embedded node runs the same step in
+`Node.FirstBoot` and `Node.FirstBootWithCeremony` (`sdk/go/node`). The floor
+side is in [../multi-tenancy/engineering.md](../multi-tenancy/engineering.md)
+and [../seal/fips140-mode.md](../seal/fips140-mode.md).
 
 ## SDK `Cluster()` client
 

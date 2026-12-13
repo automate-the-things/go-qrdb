@@ -54,14 +54,15 @@ const webOnlyRead = "needs.preflight.outputs.web_only != 'true'"
 var webOnlySkipJobs = []string{
 	"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags",
 	"integration-cluster", "integration-standalone", "integration-features", "fips",
+	"integration-image",
 }
 
 // webOnlyRunJobs are the jobs whose `if:` must never read web_only: a
 // web-only pull request runs them as any other does (soak and
 // clusterproof-soak have their own selection).
 var webOnlyRunJobs = []string{
-	"preflight", "row", "docker-build", "lint", "lint-gates", "test-typescript", "signatures", "soak", "clusterproof-soak",
-	"template-harness",
+	"preflight", "row", "toolchain", "publish", "lint", "lint-gates", "test-typescript", "test-e2e-desktop", "signatures", "soak", "clusterproof-soak",
+	"template-harness", "code-review-tests",
 }
 
 // goTestsReadingTypeScript pins every Go test file outside test/buildgates
@@ -193,7 +194,7 @@ func TestWebOnlySkipSet_CanFail(t *testing.T) {
 		"coverage does not read web_only": {"coverage",
 			func(s string) string { return strings.Replace(s, webOnlyRead+" && ", "", 1) },
 			"the jobs a web-only pull request skips are"},
-		// #1860: integration-features runs one feature per matrix job; the
+		// #1860: integration-features runs one feature group per matrix job (#2180); the
 		// job-level `if:` is what skips every one of them on a web-only PR.
 		"per-feature integration jobs do not read web_only": {"integration-features",
 			func(s string) string { return strings.Replace(s, webOnlyRead+" && ", "", 1) },

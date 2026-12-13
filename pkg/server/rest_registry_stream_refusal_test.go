@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -35,7 +36,7 @@ import (
 func TestRESTRegistry_StreamRefusalNamesEverySealThatKeepsAStreamShut(t *testing.T) {
 	svc, reg := newRaftReattachFixture(t)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "racme", "Acme", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "racme", "Acme", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(racme): %v", err)
 	}
 	cs := newTestClusterSeal()

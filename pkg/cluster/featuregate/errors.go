@@ -16,6 +16,7 @@ package featuregate
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
@@ -59,6 +60,30 @@ func (e *StoreError) Unwrap() error { return e.Err }
 
 // NotAMemberError reports that the local node is not a member of the system
 // shard, so it has no committed address to advertise.
+// NotActivatedError reports that a wait for activation ended, with its
+// context, before every named feature was activated. Missing names the
+// features still inactive; Cause is the context's error.
+type NotActivatedError struct {
+	Missing []feature.Feature
+	Cause   error
+}
+
+// Error implements error.
+func (e *NotActivatedError) Error() string {
+	names := make([]string, len(e.Missing))
+	for i, f := range e.Missing {
+		names[i] = string(f)
+	}
+	msg := "featuregate: features not activated: " + strings.Join(names, ", ")
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the cause.
+func (e *NotActivatedError) Unwrap() error { return e.Cause }
+
 type NotAMemberError struct {
 	ReplicaID uint64
 	ShardID   uint64

@@ -29,6 +29,24 @@ var integrationBinaries = []integrationBinary{
 		pkg:     "bash",
 		callers: "TestCompletion_CLI_ProducesAScriptPerShell, TestQrdbdCompletion_CLI_ProducesAScriptPerShell (bash -n)",
 	},
+	// #2181: the standalone stack (test/integration/api/docker-compose.yml)
+	// runs this image for its servers, whose bootstrap and healthchecks exec
+	// these.
+	{
+		binary:  "curl",
+		pkg:     "curl",
+		callers: "docker-compose.yml qrdbd and qrdbd-shamir healthchecks and bootstrap",
+	},
+	{
+		binary:  "jq",
+		pkg:     "jq",
+		callers: "docker-compose.yml qrdbd and qrdbd-shamir bootstrap",
+	},
+	{
+		binary:  "openssl",
+		pkg:     "openssl",
+		callers: "docker-compose.yml qrdbd and qrdbd-shamir bootstrap",
+	},
 }
 
 // stagePackages returns every apk package the named stage installs, its own
@@ -82,6 +100,7 @@ func TestIntegrationImageDefectsFixtures(t *testing.T) {
 		name    string
 		src     string
 		defects int
+		all     bool // check every integrationBinaries entry, not bash alone
 	}{
 		{
 			name:    "no integration stage",
@@ -103,10 +122,28 @@ func TestIntegrationImageDefectsFixtures(t *testing.T) {
 			src:     "FROM golang AS base\nFROM base AS integration\nRUN apk add --no-cache \\\n    bash\n",
 			defects: 0,
 		},
+		{
+			name:    "stack tools missing",
+			src:     "FROM golang AS base\nRUN apk add --no-cache bash\nFROM base AS integration\nRUN apk add --no-cache curl\n",
+			defects: 2, // jq, openssl
+			all:     true,
+		},
+		{
+			name:    "stack tools installed",
+			src:     "FROM golang AS base\nRUN apk add --no-cache bash\nFROM base AS integration\nRUN set -eu; \\\n    apk upgrade --no-cache; \\\n    apk add --no-cache curl jq openssl\n",
+			defects: 0,
+			all:     true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := integrationImageDefects(tc.src, integrationBinaries); len(got) != tc.defects {
+			// The bash cases check bash alone (it is declared first); the
+			// stack-tool cases check the whole list.
+			required := integrationBinaries[:1]
+			if tc.all {
+				required = integrationBinaries
+			}
+			if got := integrationImageDefects(tc.src, required); len(got) != tc.defects {
 				t.Errorf("defects = %q, want %d", got, tc.defects)
 			}
 		})

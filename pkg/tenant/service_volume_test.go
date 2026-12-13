@@ -17,6 +17,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,7 +63,7 @@ func TestCreateTenant_Volume_AllocatesDataRootAndBarrier(t *testing.T) {
 	// while the system barrier is sealed; this test is about the tenant's own
 	// (self-managed, left sealed) barrier, not the system barrier's state.
 
-	info, err := svc.CreateTenant(ctx, "vtenant", "Volume Tenant", IsolationVolume)
+	info, err := svc.CreateTenant(ctx, "vtenant", "Volume Tenant", IsolationVolume, testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(volume): %v", err)
 	}
@@ -111,7 +112,7 @@ func TestCreateTenant_Volume_SystemManaged_AutoUnsealed(t *testing.T) {
 	}
 	_ = svc
 
-	info, err := svc2.CreateTenant(ctx, "vauto", "Auto Volume", IsolationVolume, WithBarrierAutoUnseal(true))
+	info, err := svc2.CreateTenant(ctx, "vauto", "Auto Volume", IsolationVolume, WithBarrierAutoUnseal(true), testFirstAdmin())
 	if err != nil {
 		t.Fatalf("CreateTenant(volume, auto): %v", err)
 	}
@@ -135,7 +136,7 @@ func TestCreateTenant_Volume_SystemManaged_AutoUnsealed(t *testing.T) {
 // volume isolation but NOT the system-managed barrier is refused auto-unseal.
 func TestCreateTenant_Volume_SystemManaged_DeniedWithoutEntitlement(t *testing.T) {
 	svc, _ := newVolumeService(t) // volume allowed, system-managed NOT allowed
-	_, err := svc.CreateTenant(context.Background(), "vnope", "No Auto", IsolationVolume, WithBarrierAutoUnseal(true))
+	_, err := svc.CreateTenant(context.Background(), "vnope", "No Auto", IsolationVolume, WithBarrierAutoUnseal(true), testFirstAdmin())
 	if err == nil {
 		t.Fatal("expected entitlement error for system-managed without entitlement, got nil")
 	}
@@ -160,7 +161,7 @@ func TestCreateTenant_Volume_DeniedWithoutEntitlement(t *testing.T) {
 		t.Fatalf("NewTenantService: %v", err)
 	}
 
-	_, err = svc.CreateTenant(context.Background(), "denied", "Denied", IsolationVolume)
+	_, err = svc.CreateTenant(context.Background(), "denied", "Denied", IsolationVolume, testFirstAdmin())
 	if err == nil {
 		t.Fatal("expected entitlement error creating volume tenant without entitlement, got nil")
 	}
@@ -174,7 +175,7 @@ func TestCreateTenant_Volume_DeniedWithoutEntitlement(t *testing.T) {
 // not use volume isolation.
 func TestCreateTenant_Volume_SystemTenantRejected(t *testing.T) {
 	svc, _ := newVolumeService(t)
-	_, err := svc.CreateTenant(context.Background(), tenantid.System, "System", IsolationVolume)
+	_, err := svc.CreateTenant(context.Background(), tenantid.System, "System", IsolationVolume, testFirstAdmin())
 	if err == nil {
 		t.Fatal("expected error creating system tenant with volume isolation, got nil")
 	}
@@ -189,7 +190,7 @@ func TestUpdateQuotas_Volume_AdjustsCatalogReservation(t *testing.T) {
 	svc, reg := newVolumeService(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationVolume, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 
@@ -224,7 +225,7 @@ func TestUpdateQuotas_Prefix_NeverTouchesTheCatalog(t *testing.T) {
 	svc, reg := newVolumeService(t)
 	ctx := context.Background()
 
-	if _, err := svc.CreateTenant(ctx, "acme-prefix", "Acme Prefix", IsolationPrefix); err != nil {
+	if _, err := svc.CreateTenant(ctx, "acme-prefix", "Acme Prefix", IsolationPrefix, testFirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
 	if _, err := svc.UpdateQuotas(ctx, "acme-prefix", &quota.Quotas{MaxStorageBytes: 999}); err != nil {
@@ -273,7 +274,7 @@ func TestCreateTenant_Volume_Refusals(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewTenantService: %v", err)
 			}
-			_, err = svc.CreateTenant(context.Background(), "vol", "Vol", IsolationVolume, tt.opts...)
+			_, err = svc.CreateTenant(context.Background(), "vol", "Vol", IsolationVolume, append(slices.Clip(tt.opts), testFirstAdmin())...)
 			switch {
 			case tt.wantSentinel != nil:
 				if !errors.Is(err, tt.wantSentinel) {

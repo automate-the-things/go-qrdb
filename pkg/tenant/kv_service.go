@@ -65,6 +65,9 @@ type kvTenantService struct {
 	// tenantUndoGate decides whether an undone create may release its id;
 	// see SetTenantUndoGate.
 	tenantUndoGate
+	// isolationFloorGate decides whether the cluster isolation floor may
+	// change; see WithIsolationFloorGate.
+	isolationFloorGate
 
 	// undoNode is this node's identity in its undo cleanup acknowledgements;
 	// see SetUndoCleanupRoster.
@@ -102,12 +105,18 @@ func NewKVTenantService(store kvstore.KVStore, logger *slog.Logger) (TenantServi
 // ErrBarrierIsolationUnavailable: the no-seal service has no barrier registry
 // and cannot honor barrier isolation. Failing closed here prevents persisting
 // a barrier-isolated tenant whose barrier never exists.
-func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, _ ...CreateTenantOption) (*TenantInfo, error) {
+func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, isolationType IsolationType, opts ...CreateTenantOption) (*TenantInfo, error) {
+	// Only the first-admin binder applies here: the no-seal service has no
+	// barrier, volume pool or isolation policy to honour.
+	cfg := resolveCreateTenantOptions(opts)
 	if id == "" {
 		return nil, ErrEmptyTenantID
 	}
 	if name == "" {
 		return nil, ErrEmptyTenantName
+	}
+	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
+		return nil, err
 	}
 	if err := validateReservedTenantID(ctx, id); err != nil {
 		return nil, err
@@ -149,7 +158,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		Name:          name,
 		IsolationType: isolationType,
 		CreatedAt:     now,
-		Status:        StatusActive,
+		Status:        initialStatus(cfg.firstAdmin),
 		UpdatedAt:     now,
 	}
 
@@ -166,6 +175,10 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 		slog.String("tenant_id", id),
 		slog.String("name", name),
 		slog.String("isolation_type", string(isolationType)))
+
+	if err := bindFirstAdmin(ctx, s.logger, cfg.firstAdmin, info, s.UndoCreateTenant, s.activate); err != nil {
+		return nil, err
+	}
 
 	return info, nil
 }
@@ -186,6 +199,9 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 		return nil, ErrBarrierIsolationUnavailable
 	}
 	if err := validateDescriptive(patch); err != nil {
+		return nil, err
+	}
+	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
 		return nil, err
 	}
 
