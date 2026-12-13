@@ -185,7 +185,7 @@ func TestFollowUnwatched_FailedPassIsLogged(t *testing.T) {
 	w := newChanWatcher()
 	ff := &failingFollower{recordingFollower: newRecordingFollower(), fullE: errors.New("catalog unreadable")}
 	ws := &queueWatchService{watchers: []*chanWatcher{w}}
-	if err := watchDatabaseCatalog(ctx, &nodeWork{}, ws, ff, slog.New(slog.DiscardHandler)); err != nil {
+	if err := watchDatabaseCatalog(ctx, testWork(t), ws, ff, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("watchDatabaseCatalog: %v", err)
 	}
 	receive(t, ff.full, "the failed full pass")
@@ -214,7 +214,7 @@ func TestConsumeCatalogRecords_SkipsAndContinues(t *testing.T) {
 	w.events <- putEvent(database.CatalogKeyPrefix + "globex/orders")
 	w.end()
 
-	consumeCatalogRecords(context.Background(), w, f, slog.New(logs))
+	consumeCatalogRecords(context.Background(), w, f, nil, false, slog.New(logs))
 
 	if rec := receive(t, f.records, "acme/app"); rec != "acme/app" {
 		t.Fatalf("followed %q first, want acme/app", rec)
@@ -240,7 +240,7 @@ func TestConsumeCatalogRecords_StopsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	w := &closeRecordingWatcher{chanWatcher: newChanWatcher(), closed: make(chan struct{})}
-	consumeCatalogRecords(ctx, w, newRecordingFollower(), slog.New(slog.DiscardHandler))
+	consumeCatalogRecords(ctx, w, newRecordingFollower(), nil, false, slog.New(slog.DiscardHandler))
 	select {
 	case <-w.closed:
 	default:
@@ -255,6 +255,10 @@ func TestCatalogRecordName(t *testing.T) {
 		database.CatalogKeyPrefix + "acme",
 		database.CatalogKeyPrefix + "/app",
 		database.CatalogKeyPrefix + "acme/",
+		database.CatalogKeyPrefix + "acme/../x",
+		database.CatalogKeyPrefix + "acme/a/b",
+		database.CatalogKeyPrefix + "acme/..",
+		database.CatalogKeyPrefix + "../app",
 	} {
 		if tenantID, name, ok := catalogRecordName(key); ok {
 			t.Errorf("catalogRecordName(%q) = %q, %q, true; want false", key, tenantID, name)
@@ -337,7 +341,7 @@ func TestSuperviseCatalogWatch_ReturnsWhenReestablishGivesUp(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		superviseCatalogWatch(ctx, ws, f, first, slog.New(slog.DiscardHandler))
+		superviseCatalogWatch(ctx, ws, f, first, nil, slog.New(slog.DiscardHandler))
 	}()
 	receive(t, done, "supervision to return")
 	receive(t, f.full, "the full pass before the first watch")

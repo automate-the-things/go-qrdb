@@ -62,7 +62,7 @@ func TestWatchDatabaseCatalog_FollowsEachRecordChange(t *testing.T) {
 	f := newRecordingFollower()
 	f.recE = errors.New("not yet")
 
-	if err := watchDatabaseCatalog(ctx, &nodeWork{}, ws, f, slog.New(slog.DiscardHandler)); err != nil {
+	if err := watchDatabaseCatalog(ctx, testWork(t), ws, f, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("watchDatabaseCatalog: %v", err)
 	}
 	if len(ws.prefixes) != 1 || ws.prefixes[0] != database.CatalogKeyPrefix {
@@ -102,7 +102,7 @@ func TestWatchDatabaseCatalog_ReestablishesAndCatchesUp(t *testing.T) {
 	first, second := newChanWatcher(), newChanWatcher()
 	ws := &queueWatchService{watchers: []*chanWatcher{first, second}, errs: []error{nil, errors.New("hub not ready")}}
 	f := newRecordingFollower()
-	if err := watchDatabaseCatalog(ctx, &nodeWork{}, ws, f, slog.New(slog.DiscardHandler)); err != nil {
+	if err := watchDatabaseCatalog(ctx, testWork(t), ws, f, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("watchDatabaseCatalog: %v", err)
 	}
 	receive(t, f.full, "the full pass once the first watch is registered")
@@ -176,24 +176,37 @@ func TestStartNodeWatchers_CatalogChangeReachesEtcdObserver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKVCatalog: %v", err)
 	}
-	// The watch's first full pass runs before it consumes; this update
-	// may land before or after it, and is followed either way.
-	if err := cat.Update(ctx, "acme", "app", incarnation, func(meta *database.DatabaseMeta) error {
-		meta.Protocol.Etcd = &database.EtcdConfig{Enabled: true}
-		return nil
-	}); err != nil {
-		t.Fatalf("catalog Update: %v", err)
-	}
-
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case got := <-seen:
-			if got.tenant == "acme" && got.name == "app" && got.cfg != nil && got.cfg.Enabled {
-				return
-			}
-		case <-deadline:
-			t.Fatal("the EtcdObserver was not told the setting the catalog record now holds")
+	setListenAddr := func(addr string) {
+		t.Helper()
+		if err := cat.Update(ctx, "acme", "app", incarnation, func(meta *database.DatabaseMeta) error {
+			meta.Protocol.Etcd = &database.EtcdConfig{Enabled: true, ListenAddr: addr}
+			return nil
+		}); err != nil {
+			t.Fatalf("catalog Update: %v", err)
 		}
 	}
+	awaitListenAddr := func(addr, what string) {
+		t.Helper()
+		deadline := time.After(10 * time.Second)
+		for {
+			select {
+			case got := <-seen:
+				if got.tenant == "acme" && got.name == "app" && got.cfg != nil && got.cfg.Enabled && got.cfg.ListenAddr == addr {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("the EtcdObserver was not told %s", what)
+			}
+		}
+	}
+
+	// The watch's first full pass runs before it consumes, and may itself
+	// follow this first change: seeing it proves nothing about the watch.
+	// It does prove the pass is done with the record -- the pass reconciled
+	// it, or the watch, which consumes only after the pass, delivered it.
+	setListenAddr("127.0.0.1:1")
+	awaitListenAddr("127.0.0.1:1", "the first setting")
+	// So only the watch can deliver this second, distinct change.
+	setListenAddr("127.0.0.1:2")
+	awaitListenAddr("127.0.0.1:2", "the change made after the pass, which only the watch delivers")
 }
