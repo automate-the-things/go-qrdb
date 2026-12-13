@@ -242,13 +242,20 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 // st == nil check yet panics on first use, so NewCredentialService and
 // BindStore refuse it with ErrNilBarrier before binding.
 func isTypedNilStore(st Store) bool {
-	if st == nil {
+	return isTypedNil(st)
+}
+
+// isTypedNil reports whether v is a non-nil interface holding a nil pointer,
+// map, slice, func or channel: such a value passes a == nil check but panics
+// on its first method call.
+func isTypedNil(v any) bool {
+	if v == nil {
 		return false
 	}
-	v := reflect.ValueOf(st)
-	switch v.Kind() {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
 	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
-		return v.IsNil()
+		return rv.IsNil()
 	default:
 		return false
 	}
