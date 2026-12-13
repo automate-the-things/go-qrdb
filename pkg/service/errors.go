@@ -68,9 +68,11 @@ func checkResultError(result sm.Result) error {
 	}
 	// A write naming a lease the state machine does not hold is answered with
 	// the same typed not-found error the pre-proposal lease check returns, so
-	// a caller sees one error whichever side of the proposal caught it.
+	// a caller sees one error whichever side of the proposal caught it. The
+	// apply refuses it before the write stages anything, so it is proven not
+	// stored.
 	if id, nf := protocol.DecodeLeaseNotFoundError(result.Data); nf {
-		return &LeaseNotFoundError{LeaseID: id}
+		return markNotStored(&LeaseNotFoundError{LeaseID: id})
 	}
 	// A compaction refusal is decoded ahead of the kind dispatch like a guard
 	// refusal: its payload carries the revisions the typed error reports.

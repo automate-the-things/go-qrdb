@@ -75,10 +75,10 @@ type leaseOwnership interface {
 	// *service.LeaseNotFoundError for any other.
 	requireOwned(ctx context.Context, leaseID int64) error
 
-	// refuseForeign returns *service.LeaseNotFoundError for a lease another
-	// namespace owns and nil for one this namespace owns or the lessor does
-	// not have, whose refusal is left to the apply.
-	refuseForeign(ctx context.Context, leaseID int64) error
+	// ownershipCompare returns a compare that holds while this namespace
+	// owns lease id, and false when every lease the shard holds is the
+	// namespace's.
+	ownershipCompare(id int64) (service.Compare, bool)
 }
 
 // dedicatedShardLeases is the lease ownership of a database served by its
@@ -91,8 +91,10 @@ type dedicatedShardLeases struct{}
 // requireOwned accepts every lease: see dedicatedShardLeases.
 func (dedicatedShardLeases) requireOwned(context.Context, int64) error { return nil }
 
-// refuseForeign accepts every lease: see dedicatedShardLeases.
-func (dedicatedShardLeases) refuseForeign(context.Context, int64) error { return nil }
+// ownershipCompare needs no compare: see dedicatedShardLeases.
+func (dedicatedShardLeases) ownershipCompare(int64) (service.Compare, bool) {
+	return service.Compare{}, false
+}
 
 // Compile-time interface checks.
 var (
