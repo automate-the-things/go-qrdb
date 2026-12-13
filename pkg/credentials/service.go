@@ -112,6 +112,10 @@ type CredentialService struct {
 	layoutMu   ctxMutex
 	layoutFrom Store
 
+	// keyWrapper wraps the data key every credential value is sealed
+	// under (keywrap.go); nil is the default software strategy.
+	keyWrapper KeyWrapper
+
 	// testHooks are interleaving seams for this package's tests; every
 	// field is nil in production.
 	testHooks serviceTestHooks
@@ -210,7 +214,7 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 		return nil, err
 	}
 	if opened != nil {
-		if err := s.store.bind(opened); err != nil {
+		if err := s.store.bind(s.sealStore(opened)); err != nil {
 			return nil, err
 		}
 	}
@@ -263,7 +267,7 @@ func (s *CredentialService) ForTenant(ctx context.Context, home Store, legacy *s
 	}
 	out, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, home, s.logger,
 		WithAuditLogger(s.auditLogger()), WithRotationValueSource(s.rotationSource),
-		WithLegacyStore(legacy), withBackend(s.backend))
+		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper))
 	if err != nil {
 		return nil, err
 	}
@@ -625,6 +629,9 @@ func (s *CredentialService) removeWaiter(name string, ch chan waiterDelivery) {
 // told "not found" for a store it could not read would treat a live
 // credential as absent.
 func (s *CredentialService) retrieveBarrier(ctx context.Context, name string) (*secure.Buffer, error) {
+	if err := s.refuseCurrentRead(ctx, name); err != nil {
+		return nil, err
+	}
 	data, err := s.store.Get(ctx, credentialPrefix+name)
 	if err != nil {
 		return nil, readFailure("retrieve", err, ErrCredentialNotFound)

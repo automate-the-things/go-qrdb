@@ -2694,6 +2694,11 @@ func (s *Server) registerRoutes() {
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions", permission.CredentialsListVersions, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/versions/{version}", permission.CredentialsRetrieveVersion, s.handleCredentialByPath)
 	s.route(http.MethodGet, "/v1/credentials/{name}/value", permission.CredentialsRetrieve, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/soft-delete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/undelete", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPost, "/v1/credentials/{name}/destroy", permission.CredentialsDelete, s.handleCredentialByPath)
+	s.route(http.MethodPut, "/v1/credentials/{name}/metadata", permission.CredentialsStore, s.handleCredentialByPath)
+	s.route(http.MethodGet, "/v1/credentials/{name}/describe", permission.CredentialsListVersions, s.handleCredentialByPath)
 
 	// Tenant DEK keyring routes. Every route acts on the caller's own tenant.
 	dekOn := s.dekSvc != nil
