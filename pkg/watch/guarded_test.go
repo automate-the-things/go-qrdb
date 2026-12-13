@@ -147,7 +147,6 @@ func TestGuarded_InnerEndPassesThrough(t *testing.T) {
 	}
 }
 
-
 // TestGuarded_CreatedRevisionUnknownPassesThrough: a guard over a watcher
 // that cannot report its created revision says so, rather than reporting a
 // known revision 0; over a hub watcher it reports the hub's revision.
