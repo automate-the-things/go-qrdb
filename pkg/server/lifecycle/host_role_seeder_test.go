@@ -65,12 +65,22 @@ func roleNames(t *testing.T, store role.RoleServicer, tenantID string) map[strin
 	return names
 }
 
+// storeRecord stores a metadata record for tenantID in shared, as tenant
+// creation does: the record the seeder guards its writes on.
+func storeRecord(t *testing.T, shared kvstore.KVStore, tenantID string) {
+	t.Helper()
+	if err := shared.Put(context.Background(), tenant.MetadataKey(tenantID), []byte(`{"id":"`+tenantID+`"}`)); err != nil {
+		t.Fatalf("store tenant record: %v", err)
+	}
+}
+
 // TestBuiltInRoleSeeder_SeedsFreshTenantWithoutIdentity proves a host that
 // carries no identity and holds no permission seeds every built-in role of
 // a fresh tenant, a second call writes nothing, and each change is audited
 // under the fixed host principal.
 func TestBuiltInRoleSeeder_SeedsFreshTenantWithoutIdentity(t *testing.T) {
 	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
 	ring := audit.NewRingBuffer(1024)
 	n := &Node{hostRoleSeeder: &BuiltInRoleSeeder{shared: shared, audit: ring, tenants: stubTenants{"acme": true}}}
 
@@ -128,6 +138,7 @@ func TestBuiltInRoleSeeder_CustomRoleSurvives(t *testing.T) {
 		t.Fatalf("CreateRole: %v", err)
 	}
 
+	storeRecord(t, shared, "acme")
 	seeder := &BuiltInRoleSeeder{shared: shared, tenants: stubTenants{"acme": true}}
 	if _, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme"); err != nil {
 		t.Fatalf("ReconcileBuiltInRoles: %v", err)
@@ -265,6 +276,7 @@ func identityKeys(t *testing.T, shared kvstore.KVStore, tenantID string) []strin
 // fenced on the tombstone, and the call answers the tenant as not existing.
 func TestBuiltInRoleSeeder_TenantDeletedAfterLookupWritesNothing(t *testing.T) {
 	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
 	deleteTenant := func() {
 		// tenant deletion's first durable step: the tombstone fence.
 		if err := shared.Put(context.Background(), tenant.TombstonePrefix+"acme", []byte(`{"deleted_at":"now"}`)); err != nil {
@@ -283,6 +295,50 @@ func TestBuiltInRoleSeeder_TenantDeletedAfterLookupWritesNothing(t *testing.T) {
 	}
 	if keys := identityKeys(t, shared, "acme"); len(keys) != 0 {
 		t.Fatalf("a deleted tenant got identity writes: %v", keys)
+	}
+}
+
+// TestBuiltInRoleSeeder_RecordRemovedAfterLookupWritesNothing: a create
+// undone after the seeder's lookup removes the tenant record and writes no
+// tombstone; the seeder guards on the record it read, so no role is
+// written and the call answers the tenant as not existing.
+func TestBuiltInRoleSeeder_RecordRemovedAfterLookupWritesNothing(t *testing.T) {
+	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
+	undoCreate := func() {
+		if err := shared.Delete(context.Background(), tenant.MetadataKey("acme")); err != nil {
+			t.Fatalf("delete record: %v", err)
+		}
+	}
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme", after: undoCreate}}
+
+	report, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	var refused *HostRoleSeederError
+	if !errors.As(err, &refused) || refused.Reason != "tenant does not exist" || refused.TenantID != "acme" {
+		t.Fatalf("ReconcileBuiltInRoles = %v (%T), want the tenant answered as not existing", err, err)
+	}
+	if report != nil {
+		t.Fatalf("report = %+v, want none", report)
+	}
+	if keys := identityKeys(t, shared, "acme"); len(keys) != 0 {
+		t.Fatalf("an undone tenant got identity writes: %v", keys)
+	}
+}
+
+// TestBuiltInRoleSeeder_RecordReadErrorPassesThrough: a failure reading the
+// tenant record after the lookup is returned unchanged and nothing is
+// written.
+func TestBuiltInRoleSeeder_RecordReadErrorPassesThrough(t *testing.T) {
+	boom := errors.New("store unavailable")
+	st := &fenceFaultStore{guardedMemKVStore: newGuardedMemKVStore(), reports: true}
+	storeRecord(t, st, "acme")
+	st.getErr, st.getErrKey = boom, tenant.MetadataKey("acme")
+	seeder := &BuiltInRoleSeeder{shared: st, tenants: hookTenants{id: "acme"}}
+	if _, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme"); !errors.Is(err, boom) {
+		t.Fatalf("ReconcileBuiltInRoles = %v, want the record read error", err)
+	}
+	if keys := identityKeys(t, st, "acme"); len(keys) != 0 {
+		t.Fatalf("writes despite a failed record read: %v", keys)
 	}
 }
 
@@ -353,14 +409,16 @@ func TestBuiltInRoleSeeder_UnguardedStoreRefused(t *testing.T) {
 // still holds, for driving tenantFencedKVStore's failure paths.
 type fenceFaultStore struct {
 	*guardedMemKVStore
-	getErr   error
-	batchErr error
-	refuse   bool
-	reports  bool
+	getErr error
+	// getErrKey, when set, limits getErr to reads of that key.
+	getErrKey string
+	batchErr  error
+	refuse    bool
+	reports   bool
 }
 
 func (f *fenceFaultStore) Get(ctx context.Context, key string) ([]byte, error) {
-	if f.getErr != nil {
+	if f.getErr != nil && (f.getErrKey == "" || f.getErrKey == key) {
 		return nil, f.getErr
 	}
 	return f.guardedMemKVStore.Get(ctx, key)
@@ -419,7 +477,8 @@ func fencedOps() []fencedOp {
 }
 
 // newFaultFenced fences tenant "acme" over a fenceFaultStore whose "k" holds
-// before (absent when nil) and which holds no tombstone.
+// before (absent when nil), which holds no tombstone, and whose writes are
+// guarded on the tenant record storeRecord writes.
 func newFaultFenced(t *testing.T, before []byte) (*fenceFaultStore, *tenantFencedKVStore) {
 	t.Helper()
 	ctx := context.Background()
@@ -429,9 +488,13 @@ func newFaultFenced(t *testing.T, before []byte) (*fenceFaultStore, *tenantFence
 			t.Fatalf("seed k: %v", err)
 		}
 	}
+	storeRecord(t, st, "acme")
 	f, err := newTenantFencedKVStore(ctx, st, "acme")
 	if err != nil {
 		t.Fatalf("newTenantFencedKVStore: %v", err)
+	}
+	if err := f.guardRecord(ctx); err != nil {
+		t.Fatalf("guardRecord: %v", err)
 	}
 	return st, f
 }
@@ -483,6 +546,59 @@ func TestTenantFencedKVStore_TenantGoneWritesNothing(t *testing.T) {
 			}
 			if applied {
 				t.Fatalf("%s applied for a gone tenant", op.name)
+			}
+			assertKey(t, st, "k", op.before)
+		})
+	}
+}
+
+// A tenant record removed after guardRecord (a create undone, no
+// tombstone) answers the tenant as gone; one replaced answers the record
+// as changed. Neither writes.
+func TestTenantFencedKVStore_RecordGuard(t *testing.T) {
+	cases := []struct {
+		name   string
+		then   []byte
+		reason string
+	}{
+		{name: "record removed", reason: "tenant does not exist"},
+		{name: "record changed", then: []byte(`{"id":"acme","v":2}`), reason: "tenant record changed while its roles converged"},
+	}
+	for _, tc := range cases {
+		for _, op := range fencedOps() {
+			t.Run(tc.name+"/"+op.name, func(t *testing.T) {
+				ctx := context.Background()
+				st, f := newFaultFenced(t, op.before)
+				key := tenant.MetadataKey("acme")
+				if tc.then == nil {
+					st.data.Delete(key)
+				} else if err := st.Put(ctx, key, tc.then); err != nil {
+					t.Fatalf("record: %v", err)
+				}
+				applied, err := op.call(ctx, f)
+				var refused *HostRoleSeederError
+				if !errors.As(err, &refused) || refused.TenantID != "acme" || refused.Reason != tc.reason {
+					t.Fatalf("%s = (%v, %v), want refusal %q", op.name, applied, err, tc.reason)
+				}
+				if applied {
+					t.Fatalf("%s applied", op.name)
+				}
+				assertKey(t, st, "k", op.before)
+			})
+		}
+	}
+}
+
+// A failure re-reading the record after a refused batch passes through.
+func TestTenantFencedKVStore_RecordGetErrorAfterRefusalPassesThrough(t *testing.T) {
+	boom := errors.New("store unavailable")
+	for _, op := range fencedOps() {
+		t.Run(op.name, func(t *testing.T) {
+			st, f := newFaultFenced(t, op.before)
+			st.refuse, st.getErr, st.getErrKey = true, boom, tenant.MetadataKey("acme")
+			applied, err := op.call(context.Background(), f)
+			if !errors.Is(err, boom) || applied {
+				t.Fatalf("%s = (%v, %v), want the Get error", op.name, applied, err)
 			}
 			assertKey(t, st, "k", op.before)
 		})

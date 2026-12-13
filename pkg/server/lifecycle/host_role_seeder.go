@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -61,6 +62,11 @@ type tenantFencedKVStore struct {
 	multi    kvstore.MultiGuardedBatchKVStore
 	tenantID string
 	fence    kvstore.Guard
+	// record guards the tenant's metadata record on the bytes the call
+	// read after its lookup (guardRecord): a create undone, which removes
+	// the record and writes no tombstone, or a record replaced, refuses
+	// every later write.
+	record kvstore.Guard
 }
 
 var (
@@ -98,23 +104,50 @@ func newTenantFencedKVStore(ctx context.Context, shared kvstore.KVStore, tenantI
 	}, nil
 }
 
-// apply commits writes under guards plus the fence. A batch refused while
-// the fence no longer holds answers errTenantGone; one refused on the
-// caller's own guards answers applied=false, as the inner store would.
+// guardRecord reads the tenant's metadata record and guards every later
+// write on it holding those bytes. An absent record answers errTenantGone.
+func (f *tenantFencedKVStore) guardRecord(ctx context.Context) error {
+	key := tenant.MetadataKey(f.tenantID)
+	current, err := f.KVStore.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		return errTenantGone(f.tenantID)
+	}
+	f.record = kvstore.Guard{Key: key, Value: current}
+	return nil
+}
+
+// apply commits writes under guards plus the tombstone fence and the record
+// guard. A batch refused while the tombstone is present or the record is
+// gone answers errTenantGone, and one refused on a changed record answers
+// that refusal; one refused on the caller's own guards answers
+// applied=false, as the inner store would.
 func (f *tenantFencedKVStore) apply(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
-	all := make([]kvstore.Guard, 0, len(guards)+1)
+	all := make([]kvstore.Guard, 0, len(guards)+2)
 	all = append(all, guards...)
-	all = append(all, f.fence)
+	all = append(all, f.fence, f.record)
 	applied, err := f.multi.PutAllIfAllUnchanged(ctx, all, writes)
 	if err != nil || applied {
 		return applied, err
 	}
-	current, err := f.KVStore.Get(ctx, f.fence.Key)
+	tombstone, err := f.KVStore.Get(ctx, f.fence.Key)
 	if err != nil {
 		return false, err
 	}
-	if current != nil {
+	if tombstone != nil {
 		return false, errTenantGone(f.tenantID)
+	}
+	record, err := f.KVStore.Get(ctx, f.record.Key)
+	if err != nil {
+		return false, err
+	}
+	if record == nil {
+		return false, errTenantGone(f.tenantID)
+	}
+	if !bytes.Equal(record, f.record.Value) {
+		return false, &HostRoleSeederError{TenantID: f.tenantID, Reason: "tenant record changed while its roles converged"}
 	}
 	return false, nil
 }
@@ -243,11 +276,18 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	if info != nil && info.Refusal != nil {
 		return nil, info.Refusal
 	}
+	// The record is read AFTER the lookup and guarded on every write: an
+	// undone create removes it without a tombstone, so the tombstone fence
+	// alone would not refuse writes that follow the rollback.
+	if err := fenced.guardRecord(ctx); err != nil {
+		return nil, err
+	}
 	report, err := s.reconcile(ctx, fenced, tenantID)
 	var gone *HostRoleSeederError
 	if errors.As(err, &gone) {
-		// The tenant was deleted while its roles were converging: the
-		// tombstone fence refused every write after the delete, and the
+		// The tenant was deleted (or its create undone, or its record
+		// replaced) while its roles were converging: the tombstone fence
+		// and the record guard refused every write after it, and the
 		// teardown reclaims any made before it. The tenant is skipped.
 		return nil, gone
 	}
