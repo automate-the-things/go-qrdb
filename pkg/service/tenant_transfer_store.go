@@ -354,6 +354,17 @@ func encodeTenantDatabaseSnapshot(cfg tenantDatabaseSnapshotConfig, kvs []databa
 	if err != nil {
 		return nil, err
 	}
+	if err := lenPrefixedFits("snapshot configuration", header); err != nil {
+		return nil, err
+	}
+	for _, kv := range kvs {
+		if err := lenPrefixedFits("key", kv.Key); err != nil {
+			return nil, err
+		}
+		if err := lenPrefixedFits("value of a key", kv.Value); err != nil {
+			return nil, err
+		}
+	}
 	var buf bytes.Buffer
 	buf.WriteByte(tenantDatabaseSnapshotVersion)
 	writeLenPrefixed(&buf, header)
@@ -387,12 +398,13 @@ func decodeTenantDatabaseSnapshot(data []byte) (tenantDatabaseSnapshotConfig, []
 		if len(rest) < 4 {
 			return nil, false
 		}
-		n := binary.BigEndian.Uint32(rest)
-		if uint64(len(rest)-4) < uint64(n) {
+		n := uint64(binary.BigEndian.Uint32(rest))
+		if uint64(len(rest)-4) < n {
 			return nil, false
 		}
-		field := rest[4 : 4+n]
-		rest = rest[4+n:]
+		end := 4 + int(n)
+		field := rest[4:end]
+		rest = rest[end:]
 		return field, true
 	}
 	header, ok := next()
