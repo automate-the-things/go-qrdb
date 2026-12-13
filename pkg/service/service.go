@@ -1420,8 +1420,10 @@ const (
 // closes and the gate's lock is freed. While none is seen it proposes the add
 // again under the same binding, which forces an outcome: success commits it,
 // ErrStaleConfigChange means the membership moved (the next read ends the
-// resolution), and anything else -- a change still pending, no leader,
-// another ambiguous wait -- is retried.
+// resolution), a refused join attestation ends it (an attested join's
+// admission has expired or its leadership changed, and no re-proposal of it
+// can ever be made again: see checkJoinAdmission), and anything else -- a
+// change still pending, no leader, another ambiguous wait -- is retried.
 func (s *AdminService) resolveAdd(a pendingAdd, stop <-chan struct{}) {
 	for {
 		if stopped(stop) || s.addSettled(a, stop) || stopped(stop) {
@@ -1434,7 +1436,7 @@ func (s *AdminService) resolveAdd(a pendingAdd, stop <-chan struct{}) {
 		}
 		cancel()
 		switch {
-		case err == nil, errors.Is(err, quicraft.ErrClosed):
+		case err == nil, errors.Is(err, quicraft.ErrClosed), errors.As(err, new(*cluster.JoinAttestationError)):
 			return
 		case errors.Is(err, quicraft.ErrStaleConfigChange):
 			continue

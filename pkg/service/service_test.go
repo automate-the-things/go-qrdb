@@ -1468,6 +1468,44 @@ func TestAdminService_JoinProposalBoundToAdmittedTerm(t *testing.T) {
 	}
 }
 
+// An attested add whose wait ends with its outcome unknown is resolved by
+// re-proposing it; once its admission's deadline passes no re-proposal can be
+// made, so the resolution ends instead of retrying forever, and pending
+// closes, freeing the proposal lock for the next bound add.
+func TestAdminService_AmbiguousAttestedAddEndsOnExpiry(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	f.host.memberships[1] = &quicraft.Membership{Identities: map[uint64]string{}}
+	ambiguousRS := newCompletedRequestState(quicraft.RequestResult{})
+	f.host.requestAddNodeFn = func(context.Context, uint64, uint64, string) (*quicraft.RequestState, error) {
+		f.proposed++
+		// The deadline passes while the proposal's outcome is unknown.
+		f.now = f.now.Add(cluster.DefaultJoinNonceTTL)
+		return ambiguousRS, nil
+	}
+	f.svc.resultOf = func(rs *quicraft.RequestState) membershipResult {
+		if rs == ambiguousRS {
+			return ambiguousResult{c: make(chan quicraft.RequestResult)}
+		}
+		return rs
+	}
+	admitted, err := f.svc.admitJoin(context.Background(), 1, 3, gatedObserverAddr, gatedObserverID, f.attest(t))
+	if err != nil {
+		t.Fatalf("admitJoin: %v", err)
+	}
+	pending, err := f.svc.requestAdd(admitted, nil, 1, 3, gatedObserverAddr, gatedObserverID, 0)
+	if !ambiguousAdd(err) || pending == nil {
+		t.Fatalf("requestAdd = (%v, %v); want an ambiguous add still pending", pending, err)
+	}
+	select {
+	case <-pending:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the resolution of an ambiguous add past its admission's deadline never ended")
+	}
+	if f.proposed != 1 {
+		t.Fatalf("an ambiguous add past its deadline was proposed %d time(s), want 1", f.proposed)
+	}
+}
+
 // Without a gate PromoteMember is unchanged (see
 // TestAdminService_PromoteMember_Success), and the attested promotion is
 // refused as unavailable rather than performed unchecked.
