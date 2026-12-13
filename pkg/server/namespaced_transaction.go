@@ -53,6 +53,9 @@ type namespacedTransactionService struct {
 	dbGuard
 	inner  service.TransactionServicer
 	prefix string
+	// leases confines a put's lease to the namespace's own leases, as
+	// namespacedMVCCService.PutWithLease does; nil refuses every lease.
+	leases leaseOwnership
 }
 
 // Compile-time interface check.
@@ -118,6 +121,29 @@ func refuseEmptyNestedCompareKeys(opSets ...[]service.Op) error {
 			}
 			if err := refuseEmptyNestedCompareKeys(op.Txn.Success, op.Txn.Failure); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// requireOwnedLeases refuses a put, nested ones included, whose lease this
+// namespace does not own, before anything is proposed.
+func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			switch {
+			case op.Type == service.OpTxn && op.Txn != nil:
+				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
+					return err
+				}
+			case op.Type == service.OpPut && op.LeaseID != 0:
+				if s.leases == nil {
+					return &service.LeaseNotFoundError{LeaseID: op.LeaseID}
+				}
+				if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -192,6 +218,9 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
 		return nil, err
 	}
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+		return nil, err
+	}
 	prefixedSuccess := s.prefixOps(successOps)
 	prefixedFailure := s.prefixOps(failureOps)
 	resp, err := s.inner.Execute(ctx, prefixedCompares, prefixedSuccess, prefixedFailure)
@@ -210,6 +239,9 @@ func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, comp
 		return nil, err
 	}
 	if err := refuseEmptyNestedCompareKeys(successOps, failureOps); err != nil {
+		return nil, err
+	}
+	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
 		return nil, err
 	}
 	prefixedSuccess := s.prefixOps(successOps)
