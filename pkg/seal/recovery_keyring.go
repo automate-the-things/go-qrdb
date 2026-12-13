@@ -7,8 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // recoveryKeyringVersion is the layout of a recovery keyring blob.
