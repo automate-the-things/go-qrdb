@@ -66,7 +66,10 @@
     if (m.includes("MVCC-backed shard")) {
       return `Could not ${action}: the privilege catalog needs an MVCC state machine. Set raft.sm_type: mvcc for this database's server, then retry.`;
     }
-    if (/GRANT OPTION|access denied|denied/i.test(m)) {
+    // Only the server's permission refusal (MySQL's "Access denied for user
+    // ..." or "... command denied to user ...") means the caller lacks GRANT
+    // OPTION; a parser refusal that merely names GRANT OPTION shows as itself.
+    if (/access denied for user|command denied to user/i.test(m)) {
       return `Could not ${action}: your account lacks GRANT OPTION on ${database}. Ask an account holding it to grant you GRANT OPTION, then retry.`;
     }
     if (m.includes("authenticated session identity")) {
@@ -148,8 +151,20 @@
     }
   }
 
+  // ALL PRIVILEGES covers every other data privilege and takes no column
+  // list, so it is exclusive: picking it clears the others and the columns,
+  // and picking another privilege clears it.
+  const allPicked = $derived(picked.includes("ALL PRIVILEGES"));
+
   function togglePrivilege(p: SQLPrivilege, on: boolean): void {
-    picked = on ? [...picked, p] : picked.filter((x) => x !== p);
+    if (!on) {
+      picked = picked.filter((x) => x !== p);
+    } else if (p === "ALL PRIVILEGES") {
+      picked = [p];
+      columnsText = "";
+    } else {
+      picked = [...picked.filter((x) => x !== "ALL PRIVILEGES"), p];
+    }
   }
 
   function askGrant(): void {
@@ -303,8 +318,20 @@
     <Field label="Table" hint="Database-wide unless you pick a table">
       {#snippet control(a)}<Select {...a} bind:value={table} options={tableOptions} />{/snippet}
     </Field>
-    <Field label="Columns" hint="Comma-separated; limits the privileges to these columns of the table">
-      {#snippet control(a)}<TextInput {...a} mono bind:value={columnsText} placeholder="id, total" />{/snippet}
+    <Field
+      label="Columns"
+      hint={allPicked
+        ? "ALL PRIVILEGES is database- or table-wide; it takes no column list"
+        : "Comma-separated; limits the privileges to these columns of the table"}
+    >
+      {#snippet control(a)}<TextInput
+          {...a}
+          mono
+          bind:value={columnsText}
+          placeholder="id, total"
+          disabled={allPicked}
+          data-testid="sql-grant-columns"
+        />{/snippet}
     </Field>
     <label class="flex items-center gap-2 text-sm">
       <input type="checkbox" bind:checked={withGrantOption} />
