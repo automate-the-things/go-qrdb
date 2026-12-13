@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./internal/sql-schema": {
+      "types": "./dist/sql-schema.d.ts",
+      "import": "./dist/sql-schema.js"
     }
   },
   "scripts": {

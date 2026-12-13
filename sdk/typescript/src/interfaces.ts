@@ -1970,7 +1970,9 @@ export interface SQLClient {
     query(query: string, database: string): Promise<SQLQueryResult>;
 
     /**
-     * Lists the database's tables and views (SHOW FULL TABLES), by name.
+     * Lists the database's base tables (SHOW FULL TABLES), by name. Views
+     * are not listed on any transport: the read-only REST surface cannot
+     * enumerate them, so the embedded one drops them too.
      *
      * @param database - Target database name.
      */

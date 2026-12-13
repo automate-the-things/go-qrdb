@@ -9,7 +9,9 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RestClient, SQL_PRIVILEGES, SQLGrantRequestError, revokeStatementForGrant, sqlCell } from '../src/index.js';
+import * as sdk from '../src/index.js';
+import { RestClient, SQLGrantRequestError } from '../src/index.js';
+import { SQL_PRIVILEGES, revokeStatementForGrant, sqlCell } from '../src/sql-schema.js';
 import { WailsClient } from '../src/wails.js';
 import type { SQLClient, SQLQueryResult } from '../src/index.js';
 
@@ -17,9 +19,10 @@ const tablesResult: SQLQueryResult = {
     columns: ['Tables_in_shop', 'Table_type'],
     rows: [
         { Tables_in_shop: 'kv', Table_type: 'BASE TABLE' },
+        { Tables_in_shop: 'recent_orders', Table_type: 'VIEW' },
         { Tables_in_shop: 'bridge_users', Table_type: 'BASE TABLE' },
     ],
-    rowCount: 2,
+    rowCount: 3,
     duration: '1ms',
 };
 
@@ -56,15 +59,15 @@ const grantsResult: SQLQueryResult = {
 
 const okResult: SQLQueryResult = { columns: ['__ok_result__'], rows: [], rowCount: 0, duration: '1ms' };
 
-const twoKeysResult: SQLQueryResult = {
-    columns: ['item_id', 'itemId'],
-    rows: [{ item_id: '1', itemId: '2' }],
+const snakeResult: SQLQueryResult = {
+    columns: ['item_id'],
+    rows: [{ item_id: '1' }],
     rowCount: 1,
     duration: '1ms',
 };
 
 function answer(query: string): SQLQueryResult {
-    if (query.startsWith('SELECT item_id')) return twoKeysResult;
+    if (query.startsWith('SELECT item_id')) return snakeResult;
     if (query.startsWith('SHOW FULL TABLES')) return tablesResult;
     if (query.startsWith('SHOW COLUMNS')) return columnsResult;
     if (query.startsWith('SHOW INDEX')) return indexResult;
@@ -109,7 +112,7 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         vi.unstubAllGlobals();
     });
 
-    it('listTables runs SHOW FULL TABLES and sorts by name', async () => {
+    it('listTables runs SHOW FULL TABLES, drops views and sorts by name', async () => {
         const sent: Sent[] = [];
         const tables = await (await make(sent)).listTables('shop');
         expect(sent).toEqual([{ query: 'SHOW FULL TABLES FROM `shop`', database: 'shop' }]);
@@ -119,15 +122,23 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         ]);
     });
 
-    it('query keeps row keys verbatim, so item_id and itemId stay two columns', async () => {
+    it('query keeps its contract: row keys are camelCased as before', async () => {
         const sent: Sent[] = [];
         const sql = await make(sent);
-        const result = await sql.query('SELECT item_id, itemId FROM `t`', 'shop');
-        expect(result.columns).toEqual(['item_id', 'itemId']);
-        expect(result.rows).toEqual([{ item_id: '1', itemId: '2' }]);
+        const result = await sql.query('SELECT item_id FROM `t`', 'shop');
+        expect(result.rows).toEqual([{ itemId: '1' }]);
+        expect(result.rows[0].item_id).toBeUndefined();
         expect(result.rowCount).toBe(1);
-        expect(sqlCell(result.rows[0], 'item_id')).toBe('1');
-        expect(sqlCell(result.rows[0], 'itemId')).toBe('2');
+    });
+
+    it('the schema helpers read SQL column names verbatim over the raw path', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        // Tables_in_shop and Table_type would be tablesInShop and tableType
+        // through the public query's camelCasing.
+        expect((await sql.listTables('shop')).map((t) => t.name)).toEqual(['bridge_users', 'kv']);
+        expect(sqlCell({ item_id: '1' }, 'item_id')).toBe('1');
+        expect(sqlCell({ itemId: '1' }, 'item_id')).toBeUndefined();
     });
 
     it('describeTable reads columns and groups index rows per index', async () => {
@@ -415,5 +426,14 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         const sent: Sent[] = [];
         await (await make(sent)).revokeGrant('shop', 'GRANT SELECT (`a ON b`) ON `shop`.`sales ON hold` TO `bob`@`%`');
         expect(sent.map((s) => s.query)).toEqual(['REVOKE SELECT (`a ON b`) ON `shop`.`sales ON hold` FROM `bob`@`%`']);
+    });
+});
+
+describe('package root', () => {
+    it('exports the SQL client error but none of the internal statement helpers', () => {
+        expect(sdk.SQLGrantRequestError).toBe(SQLGrantRequestError);
+        for (const name of ['SQL_PRIVILEGES', 'grantStatement', 'revokeStatementForGrant', 'sqlCell', 'sqlSchemaMethods']) {
+            expect(Object.prototype.hasOwnProperty.call(sdk, name), name).toBe(false);
+        }
     });
 });

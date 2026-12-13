@@ -114,12 +114,17 @@ function cell(row: Record<string, unknown>, ...names: string[]): string {
     return '';
 }
 
-/** Builds the statement that lists a database's tables and views. */
+/** Builds the statement that lists a database's tables (views are dropped by parseTables). */
 export function listTablesStatement(database: string): string {
     return `SHOW FULL TABLES FROM ${quoteIdent(database)}`;
 }
 
-/** Parses SHOW FULL TABLES: the first column is `Tables_in_<db>`. */
+/**
+ * Parses SHOW FULL TABLES: the first column is `Tables_in_<db>`. Base tables
+ * only: the read-only REST surface cannot enumerate views while the embedded
+ * provider can, so a VIEW row is dropped on every transport and both list
+ * the same tables.
+ */
 export function parseTables(result: SQLQueryResult): SQLTableInfo[] {
     const nameCol = result.columns.find((c) => c.toLowerCase().startsWith('tables_in_')) ?? result.columns[0];
     const typeCol = result.columns.find((c) => c.toLowerCase() === 'table_type');
@@ -129,7 +134,7 @@ export function parseTables(result: SQLQueryResult): SQLTableInfo[] {
             name: cell(row, nameCol),
             type: typeCol ? cell(row, typeCol) : 'BASE TABLE',
         }))
-        .filter((t) => t.name !== '')
+        .filter((t) => t.name !== '' && t.type.toUpperCase() !== 'VIEW')
         .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -391,7 +396,11 @@ const GRANT_TAIL = new RegExp(
 /** The schema and privilege helpers both clients mount on their SQLClient. */
 export type SQLSchemaMethods = Omit<SQLClient, 'query'>;
 
-/** Builds the helpers over a client's own query function. */
+/**
+ * Builds the helpers over a client's raw query function: one whose row keys
+ * are the engine's column names verbatim (sqlResultFromWire), not the
+ * camelCased keys the public `query` returns.
+ */
 export function sqlSchemaMethods(
     query: (sql: string, database: string) => Promise<SQLQueryResult>,
 ): SQLSchemaMethods {

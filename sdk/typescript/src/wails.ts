@@ -1740,13 +1740,18 @@ export class WailsClient implements Client {
 
     /** @inheritdoc */
     get sql(): SQLClient {
-        // wrapErrors, not wrapBindings: wrapBindings camelCases every key, and
-        // row keys are SQL column names that must arrive verbatim.
-        const b = wrapErrors(getBindings().main.SQLBinding);
+        // The public query keeps its contract (wrapBindings camelCases every
+        // key). The schema helpers read SQL column names, so they run over
+        // wrapErrors, which keeps the row keys verbatim.
+        const b = wrapBindings(getBindings().main.SQLBinding);
+        const raw = wrapErrors(getBindings().main.SQLBinding);
         const query = async (query: string, database: string): Promise<SQLQueryResult> => {
-            return sqlResultFromWire(await b.Execute(query, database));
+            return b.Execute(query, database) as Promise<SQLQueryResult>;
         };
-        return { query, ...sqlSchemaMethods(query) };
+        const rawQuery = async (query: string, database: string): Promise<SQLQueryResult> => {
+            return sqlResultFromWire(await raw.Execute(query, database));
+        };
+        return { query, ...sqlSchemaMethods(rawQuery) };
     }
 
     // -----------------------------------------------------------------------

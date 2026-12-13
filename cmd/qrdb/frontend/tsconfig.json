@@ -26,7 +26,8 @@
       "$lib/*": ["src/lib/*"],
       "$stores/*": ["src/stores/*"],
       "$components/*": ["src/components/*"],
-      "@qrdb/sdk": ["../../../sdk/typescript/dist/index.d.ts"]
+      "@qrdb/sdk": ["../../../sdk/typescript/dist/index.d.ts"],
+      "@qrdb/sdk/internal/sql-schema": ["../../../sdk/typescript/dist/sql-schema.d.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.svelte"],

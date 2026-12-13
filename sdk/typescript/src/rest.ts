@@ -2898,16 +2898,23 @@ export class RestClient implements Client {
 
     /** @inheritdoc */
     get sql(): SQLClient {
+        const request = (query: string, database: string): RequestInit => ({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, database }),
+        });
+        // The public query keeps its contract: row keys camelCased like every
+        // other response. The schema helpers read SQL column names, so they
+        // run over a raw path that keeps the keys verbatim.
         const query = async (query: string, database: string): Promise<SQLQueryResult> => {
             this.ensureConnected();
-            // Row keys are SQL column names: decoded verbatim, never camelCased.
-            return sqlResultFromWire(await this.fetchRawJSON<unknown>('/sql/query', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query, database }),
-            }));
+            return this.fetchJSON<SQLQueryResult>('/sql/query', request(query, database));
         };
-        return { query, ...sqlSchemaMethods(query) };
+        const rawQuery = async (query: string, database: string): Promise<SQLQueryResult> => {
+            this.ensureConnected();
+            return sqlResultFromWire(await this.fetchRawJSON<unknown>('/sql/query', request(query, database)));
+        };
+        return { query, ...sqlSchemaMethods(rawQuery) };
     }
 
     // -----------------------------------------------------------------------

@@ -3510,11 +3510,11 @@ export interface SQLQueryResult {
     readonly duration: string;
 }
 
-/** One table or view of a database, from SHOW FULL TABLES. */
+/** One base table of a database, from SHOW FULL TABLES (views are not listed). */
 export interface SQLTableInfo {
     /** Table name. */
     readonly name: string;
-    /** Table type as the engine reports it: "BASE TABLE" or "VIEW". */
+    /** Table type as the engine reports it: "BASE TABLE" (listTables drops views). */
     readonly type: string;
 }
 

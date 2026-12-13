@@ -19,7 +19,6 @@
 -->
 <script lang="ts">
   import type { Client, DatabaseInfo, SQLQueryResult } from "@qrdb/sdk";
-  import { sqlCell } from "@qrdb/sdk";
   import { Clock, Play, RotateCcw } from "@lucide/svelte";
   import { Button, Table, Tabs } from "../../components/ui/index.ts";
   import type { Column } from "../../components/ui/index.ts";
@@ -61,7 +60,7 @@
   const resultRows: ResultRow[] = $derived.by(() => {
     const r = result;
     if (r === null) return [];
-    return r.rows.map((row, index) => ({ index, cells: r.columns.map((c) => sqlCell(row, c)) }));
+    return r.rows.map((row, index) => ({ index, cells: r.columns.map((c) => row[c]) }));
   });
 
   function cellText(v: unknown): string {

@@ -10,7 +10,7 @@
 -->
 <script lang="ts">
   import type { Client, SQLGrantRequest, SQLPrivilege, SQLTableInfo } from "@qrdb/sdk";
-  import { SQL_PRIVILEGES, grantStatement, revokeStatementForGrant } from "@qrdb/sdk";
+  import { SQL_PRIVILEGES, grantStatement, revokeStatementForGrant } from "@qrdb/sdk/internal/sql-schema";
   import { KeyRound, Search, ShieldPlus, ShieldMinus } from "@lucide/svelte";
   import { showToast } from "$stores/toast.svelte.ts";
   import { Button, ConfirmDialog, EmptyState, Field, Select, Table, TextInput } from "../../components/ui/index.ts";

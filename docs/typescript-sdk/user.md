@@ -43,7 +43,7 @@ catalog yet, which no catalog can authorize, needs `databases:update` too.
 
 | Method | Statement |
 |---|---|
-| `listTables(db)` | ``SHOW FULL TABLES FROM `db` `` |
+| `listTables(db)` | ``SHOW FULL TABLES FROM `db` ``, base tables only: views are dropped on both clients, since the read-only REST surface cannot enumerate them |
 | `describeTable(db, table)` | `SHOW COLUMNS` and `SHOW INDEX` for the table |
 | `showGrants(db, grantee?)` | `SHOW GRANTS [FOR 'grantee'@'%']`, the `USAGE ON *.*` line dropped |
 | `grant(db, req)` | ``GRANT <privs> ON `db`.*`` or `` `db`.`t` `` `[(cols)] TO 'grantee'@'%' [WITH GRANT OPTION]`; `GRANT OPTION` beside other privileges is sent as `WITH GRANT OPTION` |
@@ -53,7 +53,9 @@ catalog yet, which no catalog can authorize, needs `databases:update` too.
 An unknown privilege name, a blank grantee, a blank column, `ALL PRIVILEGES`
 beside another privilege (other than `GRANT OPTION`) and `ALL PRIVILEGES` with
 a column list, and an empty or `*` table name (omit `table` for the whole database) are refused with
-`SQLGrantRequestError` before any request. Privileges need
+`SQLGrantRequestError` before any request. `client.sql.query` itself is
+unchanged: its row keys are camelCased like every other response; the six
+methods read SQL column names verbatim over an internal path. Privileges need
 `raft.sm_type: mvcc`. A database's first `GRANT` makes it default-deny for
 every non-system session, permanently; `REVOKE` does not undo that.
 

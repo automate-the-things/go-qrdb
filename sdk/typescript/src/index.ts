@@ -27,13 +27,10 @@ export { deepSnakeToCamel, deepCamelToSnake, snakeToCamelKey, camelToSnakeKey } 
 export { RestClient } from './rest.js';
 export { parsePrometheusText } from './metrics.js';
 export { WailsClient } from './wails.js';
-export {
-    SQL_PRIVILEGES,
-    SQLGrantRequestError,
-    grantStatement,
-    revokeStatementForGrant,
-    sqlCell,
-} from './sql-schema.js';
+// The statement builders and SQL_PRIVILEGES stay internal (the WebUI reads
+// them from the "./internal/sql-schema" subpath, which is not a supported
+// API); the root exports only the error the six SQL helpers throw.
+export { SQLGrantRequestError } from './sql-schema.js';
 
 // Client interfaces
 export type {
