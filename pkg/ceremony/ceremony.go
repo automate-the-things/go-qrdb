@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -481,6 +482,9 @@ func (s *CeremonyService) Initialize(ctx context.Context, ca CeremonyCA, opts *I
 		return nil, ErrInvalidSOPIN
 	}
 	if err := validateInitOptions(opts); err != nil {
+		return nil, err
+	}
+	if err := requireInitPINs(ctx, opts); err != nil {
 		return nil, err
 	}
 
@@ -1036,6 +1040,34 @@ func (s *CeremonyService) initializeSystemBarrierLocked(ctx context.Context, sec
 }
 
 // validateInitOptions checks the request before any work is done.
+// requireInitPINs refuses an SO or user PIN that does not open or holds no
+// bytes, before Initialize issues any certificate or provisions either PIN.
+// validateInitOptions has already refused a nil one. A Secret that fails to
+// open is refused as an invalid PIN with the open error wrapped; the error
+// never carries PIN bytes.
+func requireInitPINs(ctx context.Context, opts *InitializeOptions) error {
+	if err := requireNonEmptyPIN(ctx, opts.SOPin, ErrInvalidSOPIN); err != nil {
+		return err
+	}
+	return requireNonEmptyPIN(ctx, opts.UserPin, ErrInvalidUserPIN)
+}
+
+// requireNonEmptyPIN returns invalid unless p opens and holds at least one
+// byte.
+func requireNonEmptyPIN(ctx context.Context, p *secure.Secret, invalid error) error {
+	n := 0
+	if err := p.WithBytes(ctx, func(b []byte) error {
+		n = len(b)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("%w: %w", invalid, err)
+	}
+	if n == 0 {
+		return invalid
+	}
+	return nil
+}
+
 func validateInitOptions(opts *InitializeOptions) error {
 	if opts.SOPin == nil {
 		return ErrInvalidSOPIN
