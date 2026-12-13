@@ -20,7 +20,7 @@
 
 import type { APIRequest, APIRequestContext } from "playwright-core";
 import { execFileSync, spawnSync } from "child_process";
-import { mkdtempSync, writeFileSync, readFileSync } from "fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -344,6 +344,37 @@ export interface SystemInit {
  */
 export async function initSystem(daemon: HolderDaemon, opts: SystemInitOptions): Promise<SystemInit> {
   const dir = mkdtempSync(join(tmpdir(), "qrdb-init-"));
+  let response: Record<string, unknown>;
+  try {
+    response = await runInit(daemon, opts, dir);
+  } finally {
+    // The PIN files and the holders' CSRs are init's input only.
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // The sealed-daemon fixtures advertise <dataDir>/admin-{cert,key}.pem as
+  // the admin identity; init generated it, so it lands there unless the
+  // caller names another directory.
+  const adminDir = opts.adminDir ?? daemon.dataDir;
+  const adminCertPath = join(adminDir, "admin-cert.pem");
+  const adminKeyPath = join(adminDir, "admin-key.pem");
+  writeFileSync(adminCertPath, String(response["admin_cert_pem"] ?? ""), { mode: 0o600 });
+  // admin_key_pem is bytes on the wire: encoding/json renders it base64.
+  writeFileSync(adminKeyPath, Buffer.from(String(response["admin_key_pem"] ?? ""), "base64"), { mode: 0o600 });
+
+  // Init unseals and swaps the sealed-window listener for the full server;
+  // wait out the swap before anything connects.
+  await waitForHealthExported(daemon.adminUrl, 60_000);
+  return { response, adminCertPath, adminKeyPath };
+}
+
+/**
+ * runInit runs `qrdb init` with its PIN files and the holders' CSRs in dir,
+ * writes each holder's issued certificate, and returns init's JSON answer.
+ * Init's stdout carries the generated admin_key_pem, so no error here ever
+ * quotes it: a failed run reports its exit status (and stderr), a missing
+ * certificate the holder and the exit status.
+ */
+async function runInit(daemon: HolderDaemon, opts: SystemInitOptions, dir: string): Promise<Record<string, unknown>> {
   const pinFile = (name: string, pin: string): string => {
     const p = join(dir, name);
     writeFileSync(p, pin, { mode: 0o600 });
@@ -379,31 +410,24 @@ export async function initSystem(daemon: HolderDaemon, opts: SystemInitOptions):
     res = spawnSync(qrdbBin(), args, { encoding: "utf8" });
   }
   if (res.status !== 0) {
-    throw new Error(`qrdb init: exit ${res.status}: ${res.stderr}${res.stdout}`);
+    throw new Error(`qrdb init: exit ${res.status}: ${res.stderr}`);
   }
-  const response = JSON.parse(res.stdout) as Record<string, unknown>;
+  let response: Record<string, unknown>;
+  try {
+    response = JSON.parse(res.stdout) as Record<string, unknown>;
+  } catch {
+    // V8's SyntaxError quotes the input it could not parse: report none of it.
+    throw new Error(`qrdb init: exit ${res.status}: stdout is not JSON`);
+  }
   const issued = new Map(
     ((response["holders"] as { username: string; cert_pem: string }[] | undefined) ?? []).map((h) => [h.username, h.cert_pem]),
   );
   for (const h of holders) {
     const certPem = issued.get(h.username);
-    if (!certPem) throw new Error(`qrdb init issued no certificate for holder ${h.username}: ${res.stdout}`);
+    if (!certPem) throw new Error(`qrdb init issued no certificate for holder ${h.username} (exit ${res.status})`);
     writeFileSync(h.certPath, certPem);
   }
-  // The sealed-daemon fixtures advertise <dataDir>/admin-{cert,key}.pem as
-  // the admin identity; init generated it, so it lands there unless the
-  // caller names another directory.
-  const adminDir = opts.adminDir ?? daemon.dataDir;
-  const adminCertPath = join(adminDir, "admin-cert.pem");
-  const adminKeyPath = join(adminDir, "admin-key.pem");
-  writeFileSync(adminCertPath, String(response["admin_cert_pem"] ?? ""), { mode: 0o600 });
-  // admin_key_pem is bytes on the wire: encoding/json renders it base64.
-  writeFileSync(adminKeyPath, Buffer.from(String(response["admin_key_pem"] ?? ""), "base64"), { mode: 0o600 });
-
-  // Init unseals and swaps the sealed-window listener for the full server;
-  // wait out the swap before anything connects.
-  await waitForHealthExported(daemon.adminUrl, 60_000);
-  return { response, adminCertPath, adminKeyPath };
+  return response;
 }
 
 /**
