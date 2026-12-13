@@ -367,7 +367,6 @@ func TestTxnExt_ReadOptions(t *testing.T) {
 	}
 }
 
-
 // TestReadOptions_SQLiteNamespace round-trips a delete's SQLite namespace and
 // pins that a namespace without ExcludeSQLite is refused.
 func TestReadOptions_SQLiteNamespace(t *testing.T) {
