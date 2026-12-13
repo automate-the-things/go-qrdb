@@ -217,10 +217,21 @@ func (s *Store) encodePlacement(p *Placement) ([]byte, error) {
 
 // decodePlacement decodes a system KV value. Its Database is resolved by
 // resolveNames.
+//
+// An entry written before database ids existed has no database_id: it was
+// stored under __sys:placement/{tenant}/{name}, and its catalog record has
+// no id either. Its id is that name (database.DatabaseMeta.ID reads a
+// catalog record without an id as its name the same way), so the entry is
+// still reached by the key it was written under, its Database stays known
+// through a restart, and a later write keeps it under that key.
 func decodePlacement(value []byte) (*Placement, error) {
 	var p Placement
 	if err := json.Unmarshal(value, &p); err != nil {
 		return nil, err
+	}
+	if p.DatabaseID == "" && p.Database != "" {
+		p.DatabaseID = p.Database
+		return &p, nil
 	}
 	p.Database = ""
 	return &p, nil

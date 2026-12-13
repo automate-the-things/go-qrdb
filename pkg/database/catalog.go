@@ -347,12 +347,20 @@ func scanCatalog(ctx context.Context, store kvstore.KVStore, prefix string) ([]D
 // decodeCatalogRecord decodes the record stored under key. A field this
 // build does not know is refused rather than dropped, so a record written
 // by a newer node is not rewritten without it.
+//
+// A record written before database ids existed has no id. Its id is its
+// name: the placement table of that version keyed the database's entry by
+// its name (placement.decodePlacement reads such an entry's id as that name),
+// so both resolve to the same entry through an upgrade.
 func decodeCatalogRecord(key string, data []byte) (DatabaseMeta, error) {
 	var meta DatabaseMeta
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&meta); err != nil {
 		return DatabaseMeta{}, &CatalogReadError{Key: key, Err: err}
+	}
+	if meta.ID == "" {
+		meta.ID = meta.Name
 	}
 	return meta, nil
 }

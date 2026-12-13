@@ -68,6 +68,73 @@ func TestStore_PlacementKeysCarryOnlyTheDatabaseID(t *testing.T) {
 	}
 }
 
+// legacyCatalogNames resolves names as a catalog upgraded from the version
+// before database ids does: each id is its name.
+type legacyCatalogNames map[string]map[string]string
+
+func (n legacyCatalogNames) DatabaseNames(_ context.Context, tenantID string) map[string]string {
+	return n[tenantID]
+}
+
+// TestStore_BaseVersionPlacementSurvivesUpgrade is the rolling-upgrade case:
+// an entry written by the version before database ids -- keyed by the
+// database name, with "database" and no "database_id" -- is read after the
+// upgrade with its name as its id and its Database kept, is found by the
+// key it was written under, and keeps that key and its name through a
+// later write.
+func TestStore_BaseVersionPlacementSurvivesUpgrade(t *testing.T) {
+	kv := newFakeKV()
+	ctx := context.Background()
+	const legacyJSON = `{"tenant_id":"acme","database":"orders","shard_id":1000,"rf":1,"leader_replica_id":1,"replicas":[{"replica_id":1,"node_id":"n1","raft_addr":"n1:1"}]}`
+	if err := kv.Put(ctx, PlacementPrefix+"acme/orders", []byte(legacyJSON)); err != nil {
+		t.Fatalf("Put legacy entry: %v", err)
+	}
+	s, err := NewStore(kv)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	list, err := s.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].DatabaseID != "orders" || list[0].Database != "orders" || list[0].ShardID != 1000 {
+		t.Fatalf("List after upgrade = %+v, want the orders entry with id and name orders", list)
+	}
+	got, err := s.Get(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("Get by the legacy key: %v", err)
+	}
+	got.RF = 2
+	if err := s.Put(ctx, got); err != nil {
+		t.Fatalf("Put after upgrade: %v", err)
+	}
+	var keys []string
+	if err := kv.Scan(ctx, PlacementPrefix, func(key string, _ []byte) error {
+		keys = append(keys, key)
+		return nil
+	}); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != PlacementPrefix+"acme/orders" {
+		t.Fatalf("placement keys after a write = %v, want the legacy key only", keys)
+	}
+	// After the write the name is in the tenant's catalog only, whose
+	// record without an id reads its name as its id
+	// (database.decodeCatalogRecord).
+	restarted, err := NewStore(kv)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	restarted.SetNameResolver(legacyCatalogNames{"acme": {"orders": "orders"}})
+	again, err := restarted.Get(ctx, "acme", "orders")
+	if err != nil {
+		t.Fatalf("Get after restart: %v", err)
+	}
+	if again.Database != "orders" || again.RF != 2 {
+		t.Fatalf("entry after restart = %+v, want orders with RF 2", again)
+	}
+}
+
 // TestStore_PutRefusesAnEntryWithoutADatabaseID: an entry with a name but no
 // id has no key to be stored under.
 func TestStore_PutRefusesAnEntryWithoutADatabaseID(t *testing.T) {
