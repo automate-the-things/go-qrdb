@@ -2199,6 +2199,7 @@ func (s *BackupService) createStandaloneBackup(ctx context.Context, opts BackupO
 		RunMode:       BackupRunModeStandalone,
 		Units:         manifestUnits,
 		AuditOffset:   capture.AuditOffset,
+		WholeNode:     len(opts.Tenants) == 0 && len(opts.Databases) == 0,
 	}
 	sealed, err := sealManifest(envSetup.gcm, manifest, buildManifestAAD(id, opts.Destination, envelopeFormatVersion))
 	if err != nil {
@@ -2269,6 +2270,11 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	}
 
 	full := len(opts.Tenants) == 0 && len(opts.Databases) == 0
+	if full && !manifest.WholeNode {
+		// A full restore (the boot path's) recovers the node: a backup of
+		// selected tenants or databases cannot serve it.
+		return nil, &BackupNotWholeNodeError{BackupID: opts.BackupID}
+	}
 	held := make([]BackupUnit, 0, len(manifest.Units))
 	byName := make(map[string]backupManifestUnit, len(manifest.Units))
 	var audit *backupManifestUnit

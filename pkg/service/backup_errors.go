@@ -438,6 +438,18 @@ func (e *BackupFullRestoreOnlineError) Error() string {
 	return "service: backup " + e.BackupID + ": a full standalone restore runs only at boot; select tenants or databases to restore online"
 }
 
+// BackupNotWholeNodeError is returned when a full standalone restore names
+// a backup that captured selected tenants or databases only. A full
+// restore recovers the whole node, so it takes a whole-node backup; a
+// selected backup restores through a request that selects from it.
+type BackupNotWholeNodeError struct {
+	BackupID string
+}
+
+func (e *BackupNotWholeNodeError) Error() string {
+	return "service: backup " + e.BackupID + " captured selected units only; a full restore needs a whole-node backup"
+}
+
 // BackupUnitNotFoundError is returned when a standalone request names a unit
 // (a tenant, or a database of a unit) the node or the backup does not hold.
 type BackupUnitNotFoundError struct {
