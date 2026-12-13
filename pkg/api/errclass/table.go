@@ -876,6 +876,17 @@ var backupRules = []rule{
 	as(&service.TenantExportEmptyTenantError{}, InvalidArgument),
 	as(&service.TenantExportKeyRequiredError{}, InvalidArgument),
 	as(&service.TenantImportIsolationError{}, InvalidArgument),
+	// An import onto a self-managed dedicated barrier needs a staged
+	// import this build does not offer: the request is refused as asked.
+	as(&service.TenantImportSelfManagedBarrierError{}, InvalidArgument),
+	// The target cannot roll a failed import back without retiring the
+	// tenant ID, a source database proxies to a remote server, or the
+	// destination cannot honour a database's dedicated WAL: fixed on the
+	// deployment, not by the caller.
+	as(&service.TenantImportUndoUnavailableError{}, FailedPrecondition),
+	as(&service.TenantDatabaseRemoteError{}, FailedPrecondition),
+	as(&service.TenantDatabaseDedicatedWALError{}, FailedPrecondition),
+	as(&service.TenantDatabaseDefaultUnsupportedError{}, FailedPrecondition),
 	as(&service.TenantBundleMalformedError{}, InvalidArgument),
 	as(&service.TenantBundleVersionError{}, InvalidArgument),
 	as(&service.TenantBundleTamperedError{}, InvalidArgument),

@@ -212,6 +212,20 @@ func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiPr
 	}
 	assertTenantAbsent(t, b, proto, tenantID, "after the B-signed bundle")
 
+	// On a dedicated rung, the good bundle with auto-unseal off: the
+	// barrier would be self-managed, sealed until its admin initialises it,
+	// so the import is refused up front, naming the staged import it needs.
+	if rung != string(tenant.IsolationPrefix) {
+		out, err = importTenantCLIUnseal(t, b, proto, bundlePath, rung, false)
+		if err == nil {
+			t.Fatalf("[%s] import onto a self-managed %s barrier succeeded\noutput: %s", proto.name, rung, out)
+		}
+		if !strings.Contains(out, "staged import") {
+			t.Fatalf("[%s] self-managed %s import: want a refusal naming the staged import\noutput: %s", proto.name, rung, out)
+		}
+		assertTenantAbsent(t, b, proto, tenantID, "after the self-managed import")
+	}
+
 	// Then the good bundle imports on the rung.
 	out, err = importTenantCLI(t, b, proto, bundlePath, rung, "--output", "json")
 	if err != nil {
@@ -310,11 +324,19 @@ func (x *tenantTransfer) openBundle(t *testing.T, bundle []byte) map[string][]te
 // rather than the harness's default timeout.
 func importTenantCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, bundlePath, rung string, extra ...string) (string, error) {
 	t.Helper()
+	return importTenantCLIUnseal(t, node, proto, bundlePath, rung, rung != string(tenant.IsolationPrefix), extra...)
+}
+
+// importTenantCLIUnseal is importTenantCLI with the barrier's auto-unseal
+// mode chosen by the caller: off leaves a dedicated rung's barrier
+// self-managed.
+func importTenantCLIUnseal(t *testing.T, node *multiProtoNode, proto multiProtocol, bundlePath, rung string, autoUnseal bool, extra ...string) (string, error) {
+	t.Helper()
 	args := append(append([]string{}, node.cliArgsFor(proto)...), extra...)
 	args = append(args, "backup", "import-tenant", "--input", bundlePath, "--isolation", rung,
 		"--timeout", tenantCreateResponseBound.String())
 	args = append(args, adminCSRArgsForTenant(t, node, proto, "import-admin")...)
-	if rung != string(tenant.IsolationPrefix) {
+	if autoUnseal {
 		args = append(args, "--barrier-auto-unseal")
 	}
 	return runCLIWithin(t, tenantCreateResponseBound+cliWaitDelay, node.cli, args...)
@@ -425,7 +447,9 @@ func (r *tenantBundleRecorder) RestoreTenantDatabase(_ context.Context, _, datab
 	return nil
 }
 
-func (r *tenantBundleRecorder) DropImportedDatabases(context.Context, string, []string) error { return nil }
+func (r *tenantBundleRecorder) DropImportedDatabases(context.Context, string, []string) error {
+	return nil
+}
 
 type tenantSnapshotPair struct {
 	key, value []byte
@@ -434,7 +458,7 @@ type tenantSnapshotPair struct {
 // decodeTenantSnapshotPairs reads a tenant database snapshot: a version
 // byte, a length-prefixed JSON header, a big-endian uint64 pair count,
 // then each pair's length-prefixed key and value (uint32 big-endian
-// lengths), in the backend's key order.
+// lengths) and its big-endian uint64 lease id, in the backend's key order.
 func decodeTenantSnapshotPairs(t *testing.T, db string, data []byte) []tenantSnapshotPair {
 	t.Helper()
 	fail := func(what string) {
@@ -468,6 +492,10 @@ func decodeTenantSnapshotPairs(t *testing.T, db string, data []byte) []tenantSna
 	for range count {
 		k := next()
 		v := next()
+		if len(rest) < 8 {
+			fail("truncated lease")
+		}
+		rest = rest[8:]
 		pairs = append(pairs, tenantSnapshotPair{key: k, value: v})
 	}
 	if len(rest) != 0 {

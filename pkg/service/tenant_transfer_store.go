@@ -224,12 +224,18 @@ func (s *TenantTransferStore) DescribeTenant(ctx context.Context, tenantID strin
 
 // ListTenantDatabases returns the names of every database tenantID owns.
 func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID string) ([]string, error) {
-	if _, err := s.tenants.GetTenant(ctx, tenantID); err != nil {
+	info, err := s.tenants.GetTenant(ctx, tenantID)
+	if err != nil {
 		return nil, err
 	}
 	names, err := s.dbs.TenantDatabases(ctx, tenantID)
 	if err != nil {
 		return nil, err
+	}
+	// A raft-isolated tenant has no default database: every database is
+	// its own shard, and none is placed under the default's empty name.
+	if info.IsolationType == tenant.IsolationRaft {
+		return names, nil
 	}
 	for _, name := range names {
 		if name == tenant.DefaultDatabase {
@@ -384,6 +390,21 @@ func (e *TenantDatabaseRemoteError) Error() string {
 		" is in remote mode; a tenant bundle carries no connection to restore it with"
 }
 
+// TenantDatabaseDefaultUnsupportedError refuses to import a tenant's
+// default database onto the raft rung: every database there is its own
+// shard, and none is placed under the default's empty name, so a client
+// there could never read the keys. Import onto prefix, barrier or volume,
+// or move the keys into a named database before the export.
+type TenantDatabaseDefaultUnsupportedError struct {
+	TenantID  string
+	Isolation tenant.IsolationType
+}
+
+func (e *TenantDatabaseDefaultUnsupportedError) Error() string {
+	return "service: tenant " + e.TenantID + " carries keys in its default database, which a tenant on " +
+		string(e.Isolation) + " isolation does not have; import onto another rung or move the keys into a named database"
+}
+
 // TenantDatabaseDedicatedWALError refuses to import a database whose Raft
 // log was kept in a dedicated WAL under the tenant's key onto a
 // destination that cannot keep one: a tenant off the raft rung, or a host
@@ -413,6 +434,12 @@ func (e *TenantDatabaseEngineContentError) Error() string {
 func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest, restore func(ctx context.Context) error) (*OnboardTenantResult, error) {
 	if firstAdmin == nil || firstAdmin.AdminUsername == "" {
 		return nil, &TenantOnboardingFieldError{Field: "admin_username"}
+	}
+	// A self-managed barrier is created sealed and uninitialised: nothing
+	// can be restored into it before its admin initialises it, which only
+	// a staged import could wait for.
+	if dedicatedIsolation(isolation) && !firstAdmin.BarrierAutoUnseal {
+		return nil, &TenantImportSelfManagedBarrierError{TenantID: tenantID, Isolation: isolation}
 	}
 	// A failed import is rolled back by undoing the create, which leaves
 	// the tenant ID free for the retry. Deleting the tenant instead would
@@ -475,6 +502,13 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	if cfg.ImplicitDefault {
 		if name != tenant.DefaultDatabase {
 			return &TenantDatabaseSnapshotError{Reason: "only the default database is implicit"}
+		}
+		info, err := s.tenants.GetTenant(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		if info.IsolationType == tenant.IsolationRaft {
+			return &TenantDatabaseDefaultUnsupportedError{TenantID: tenantID, Isolation: info.IsolationType}
 		}
 		written, err := s.restorePairs(tctx, tenantID, name, cfg, pairs)
 		if err != nil {

@@ -80,6 +80,43 @@ func TestTenantTransferStore_EmptyDefaultDatabaseNotExported(t *testing.T) {
 	}
 }
 
+// TestTenantTransferStore_DefaultDatabaseRefusedOnRaft proves a bundle
+// carrying the tenant's default database is refused on the raft rung,
+// where every database is its own shard and none is placed under the
+// default's empty name, and that the refusal leaves no tenant behind.
+func TestTenantTransferStore_DefaultDatabaseRefusedOnRaft(t *testing.T) {
+	ctx := context.Background()
+	srcViews := newFakeDatabaseViews()
+	putThroughView(t, srcViews, "acme", "", map[string]string{"k": "v"})
+	putThroughView(t, srcViews, "acme", "orders", map[string]string{"o/1": "widget"})
+	exported, err := exportAcmeViews(t, srcViews, "orders")
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+
+	dstViews := newFakeDatabaseViews()
+	dstViews.raft["acme"] = true
+	dstMgr := newTransferManager(t)
+	dstTenants := undoingTransferTenants{newFakeTransferTenants()}
+	importer := newTenantExportService(t)
+	provisioned := &recordingProvisioner{mgr: dstMgr}
+	dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants),
+		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
+	dstStore.SetDatabaseViews(dstViews)
+	SetTenantTransferStore(importer, dstStore, dstStore)
+	_, err = importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationRaft, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", BarrierAutoUnseal: true}})
+	var refused *TenantDatabaseDefaultUnsupportedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("ImportTenantBundle err = %v, want *TenantDatabaseDefaultUnsupportedError", err)
+	}
+	if _, err := dstTenants.GetTenant(ctx, "acme"); err == nil {
+		t.Fatal("the refused import left tenant acme behind")
+	}
+	if names, _ := dstMgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("the refused import left databases %v behind", names)
+	}
+}
+
 // engineContentViews adds index and time-series engines to the fake
 // views, holding the named indexes and metrics for every database.
 type engineContentViews struct {
