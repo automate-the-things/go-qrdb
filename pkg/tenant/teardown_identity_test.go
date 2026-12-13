@@ -877,7 +877,15 @@ func identityKeysOf(t *testing.T, ctx context.Context, store kvstore.KVStore) []
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	return keys
+	// The teardown fences are not claims or entries: every RemoveTenantClaims
+	// moves its tenant's fence, and none is ever deleted (go-qrdb#1786).
+	out := keys[:0]
+	for _, k := range keys {
+		if !strings.HasPrefix(k, identityFenceKeyPrefix) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // A tenant with more entries than a backend's scan returns loses every claim:

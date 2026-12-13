@@ -526,6 +526,13 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 	if err != nil {
 		return nil, &StoreError{Op: "create", Detail: "prepare claim", Err: err}
 	}
+	// A deletable tenant's claim is fenced against the tenant's teardown, as
+	// Record's own is: a teardown that ran since this read refuses the batch
+	// (go-qrdb#1786).
+	fence, err := tenant.ClaimFenceGuards(ctx, s.identity, tenantID)
+	if err != nil {
+		return nil, &StoreError{Op: "create", Detail: "fence claim", Err: err}
+	}
 
 	now := time.Now().UTC()
 	u := &User{
@@ -573,6 +580,7 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		guards = append(guards, kvstore.Guard{Key: keySystemSentinel})
 		writes = append(writes, kvstore.KV{Key: keySystemSentinel, Value: idBytes})
 	}
+	guards = append(guards, fence...)
 
 	applied, err := guarded.PutAllIfAllUnchanged(ctx, guards, writes)
 	if err != nil {
@@ -585,6 +593,9 @@ func (s *kvUserStore) createUserAtomic(ctx context.Context, req *CreateUserReque
 		return s.reconcileAmbiguousCreate(ctx, u, writes, err)
 	}
 	if !applied {
+		if moved, merr := tenant.ClaimFenceMoved(ctx, s.store, fence); merr == nil && moved {
+			return nil, &StoreError{Op: "create", Detail: "fence claim", Err: tenant.ErrIdentityTenantRetiring}
+		}
 		return nil, s.diagnoseAtomicGuardFailure(ctx, req, tenantID, userID, claimKVs[0].Key, usernameKey, emailKey, email)
 	}
 

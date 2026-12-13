@@ -401,6 +401,15 @@ func (i *kvIdentityIndex) RemoveTenantClaims(ctx context.Context, tenantID strin
 	if !ok {
 		return &IdentityIndexError{Op: "release", Err: ErrIdentityStoreNotAtomic}
 	}
+	// Move the tenant's fence BEFORE listing its entries (go-qrdb#1786). A
+	// create that read the fence earlier holds a guard this write breaks, so
+	// its batch is refused rather than committing a claim and an entry after
+	// the listing below; a create that reads it later finds the tombstone,
+	// written before this teardown began. The fence is never deleted, and a
+	// resumed teardown writing another nonce is harmless.
+	if err := writeFence(ctx, store, tenantID); err != nil {
+		return &IdentityIndexError{Op: "release", Err: err}
+	}
 	prefix := identityTenantEntriesPrefix(tenantID)
 	keys, err := store.List(ctx, prefix)
 	if err != nil {
