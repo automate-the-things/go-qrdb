@@ -112,10 +112,11 @@ func (s *PrivilegeService) Grant(ctx context.Context, req *GrantPrivilegesReques
 	if req == nil {
 		return &PrivilegeNoGrantsError{}
 	}
-	if err := validatePrivilegeGrants(req.Database, req.Grantee, req.Grants); err != nil {
+	grantees, err := validatePrivilegeMutation(req.Database, req.Grantee, req.AlsoGrantees, req.Grants)
+	if err != nil {
 		return err
 	}
-	return s.mutate(ctx, req.Database, req.Grantee, req.AtGeneration, func(set *PrivilegeSet) {
+	return s.mutate(ctx, req.Database, grantees, req.AtGeneration, func(set *PrivilegeSet) {
 		for _, g := range req.Grants {
 			set.grant(g)
 		}
@@ -128,10 +129,11 @@ func (s *PrivilegeService) Revoke(ctx context.Context, req *RevokePrivilegesRequ
 	if req == nil {
 		return &PrivilegeNoGrantsError{}
 	}
-	if err := validatePrivilegeGrants(req.Database, req.Grantee, req.Revokes); err != nil {
+	grantees, err := validatePrivilegeMutation(req.Database, req.Grantee, req.AlsoGrantees, req.Revokes)
+	if err != nil {
 		return err
 	}
-	return s.mutate(ctx, req.Database, req.Grantee, req.AtGeneration, func(set *PrivilegeSet) {
+	return s.mutate(ctx, req.Database, grantees, req.AtGeneration, func(set *PrivilegeSet) {
 		for _, g := range req.Revokes {
 			set.revoke(g)
 		}
@@ -234,9 +236,9 @@ func (s *PrivilegeService) Resolve(ctx context.Context, req *ResolvePrivilegesRe
 	return res, nil
 }
 
-// mutate applies apply to a grantee's record and commits it together with an
-// advance of both the database's catalog generation and the grantee's epoch,
-// as a single compare-and-swap over all three keys.
+// mutate applies apply to each grantee's record and commits them together
+// with one advance of the database's catalog generation and of each
+// grantee's epoch, as a single compare-and-swap over every key involved.
 //
 // apply is invoked fresh on every attempt against a freshly read record, so
 // a retry after a lost race composes with the winner's change rather than
@@ -248,10 +250,8 @@ func (s *PrivilegeService) Resolve(ctx context.Context, req *ResolvePrivilegesRe
 // compare-and-swap pins that generation's revision, so a retry after another
 // mutation moved the catalog stops with *PrivilegeGenerationMovedError
 // instead of committing on an authorization the catalog no longer supports.
-func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string, at *uint64, apply func(*PrivilegeSet)) error {
+func (s *PrivilegeService) mutate(ctx context.Context, database string, grantees []string, at *uint64, apply func(*PrivilegeSet)) error {
 	latchKey := privilegeLatchKey(database)
-	recordKey := privilegeGranteeKey(database, grantee)
-	epochKey := privilegeEpochKey(database, grantee)
 
 	err := doWithCatalogRetry(ctx, func(ctx context.Context) error {
 		generation, latchRev, err := s.readCounterRevision(ctx, latchKey)
@@ -261,36 +261,19 @@ func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string,
 		if at != nil && generation != *at {
 			return &PrivilegeGenerationMovedError{Database: database, Authorized: *at, Current: generation}
 		}
-		epoch, epochRev, err := s.readCounterRevision(ctx, epochKey)
-		if err != nil {
-			return err
-		}
-		set, recordRev, err := s.readSetRevision(ctx, database, grantee)
-		if err != nil {
-			return err
-		}
-
-		apply(set)
-		set.UpdatedAt = time.Now().UTC()
-
-		recordOp := Op{Type: OpDelete, Key: []byte(recordKey)}
-		if !set.IsEmpty() {
-			data, merr := json.Marshal(set)
-			if merr != nil {
-				return &PrivilegeMetadataError{Op: "marshal", Err: merr}
-			}
-			recordOp = Op{Type: OpPut, Key: []byte(recordKey), Value: data}
-		}
-
 		compares := []Compare{
 			{Key: []byte(latchKey), Target: CompareModRevision, Result: CompareEqual, ModRevision: latchRev},
-			{Key: []byte(recordKey), Target: CompareModRevision, Result: CompareEqual, ModRevision: recordRev},
-			{Key: []byte(epochKey), Target: CompareModRevision, Result: CompareEqual, ModRevision: epochRev},
 		}
 		ops := []Op{
 			{Type: OpPut, Key: []byte(latchKey), Value: encodeSequenceCounter(generation + 1)},
-			recordOp,
-			{Type: OpPut, Key: []byte(epochKey), Value: encodeSequenceCounter(epoch + 1)},
+		}
+		for _, grantee := range grantees {
+			gc, gops, err := s.granteeMutation(ctx, database, grantee, apply)
+			if err != nil {
+				return err
+			}
+			compares = append(compares, gc...)
+			ops = append(ops, gops...)
 		}
 
 		resp, terr := s.txn.Execute(ctx, compares, ops, nil)
@@ -298,7 +281,7 @@ func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string,
 			return terr
 		}
 		if !resp.Succeeded {
-			return &TransactionConflictError{Key: recordKey}
+			return &TransactionConflictError{Key: privilegeGranteeKey(database, grantees[0])}
 		}
 		return nil
 	})
@@ -308,9 +291,46 @@ func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string,
 
 	var conflict *TransactionConflictError
 	if errors.As(err, &conflict) {
-		return &PrivilegeConflictError{Database: database, Grantee: grantee, Err: conflict}
+		return &PrivilegeConflictError{Database: database, Grantee: strings.Join(grantees, ", "), Err: conflict}
 	}
 	return err
+}
+
+// granteeMutation reads one grantee's record and epoch, applies apply to the
+// record, and returns the compares pinning what it read and the ops writing
+// the new record and the advanced epoch.
+func (s *PrivilegeService) granteeMutation(ctx context.Context, database, grantee string, apply func(*PrivilegeSet)) ([]Compare, []Op, error) {
+	recordKey := privilegeGranteeKey(database, grantee)
+	epochKey := privilegeEpochKey(database, grantee)
+	epoch, epochRev, err := s.readCounterRevision(ctx, epochKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	set, recordRev, err := s.readSetRevision(ctx, database, grantee)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	apply(set)
+	set.UpdatedAt = time.Now().UTC()
+
+	recordOp := Op{Type: OpDelete, Key: []byte(recordKey)}
+	if !set.IsEmpty() {
+		data, merr := json.Marshal(set)
+		if merr != nil {
+			return nil, nil, &PrivilegeMetadataError{Op: "marshal", Err: merr}
+		}
+		recordOp = Op{Type: OpPut, Key: []byte(recordKey), Value: data}
+	}
+	compares := []Compare{
+		{Key: []byte(recordKey), Target: CompareModRevision, Result: CompareEqual, ModRevision: recordRev},
+		{Key: []byte(epochKey), Target: CompareModRevision, Result: CompareEqual, ModRevision: epochRev},
+	}
+	ops := []Op{
+		recordOp,
+		{Type: OpPut, Key: []byte(epochKey), Value: encodeSequenceCounter(epoch + 1)},
+	}
+	return compares, ops, nil
 }
 
 // readCounter reads an 8-byte big-endian counter, returning 0 when the key
@@ -439,4 +459,24 @@ func validatePrivilegeGrants(database, grantee string, grants []PrivilegeGrant) 
 		}
 	}
 	return nil
+}
+
+// validatePrivilegeMutation validates a mutation addressed to grantee and
+// also, and returns every grantee it applies to, each once, in order.
+func validatePrivilegeMutation(database, grantee string, also []string, grants []PrivilegeGrant) ([]string, error) {
+	if err := validatePrivilegeGrants(database, grantee, grants); err != nil {
+		return nil, err
+	}
+	grantees := []string{grantee}
+	seen := map[string]bool{grantee: true}
+	for _, g := range also {
+		if err := validatePrivilegeRef(database, g); err != nil {
+			return nil, err
+		}
+		if !seen[g] {
+			seen[g] = true
+			grantees = append(grantees, g)
+		}
+	}
+	return grantees, nil
 }

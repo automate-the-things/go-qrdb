@@ -81,9 +81,10 @@ type sqlService struct {
 	// see engineFor for why building cannot be raced.
 	buildMu sync.Mutex
 
-	// privilegeAuthz authorizes GRANT and REVOKE on a read-only service
-	// (see WithPrivilegeAuthorizer); nil refuses them for every tenant but
-	// the system tenant.
+	// privilegeAuthz authorizes GRANT and REVOKE (see
+	// WithPrivilegeAuthorizer). Nil on a read-only service refuses them for
+	// every tenant but the system tenant; nil on a writable one leaves the
+	// decision to the privilege catalog.
 	privilegeAuthz provider.DatabaseLifecycleAuthorizer
 }
 
@@ -106,7 +107,7 @@ func (e *PrivilegeAdministrationUnavailableError) Error() string {
 		" needs " + string(PrivilegeAdministrationPermission) + ", and this SQL service cannot check it"
 }
 
-// WithPrivilegeAuthorizer has a read-only service require
+// WithPrivilegeAuthorizer has the service, read-only or writable, require
 // PrivilegeAdministrationPermission, checked by authz against the request's
 // tenant, before every GRANT and REVOKE -- the first one on a database with
 // no privilege catalog included, which the catalog itself cannot refuse.
@@ -116,7 +117,8 @@ func WithPrivilegeAuthorizer(authz provider.DatabaseLifecycleAuthorizer) Option 
 	}
 }
 
-// privilegeGate is the privilege.MutationGate of a read-only service.
+// privilegeGate is the privilege.MutationGate of a read-only service or of
+// one with a privilege authorizer.
 func (s *sqlService) privilegeGate(tenantID string) privilege.MutationGate {
 	return func(ctx context.Context) error {
 		if s.privilegeAuthz != nil {
@@ -217,6 +219,11 @@ func (s *sqlService) Execute(ctx context.Context, dbName, query string) (*servic
 	var provOpts []func(*provider.Provider)
 	if s.readOnly {
 		provOpts = append(provOpts, provider.WithReadOnly())
+	}
+	if s.readOnly || s.privilegeAuthz != nil {
+		// The gate does not depend on table writability: a writable
+		// service with an authorizer (the embedded transport, whose query
+		// permission is a read) asks it before every GRANT and REVOKE too.
 		ctx = privilege.WithMutationGate(ctx, s.privilegeGate(tenantID))
 	}
 	if s.dbSvc != nil {

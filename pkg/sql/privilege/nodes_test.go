@@ -507,3 +507,32 @@ func TestMutationNode_GateRefusesEvenTheFirstGrant(t *testing.T) {
 	// Without a gate the same first grant is the catalog's bootstrap.
 	require.Len(t, rows(t, nodeContext(testTenant, testSubject, testDatabase), node), 1)
 }
+
+// A tenant caller's first grant to several accounts on an unarmed database
+// lands for all of them in one commit. Applied one account at a time, the
+// first write armed the catalog and the caller, holding no GRANT OPTION in
+// it, was refused for the second account with the first already changed.
+func TestMutationNode_FirstGrantToSeveralAccountsCommitsAsOne(t *testing.T) {
+	h := sqltest.NewHarness()
+	node := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"bob@%", "carol@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeSelect}},
+		},
+	}
+	require.Len(t, rows(t, nodeContext(testTenant, testSubject, testDatabase), node), 1)
+
+	var generation uint64
+	for _, grantee := range []string{"bob@%", "carol@%"} {
+		res, err := h.PrivSvc.Resolve(context.Background(), &service.ResolvePrivilegesRequest{Database: testDatabase, Grantee: grantee})
+		require.NoError(t, err)
+		require.True(t, res.Latched)
+		require.NotNil(t, res.Set, grantee)
+		assert.NotZero(t, res.Set.Any()&service.PrivilegeSelect, "%s holds SELECT", grantee)
+		generation = res.Generation
+	}
+	assert.Equal(t, uint64(1), generation, "both accounts commit in one advance of the catalog")
+}

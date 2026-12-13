@@ -647,3 +647,53 @@ func TestPrivilegeService_PinnedMutationStopsWhenGenerationMoved(t *testing.T) {
 		AtGeneration: &current,
 	}))
 }
+
+// A mutation naming further grantees commits every record in one
+// compare-and-swap with one advance of the catalog generation, and a pinned
+// one that the catalog moved under writes none of them.
+func TestPrivilegeService_AlsoGranteesCommitTogether(t *testing.T) {
+	svc, _ := newTestPrivilegeService()
+	ctx := context.Background()
+
+	require.NoError(t, svc.Grant(ctx, &GrantPrivilegesRequest{
+		Database:     "shop",
+		Grantee:      "bob@%",
+		AlsoGrantees: []string{"carol@%", "bob@%"},
+		Grants:       []PrivilegeGrant{{Table: "orders", Privileges: PrivilegeSelect}},
+	}))
+	for _, grantee := range []string{"bob@%", "carol@%"} {
+		res, err := svc.Resolve(ctx, &ResolvePrivilegesRequest{Database: "shop", Grantee: grantee})
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), res.Generation, "one advance for the whole statement")
+		assert.Equal(t, uint64(1), res.Epoch, "%s's epoch advances once, a repeated name included", grantee)
+		assert.Equal(t, PrivilegeSelect, res.Set.Table("orders"), grantee)
+	}
+
+	stale := uint64(0)
+	err := svc.Revoke(ctx, &RevokePrivilegesRequest{
+		Database:     "shop",
+		Grantee:      "bob@%",
+		AlsoGrantees: []string{"carol@%"},
+		Revokes:      []PrivilegeGrant{{Table: "orders", Privileges: PrivilegeSelect}},
+		AtGeneration: &stale,
+	})
+	var moved *PrivilegeGenerationMovedError
+	require.ErrorAs(t, err, &moved)
+	for _, grantee := range []string{"bob@%", "carol@%"} {
+		set, err := svc.Privileges(ctx, "shop", grantee)
+		require.NoError(t, err)
+		assert.Equal(t, PrivilegeSelect, set.Table("orders"), "%s keeps SELECT after a refused revoke", grantee)
+	}
+
+	// An invalid further grantee is refused before anything is written.
+	err = svc.Grant(ctx, &GrantPrivilegesRequest{
+		Database:     "shop",
+		Grantee:      "dave@%",
+		AlsoGrantees: []string{""},
+		Grants:       []PrivilegeGrant{{Privileges: PrivilegeSelect}},
+	})
+	require.Error(t, err)
+	set, err := svc.Privileges(ctx, "shop", "dave@%")
+	require.NoError(t, err)
+	assert.True(t, set.IsEmpty())
+}
