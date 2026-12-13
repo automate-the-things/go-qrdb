@@ -300,7 +300,9 @@ func TestPebbleStateMachine_IndexReplaceSealedMidBackfillKeepsOldIndex(t *testin
 		put := mustEncode(kv.EncodePut([]byte(fmt.Sprintf("member/%d", i+10)), []byte(fmt.Sprintf(`{"badge":"%d"}`, i+1))))
 		entries = append(entries, sm.Entry{Index: uint64(2 + i), Cmd: put})
 	}
-	create, err := protocol.EncodeIndexCreateOpts("by_badge", "badge", protocol.IndexCreateOptions{Unique: true})
+	// The create backfills the members put earlier in the same update, so
+	// it reads the update batch (BatchBackfill).
+	create, err := protocol.EncodeIndexCreateOpts("by_badge", "badge", protocol.IndexCreateOptions{Unique: true, BatchBackfill: true})
 	if err != nil {
 		t.Fatal(err)
 	}

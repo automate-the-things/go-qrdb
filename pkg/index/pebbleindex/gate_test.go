@@ -248,8 +248,10 @@ func TestIndex_AdmittedViewTakesNoAdmission(t *testing.T) {
 	if _, err := view.Scan(nil, nil); err != nil {
 		t.Fatalf("view Scan: %v", err)
 	}
-	if gate.entered.Load() != 1 {
-		t.Fatalf("view calls entered the gate %d times; want none", gate.entered.Load()-1)
+	// The unbatched Put is durable on its own, so it took an admission of
+	// its own; the view's reads entered nothing.
+	if gate.entered.Load() != 2 {
+		t.Fatalf("view calls entered the gate %d times; want once, for the unbatched Put", gate.entered.Load()-1)
 	}
 
 	// The gate closing does not refuse the admitted view.

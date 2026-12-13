@@ -421,6 +421,11 @@ func (s *PebbleStateMachine) applyReader() *pebbleStorage.PebbleStorage {
 // can fail a commit made after the gate has closed.
 var commitPebbleBatch = func(b *pebble.Batch) error { return b.Commit(pebble.Sync) }
 
+// beforeCommitHook, when set by a test, runs in Update after the staged
+// writes and the seal check, immediately before the admission's commit-time
+// write check. Nil in production.
+var beforeCommitHook func()
+
 // lookupAdmittedHook, when set by a test, runs in PebbleStateMachine.Lookup
 // right after the lookup is admitted and before it reads. Nil in production.
 var lookupAdmittedHook func()
@@ -450,6 +455,10 @@ var indexAdmittedHook func()
 // backfillEntryHook, when set by a test, runs in backfillIndex before each
 // entry it inserts. Nil in production.
 var backfillEntryHook func()
+
+// rescopeScanHook, when set by a test, runs as a unique rescope's duplicate
+// scan begins. Nil in production.
+var rescopeScanHook func()
 
 // indexDeleteStagedHook, when set by a test, runs in updateIndexesOnWrite
 // right after an overwrite's Delete of the old index entry. Nil in
@@ -863,6 +872,18 @@ func (s *PebbleStateMachine) Update(_ context.Context, entries []sm.Entry, resul
 	}
 
 	if err := s.seals.Check(); err != nil {
+		return &WriteError{Err: err}
+	}
+	// Every index mutation this update staged, the record writes'
+	// maintenance and an index create's or drop's rebuild alike, ran under
+	// adm, the one admission the update holds (indexAdmission). A sealed
+	// episode that began after those writes passed their own check, even
+	// one a resume has ended since, refuses the commit here: the seal's
+	// drain no longer covers them. The refusal runs the staged undos.
+	if beforeCommitHook != nil {
+		beforeCommitHook()
+	}
+	if err := adm.Writable(); err != nil {
 		return &WriteError{Err: err}
 	}
 	if err := commitPebbleBatch(batch); err != nil {
@@ -2711,6 +2732,17 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	}
 
 	valueType := engine.IndexCreateValueType(opts)
+	// The rescope check and the backfill read where the create applies: a
+	// create proposed with BatchBackfill (featuregate.IndexBatchBackfill)
+	// reads the update batch, so a record an earlier entry of the same
+	// update put or deleted counts as it will once the update commits, and
+	// every replica of a group that enabled the feature reaches the same
+	// index. A create without the flag reads committed storage, as a
+	// replica that predates the flag does.
+	var src pebble.Reader = s.db
+	if opts.BatchBackfill && batch != nil {
+		src = batch
+	}
 	// The key scope composes the namespace half read back off name (every
 	// transport namespaces both keys and index names identically) with the
 	// declared half the creator named (opts.KeyPrefix, go-qrdb#410). Both
@@ -2748,7 +2780,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 			return sm.Result{Value: 1}, nil, nil
 		}
 		if opts.Rescope && opts.Unique && !bytes.Equal(s.indexScopes[name], scope) {
-			conflict, err := s.rescopeHasDuplicates(fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
+			conflict, err := s.rescopeHasDuplicates(src, fieldName, scope, index.IndexConfig{ValueType: valueType, CaseSensitive: !opts.CaseInsensitive})
 			if err != nil {
 				return sm.Result{}, nil, err
 			}
@@ -2796,7 +2828,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	}
 	// The composed scope bounds maintenance on every subsequent write and
 	// this create's own backfill.
-	if err := s.backfillIndex(batch, built, fieldName, scope, adm); err != nil {
+	if err := s.backfillIndex(src, built, fieldName, scope, adm); err != nil {
 		return sm.Result{}, nil, err
 	}
 
@@ -2929,14 +2961,11 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 // the seal's error, so the create publishes no index missing the entries
 // the seal cut off. The backfill re-checks adm, the create's admission,
 // every backfillSealStride keys and once before it returns. It reads the
-// records through batch, the create's update batch, when batch is not nil,
-// so a record an earlier entry of the same update wrote is indexed too.
-func (s *PebbleStateMachine) backfillIndex(batch *pebble.Batch, idx index.Index, fieldName string, scope []byte, adm *pebbleStorage.Admission) error {
+// records from src: the create's update batch for a create proposed with
+// BatchBackfill, so a record an earlier entry of the same update wrote is
+// indexed too, committed storage otherwise.
+func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, fieldName string, scope []byte, adm *pebbleStorage.Admission) error {
 	start, end := pebbleBackfillRange(scope)
-	var src pebble.Reader = s.db
-	if batch != nil {
-		src = batch
-	}
 	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
 		if sealErr := adm.Readable(); sealErr != nil {
@@ -2995,10 +3024,15 @@ func (s *PebbleStateMachine) backfillIndex(batch *pebble.Batch, idx index.Index,
 	return adm.Readable()
 }
 
-// rescopeHasDuplicates reports whether two keys of scope hold the same normalized value of fieldName, over the keys backfillIndex reads.
-func (s *PebbleStateMachine) rescopeHasDuplicates(fieldName string, scope []byte, cfg index.IndexConfig) (bool, error) {
+// rescopeHasDuplicates reports whether two keys of scope hold the same
+// normalized value of fieldName, read from src, the reader the create's
+// backfill reads, so the check and the backfill see the same records.
+func (s *PebbleStateMachine) rescopeHasDuplicates(src pebble.Reader, fieldName string, scope []byte, cfg index.IndexConfig) (bool, error) {
+	if rescopeScanHook != nil {
+		rescopeScanHook()
+	}
 	start, end := pebbleBackfillRange(scope)
-	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
 		return false, err
 	}

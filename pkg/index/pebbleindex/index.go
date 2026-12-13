@@ -20,6 +20,8 @@ package pebbleindex
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"reflect"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -886,9 +888,35 @@ type admittedIndex struct {
 
 // enter admits one call of the view: under the view's pass while p's gate
 // confirms it, through p's gate otherwise. The closed check precedes both.
+// ErrForeignBatch is the error every call of an Admitted view returns when
+// its batch is not over the view's database: staging into it would write
+// another database's batch, and reading through it would read another
+// database. The view touches nothing.
+var ErrForeignBatch = errors.New("pebbleindex: batch belongs to another database")
+
+// ownsBatch reports whether b is a batch over p.db. Pebble keeps a batch's
+// database unexported, so it is read by reflection, as the storage layer's
+// Stage does.
+func (p *Index) ownsBatch(b *pebble.Batch) bool {
+	if b == nil || p.db == nil {
+		return false
+	}
+	f := reflect.ValueOf(b).Elem().FieldByName("db")
+	if !f.IsValid() || f.Kind() != reflect.Pointer || f.IsNil() {
+		return false
+	}
+	return f.Pointer() == reflect.ValueOf(p.db).Pointer()
+}
+
+// enter admits one read of the view: under the view's pass while p's gate
+// confirms it, through p's gate otherwise. The closed check and the batch
+// ownership check precede both.
 func (a *admittedIndex) enter() (call, func(), error) {
 	if a.p.closed.Load() {
 		return call{}, nil, &index.ClosedError{Name: a.p.name}
+	}
+	if a.batch != nil && !a.p.ownsBatch(a.batch) {
+		return call{}, nil, ErrForeignBatch
 	}
 	if a.pass != nil && (a.p.gate == nil || a.p.gate.Issued(a.pass)) {
 		return call{readable: a.pass.Readable, writable: a.pass.Writable, batch: a.batch}, func() {}, nil
@@ -901,12 +929,27 @@ func (a *admittedIndex) enter() (call, func(), error) {
 	return c, done, nil
 }
 
+// enterWrite admits one mutation of the view. A batched mutation stages
+// into the caller's batch, which commits under the caller's admission, so
+// it runs as enter admits it. An unbatched mutation is durable on its own:
+// it never rides the view's pass, which may outlive a gate that has since
+// shut, and takes a fresh admission through p's gate instead.
+func (a *admittedIndex) enterWrite() (call, func(), error) {
+	if a.batch != nil {
+		return a.enter()
+	}
+	if a.p.closed.Load() {
+		return call{}, nil, &index.ClosedError{Name: a.p.name}
+	}
+	return a.p.enter()
+}
+
 func (a *admittedIndex) Name() string   { return a.p.Name() }
 func (a *admittedIndex) IsUnique() bool { return a.p.IsUnique() }
 func (a *admittedIndex) Close() error   { return a.p.Close() }
 
 func (a *admittedIndex) Clear() error {
-	c, done, err := a.enter()
+	c, done, err := a.enterWrite()
 	if err != nil {
 		return err
 	}
@@ -915,7 +958,7 @@ func (a *admittedIndex) Clear() error {
 }
 
 func (a *admittedIndex) Put(entityKey []byte, fieldValue []byte) error {
-	c, done, err := a.enter()
+	c, done, err := a.enterWrite()
 	if err != nil {
 		return err
 	}
@@ -933,7 +976,7 @@ func (a *admittedIndex) Get(fieldValue []byte) ([][]byte, error) {
 }
 
 func (a *admittedIndex) Delete(entityKey []byte, fieldValue []byte) error {
-	c, done, err := a.enter()
+	c, done, err := a.enterWrite()
 	if err != nil {
 		return err
 	}
