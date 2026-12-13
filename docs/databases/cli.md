@@ -55,7 +55,10 @@ state and are refused for every database.
 `--backend` is recorded and, for most databases, not where the data
 lives; `--backend objstore` is open to a prefix- or barrier-isolated tenant
 (the system tenant included) and refused for a volume- or raft-isolated
-tenant. See
+tenant. It keeps its store in the node's bucket, unless its node-config entry
+carries an `objstore` block (`databases[].objstore`, see
+[../storage-engines/cli.md](../storage-engines/cli.md)) naming a provider of
+its own. See
 [architecture.md](architecture.md) "Current state".
 
 ### Target: `qrdb database create <name>` (remaining, unshipped)
