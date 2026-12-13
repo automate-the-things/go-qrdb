@@ -140,33 +140,43 @@ func TestNewReadOnlyTable_IndexedAccessIsReadOnly(t *testing.T) {
 	_, ok = wrapped.(sqle.IndexedTable)
 	assert.False(t, ok, "readOnlyTable itself must not satisfy sql.IndexedTable")
 
-	// The indexed access is the wrapped table's, wrapped read-only: it
-	// serves LookupPartitions and nothing that writes or alters.
-	indexed := ia.IndexedAccess(ctx, sqle.IndexLookup{})
+	// The indexed access is the wrapped table's, wrapped read-only, or for
+	// a lookup the wrapped table's keys cannot answer exactly (here one
+	// naming no index) a scan of the table: either serves LookupPartitions
+	// and nothing that writes or alters.
+	scan := ia.IndexedAccess(ctx, sqle.IndexLookup{})
+	_, ok = scan.(*readOnlyScanIndexedTable)
+	assert.True(t, ok, "a lookup naming no index column types is answered by a scan")
+	indexed := ia.IndexedAccess(ctx, sqle.IndexLookup{Index: got[0]})
 	require.NotNil(t, indexed, "an index-addressable wrapped table yields an indexed access")
-	_, ok = indexed.(*readOnlyIndexedTable)
-	assert.True(t, ok, "the indexed access must be the read-only wrapper, not the concrete table")
-	assert.Equal(t, inner.Name(), indexed.Name())
-	assert.Equal(t, inner.Schema(ctx), indexed.Schema(ctx))
+	switch indexed.(type) {
+	case *readOnlyIndexedTable, *readOnlyScanIndexedTable:
+	default:
+		t.Fatalf("the indexed access is %T, not a read-only wrapper", indexed)
+	}
 
-	_, ok = indexed.(sqle.InsertableTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.InsertableTable")
-	_, ok = indexed.(sqle.UpdatableTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.UpdatableTable")
-	_, ok = indexed.(sqle.DeletableTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.DeletableTable")
-	_, ok = indexed.(sqle.ReplaceableTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.ReplaceableTable")
-	_, ok = indexed.(sqle.AlterableTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.AlterableTable")
-	_, ok = indexed.(sqle.IndexAlterableTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.IndexAlterableTable")
-	_, ok = indexed.(sqle.IndexBuildingTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.IndexBuildingTable")
-	_, ok = indexed.(sqle.RewritableTable)
-	assert.False(t, ok, "indexed access must not satisfy sql.RewritableTable")
-	_, ok = indexed.(sqle.IndexAddressable)
-	assert.False(t, ok, "indexed access must not hand out further indexed access")
+	for _, access := range []sqle.IndexedTable{scan, indexed} {
+		assert.Equal(t, inner.Name(), access.Name())
+		assert.Equal(t, inner.Schema(ctx), access.Schema(ctx))
+		_, ok = access.(sqle.InsertableTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.InsertableTable")
+		_, ok = access.(sqle.UpdatableTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.UpdatableTable")
+		_, ok = access.(sqle.DeletableTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.DeletableTable")
+		_, ok = access.(sqle.ReplaceableTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.ReplaceableTable")
+		_, ok = access.(sqle.AlterableTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.AlterableTable")
+		_, ok = access.(sqle.IndexAlterableTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.IndexAlterableTable")
+		_, ok = access.(sqle.IndexBuildingTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.IndexBuildingTable")
+		_, ok = access.(sqle.RewritableTable)
+		assert.False(t, ok, "indexed access must not satisfy sql.RewritableTable")
+		_, ok = access.(sqle.IndexAddressable)
+		assert.False(t, ok, "indexed access must not hand out further indexed access")
+	}
 }
 
 // TestReadOnlyProvider_IndexedSelectsReturnTheRightRows runs primary-key
@@ -224,6 +234,47 @@ func TestReadOnlyProvider_IndexedSelectsReturnTheRightRows(t *testing.T) {
 	require.Error(t, err)
 	_, _, err = execQuery(ro, "shop", "DELETE FROM orders WHERE id = 2")
 	require.Error(t, err)
+}
+
+// SQL equality can span several physical keys: -0 and 0 are equal DOUBLEs
+// with distinct keys. An indexed equality through the read-only surface returns the
+// same rows as a full scan with the same predicate.
+func TestReadOnlyProvider_IndexedEqualityMatchesTheFullScan(t *testing.T) {
+	h := newDDLHarness()
+	rw := h.newDDLProvider("shop")
+	mustExecQuery(t, rw, "shop",
+		"CREATE TABLE m (id INT PRIMARY KEY, v DOUBLE)")
+	mustExecQuery(t, rw, "shop", "CREATE INDEX idx_m_v ON m (v)")
+	mustExecQuery(t, rw, "shop", "INSERT INTO m (id, v) VALUES (1, -0e0), (2, 0e0), (3, 1.5)")
+
+	ro := NewProvider("shop", h.kvSvc, WithRegistry(h.registry), WithReadOnly())
+	ids := func(t *testing.T, query string) []int64 {
+		t.Helper()
+		_, rows := mustExecQuery(t, ro, "shop", query)
+		got := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			switch v := row[0].(type) {
+			case int32:
+				got = append(got, int64(v))
+			case int64:
+				got = append(got, v)
+			default:
+				t.Fatalf("query %q: id %v is %T", query, row[0], row[0])
+			}
+		}
+		return got
+	}
+
+	for _, tc := range []struct{ indexed, scan string }{
+		{"SELECT id FROM m WHERE v = 0 ORDER BY id", "SELECT id FROM m WHERE v + 0 = 0 ORDER BY id"},
+		{"SELECT id FROM m WHERE v = -0e0 ORDER BY id", "SELECT id FROM m WHERE v + 0 = -0e0 ORDER BY id"},
+	} {
+		t.Run(tc.indexed, func(t *testing.T) {
+			full := ids(t, tc.scan)
+			require.Equal(t, []int64{1, 2}, full, "the full scan finds both rows of the equality class")
+			assert.Equal(t, full, ids(t, tc.indexed))
+		})
+	}
 }
 
 // TestReadOnlyTable_EntityWithoutIndexServiceKeepsTheFilter pins the case

@@ -18,6 +18,7 @@ package provider
 
 import (
 	sqle "github.com/dolthub/go-mysql-server/sql"
+	"github.com/dolthub/go-mysql-server/sql/types"
 )
 
 // readOnlyTable wraps a sql.Table so that only the base read-oriented
@@ -68,6 +69,15 @@ func (t *readOnlyTable) GetIndexes(ctx *sqle.Context) ([]sqle.Index, error) {
 // IndexedAccess asks the wrapped table for an indexed access serving lookup
 // and returns it wrapped read-only, so a primary-key or secondary-index
 // WHERE through the read-only surface scans the index the analyzer chose.
+// An index with a column whose SQL equality spans several physical keys is
+// not probed: the lookup is answered by a scan of every partition, which the
+// WHERE filter kept above it (PreciseMatch) narrows. A DOUBLE is one such
+// column: the key codec orders floats by their bits, so -0 and 0, equal in
+// SQL, have distinct keys, and a probe for 0 would miss a stored -0; a
+// string under a case- or accent-insensitive collation is another. Only a
+// lookup on integer and binary columns, whose equal values share one key, is
+// handed to the wrapped table.
+//
 // It returns nil only when the wrapped table does (it is not
 // index-addressable, or it cannot serve the lookup), as the wrapped table
 // itself would.
@@ -75,6 +85,9 @@ func (t *readOnlyTable) IndexedAccess(ctx *sqle.Context, lookup sqle.IndexLookup
 	ia, ok := t.Table.(sqle.IndexAddressable)
 	if !ok {
 		return nil
+	}
+	if !physicalKeysMatchEquality(ctx, lookup.Index) {
+		return &readOnlyScanIndexedTable{Table: t.Table}
 	}
 	return newReadOnlyIndexedTable(ia.IndexedAccess(ctx, lookup))
 }
@@ -108,6 +121,43 @@ func newReadOnlyIndexedTable(t sqle.IndexedTable) sqle.IndexedTable {
 		return nil
 	}
 	return &readOnlyIndexedTable{IndexedTable: t}
+}
+
+// physicalKeysMatchEquality reports whether every column of idx has exactly
+// one physical key per SQL equality class, so an index probe returns every
+// row a scan with the same WHERE would: integer and binary columns. A nil
+// index, or one that names no column types, is not trusted.
+func physicalKeysMatchEquality(ctx *sqle.Context, idx sqle.Index) bool {
+	if idx == nil {
+		return false
+	}
+	cols := idx.ColumnExpressionTypes(ctx)
+	if len(cols) == 0 {
+		return false
+	}
+	for _, col := range cols {
+		if col.Type == nil || !(types.IsInteger(col.Type) || types.IsBinaryType(col.Type)) {
+			return false
+		}
+	}
+	return true
+}
+
+// readOnlyScanIndexedTable answers an index lookup readOnlyTable will not
+// hand to the wrapped table (see physicalKeysMatchEquality) with every
+// partition of the table: the analyzer's WHERE filter, kept above every
+// indexed access through the read-only surface, selects the rows. Its
+// embedded field is the sql.Table interface, so like readOnlyTable it
+// promotes no write or DDL capability.
+type readOnlyScanIndexedTable struct {
+	sqle.Table
+}
+
+var _ sqle.IndexedTable = (*readOnlyScanIndexedTable)(nil)
+
+// LookupPartitions returns every partition of the table, whatever the lookup.
+func (t *readOnlyScanIndexedTable) LookupPartitions(ctx *sqle.Context, _ sqle.IndexLookup) (sqle.PartitionIter, error) {
+	return t.Table.Partitions(ctx)
 }
 
 // newReadOnlyTable wraps t so that write-capability interfaces implemented
