@@ -155,9 +155,15 @@ func watchDatabaseCatalog(ctx context.Context, work *nodeWork, ws prefixWatcher,
 	if !work.start(func(context.Context) {
 		defer cancel()
 		defer stopWithNode()
+		stops := make([]func(), 0, len(sources))
+		defer func() {
+			for i := len(stops) - 1; i >= 0; i-- {
+				stops[i]()
+			}
+		}()
 		for _, source := range sources {
 			if stop := source(poke); stop != nil {
-				defer stop()
+				stops = append(stops, stop)
 			}
 		}
 		superviseCatalogWatch(ctx, ws, f, w, resync, logger)
