@@ -5788,7 +5788,7 @@ jobs:
           if [ -s "$RUNNER_TEMP/soak-project" ]; then read -r p < "$RUNNER_TEMP/soak-project"; fi
           make docker-down-it IT_PROJECT="$p"
           rm -f "$RUNNER_TEMP/soak-project"
-          scripts/ci-sweep-volumes.sh --own
+          make docker-sweep-it IT_PROJECT="$IT_PROJECT"
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
