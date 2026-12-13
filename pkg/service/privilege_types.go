@@ -477,11 +477,6 @@ type GrantPrivilegesRequest struct {
 	// nothing, once another mutation has moved it. Nil commits at whatever
 	// generation is current. It is never serialized.
 	AtGeneration *uint64 `json:"-"`
-	// AlsoGrantees names further grantees the same grants apply to. Their
-	// records and epochs commit in the same compare-and-swap as Grantee's,
-	// with one advance of the catalog generation, so a statement naming
-	// several accounts changes all of them or none. It is never serialized.
-	AlsoGrantees []string `json:"-"`
 }
 
 // RevokePrivilegesRequest removes privileges from a grantee's record. It
@@ -498,11 +493,6 @@ type RevokePrivilegesRequest struct {
 	// nothing, once another mutation has moved it. Nil commits at whatever
 	// generation is current. It is never serialized.
 	AtGeneration *uint64 `json:"-"`
-	// AlsoGrantees names further grantees the same revokes apply to. Their
-	// records and epochs commit in the same compare-and-swap as Grantee's,
-	// with one advance of the catalog generation, so a statement naming
-	// several accounts changes all of them or none. It is never serialized.
-	AlsoGrantees []string `json:"-"`
 }
 
 // ResolvePrivilegesRequest asks for the authorization state of one
