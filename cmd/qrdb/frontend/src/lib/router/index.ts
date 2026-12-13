@@ -8,6 +8,8 @@ export {
   initialRoute,
   openSheet,
   routeOf,
+  routerFilter,
   routerStore,
+  setFilter,
   startRouter,
 } from "./router.svelte.ts";

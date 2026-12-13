@@ -22,7 +22,12 @@ import type { AdminView, DbTool } from "../../stores/navigation.svelte.ts";
 
 /** A parsed route: the page, plus the sheet open over it ("" for none). */
 export type Route = (
-  | { readonly kind: "admin"; readonly view: AdminView }
+  | {
+      readonly kind: "admin";
+      readonly view: AdminView;
+      /** The page's list filter (?filter=<value>, "" or absent when none). */
+      readonly filter?: string;
+    }
   | {
       readonly kind: "database";
       readonly db: string;
@@ -90,7 +95,9 @@ export function parseRoute(hash: string): Route | null {
   if (raw === "") return null;
   const q = raw.indexOf("?");
   const path = q < 0 ? raw : raw.slice(0, q);
-  const sheet = q < 0 ? "" : (new URLSearchParams(raw.slice(q + 1)).get("sheet") ?? "");
+  const params = new URLSearchParams(q < 0 ? "" : raw.slice(q + 1));
+  const sheet = params.get("sheet") ?? "";
+  const filter = params.get("filter") ?? "";
   const parts = path
     .split("/")
     .filter((p) => p !== "")
@@ -115,7 +122,8 @@ export function parseRoute(hash: string): Route | null {
   if (tenant !== "") return null;
 
   const view = VIEW_BY_PATH.get("/" + parts.join("/"));
-  return view === undefined ? null : { kind: "admin", view, sheet };
+  if (view === undefined) return null;
+  return filter !== "" ? { kind: "admin", view, filter, sheet } : { kind: "admin", view, sheet };
 }
 
 /** Formats a route as a location hash, the inverse of parseRoute. */
@@ -135,6 +143,9 @@ export function formatRoute(route: Route): string {
       break;
     }
   }
-  const sheet = route.sheet !== "" ? `?sheet=${encodeURIComponent(route.sheet)}` : "";
-  return `#${path}${sheet}`;
+  const query: string[] = [];
+  const filter = route.kind === "admin" ? (route.filter ?? "") : "";
+  if (filter !== "") query.push(`filter=${encodeURIComponent(filter)}`);
+  if (route.sheet !== "") query.push(`sheet=${encodeURIComponent(route.sheet)}`);
+  return `#${path}${query.length > 0 ? `?${query.join("&")}` : ""}`;
 }

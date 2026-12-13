@@ -12,7 +12,7 @@
   import { Button, Skeleton } from "../../components/ui/index.ts";
   import { connManagerStore } from "$stores/connection-manager.svelte.ts";
   import { navigateToAdmin } from "$stores/navigation.svelte.ts";
-  import { openSheet } from "../../lib/router/index.ts";
+  import { openSheet, setFilter } from "../../lib/router/index.ts";
   import NeedsAction from "./NeedsAction.svelte";
   import SystemSummary from "./SystemSummary.svelte";
   import { actionItems, loadHome, type ActionItem, type HomeData } from "./homeData.ts";
@@ -52,6 +52,7 @@
   }
 
   function open(item: ActionItem): void {
+    setFilter(item.view, item.filter ?? "");
     navigateToAdmin(connManagerStore.activeProfileId, item.view);
     if (item.sheet !== undefined) openSheet(item.sheet);
   }
