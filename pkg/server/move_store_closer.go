@@ -30,12 +30,17 @@ type MoveShardLifecycle interface {
 
 // MoveShardRoots is implemented by a MoveShardLifecycle whose shards record
 // the data directory they started under (the raft factory: go-quicraft pins
-// it in each replica's bootstrap record). A move names the roots it copied
-// the tenant's tree between before it reopens the tenant's shards, and clears
-// them once the reopen is done.
+// it in each replica's bootstrap record). A move's reopen names the roots it
+// copied the tenant's tree between around each start it makes of one of the
+// tenant's shards, and clears them as soon as that start returns.
 type MoveShardRoots interface {
-	SetTenantRootMove(tenantID, fromRoot, toRoot string) error
-	ClearTenantRootMove(tenantID string)
+	SetShardRootMove(tenantID, db, fromRoot, toRoot string) error
+	ClearShardRootMove(tenantID, db string)
+}
+
+// moveRoots is the pair of pool roots a move copied a tenant's tree between.
+type moveRoots struct {
+	from, to string
 }
 
 // MoveBarriers is the part of seal.BarrierRegistry a MoveStoreCloser
@@ -150,6 +155,12 @@ type MoveStoreCloser struct {
 	barrierOpen map[string]bool
 	// pending names each tenant whose reopen failed; RetryReopen finishes it.
 	pending map[string]bool
+	// rootMoves names, per tenant, the roots a settle or copied abort moved
+	// its tree between (ExpectTenantRootMove), for the reopen and its
+	// retries; the reopen hands them to the shard lifecycle only around its
+	// own shard starts. A close of the tenant or a finished reopen forgets
+	// them.
+	rootMoves map[string]moveRoots
 
 	// holdMu guards held apart from mu: the placement reconciler reads the
 	// hold while CloseTenantStores holds mu across its shard closes.
@@ -225,19 +236,49 @@ func (c *MoveStoreCloser) RelocateTenantDataDirs(ctx context.Context, tenantID, 
 }
 
 // ExpectTenantRootMove names the roots a move copied tenantID's tree between
-// before a settle or abort reopens its stores under toRoot, so a reopened
-// shard's records follow its files. It holds until that reopen is done,
-// across the retries RetryReopen makes. A shard lifecycle that records no
-// data directory ignores it.
+// before a settle or abort reopens its stores under toRoot, so a shard the
+// reopen starts has its records follow its files. It holds for that reopen
+// and the retries RetryReopen makes of it, and the reopen hands it to the
+// shard lifecycle only around each shard start it makes itself: a start by
+// anything else is never affected. A shard lifecycle that records no data
+// directory ignores it.
 func (c *MoveStoreCloser) ExpectTenantRootMove(_ context.Context, tenantID, fromRoot, toRoot string) error {
-	roots, ok := c.shards.(MoveShardRoots)
-	if !ok || roots == nil {
+	if _, ok := c.shards.(MoveShardRoots); !ok {
 		return nil
 	}
-	if err := roots.SetTenantRootMove(tenantID, fromRoot, toRoot); err != nil {
-		return fmt.Errorf("move: name the roots of tenant %s's shards: %w", tenantID, err)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rootMoves == nil {
+		c.rootMoves = map[string]moveRoots{}
 	}
+	c.rootMoves[tenantID] = moveRoots{from: fromRoot, to: toRoot}
 	return nil
+}
+
+// forgetRootMove drops the roots ExpectTenantRootMove named for tenantID.
+func (c *MoveStoreCloser) forgetRootMove(tenantID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.rootMoves, tenantID)
+}
+
+// attachShard starts tenantID's database db for a reopen. When the move
+// named the roots it copied the tenant's tree between, the shard lifecycle
+// is told them for this start alone: they are cleared as soon as it returns,
+// started or not.
+func (c *MoveStoreCloser) attachShard(ctx context.Context, tenantID, db string) error {
+	c.mu.Lock()
+	mv, moved := c.rootMoves[tenantID]
+	c.mu.Unlock()
+	roots, ok := c.shards.(MoveShardRoots)
+	if !moved || !ok {
+		return c.shards.Attach(ctx, tenantID, db)
+	}
+	if err := roots.SetShardRootMove(tenantID, db, mv.from, mv.to); err != nil {
+		return fmt.Errorf("move: name the roots of tenant %s's shard %s: %w", tenantID, db, err)
+	}
+	defer roots.ClearShardRootMove(tenantID, db)
+	return c.shards.Attach(ctx, tenantID, db)
 }
 
 // NewMoveStoreCloser returns the closer over shards and barriers. shards
@@ -269,6 +310,9 @@ func NewMoveStoreCloser(shards MoveShardLifecycle, barriers MoveBarriers, caught
 // lookup error fails the close.
 func (c *MoveStoreCloser) CloseTenantStores(ctx context.Context, tenantID string) (err error) {
 	c.hold(tenantID)
+	// A close starts a move afresh: roots an earlier move named and never
+	// reopened under (a dropped step) are not this move's.
+	c.forgetRootMove(tenantID)
 	hostClosed := false
 	defer func() {
 		if err != nil {
@@ -495,7 +539,7 @@ func (c *MoveStoreCloser) reopen(ctx context.Context, tenantID string) error {
 		if started[db] {
 			continue
 		}
-		if err := c.shards.Attach(ctx, tenantID, db); err != nil {
+		if err := c.attachShard(ctx, tenantID, db); err != nil {
 			if c.shardStarted(tenantID, db) {
 				// The shard reconciler started it meanwhile.
 				continue
@@ -528,11 +572,9 @@ func (c *MoveStoreCloser) shardStarted(tenantID, db string) bool {
 
 // finishReopen forgets tenantID's close once its stores serve again.
 func (c *MoveStoreCloser) finishReopen(tenantID string) {
-	if roots, ok := c.shards.(MoveShardRoots); ok && roots != nil {
-		roots.ClearTenantRootMove(tenantID)
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.rootMoves, tenantID)
 	delete(c.closed, tenantID)
 	delete(c.closedHost, tenantID)
 	delete(c.barrierOpen, tenantID)

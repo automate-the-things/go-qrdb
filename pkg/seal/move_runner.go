@@ -183,9 +183,6 @@ func (m *MoveStepRunner) SettleMoveStep(ctx context.Context, step volume.MoveSte
 	}
 }
 
-// relocateDataDirs rewrites the tenant's recorded database directories onto
-// the root its stores now open from: the destination, or the source when
-// back is true.
 // expectRootMove names to the stores the roots the copy moved the tenant's
 // tree between, before they reopen it: from the source to the destination,
 // or back when back is true.
@@ -204,6 +201,9 @@ func (m *MoveStepRunner) expectRootMove(ctx context.Context, step volume.MoveSte
 	return mover.ExpectTenantRootMove(ctx, step.TenantID, src, dst)
 }
 
+// relocateDataDirs rewrites the tenant's recorded database directories onto
+// the root its stores now open from: the destination, or the source when
+// back is true.
 func (m *MoveStepRunner) relocateDataDirs(ctx context.Context, step volume.MoveStep, back bool) error {
 	rel, ok := m.stores.(TenantDataDirRelocator)
 	if !ok {

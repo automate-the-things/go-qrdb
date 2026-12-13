@@ -59,36 +59,136 @@ func TestMoveStoreCloser_ReopenFollowsRootMove(t *testing.T) {
 			}
 			dirOf := func(root string) string { return filepath.Join(root, "databases", "app") }
 
-			closer := &MoveStoreCloser{shards: f}
+			// The move closed the tenant's stores (its barrier stays open in
+			// this test) and its settle reopens them under the destination.
+			newCloser := func() *MoveStoreCloser {
+				return &MoveStoreCloser{shards: f,
+					closed:      map[string][]string{tc.tenant: {"app"}},
+					barrierOpen: map[string]bool{tc.tenant: true}}
+			}
+			closer := newCloser()
 			if err := closer.ExpectTenantRootMove(ctx, tc.tenant, rootA, rootB); err != nil {
 				t.Fatalf("ExpectTenantRootMove: %v", err)
 			}
+			noFactoryMove := func(when string) {
+				t.Helper()
+				f.mu.Lock()
+				n := len(f.rootMoves)
+				f.mu.Unlock()
+				if n != 0 {
+					t.Fatalf("%s: the factory still holds %d shard root moves", when, n)
+				}
+			}
+			recordDir := func() string {
+				t.Helper()
+				rec, found, err := mux.GetBootstrap(tc.shardID, sharedHostReplicaID)
+				if err != nil || !found {
+					t.Fatalf("GetBootstrap = %v, found %v; want the record", err, found)
+				}
+				return rec.DataDir
+			}
 
-			// A root the move did not name keeps go-quicraft's refusal.
+			// A root the move did not name keeps go-quicraft's refusal, the
+			// reopen stays pending, and nothing of the move stays with the
+			// factory or in the record.
 			src.add(tc.tenant, "app", tc.shardID, rootC)
-			if err := f.Attach(ctx, tc.tenant, "app"); !errors.Is(err, quicraft.ErrInvalidOperation) {
-				t.Fatalf("start under an unrelated root = %v; want quicraft.ErrInvalidOperation", err)
+			if err := closer.OpenTenantStores(ctx, tc.tenant); !errors.Is(err, quicraft.ErrInvalidOperation) {
+				t.Fatalf("reopen under an unrelated root = %v; want quicraft.ErrInvalidOperation", err)
+			}
+			noFactoryMove("after the refused reopen")
+			// (A dedicated WAL is detached again with the refused start, so
+			// only the shared WAL's record is readable here.)
+			if !tc.dedicated {
+				if got := recordDir(); got != dirOf(rootA) {
+					t.Fatalf("bootstrap record DataDir after the refused reopen = %q; want %q", got, dirOf(rootA))
+				}
 			}
 
-			// The destination the move named starts, and its record names it.
+			// A start outside the move's reopen gets no override, even under
+			// the destination the move named.
 			src.add(tc.tenant, "app", tc.shardID, rootB)
-			if err := f.Attach(ctx, tc.tenant, "app"); err != nil {
-				t.Fatalf("start under the move's destination: %v", err)
+			if err := f.Attach(ctx, tc.tenant, "app"); !errors.Is(err, quicraft.ErrInvalidOperation) {
+				t.Fatalf("start outside the reopen = %v; want quicraft.ErrInvalidOperation", err)
 			}
-			rec, found, err := mux.GetBootstrap(tc.shardID, sharedHostReplicaID)
-			if err != nil || !found {
-				t.Fatalf("GetBootstrap = %v, found %v; want the record", err, found)
+
+			// The reopen's retry under the destination starts the shard, and
+			// its record names the destination.
+			if err := closer.RetryReopen(ctx, tc.tenant); err != nil {
+				t.Fatalf("reopen under the move's destination: %v", err)
 			}
-			if rec.DataDir != dirOf(rootB) {
-				t.Fatalf("bootstrap record DataDir = %q; want %q", rec.DataDir, dirOf(rootB))
+			if got := recordDir(); got != dirOf(rootB) {
+				t.Fatalf("bootstrap record DataDir = %q; want %q", got, dirOf(rootB))
 			}
-			closer.finishReopen(tc.tenant)
-			f.mu.Lock()
-			_, pending := f.rootMoves[tc.tenant]
-			f.mu.Unlock()
-			if pending {
+			noFactoryMove("after the reopen")
+			closer.mu.Lock()
+			_, kept := closer.rootMoves[tc.tenant]
+			closer.mu.Unlock()
+			if kept {
 				t.Fatal("the move's roots outlive the finished reopen")
 			}
+
 		})
+	}
+}
+
+// TestFollowRootMove_RestoreUndoesTheRewrite: the record a move rewrote for
+// a start goes back to the directory it named when that start fails, so a
+// failed start leaves go-quicraft's DataDir check as it found it.
+func TestFollowRootMove_RestoreUndoesTheRewrite(t *testing.T) {
+	host, mux := newSharedTestHostWithMux(t)
+	reg := newVolumePooledRegistry(t)
+	src := newFakeRaftInfoSource()
+	f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+		volTestLogger(), WithMultiplexLogDB(mux))
+	t.Cleanup(func() { _ = f.CloseAll() })
+	ctx := context.Background()
+	const tenant, shardID = "mvr", uint64(2402)
+
+	rootA, _ := registerVolumeTenant(t, reg, tenant)
+	src.add(tenant, "app", shardID, rootA)
+	if err := f.Attach(ctx, tenant, "app"); err != nil {
+		t.Fatalf("start under the source root: %v", err)
+	}
+	if err := f.Close(tenant, "app"); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	rootB := filepath.Join(t.TempDir(), "b", tenant)
+	dirA := filepath.Join(rootA, "databases", "app")
+	dirB := filepath.Join(rootB, "databases", "app")
+
+	// Another shard of the tenant is not covered by the move.
+	if err := f.SetShardRootMove(tenant, "other", rootA, rootB); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	restore, err := f.followRootMoveLocked(tenant, "app", shardID, sharedHostReplicaID, dirB)
+	f.mu.Unlock()
+	if err != nil {
+		t.Fatalf("followRootMoveLocked for an uncovered shard: %v", err)
+	}
+	if rec, _, _ := mux.GetBootstrap(shardID, sharedHostReplicaID); rec.DataDir != dirA {
+		t.Fatalf("an uncovered shard's record = %q; want %q", rec.DataDir, dirA)
+	}
+	if err := restore(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.SetShardRootMove(tenant, "app", rootA, rootB); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	restore, err = f.followRootMoveLocked(tenant, "app", shardID, sharedHostReplicaID, dirB)
+	f.mu.Unlock()
+	if err != nil {
+		t.Fatalf("followRootMoveLocked: %v", err)
+	}
+	if rec, _, _ := mux.GetBootstrap(shardID, sharedHostReplicaID); rec.DataDir != dirB {
+		t.Fatalf("rewritten record = %q; want %q", rec.DataDir, dirB)
+	}
+	if err := restore(); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if rec, _, _ := mux.GetBootstrap(shardID, sharedHostReplicaID); rec.DataDir != dirA {
+		t.Fatalf("restored record = %q; want %q", rec.DataDir, dirA)
 	}
 }
