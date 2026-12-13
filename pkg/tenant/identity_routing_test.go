@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -35,6 +36,11 @@ func (faultingResolver) Resolve(context.Context, string) (kvstore.KVStore, error
 	return nil, errResolveFault
 }
 
+// InHome homes no tenant, which makes the resolver a HomeLocator: an index
+// over a resolver that is not one refuses every claim but the system tenant's
+// before it resolves anything (ErrIdentityIndexNoHomeLocator).
+func (faultingResolver) InHome(context.Context, string) (bool, error) { return false, nil }
+
 // plainKVStore hides every capability of the store it wraps but KVStore
 // itself, so the index sees a store without compare-and-set.
 type plainKVStore struct {
@@ -44,7 +50,7 @@ type plainKVStore struct {
 func newAtomicIdentityIndex(t *testing.T) IdentityIndex {
 	t.Helper()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}

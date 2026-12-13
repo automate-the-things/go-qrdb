@@ -98,6 +98,13 @@ var ErrEmptyClaimToken = errors.New("tenant: empty claim token")
 // of #41), so a store reaching this is a wiring mistake, not a deployment.
 var ErrIdentityStoreNotAtomic = errors.New("tenant: identity index store cannot claim atomically")
 
+// ErrIdentityIndexNoHomeLocator is returned when a resolver-backed index whose
+// resolver is not a HomeLocator is asked to claim an id for any tenant but the
+// system tenant. Such an index cannot write the per-tenant entry the tenant's
+// teardown removes the claim by, and a claim with no entry would outlive the
+// tenant, so it fails closed instead (go-qrdb#1787).
+var ErrIdentityIndexNoHomeLocator = errors.New("tenant: identity index resolver is not a HomeLocator; cannot claim for a deletable tenant")
+
 // IdentityIndex maps a globally unique identity id to the tenant whose
 // store physically holds that record.
 //
@@ -338,15 +345,17 @@ type kvIdentityIndex struct {
 	// torn down, or an undone create. Record refuses a claim for such a
 	// tenant (go-qrdb#1786). See Record for why the check follows the write.
 	live tombstoneLookup
-	// noTenantEntries is set on a resolver-backed index whose resolver is
-	// not a HomeLocator. Such an index cannot tell a tenant homed in the
-	// shared store from one routed to a store of its own, so it writes no
-	// per-tenant entry at all: an entry naming a tenant whose records live
-	// elsewhere would put that tenant into the shared store, which is what
-	// routing it to its own store keeps out (go-qrdb#1787). The resolver
-	// NewStoreResolver returns is a HomeLocator, so production teardown
-	// always has entries to remove claims by.
-	noTenantEntries bool
+	// noHomeLocator is set on a resolver-backed index whose resolver is not
+	// a HomeLocator. Such an index cannot tell a tenant homed in the shared
+	// store from one routed to a store of its own, so it cannot write the
+	// per-tenant entry a deletable tenant's claim needs: an entry naming a
+	// tenant whose records live elsewhere would put that tenant into the
+	// shared store, which is what routing it to its own store keeps out
+	// (go-qrdb#1787). A claim without its entry would survive the tenant's
+	// teardown, so Record and PrepareClaim refuse every tenant but the system
+	// tenant with ErrIdentityIndexNoHomeLocator instead. The resolver
+	// NewStoreResolver returns is a HomeLocator, so production never refuses.
+	noHomeLocator bool
 	// afterClaim is a test seam: it runs between Record's claim write and its
 	// liveness check, so a test can land a DeleteTenant in that window.
 	afterClaim func()
@@ -396,7 +405,7 @@ func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 		},
 		home:            home,
 		live:            live,
-		noTenantEntries: home == nil,
+		noHomeLocator: home == nil,
 	}, nil
 }
 
@@ -439,48 +448,22 @@ func takesTenantEntry(tenantID string) bool {
 	return !tenantid.IsSystem(tenantID)
 }
 
-// errTenantEntryContended reports that putTenantEntry lost every attempt to
-// a concurrent writer of the same entry.
-var errTenantEntryContended = errors.New("tenant: per-tenant identity entry contended")
-
-// putTenantEntry sets entry to token with the store's conditional writes
-// only: PutIfAbsent when the entry is absent, else CompareAndSwap over the
-// value just read (an orphan a stopped create left). Like the claim, the
-// entry is never written by an unconditional Put, so every write of it is
-// decided against replicated state.
-func putTenantEntry(ctx context.Context, store kvstore.AtomicKVStore, entry, token string) error {
-	for attempt := 0; attempt < 3; attempt++ {
-		stored, err := store.PutIfAbsent(ctx, entry, []byte(token))
-		if err != nil {
-			return err
-		}
-		if stored {
-			return nil
-		}
-		current, gerr := store.Get(ctx, entry)
-		if gerr != nil {
-			return gerr
-		}
-		if len(current) == 0 {
-			continue // released between the two calls; claim it afresh
-		}
-		swapped, serr := store.CompareAndSwap(ctx, entry, current, []byte(token))
-		if serr != nil {
-			return serr
-		}
-		if swapped {
-			return nil
-		}
+// reportsGuardedBatch reports whether store's PutAllIfAllUnchanged is
+// atomic. A store that reports is believed (a wrapper over a store with no
+// batch answers false); one that does not report is trusted on its type, as
+// every MultiGuardedBatchKVStore in this repository applies the batch in one
+// proposal.
+func reportsGuardedBatch(store kvstore.KVStore) bool {
+	if _, ok := store.(kvstore.GuardedBatchReporter); ok {
+		return kvstore.HasGuardedBatch(store)
 	}
-	return errTenantEntryContended
+	return true
 }
 
-// writesTenantEntry reports whether this index writes a per-tenant entry
-// for a claim of tenantID: takesTenantEntry, and the index knows the
-// tenant's records live in the store the claim is written to (see
-// noTenantEntries).
-func (i *kvIdentityIndex) writesTenantEntry(tenantID string) bool {
-	return !i.noTenantEntries && takesTenantEntry(tenantID)
+// refusesTenant reports whether this index refuses a claim of tenantID
+// because it cannot write the claim's per-tenant entry (see noHomeLocator).
+func (i *kvIdentityIndex) refusesTenant(tenantID string) bool {
+	return i.noHomeLocator && takesTenantEntry(tenantID)
 }
 
 // Record implements IdentityIndex.
@@ -525,12 +508,19 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 			return "", nil
 		}
 	}
+	if i.refusesTenant(tenantID) {
+		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityIndexNoHomeLocator}
+	}
 	store, err := i.store(ctx)
 	if err != nil {
 		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: err}
 	}
 	atomicStore, ok := store.(kvstore.AtomicKVStore)
 	if !ok {
+		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
+	}
+	batch, ok := store.(kvstore.MultiGuardedBatchKVStore)
+	if !ok || !reportsGuardedBatch(store) {
 		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityStoreNotAtomic}
 	}
 
@@ -540,32 +530,33 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	}
 	key := identityIndexKey(kind, id)
 
-	// A deletable tenant's per-tenant entry is written BEFORE its claim, so
-	// no claim of such a tenant ever exists without one, and a teardown that
-	// lists the tenant's entries finds every claim it holds (go-qrdb#1787).
-	// A create that stops between the two leaves an entry with no claim. That
-	// is harmless: the next Record of the id overwrites it, and the tenant's
-	// teardown removes it. A refused claim leaves the entry too: a concurrent
-	// create of the same id in the same tenant may hold the claim it names,
-	// so it is not this call's to remove.
+	// The claim and a deletable tenant's per-tenant entry are written in ONE
+	// guarded batch, on the claim key being absent (go-qrdb#1787): either both
+	// land or neither does. No claim of such a tenant ever exists without its
+	// entry, so a teardown that lists the tenant's entries finds every claim
+	// it holds; and a refused claim writes nothing, so it can never overwrite
+	// the entry of a concurrent create that holds the claim. An entry already
+	// stored at the key with no claim (one a stopped teardown or release left)
+	// is overwritten, which is right: the claim this batch takes is the only
+	// one the entry can name.
+	writes := []kvstore.KV{{Key: key, Value: []byte(token)}}
 	entry := ""
-	if i.writesTenantEntry(tenantID) {
+	if takesTenantEntry(tenantID) {
 		entry = identityTenantEntryKey(tenantID, kind, id)
-		if perr := putTenantEntry(ctx, atomicStore, entry, token); perr != nil {
-			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
-		}
+		writes = append(writes, kvstore.KV{Key: entry, Value: []byte(token)})
 	}
+	guards := []kvstore.Guard{{Key: key}}
 
 	// Two attempts, not a loop: a refused claim whose holder has since been
 	// released (a concurrent delete) is retried once, rather than reported as
 	// a conflict with nobody. A second refusal with no holder is contention,
 	// and reporting that is more honest than spinning.
 	for attempt := 0; attempt < 2; attempt++ {
-		stored, perr := atomicStore.PutIfAbsent(ctx, key, []byte(token))
+		applied, perr := batch.PutAllIfAllUnchanged(ctx, guards, writes)
 		if perr != nil {
 			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 		}
-		if stored {
+		if applied {
 			if lerr := i.refuseIfNotLive(ctx, atomicStore, key, entry, token, tenantID); lerr != nil {
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: lerr}
 			}
@@ -586,12 +577,12 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 // refuseIfNotLive is Record's liveness check (go-qrdb#1786). It runs AFTER the
 // claim is written, and that order is what makes it atomic against a
 // teardown. DeleteTenant writes the tombstone first and sweeps the tenant's
-// claims afterwards (RemoveTenantClaims); Record writes its per-tenant entry
-// and its claim first and reads the tombstone afterwards. Both go through one linearizable store
+// claims afterwards (RemoveTenantClaims); Record writes its claim and per-tenant
+// entry in one batch first and reads the tombstone afterwards. Both go through one linearizable store
 // order, so either the tombstone read here sees the teardown's tombstone, and
 // the claim is taken back with CompareAndDelete and the create refused, or the
-// read ran before the tombstone was written, so the claim was written before
-// it too, after its entry, and the removal, which lists the tenant's entries
+// read ran before the tombstone was written, so the claim and its entry were
+// written before it too, and the removal, which lists the tenant's entries
 // after the tombstone, finds and removes it.
 // A plain check-then-write leaves the window in between: a tombstone and a
 // sweep both landing after the check and before the write.
@@ -678,9 +669,10 @@ func (i *kvIdentityIndex) Forget(ctx context.Context, kind IdentityKind, id, tok
 	}
 
 	// Then the claim's per-tenant entry, guarded on the same token: a later
-	// Record of the id in the same tenant writes its own token there before
-	// it claims, and that entry is not ours. A stop between the two deletes
-	// leaves an entry with no claim, which is harmless (see Record).
+	// Record of the id in the same tenant writes its own token there with its
+	// claim, and that entry is not ours. A stop between the two deletes leaves
+	// an entry with no claim, which is harmless: the next Record of the id
+	// overwrites it, and the tenant's teardown removes it.
 	if holder := tenantFromClaimToken(token); takesTenantEntry(holder) {
 		entry := identityTenantEntryKey(holder, kind, id)
 		if _, err := atomicStore.CompareAndDelete(ctx, entry, []byte(token)); err != nil {
@@ -734,12 +726,15 @@ func (i *kvIdentityIndex) PrepareClaim(kind IdentityKind, id, tenantID string) (
 	if tenantid.IsSystem(tenantID) {
 		tenantID = tenantid.System
 	}
+	if i.refusesTenant(tenantID) {
+		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: ErrIdentityIndexNoHomeLocator}
+	}
 	token, err := newClaimToken(tenantID)
 	if err != nil {
 		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: err}
 	}
 	writes := []kvstore.KV{{Key: identityIndexKey(kind, id), Value: []byte(token)}}
-	if i.writesTenantEntry(tenantID) {
+	if takesTenantEntry(tenantID) {
 		writes = append(writes, kvstore.KV{Key: identityTenantEntryKey(tenantID, kind, id), Value: []byte(token)})
 	}
 	return writes, token, nil

@@ -18,13 +18,13 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // newMemoryIdentityIndex is the real index over an in-process store.
 func newMemoryIdentityIndex(t *testing.T) IdentityIndex {
 	t.Helper()
-	index, err := NewIdentityIndex(kvstore.NewMemoryKVStore())
+	index, err := NewIdentityIndex(kvstoretest.NewGuardedMemoryStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 )
 
 // gatedReleaser holds DeleteTenant between its fence (the tombstone) and its
@@ -34,7 +34,7 @@ type liveRecordFixture struct {
 
 func newLiveRecordFixture(t *testing.T, ctx context.Context, svc identityTeardownService) *liveRecordFixture {
 	t.Helper()
-	resolver, err := NewStoreResolver(kvstore.NewMemoryKVStore(), nil, svc)
+	resolver, err := NewStoreResolver(kvstoretest.NewGuardedMemoryStore(), nil, svc)
 	if err != nil {
 		t.Fatalf("NewStoreResolver: %v", err)
 	}
@@ -61,12 +61,32 @@ func newLiveRecordFixture(t *testing.T, ctx context.Context, svc identityTeardow
 
 func (f *liveRecordFixture) assertNoClaim(t *testing.T, ctx context.Context, kind IdentityKind, id string) {
 	t.Helper()
-	claim, held, err := f.index.Lookup(ctx, kind, id)
+	assertNoClaimOrEntry(t, ctx, f.index, kind, id, "acme")
+}
+
+// assertNoClaimOrEntry fails when the index holds a claim on id, or when the
+// per-tenant entry of tenantID's claim on it is still stored: a refused Record
+// must take back both, since a teardown that listed the tenant's entries
+// before the entry was written cannot remove it (go-qrdb#1787).
+func assertNoClaimOrEntry(t *testing.T, ctx context.Context, index *kvIdentityIndex, kind IdentityKind, id, tenantID string) {
+	t.Helper()
+	claim, held, err := index.Lookup(ctx, kind, id)
 	if err != nil {
 		t.Fatalf("Lookup: %v", err)
 	}
 	if held {
 		t.Fatalf("a claim for the deleted tenant survived: %+v", claim)
+	}
+	store, err := index.store(ctx)
+	if err != nil {
+		t.Fatalf("index store: %v", err)
+	}
+	entry, err := store.Get(ctx, identityTenantEntryKey(tenantID, kind, id))
+	if err != nil {
+		t.Fatalf("Get entry: %v", err)
+	}
+	if len(entry) != 0 {
+		t.Fatalf("the per-tenant entry of a refused claim survived: %q", entry)
 	}
 }
 
@@ -159,7 +179,7 @@ func (liveFault) deletedAt(context.Context, string) (time.Time, bool, error) {
 
 func TestRecord_LivenessReadFailureFailsClosed(t *testing.T) {
 	ctx := context.Background()
-	idx, err := NewIdentityIndex(kvstore.NewMemoryKVStore())
+	idx, err := NewIdentityIndex(kvstoretest.NewGuardedMemoryStore())
 	if err != nil {
 		t.Fatalf("NewIdentityIndex: %v", err)
 	}
@@ -168,9 +188,7 @@ func TestRecord_LivenessReadFailureFailsClosed(t *testing.T) {
 	if _, err := kv.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, errLiveFault) {
 		t.Fatalf("Record err = %v, want the tombstone read failure", err)
 	}
-	if _, held, _ := kv.Lookup(ctx, IdentityUser, "u-1"); held {
-		t.Fatalf("a claim survived a failed liveness check")
-	}
+	assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
 	// The system tenant is never deleted and takes no liveness read.
 	if _, err := kv.Record(ctx, IdentityUser, "u-2", ""); err != nil {
 		t.Fatalf("Record for the system tenant: %v", err)
