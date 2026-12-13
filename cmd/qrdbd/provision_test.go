@@ -279,7 +279,6 @@ func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
 	require.NoError(t, err)
 }
 
-
 // A databases[] entry enabling etcd on a non-raft backend is refused by
 // validateConfiguredDatabases, through the same database.RefuseEtcdWithoutRaft
 // Manager.create applies, so start.go refuses the list before

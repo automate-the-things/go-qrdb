@@ -1331,7 +1331,6 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 	return -1
 }
 
-
 // TestCIGateWebUITier runs ci-gate's real script on test-webui-e2e (#2054,
 // the Codex review of #2322): its skip passes only on a docs-only pull
 // request or one preflight's webui_e2e does not select; a REST-only pull
