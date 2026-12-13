@@ -285,7 +285,6 @@ func (w *watcher) deliver(resp WatchResponse) {
 	w.enqueue(resp)
 }
 
-
 // enqueue is deliver's channel send; deliverMu is held. An event response
 // that is queued raises lastQueued to its revision.
 func (w *watcher) enqueue(resp WatchResponse) {

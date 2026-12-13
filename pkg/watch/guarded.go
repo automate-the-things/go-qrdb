@@ -119,3 +119,9 @@ func (w *Guarded) Err() error {
 
 // RequestProgress forwards a progress request to the inner watcher.
 func (w *Guarded) RequestProgress() { RequestProgress(w.inner) }
+
+// CreatedRevision forwards to the watcher it wraps; 0 when that one cannot say.
+func (w *Guarded) CreatedRevision() int64 {
+	rev, _ := CreatedRevision(w.inner)
+	return rev
+}

@@ -83,7 +83,7 @@ func TestWatch_FragmentBoundsEncodedSize(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		srv.forwardEvents(stream, 1, w)
+		srv.forwardEvents(stream, 1, w, 0, func() {})
 	}()
 
 	var sent []*pb.WatchResponse

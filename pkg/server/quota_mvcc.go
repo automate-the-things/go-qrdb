@@ -154,7 +154,7 @@ func (s *quotaMVCCService) KeepsRevisionHistory() bool {
 	return !ok || r.KeepsRevisionHistory()
 }
 
-// HasLeader forwards to the wrapped view; a view that cannot say has one.
+// HasLeader forwards to the wrapped view; a view that cannot say has none.
 func (s *quotaMVCCService) HasLeader() bool {
 	return service.ReportsLeader(s.mvcc)
 }

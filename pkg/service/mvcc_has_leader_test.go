@@ -51,7 +51,30 @@ func TestMVCCKVService_HasLeader(t *testing.T) {
 			}
 		})
 	}
-	if !ReportsLeader(struct{}{}) {
-		t.Fatal("a service that cannot report must be taken to have a leader")
+}
+
+// TestReportsLeader_NeedsPositiveReport proves only a positive report counts:
+// a missing service, a nil service and one that cannot report all answer no
+// leader, alone and through a wrapper.
+func TestReportsLeader_NeedsPositiveReport(t *testing.T) {
+	var nilSvc *MVCCKVService
+	cases := []struct {
+		name string
+		svc  any
+	}{
+		{"nil", nil},
+		{"nil MVCC service", nilSvc},
+		{"cannot report", struct{}{}},
+		{"no host", &MVCCKVService{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if ReportsLeader(tc.svc) {
+				t.Fatal("ReportsLeader = true, want no leader")
+			}
+		})
+	}
+	if (&hardConfinedMVCC{}).HasLeader() {
+		t.Fatal("hardConfinedMVCC over no service: want no leader")
 	}
 }

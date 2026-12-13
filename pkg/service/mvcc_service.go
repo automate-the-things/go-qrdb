@@ -209,18 +209,22 @@ var _ LeaderReporter = (*MVCCKVService)(nil)
 
 // HasLeader reports whether the service's shard currently has a leader.
 func (s *MVCCKVService) HasLeader() bool {
-	if s.host == nil {
+	if s == nil || s.host == nil {
 		return false
 	}
 	_, ok, err := s.host.LeaderID(s.shardID)
 	return err == nil && ok
 }
 
-// ReportsLeader reports whether svc's Raft group has a leader. A service
-// that cannot say is taken to have one.
+// ReportsLeader reports whether svc's Raft group has a leader. Only a
+// positive report counts: a nil service, or one that cannot say, has no
+// leader to vouch for a require-leader stream.
 func ReportsLeader(svc any) bool {
+	if svc == nil {
+		return false
+	}
 	r, ok := svc.(LeaderReporter)
-	return !ok || r.HasLeader()
+	return ok && r.HasLeader()
 }
 
 // NewMVCCKVService creates a new MVCCKVServicer that operates on the specified

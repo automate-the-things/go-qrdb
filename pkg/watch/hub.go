@@ -112,7 +112,6 @@ func (h *Hub) SetHistory(r HistoryReplayer) {
 	h.history.Store(&historyBinding{r: r})
 }
 
-
 // AttachHistory attaches r as the hub's history and publishes rev, the
 // store's current revision, as the notified revision. It is called with no
 // batch being applied: at start-up and at the end of a snapshot recovery. A
@@ -566,7 +565,6 @@ func (w *watcher) RequestProgress() {
 	}
 	w.stagingMu.Unlock()
 }
-
 
 // WatchCount returns the number of active watchers.
 func (h *Hub) WatchCount() uint64 {

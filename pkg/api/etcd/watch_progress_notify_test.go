@@ -32,17 +32,13 @@ import (
 // progress_notify is asked for its progress every interval, and that the
 // asking stops with the stream.
 func TestWatch_ProgressNotifyRequestsProgress(t *testing.T) {
-	old := progressNotifyInterval
-	progressNotifyInterval = time.Millisecond
-	t.Cleanup(func() { progressNotifyInterval = old })
-
 	w := &progressWatcher{mockWatcher: newMockWatcher(1, 0)}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
 		return w, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(ctx)
 	stream.recvErr = io.EOF
 	stream.recvCh <- &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{
@@ -65,16 +61,19 @@ func TestWatch_ProgressNotifyRequestsProgress(t *testing.T) {
 	}
 }
 
-// TestWatch_CurrentRevisionReadFails proves a Created response carries
-// revision 0 when the current revision cannot be read.
+// TestWatch_CurrentRevisionReadFails proves a failed revision read is never
+// answered as revision 0: a watch that cannot report its registration
+// revision gets no Created response, and the stream ends with the read error.
 func TestWatch_CurrentRevisionReadFails(t *testing.T) {
+	readErr := errors.New("read failed")
+	w := newMockWatcher(1, 0)
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
-		return newMockWatcher(1, 0), nil
+		return w, nil
 	}
 	srv := &watchServer{
 		watchSvc: &mockWatchServicer{watchFn: open},
 		mvccSvc: &mockMVCCKVServicer{currentRevisionFn: func(context.Context) (int64, error) {
-			return 0, errors.New("read failed")
+			return 0, readErr
 		}},
 		clusterID: 1,
 		memberID:  2,
@@ -85,11 +84,17 @@ func TestWatch_CurrentRevisionReadFails(t *testing.T) {
 	}}
 	stream.recvErr = io.EOF
 	close(stream.recvCh)
-	_ = srv.Watch(stream)
-
-	sent := stream.getSent()
-	if len(sent) == 0 || !sent[0].Created || sent[0].Header.Revision != 0 {
-		t.Fatalf("sent = %+v, want a Created response at revision 0", sent)
+	if err := srv.Watch(stream); !errors.Is(err, readErr) {
+		t.Fatalf("Watch err = %v, want %v", err, readErr)
+	}
+	if sent := stream.getSent(); len(sent) != 0 {
+		t.Fatalf("sent = %+v, want nothing sent on a failed revision read", sent)
+	}
+	w.mu.Lock()
+	closed := w.closed
+	w.mu.Unlock()
+	if !closed {
+		t.Fatal("the opened watch was left open")
 	}
 }
 
@@ -114,11 +119,23 @@ type leaderlessMVCC struct{ *mockMVCCKVServicer }
 
 func (leaderlessMVCC) HasLeader() bool { return false }
 
+// leaderedMVCC is an MVCC service whose Raft group reports a leader.
+type leaderedMVCC struct{ *mockMVCCKVServicer }
+
+func (leaderedMVCC) HasLeader() bool { return true }
+
 // TestMVCCLeaderCheck proves the listener's require-leader check asks the
-// MVCC service, and takes a service that cannot say to have a leader.
+// MVCC service, and takes only a positive report as a leader: a service that
+// cannot say has none.
 func TestMVCCLeaderCheck(t *testing.T) {
-	if !mvccLeaderCheck(&mockMVCCKVServicer{})(context.Background()) {
-		t.Fatal("a service with no leader report: want a leader")
+	if mvccLeaderCheck(&mockMVCCKVServicer{})(context.Background()) {
+		t.Fatal("a service with no leader report: want no leader")
+	}
+	if mvccLeaderCheck(nil)(context.Background()) {
+		t.Fatal("no service: want no leader")
+	}
+	if !mvccLeaderCheck(leaderedMVCC{&mockMVCCKVServicer{}})(context.Background()) {
+		t.Fatal("a service with a leader: want a leader")
 	}
 	if mvccLeaderCheck(leaderlessMVCC{&mockMVCCKVServicer{}})(context.Background()) {
 		t.Fatal("a leaderless service: want no leader")

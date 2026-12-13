@@ -195,6 +195,25 @@ func RequestProgress(w Watcher) bool {
 	return ok
 }
 
+// CreatedRevisionReporter is a Watcher that knows the revision it was
+// created at: the hub's notified revision when it registered, so every change
+// at or below it reached the watchers before this one existed and every later
+// change reaches it. A hub's watchers report it, and a wrapping watcher
+// forwards the question to the watcher it wraps.
+type CreatedRevisionReporter interface {
+	CreatedRevision() int64
+}
+
+// CreatedRevision returns the revision w was created at and reports whether
+// w knows it (it is a CreatedRevisionReporter).
+func CreatedRevision(w Watcher) (int64, bool) {
+	r, ok := w.(CreatedRevisionReporter)
+	if !ok {
+		return 0, false
+	}
+	return r.CreatedRevision(), true
+}
+
 // ---------------------------------------------------------------------------
 // Watch options
 // ---------------------------------------------------------------------------

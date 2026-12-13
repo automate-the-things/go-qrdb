@@ -72,8 +72,8 @@ func (h *hardConfinedMVCC) KeepsRevisionHistory() bool {
 	return !ok || r.KeepsRevisionHistory()
 }
 
-// HasLeader forwards to the wrapped servicer; one that cannot report is
-// assumed to have a leader.
+// HasLeader forwards to the wrapped servicer; one that cannot report has
+// no leader to vouch for a require-leader stream.
 func (h *hardConfinedMVCC) HasLeader() bool {
 	return ReportsLeader(h.mvcc)
 }

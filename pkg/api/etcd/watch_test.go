@@ -570,7 +570,7 @@ func TestForwardEvents_PutEvent(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 7, mw)
+	srv.forwardEvents(stream, 7, mw, 0, func() {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -614,7 +614,7 @@ func TestForwardEvents_DeleteEvent(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 3, mw)
+	srv.forwardEvents(stream, 3, mw, 0, func() {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -652,7 +652,7 @@ func TestForwardEvents_WithPrevKv(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 1, mw)
+	srv.forwardEvents(stream, 1, mw, 0, func() {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -677,7 +677,7 @@ func TestForwardEvents_NilEvent(t *testing.T) {
 	}
 	_ = mw.Close()
 
-	srv.forwardEvents(stream, 1, mw)
+	srv.forwardEvents(stream, 1, mw, 0, func() {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -704,7 +704,7 @@ func TestForwardEvents_SendError(t *testing.T) {
 	// forwardEvents should exit on send error without blocking.
 	done := make(chan struct{})
 	go func() {
-		srv.forwardEvents(stream, 1, mw)
+		srv.forwardEvents(stream, 1, mw, 0, func() {})
 		close(done)
 	}()
 
@@ -725,7 +725,7 @@ func TestForwardEvents_EmptyChannel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		srv.forwardEvents(stream, 1, mw)
+		srv.forwardEvents(stream, 1, mw, 0, func() {})
 		close(done)
 	}()
 

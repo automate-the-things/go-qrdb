@@ -45,24 +45,117 @@ type watchServer struct {
 	// hasLeader reports whether the database's raft group has a leader.
 	// nil means the server always has one (a single-node group).
 	hasLeader func(context.Context) bool
+
+	// leaderCheckInterval is how often a require-leader stream re-checks
+	// its leader; zero is defaultLeaderCheckInterval.
+	leaderCheckInterval time.Duration
+
+	// progressInterval is how often a progress_notify watch is sent a
+	// progress notification; zero is defaultProgressNotifyInterval.
+	progressInterval time.Duration
+
+	// liveNotifiers counts the progress notifiers running on this server's
+	// streams, one per progress_notify watch until it ends.
+	liveNotifiers atomic.Int64
+}
+
+// defaultLeaderCheckInterval is how often a require-leader stream checks that
+// its raft group still has a leader.
+const defaultLeaderCheckInterval = time.Second
+
+// requiresLeader reports whether ctx carries etcd's require-leader metadata
+// (clientv3.WithRequireLeader).
+func requiresLeader(ctx context.Context) bool {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return false
+	}
+	ks := md.Get(rpctypes.MetadataRequireLeaderKey)
+	return len(ks) > 0 && ks[0] == rpctypes.MetadataHasLeader
 }
 
 // refuseWithoutLeader answers a stream opened with etcd's require-leader
 // metadata (clientv3.WithRequireLeader) with ErrGRPCNoLeader when the
 // database's raft group has no leader, as etcd does.
 func (s *watchServer) refuseWithoutLeader(ctx context.Context) error {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return nil
-	}
-	ks := md.Get(rpctypes.MetadataRequireLeaderKey)
-	if len(ks) == 0 || ks[0] != rpctypes.MetadataHasLeader {
-		return nil
-	}
-	if s.hasLeader == nil || s.hasLeader(ctx) {
+	if !requiresLeader(ctx) || s.hasLeader == nil || s.hasLeader(ctx) {
 		return nil
 	}
 	return rpctypes.ErrGRPCNoLeader
+}
+
+// monitorLeader watches a require-leader stream's leader for the stream's
+// life, as etcd does: the returned channel closes when the raft group is
+// found without one, and the stream then ends with ErrGRPCNoLeader. It is nil
+// (never closes) for a stream that did not ask, or a server that always has
+// a leader. The check stops when done closes.
+func (s *watchServer) monitorLeader(ctx context.Context, done <-chan struct{}) <-chan struct{} {
+	if !requiresLeader(ctx) || s.hasLeader == nil {
+		return nil
+	}
+	every := s.leaderCheckInterval
+	if every <= 0 {
+		every = defaultLeaderCheckInterval
+	}
+	lost := make(chan struct{})
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if !s.hasLeader(ctx) {
+					close(lost)
+					return
+				}
+			}
+		}
+	}()
+	return lost
+}
+
+// received is one Recv result of a watch stream.
+type received struct {
+	req *pb.WatchRequest
+	err error
+}
+
+// receive reads stream's requests on their own goroutine, so the request
+// loop can also end the stream when its leader is lost. It stops after the
+// first error, or once done closes.
+func receive(stream pb.Watch_WatchServer, done <-chan struct{}) <-chan received {
+	ch := make(chan received)
+	go func() {
+		for {
+			req, err := stream.Recv()
+			select {
+			case ch <- received{req: req, err: err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ch
+}
+
+// streamWatch is one watch of a stream: the watcher and the stop of its
+// progress notifier (a no-op for a watch without progress_notify).
+type streamWatch struct {
+	w    watch.Watcher
+	stop context.CancelFunc
+}
+
+// end closes the watch and stops its notifier.
+func (sw streamWatch) end() {
+	sw.stop()
+	_ = sw.w.Close()
 }
 
 // serialWatchStream serializes Send on one Watch stream. gRPC forbids
@@ -93,25 +186,36 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 	}
 
 	var (
-		mu       sync.Mutex
-		watchers = make(map[int64]watch.Watcher) // watchID -> Watcher
-		nextID   atomic.Int64
+		mu      sync.Mutex
+		watches = make(map[int64]streamWatch) // watchID -> watch
+		nextID  atomic.Int64
 	)
 	nextID.Store(1)
 
 	// Cleanup all watchers on stream close.
 	defer func() {
 		mu.Lock()
-		for _, w := range watchers {
-			_ = w.Close()
+		for _, sw := range watches {
+			sw.end()
 		}
 		mu.Unlock()
 	}()
 
+	done := make(chan struct{})
+	defer close(done)
+	reqs := receive(stream, done)
+	leaderLost := s.monitorLeader(ctx, done)
+
 	for {
-		req, err := stream.Recv()
-		if err != nil {
-			return err
+		var req *pb.WatchRequest
+		select {
+		case <-leaderLost:
+			return rpctypes.ErrGRPCNoLeader
+		case r := <-reqs:
+			if r.err != nil {
+				return r.err
+			}
+			req = r.req
 		}
 
 		switch uv := req.RequestUnion.(type) {
@@ -143,14 +247,25 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 				}
 				continue
 			}
+			// The revision the watch registered at: every change above it
+			// reaches the watch, so it is the Created header's revision.
+			created, revErr := s.createdRevision(ctx, w)
+			if revErr != nil {
+				_ = w.Close()
+				return revErr
+			}
 
+			wctx, stop := context.WithCancel(ctx)
+			sw := streamWatch{w: w, stop: stop}
 			mu.Lock()
-			watchers[watchID] = w
+			if old, ok := watches[watchID]; ok {
+				old.end()
+			}
+			watches[watchID] = sw
 			mu.Unlock()
 
-			// Send created response, at the revision the watch opened on.
 			if sendErr := stream.Send(&pb.WatchResponse{
-				Header:  responseHeader(s.clusterID, s.memberID, s.currentRevision(ctx), 0),
+				Header:  responseHeader(s.clusterID, s.memberID, created, 0),
 				WatchId: watchID,
 				Created: true,
 			}); sendErr != nil {
@@ -158,22 +273,27 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			}
 
 			// Start goroutine to forward events.
-			go s.forwardEvents(stream, watchID, w)
+			go s.forwardEvents(stream, watchID, w, created, stop)
 			if cr.ProgressNotify {
-				go notifyProgress(ctx, w)
+				s.liveNotifiers.Add(1)
+				go s.notifyProgress(wctx, w)
 			}
 
 		case *pb.WatchRequest_CancelRequest:
 			cancelID := uv.CancelRequest.WatchId
 			mu.Lock()
-			if w, ok := watchers[cancelID]; ok {
-				_ = w.Close()
-				delete(watchers, cancelID)
+			if sw, ok := watches[cancelID]; ok {
+				sw.end()
+				delete(watches, cancelID)
 			}
 			mu.Unlock()
 
+			rev, revErr := s.currentRevision(ctx)
+			if revErr != nil {
+				return revErr
+			}
 			if sendErr := stream.Send(&pb.WatchResponse{
-				Header:   responseHeader(s.clusterID, s.memberID, s.currentRevision(ctx), 0),
+				Header:   responseHeader(s.clusterID, s.memberID, rev, 0),
 				WatchId:  cancelID,
 				Canceled: true,
 			}); sendErr != nil {
@@ -186,22 +306,28 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			// ahead of; forwardEvents sends each answer as an eventless
 			// response, which the client reads as a progress notification.
 			mu.Lock()
-			for _, w := range watchers {
-				watch.RequestProgress(w)
+			for _, sw := range watches {
+				watch.RequestProgress(sw.w)
 			}
 			mu.Unlock()
 		}
 	}
 }
 
-// progressNotifyInterval is how often a watch created with progress_notify
-// is sent a progress notification: etcd's default.
-var progressNotifyInterval = 10 * time.Minute
+// defaultProgressNotifyInterval is how often a watch created with
+// progress_notify is sent a progress notification: etcd's default.
+const defaultProgressNotifyInterval = 10 * time.Minute
 
-// notifyProgress requests a progress response from w every
-// progressNotifyInterval until ctx is done.
-func notifyProgress(ctx context.Context, w watch.Watcher) {
-	t := time.NewTicker(progressNotifyInterval)
+// notifyProgress requests a progress response from w every progress interval
+// until ctx -- the watch's own, stopped when the watch is cancelled or ends --
+// is done.
+func (s *watchServer) notifyProgress(ctx context.Context, w watch.Watcher) {
+	defer s.liveNotifiers.Add(-1)
+	every := s.progressInterval
+	if every <= 0 {
+		every = defaultProgressNotifyInterval
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
@@ -299,7 +425,10 @@ func commonPrefixLen(a, b []byte) int {
 // Canceled with the reason and no watch ID, which an etcd client reports as
 // the watch's error.
 func (s *watchServer) refuseCreate(stream pb.Watch_WatchServer, watchID int64, watchErr error) error {
-	rev := s.currentRevision(stream.Context())
+	rev, err := s.currentRevision(stream.Context())
+	if err != nil {
+		return err
+	}
 	if compacted, ok := compactedResponse(s.clusterID, s.memberID, rev, watchID, watchErr); ok {
 		if err := stream.Send(&pb.WatchResponse{
 			Header:  responseHeader(s.clusterID, s.memberID, rev, 0),
@@ -318,8 +447,12 @@ func (s *watchServer) refuseCreate(stream pb.Watch_WatchServer, watchID int64, w
 // pending create and reports the reason as the watch's error; a response
 // without Created matches no pending create, and the client waits forever.
 func (s *watchServer) failCreate(stream pb.Watch_WatchServer, reason string) error {
+	rev, err := s.currentRevision(stream.Context())
+	if err != nil {
+		return err
+	}
 	return stream.Send(&pb.WatchResponse{
-		Header:       responseHeader(s.clusterID, s.memberID, 0, 0),
+		Header:       responseHeader(s.clusterID, s.memberID, rev, 0),
 		WatchId:      invalidWatchID,
 		Created:      true,
 		Canceled:     true,
@@ -343,17 +476,23 @@ func compactedResponse(clusterID, memberID uint64, rev, id int64, err error) (*p
 }
 
 // currentRevision is the database's current revision, which etcd carries in
-// the header of a watch's Created and Canceled responses. A listener with no
-// MVCC service, or a read that fails, answers 0, as the header did before.
-func (s *watchServer) currentRevision(ctx context.Context) int64 {
+// the header of its watch responses. A listener with no MVCC service answers
+// 0. A failed read is returned, never answered as revision 0: the caller ends
+// the stream with it, or falls back to a revision the watch store committed.
+func (s *watchServer) currentRevision(ctx context.Context) (int64, error) {
 	if s.mvccSvc == nil {
-		return 0
+		return 0, nil
 	}
-	rev, err := s.mvccSvc.CurrentRevision(ctx)
-	if err != nil {
-		return 0
+	return s.mvccSvc.CurrentRevision(ctx)
+}
+
+// createdRevision is the revision w registered at, which the watch reports
+// itself; a watch that cannot say gets the database's current revision.
+func (s *watchServer) createdRevision(ctx context.Context, w watch.Watcher) (int64, error) {
+	if rev, ok := watch.CreatedRevision(w); ok {
+		return rev, nil
 	}
-	return rev
+	return s.currentRevision(ctx)
 }
 
 // forwardEvents reads from a qrdb Watcher and sends etcd WatchResponses
@@ -363,13 +502,23 @@ func (s *watchServer) currentRevision(ctx context.Context) int64 {
 // cancelled on the stream so the client learns it ended: with the floor as
 // CompactRevision for a compaction, else with the reason. A watch closed
 // cleanly (a cancel request, the stream ending) sends nothing here.
-func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watcher watch.Watcher) {
+//
+// stop ends the watch's own context (its progress notifier) once forwarding
+// is over, whatever ended it.
+func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watcher watch.Watcher, created int64, stop context.CancelFunc) {
+	last := created
 	defer func() {
+		stop()
 		err := watcher.Err()
 		if err == nil {
 			return
 		}
-		rev := s.currentRevision(stream.Context())
+		rev, revErr := s.currentRevision(stream.Context())
+		if revErr != nil {
+			// Never report 0: the last revision this watch saw is one the
+			// store committed.
+			rev = last
+		}
 		if compacted, ok := compactedResponse(s.clusterID, s.memberID, rev, id, err); ok {
 			_ = stream.Send(compacted)
 			return
@@ -408,6 +557,9 @@ func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watch
 			etcdEvents = append(etcdEvents, etcdEvt)
 		}
 
+		if resp.Revision > last {
+			last = resp.Revision
+		}
 		if sendErr := stream.Send(&pb.WatchResponse{
 			Header:   responseHeader(s.clusterID, s.memberID, resp.Revision, 0),
 			WatchId:  id,

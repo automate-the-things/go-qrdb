@@ -238,6 +238,11 @@ type serverOptions struct {
 	// compatibility listener (see WithStandaloneMode).
 	standaloneMode bool
 
+	// etcdWatchProgressNotifyInterval is how often the etcd listeners send
+	// a progress_notify watch its progress notification; zero is etcd's
+	// default (see WithEtcdWatchProgressNotifyInterval).
+	etcdWatchProgressNotifyInterval time.Duration
+
 	// tenantMigrationAdmission gates tenant-scope migrations through the
 	// transports; see WithTenantMigrationAdmission.
 	tenantMigrationAdmission TenantMigrationAdmission

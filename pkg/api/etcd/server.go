@@ -25,6 +25,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -68,6 +69,18 @@ type serverOptions struct {
 	// clientLimit admits each call by client address before the authorizer
 	// runs (go-qrdb#1197); nil admits every call.
 	clientLimit *clientlimit.Limiter
+
+	// progressNotifyInterval is how often a progress_notify watch is sent
+	// a progress notification; zero is etcd's default.
+	progressNotifyInterval time.Duration
+}
+
+// WithProgressNotifyInterval sets how often a watch created with
+// progress_notify is sent an unsolicited progress notification, as etcd's
+// --experimental-watch-progress-notify-interval does. Zero or less keeps
+// etcd's default of ten minutes.
+func WithProgressNotifyInterval(d time.Duration) ServerOption {
+	return func(o *serverOptions) { o.progressNotifyInterval = d }
 }
 
 // WithClientLimiter admits every RPC through l before any other
@@ -130,7 +143,8 @@ func WithAdmin(svc service.AdminServicer) ServerOption {
 }
 
 // mvccLeaderCheck answers a require-leader watch from the Raft group
-// behind svc; a service that cannot say is taken to have a leader.
+// behind svc; a missing service, or one that cannot say, has no leader to
+// vouch for the stream.
 func mvccLeaderCheck(svc service.MVCCKVServicer) func(context.Context) bool {
 	return func(context.Context) bool { return service.ReportsLeader(svc) }
 }
@@ -206,6 +220,8 @@ func (s *Server) Start() error {
 			clusterID: s.opts.clusterID,
 			memberID:  s.opts.memberID,
 			hasLeader: mvccLeaderCheck(s.opts.mvccSvc),
+
+			progressInterval: s.opts.progressNotifyInterval,
 		}
 		pb.RegisterWatchServer(s.grpcServer, watchSrv)
 	}
