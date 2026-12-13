@@ -86,6 +86,47 @@ func TestGate_RepoWideFloor(t *testing.T) {
 	}
 }
 
+// A scoped profile (a GO_TEST_PKGS run) holds only the packages that ran.
+// Their total is not the repo-wide total, so a baselined package that sits
+// below RepoMin and holds its number must pass -- pkg/store, say, at 90.69.
+// The per-package checks stay: it still fails when it falls below its
+// number, and a package absent from the baseline is still held to RepoMin.
+func TestGate_ScopedAppliesNoRepoWideFloor(t *testing.T) {
+	g := Gate{RepoMin: 91, Tolerance: 0.5, DiscoveryFloor: 1}
+	store := map[string]Stats{"store": {Covered: 9069, Total: 10000}}
+	base := map[string]float64{"store": 90.69}
+
+	// The full gate fails the subset on its total; that is the scoped-run
+	// regression the Scoped flag removes.
+	if ge := mustGateError(t, func() error { _, err := g.Evaluate(store, base); return err }()); !ge.RepoBelow {
+		t.Fatalf("unscoped: RepoBelow = false for a 90.69%% total under a 91%% floor")
+	}
+
+	g.Scoped = true
+	res, err := g.Evaluate(store, base)
+	if err != nil {
+		t.Fatalf("scoped: a baselined package holding its 90.69 failed: %v", err)
+	}
+	if res.RepoPct != 90.69 {
+		t.Errorf("scoped: RepoPct = %v, want the subset's total 90.69", res.RepoPct)
+	}
+
+	fell := map[string]Stats{"store": {Covered: 8900, Total: 10000}}
+	if ge := mustGateError(t, func() error { _, err := g.Evaluate(fell, base); return err }()); len(ge.Regressed) != 1 || ge.RepoBelow {
+		t.Errorf("scoped: a fall to 89%% gave Regressed=%v RepoBelow=%v, want store regressed and no repo-wide failure", ge.Regressed, ge.RepoBelow)
+	}
+
+	fresh := map[string]Stats{"store": {Covered: 9069, Total: 10000}, "fresh": {Covered: 90, Total: 100}}
+	if ge := mustGateError(t, func() error { _, err := g.Evaluate(fresh, base); return err }()); len(ge.NewBelowFloor) != 1 || ge.NewBelowFloor[0].Package != "fresh" {
+		t.Errorf("scoped: an unbaselined package at 90%% gave NewBelowFloor=%v, want fresh held to 91", ge.NewBelowFloor)
+	}
+
+	zero := map[string]Stats{"analyzer": {Covered: 0, Total: 10}}
+	if _, err := g.Evaluate(zero, map[string]float64{"analyzer": 0}); err != nil {
+		t.Errorf("scoped: a package baselined at 0.00 and measured at 0%% failed: %v", err)
+	}
+}
+
 // TestGate_RatchetBlocksARegression is the property the whole tool exists for.
 // A package that was at 88% and drops to 85% fails, even though 88% was
 // already under the floor: grandfathered code may not get WORSE.

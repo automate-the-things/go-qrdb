@@ -108,7 +108,7 @@ func newTestJoinServer(t *testing.T, provider cakey.Provider) *JoinServer {
 }
 
 // joinClientExchangeFunc is the shape both suites' initiator exchanges share.
-type joinClientExchangeFunc func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string) ([]byte, error)
+type joinClientExchangeFunc func(net.Conn, []byte, time.Duration, string, []byte, string, uint64, []string, func([]string) error) ([]byte, error)
 
 // testJoinClient returns the initiator exchange, and the server key it pins,
 // for the suite a dual-key client selects against js in this runtime: Noise
@@ -349,7 +349,7 @@ func TestJoinClientExchange_WriteMsg1Fails(t *testing.T) {
 
 	_, csrDER := generateTestCSR(t)
 	exchange, serverKey := testJoinClient(t, js)
-	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil)
+	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil, nil)
 	fc.Close()
 	var fetchErr *FetchError
 	if !errors.As(err, &fetchErr) {
@@ -380,7 +380,7 @@ func TestJoinClientExchange_ReadMsg2Fails(t *testing.T) {
 
 	_, csrDER := generateTestCSR(t)
 	exchange, serverKey := testJoinClient(t, js)
-	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil)
+	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil, nil)
 	fc.Close()
 	var fetchErr *FetchError
 	if !errors.As(err, &fetchErr) {
@@ -412,7 +412,7 @@ func TestJoinClientExchange_WriteRequestFails(t *testing.T) {
 
 	_, csrDER := generateTestCSR(t)
 	exchange, serverKey := testJoinClient(t, js)
-	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil)
+	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil, nil)
 	fc.Close()
 	var fetchErr *FetchError
 	if !errors.As(err, &fetchErr) {
@@ -443,7 +443,7 @@ func TestJoinClientExchange_ReadResponseFails(t *testing.T) {
 
 	_, csrDER := generateTestCSR(t)
 	exchange, serverKey := testJoinClient(t, js)
-	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil)
+	_, err := exchange(fc, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil, nil)
 	fc.Close()
 	var fetchErr *FetchError
 	if !errors.As(err, &fetchErr) {
@@ -476,7 +476,7 @@ func TestJoinClientExchange_HandshakeMessage2Invalid(t *testing.T) {
 	exchange, serverKey := testJoinClient(t, newTestJoinServer(t, nil))
 
 	_, csrDER := generateTestCSR(t)
-	_, err := exchange(clientConn, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil)
+	_, err := exchange(clientConn, serverKey, 5*time.Second, "tok", csrDER, "", 0, nil, nil)
 	var fetchErr *FetchError
 	if !errors.As(err, &fetchErr) {
 		t.Fatalf("joinClientExchange against a garbage msg2 = %v, want *FetchError", err)
