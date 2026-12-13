@@ -19,6 +19,7 @@ package embedded
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	sqlquery "github.com/jeremyhahn/go-qrdb/pkg/sql/query"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -42,10 +43,29 @@ var (
 func (t *Transport) sqlSvc() service.SQLServicer {
 	t.sqlOnce.Do(func() {
 		if t.kvSvc != nil && t.dbSvc != nil {
-			t.sqlSvcCache = sqlquery.NewService(t.kvSvc, t.dbSvc, sqlquery.WithRegistry(t.registry))
+			t.sqlSvcCache = sqlquery.NewService(t.kvSvc, t.dbSvc, sqlquery.WithRegistry(t.registry),
+				sqlquery.WithPrivilegeAuthorizer(embeddedPrivilegeAuthorizer{t: t}))
 		}
 	})
 	return t.sqlSvcCache
+}
+
+// embeddedPrivilegeAuthorizer has the embedded SQL service ask the
+// transport's AuthMiddleware before every GRANT and REVOKE, as the server's
+// SQL service asks its own: Query is authorized as a read, which cannot
+// entitle a caller to make the first privilege mutation of a database. With
+// no AuthMiddleware (RBAC disabled) it admits every caller, as every other
+// embedded authorization helper does.
+type embeddedPrivilegeAuthorizer struct {
+	t *Transport
+}
+
+// AuthorizeTenant implements provider.DatabaseLifecycleAuthorizer.
+func (a embeddedPrivilegeAuthorizer) AuthorizeTenant(ctx context.Context, tenantID string, perm permission.Permission) error {
+	if a.t.authMW == nil {
+		return nil
+	}
+	return a.t.authMW.AuthorizeTenant(ctx, tenantID, perm)
 }
 
 // Query executes an ad-hoc SQL query against a named database by
