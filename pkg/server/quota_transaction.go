@@ -55,6 +55,13 @@ type quotaTransactionService struct {
 // A key the branch also puts is not read: creditDeletes keeps its put
 // bytes charged for the value it leaves. With no delete to read, ops is
 // returned as is.
+// isRangedDelete reports whether a delete names a range, as the namespace
+// wrapper classifies it: a range end, or an open end (every key from Key on)
+// with none.
+func isRangedDelete(op service.Op) bool {
+	return len(op.RangeEnd) != 0 || op.OpenEnd
+}
+
 func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
 	put := make(map[string]bool)
 	for _, op := range ops {
@@ -67,7 +74,7 @@ func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
 	read := make(map[string]bool)
 	for i, op := range ops {
 		key := string(op.Key)
-		if op.Type == service.OpDelete && len(op.RangeEnd) == 0 && !put[key] && !read[key] {
+		if op.Type == service.OpDelete && !isRangedDelete(op) && !put[key] && !read[key] {
 			if out == nil {
 				out = append(make([]service.Op, 0, len(ops)+1), ops[:i]...)
 			}
@@ -98,7 +105,7 @@ func rangedDeleteBytes(resp *service.TransactionResponse, ops []service.Op) int6
 	}
 	var n int64
 	for i, op := range ops {
-		if op.Type == service.OpDelete && len(op.RangeEnd) != 0 {
+		if op.Type == service.OpDelete && isRangedDelete(op) {
 			n += resp.Responses[i].DeletedBytes
 		}
 	}

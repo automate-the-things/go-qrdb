@@ -91,6 +91,46 @@ func TestQuotaTransactionService_RangedDeleteCredits(t *testing.T) {
 	}
 }
 
+
+// An open-ended delete with no RangeEnd removes every key from Key on, as
+// the namespace wrapper reads it: the quota wrapper credits every value it
+// removed, not a get of its first key.
+func TestQuotaTransactionService_OpenEndDeleteWithoutRangeEndCredits(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			txn, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 1<<20)
+			q.credit = true
+			ctx := t.Context()
+			for _, kv := range []struct {
+				key  string
+				size int
+			}{{"oa", 5}, {"ob/a", 10}, {"ob/b", 20}, {"oc", 40}} {
+				put := []service.Op{{Type: service.OpPut, Key: []byte(kv.key), Value: make([]byte, kv.size)}}
+				if _, err := q.Execute(ctx, nil, put, nil); err != nil {
+					t.Fatalf("put %s: %v", kv.key, err)
+				}
+			}
+			del := []service.Op{{Type: service.OpDelete, Key: []byte("ob/a"), OpenEnd: true}}
+			resp, err := q.Execute(ctx, nil, del, nil)
+			if err != nil {
+				t.Fatalf("open-ended delete: %v", err)
+			}
+			if len(resp.Responses) != 1 || resp.Responses[0].Deleted != 3 {
+				t.Fatalf("open-ended delete answered %+v, want one answer, 3 deleted", resp.Responses)
+			}
+			if got := acct.Usage(lockTenantA); got != 5 {
+				t.Fatalf("usage after the open-ended delete = %d, want 5 (its 70 bytes credited)", got)
+			}
+		})
+	}
+}
+
 // TestRangedDeleteBytes pins which answers credit: the DeletedBytes of the
 // ranged deletes of the branch that ran, never a single-key delete's (an
 // empty, non-nil RangeEnd included), a put's or a read's, and nothing from a
