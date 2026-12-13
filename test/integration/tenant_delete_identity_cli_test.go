@@ -11,6 +11,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -128,6 +129,7 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	}
 	assertTenantIdentitiesGone(t, n, proto, base, seeded)
 	assertTenantSees(t, n, proto, keepConn, keep, kept, true)
+	assertClaimHeldBy(t, n, proto, keep, kept)
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", keep); err != nil {
 		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, keep, err, out)
 	}
@@ -140,6 +142,26 @@ func testTenantDeleteRemovesIdentities(t *testing.T, n *multiProtoNode, proto mu
 	assertTenantIdentitiesGone(t, n, proto, again, seeded)
 	if out, err := runCLIProto(t, n, proto, "tenant", "delete", again); err != nil {
 		t.Fatalf("[%s] tenant delete %s: %v\noutput: %s", proto.name, again, err, out)
+	}
+}
+
+// assertClaimHeldBy proves the survivor's user claim outlived the other
+// tenant's teardown. Its own by-id reads cannot: a by-id read whose claim is
+// missing falls back to the caller's tenant (tenant.OwningTenant), so they
+// pass with the claim gone. Enrolling a factor for a user id is routed by the
+// claim instead and refuses a caller in another tenant only while the claim
+// names the owner; with the claim gone the system admin's enrollment would be
+// routed to its own tenant rather than refused.
+func assertClaimHeldBy(t *testing.T, n *multiProtoNode, proto multiProtocol, owner string, seeded seededTenantIdentities) {
+	t.Helper()
+	for _, u := range seeded.users {
+		out, err := runCLIProto(t, n, proto, "--output", "json", "auth", "factor", "add",
+			"--user", fmt.Sprintf("%d", u.ID), "--type", "fido2", "--label", "claim-probe",
+			"--credential-hex", randomCredentialHex(t))
+		if err == nil || !strings.Contains(out, "in tenant "+owner) {
+			t.Fatalf("[%s] system admin enrolling a factor for %s's user %d: err=%v, want refused as %s's\noutput: %s",
+				proto.name, owner, u.ID, err, owner, out)
+		}
 	}
 }
 
@@ -394,6 +416,14 @@ func TestTenantDelete_Embedded_RemovesUsersAndRoles(t *testing.T) {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 	keepResolves("after the delete")
+	// The kept user's claim itself survived: its own by-id reads above pass
+	// without it (a missing claim falls back to the caller's tenant), but a
+	// factor enrollment for the id from another tenant is refused only while
+	// the claim names the owner (go-qrdb#1787).
+	var denied *tenant.CrossTenantDeniedError
+	if err := svc.UserAuthFactor.Add(sysCtx, keptUser.ID, &auth.AuthFactor{}); !errors.As(err, &denied) || denied.RequestedTenantID != keepID {
+		t.Fatalf("[embedded] system enrollment for kept user %d after the delete: %v, want refused as %s's", keptUser.ID, err, keepID)
+	}
 
 	notFound := func(what string, err error) {
 		t.Helper()
