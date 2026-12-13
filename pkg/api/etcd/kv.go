@@ -476,6 +476,9 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 			if err := refuseReservedTxnKey("range", r.Key, r.RangeEnd); err != nil {
 				return nil, err
 			}
+			if err := refuseUnsupportedTxnRange(r); err != nil {
+				return nil, err
+			}
 			read, err := txnReadOp(r.Key, r.RangeEnd, shaped)
 			if err != nil {
 				return nil, err
@@ -497,6 +500,12 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 			}
 			if err := refuseSQLiteTxnWrite("put", r.Key); err != nil {
 				return nil, err
+			}
+			if r.IgnoreValue || r.IgnoreLease {
+				// The planned put writes the request's value and lease; a put
+				// keeping the stored ones is refused before anything is
+				// proposed, rather than overwriting them.
+				return nil, status.Error(codes.Unimplemented, "txn put with ignore_value or ignore_lease is not supported")
 			}
 			puts = append(puts, r.Key)
 			if r.PrevKv {
@@ -672,6 +681,21 @@ func txnReadOp(key, rangeEnd []byte, shaped bool) (service.Op, error) {
 		return service.Op{}, readOptionsUnavailable("range")
 	}
 	return service.Op{Type: service.OpRange, Key: start, RangeEnd: []byte{0}, OpenEnd: true}, nil
+}
+
+// refuseUnsupportedTxnRange refuses a transaction range read whose answer the
+// planned read cannot shape: a sort other than ascending by key (the order
+// the read answers in), or a create or mod revision filter. The read applies
+// limit, keys_only and count_only; the rest would be dropped silently, so the
+// request is refused before anything is proposed.
+func refuseUnsupportedTxnRange(r *pb.RangeRequest) error {
+	if r.SortTarget != pb.RangeRequest_KEY || (r.SortOrder != pb.RangeRequest_NONE && r.SortOrder != pb.RangeRequest_ASCEND) {
+		return status.Error(codes.Unimplemented, "txn range: only ascending key order is supported")
+	}
+	if r.MinModRevision != 0 || r.MaxModRevision != 0 || r.MinCreateRevision != 0 || r.MaxCreateRevision != 0 {
+		return status.Error(codes.Unimplemented, "txn range: create and mod revision filters are not supported")
+	}
+	return nil
 }
 
 // readOptionsUnavailable refuses, as Unavailable, an op only the read

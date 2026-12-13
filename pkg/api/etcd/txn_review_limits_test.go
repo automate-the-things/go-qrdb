@@ -22,6 +22,8 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -66,6 +68,54 @@ func TestTxn_TooManyOpsRefused(t *testing.T) {
 	}
 	if _, err := s.Txn(context.Background(), &pb.TxnRequest{Success: ops}); !errors.Is(err, rpctypes.ErrGRPCTooManyOps) {
 		t.Fatalf("Txn err = %v, want ErrGRPCTooManyOps", err)
+	}
+}
+
+// A put keeping the stored value or lease, and a range read asking for an
+// order or revision filter the planned read cannot apply, are refused before
+// anything is proposed.
+func TestTxn_UnsupportedOptionsRefusedBeforeProposing(t *testing.T) {
+	tx := &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+		t.Fatal("Execute ran for a Txn with an unsupported option")
+		return nil, nil
+	}}
+	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
+	rng := func(r *pb.RangeRequest) *pb.RequestOp {
+		r.Key, r.RangeEnd = []byte("a"), []byte("z")
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: r}}
+	}
+	put := func(r *pb.PutRequest) *pb.RequestOp {
+		r.Key = []byte("k")
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: r}}
+	}
+	cases := map[string]*pb.RequestOp{
+		"put ignore_value": put(&pb.PutRequest{IgnoreValue: true}),
+		"put ignore_lease": put(&pb.PutRequest{IgnoreLease: true}),
+		"range descending": rng(&pb.RangeRequest{SortOrder: pb.RangeRequest_DESCEND, Limit: 1}),
+		"range by mod":     rng(&pb.RangeRequest{SortOrder: pb.RangeRequest_ASCEND, SortTarget: pb.RangeRequest_MOD}),
+		"range min_mod":    rng(&pb.RangeRequest{MinModRevision: 2}),
+		"range max_mod":    rng(&pb.RangeRequest{MaxModRevision: 2}),
+		"range min_create": rng(&pb.RangeRequest{MinCreateRevision: 2}),
+		"range max_create": rng(&pb.RangeRequest{MaxCreateRevision: 2, CountOnly: true}),
+	}
+	for name, op := range cases {
+		for _, branch := range []string{"success", "failure"} {
+			req := &pb.TxnRequest{Success: []*pb.RequestOp{op}}
+			if branch == "failure" {
+				req = &pb.TxnRequest{Failure: []*pb.RequestOp{op}}
+			}
+			_, err := s.Txn(context.Background(), req)
+			if status.Code(err) != codes.Unimplemented {
+				t.Fatalf("%s in %s: err = %v, want Unimplemented", name, branch, err)
+			}
+		}
+	}
+	// Ascending key order is the order the read answers in: accepted.
+	tx.executeFn = func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+		return &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{{}}}, nil
+	}
+	if _, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{rng(&pb.RangeRequest{SortOrder: pb.RangeRequest_ASCEND})}}); err != nil {
+		t.Fatalf("ascending key range: %v", err)
 	}
 }
 

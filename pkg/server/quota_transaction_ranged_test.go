@@ -91,7 +91,6 @@ func TestQuotaTransactionService_RangedDeleteCredits(t *testing.T) {
 	}
 }
 
-
 // An open-ended delete with no RangeEnd removes every key from Key on, as
 // the namespace wrapper reads it: the quota wrapper credits every value it
 // removed, not a get of its first key.
