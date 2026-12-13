@@ -284,7 +284,7 @@ var scheduleAllowed = map[string]bool{
 // (#1619) is its own clusterproof tier: the nightly events run it, and so
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
-	prTierJobs           = []string{changesJob, "lint", "lint-gates"}
+	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
 	webTierJobs          = []string{"test-typescript"}
 	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
