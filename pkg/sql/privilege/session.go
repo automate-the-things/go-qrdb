@@ -69,6 +69,12 @@ type principal struct {
 	// out every caller there would be no way back; the system tenant is
 	// the guaranteed way back.
 	exempt bool
+
+	// unkeyable reports that the account's name ends in the any-host
+	// suffix, so it has no grantee key of its own (see accountKeyable): on
+	// a latched database such a session holds no privileges, whatever the
+	// catalog stores under the key its name would render to.
+	unkeyable bool
 }
 
 // principalOf reduces a session to its principal. A session that is not a
@@ -97,19 +103,32 @@ func principalOf(sess sqle.Session) principal {
 	// identity's Subject is its immutable user id.
 	if name := ident.Identity().AccountName(); name != "" {
 		p.grantee = canonicalGrantee(name)
+		p.unkeyable = !accountKeyable(name)
 	}
 	p.exempt = tenantID == tenantid.System || p.grantee == ""
 	return p
 }
 
 // canonicalGrantee renders an account name as the catalog's grantee key: the
-// name followed by the any-host suffix, always. An account name is taken as it
-// is, even one that itself ends in "@%": the user store tells alice and alice@%
-// apart, so their keys must differ too, and keying alice@% as alice@%@% keeps
-// a grant to one account from ever reaching the other. granteeName is the
-// inverse.
+// name followed by the any-host suffix. This is the catalog's one key layout,
+// unchanged since the catalog shipped: a name that already ends in "@%" was
+// stored verbatim, so for such a name the key cannot say which account it
+// belongs to (alice@% and alice both render to alice@%, and alice@%@% to the
+// key an earlier release gave alice@%@%). Such names are therefore never
+// keyed: accountKeyable refuses them, GRANT and REVOKE naming one are refused
+// and a session of one holds no privileges, so no stored record is ever read
+// on behalf of an account other than the one it was written for.
 func canonicalGrantee(subject string) string {
+	if strings.HasSuffix(subject, "@"+anyHost) {
+		return subject
+	}
 	return subject + "@" + anyHost
+}
+
+// accountKeyable reports whether name has a grantee key of its own: every
+// name but one ending in the any-host suffix (see canonicalGrantee).
+func accountKeyable(name string) bool {
+	return !strings.HasSuffix(name, "@"+anyHost)
 }
 
 // granteeName splits a canonical grantee back into its user component, for

@@ -114,10 +114,10 @@ func TestPrincipalOf(t *testing.T) {
 			wantGrantee: "alice@%",
 		},
 		{
-			name:        "an account named with the any-host suffix keys apart from the bare name",
+			name:        "an account named with the any-host suffix keeps the catalog's legacy key",
 			session:     newFakeSession("acme", "alice@%"),
 			wantTenant:  "acme",
-			wantGrantee: "alice@%@%",
+			wantGrantee: "alice@%",
 		},
 	}
 
@@ -133,12 +133,13 @@ func TestPrincipalOf(t *testing.T) {
 
 func TestCanonicalGranteeAndName(t *testing.T) {
 	assert.Equal(t, "alice@%", canonicalGrantee("alice"))
-	assert.Equal(t, "alice@%@%", canonicalGrantee("alice@%"),
-		"an account literally named alice@% is a different account from alice, so it must key differently")
-	assert.NotEqual(t, canonicalGrantee("alice"), canonicalGrantee("alice@%"))
+	assert.Equal(t, "alice@%", canonicalGrantee("alice@%"),
+		"the key layout is the one earlier releases stored, so no persisted record changes account")
+	assert.Equal(t, "alice@%@%", canonicalGrantee("alice@%@%"))
+	assert.True(t, accountKeyable("alice"))
+	assert.False(t, accountKeyable("alice@%"), "a name ending in @% shares its key with another account")
+	assert.False(t, accountKeyable("alice@%@%"))
 	assert.Equal(t, "alice", granteeName("alice@%"))
-	assert.Equal(t, "alice@%", granteeName(canonicalGrantee("alice@%")),
-		"granteeName inverts canonicalGrantee for every account name")
 	assert.Equal(t, "alice", granteeName("alice"),
 		"granteeName must be total, so a value that never carried the suffix survives")
 }

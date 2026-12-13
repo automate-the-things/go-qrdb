@@ -137,37 +137,66 @@ func TestMutationNode_AppliesToEveryGrantee(t *testing.T) {
 	}
 }
 
-// An account literally named alice@% is a different account from alice, so a
-// GRANT naming one must never reach the other: the grant goes from statement
-// conversion through the catalog, and each account's own session resolves only
-// its own grant.
-func TestMutationNode_AccountNamedWithTheHostSuffixStaysDistinct(t *testing.T) {
-	spec, err := grantSpec(&plan.Grant{
-		PrivilegeLevel: plan.PrivilegeLevel{Database: testDatabase, TableRoutine: "orders"},
-		Privileges:     []plan.Privilege{{Type: plan.PrivilegeType_Select}},
-		Users:          []plan.UserName{{Name: "alice@%", Host: anyHost, AnyHost: true}},
-	})
-	require.NoError(t, err)
-	require.Equal(t, []string{"alice@%@%"}, spec.grantees)
-
-	h := sqltest.NewHarness()
-	node := &mutationNode{registry: h.Registry, kind: mutationGrant, spec: spec}
-	require.Len(t, rows(t, nodeContext(tenantid.System, "operator", testDatabase), node), 1)
-
-	granted, err := h.PrivSvc.Privileges(context.Background(), testDatabase, canonicalGrantee("alice@%"))
-	require.NoError(t, err)
-	assert.Equal(t, service.PrivilegeSelect, granted.Table("orders"))
-
-	other, err := h.PrivSvc.Privileges(context.Background(), testDatabase, canonicalGrantee("alice"))
-	require.NoError(t, err)
-	assert.True(t, other.IsEmpty(), "the grant to alice@% must not reach alice")
-
-	session := func(userID uint64, name string) sqle.Session {
-		return &fakeSession{BaseSession: sqle.NewBaseSession(), tenantID: "acme", identity: resolvedIdentity("acme", userID, name)}
+// An account whose name ends in the any-host suffix has no grantee key of its
+// own: the catalog's one key layout stores such a name verbatim, so alice@%
+// shares alice's key and alice@%@% holds the key an earlier release gave the
+// account alice@%@%. A catalog populated before this release keeps every
+// record with the account it was written for: GRANT, REVOKE and SHOW GRANTS
+// naming such an account are refused, and its session holds nothing.
+func TestMutationNode_AccountNamedWithTheHostSuffixIsRefused(t *testing.T) {
+	for _, name := range []string{"alice@%", "alice@%@%"} {
+		_, err := grantSpec(&plan.Grant{
+			PrivilegeLevel: plan.PrivilegeLevel{Database: testDatabase, TableRoutine: "orders"},
+			Privileges:     []plan.Privilege{{Type: plan.PrivilegeType_Select}},
+			Users:          []plan.UserName{{Name: name, Host: anyHost, AnyHost: true}},
+		})
+		var unkeyable *UnkeyableGranteeError
+		require.ErrorAs(t, err, &unkeyable, "GRANT to %q", name)
+		_, err = showGrantsGrantee(&plan.ShowGrants{For: &plan.UserName{Name: name, AnyHost: true}})
+		require.ErrorAs(t, err, &unkeyable, "SHOW GRANTS FOR %q", name)
 	}
-	assert.Equal(t, "alice@%@%", principalOf(session(2, "alice@%")).grantee,
-		"the session of the account named alice@% resolves to the grantee its grant was stored under")
-	assert.Equal(t, "alice@%", principalOf(session(1, "alice")).grantee)
+
+	// The catalog as an earlier release left it: alice's record under
+	// alice@%, and the account alice@%@% one under alice@%@%, which carries
+	// database-wide GRANT OPTION.
+	h := sqltest.NewHarness()
+	bg := context.Background()
+	require.NoError(t, h.PrivSvc.Grant(bg, &service.GrantPrivilegesRequest{
+		Database: testDatabase, Grantee: "alice@%",
+		Grants: []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+	}))
+	require.NoError(t, h.PrivSvc.Grant(bg, &service.GrantPrivilegesRequest{
+		Database: testDatabase, Grantee: "alice@%@%",
+		Grants: []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+	}))
+
+	session := func(userID uint64, name string) *sqle.Context {
+		ctx := sqle.NewContext(bg, sqle.WithSession(&fakeSession{
+			BaseSession: sqle.NewBaseSession(), tenantID: "acme", identity: resolvedIdentity("acme", userID, name),
+		}))
+		ctx.SetCurrentDatabase(testDatabase)
+		return ctx
+	}
+	resolve := func(ctx *sqle.Context) *snapshot {
+		snap, err := (&handler{registry: h.Registry}).resolve(ctx, principalOf(ctx.Session), testDatabase)
+		require.NoError(t, err)
+		require.True(t, snap.latched)
+		return snap
+	}
+
+	alice := resolve(session(1, "alice"))
+	assert.True(t, alice.permits("orders", service.PrivilegeSelect), "alice keeps the record stored for her")
+
+	for _, name := range []string{"alice@%", "alice@%@%"} {
+		snap := resolve(session(2, name))
+		assert.False(t, snap.permits("orders", service.PrivilegeSelect), "%q must not read alice's record", name)
+		assert.False(t, snap.permitsDatabase(service.PrivilegeGrantOption),
+			"%q must not read the GRANT OPTION stored under alice@%%@%%", name)
+
+		_, err := (&showGrantsNode{registry: h.Registry}).RowIter(session(2, name), nil)
+		var unkeyable *UnkeyableGranteeError
+		require.ErrorAs(t, err, &unkeyable, "SHOW GRANTS of the session of %q", name)
+	}
 }
 
 func TestMutationNode_AuthorizesTheTargetDatabase(t *testing.T) {

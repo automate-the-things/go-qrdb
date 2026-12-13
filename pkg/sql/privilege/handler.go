@@ -271,7 +271,11 @@ func (h *handler) resolve(ctx *sqle.Context, p principal, database string) (*sna
 
 	next := &snapshot{latched: res.Latched, generation: res.Generation, epoch: res.Epoch}
 	if res.Latched {
-		if res.Unchanged && cached != nil {
+		if p.unkeyable {
+			// The key this account's name renders to is not its own
+			// (canonicalGrantee): it holds nothing.
+			next.set = &service.PrivilegeSet{}
+		} else if res.Unchanged && cached != nil {
 			next.set = cached.set
 		} else {
 			next.set = res.Set

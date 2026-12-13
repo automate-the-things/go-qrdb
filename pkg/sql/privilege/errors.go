@@ -141,6 +141,23 @@ func (e *UnsupportedGranteeHostError) Error() string {
 		": qrdb identities carry no host, so only the any-host form ('user'@'%') can be enforced"
 }
 
+// UnkeyableGranteeError is returned when a GRANT, REVOKE or SHOW GRANTS
+// names an account whose name ends in the any-host suffix ("@%"). The
+// catalog's grantee key is the name followed by that suffix, and it has
+// always stored such a name verbatim, so the key would not say which account
+// it belongs to: alice@% and alice would share one, and a record an earlier
+// release stored for alice@%@% would pass to alice@%. Refusing the name keeps
+// every stored record with the account it was written for.
+type UnkeyableGranteeError struct {
+	Grantee string
+}
+
+// Error returns a human-readable description.
+func (e *UnkeyableGranteeError) Error() string {
+	return "privilege: account " + strconv.Quote(e.Grantee) +
+		" cannot be granted privileges: a name ending in \"@%\" has no grantee key of its own"
+}
+
 // UnsupportedGrantClauseError is returned when a GRANT carries a clause this
 // plane cannot honour -- today only AS <user> (user assumption).
 type UnsupportedGrantClauseError struct {

@@ -346,9 +346,13 @@ func (n *showGrantsNode) String() string {
 func (n *showGrantsNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, error) {
 	grantee := n.grantee
 	if grantee == "" {
-		grantee = principalOf(ctx.Session).grantee
+		p := principalOf(ctx.Session)
+		grantee = p.grantee
 		if grantee == "" {
 			return nil, &UnidentifiedSessionError{Statement: "SHOW GRANTS"}
+		}
+		if p.unkeyable {
+			return nil, &UnkeyableGranteeError{Grantee: grantee}
 		}
 	}
 

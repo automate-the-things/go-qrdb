@@ -247,7 +247,7 @@ stricter than MySQL, deliberately.
 **A `GRANT` was refused by name.** Server-wide privileges, routine and trigger
 privileges, `ON FUNCTION`/`ON PROCEDURE`, `ON *.*`, and host-qualified grantees
 other than `'user'@'%'` cannot be represented, so they are refused rather than
-stored and never enforced. A grantee is a QRDB account name, which has no host.
+stored and never enforced. A grantee is a QRDB account name, which has no host. An account whose name ends in `@%` cannot be named in GRANT, REVOKE or SHOW GRANTS and holds no privileges on a database with grants: its name would share a privilege key with another account.
 
 **pgx or GORM fails with "cached plan must not change result type"
 (SQLSTATE 0A000).** Something ran DDL that changed a prepared statement's

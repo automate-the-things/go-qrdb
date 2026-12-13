@@ -286,6 +286,9 @@ func convertGrantee(user *plan.UserName) (string, error) {
 	if !user.AnyHost && user.Host != "" && user.Host != anyHost {
 		return "", &UnsupportedGranteeHostError{Grantee: user.Name, Host: user.Host}
 	}
+	if !accountKeyable(user.Name) {
+		return "", &UnkeyableGranteeError{Grantee: user.Name}
+	}
 	grantee := canonicalGrantee(user.Name)
 
 	// Validated here, while the statement is still being planned, against
