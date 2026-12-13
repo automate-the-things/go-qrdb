@@ -533,10 +533,17 @@ UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 # shard also runs test-clusterproof, as the `rest` leg did, and starts loaded with its
 # FIPS_CLUSTERPROOF_COST. The weights are the seconds go test reported under FIPS in merge_group run
 # 48823298640; a package not listed weighs FIPS_PKG_COST alone.
-FIPS_LEGS              := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6 shard-7 shard-8
-FIPS_SHARD_shard-1     := sdk-cluster
-FIPS_SHARD_shard-2     := server-raft
-FIPS_SHARD_shard-3     := server sdk-node
+# Five shards (#2314; eight before): each shard's fixed cost (runner, toolchain image) is paid five
+# times, not eight. sdk/go/node's two split legs share shard-1 and pkg/server's two share shard-2; the
+# other three shards take every other package. The package list and each test's single run are
+# unchanged.
+FIPS_LEGS              := shard-1 shard-2 shard-3 shard-4 shard-5
+FIPS_SHARD_shard-1     := sdk-cluster sdk-node
+FIPS_SHARD_shard-2     := server-raft server
+# FIPS_BUILD_LEG is the one shard whose ci.yml fips job builds every package against the FIPS module
+# (`go build ./...`) before its tests (#2314): the build is the same in every shard, so one proves it.
+# test/buildgates/fips_legs_test.go fails unless exactly that shard runs the build step.
+FIPS_BUILD_LEG         := shard-1
 FIPS_SPLIT             := $(foreach l,$(FIPS_LEGS),$(FIPS_SHARD_$(l)))
 FIPS_WEIGHTS           := sdk/go/conformance=178 pkg/server/lifecycle=168 pkg/tenant=149 pkg/service=104 \
                           cmd/qrdb=101 sdk/go=100 pkg/seal=98 sdk/go/internal/apisurface=94 \
@@ -606,6 +613,11 @@ print-unit-leg-filter:
 .PHONY: print-fips-legs
 print-fips-legs:
 	@printf '%s\n' $(FIPS_LEGS)
+
+# print-fips-build-leg prints FIPS_BUILD_LEG, the shard that builds every package against the FIPS module.
+.PHONY: print-fips-build-leg
+print-fips-build-leg:
+	@printf '%s\n' $(FIPS_BUILD_LEG)
 
 # print-fips-weights prints FIPS_WEIGHTS, one `<package path>=<seconds>` per line.
 .PHONY: print-fips-weights
