@@ -59,6 +59,17 @@ once the stores that host the homes have started; until then a tenant call is
 refused with `CapabilityUnsupportedError`. The embedded transport is handed the same `CredentialServicer` as
 the network transports (`embedded.WithCredentialService`).
 
+Each credential value is stored sealed under the store's data key
+(`pkg/credentials/keywrap.go`), but only once every member of the cluster reads
+that format. `CredentialService.SetSealedFormatGate(check)` takes the check;
+the lifecycle passes `CredentialSealedFormatRequired(host)`, which waits for the
+`credential-sealed-values` feature gate (`featuregate.CredentialSealedValues`) on a
+clustered node and is nil, so sealed from the first write, on a standalone one.
+Until the check reports true, values are written in plaintext, the format an
+older binary reads, and no data key is created. Reads accept both formats at
+all times, so a version an earlier rotation kept in plaintext stays readable
+after activation. A service `ForTenant` derives shares its parent's gate.
+
 Its
 `CredentialRotateDue(ctx, now)` carries out every due policy in the system
 store and in each unsealed tenant's store; it is not a wire operation.

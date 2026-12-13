@@ -2116,6 +2116,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// and writes nothing to the data plane, so it binds no store and
 		// starts on any backend.
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
+			// The sealed value format is written once every member reads it.
+			infra.CredentialCoreSvc.SetSealedFormatGate(CredentialSealedFormatRequired(infra.Host))
 			var credStore credentials.Store = kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
 			onDataPlane := credentialStoreOnDataPlane(infra)
 			if !onDataPlane && credentialStoreKeptOnUnprovenDataPlane(infra) {

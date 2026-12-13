@@ -122,6 +122,10 @@ type CredentialService struct {
 	// under (keywrap.go); nil is the default software strategy.
 	keyWrapper KeyWrapper
 
+	// sealGate says whether the sealed value format may be written
+	// (SetSealedFormatGate). Never nil; shared with derived services.
+	sealGate *sealedFormatGate
+
 	// testHooks are interleaving seams for this package's tests; every
 	// field is nil in production.
 	testHooks serviceTestHooks
@@ -206,6 +210,7 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 		manualCreds: make(map[string]*secure.Secret),
 		waiters:     make(map[string][]chan waiterDelivery),
 		now:         time.Now,
+		sealGate:    &sealedFormatGate{},
 
 		rotationAttemptTimeout: rotationAttemptTimeout,
 	}
@@ -296,6 +301,7 @@ func (s *CredentialService) ForTenant(ctx context.Context, tenantID string, home
 	}
 	out.now = s.now
 	out.rotationAttemptTimeout = s.rotationAttemptTimeout
+	out.sealGate = s.sealGate
 	if _, done := s.migratedBarriers.Load(legacy); done {
 		out.migrated = true
 		return out, nil
