@@ -61,6 +61,10 @@ func (s *fakeKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			delete(s.m, w.Key)
+			continue
+		}
 		s.m[w.Key] = append([]byte(nil), w.Value...)
 	}
 	return true, nil
@@ -72,6 +76,23 @@ func (s *fakeKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gu
 }
 
 func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]byte)} }
+
+
+// sharedClaimAndEntry reports whether shared holds the identity claim on id
+// and tenantID's per-tenant entry for it. It asks Exists, so a key a batch
+// deleted is absent rather than an empty value.
+func sharedClaimAndEntry(t *testing.T, ctx context.Context, shared kvstore.KVStore, kind tenant.IdentityKind, id, tenantID string) (claim, entry bool) {
+	t.Helper()
+	claim, err := shared.Exists(ctx, tenant.IdentityIndexKeyspace+"tenant/"+string(kind)+"/"+id)
+	if err != nil {
+		t.Fatalf("Exists(claim): %v", err)
+	}
+	entry, err = shared.Exists(ctx, tenant.IdentityIndexKeyspace+"by-tenant/"+tenantID+"/"+string(kind)+"/"+id)
+	if err != nil {
+		t.Fatalf("Exists(entry): %v", err)
+	}
+	return claim, entry
+}
 
 // HasGuardedBatch reports the guarded batch PutAllIfAllUnchanged applies
 // under the store's lock, as a production store reports its own.
@@ -911,8 +932,8 @@ type faultStore struct {
 	// the identity index's release actually uses.
 	failCompareAndDelete map[string]int
 	// onPut runs before each Put, so a test can cancel the caller's context
-	// at the moment a write is attempted.
-	onPut func()
+	// at the moment a write is attempted. It is given the key written.
+	onPut func(key string)
 }
 
 func newFaultStore() *faultStore {
@@ -926,7 +947,7 @@ func newFaultStore() *faultStore {
 
 func (f *faultStore) Put(ctx context.Context, k string, v []byte) error {
 	if f.onPut != nil {
-		f.onPut()
+		f.onPut(k)
 	}
 	if n := f.failPut[k]; n > 0 {
 		f.failPut[k] = n - 1
@@ -943,7 +964,7 @@ func (f *faultStore) Put(ctx context.Context, k string, v []byte) error {
 // failure.
 func (f *faultStore) PutIfAbsent(ctx context.Context, k string, v []byte) (bool, error) {
 	if f.onPut != nil {
-		f.onPut()
+		f.onPut(k)
 	}
 	if n := f.failPut[k]; n > 0 {
 		f.failPut[k] = n - 1
@@ -991,11 +1012,14 @@ func TestRoutingUserService_AFailedCreateRollsBackCompletely(t *testing.T) {
 		{"username index", "__sys:user_idx/username/acme/gwen"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// acme is a shared (prefix) tenant, so its create takes a claim
+			// and a per-tenant entry in the shared store: a home tenant takes
+			// neither, and the rollback would have nothing to release.
 			tenantStore := newFaultStore()
 			shared := newFakeKVStore()
 			resolver := &fakeResolver{
-				shared:  shared,
-				tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+				shared:   shared,
+				prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 			}
 			// A fixed id makes the key of every write predictable.
 			svc, err := NewRoutingService(resolver, &fixedIDGen{id: 7777})
@@ -1009,10 +1033,23 @@ func TestRoutingUserService_AFailedCreateRollsBackCompletely(t *testing.T) {
 				key += string(encodeID(7777))
 			}
 			tenantStore.failPut[key] = 1
+			var claimBefore, entryBefore bool
+			tenantStore.onPut = func(k string) {
+				if k == key {
+					claimBefore, entryBefore = sharedClaimAndEntry(t, ctx, shared, tenant.IdentityUser, "7777", "acme")
+				}
+			}
 
 			req := &CreateUserRequest{WithoutEmailLoginKey: true, Username: "gwen", TenantID: "acme"}
 			if _, err := svc.CreateUser(ctx, req); !errors.Is(err, errInjected) {
 				t.Fatalf("CreateUser = %v, want the injected fault", err)
+			}
+			tenantStore.onPut = nil
+			if !claimBefore || !entryBefore {
+				t.Fatalf("before the failed write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
+			}
+			if claim, entry := sharedClaimAndEntry(t, ctx, shared, tenant.IdentityUser, "7777", "acme"); claim || entry {
+				t.Fatalf("after the failed create: claim=%v entry=%v, want both released", claim, entry)
 			}
 
 			if n := len(tenantStore.m); n != 0 {
@@ -1105,26 +1142,42 @@ func TestRoutingUserService_DeletingAnUnknownIDStillReportsNotFound(t *testing.T
 // cleanup issued on that same context fails at every step — leaving exactly
 // the claim the compensation exists to release.
 func TestRoutingUserService_RollbackSurvivesACancelledContext(t *testing.T) {
+	// acme is a shared (prefix) tenant, so the create takes a claim and a
+	// per-tenant entry in the shared store for the compensation to release.
 	tenantStore := newFaultStore()
+	shared := newFakeKVStore()
 	resolver := &fakeResolver{
-		shared:  newFakeKVStore(),
-		tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+		shared:   shared,
+		prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 	}
 	svc, err := NewRoutingService(resolver, &fixedIDGen{id: 5150})
 	if err != nil {
 		t.Fatalf("NewRoutingService: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenant.WithTenantID(context.Background(), "acme"))
 	// Fail the primary write, then cancel: the create fails and the
 	// compensation runs under a context whose parent is already dead.
-	tenantStore.failPut["__sys:users/id/"+string(encodeID(5150))] = 1
-	tenantStore.onPut = func() { cancel() }
+	primary := "__sys:users/id/" + string(encodeID(5150))
+	tenantStore.failPut[primary] = 1
+	var claimBefore, entryBefore bool
+	tenantStore.onPut = func(k string) {
+		if k == primary {
+			claimBefore, entryBefore = sharedClaimAndEntry(t, context.Background(), shared, tenant.IdentityUser, "5150", "acme")
+			cancel()
+		}
+	}
 
 	if _, cerr := svc.CreateUser(ctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: "ivan", TenantID: "acme"}); cerr == nil {
 		t.Fatal("CreateUser succeeded; the injected fault did not fire")
 	}
 	tenantStore.onPut = nil
+	if !claimBefore || !entryBefore {
+		t.Fatalf("before the failed write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
+	}
+	if claim, entry := sharedClaimAndEntry(t, context.Background(), shared, tenant.IdentityUser, "5150", "acme"); claim || entry {
+		t.Fatalf("after the cancelled create: claim=%v entry=%v, want both released", claim, entry)
+	}
 
 	index, ierr := tenant.NewResolvedIdentityIndex(resolver)
 	if ierr != nil {
