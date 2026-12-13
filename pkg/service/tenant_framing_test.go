@@ -3,8 +3,6 @@ package service
 import (
 	"errors"
 	"testing"
-
-	"github.com/jeremyhahn/go-qrdb/pkg/database"
 )
 
 // mustEncodeTenantBundle encodes b, failing the test on a framing refusal.
@@ -46,10 +44,10 @@ func TestEncodeTenantBundle_RefusesFieldOverTheLimit(t *testing.T) {
 
 func TestEncodeTenantDatabaseSnapshot_RefusesFieldOverTheLimit(t *testing.T) {
 	withFieldLimit(t, 64)
-	if _, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{}, []database.KeyValue{{Key: []byte("k"), Value: make([]byte, 64)}}); err != nil {
+	if _, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{}, []tenantDatabasePair{{Key: []byte("k"), Value: make([]byte, 64)}}); err != nil {
 		t.Fatalf("encode at the limit: %v", err)
 	}
-	_, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{}, []database.KeyValue{{Key: []byte("k"), Value: make([]byte, 65)}})
+	_, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{}, []tenantDatabasePair{{Key: []byte("k"), Value: make([]byte, 65)}})
 	var tooLarge *LenPrefixedFieldTooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("err = %v, want *LenPrefixedFieldTooLargeError", err)

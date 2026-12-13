@@ -104,8 +104,16 @@ func SetTenantTransferViews(svc BackupServicer, views TenantDatabaseViews) {
 // It is where every API write to the database lands, so it is what an
 // export reads and an import writes; the database's own Backend() holds
 // none of that data. The server's service.Registry implements it.
+//
+// MVCCService is preferred: an export reads the database at one pinned
+// revision through it and carries each key's lease. A node whose state
+// machine is not MVCC (--sm pebble) refuses it with
+// *MVCCBackendRequiredError, and the store then reads and writes through
+// KVService instead; such a node has no revisions and no leases to carry.
 type TenantDatabaseViews interface {
 	MVCCService(tenantID, db string) (MVCCKVServicer, error)
+	KVService(tenantID, db string) (KVServicer, error)
+	LeaseService(tenantID, db string) (LeaseServicer, error)
 }
 
 type tenantDatabaseViewsBox struct {
@@ -123,21 +131,46 @@ func (s *TenantTransferStore) SetDatabaseViews(views TenantDatabaseViews) {
 	s.views.Store(&tenantDatabaseViewsBox{views: views})
 }
 
-// databaseView returns (tenantID, name)'s key-value view. It refuses
+// databaseView returns (tenantID, name)'s MVCC view, or (nil, kv) with
+// its KV view when the serving state machine is not MVCC. It refuses
 // (TenantTransferViewsNotInstalledError) when no resolver is installed.
-func (s *TenantTransferStore) databaseView(tenantID, name string) (MVCCKVServicer, error) {
+func (s *TenantTransferStore) databaseView(tenantID, name string) (MVCCKVServicer, KVServicer, error) {
 	box := s.views.Load()
-	if box == nil {
-		return nil, &TenantTransferViewsNotInstalledError{}
+	if box == nil || box.views == nil {
+		return nil, nil, &TenantTransferViewsNotInstalledError{}
 	}
 	view, err := box.views.MVCCService(tenantID, name)
+	var notMVCC *MVCCBackendRequiredError
+	switch {
+	case err == nil && view != nil:
+		return view, view, nil
+	case err != nil && !errors.As(err, &notMVCC):
+		return nil, nil, err
+	}
+	kv, err := box.views.KVService(tenantID, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if kv == nil {
+		return nil, nil, &TenantTransferViewsNotInstalledError{}
+	}
+	return nil, kv, nil
+}
+
+// leaseView returns (tenantID, name)'s lease view.
+func (s *TenantTransferStore) leaseView(tenantID, name string) (LeaseServicer, error) {
+	box := s.views.Load()
+	if box == nil || box.views == nil {
+		return nil, &TenantTransferViewsNotInstalledError{}
+	}
+	leases, err := box.views.LeaseService(tenantID, name)
 	if err != nil {
 		return nil, err
 	}
-	if view == nil {
+	if leases == nil {
 		return nil, &TenantTransferViewsNotInstalledError{}
 	}
-	return view, nil
+	return leases, nil
 }
 
 // TenantTransferViewsNotInstalledError refuses a tenant export or import
@@ -200,7 +233,7 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 	if err != nil {
 		return nil, err
 	}
-	kvs, err := s.snapshotPairs(ctx, db, tenantID, name)
+	pairs, leases, err := s.snapshotPairs(ctx, tenantID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +243,8 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 		Protocol:     cfg.Protocol,
 		Mode:         cfg.Mode,
 		StorageCodec: cfg.StorageCodec,
-	}, kvs)
+		Leases:       leases,
+	}, pairs)
 }
 
 // CreateImportedTenant creates the tenant on the given rung through the
@@ -239,7 +273,7 @@ func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID
 // RestoreTenantDatabase creates the database for tenantID and writes the
 // snapshot's pairs into it.
 func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantID, name string, data []byte) error {
-	cfg, kvs, err := decodeTenantDatabaseSnapshot(data)
+	cfg, pairs, err := decodeTenantDatabaseSnapshot(data)
 	if err != nil {
 		return err
 	}
@@ -262,52 +296,150 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	if err != nil {
 		return err
 	}
-	if len(kvs) == 0 {
+	if len(pairs) == 0 {
 		return nil
 	}
-	view, err := s.databaseView(tenantID, name)
+	mvcc, kv, err := s.databaseView(tenantID, name)
 	if err != nil {
 		return err
 	}
-	for _, kv := range kvs {
-		if err := view.Put(tctx, string(kv.Key), kv.Value); err != nil {
+	granted, err := s.grantSnapshotLeases(tctx, tenantID, name, mvcc, cfg.Leases)
+	if err != nil {
+		return err
+	}
+	for _, pair := range pairs {
+		if pair.Lease == 0 {
+			err = kv.Put(tctx, string(pair.Key), pair.Value)
+		} else {
+			_, err = mvcc.PutWithLease(tctx, string(pair.Key), pair.Value, granted[pair.Lease])
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// snapshotPairs returns every key-value pair of (tenantID, name), sorted
-// by key: read through the database's view when a resolver is installed
-// (keys relative to the database's namespace), else from its backend.
-// ListAll, not List: the database's internal records (time-series
-// indexes, collection documents) are its data too.
-func (s *TenantTransferStore) snapshotPairs(ctx context.Context, db *database.Database, tenantID, name string) ([]database.KeyValue, error) {
-	view, err := s.databaseView(tenantID, name)
+// grantSnapshotLeases grants, on the destination, one lease per lease the
+// snapshot carries, for the TTL it had left at the export, and returns
+// the source lease id -> granted id map. A destination with no MVCC view
+// cannot attach a lease, and a leased key written without one would
+// never expire, so it is refused.
+func (s *TenantTransferStore) grantSnapshotLeases(ctx context.Context, tenantID, name string, mvcc MVCCKVServicer, leases map[int64]int64) (map[int64]int64, error) {
+	if len(leases) == 0 {
+		return nil, nil
+	}
+	if mvcc == nil {
+		return nil, &TenantDatabaseSnapshotError{Reason: "the destination's state machine cannot hold the snapshot's leased keys"}
+	}
+	view, err := s.leaseView(tenantID, name)
 	if err != nil {
 		return nil, err
 	}
+	granted := make(map[int64]int64, len(leases))
+	for src, ttl := range leases {
+		l, err := view.Grant(ctx, ttl)
+		if err != nil {
+			return nil, err
+		}
+		granted[src] = l.ID
+	}
+	return granted, nil
+}
+
+// snapshotPairs returns every key of (tenantID, name), sorted, read
+// through the database's data-plane view (keys relative to its
+// namespace), and the remaining TTL of every lease a key is attached to.
+//
+// Through an MVCC view the whole database is read at one pinned
+// revision, so a concurrent multi-key write is either wholly in the
+// snapshot or wholly out of it; a revision compacted under the read
+// fails the export. A KV-only view (no MVCC state machine) has no
+// revision to pin: a key listed and then gone fails the export with
+// TenantDatabaseChangedError rather than being skipped.
+//
+// The internal records (time-series indexes, collection documents) are
+// the database's data too, so nothing is filtered.
+func (s *TenantTransferStore) snapshotPairs(ctx context.Context, tenantID, name string) ([]tenantDatabasePair, map[int64]int64, error) {
+	mvcc, kv, err := s.databaseView(tenantID, name)
+	if err != nil {
+		return nil, nil, err
+	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
-	keys, err := view.ListAll(tctx, "")
+	if mvcc == nil {
+		pairs, err := snapshotKVPairs(tctx, kv, tenantID, name)
+		return pairs, nil, err
+	}
+	rev, err := mvcc.CurrentRevision(tctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	kvs, _, _, err := mvcc.Range(tctx, nil, []byte{tenantSnapshotKeyBound}, WithRevision(rev))
+	if err != nil {
+		return nil, nil, err
+	}
+	// The range's upper bound must be finite inside a namespace; a key
+	// at or past it would be silently left behind.
+	if beyond, err := mvcc.ListAll(tctx, string([]byte{tenantSnapshotKeyBound})); err != nil {
+		return nil, nil, err
+	} else if len(beyond) > 0 {
+		return nil, nil, &TenantDatabaseSnapshotError{Reason: "a key begins with byte 0xff, past the snapshot's key range"}
+	}
+	pairs := make([]tenantDatabasePair, 0, len(kvs))
+	var leases map[int64]int64
+	for _, kv := range kvs {
+		pairs = append(pairs, tenantDatabasePair{Key: kv.Key, Value: kv.Value, Lease: kv.LeaseID})
+		if kv.LeaseID == 0 {
+			continue
+		}
+		if leases == nil {
+			leases = map[int64]int64{}
+		}
+		leases[kv.LeaseID] = 0
+	}
+	if len(leases) > 0 {
+		view, err := s.leaseView(tenantID, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		for id := range leases {
+			l, err := view.TimeToLive(tctx, id)
+			if err != nil || l == nil || l.RemainingTTL <= 0 {
+				// The lease expired after the pinned revision: its keys
+				// are gone, and the snapshot no longer matches the store.
+				return nil, nil, &TenantDatabaseChangedError{TenantID: tenantID, Database: name}
+			}
+			leases[id] = l.RemainingTTL
+		}
+	}
+	sort.Slice(pairs, func(i, j int) bool { return bytes.Compare(pairs[i].Key, pairs[j].Key) < 0 })
+	return pairs, leases, nil
+}
+
+// tenantSnapshotKeyBound is the exclusive upper bound of the key range an
+// MVCC snapshot reads.
+const tenantSnapshotKeyBound = 0xff
+
+// snapshotKVPairs reads every key of a KV-only view.
+func snapshotKVPairs(ctx context.Context, view KVServicer, tenantID, name string) ([]tenantDatabasePair, error) {
+	keys, err := view.ListAll(ctx, "")
 	if err != nil {
 		return nil, err
 	}
 	sort.Strings(keys)
-	kvs := make([]database.KeyValue, 0, len(keys))
+	pairs := make([]tenantDatabasePair, 0, len(keys))
 	for _, key := range keys {
-		value, err := view.Get(tctx, key)
+		value, err := view.Get(ctx, key)
 		if err != nil {
 			var missing *KeyNotFoundError
 			if errors.As(err, &missing) {
-				// Deleted between the listing and the read: the pairs
-				// read so far are no longer one point in time.
 				return nil, &TenantDatabaseChangedError{TenantID: tenantID, Database: name}
 			}
 			return nil, err
 		}
-		kvs = append(kvs, database.KeyValue{Key: []byte(key), Value: value})
+		pairs = append(pairs, tenantDatabasePair{Key: []byte(key), Value: value})
 	}
-	return kvs, nil
+	return pairs, nil
 }
 
 // DeleteImportedTenant drops every database of tenantID, then undoes the
@@ -339,7 +471,7 @@ func (s *TenantTransferStore) DeleteImportedTenant(ctx context.Context, tenantID
 
 // tenantDatabaseSnapshotVersion is the format version of a tenant
 // database snapshot.
-const tenantDatabaseSnapshotVersion = 1
+const tenantDatabaseSnapshotVersion = 2
 
 // tenantDatabaseSnapshotConfig is the part of a database's configuration
 // a snapshot carries. Node-local placement (data directory, owner node,
@@ -349,12 +481,23 @@ type tenantDatabaseSnapshotConfig struct {
 	Protocol     database.ProtocolConfig `json:"protocol"`
 	Mode         database.DatabaseMode   `json:"mode,omitempty"`
 	StorageCodec string                  `json:"storage_codec,omitempty"`
+	// Leases maps each lease a key is attached to (by its source id) to
+	// the TTL in seconds it had left at the export.
+	Leases map[int64]int64 `json:"leases,omitempty"`
+}
+
+// tenantDatabasePair is one key of a database snapshot and the source
+// lease it is attached to (0: none).
+type tenantDatabasePair struct {
+	Key   []byte
+	Value []byte
+	Lease int64
 }
 
 // encodeTenantDatabaseSnapshot frames a snapshot: version byte, the
 // length-prefixed JSON configuration, the pair count, then each key and
 // value length-prefixed.
-func encodeTenantDatabaseSnapshot(cfg tenantDatabaseSnapshotConfig, kvs []database.KeyValue) ([]byte, error) {
+func encodeTenantDatabaseSnapshot(cfg tenantDatabaseSnapshotConfig, pairs []tenantDatabasePair) ([]byte, error) {
 	header, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -362,11 +505,11 @@ func encodeTenantDatabaseSnapshot(cfg tenantDatabaseSnapshotConfig, kvs []databa
 	if err := lenPrefixedFits("snapshot configuration", header); err != nil {
 		return nil, err
 	}
-	for _, kv := range kvs {
-		if err := lenPrefixedFits("key", kv.Key); err != nil {
+	for _, pair := range pairs {
+		if err := lenPrefixedFits("key", pair.Key); err != nil {
 			return nil, err
 		}
-		if err := lenPrefixedFits("value of a key", kv.Value); err != nil {
+		if err := lenPrefixedFits("value of a key", pair.Value); err != nil {
 			return nil, err
 		}
 	}
@@ -374,11 +517,13 @@ func encodeTenantDatabaseSnapshot(cfg tenantDatabaseSnapshotConfig, kvs []databa
 	buf.WriteByte(tenantDatabaseSnapshotVersion)
 	writeLenPrefixed(&buf, header)
 	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(len(kvs)))
+	binary.BigEndian.PutUint64(n[:], uint64(len(pairs)))
 	buf.Write(n[:])
-	for _, kv := range kvs {
-		writeLenPrefixed(&buf, kv.Key)
-		writeLenPrefixed(&buf, kv.Value)
+	for _, pair := range pairs {
+		writeLenPrefixed(&buf, pair.Key)
+		writeLenPrefixed(&buf, pair.Value)
+		binary.BigEndian.PutUint64(n[:], uint64(pair.Lease))
+		buf.Write(n[:])
 	}
 	return buf.Bytes(), nil
 }
@@ -405,7 +550,7 @@ func (e *TenantDatabaseSnapshotError) Error() string {
 	return "service: tenant database snapshot: " + e.Reason
 }
 
-func decodeTenantDatabaseSnapshot(data []byte) (tenantDatabaseSnapshotConfig, []database.KeyValue, error) {
+func decodeTenantDatabaseSnapshot(data []byte) (tenantDatabaseSnapshotConfig, []tenantDatabasePair, error) {
 	var cfg tenantDatabaseSnapshotConfig
 	if len(data) < 1 || data[0] != tenantDatabaseSnapshotVersion {
 		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "unknown format version"}
@@ -436,11 +581,11 @@ func decodeTenantDatabaseSnapshot(data []byte) (tenantDatabaseSnapshotConfig, []
 	}
 	count := binary.BigEndian.Uint64(rest)
 	rest = rest[8:]
-	// Every pair takes at least two 4-byte length prefixes.
-	if count > uint64(len(rest))/8 {
+	// Every pair takes at least two 4-byte length prefixes and its lease.
+	if count > uint64(len(rest))/16 {
 		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "pair count exceeds the snapshot"}
 	}
-	kvs := make([]database.KeyValue, 0, count)
+	pairs := make([]tenantDatabasePair, 0, count)
 	for i := uint64(0); i < count; i++ {
 		k, ok := next()
 		if !ok {
@@ -450,12 +595,20 @@ func decodeTenantDatabaseSnapshot(data []byte) (tenantDatabaseSnapshotConfig, []
 		if !ok {
 			return cfg, nil, &TenantDatabaseSnapshotError{Reason: "truncated value"}
 		}
-		kvs = append(kvs, database.KeyValue{Key: append([]byte(nil), k...), Value: append([]byte(nil), v...)})
+		if len(rest) < 8 {
+			return cfg, nil, &TenantDatabaseSnapshotError{Reason: "truncated lease"}
+		}
+		leaseID := int64(binary.BigEndian.Uint64(rest))
+		rest = rest[8:]
+		if ttl, ok := cfg.Leases[leaseID]; leaseID != 0 && (!ok || ttl <= 0) {
+			return cfg, nil, &TenantDatabaseSnapshotError{Reason: "a key names a lease the snapshot does not carry"}
+		}
+		pairs = append(pairs, tenantDatabasePair{Key: append([]byte(nil), k...), Value: append([]byte(nil), v...), Lease: leaseID})
 	}
 	if len(rest) != 0 {
 		return cfg, nil, &TenantDatabaseSnapshotError{Reason: "trailing bytes"}
 	}
-	return cfg, kvs, nil
+	return cfg, pairs, nil
 }
 
 // tenantTransfer is the store a BackupService exports from and imports
