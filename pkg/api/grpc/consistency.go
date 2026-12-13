@@ -53,11 +53,31 @@ const consistencyMetadataKey = "x-qrdb-consistency"
 // level (which the SDK sends as EVENTUAL for it); any other metadata value
 // leaves the body's level in charge, as readOptionsFromProto maps it.
 func readOptionsFor(ctx context.Context, level pb.ConsistencyLevel) (consistency.ReadOptions, bool) {
+	// An explicit linearizable read in the request itself wins: metadata is
+	// inherited -- a caller's context, a forwarding hop -- and a follower_read
+	// left in it must never downgrade a call that asked for linearizable.
+	if level == pb.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE {
+		return readOptionsFromProto(level)
+	}
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		follower, linearizable := false, false
 		for _, v := range md.Get(consistencyMetadataKey) {
-			if l, err := consistency.ParseLevel(v); err == nil && l == consistency.FollowerRead {
-				return consistency.ReadOptions{Consistency: consistency.FollowerRead}, true
+			switch l, err := consistency.ParseLevel(v); {
+			case err != nil:
+			case l == consistency.FollowerRead:
+				follower = true
+			case l == consistency.Linearizable:
+				linearizable = true
 			}
+		}
+		// Metadata values accumulate as a context is passed on, so an
+		// inherited follower_read can sit beside the call's own linearizable;
+		// linearizable wins whichever order the two arrived in.
+		if follower && linearizable {
+			return consistency.ReadOptions{Consistency: consistency.Linearizable}, true
+		}
+		if follower {
+			return consistency.ReadOptions{Consistency: consistency.FollowerRead}, true
 		}
 	}
 	return readOptionsFromProto(level)

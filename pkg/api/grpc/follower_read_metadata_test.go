@@ -112,3 +112,33 @@ func TestReadOptionsFor_Metadata(t *testing.T) {
 		t.Fatal("no metadata, unspecified level: want the default read path")
 	}
 }
+
+// TestReadOptionsFor_LinearizableBeatsInheritedFollowerRead: metadata is
+// inherited, so a follower_read left in it must not downgrade a call that
+// asked for linearizable -- in the request body, or in the metadata beside
+// the follower_read in either order.
+func TestReadOptionsFor_LinearizableBeatsInheritedFollowerRead(t *testing.T) {
+	linearizable := pb.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE
+	unspecified := pb.ConsistencyLevel_CONSISTENCY_LEVEL_UNSPECIFIED
+	withMD := func(vs ...string) context.Context {
+		md := metadata.MD{}
+		md.Append(consistencyMetadataKey, vs...)
+		return metadata.NewIncomingContext(context.Background(), md)
+	}
+	for _, c := range []struct {
+		name  string
+		ctx   context.Context
+		level pb.ConsistencyLevel
+	}{
+		{"body linearizable, inherited follower_read", withMD("follower_read"), linearizable},
+		{"metadata follower_read then linearizable", withMD("follower_read", "linearizable"), unspecified},
+		{"metadata linearizable then follower_read", withMD("linearizable", "follower_read"), unspecified},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			opts, ok := readOptionsFor(c.ctx, c.level)
+			if !ok || opts.Consistency != consistency.Linearizable {
+				t.Fatalf("got %+v, %v; want Linearizable, true", opts, ok)
+			}
+		})
+	}
+}
