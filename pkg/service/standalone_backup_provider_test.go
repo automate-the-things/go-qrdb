@@ -2196,8 +2196,8 @@ func TestStandaloneBackup_DatabaseSelectionCarriesLeasesAndFloors(t *testing.T) 
 
 // TestStandaloneBackup_DatabaseSelectionRestoreFaults: a fault in any of the
 // staged parts (lease reference, compaction floor, watermark, reload) fails
-// the restore with a BackupRestoreError, and a fault before the commit
-// leaves none of the database's records on the target.
+// the restore with a BackupRestoreError and leaves none of the database's
+// records on the target: a fault after the commit takes them back out.
 func TestStandaloneBackup_DatabaseSelectionRestoreFaults(t *testing.T) {
 	ctx := context.Background()
 	sink := newMapSink()
@@ -2217,8 +2217,8 @@ func TestStandaloneBackup_DatabaseSelectionRestoreFaults(t *testing.T) {
 		{"lease reference", func(n *leaseNode) { n.leaseRefErr = boom }, false},
 		{"compaction floor", func(n *leaseNode) { n.stageFloorErr = boom }, false},
 		{"watermark stage", func(n *leaseNode) { n.stageErr = boom }, false},
-		{"watermark reload", func(n *leaseNode) { n.reloadErr = boom }, true},
-		{"open databases", func(n *leaseNode) { n.openErr = boom }, true},
+		{"watermark reload", func(n *leaseNode) { n.reloadErr = boom }, false},
+		{"open databases", func(n *leaseNode) { n.openErr = boom }, false},
 	}
 	for _, tc := range cases {
 		dst := newLeaseTarget(t)
