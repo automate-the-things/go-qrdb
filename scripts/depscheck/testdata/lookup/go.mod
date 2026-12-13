@@ -1,6 +1,6 @@
 module example.com/app
 
-go 1.27.4
+go 1.27.5
 
 require (
 	example.com/current v1.4.0

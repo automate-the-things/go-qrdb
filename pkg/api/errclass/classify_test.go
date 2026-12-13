@@ -451,6 +451,18 @@ func TestClassify_RoleBindingTenantIsInvalidArgument(t *testing.T) {
 	}
 }
 
+// TestClassify_TenantAgentScopeIsInvalidArgument pins row #1877: assigning
+// the tenant-agent role in the system tenant is a bad request, not a
+// permission denial.
+func TestClassify_TenantAgentScopeIsInvalidArgument(t *testing.T) {
+	err := &role.TenantAgentScopeError{RoleID: "r1", TenantID: "system"}
+	for name, e := range map[string]error{"bare": err, "wrapped": wrapped{err}} {
+		if got := Classify(e); got != InvalidArgument {
+			t.Errorf("%s: got %s, want %s", name, got, InvalidArgument)
+		}
+	}
+}
+
 // TestClassify_ResolveErrorDefinitiveCausesAreNotUnavailable is the re-review
 // companion to the parity sample authRule carries for a TRANSIENT
 // *rbac.ResolveError (authSamples, context.DeadlineExceeded): a DEFINITIVE

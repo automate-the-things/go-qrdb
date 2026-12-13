@@ -195,8 +195,8 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 
 	wo := ApplyWatchOptions(opts)
 
-	rangeEnd := prefixEnd([]byte(prefix))
-	replay, err := h.prepareReplay(wo.StartRevision, []byte(prefix), rangeEnd)
+	start, rangeEnd := watchRange([]byte(prefix), wo)
+	replay, err := h.prepareReplay(wo.StartRevision, start, rangeEnd)
 	if err != nil {
 		return nil, err
 	}
@@ -206,15 +206,16 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	}
 
 	id := h.idSeq.Add(1)
-	w := newWatcher(id, []byte(prefix), rangeEnd, wo, h.bufferSize, ctx)
+	w := newWatcher(id, start, rangeEnd, wo, h.bufferSize, ctx)
 	w.holdsSlot = slot
 	if replay != nil {
 		w.beginReplay()
 	}
 	w.beginCleanup()
 
-	// Prefix watchers are stored in the shard for the prefix key itself.
-	sh := h.getShard([]byte(prefix))
+	// Prefix watchers are stored in the shard for their start key, the
+	// shard removeWatcher looks in.
+	sh := h.getShard(w.key)
 	sh.mu.Lock()
 	sh.prefixWatches = append(sh.prefixWatches, w)
 	boundary := h.captureReplayBoundary(replay)
@@ -336,6 +337,24 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 		attemptedReplay := w.ctx.Err() == nil && wo.StartRevision <= boundary
 		var replayErr error
 		if attemptedReplay {
+			// One revision's events travel in one response, in the order
+			// Replay gives them: they are held until an event of a later
+			// revision (or the end of the replay) shows the revision whole.
+			var (
+				pending    []*Event
+				pendingRev int64
+			)
+			flush := func() {
+				if len(pending) == 0 {
+					return
+				}
+				resp := WatchResponse{WatchID: int64(w.id), Events: pending, Revision: pendingRev}
+				for _, part := range fragment(resp, wo.FragmentBytes) {
+					w.deliver(part)
+				}
+				w.advanceDeliverFloor(pendingRev)
+				pending = nil
+			}
 			replayErr = hr.Replay(wo.StartRevision, boundary, w.matches, w.prevKV, func(ev *Event) bool {
 				if w.ctx.Err() != nil {
 					return false
@@ -353,10 +372,18 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 				if ev.Kv != nil {
 					rev = ev.Kv.ModRevision
 				}
-				w.deliver(WatchResponse{WatchID: int64(w.id), Events: []*Event{ev}, Revision: rev})
-				w.advanceDeliverFloor(rev)
+				if len(pending) > 0 && rev != pendingRev {
+					flush()
+				}
+				pending = append(pending, ev)
+				pendingRev = rev
 				return true
 			})
+			// A failed replay is cancelled below; a revision it may have cut
+			// short is not delivered.
+			if replayErr == nil && w.ctx.Err() == nil {
+				flush()
+			}
 		}
 
 		// History detached or replaced since prepareReplay loaded b: what was
@@ -672,4 +699,119 @@ func prefixEnd(prefix []byte) []byte {
 
 	// All bytes are 0xff: match everything.
 	return []byte{}
+}
+
+// watchRange returns the [start, end) a prefix watch on prefix covers: the
+// whole prefix, or the WithRange range under it. An empty relative end runs
+// to the end of the prefix. end is never nil, the watcher's mark of a range.
+func watchRange(prefix []byte, wo WatchOptions) (start, end []byte) {
+	if !wo.HasRange {
+		return append([]byte(nil), prefix...), prefixEnd(prefix)
+	}
+	start = append(append([]byte(nil), prefix...), wo.RangeStart...)
+	if len(wo.RangeEnd) == 0 {
+		return start, prefixEnd(prefix)
+	}
+	return start, append(append([]byte{}, prefix...), wo.RangeEnd...)
+}
+
+// fragmentResponseOverhead bounds what an etcd watch response encodes to
+// besides its events: the header's four integers, the watch ID, the compact
+// revision and the created, canceled and fragment flags, each with its tag.
+// They need at most 74 bytes.
+const fragmentResponseOverhead = 128
+
+// eventSize is the size WithFragment counts for ev: what ev encodes to as an
+// event of an etcd watch response (protobuf), with the field's tag and
+// length -- the type, and the Kv and PrevKv with their keys, values,
+// revisions, version and lease. A revision of many short keys encodes to
+// several times its keys' length, so the keys alone do not bound it.
+func eventSize(ev *Event) int {
+	n := 0
+	if ev.Type == EventDelete {
+		n += pbIntField(int64(ev.Type))
+	}
+	n += pbLenField(pbKeyValueSize(ev.Kv)) // a nil Kv is sent empty
+	if ev.PrevKv != nil {
+		n += pbLenField(pbKeyValueSize(ev.PrevKv))
+	}
+	return pbLenField(n)
+}
+
+// pbKeyValueSize is the protobuf size of v as etcd's mvccpb.KeyValue.
+func pbKeyValueSize(v *kv.KeyValue) int {
+	if v == nil {
+		return 0
+	}
+	return pbBytesField(len(v.Key)) + pbIntField(v.CreateRevision) + pbIntField(v.ModRevision) +
+		pbIntField(v.Version) + pbBytesField(len(v.Value)) + pbIntField(v.LeaseID)
+}
+
+// pbIntField is the protobuf size of an int64 field below field 16 holding
+// x: nothing for zero, else a one-byte tag and the varint.
+func pbIntField(x int64) int {
+	if x == 0 {
+		return 0
+	}
+	return 1 + pbVarintLen(x)
+}
+
+// pbBytesField is the protobuf size of a bytes field below field 16 of n
+// bytes: nothing when empty.
+func pbBytesField(n int) int {
+	if n == 0 {
+		return 0
+	}
+	return pbLenField(n)
+}
+
+// pbLenField is the protobuf size of a length-delimited field below field
+// 16 whose content is n bytes.
+func pbLenField(n int) int {
+	return 1 + pbVarintLen(int64(n)) + n
+}
+
+// pbVarintLen is the length of x as a protobuf varint: a negative int64 is
+// encoded as its 64 bits, ten bytes.
+func pbVarintLen(x int64) int {
+	if x < 0 {
+		return 10
+	}
+	n := 1
+	for x >= 0x80 {
+		x >>= 7
+		n++
+	}
+	return n
+}
+
+// fragment splits resp into responses whose encoded size -- the response
+// overhead and each event's eventSize -- stays within maxBytes, each but the
+// last marked Fragment. A response within maxBytes, or with a
+// single event, or with maxBytes not positive, is returned whole. A single
+// event larger than maxBytes travels alone, never split.
+func fragment(resp WatchResponse, maxBytes int) []WatchResponse {
+	if maxBytes <= 0 || len(resp.Events) < 2 {
+		return []WatchResponse{resp}
+	}
+	var (
+		out  []WatchResponse
+		cur  []*Event
+		size = fragmentResponseOverhead
+	)
+	for _, ev := range resp.Events {
+		n := eventSize(ev)
+		if len(cur) > 0 && size+n > maxBytes {
+			part := resp
+			part.Events = cur
+			part.Fragment = true
+			out = append(out, part)
+			cur, size = nil, fragmentResponseOverhead
+		}
+		cur = append(cur, ev)
+		size += n
+	}
+	last := resp
+	last.Events = cur
+	return append(out, last)
 }
