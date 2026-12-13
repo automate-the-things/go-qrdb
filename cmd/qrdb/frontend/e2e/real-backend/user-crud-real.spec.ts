@@ -18,9 +18,21 @@
  * User management requires auth-enabled=false (set in the daemon fixture)
  * so calls are unauthenticated. Specs check for 501 Not Implemented and
  * skip gracefully if the user service is unavailable.
+ *
+ * Tenant: the daemon runs with auth off, so every call runs as the
+ * system tenant ("system"). A create or list resolves the tenant with
+ * tenant.EffectiveTenant: a body or query naming another tenant (for
+ * example "default") is refused 403 (CrossTenantDeniedError, strict
+ * tenant isolation, docs/multi-tenancy/architecture.md). The specs
+ * therefore omit tenant_id and expect the caller's tenant back.
  */
 
 import { test, expect } from "./fixtures/daemon.ts";
+
+// The tenant an auth-off caller runs as (pkg/tenantid.System).
+const SYSTEM_TENANT = "system";
+// Any tenant other than the caller's: naming it is a cross-tenant request.
+const OTHER_TENANT = "default";
 
 interface UserResponse {
   // uint64 Snowflake IDs exceed Number.MAX_SAFE_INTEGER and arrive as
@@ -53,7 +65,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("create");
 
     const resp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -66,11 +78,11 @@ test.describe("User CRUD (real backend)", () => {
     const user = await resp.json() as UserResponse;
     expect(user.username).toBe(uname);
     expect(typeof user.id).toBe("string");
-    expect(user.tenant_id).toBe("default");
+    expect(user.tenant_id).toBe(SYSTEM_TENANT);
 
-    // Verify in list (tenant-scoped query).
+    // Verify in list (no tenantID: the caller's own tenant).
     const listResp = await request.get(
-      `${daemon.adminUrl}/users/list?tenantID=default`,
+      `${daemon.adminUrl}/users/list`,
     );
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListUsersResponse;
@@ -85,7 +97,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -110,7 +122,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -135,7 +147,7 @@ test.describe("User CRUD (real backend)", () => {
     const newName = username("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -157,5 +169,26 @@ test.describe("User CRUD (real backend)", () => {
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/users/${user.id}`);
+  });
+  test("POST /users naming another tenant is refused 403", async ({
+    request,
+    daemon,
+  }) => {
+    const uname = username("cross");
+
+    const resp = await request.post(`${daemon.adminUrl}/users`, {
+      data: { username: uname, email: `${uname}@example.com`, tenant_id: OTHER_TENANT, role_ids: [] },
+      headers: { "Content-Type": "application/json" },
+    });
+
+    if (resp.status() === 501) {
+      console.info("[user-crud-real] User service not available (501). Skipping.");
+      return;
+    }
+
+    expect(resp.status()).toBe(403);
+
+    const listResp = await request.get(`${daemon.adminUrl}/users/list?tenantID=${OTHER_TENANT}`);
+    expect(listResp.status()).toBe(403);
   });
 });

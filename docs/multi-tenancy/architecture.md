@@ -796,7 +796,10 @@ committed meanwhile is kept rather than refused.
   administration of another tenant's registry entry (read, delete, rename)
   goes through `tenants:read:cross`, `tenants:delete:cross` and
   `tenants:update:cross` (`pkg/permission/cross_scope.go`), which
-  `AuthMiddleware.AuthorizeTenantTarget` checks. A read-only view of another
+  `AuthMiddleware.AuthorizeTenantTarget` checks. A daemon with auth off runs
+  every request as the system tenant, so a role or user create or list there
+  that names another tenant (`tenant_id: "default"`, `?tenantID=default`) is
+  refused 403; omit the tenant to act on the caller's own. A read-only view of another
   tenant's roles and users goes through `roles:read:cross`,
   `roles:list:cross`, `users:read:cross` and `users:list:cross` (#1768), which
   `AuthMiddleware.AuthorizeCrossTenantRead` checks against the `system`

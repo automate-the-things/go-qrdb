@@ -235,8 +235,9 @@ func (r *routingRoleService) atomicCapable(ctx context.Context, guarded kvstore.
 
 // CreateRole routes on the EFFECTIVE tenant reconciled from the caller's
 // authenticated identity and the request's TenantID (see
-// tenant.EffectiveTenant). A normal tenant caller may only create roles in its
-// own tenant; a request tenant naming a different tenant is rejected with
+// tenant.EffectiveTenant). Every caller, the system tenant included (owner
+// ruling 2026-10-01: no system-tenant lift; an auth-off request runs as the
+// system tenant), may only create roles in its own tenant; a request tenant naming a different tenant is rejected with
 // *tenant.CrossTenantDeniedError. The request's TenantID is normalized to the
 // effective tenant before the store call so the stored record's tenant is
 // authoritative rather than attacker-controlled.
