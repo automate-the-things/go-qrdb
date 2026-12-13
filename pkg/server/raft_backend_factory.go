@@ -47,6 +47,9 @@ import (
 // restart) for the dedicated per-database Raft shards it manages.
 var _ service.ShardRestarter = (*RaftBackendFactory)(nil)
 
+// The join-attestation gate reads durable replica records through it.
+var _ ReplicaRecordReader = (*RaftBackendFactory)(nil)
+
 // placementResolveTimeout bounds a placement-table lookup performed while
 // resolving a dedicated-raft database's shard, so a stalled read pipeline does
 // not block shard resolution indefinitely.
@@ -1283,6 +1286,58 @@ func (f *RaftBackendFactory) ListStarted() []StartedShard {
 		out = append(out, StartedShard{TenantID: k.tenantID, Database: k.database})
 	}
 	return out
+}
+
+// HasReplicaRecord reports whether this host holds the durable Raft record
+// of replicaID of shardID, tenantID's database db: the host's LogDB holds
+// its bootstrap record, or the database opted into a dedicated tenant WAL
+// (registered only while the shard runs) and that WAL holds it. It makes
+// RaftBackendFactory a ReplicaRecordReader, so after a process restart,
+// when ListStarted is empty, the join-attestation gate lets an established
+// replica of a multi-voter placement reattach. A dedicated WAL is read
+// only while its tenant is unsealed and no start of the shard is in
+// flight; otherwise the answer is false and the caller asks again.
+func (f *RaftBackendFactory) HasReplicaRecord(tenantID, db string, shardID, replicaID uint64) bool {
+	if f.host != nil && f.host.HasNodeInfo(shardID, replicaID) {
+		return true
+	}
+	if f.walMux == nil || !f.dbInfo.dedicatedWAL(tenantID, db) {
+		return false
+	}
+	id, dataDir, ok := f.dbInfo.databaseInfo(tenantID, db, false)
+	if !ok || id != shardID || dataDir == "" {
+		return false
+	}
+	absDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return false
+	}
+	walDir := filepath.Join(absDir, dedicatedWALSubdir)
+	if _, err := os.Stat(walDir); err != nil {
+		return false
+	}
+	tb, err := f.barrierReg.GetTenant(tenantID)
+	if err != nil || tb.IsSealed() {
+		return false
+	}
+	// f.mu is held across the read, as a start holds it across opening the
+	// WAL (openAndRegisterDedicatedWAL), so the two never open it at once.
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := raftShardKey{tenantID: tenantID, database: db}
+	if _, running := f.shards[key]; running {
+		return false
+	}
+	if _, starting := f.starting[key]; starting || f.walMux.IsDedicated(shardID) {
+		return false
+	}
+	wal, err := waldb.Open(walDir, waldb.WithBarrier(tb.Barrier().EpochBarrier()))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = wal.Close() }()
+	_, found, err := wal.GetBootstrap(shardID, replicaID)
+	return err == nil && found
 }
 
 // ListOnHost returns a snapshot of every (TenantID, Database) pair whose

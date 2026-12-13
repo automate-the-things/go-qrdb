@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/logdb/waldb"
 
 	raftbackend "github.com/jeremyhahn/go-qrdb/pkg/backend/raft"
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -1264,6 +1266,84 @@ func TestRaftBackendFactory_SealTenant_ShardRestartsAfterUnseal(t *testing.T) {
 	got, err := svcs.KV.Get(ctx, "k")
 	if err != nil || string(got) != "before-seal" {
 		t.Fatalf("Get after unseal = %q, %v; want the value written before the seal", got, err)
+	}
+}
+
+
+// TestRaftBackendFactory_ReplicaRecordAdmitsRestartUnderJoinGate: the
+// concrete factory reads durable replica records (ReplicaRecordReader), so
+// after a process restart, with nothing in ListStarted, the join-attestation
+// gate lets an established replica of a multi-voter placement reattach, on
+// the shared WAL and on a dedicated tenant WAL alike, while a replica this
+// host never started stays refused (issue #2327, review of #2290).
+func TestRaftBackendFactory_ReplicaRecordAdmitsRestartUnderJoinGate(t *testing.T) {
+	for _, dedicated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dedicated=%v", dedicated), func(t *testing.T) {
+			host, mux := newSharedTestHostWithMux(t)
+			reg := newVolumePooledRegistry(t)
+			src := newFakeRaftInfoSource()
+			f := NewRaftBackendFactory(host, sharedHostReplicaID, sharedHostRaftAddr, reg, src,
+				volTestLogger(), WithMultiplexLogDB(mux))
+			t.Cleanup(func() { _ = f.CloseAll() })
+
+			ctx := context.Background()
+			root, _ := registerVolumeTenant(t, reg, "rr")
+			const shardID = uint64(2327)
+			src.add("rr", "app", shardID, root)
+			if dedicated {
+				src.setDedicated("rr", "app")
+			}
+			var lifecycle ShardLifecycle = f
+			records, ok := lifecycle.(ReplicaRecordReader)
+			if !ok {
+				t.Fatal("RaftBackendFactory does not read durable replica records")
+			}
+			if records.HasReplicaRecord("rr", "app", shardID, sharedHostReplicaID) {
+				t.Fatal("HasReplicaRecord before the shard ever started = true")
+			}
+			if _, err := f.Services(ctx, "rr", "app"); err != nil {
+				t.Fatalf("Services: %v", err)
+			}
+			// The process restarts: nothing is started, the record remains.
+			if err := f.CloseAll(); err != nil {
+				t.Fatalf("CloseAll: %v", err)
+			}
+			if len(f.ListStarted()) != 0 {
+				t.Fatalf("ListStarted after CloseAll = %v; want none", f.ListStarted())
+			}
+			if !records.HasReplicaRecord("rr", "app", shardID, sharedHostReplicaID) {
+				t.Fatal("HasReplicaRecord after the shard ran here = false")
+			}
+			if records.HasReplicaRecord("rr", "app", shardID, sharedHostReplicaID+1) {
+				t.Fatal("HasReplicaRecord for a replica that never ran here = true")
+			}
+
+			placementFor := func(local uint64) *placement.Placement {
+				return &placement.Placement{
+					TenantID: "rr", Database: "app", ShardID: shardID, RF: 3, LeaderReplicaID: local,
+					Replicas: []placement.Replica{
+						{ReplicaID: local, NodeID: sharedHostRaftAddr, RaftAddr: sharedHostRaftAddr},
+						{ReplicaID: 900, NodeID: "remote:1", RaftAddr: "remote:1"},
+						{ReplicaID: 901, NodeID: "remote:2", RaftAddr: "remote:2"},
+					},
+				}
+			}
+			store, err := placement.NewStore(newMemKV())
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+			if err != nil {
+				t.Fatalf("NewJoinAttestationGate: %v", err)
+			}
+			r := NewTenantShardReconciler(store, f, sharedHostRaftAddr, nil, WithReconcilerJoinAttestation(gate))
+			if !r.refusesFoundingAttach(ctx, placementFor(sharedHostReplicaID+1)) {
+				t.Fatal("a founding replica with no durable record here was not refused")
+			}
+			if r.refusesFoundingAttach(ctx, placementFor(sharedHostReplicaID)) {
+				t.Fatal("the restarted replica, whose durable record this host holds, was refused")
+			}
+		})
 	}
 }
 

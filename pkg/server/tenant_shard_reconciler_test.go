@@ -1857,7 +1857,7 @@ type recordingShardLifecycle struct {
 	records map[[2]uint64]bool
 }
 
-func (f *recordingShardLifecycle) HasReplicaRecord(shardID, replicaID uint64) bool {
+func (f *recordingShardLifecycle) HasReplicaRecord(_, _ string, shardID, replicaID uint64) bool {
 	return f.records[[2]uint64{shardID, replicaID}]
 }
 
