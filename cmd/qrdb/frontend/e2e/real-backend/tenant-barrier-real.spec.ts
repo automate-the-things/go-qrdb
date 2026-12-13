@@ -19,7 +19,10 @@
  * Secrets are []byte on the server so they can be zeroized: base64 in JSON.
  *
  * The daemon is spawned with seal enabled + a volume pool; the system barrier
- * is initialized via REST before tenants are created.
+ * is brought up by the first-boot ceremony (POST /v1/ceremony/initialize, what
+ * `qrdb init` sends) before tenants are created: qrdbd refuses POST
+ * /v1/barrier/initialize for its system barrier (409,
+ * docs/barrier-seal/api.md), and the tenant barrier routes are not refused.
  */
 
 import { test, expect } from "@playwright/test";
@@ -29,6 +32,7 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { b64, findFreePort, waitForSealedWindow, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { CEREMONY_SO_PIN, CEREMONY_USER_PIN } from "./fixtures/ceremony.ts";
 import { enrolHolders, mustClaim, newHolder, quorum, submitShare } from "./fixtures/officer-bootstrap.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -117,10 +121,16 @@ test.beforeAll(async () => {
 
   await new Promise((r) => setTimeout(r, 300));
   await waitForSealedWindow(adminUrl);
-  // Initialize the system barrier, then wait for full bootstrap.
-  const init = await https("POST", `${adminUrl}/v1/barrier/initialize`, { secret: b64("system-secret") });
-  expect(init.status).toBe(204);
-  await waitForHealthExported(adminUrl, 30_000);
+  // Bring the system barrier up through the ceremony, then wait for full
+  // bootstrap.
+  const init = await https("POST", `${adminUrl}/v1/ceremony/initialize`, {
+    so_pin: CEREMONY_SO_PIN,
+    user_pin: CEREMONY_USER_PIN,
+    admin_generate: true,
+    secret: b64("system-secret"),
+  });
+  expect(init.status).toBe(200);
+  await waitForHealthExported(adminUrl, 60_000);
 });
 
 test.afterAll(async () => {

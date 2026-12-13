@@ -325,8 +325,9 @@ function makeSealedInfo(
 export const test = base.extend<SealedDaemonFixtures>({
   /**
    * sealedDaemon: passphrase barrier, fresh per-test data dir.
-   * The barrier is enabled but not yet initialized — tests call
-   * POST /v1/barrier/initialize themselves so they control the secret.
+   * The barrier is enabled but not yet initialized — tests run the
+   * first-boot ceremony themselves (fixtures/ceremony.ts) so they control
+   * the secret; qrdbd refuses POST /v1/barrier/initialize (409).
    */
   sealedDaemon: async ({}, use) => {
     const dataDir = mkdtempSync(join(tmpdir(), "qrdb-seal-e2e-"));

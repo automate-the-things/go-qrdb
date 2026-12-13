@@ -7,9 +7,11 @@
  * Validates that barrier-encrypted data persists across a daemon restart.
  *
  * Flow:
- *   1. Initialize passphrase barrier (daemon enters sealed-window, then full boot)
+ *   1. Initialize the passphrase barrier through the first-boot ceremony
+ *      (POST /v1/ceremony/initialize, what `qrdb init` sends; qrdbd refuses
+ *      POST /v1/barrier/initialize): sealed window, then full boot
  *   2. Write a KV entry while unsealed
- *   3. Seal the barrier
+ *   3. Seal the barrier (carrying the SO PIN the ceremony provisioned)
  *   4. Restart the daemon (daemon comes back SEALED — serves /v1/barrier/status 200,
  *      /health 503)
  *   5. Unseal with the same secret
@@ -22,6 +24,7 @@
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { CEREMONY_SO_PIN, initializePassphraseBarrier } from "./fixtures/ceremony.ts";
 
 function kvKey(label: string): string {
   return `seal-persist-${label}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -36,16 +39,8 @@ test.describe("Seal + restart persistence", () => {
     const key = kvKey("main");
     const value = "barrier-encrypted-value";
 
-    // 1) Initialize.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // 1) Initialize through the ceremony.
+    await initializePassphraseBarrier(request, sealedDaemon.adminUrl, secret);
 
     // 2) Write KV entry.
     const putResp = await request.put(
@@ -67,6 +62,7 @@ test.describe("Seal + restart persistence", () => {
     // 3) Seal.
     const sealResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/barrier/seal`,
+      { data: { so_pin: CEREMONY_SO_PIN } },
     );
     expect(sealResp.status()).toBe(204);
 
@@ -108,19 +104,14 @@ test.describe("Seal + restart persistence", () => {
   }) => {
     const secret = "restart-sealed-verify-secret";
 
-    // Initialize and wait for full health.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Initialize through the ceremony; it waits for full health.
+    await initializePassphraseBarrier(request, sealedDaemon.adminUrl, secret);
 
     // Seal.
-    await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`);
+    const sealResp = await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`, {
+      data: { so_pin: CEREMONY_SO_PIN },
+    });
+    expect(sealResp.status()).toBe(204);
 
     // Restart.
     await sealedDaemon.restart();
