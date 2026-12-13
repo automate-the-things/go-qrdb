@@ -96,6 +96,11 @@ type migrationClaim struct {
 	// always Complete. Every legacy copy of the name predates the delete,
 	// so a migration that finds it deletes its copy and installs nothing.
 	Deleted bool `json:"deleted,omitempty"`
+	// MoveID is the move ID of the MoveCredential whose source deletion
+	// wrote this tombstone, empty for any other delete. A move whose
+	// delete reports an error reads it back: its own ID means the delete
+	// applied, whatever was stored under the name since.
+	MoveID string `json:"move_id,omitempty"`
 }
 
 // credentialRecord is one credential's records, keyed by the suffix after
@@ -567,7 +572,10 @@ func (s *CredentialService) writeWinningCopy(ctx context.Context, name string, r
 // so a completed delete is never undone by a legacy copy that predates it.
 // A credential stored under the name afterwards is not blocked: a tombstone
 // only stops the legacy install.
-func (s *CredentialService) deletionFence(ctx context.Context, name string) (raw, fenced []byte, err error) {
+//
+// moveID, when not empty, is stamped on the tombstone, which is then written
+// even over an existing one, so the move can tell its own delete applied.
+func (s *CredentialService) deletionFence(ctx context.Context, name, moveID string) (raw, fenced []byte, err error) {
 	raw, err = s.store.Get(ctx, MigrationClaimPrefix+name)
 	if err != nil {
 		if rerr := readFailure("read migration claim", err, nil); rerr != nil {
@@ -582,12 +590,18 @@ func (s *CredentialService) deletionFence(ctx context.Context, name string) (raw
 		// copy another node migrates later restores nothing.
 		raw = nil
 		claim = migrationClaim{Complete: true, Deleted: true}
-	case json.Unmarshal(raw, &claim) != nil || claim.Deleted:
+	case json.Unmarshal(raw, &claim) != nil:
+		if moveID == "" {
+			return raw, nil, nil
+		}
+		claim = migrationClaim{Complete: true, Deleted: true}
+	case claim.Deleted && moveID == "":
 		return raw, nil, nil
 	default:
 		// A pending claim is settled and a completed one tombstoned.
 		claim.Complete, claim.Deleted = true, true
 	}
+	claim.MoveID = moveID
 	fenced, err = json.Marshal(claim)
 	if err != nil {
 		return nil, nil, &OperationError{Op: "encode migration claim", Cause: err}
