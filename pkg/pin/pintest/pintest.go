@@ -115,12 +115,15 @@ func RequireThrottled(tb testing.TB, backend pin.PINBackend) {
 	}
 }
 
-// Seal seals a literal test PIN through pin.Seal, the path a transport takes
-// with a decoded PIN, and destroys it when the test ends. The empty string is
+// Seal seals a literal test PIN with secure.NewSecret, the way a transport
+// seals a decoded PIN, and destroys it when the test ends. The empty string is
 // "no PIN" and returns nil.
 func Seal(tb testing.TB, p string) *secure.Secret {
 	tb.Helper()
-	s, err := pin.Seal(context.Background(), []byte(p))
+	if p == "" {
+		return nil
+	}
+	s, err := secure.NewSecret(context.Background(), []byte(p))
 	if err != nil {
 		tb.Fatalf("pintest: seal PIN: %v", err)
 	}

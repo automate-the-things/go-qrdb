@@ -63,10 +63,10 @@ func TestGrantedNonSOIdentity_IsAdmittedWithoutTheSORole(t *testing.T) {
 
 func TestSOVerifier_VerifiesTheCommittedPIN(t *testing.T) {
 	v := authtest.SOVerifier(t, "1234", "t1")
-	if err := v.VerifySOPIN(context.Background(), "t1", []byte("1234")); err != nil {
+	if err := v.VerifySOPIN(context.Background(), "t1", pintest.Seal(t, "1234")); err != nil {
 		t.Fatalf("committed PIN refused: %v", err)
 	}
-	if err := v.VerifySOPIN(context.Background(), "t1", []byte("nope")); err == nil {
+	if err := v.VerifySOPIN(context.Background(), "t1", pintest.Seal(t, "nope")); err == nil {
 		t.Fatal("wrong PIN accepted")
 	}
 }

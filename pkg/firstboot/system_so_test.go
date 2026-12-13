@@ -193,25 +193,29 @@ type soPINs struct {
 	pins map[string]string
 }
 
-func (p *soPINs) SetSOPIN(_ context.Context, tenantID string, pin []byte) error {
+func (p *soPINs) SetSOPIN(ctx context.Context, tenantID string, pin *secure.Secret) error {
 	if _, ok := p.pins[tenantID]; ok {
 		return auth.ErrSOPINAlreadySet
 	}
-	p.pins[tenantID] = string(pin)
-	return nil
+	return pin.WithBytes(ctx, func(b []byte) error {
+		p.pins[tenantID] = string(b)
+		return nil
+	})
 }
 
 // VerifySOPIN answers as auth.SOAuthenticator does: nil only for the
 // committed PIN.
-func (p *soPINs) VerifySOPIN(_ context.Context, tenantID string, pin []byte) error {
+func (p *soPINs) VerifySOPIN(ctx context.Context, tenantID string, pin *secure.Secret) error {
 	committed, ok := p.pins[tenantID]
-	switch {
-	case !ok:
+	if !ok {
 		return auth.ErrSOPINNotSet
-	case committed != string(pin):
-		return auth.ErrSOPINInvalid
 	}
-	return nil
+	return pin.WithBytes(ctx, func(b []byte) error {
+		if committed != string(b) {
+			return auth.ErrSOPINInvalid
+		}
+		return nil
+	})
 }
 
 func testCSR(t *testing.T) []byte {
@@ -622,14 +626,14 @@ func TestEnrollSystemSO_PINAlreadySetNeedsAVerifier(t *testing.T) {
 // setOnlyPINs commits a PIN and cannot verify one.
 type setOnlyPINs struct{ p *soPINs }
 
-func (s setOnlyPINs) SetSOPIN(ctx context.Context, tenantID string, pin []byte) error {
+func (s setOnlyPINs) SetSOPIN(ctx context.Context, tenantID string, pin *secure.Secret) error {
 	return s.p.SetSOPIN(ctx, tenantID, pin)
 }
 
 // recordPINs commits and compares hashed PIN records.
 type recordPINs struct{ records map[string]string }
 
-func (r *recordPINs) SetSOPIN(context.Context, string, []byte) error {
+func (r *recordPINs) SetSOPIN(context.Context, string, *secure.Secret) error {
 	return errors.New("recordPINs commits records only")
 }
 
@@ -1074,7 +1078,7 @@ func TestInitialize_SystemSOFromAHashedPINRecord(t *testing.T) {
 	if _, err := Initialize(ctx, h.deps); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	if err := so.VerifySOPIN(ctx, tenantid.System, []byte("so-pin-8642")); err != nil {
+	if err := so.VerifySOPIN(ctx, tenantid.System, pintest.Seal(t, "so-pin-8642")); err != nil {
 		t.Fatalf("VerifySOPIN: %v", err)
 	}
 	if _, err := Initialize(ctx, h.deps); err != nil {

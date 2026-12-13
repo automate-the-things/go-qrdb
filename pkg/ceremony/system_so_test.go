@@ -83,7 +83,7 @@ func TestInitialize_SystemSO_CSR(t *testing.T) {
 	soAuth, err := auth.NewSOAuthenticator(kvstore.NewMemoryKVStore(), audit.NewRingBuffer(8), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.NoError(t, err)
 	require.NoError(t, soAuth.CommitSOPINRecord(context.Background(), "system", so.PINRecord))
-	require.NoError(t, soAuth.VerifySOPIN(context.Background(), "system", []byte("test-so-pin")))
+	require.NoError(t, soAuth.VerifySOPIN(context.Background(), "system", pintest.Seal(t, "test-so-pin")))
 }
 
 // A presented system SO certificate that chains to the trust pool and

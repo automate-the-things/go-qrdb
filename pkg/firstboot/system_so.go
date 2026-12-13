@@ -92,7 +92,7 @@ func (c *SOConfig) Validate() error {
 // SOPINSetter commits a tenant's SO PIN. The node's SO authenticator
 // (auth.SOAuthenticator) implements it.
 type SOPINSetter interface {
-	SetSOPIN(ctx context.Context, tenantID string, pin []byte) error
+	SetSOPIN(ctx context.Context, tenantID string, pin *secure.Secret) error
 }
 
 // SOPINRecordSetter commits a tenant's SO PIN already hashed by
@@ -114,20 +114,18 @@ func commitSystemSOPIN(ctx context.Context, pins SOPINSetter, tenantID string, s
 	return records.CommitSOPINRecord(ctx, tenantID, so.PINRecord)
 }
 
-// CommitSOPIN commits pin as tenantID's SO PIN through pins. The PIN is
-// opened for exactly this call; the opened buffer is destroyed when it
-// returns, and pin itself stays the caller's to destroy. pins' error is
+// CommitSOPIN commits pin as tenantID's SO PIN through pins. pin is handed
+// over sealed: pins borrows its plaintext only inside the hash, and pin
+// stays the caller's to destroy. pins' error is
 // returned unchanged (auth.ErrSOPINAlreadySet when a PIN is already set).
 func CommitSOPIN(ctx context.Context, pins SOPINSetter, tenantID string, pin *secure.Secret) error {
-	return pin.WithBytes(ctx, func(b []byte) error {
-		return pins.SetSOPIN(ctx, tenantID, b)
-	})
+	return pins.SetSOPIN(ctx, tenantID, pin)
 }
 
 // SOPINVerifier verifies a presented PIN against a tenant's committed SO
 // PIN. auth.SOAuthenticator implements it.
 type SOPINVerifier interface {
-	VerifySOPIN(ctx context.Context, tenantID string, pin []byte) error
+	VerifySOPIN(ctx context.Context, tenantID string, pin *secure.Secret) error
 }
 
 // SOPINRecordMatcher reports whether a tenant's committed SO PIN record is
@@ -166,9 +164,7 @@ func committedSOPINIsOurs(ctx context.Context, pins SOPINSetter, tenantID string
 		if !ok {
 			return &MissingSOSeamError{Seam: "an SOPINs that verifies a committed PIN (SOPINVerifier)"}
 		}
-		return so.PIN.WithBytes(ctx, func(b []byte) error {
-			return verifier.VerifySOPIN(ctx, tenantID, b)
-		})
+		return verifier.VerifySOPIN(ctx, tenantID, so.PIN)
 	}
 	matcher, ok := pins.(SOPINRecordMatcher)
 	if !ok {

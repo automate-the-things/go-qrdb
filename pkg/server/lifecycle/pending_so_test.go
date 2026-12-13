@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantadmin"
 )
@@ -85,4 +86,4 @@ func TestNode_AttachSOPINsWithoutOnboardingIsANoOp(t *testing.T) {
 // noSOPINs is an SO PIN seam that commits nothing.
 type noSOPINs struct{}
 
-func (*noSOPINs) SetSOPIN(context.Context, string, []byte) error { return nil }
+func (*noSOPINs) SetSOPIN(context.Context, string, *secure.Secret) error { return nil }

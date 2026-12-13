@@ -59,20 +59,20 @@ func TestSOAuthenticator_VerifySOPINLocksOut(t *testing.T) {
 	clock := newManualClock(time.Now())
 	a := newSOAuth(t, auth.WithSOPINLockoutClock(clock.Now))
 	for _, tenant := range []string{"tenant-1", "tenant-2"} {
-		if err := a.SetSOPIN(ctx, tenant, []byte("correct-horse-battery-staple")); err != nil {
+		if err := a.SetSOPIN(ctx, tenant, auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 			t.Fatalf("SetSOPIN %s: %v", tenant, err)
 		}
 	}
 	for i := 0; i < auth.SOPINFreeFailures; i++ {
-		if err := a.VerifySOPIN(ctx, "tenant-1", []byte("wrong-pin-0000")); !errors.Is(err, auth.ErrSOPINInvalid) {
+		if err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("wrong-pin-0000"))); !errors.Is(err, auth.ErrSOPINInvalid) {
 			t.Fatalf("wrong PIN %d = %v, want ErrSOPINInvalid", i+1, err)
 		}
 	}
 	var locked *auth.SOPINLockedError
-	if err := a.VerifySOPIN(ctx, "tenant-1", []byte("correct-horse-battery-staple")); !errors.As(err, &locked) {
+	if err := a.VerifySOPIN(ctx, "tenant-1", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); !errors.As(err, &locked) {
 		t.Fatalf("the right PIN after the free failures = %v, want *auth.SOPINLockedError", err)
 	}
-	if err := a.VerifySOPIN(ctx, "tenant-2", []byte("correct-horse-battery-staple")); err != nil {
+	if err := a.VerifySOPIN(ctx, "tenant-2", auth.SealTestPIN(t, []byte("correct-horse-battery-staple"))); err != nil {
 		t.Fatalf("another tenant's SO PIN = %v, want admitted", err)
 	}
 }

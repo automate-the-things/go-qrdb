@@ -38,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -88,7 +89,7 @@ func newSORESTFixture(t *testing.T) *soRESTFixture {
 	if err != nil {
 		t.Fatalf("NewSOAuthenticator: %v", err)
 	}
-	if err := verifier.SetSOPIN(ctx, soRESTTenant, []byte(soRESTPIN)); err != nil {
+	if err := verifier.SetSOPIN(ctx, soRESTTenant, pintest.Seal(t, soRESTPIN)); err != nil {
 		t.Fatalf("SetSOPIN: %v", err)
 	}
 	// This fixture is about SO dual-factor gating, exercised with certificates
