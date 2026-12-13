@@ -57,6 +57,10 @@ type QuicraftHost interface {
 	// LeaderID returns the shard's current leader replica ID and whether
 	// a leader is known. Read by the leader wait (see throughElection).
 	LeaderID(shardID uint64) (uint64, bool, error)
+	// LeaderIDAndTerm returns the shard's leader replica ID, its current
+	// term, whether a leader is known, and any error, read as one pair from
+	// local in-memory state. Read by GetShardRaftState.
+	LeaderIDAndTerm(shardID uint64) (uint64, uint64, bool, error)
 }
 
 // HostAdapter wraps a QuicraftHost to satisfy the service.Host interface.
@@ -281,7 +285,13 @@ func (a *HostAdapter) GetShardRaftState(shardID uint64) (configChangeIndex uint6
 	if err != nil {
 		return 0, 0, err
 	}
-	return membership.ConfigChangeID, 0, nil
+	// The term is local in-memory state as well, read with the leader it
+	// belongs to so the two never come from different elections.
+	_, term, _, err = a.inner.LeaderIDAndTerm(shardID)
+	if err != nil {
+		return 0, 0, err
+	}
+	return membership.ConfigChangeID, term, nil
 }
 
 // SyncGetShardMembership returns the shard's committed membership through

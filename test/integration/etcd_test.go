@@ -716,8 +716,8 @@ func TestEtcd_MemberListServingGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	// The node holds the system group and the database's own group; only the
-	// latter is listed.
+	// The database is served by the system group, on this single node a
+	// group of one voting member: the node itself.
 	if len(list.Members) != 1 {
 		t.Fatalf("len(Members) = %d, want the serving group's 1 member: %v", len(list.Members), list.Members)
 	}
@@ -789,26 +789,28 @@ func startThreeNodesWithEtcd(t *testing.T) (adminPorts []int, etcdPort int, ca *
 	return adminPorts, etcdPort, ca
 }
 
-// databaseGroup returns the one Raft group other than the system group that
-// the node on adminPort reports, the database's own group.
+// systemGroup is the system Raft group (--shard-id 1). A database of a tenant
+// that is not raft-isolated is a keyspace of the shared store this group
+// replicates, whatever backend it names, so this group serves it.
+const systemGroup = 1
+
+// databaseGroup returns the Raft group that serves the test database, the
+// system group, after checking the node on adminPort holds it.
 func databaseGroup(t *testing.T, client *http.Client, adminPort int) uint64 {
 	t.Helper()
 	nodeStatus, raw := httpStatusRaw(t, client, adminPort)
 	shards, _ := nodeStatus["shards"].([]interface{})
-	var groups []uint64
 	for _, s := range shards {
 		shard, ok := s.(map[string]interface{})
 		if !ok {
 			continue
 		}
-		if id, _ := shard["shard_id"].(float64); id != 1 {
-			groups = append(groups, uint64(id))
+		if id, _ := shard["shard_id"].(float64); id == systemGroup {
+			return systemGroup
 		}
 	}
-	if len(groups) != 1 {
-		t.Fatalf("node on admin port %d reports groups %v besides the system group, want exactly the database's: %s", adminPort, groups, raw)
-	}
-	return groups[0]
+	t.Fatalf("node on admin port %d does not report the system group %d that serves the database: %s", adminPort, systemGroup, raw)
+	return 0
 }
 
 // TestEtcd_StatusLeaderAfterTransfer moves the serving group's leadership to
