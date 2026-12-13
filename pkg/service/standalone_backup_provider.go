@@ -2236,6 +2236,9 @@ func (s *BackupService) restoreStandaloneBackup(ctx context.Context, opts Restor
 	if len(opts.TargetShards) > 0 {
 		return nil, &BackupAddressingModeError{Field: "target_shards", Mode: BackupRunModeStandalone}
 	}
+	if opts.Online && len(opts.Tenants) == 0 && len(opts.Databases) == 0 {
+		return nil, &BackupFullRestoreOnlineError{BackupID: opts.BackupID}
+	}
 	entry, err := s.loadEntry(ctx, opts.BackupID)
 	if err != nil {
 		return nil, err

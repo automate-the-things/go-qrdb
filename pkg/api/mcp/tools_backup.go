@@ -246,6 +246,7 @@ func handleBackupRestore(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
 			ValidateFirst:    mcp.ParseBoolean(req, "validate_first", false),
 			DecryptionKeyRef: mcp.ParseString(req, "decryption_key_ref", ""),
 			AllowPlaintext:   mcp.ParseBoolean(req, "allow_plaintext", false),
+			Online:           true,
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_backup_restore", Err: err}

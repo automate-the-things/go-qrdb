@@ -298,6 +298,14 @@ type RestoreOptions struct {
 	// RestorePartAll (the zero value) restores everything selected.
 	Part RestorePart
 
+	// Online marks a request that reached a running node through a
+	// transport (gRPC, QUIC, REST, MCP, the embedded SDK transport). A
+	// standalone node refuses an online request that selects no tenant
+	// or database with *BackupFullRestoreOnlineError, before it reads the
+	// backup: a full restore runs only at boot. It is not a wire field; a
+	// transport sets it, never its caller.
+	Online bool
+
 	// DecryptionKeyRef overrides the key reference stored in the backup's
 	// own envelope (BackupEnvelope.KeyRef) -- useful when restoring on a
 	// different node, or after the key file has moved. Left empty, the

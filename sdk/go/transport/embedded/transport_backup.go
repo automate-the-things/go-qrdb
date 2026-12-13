@@ -153,6 +153,7 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 		ValidateFirst:    req.ValidateFirst,
 		DecryptionKeyRef: req.DecryptionKeyRef,
 		AllowPlaintext:   req.AllowPlaintext,
+		Online:           true,
 	}
 	result, err := t.backupSvc.RestoreBackup(ctx, opts)
 	if err != nil {

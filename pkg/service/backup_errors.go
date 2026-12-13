@@ -425,6 +425,19 @@ func (e *BackupAddressingModeError) Error() string {
 	return "service: " + e.Field + " is not accepted in mode " + string(e.Mode)
 }
 
+// BackupFullRestoreOnlineError is returned when a restore request reaching
+// a running standalone node selects no tenant or database. A full restore
+// (the audit trail, the system unit and every tenant) runs only at boot,
+// onto an empty data directory, before the trail opens and any listener
+// accepts a request; online, a restore names what it restores.
+type BackupFullRestoreOnlineError struct {
+	BackupID string
+}
+
+func (e *BackupFullRestoreOnlineError) Error() string {
+	return "service: backup " + e.BackupID + ": a full standalone restore runs only at boot; select tenants or databases to restore online"
+}
+
 // BackupUnitNotFoundError is returned when a standalone request names a unit
 // (a tenant, or a database of a unit) the node or the backup does not hold.
 type BackupUnitNotFoundError struct {

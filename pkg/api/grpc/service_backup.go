@@ -137,6 +137,7 @@ func (s *qrdbServiceServer) BackupRestore(ctx context.Context, req *pb.BackupRes
 		AllowPlaintext:   req.GetAllowPlaintext(),
 		Tenants:          req.GetTenants(),
 		Databases:        req.GetDatabases(),
+		Online:           true,
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
