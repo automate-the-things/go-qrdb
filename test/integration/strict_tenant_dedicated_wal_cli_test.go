@@ -9,13 +9,13 @@ import (
 	"time"
 )
 
-// TestStrictTenant_DatabaseNeedsDedicatedWAL_PerProtocol drives
+// TestStrictTenant_DatabaseIsDedicatedWAL_PerProtocol drives
 // docs/multi-tenancy/engineering.md phase 5, G1 through the CLI on every
 // protocol: under a strict cluster floor (tenant.isolation_policy: strict)
-// every isolated tenant is strict, so its raft database is refused without a
-// dedicated WAL (FailedPrecondition, naming --dedicated-wal) and created with
-// one.
-func TestStrictTenant_DatabaseNeedsDedicatedWAL_PerProtocol(t *testing.T) {
+// every isolated tenant is strict, so its raft database is a dedicated-WAL
+// group with no opt-in: created without --dedicated-wal it serves reads and
+// writes, exactly as one created with the flag.
+func TestStrictTenant_DatabaseIsDedicatedWAL_PerProtocol(t *testing.T) {
 	t.Parallel()
 	node := startTenantEntitlementNode(t, "isolation_policy: strict")
 	for _, proto := range multiProtocols {
@@ -34,32 +34,28 @@ func testStrictTenantDedicatedWALOverProtocol(t *testing.T, node *multiProtoNode
 	certPath, keyPath := provisionTenantIdentity(t, node, tenantID, "db-user", dataPlanePermissions)
 	conn := tenantCLIArgsForProto(node, proto, certPath, keyPath)
 
-	shared := "shared-" + suffix
-	out, err := runQRDB(t, node.cli, conn, "database", "create", shared, "--backend", "raft")
-	if err == nil {
-		t.Fatalf("[%s] database create %s without --dedicated-wal succeeded for a strict tenant\noutput: %s", proto.name, shared, out)
+	const key, value = "greeting", "hello"
+	implicit := "implicit-" + suffix
+	if out, err := runQRDB(t, node.cli, conn, "database", "create", implicit, "--backend", "raft"); err != nil {
+		t.Fatalf("[%s] database create %s without --dedicated-wal: %v\noutput: %s", proto.name, implicit, err, out)
 	}
-	for _, want := range []string{"strict isolation policy", "dedicated WAL", "--dedicated-wal"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("[%s] refusal output lacks %q:\n%s", proto.name, want, out)
-		}
+	if out, err := runQRDBRetryingUnavailable(t, node.cli, conn, "--database", implicit, "kv", "put", key, value); err != nil {
+		t.Fatalf("[%s] kv put into %s: %v\noutput: %s", proto.name, implicit, err, out)
 	}
-	if out, err := runQRDB(t, node.cli, conn, "database", "list"); err != nil || strings.Contains(out, shared) {
-		t.Fatalf("[%s] database list after the refusal (err=%v) names %s:\n%s", proto.name, err, shared, out)
+	if out, err := runQRDB(t, node.cli, conn, "--database", implicit, "kv", "get", key); err != nil || strings.TrimSpace(out) != value {
+		t.Fatalf("[%s] kv get %s from %s = %q (err=%v), want %q", proto.name, key, implicit, out, err, value)
 	}
 
 	dedicated := "dedicated-" + suffix
 	if out, err := runQRDB(t, node.cli, conn, "database", "create", dedicated, "--backend", "raft", "--dedicated-wal"); err != nil {
 		t.Fatalf("[%s] database create %s --dedicated-wal: %v\noutput: %s", proto.name, dedicated, err, out)
 	}
-	const key, value = "greeting", "hello"
 	// database create returns before the new group has elected a leader, so
 	// the first write can meet the documented retryable 503.
 	if out, err := runQRDBRetryingUnavailable(t, node.cli, conn, "--database", dedicated, "kv", "put", key, value); err != nil {
 		t.Fatalf("[%s] kv put into %s: %v\noutput: %s", proto.name, dedicated, err, out)
 	}
-	out, err = runQRDB(t, node.cli, conn, "--database", dedicated, "kv", "get", key)
-	if err != nil || strings.TrimSpace(out) != value {
+	if out, err := runQRDB(t, node.cli, conn, "--database", dedicated, "kv", "get", key); err != nil || strings.TrimSpace(out) != value {
 		t.Fatalf("[%s] kv get %s from %s = %q (err=%v), want %q", proto.name, key, dedicated, out, err, value)
 	}
 }
