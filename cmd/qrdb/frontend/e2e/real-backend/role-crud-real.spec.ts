@@ -13,9 +13,19 @@
  * update body is {name, permissions}; list query parameters are
  * camelCase (tenantID, page, pageSize). POST returns 201, DELETE 204,
  * unknown role 404.
+ *
+ * Tenant: the daemon fixture runs auth-off, so every call acts as the
+ * system tenant. A role is created in, and listed from, the caller's
+ * own tenant: the create body names no tenant_id and the list names no
+ * tenantID. Naming another tenant (e.g. "default") is refused with 403
+ * CrossTenantDeniedError (tenant.EffectiveTenant, pkg/role/routing.go;
+ * docs/multi-tenancy/architecture.md "Strict tenant isolation").
  */
 
 import { test, expect } from "./fixtures/daemon.ts";
+
+// The auth-off caller's tenant (pkg/tenantid.System).
+const SYSTEM_TENANT = "system";
 
 interface RoleResponse {
   id: string;
@@ -45,7 +55,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("create");
 
     const resp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -58,13 +68,11 @@ test.describe("Role CRUD (real backend)", () => {
     const role = await resp.json() as RoleResponse;
     expect(role.name).toBe(name);
     expect(typeof role.id).toBe("string");
-    expect(role.tenant_id).toBe("default");
+    expect(role.tenant_id).toBe(SYSTEM_TENANT);
     expect(role.system).toBe(false);
 
-    // Verify in list (tenant-scoped query).
-    const listResp = await request.get(
-      `${daemon.adminUrl}/roles/list?tenantID=default`,
-    );
+    // Verify in list (the caller's own tenant).
+    const listResp = await request.get(`${daemon.adminUrl}/roles/list`);
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListRolesResponse;
     expect(list.roles.some((r) => r.id === role.id)).toBe(true);
@@ -78,7 +86,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -87,6 +95,7 @@ test.describe("Role CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const role = await createResp.json() as RoleResponse;
 
     const getResp = await request.get(`${daemon.adminUrl}/roles/${role.id}`);
@@ -94,7 +103,7 @@ test.describe("Role CRUD (real backend)", () => {
     const fetched = await getResp.json() as RoleResponse;
     expect(fetched.id).toBe(role.id);
     expect(fetched.name).toBe(name);
-    expect(fetched.tenant_id).toBe("default");
+    expect(fetched.tenant_id).toBe(SYSTEM_TENANT);
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/roles/${role.id}`);
@@ -104,7 +113,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -113,6 +122,7 @@ test.describe("Role CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const role = await createResp.json() as RoleResponse;
 
     const deleteResp = await request.delete(
@@ -129,7 +139,7 @@ test.describe("Role CRUD (real backend)", () => {
     const newName = roleName("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -138,6 +148,7 @@ test.describe("Role CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const role = await createResp.json() as RoleResponse;
 
     const updateResp = await request.put(`${daemon.adminUrl}/roles/${role.id}`, {

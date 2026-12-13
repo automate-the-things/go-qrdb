@@ -808,7 +808,12 @@ committed meanwhile is kept rather than refused.
   Every cross read, admitted or refused, is recorded in the platform trail
   with the principal and the target tenant, and an admitted read whose record
   cannot be written is refused. There is no cross-tenant create, update or
-  delete of a role or user.
+  delete of a role or user. A daemon run with authentication off acts as the
+  `system` tenant on every request, so a role or user create that names
+  another tenant's `tenant_id` (`default`, say) is refused the same way:
+  403 `CrossTenantDeniedError`. A request that names no tenant acts on the
+  caller's own; the real-backend role and user specs
+  (`cmd/qrdb/frontend/e2e/real-backend/`) create and list that way (#2113).
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
