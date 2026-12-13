@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
@@ -10,7 +11,27 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
+
+// stubTenants is a tenantLookup that knows exactly the tenants it names;
+// any other tenant is reported as tenant.GetTenant reports an absent
+// record, wrapping tenant.ErrTenantNotFound.
+type stubTenants map[string]bool
+
+func (s stubTenants) GetTenant(_ context.Context, tenantID string) (*tenant.TenantInfo, error) {
+	if !s[tenantID] {
+		return nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+	}
+	return &tenant.TenantInfo{ID: tenantID}, nil
+}
+
+// failingTenants is a tenantLookup whose every lookup fails with err.
+type failingTenants struct{ err error }
+
+func (f failingTenants) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	return nil, f.err
+}
 
 // tenantRoleStore opens tenantID's role store over shared exactly as the
 // seeder and the first-boot adapter do, for reading back what they wrote.
@@ -51,7 +72,7 @@ func roleNames(t *testing.T, store role.RoleServicer, tenantID string) map[strin
 func TestBuiltInRoleSeeder_SeedsFreshTenantWithoutIdentity(t *testing.T) {
 	shared := newGuardedMemKVStore()
 	ring := audit.NewRingBuffer(1024)
-	n := &Node{hostRoleSeeder: &BuiltInRoleSeeder{shared: shared, audit: ring}}
+	n := &Node{hostRoleSeeder: &BuiltInRoleSeeder{shared: shared, audit: ring, tenants: stubTenants{"acme": true}}}
 
 	report, err := n.BuiltInRoleSeeder().ReconcileBuiltInRoles(context.Background(), "acme")
 	if err != nil {
@@ -107,7 +128,7 @@ func TestBuiltInRoleSeeder_CustomRoleSurvives(t *testing.T) {
 		t.Fatalf("CreateRole: %v", err)
 	}
 
-	seeder := &BuiltInRoleSeeder{shared: shared}
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: stubTenants{"acme": true}}
 	if _, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme"); err != nil {
 		t.Fatalf("ReconcileBuiltInRoles: %v", err)
 	}
@@ -134,9 +155,12 @@ func TestBuiltInRoleSeeder_CustomRoleSurvives(t *testing.T) {
 }
 
 // TestBuiltInRoleSeeder_Refusals proves the seeder refuses, with a typed
-// error, an empty or invalid tenant id and a node not yet composed.
+// error naming the tenant, an empty or invalid tenant id, a tenant that
+// does not exist (#2292), a seeder with no tenant service bound and a node
+// not yet composed, and writes no role under the refused tenant.
 func TestBuiltInRoleSeeder_Refusals(t *testing.T) {
-	composed := &Node{hostRoleSeeder: &BuiltInRoleSeeder{shared: newGuardedMemKVStore()}}
+	shared := newGuardedMemKVStore()
+	composed := &Node{hostRoleSeeder: &BuiltInRoleSeeder{shared: shared, tenants: stubTenants{"acme": true}}}
 	cases := []struct {
 		name     string
 		node     *Node
@@ -144,6 +168,8 @@ func TestBuiltInRoleSeeder_Refusals(t *testing.T) {
 	}{
 		{"empty tenant", composed, ""},
 		{"invalid tenant", composed, "not a tenant/id"},
+		{"unknown tenant", composed, "ghost"},
+		{"no tenant service bound", &Node{hostRoleSeeder: &BuiltInRoleSeeder{shared: shared}}, "acme"},
 		{"node not composed", &Node{}, "acme"},
 		{"nil node", nil, "acme"},
 	}
@@ -154,6 +180,51 @@ func TestBuiltInRoleSeeder_Refusals(t *testing.T) {
 			if !errors.As(err, &refused) {
 				t.Fatalf("ReconcileBuiltInRoles = %v (%T), want *HostRoleSeederError", err, err)
 			}
+			if refused.TenantID != tc.tenantID {
+				t.Errorf("refusal names tenant %q, want %q", refused.TenantID, tc.tenantID)
+			}
 		})
+	}
+	for _, id := range []string{"ghost", "acme"} {
+		if names := roleNames(t, tenantRoleStore(t, shared, id), id); len(names) != 0 {
+			t.Errorf("refused reconcile wrote roles under %s: %v", id, names)
+		}
+	}
+}
+
+// TestBuiltInRoleSeeder_LookupErrorPassesThrough proves a tenant lookup
+// failure other than not-found is returned unchanged, not reported as an
+// absent tenant, and nothing is seeded.
+func TestBuiltInRoleSeeder_LookupErrorPassesThrough(t *testing.T) {
+	shared := newGuardedMemKVStore()
+	boom := errors.New("tenant store unavailable")
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: failingTenants{err: boom}}
+	_, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	if !errors.Is(err, boom) {
+		t.Fatalf("ReconcileBuiltInRoles = %v, want the lookup error", err)
+	}
+	var refused *HostRoleSeederError
+	if errors.As(err, &refused) {
+		t.Fatalf("lookup failure reported as refusal %v", refused)
+	}
+	if names := roleNames(t, tenantRoleStore(t, shared, "acme"), "acme"); len(names) != 0 {
+		t.Errorf("failed lookup seeded roles: %v", names)
+	}
+}
+
+// TestBuiltInRoleSeeder_SystemTenantRefusedBeforeLookup proves the system
+// tenant, which has no stored tenant record, is refused as a reserved id
+// before any tenant lookup is made, so it is never misreported as a
+// tenant that does not exist.
+func TestBuiltInRoleSeeder_SystemTenantRefusedBeforeLookup(t *testing.T) {
+	lookupErr := errors.New("lookup must not be called")
+	seeder := &BuiltInRoleSeeder{shared: newGuardedMemKVStore(), tenants: failingTenants{err: lookupErr}}
+	_, err := seeder.ReconcileBuiltInRoles(context.Background(), tenantid.System)
+	var refused *HostRoleSeederError
+	if !errors.As(err, &refused) {
+		t.Fatalf("ReconcileBuiltInRoles(system) = %v (%T), want *HostRoleSeederError", err, err)
+	}
+	if refused.Reason == "tenant does not exist" {
+		t.Errorf("system tenant refused as absent, want refused as a reserved id: %v", refused)
 	}
 }

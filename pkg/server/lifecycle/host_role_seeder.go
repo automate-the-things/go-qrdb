@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -16,7 +17,9 @@ const HostRoleSeederPrincipal = "host:builtin-role-seeder"
 
 // HostRoleSeederError is the typed refusal of a BuiltInRoleSeeder call:
 // the seeder was obtained before the node finished composition (module
-// registration included), or the tenant id is empty.
+// registration and the tenant service included), the tenant id is empty
+// or invalid, or the tenant does not exist (never provisioned, or
+// deleted).
 type HostRoleSeederError struct {
 	TenantID string
 	Reason   string
@@ -24,6 +27,14 @@ type HostRoleSeederError struct {
 
 func (e *HostRoleSeederError) Error() string {
 	return "host built-in role seeder: tenant " + e.TenantID + ": " + e.Reason
+}
+
+// tenantLookup is the tenant-existence check a BuiltInRoleSeeder makes
+// before it writes; *tenant.TenantService satisfies it. GetTenant returns
+// an error matching tenant.ErrTenantNotFound for a tenant with no stored
+// record.
+type tenantLookup interface {
+	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
 }
 
 // BuiltInRoleSeeder creates or reconciles a tenant's built-in role set
@@ -40,15 +51,20 @@ func (e *HostRoleSeederError) Error() string {
 // tenant provisioning. Each call that changes a role is audited under
 // HostRoleSeederPrincipal.
 type BuiltInRoleSeeder struct {
-	shared kvstore.KVStore
-	audit  audit.AuditLogger
+	shared  kvstore.KVStore
+	audit   audit.AuditLogger
+	tenants tenantLookup
 }
 
 // ReconcileBuiltInRoles seeds every built-in role absent from tenantID and
 // re-permissions every stored built-in that drifted from the build's
 // definition; custom roles are never read or written. A second call writes
 // nothing. An empty tenantID is refused (the system tenant is named
-// explicitly), as is a call on a seeder from a node not yet composed.
+// explicitly), as is an invalid one, a tenant that does not exist (never
+// provisioned, or deleted: nothing is written under its namespace), and a
+// call on a seeder from a node not yet composed. The reserved system
+// tenant id is refused as invalid; the system tenant's built-ins are
+// seeded at first boot, not through this seeder.
 func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID string) (*role.ReconcileReport, error) {
 	if s == nil || s.shared == nil {
 		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "node not composed: call after the node is built and its modules registered"}
@@ -58,6 +74,18 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	}
 	if err := tenant.ValidateTenantID(tenantID); err != nil {
 		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "invalid tenant id: " + err.Error()}
+	}
+	// ValidateTenantID refuses the reserved system id, so every tenant that
+	// reaches here has (or lacks) a stored record. Fail closed: without a
+	// tenant service to ask, no tenant is known to exist.
+	if s.tenants == nil {
+		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "node not composed: tenant service not bound"}
+	}
+	if _, err := s.tenants.GetTenant(ctx, tenantID); err != nil {
+		if errors.Is(err, tenant.ErrTenantNotFound) {
+			return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "tenant does not exist"}
+		}
+		return nil, err
 	}
 	ns, err := kvstore.NewNamespacedKVStore(s.shared, tenant.IdentityNamespace(tenantID))
 	if err != nil {
