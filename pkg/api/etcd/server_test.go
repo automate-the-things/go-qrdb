@@ -564,6 +564,34 @@ func TestStopIdempotent(t *testing.T) {
 	s.Stop()
 }
 
+// failingCloseListener is a listener whose Close fails with an error other
+// than net.ErrClosed.
+type failingCloseListener struct {
+	net.Listener
+	closes int
+}
+
+func (l *failingCloseListener) Close() error {
+	l.closes++
+	return errors.New("close failed")
+}
+
+// TestStopLogsAListenerCloseFailure pins that Stop closes a listener gRPC
+// never took, logs a close failure other than net.ErrClosed, and forgets the
+// listener either way.
+func TestStopLogsAListenerCloseFailure(t *testing.T) {
+	s := newStartable("testdb", "127.0.0.1:0")
+	l := &failingCloseListener{}
+	s.listener = l
+	s.Stop()
+	if l.closes != 1 {
+		t.Fatalf("listener closed %d times, want 1", l.closes)
+	}
+	if s.listener != nil {
+		t.Fatal("Stop kept the listener after closing it")
+	}
+}
+
 // TestStopReleasesTheAddressAtOnce pins #2274: Start serves its listener on
 // a goroutine, and a Stop that ran before that goroutine reached gRPC left
 // the port bound, so a re-entry Start on the same address failed with
