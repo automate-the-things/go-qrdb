@@ -105,6 +105,7 @@ test.describe("Web mode - cluster topology detection", () => {
       users: "**/users/list**",
       roles: "**/roles/list**",
       groups: "**/groups/list**",
+      policies: "**/v1/abac/policies**",
       "volume-pools": "**/v1/volume-pools/list",
       certificates: "**/certs/list**",
       credentials: "**/v1/credentials",

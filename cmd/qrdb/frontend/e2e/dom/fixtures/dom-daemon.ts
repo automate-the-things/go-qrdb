@@ -98,6 +98,14 @@ export interface StartDaemonOptions {
    */
   sm?: "mvcc";
   /**
+   * Run mode. Absent or "raft" boots the single-node raft cluster every
+   * DOM spec uses. "standalone" passes --mode standalone and leaves out the
+   * raft-only flags (--listen, --raft-address, --discovery, --peers,
+   * --replica-id, --sm), as test/integration/run_modes_standalone_cli_test.go
+   * starts the daemon (ruling 1350: every feature works on both).
+   */
+  mode?: "raft" | "standalone";
+  /**
    * Volume pool names to map to local "dir" mounts (storage.volume_pools).
    * Each pool gets a directory at <dataDir>-pools/<name>: config validation
    * refuses a pool path inside the node's data directory. The pools are
@@ -452,19 +460,28 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DomDaemon> 
   const configPath = join(dataDir, "config.yaml");
   writeConfig(configPath, opts);
 
+  const standalone = opts.mode === "standalone";
+  if (standalone && opts.sm !== undefined) {
+    throw new Error('--sm is a raft-only flag; mode "standalone" takes no sm option');
+  }
   const args = [
     "start",
     "--config", configPath,
+    ...(standalone ? ["--mode", "standalone"] : []),
     "--data-dir", dataDir,
-    "--listen", `127.0.0.1:${DOM_RAFT_PORT}`,
-    "--raft-address", `127.0.0.1:${DOM_RAFT_PORT}`,
+    ...(standalone ? [] : [
+      "--listen", `127.0.0.1:${DOM_RAFT_PORT}`,
+      "--raft-address", `127.0.0.1:${DOM_RAFT_PORT}`,
+    ]),
     "--admin-port", String(DOM_ADMIN_PORT),
     "--grpc-port", String(DOM_GRPC_PORT),
     `--auth-enabled=${(opts.tenantAdmin ?? opts.tenantUser) !== undefined}`,
     `--tls-client-auth=${opts.tlsClientAuth ?? ((opts.tenantAdmin ?? opts.tenantUser) !== undefined ? "request" : "none")}`,
-    "--discovery", "static",
-    "--peers", `1=127.0.0.1:${DOM_RAFT_PORT}`,
-    "--replica-id", "1",
+    ...(standalone ? [] : [
+      "--discovery", "static",
+      "--peers", `1=127.0.0.1:${DOM_RAFT_PORT}`,
+      "--replica-id", "1",
+    ]),
     "--log-level", "warn",
     "--enable-grpc=false",
     "--enable-unix=false",

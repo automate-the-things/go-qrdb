@@ -313,6 +313,7 @@ webTest.describe("Admin - Groups nav probe", () => {
     "**/v1/rebalance/report",
     "**/users/list**",
     "**/roles/list**",
+    "**/v1/abac/policies**",
     "**/v1/volume-pools/list",
     "**/certs/list**",
     "**/v1/credentials",

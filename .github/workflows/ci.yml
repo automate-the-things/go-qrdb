@@ -2379,6 +2379,16 @@ jobs:
           now=$(record "$IT_RECORD")
           if [ -n "$now" ] && [ "$now" != "$it_was" ]; then echo "it_recorded=true" >> "$GITHUB_OUTPUT"; fi
 
+      # #2061: the dev caches reach the builds as BuildKit secrets; neither
+      # image's history nor config may hold a cache address, an apt proxy
+      # setting or a DEVCACHE_ name (scripts/ci-image-history.sh, which
+      # names the entry, never the address). A hit fails the job.
+      - name: Check the devcontainer images' history and config
+        env:
+          CHECK_TOOLCHAIN_IMAGE: ${{ steps.build.outputs.toolchain_image }}
+          CHECK_IT_IMAGE: ${{ steps.build.outputs.it_image }}
+        run: scripts/ci-image-history.sh "$CHECK_TOOLCHAIN_IMAGE" ${CHECK_IT_IMAGE:+"$CHECK_IT_IMAGE"}
+
       - name: Save the toolchain image's digest record
         if: ${{ env.CI_PUBLISH == 'true' && steps.build.outputs.toolchain_recorded == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3226,6 +3236,12 @@ jobs:
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
 
+      # Ruling 887 (#2061): the native step reads the runner's
+      # DEVCACHE_GOPROXY, so its LAN address is masked before any step runs Go.
+      - name: Mask the LAN addresses
+        if: runner.environment == 'self-hosted'
+        run: scripts/ci-mask-lan.sh
+
       # DS-8233: the pool's Go, the toolchain image's version.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         if: runner.environment == 'self-hosted'
@@ -3278,13 +3294,16 @@ jobs:
       - name: make coverage-merge (native, bigdisk)
         if: runner.environment == 'self-hosted'
         env:
-          # The image's settings: its own Go only, modules from the public
-          # proxy only (no direct), go.mod read-only, cgo on for -race.
+          # The image's settings: its own Go only, go.mod read-only, cgo on
+          # for -race. Modules (#2061): the runner's dev cache first, then
+          # the public proxy, never direct (scripts/in-toolchain-image.sh's
+          # list); the LAN mask step above hides the cache's address.
           GOTOOLCHAIN: local
-          GOPROXY: https://proxy.golang.org
           GOFLAGS: -mod=readonly
           CGO_ENABLED: "1"
-        run: make coverage-merge GO_BUILD_TAGS="$GO_BUILD_TAGS" COVERAGE_THRESHOLD="$COVERAGE_THRESHOLD"
+        run: |
+          export GOPROXY="${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
+          make coverage-merge GO_BUILD_TAGS="$GO_BUILD_TAGS" COVERAGE_THRESHOLD="$COVERAGE_THRESHOLD"
 
   test-clusterproof:
     name: Unit [make test-clusterproof]
@@ -3311,6 +3330,12 @@ jobs:
             echo "::add-mask::$val"
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
+
+      # Ruling 887 (#2061): the native step reads the runner's
+      # DEVCACHE_GOPROXY, so its LAN address is masked before any step runs Go.
+      - name: Mask the LAN addresses
+        if: runner.environment == 'self-hosted'
+        run: scripts/ci-mask-lan.sh
 
       # DS-8233: the pool's Go, the toolchain image's version.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -3357,13 +3382,16 @@ jobs:
       - name: make test-clusterproof (native, bigdisk)
         if: runner.environment == 'self-hosted'
         env:
-          # The image's settings: its own Go only, modules from the public
-          # proxy only (no direct), go.mod read-only, cgo on for -race.
+          # The image's settings: its own Go only, go.mod read-only, cgo on
+          # for -race. Modules (#2061): the runner's dev cache first, then
+          # the public proxy, never direct (scripts/in-toolchain-image.sh's
+          # list); the LAN mask step above hides the cache's address.
           GOTOOLCHAIN: local
-          GOPROXY: https://proxy.golang.org
           GOFLAGS: -mod=readonly
           CGO_ENABLED: "1"
-        run: make -k test-clusterproof GO_BUILD_TAGS="$GO_BUILD_TAGS"
+        run: |
+          export GOPROXY="${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
+          make -k test-clusterproof GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
   coverage-fts:
     name: Unit [make coverage-fts]
@@ -3390,6 +3418,12 @@ jobs:
             echo "::add-mask::$val"
             case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
           done
+
+      # Ruling 887 (#2061): the native step reads the runner's
+      # DEVCACHE_GOPROXY, so its LAN address is masked before any step runs Go.
+      - name: Mask the LAN addresses
+        if: runner.environment == 'self-hosted'
+        run: scripts/ci-mask-lan.sh
 
       # DS-8233: the pool's Go, the toolchain image's version.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -3436,13 +3470,16 @@ jobs:
       - name: make coverage-fts (native, bigdisk)
         if: runner.environment == 'self-hosted'
         env:
-          # The image's settings: its own Go only, modules from the public
-          # proxy only (no direct), go.mod read-only, cgo on for -race.
+          # The image's settings: its own Go only, go.mod read-only, cgo on
+          # for -race. Modules (#2061): the runner's dev cache first, then
+          # the public proxy, never direct (scripts/in-toolchain-image.sh's
+          # list); the LAN mask step above hides the cache's address.
           GOTOOLCHAIN: local
-          GOPROXY: https://proxy.golang.org
           GOFLAGS: -mod=readonly
           CGO_ENABLED: "1"
-        run: make -k coverage-fts GO_BUILD_TAGS="$GO_BUILD_TAGS"
+        run: |
+          export GOPROXY="${DEVCACHE_GOPROXY:+$DEVCACHE_GOPROXY|}https://proxy.golang.org"
+          make -k coverage-fts GO_BUILD_TAGS="$GO_BUILD_TAGS"
 
   test-tags:
     name: Unit [make test-tags]
@@ -4332,8 +4369,15 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           exit "$rc"
 
+      # #2061: no cache address in the image's history or config.
+      - name: Check the release image's history and config
+        run: scripts/ci-image-history.sh "qrdbd:$(cat VERSION)"
+
       - name: Build the fault image
         run: make cluster-proof-fault-image
+
+      - name: Check the fault image's history and config
+        run: scripts/ci-image-history.sh "clusterproof-fault:$(cat VERSION)"
 
       - name: Render the cluster's configuration
         run: scripts/cluster-proof-ci.sh render "$CLUSTERPROOF_CI_DIR" "qrdbd:$(cat VERSION)" "clusterproof-fault:$(cat VERSION)"

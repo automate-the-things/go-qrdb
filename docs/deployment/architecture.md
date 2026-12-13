@@ -201,18 +201,40 @@ The `dev` stage of `build/docker/devcontainer/Dockerfile`,
 (`../../handbook/software/conventions/devops.md` §2a) and behave as if no cache
 existed when a variable is unset, empty, or its cache does not answer:
 
-- The Dockerfile accepts `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
-  build args. Around each `apt-get` `RUN` it writes
-  `/etc/apt/apt.conf.d/01devcache` only when the arg is set and a 3-second
-  `curl` reaches it, and removes the file at the end of that same `RUN` — the
-  proxy is scoped to the installs inside it, never baked into the image. The
-  Node.js install `RUN` sets npm's registry under the same condition; unlike
-  the apt proxy, that setting is not torn down, because the frontend's own
-  `npm` runs later, at container runtime against the bind-mounted source, not
-  during this image build.
-- `docker-compose.yml` passes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY`
-  as build args (so the Dockerfile can use them) and, with the rest of the
-  `DEVCACHE_*` set, as plain `${VAR:-}` environment passthrough. `GOPROXY`
+- The Dockerfile takes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
+  the BuildKit secrets `devcache_apt` and `devcache_npm`, never as build args:
+  a build arg's value is recorded in every `RUN` of the image history, a
+  secret mounted only in the `RUN` that reads it is kept by no layer and no
+  history entry. Around each `apt-get` `RUN` it writes
+  `/etc/apt/apt.conf.d/01devcache` only when the secret is non-empty and a
+  3-second `curl` reaches it, and removes the file at the end of that same
+  `RUN` — the proxy is scoped to the installs inside it, never baked into the
+  image. The Node.js install `RUN` sets npm's registry under the same
+  condition; unlike the apt proxy, that setting is not torn down, because the
+  frontend's own `npm` runs later, at container runtime against the
+  bind-mounted source, not during this image build. The other images that run
+  `apt-get` (the release `Dockerfile`, the cluster proof's fault image, the
+  benchmark images) take `devcache_apt` the same way.
+- `compose.yaml` passes `DEVCACHE_APT_PROXY` and `DEVCACHE_NPM_REGISTRY` as
+  build `secrets:` read from the environment, and the Makefile's image builds
+  as `--secret id=devcache_apt,env=DEVCACHE_APT_PROXY` (and `devcache_npm`)
+  when the variable is set. With the rest of the `DEVCACHE_*` set, compose
+  also passes them as plain `${VAR:-}` runtime environment passthrough.
+  `scripts/ci-image-history.sh`, run in CI on each image it builds, fails an
+  image whose history or config holds a cache address, an apt proxy setting
+  or a `DEVCACHE_` name.
+- The Go module and tool downloads of the Dockerfile's `tools` and `modules`
+  stages take their proxy chain the same way (DS-11899): the Makefile passes
+  `GO_BUILD_PROXY`, else `GOPROXY`, as `--secret id=goproxy,env=...` when one
+  is set, and each `RUN` that fetches mounts the `goproxy` secret and exports
+  `GOPROXY` for that `RUN` alone, `https://proxy.golang.org` when the secret
+  is absent or empty. No build arg and no `ENV` carries it, so neither the
+  history nor the image config keeps the address; the `base` stage still sets
+  `GOPROXY=off`. `scripts/ci-image-history.sh` fails an image that records an
+  element of `GO_BUILD_PROXY`, `GOPROXY` or `DEVCACHE_GOPROXY` other than the
+  public chain (`proxy.golang.org`, `direct`, `off`), its host[:port], or the
+  name `GO_BUILD_PROXY`.
+- In `ci.yml`, `GOPROXY`
   follows the devops.md §2a formula without its direct entry
   (`${DEVCACHE_GOPROXY}|https://proxy.golang.org` with the mirror,
   `https://proxy.golang.org` without it; dependency-resolution.md §7a) beside the

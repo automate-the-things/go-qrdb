@@ -77,6 +77,40 @@ async function serverGet(page: Page, key: string): Promise<string | null> {
   return resp.text();
 }
 
+/** The mod_revision the server reports for a key (GET /kv/{key}?revision=true). */
+async function serverModRevision(page: Page, key: string): Promise<number> {
+  const resp = await page.request.get(`${daemon!.adminUrl}/kv/${encodeURIComponent(key)}?revision=true`, {
+    headers: { "X-QRDB-Database": DATABASE },
+    ignoreHTTPSErrors: true,
+  });
+  expect(resp.ok(), `GET ${key}?revision=true: HTTP ${String(resp.status())}`).toBe(true);
+  const body = (await resp.json()) as { mod_revision?: number };
+  expect(typeof body.mod_revision, `GET ${key}?revision=true answers mod_revision`).toBe("number");
+  return body.mod_revision!;
+}
+
+/** The revision the Operations tab shows after a batch that wrote. */
+async function shownRevision(page: Page): Promise<number> {
+  const value = page.getByTestId("batch-revision-value");
+  await expect(value).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("batch-revision")).toContainText("Committed at revision");
+  const text = (await value.textContent()) ?? "";
+  expect(text).toMatch(/^[1-9][0-9]*$/);
+  return Number(text);
+}
+
+/**
+ * Reboots the daemon on the MVCC state machine. GET /kv/{key}?revision=true
+ * needs the MVCC service, which the default state machine does not serve
+ * (HTTP 501), and a batch of only gets is refused by the default state
+ * machine (HTTP 500 "pebbledb: invalid query: unsupported query type").
+ */
+async function rebootOnMvcc(): Promise<void> {
+  await stopDaemon(daemon);
+  daemon = null;
+  daemon = await startDaemon({ seal: "none", sm: "mvcc" });
+}
+
 /** Writes a key straight to the server. */
 async function serverPut(page: Page, key: string, value: string): Promise<void> {
   const resp = await page.request.put(`${daemon!.adminUrl}/kv/${encodeURIComponent(key)}`, {
@@ -123,6 +157,46 @@ test("a batch the server refuses shows the server's error", async ({ page }) => 
   ).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByText("Batch executed successfully.")).toHaveCount(0);
   expect(await serverGet(page, "batch/z")).toBeNull();
+});
+
+// Row 1881: the Operations tab shows BatchResponse.revision, the one
+// revision every write of the batch committed at, as the server reports it.
+test("the committed revision matches the server's", async ({ page }) => {
+  await rebootOnMvcc();
+  await openBatch(page);
+  await addOp(page, "put", "batch/rev-a", "alpha");
+  await addOp(page, "put", "batch/rev-b", "bravo");
+  await page.getByRole("button", { name: "Execute batch" }).click();
+  await expectToast(page, "Batch executed successfully.");
+  const first = await shownRevision(page);
+  expect(first).toBe(await serverModRevision(page, "batch/rev-a"));
+  expect(first).toBe(await serverModRevision(page, "batch/rev-b"));
+
+  await page.getByRole("button", { name: "Reset" }).click();
+  await addOp(page, "put", "batch/rev-c", "charlie");
+  await page.getByRole("button", { name: "Execute batch" }).click();
+  await expect(page.getByTestId("batch-revision-value")).not.toHaveText(String(first), { timeout: LOAD_TIMEOUT });
+  const second = await shownRevision(page);
+  expect(second).toBeGreaterThan(first);
+  expect(second).toBe(await serverModRevision(page, "batch/rev-c"));
+});
+
+test("a read-only batch against the server says nothing was committed", async ({ page }) => {
+  await rebootOnMvcc();
+  await serverPut(page, "batch/rev-read", "kept");
+  await openBatch(page);
+  await addOp(page, "get", "batch/rev-read");
+  const answered = page.waitForResponse(
+    (r) => new URL(r.url()).pathname.endsWith("/batch") && r.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Execute batch" }).click();
+  const resp = await answered;
+  const text = await resp.text();
+  expect(resp.ok(), `POST /batch: HTTP ${String(resp.status())} ${text}`).toBe(true);
+  expect((JSON.parse(text) as { revision?: number }).revision ?? 0).toBe(0);
+  await expectToast(page, "Batch executed successfully.");
+  await expect(page.getByTestId("batch-revision-none")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("batch-revision")).toHaveCount(0);
 });
 
 

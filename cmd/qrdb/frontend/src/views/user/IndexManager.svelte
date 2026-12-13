@@ -48,6 +48,7 @@
   let createUnique = $state(false);
   let createSparse = $state(false);
   let createNumeric = $state(false);
+  let createCaseInsensitive = $state(false);
   let nameError = $state("");
   let fieldError = $state("");
   let createLoading = $state(false);
@@ -108,6 +109,7 @@
     createUnique = false;
     createSparse = false;
     createNumeric = false;
+    createCaseInsensitive = false;
     nameError = "";
     fieldError = "";
     openSheet(CREATE_SHEET);
@@ -121,8 +123,18 @@
     if (nameError !== "" || fieldError !== "") return;
     createLoading = true;
     try {
-      await client.index.create({ name, fieldName, unique: createUnique, sparse: createSparse, numeric: createNumeric });
-      showToast("success", `Index "${name}" created.`);
+      await client.index.create({
+        name,
+        fieldName,
+        unique: createUnique,
+        sparse: createSparse,
+        numeric: createNumeric,
+        caseInsensitive: createCaseInsensitive,
+      });
+      showToast(
+        "success",
+        createCaseInsensitive ? `Index "${name}" created; lookups on it ignore case.` : `Index "${name}" created.`,
+      );
       closeSheet();
       await loadIndexes();
     } catch (err: unknown) {
@@ -326,6 +338,12 @@
     <Toggle label="Unique" hint="Refuse a second key with the same value." bind:checked={createUnique} />
     <Toggle label="Sparse" hint="Skip values that lack the field." bind:checked={createSparse} />
     <Toggle label="Numeric" hint="Order values as fixed-width integers." bind:checked={createNumeric} />
+    <Toggle
+      label="Case-insensitive"
+      hint="Match string values regardless of case."
+      data-testid="index-create-case-insensitive"
+      bind:checked={createCaseInsensitive}
+    />
   </form>
   {#snippet footer()}
     <Button onclick={closeSheet}>Cancel</Button>

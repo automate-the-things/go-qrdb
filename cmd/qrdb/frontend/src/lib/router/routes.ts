@@ -46,6 +46,7 @@ const ADMIN_PATHS: Readonly<Record<AdminView, string>> = {
   users: "/access/users",
   roles: "/access/roles",
   groups: "/access/groups",
+  policies: "/access/policies",
   "auth-factors": "/access/factors",
   certificates: "/access/certificates",
   "seal-manager": "/keys/seal",

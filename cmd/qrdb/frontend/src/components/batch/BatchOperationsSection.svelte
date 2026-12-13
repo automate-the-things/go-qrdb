@@ -76,6 +76,10 @@
     })),
   );
 
+  // The one revision every write of the batch committed at; 0 or absent
+  // when the batch held no put or delete.
+  const committedRevision: number = $derived(response === null ? 0 : ((response as BatchResponse).revision ?? 0));
+
   function addOp(): void {
     ops = [...ops, { id: nextId++, type: "0", key: "", value: "", rangeEnd: "" }];
   }
@@ -111,6 +115,9 @@
       return;
     }
     busy = true;
+    // Cleared before the call, so a failed batch never shows the results
+    // or the revision of an earlier one.
+    response = null;
     try {
       const built = buildOps();
       response = await client.batch.execute(built);
@@ -179,6 +186,17 @@
     <Button variant="primary" size="sm" icon={Play} {busy} onclick={() => void execute()}>Execute batch</Button>
     <Button variant="ghost" size="sm" onclick={reset}>Reset</Button>
   </div>
+
+  {#if response !== null}
+    {#if committedRevision > 0}
+      <p class="flex flex-col gap-0.5 text-sm text-bone" data-testid="batch-revision">
+        <span>Committed at revision <span class="font-mono tabular-nums" data-testid="batch-revision-value">{String(committedRevision)}</span></span>
+        <span class="text-xs text-lichen">The single store revision every put and delete in this batch committed at.</span>
+      </p>
+    {:else}
+      <p class="text-sm text-lichen" data-testid="batch-revision-none">No put or delete in this batch; nothing was committed.</p>
+    {/if}
+  {/if}
 </section>
 
 {#if response !== null}
