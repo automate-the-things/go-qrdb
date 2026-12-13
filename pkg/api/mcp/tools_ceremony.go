@@ -105,33 +105,23 @@ func toolCeremonyInitialize() mcp.Tool {
 // *ceremony.AdminCredentialRequiresCAError the service layer already
 // returns (go-qrdb#560 review item 5).
 // ceremonyInitializeSecretArgs is every argument handleCeremonyInitialize
-// reads through secretArg, in both forms, and so keeps out of its struct
-// decode.
-var ceremonyInitializeSecretArgs = map[string]struct{}{
-	"secret": {}, "secret" + secretB64Suffix: {},
-	"so_pin": {}, "so_pin" + secretB64Suffix: {},
-	"user_pin": {}, "user_pin" + secretB64Suffix: {},
-}
+// reads through secretArg, and so keeps out of its struct decode in both
+// forms and every case.
+var ceremonyInitializeSecretArgs = []string{"secret", "so_pin", "user_pin"}
 
 func handleCeremonyInitialize(svc service.CeremonyServicer, ca ceremony.CeremonyCA) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// "secret", "so_pin" and "user_pin" are decoded separately, through
 		// secretArg, in the text-or-_b64 forms every barrier and ceremony
 		// secret takes -- never through the generic struct decode below,
-		// which knows neither form's sibling. argsWithoutSecrets is a
-		// shallow copy with both forms of each removed.
-		args := req.GetArguments()
-		argsWithoutSecrets := make(map[string]any, len(args))
-		for k, v := range args {
-			if _, isSecret := ceremonyInitializeSecretArgs[k]; isSecret {
-				continue
-			}
-			argsWithoutSecrets[k] = v
-		}
+		// which knows neither form's sibling and matches keys in any case.
+		// decodable is a shallow copy with both forms of each, in every
+		// case, removed.
+		decodable := argsWithoutSecrets(req.GetArguments(), ceremonyInitializeSecretArgs...)
 
 		var in transport.CeremonyInitializeRequest
 		defer func() { wipePIN(in.SOPin); wipePIN(in.UserPin) }()
-		if err := wire.DecodeArgs(argsWithoutSecrets, &in, wire.CeremonyJSONFields...); err != nil {
+		if err := wire.DecodeArgs(decodable, &in, wire.CeremonyJSONFields...); err != nil {
 			return nil, &ToolError{Tool: "qrdb_ceremony_initialize", Err: err}
 		}
 		// The PINs stay decoded bytes here: CeremonyInitFrom seals each into

@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -89,7 +90,9 @@ func TestHolderSOPIN_B64(t *testing.T) {
 		refused := &holderSvc{}
 		tools := barrierHolderTools(refused)
 		for _, name := range names {
-			_, err := holderTool(t, tools, name)(ctx, buildCallToolRequest(t, name, tc.args))
+			// pinArg removes the PIN from the request's arguments, so each
+			// call gets its own copy.
+			_, err := holderTool(t, tools, name)(ctx, buildCallToolRequest(t, name, maps.Clone(tc.args)))
 			requireSecretArgError(t, err, tc.conflict)
 		}
 		if len(refused.soPINs) != 0 {
