@@ -169,9 +169,8 @@ var freeDiskStubs = map[string]string{
 
 // writeFreeDiskStubs writes freeDiskStubs as owner-only executables into a
 // fresh t.TempDir, which os.MkdirTemp creates owner-only (0o700), and
-// returns the directory. Each file is created, written and closed before it
-// is made executable, so no child process starts while a stub is open for
-// writing.
+// returns the directory. Each file is created, written and made executable
+// through its open handle, then closed before any child process runs.
 func writeFreeDiskStubs(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
