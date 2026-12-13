@@ -168,7 +168,6 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 	return toTransportRestoreResult(result), nil
 }
 
-
 // serviceCapabilities reads the in-process node's backup capabilities for
 // RequireBackupScope. It is the transport's own probe, not the caller's
 // Capabilities verb, so a caller granted a backup is not also asked for
