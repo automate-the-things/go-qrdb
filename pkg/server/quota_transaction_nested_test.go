@@ -130,3 +130,50 @@ func TestQuotaTransactionService_RangedAndNestedDeleteCredit(t *testing.T) {
 		})
 	}
 }
+
+// A branch that deletes a populated range and recreates one key in it is
+// credited every value the delete removed, the recreated value staying
+// charged; and a point delete whose key holds a zero byte does not hide a
+// range delete whose bounds would join to the same bytes.
+func TestQuotaTransactionService_DeleteCreditInOperationOrder(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			reg := build(t).registry
+			txn, err := reg.TransactionService(lockTenantA, lockTestDB)
+			if err != nil {
+				t.Fatalf("TransactionService: %v", err)
+			}
+			acct, _ := newTestAccountant(t, nil)
+			q := newQuotaTransactionService(txn, acct, lockTenantA, 1<<20)
+			q.credit = true
+			ctx := t.Context()
+			put := func(key string, n int) service.Op {
+				return service.Op{Type: service.OpPut, Key: []byte(key), Value: make([]byte, n)}
+			}
+			if _, err := q.Execute(ctx, nil, []service.Op{put("ro/a", 40), put("ro/b", 40), put("ro/c", 40)}, nil); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			branch := []service.Op{{Type: service.OpDelete, Key: []byte("ro/"), RangeEnd: []byte("ro0")}, put("ro/b", 7)}
+			if _, err := q.Execute(ctx, nil, branch, nil); err != nil {
+				t.Fatalf("delete and recreate: %v", err)
+			}
+			if got := acct.Usage(lockTenantA); got != 7 {
+				t.Fatalf("usage after deleting the range and recreating one key = %d, want 7", got)
+			}
+			if _, err := q.Execute(ctx, nil, []service.Op{put("z\x00b", 10), put("z", 20), put("z\x01", 30)}, nil); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			deletes := []service.Op{
+				{Type: service.OpDelete, Key: []byte("z\x00b")},
+				{Type: service.OpDelete, Key: []byte("z"), RangeEnd: []byte("z\x00b\x00")},
+				{Type: service.OpDelete, Key: []byte("z"), RangeEnd: []byte("z\x02")},
+			}
+			if _, err := q.Execute(ctx, nil, deletes, nil); err != nil {
+				t.Fatalf("binary deletes: %v", err)
+			}
+			if got := acct.Usage(lockTenantA); got != 7 {
+				t.Fatalf("usage after the binary-bound deletes = %d, want 7", got)
+			}
+		})
+	}
+}
