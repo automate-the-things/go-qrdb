@@ -104,7 +104,7 @@ test.describe("Admin - User Management", () => {
       await expect(page.getByRole("radio", { name: "All (2)" })).toBeVisible();
     });
 
-    test("shows Create User button in toolbar", async ({ page }) => {
+    test("shows the Create user button in the header", async ({ page }) => {
       await navigateToUsers(page);
 
       await expect(page.getByTestId("users-create")).toBeVisible();
@@ -112,12 +112,12 @@ test.describe("Admin - User Management", () => {
   });
 
   test.describe("Create user", () => {
-    test("opens create form when Create User button is clicked", async ({ page }) => {
+    test("opens the create sheet when Create user is clicked", async ({ page }) => {
       await navigateToUsers(page);
 
       await page.getByTestId("users-create").click();
 
-      // UserDetail should show "Create User" heading
+      // The user sheet opens titled "Create user"
       await expect(page.getByRole("heading", { name: "Create user" })).toBeVisible();
 
       // The sheet's Cancel button should be visible
@@ -911,7 +911,7 @@ webTest.describe("Admin - User Management (web mode / auth-disabled regression)"
         timeout: LOAD_TIMEOUT,
       });
 
-      // Click Create User button.
+      // Open the create sheet.
       const createBtn = page.getByTestId("users-create");
       if (!(await createBtn.isVisible())) {
         return;

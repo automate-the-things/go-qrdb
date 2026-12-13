@@ -295,7 +295,7 @@ test.describe("Admin Views - Tenants", () => {
 test.describe("Admin Views - Users", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("shows tenant filter and CrudTable", async ({ page }) => {
+  test("shows tenant filter, users table and Create user", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Users");
 
@@ -306,14 +306,13 @@ test.describe("Admin Views - Users", () => {
       main.locator("select#user-filter-tenant"),
     ).toBeVisible({ timeout: LOAD_TIMEOUT });
 
-    // CrudTable columns
+    // The users table's columns
     await expect(main.locator("th", { hasText: "Username" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
-    // CrudTable renders the createLabel prop as the button text ("Create User").
-    await expect(
-      main.getByRole("button", { name: "Create User" }),
-    ).toBeVisible();
+    // Create user opens the user sheet.
+    await expect(main.getByTestId("users-create")).toBeVisible();
+    await expect(main.getByTestId("users-create")).toHaveText("Create user");
   });
 });
 
