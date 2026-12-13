@@ -23,6 +23,64 @@ const Prefix = "idx:"
 // Separator separates components within an index key.
 const Separator = ":"
 
+// GenerationPrefix is the namespace of every index generation g >= 1.
+// Generation 0 is the original layout under Prefix, so an index written
+// before generations existed reads back unchanged. GenerationPrefix lies
+// outside Prefix: "idx:" is not a prefix of "idxg:", so no scan, clear or
+// prefix iterator of a generation-0 index reaches a generation's keys.
+const GenerationPrefix = "idxg:"
+
+// generationNameLenSize is the width of the name length GenerationNamePrefix
+// writes ahead of the name.
+const generationNameLenSize = 4
+
+// generationSize is the width of the generation number GenerationIndexPrefix
+// writes after the name.
+const generationSize = 8
+
+// GenerationNamePrefix returns the prefix every generation g >= 1 of the
+// index named name lives under:
+//
+//	"idxg:" + uint32BE(len(name)) + name
+//
+// The name is length-prefixed, so the prefix of one name is never a prefix
+// of another name's keys, even when one name begins with the other.
+func GenerationNamePrefix(name string) []byte {
+	b := make([]byte, 0, len(GenerationPrefix)+generationNameLenSize+len(name))
+	b = append(b, GenerationPrefix...)
+	b = append(b, byte(len(name)>>24), byte(len(name)>>16), byte(len(name)>>8), byte(len(name)))
+	return append(b, name...)
+}
+
+// GenerationIndexPrefix returns the prefix of generation gen of the index
+// named name, the counterpart for gen >= 1 of Prefix + name + Separator:
+//
+//	"idxg:" + uint32BE(len(name)) + name + uint64BE(gen) + ":"
+//
+// The generation is fixed-width, so the prefix of one generation is never a
+// prefix of another's keys.
+func GenerationIndexPrefix(name string, gen uint64) []byte {
+	b := GenerationNamePrefix(name)
+	for shift := 56; shift >= 0; shift -= 8 {
+		b = append(b, byte(gen>>uint(shift)))
+	}
+	return append(b, Separator...)
+}
+
+// ParseGeneration returns the generation of key, a key of some generation
+// >= 1 of the index named name, and false when key is not one.
+func ParseGeneration(name string, key []byte) (uint64, bool) {
+	prefix := GenerationNamePrefix(name)
+	if len(key) < len(prefix)+generationSize+len(Separator) || string(key[:len(prefix)]) != string(prefix) {
+		return 0, false
+	}
+	var gen uint64
+	for _, c := range key[len(prefix) : len(prefix)+generationSize] {
+		gen = gen<<8 | uint64(c)
+	}
+	return gen, gen != 0
+}
+
 // Successor returns a copy of b with its value incremented by one, for use
 // as an exclusive upper bound in range scans. If all bytes are 0xFF, it
 // returns a slice with an appended 0x00 byte so the upper bound stays valid.

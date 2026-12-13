@@ -469,6 +469,19 @@ var indexDeleteStagedHook func()
 // between two re-checks of the create's admission.
 const backfillSealStride = 64
 
+// backfillChunkKeys is how many index entries a BatchBackfill create stages
+// in one chunk of its new generation before it commits the chunk in a
+// Pebble batch of its own and starts the next, so no backfill, however
+// large the index, holds more than one chunk of entries in memory or in the
+// update batch. A variable only so tests can build many chunks from a few
+// records; production never changes it.
+var backfillChunkKeys = 1024
+
+// backfillChunkHook, when set by a test, runs in a BatchBackfill create
+// with each chunk of the new generation just before it commits, and with the
+// update batch the create publishes in. Nil in production.
+var backfillChunkHook func(chunk, update *pebble.Batch)
+
 // indexGate admits a direct call to an index the store created: one
 // admission of the store's seal watch spans the call's whole database
 // access, so a call made once the quiesce gate has closed is refused, and a
@@ -2798,7 +2811,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	// index:"case_insensitive" definition became a case-SENSITIVE index and a
 	// lookup for "Alpha" over a stored "alpha" answered empty with a nil error
 	// (go-qrdb#34).
-	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, index.IndexConfig{
+	cfg := index.IndexConfig{
 		Name:      name,
 		Unique:    opts.Unique,
 		Sparse:    opts.Sparse,
@@ -2807,7 +2820,19 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 		EncodingVersion: index.NumericEncodingVersion,
 		CaseSensitive:   !opts.CaseInsensitive,
 		Owner:           opts.Owner,
-	}, pebbleindex.WithGate(indexGate{w: s.seals}))
+	}
+	c := indexCreate{
+		name: name, fieldName: fieldName, owner: opts.Owner, scope: scope,
+		valueType: valueType, cfg: cfg, existing: existing, exists: exists,
+	}
+	// A create proposed with BatchBackfill builds its index in a generation
+	// of its own, in bounded chunks committed outside the update batch, and
+	// publishes it in the update (createIndexGeneration).
+	if opts.BatchBackfill && batch != nil {
+		return s.createIndexGeneration(batch, src, adm, c)
+	}
+
+	idx, idxErr := pebbleindex.NewWithConfig(s.db, name, cfg, pebbleindex.WithGate(indexGate{w: s.seals}))
 	if idxErr != nil {
 		return sm.Result{}, nil, idxErr
 	}
@@ -2826,32 +2851,248 @@ func (s *PebbleStateMachine) pebbleHandleIndexCreate(_ *PebbleStateMachine, batc
 	if err := built.Clear(); err != nil {
 		return sm.Result{}, nil, err
 	}
+	// An index this create replaces that lives in a generation >= 1 (a
+	// BatchBackfill create built it) keeps its entries in that generation's
+	// range, which the clear above, of generation 0, does not reach.
+	if gen := indexGeneration(existing); exists && gen != 0 {
+		start, end := pebbleindex.GenerationRange(name, gen)
+		var err error
+		if batch != nil {
+			err = batch.DeleteRange(start, end, nil)
+		} else {
+			err = s.db.DeleteRange(start, end, pebble.Sync)
+		}
+		if err != nil {
+			return sm.Result{}, nil, err
+		}
+	}
 	// The composed scope bounds maintenance on every subsequent write and
 	// this create's own backfill.
-	if err := s.backfillIndex(src, built, fieldName, scope, adm); err != nil {
+	if err := s.backfillIndex(src, built.Put, fieldName, scope, adm); err != nil {
 		return sm.Result{}, nil, err
 	}
 
-	// The new definition is published for the rest of the update, whose
-	// later writes maintain it in the same batch. The replaced index is
-	// closed only once the update has committed.
-	restore := s.indexDefinitionRestore(name)
-	s.indexes[name] = idx
-	s.indexOwners[name] = opts.Owner
-	s.indexFields[name] = fieldName
-	s.indexScopes[name] = scope
-	s.indexValueTypes[name] = valueType
+	s.publishIndex(c, idx, nil)
+	return sm.Result{Value: 1}, nil, nil
+}
+
+// indexCreate is what an index create publishes: the definition the create
+// command names, and the index it replaces, if any.
+type indexCreate struct {
+	name, fieldName, owner string
+	scope                  []byte
+	valueType              index.IndexValueType
+	cfg                    index.IndexConfig
+	existing               index.Index
+	exists                 bool
+}
+
+// indexGeneration returns the generation idx's keys live in, 0 for any
+// index that is not a *pebbleindex.Index.
+func indexGeneration(idx index.Index) uint64 {
+	if p, ok := idx.(*pebbleindex.Index); ok {
+		return p.Generation()
+	}
+	return 0
+}
+
+// publishIndex publishes idx as c's definition for the rest of the update,
+// whose later writes maintain it in the same batch. The index c replaces is
+// closed only once the update has committed; if the update fails instead,
+// the undo puts c's previous definition back, closes idx and runs dropped
+// (when not nil), which removes what the create built outside the update
+// batch.
+func (s *PebbleStateMachine) publishIndex(c indexCreate, idx *pebbleindex.Index, dropped func()) {
+	restore := s.indexDefinitionRestore(c.name)
+	s.indexes[c.name] = idx
+	s.indexOwners[c.name] = c.owner
+	s.indexFields[c.name] = c.fieldName
+	s.indexScopes[c.name] = c.scope
+	s.indexValueTypes[c.name] = c.valueType
 	s.applyingIndexes = nil
 	var retire func()
-	if exists {
+	if c.exists {
+		existing := c.existing
 		retire = func() { _ = existing.Close() }
 	}
 	s.stageIndexChange(func() {
 		restore()
 		_ = idx.Close()
+		if dropped != nil {
+			dropped()
+		}
 	}, retire)
+}
 
+// createIndexGeneration builds the index c names, for a create proposed
+// with BatchBackfill, in a generation of its own (pebbleindex.WithGeneration)
+// and publishes it in batch, the create's update batch.
+//
+// The generation is the one after that of the index c replaces, when the
+// name is published; otherwise (a create of a new name, or one applied again
+// over storage that outlived the in-memory index) it is the highest
+// generation src holds a key of, rebuilt in place, or 1 when there is none.
+// Every replica applying the same log reaches the same generation, so the
+// replicas' index keys stay identical.
+//
+// The backfill reads the records from src and stages the generation's
+// entries in chunks of backfillChunkKeys, each committed in a Pebble batch
+// of its own (backfillChunks), so the update batch never holds more than the
+// publish: one write deleting every other generation of the name (and
+// generation 0, when that is what the create replaces) beside the
+// definition swap. Until the update commits, the replaced index stays
+// published with every entry: a seal or any refusal before the publish, or
+// an update that fails after it, deletes the new generation's range and
+// leaves the replaced generation as it was.
+func (s *PebbleStateMachine) createIndexGeneration(batch *pebble.Batch, src pebble.Reader, adm *pebbleStorage.Admission, c indexCreate) (sm.Result, []pebbleNotification, error) {
+	replaced := indexGeneration(c.existing)
+	gen := replaced + 1
+	if !c.exists {
+		onDisk, err := pebbleindex.LatestGeneration(src, c.name)
+		if err != nil {
+			return sm.Result{}, nil, err
+		}
+		replaced = onDisk
+		gen = max(onDisk, 1)
+	}
+	start, end := pebbleindex.GenerationRange(c.name, gen)
+	drop := func() { s.dropIndexGeneration(c.name, gen, start, end) }
+
+	// The generation's range is cleared first: a create applied again after
+	// a crash mid-backfill finds the chunks it had committed there.
+	if err := adm.Writable(); err != nil {
+		return sm.Result{}, nil, err
+	}
+	if err := s.db.DeleteRange(start, end, pebble.NoSync); err != nil {
+		return sm.Result{}, nil, err
+	}
+	published := false
+	defer func() {
+		if !published {
+			drop()
+		}
+	}()
+
+	idx, err := pebbleindex.NewWithConfig(s.db, c.name, c.cfg,
+		pebbleindex.WithGate(indexGate{w: s.seals}), pebbleindex.WithGeneration(gen))
+	if err != nil {
+		return sm.Result{}, nil, err
+	}
+	chunks := &backfillChunks{db: s.db, idx: idx, adm: adm, update: batch}
+	defer chunks.close()
+	if err := s.backfillIndex(src, chunks.put, c.fieldName, c.scope, adm); err != nil {
+		_ = idx.Close()
+		return sm.Result{}, nil, err
+	}
+	if err := chunks.flush(); err != nil {
+		_ = idx.Close()
+		return sm.Result{}, nil, err
+	}
+
+	// The publish: every generation of the name but the new one, and
+	// generation 0 when the create replaces it, is deleted in the update
+	// batch beside the definition swap below.
+	all, allEnd := pebbleindex.GenerationsRange(c.name)
+	ranges := [][2][]byte{{all, start}, {end, allEnd}}
+	if replaced == 0 {
+		zero, zeroEnd := pebbleindex.GenerationRange(c.name, 0)
+		ranges = append(ranges, [2][]byte{zero, zeroEnd})
+	}
+	for _, r := range ranges {
+		if err := batch.DeleteRange(r[0], r[1], nil); err != nil {
+			_ = idx.Close()
+			return sm.Result{}, nil, err
+		}
+	}
+	published = true
+	s.publishIndex(c, idx, drop)
 	return sm.Result{Value: 1}, nil, nil
+}
+
+// dropIndexGeneration deletes the range [start, end) of generation gen of
+// the index named name, built by a create that is not published.
+func (s *PebbleStateMachine) dropIndexGeneration(name string, gen uint64, start, end []byte) {
+	if err := s.db.DeleteRange(start, end, pebble.NoSync); err != nil {
+		slog.Warn("pebble: unpublished index generation not deleted; the create's retry clears it",
+			"index", name, "generation", gen, "error", err)
+	}
+}
+
+// backfillChunks stages a BatchBackfill create's entries in idx, chunk by
+// chunk: each chunk is an indexed Pebble batch of its own, which put commits
+// once it holds backfillChunkKeys entries, re-checking the create's
+// admission first, and flush commits the last one.
+type backfillChunks struct {
+	db     *pebble.DB
+	idx    *pebbleindex.Index
+	adm    *pebbleStorage.Admission
+	update *pebble.Batch
+	chunk  *pebble.Batch
+	view   index.Index
+}
+
+// backfillChunkError is a chunk commit's failure, which ends the backfill
+// rather than skipping an entry.
+type backfillChunkError struct {
+	Err error
+}
+
+func (e *backfillChunkError) Error() string {
+	return "pebble: index backfill chunk: " + e.Err.Error()
+}
+
+func (e *backfillChunkError) Unwrap() error { return e.Err }
+
+// put stages the entry for key in the current chunk, through the index's
+// view of the chunk under the create's admission (whose unique check reads
+// the earlier chunks, committed, and this one), and commits the chunk once
+// it is full.
+func (b *backfillChunks) put(key, value []byte) error {
+	if b.chunk == nil {
+		b.chunk = b.db.NewIndexedBatch()
+		b.view = admittedIndex(b.idx, b.adm, b.chunk)
+	}
+	if err := b.view.Put(key, value); err != nil {
+		return err
+	}
+	if int(b.chunk.Count()) >= backfillChunkKeys {
+		if err := b.flush(); err != nil {
+			return &backfillChunkError{Err: err}
+		}
+	}
+	return nil
+}
+
+// flush commits the current chunk, if it holds anything, once the create's
+// admission still reads and writes.
+func (b *backfillChunks) flush() error {
+	chunk := b.chunk
+	b.chunk, b.view = nil, nil
+	if chunk == nil {
+		return nil
+	}
+	defer func() { _ = chunk.Close() }()
+	if chunk.Empty() {
+		return nil
+	}
+	if err := b.adm.Readable(); err != nil {
+		return err
+	}
+	if backfillChunkHook != nil {
+		backfillChunkHook(chunk, b.update)
+	}
+	if err := b.adm.Writable(); err != nil {
+		return err
+	}
+	return chunk.Commit(pebble.NoSync)
+}
+
+// close releases a chunk the backfill left uncommitted.
+func (b *backfillChunks) close() {
+	if b.chunk != nil {
+		_ = b.chunk.Close()
+		b.chunk, b.view = nil, nil
+	}
 }
 
 // forgetIndex removes name's definition from every index map.
@@ -2950,8 +3191,9 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 	return sm.Result{Value: 1}, nil, nil
 }
 
-// backfillIndex populates idx from every currently-stored key within scope
-// whose value carries fieldName, for an index just created over EXISTING
+// backfillIndex populates an index, through put, from every
+// currently-stored key within scope whose value carries fieldName, for an
+// index just created over EXISTING
 // data. A single entry's insert failure (a value the index cannot hold, a
 // duplicate under a unique index) and a scan failure must not fail the
 // create apply (that would stall consensus), so both are logged and the
@@ -2964,7 +3206,7 @@ func (s *PebbleStateMachine) pebbleHandleIndexDrop(_ *PebbleStateMachine, batch 
 // records from src: the create's update batch for a create proposed with
 // BatchBackfill, so a record an earlier entry of the same update wrote is
 // indexed too, committed storage otherwise.
-func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, fieldName string, scope []byte, adm *pebbleStorage.Admission) error {
+func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, put func(key, value []byte) error, fieldName string, scope []byte, adm *pebbleStorage.Admission) error {
 	start, end := pebbleBackfillRange(scope)
 	iter, err := src.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
 	if err != nil {
@@ -3005,9 +3247,10 @@ func (s *PebbleStateMachine) backfillIndex(src pebble.Reader, idx index.Index, f
 		if backfillEntryHook != nil {
 			backfillEntryHook()
 		}
-		if err := idx.Put(keyCopy, engine.UnquoteJSON(raw)); err != nil {
+		if err := put(keyCopy, engine.UnquoteJSON(raw)); err != nil {
 			var sealed *pebbleStorage.SealedError
-			if errors.As(err, &sealed) {
+			var chunkErr *backfillChunkError
+			if errors.As(err, &sealed) || errors.As(err, &chunkErr) {
 				return err
 			}
 			slog.Warn("pebble: index backfill entry failed; index built without this entry",
