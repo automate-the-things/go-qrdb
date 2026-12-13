@@ -80,12 +80,17 @@
 
   function request(): SQLGrantRequest {
     const req: SQLGrantRequest = {
-      grantee: formGrantee.trim(),
+      // The account name is sent as entered: a stored name may begin or end
+      // with spaces, so trimming would name another account. Trimming only
+      // detects a blank entry (askGrant).
+      grantee: formGrantee,
       privileges: picked,
       // Blank entries are kept, not dropped, so askGrant refuses them: a
       // dropped entry would widen a column grant to the table or database.
       columns: columnsText.trim() === "" ? [] : columnsText.split(",").map((c) => c.trim()),
-      withGrantOption,
+      // GRANT OPTION is database-wide authority: it is offered only at
+      // database scope, where it is what the form says it is.
+      withGrantOption: withGrantOption && !table,
     };
     return table ? { ...req, table } : req;
   }
@@ -106,25 +111,32 @@
   // Plain variable, not $state: the database effect below writes it and must
   // not subscribe to it.
   let scope = 0;
+  // lookup counts SHOW GRANTS requests: only the latest one's success,
+  // failure and loading state is applied, so a lookup still pending when a
+  // revoke or grant refreshes the list can never put back what it changed.
+  let lookup = 0;
 
   async function showGrants(): Promise<void> {
     const mine = scope;
+    const gen = ++lookup;
     const db = database;
     looking = true;
     lookupError = "";
-    const who = grantee.trim();
+    // The account name is sent as entered (see request); a blank entry asks
+    // for the caller's own grants.
+    const who = grantee.trim() === "" ? "" : grantee;
     try {
       const lines = await client.sql.showGrants(db, who || undefined);
-      if (mine !== scope) return;
+      if (mine !== scope || gen !== lookup) return;
       grants = lines.map((line) => ({ line, revoke: revokeStatementForGrant(line) }));
       shownFor = who || "your account";
     } catch (err: unknown) {
-      if (mine !== scope) return;
+      if (mine !== scope || gen !== lookup) return;
       grants = [];
       shownFor = "";
       lookupError = explain("show grants", err);
     } finally {
-      if (mine === scope) looking = false;
+      if (mine === scope && gen === lookup) looking = false;
     }
   }
 
@@ -170,7 +182,7 @@
   function askGrant(): void {
     formError = "";
     const req = request();
-    if (req.grantee === "") {
+    if (req.grantee.trim() === "") {
       formError = "Enter the account to grant to.";
       return;
     }
@@ -334,8 +346,17 @@
         />{/snippet}
     </Field>
     <label class="flex items-center gap-2 text-sm">
-      <input type="checkbox" bind:checked={withGrantOption} />
-      With grant option (the account may grant these privileges to others)
+      <input
+        type="checkbox"
+        bind:checked={withGrantOption}
+        disabled={table !== ""}
+        data-testid="sql-grant-option"
+      />
+      {#if table === ""}
+        With GRANT OPTION: the account may grant and revoke any privilege on {database}, for any account, not only these
+      {:else}
+        GRANT OPTION is database-wide: pick "Every table in {database}" to grant it
+      {/if}
     </label>
     {#if formError}
       <p role="alert" class="text-sm text-wax" data-testid="sql-grant-error">{formError}</p>
@@ -361,7 +382,7 @@
 <ConfirmDialog
   bind:open={grantOpen}
   title="Grant privileges"
-  message={`Run ${preview}. If this is the first privilege statement on ${database}, the database switches to default-deny for good: tenant accounts with no grant lose access to it. This change is permanent: REVOKE does not undo it, and nothing returns the database to unrestricted.`}
+  message={`Run ${preview}.${request().withGrantOption ? ` WITH GRANT OPTION lets the account grant and revoke any privilege on ${database}, for any account, not only the ones selected here.` : ""} If this is the first privilege statement on ${database}, the database switches to default-deny for good: tenant accounts with no grant lose access to it. This change is permanent: REVOKE does not undo it, and nothing returns the database to unrestricted.`}
   confirmLabel="Grant"
   busy={grantBusy}
   onconfirm={confirmGrant}
