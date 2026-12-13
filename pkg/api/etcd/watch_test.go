@@ -431,6 +431,28 @@ func TestWatch_CreateSendCreatedError(t *testing.T) {
 	}
 }
 
+// TestWatch_CreateRangeEndBelowKeySendError pins that a create whose range
+// end sorts at or below its key is refused, and that a failure to send that
+// refusal ends the stream with the send error.
+func TestWatch_CreateRangeEndBelowKeySendError(t *testing.T) {
+	srv := &watchServer{watchSvc: &mockWatchServicer{}, clusterID: 1, memberID: 2}
+	stream := newMockWatchStream(context.Background())
+
+	sendErr := errors.New("send failed")
+	stream.sendErr = sendErr
+
+	stream.recvCh <- &pb.WatchRequest{
+		RequestUnion: &pb.WatchRequest_CreateRequest{
+			CreateRequest: &pb.WatchCreateRequest{Key: []byte("key"), RangeEnd: []byte("a")},
+		},
+	}
+	close(stream.recvCh)
+
+	if err := srv.Watch(stream); err != sendErr {
+		t.Fatalf("expected send error, got %v", err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Tests: Watch — CancelRequest
 // ---------------------------------------------------------------------------
