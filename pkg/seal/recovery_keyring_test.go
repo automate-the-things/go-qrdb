@@ -189,7 +189,6 @@ func TestRecoveryKeyring_ReplaceInstallsOverAStaleSealedRecord(t *testing.T) {
 	}
 }
 
-
 // putFailingBackend refuses every single-key write while its guarded batch
 // still applies: a storage failure at the point the old replace re-wrote
 // the records one at a time.
