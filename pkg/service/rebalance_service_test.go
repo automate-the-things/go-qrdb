@@ -884,6 +884,20 @@ func TestRebalanceService_ExecuteRebalance_RefusalsAreTypedAndLogged(t *testing.
 	}
 }
 
+// TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate: with
+// a join-attestation gate set, a generic MOVE's destination carries no
+// attestation, so the move is refused as missing one and nothing is proposed.
+func TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate(t *testing.T) {
+	host := genericMoveHost()
+	svc := NewRebalanceService(host, WithRebalanceJoinAttestation(mustJoinGate(t, cluster.JoinAttestationConfig{}))).(*RebalanceService)
+	err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}),
+		RebalanceMovePlan{ShardID: testGenericShard, FromNode: "node1:9100", ToNode: "node2:9100"})
+	requireJoinReason(t, err, cluster.JoinAttestationMissing)
+	if len(host.addedIdentities) != 0 || len(host.addedReplicaIDs) != 0 {
+		t.Fatalf("a refused move must propose nothing, proposed %v %v", host.addedIdentities, host.addedReplicaIDs)
+	}
+}
+
 // TestRebalanceService_MoveGenericShard_UnreadableMembership pins that a
 // membership that cannot be read refuses the move instead of guessing which
 // replica IDs are free.

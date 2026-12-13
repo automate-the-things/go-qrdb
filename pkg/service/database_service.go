@@ -2178,6 +2178,17 @@ func (s *DatabaseService) inviteReplicas(ctx context.Context, tenantID, name str
 		if replica.NodeID == s.localNodeID {
 			continue
 		}
+		// With a join-attestation gate set, a follower joins as a voter
+		// only with an attestation, and an invite carries none: refuse
+		// each one rather than add it around the gate.
+		if s.joinAttestation != nil {
+			s.logger.Warn("raft: follower invite refused: join attestation required",
+				slog.String("tenant", tenantID),
+				slog.String("database", name),
+				slog.String("follower_node", replica.NodeID),
+				slog.Any("error", s.joinAttestation.Admit(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr, "", nil)))
+			continue
+		}
 		if addErr := s.raftHost.AddFollowerNode(ctx, plan.ShardID, replica.ReplicaID, replica.RaftAddr); addErr != nil {
 			s.logger.Warn("raft: AddFollowerNode failed, reconciler will retry",
 				slog.String("tenant", tenantID),

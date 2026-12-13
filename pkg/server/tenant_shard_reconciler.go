@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -220,6 +221,17 @@ func WithPromoter(p Promoter) TenantShardReconcilerOption {
 	return func(r *TenantShardReconciler) { r.promoter = p }
 }
 
+// WithReconcilerJoinAttestation makes the reconciler refuse to promote an
+// observer to a voter with *cluster.JoinAttestationError (reason missing),
+// logged and retried each pass. A promotion carries no attestation, and an
+// observer placed before the gate was set would otherwise become a voter
+// around it; with the gate set, a voter is made only through
+// service.AdminService.PromoteMemberAttested. Library-only, as
+// service.WithJoinAttestation is.
+func WithReconcilerJoinAttestation(gate *cluster.JoinAttestationGate) TenantShardReconcilerOption {
+	return func(r *TenantShardReconciler) { r.joinAttestation = gate }
+}
+
 // WithPurgeOnDemotion controls whether the reconciler purges a demoted or
 // deleted shard's on-disk dataDir (via ShardLifecycle.CloseAndPurge) instead
 // of merely stopping it (ShardLifecycle.Close). Defaults to true: closes a
@@ -260,6 +272,9 @@ type TenantShardReconciler struct {
 	joinObserver    JoinObserver
 	promoter        Promoter
 	purgeOnDemotion bool
+	// joinAttestation, when set, refuses every observer -> voter promotion
+	// (WithReconcilerJoinAttestation).
+	joinAttestation *cluster.JoinAttestationGate
 	pollInterval    time.Duration
 	logger          *slog.Logger
 
@@ -554,6 +569,14 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 	var promoted []uint64
 	for i := range replicas {
 		if replicas[i].State != placement.ReplicaStateObserverReady {
+			continue
+		}
+		if r.joinAttestation != nil {
+			r.logger.Warn("placement reconciler: observer promotion refused: join attestation required",
+				slog.String("tenant", p.TenantID),
+				slog.String("database", p.Database),
+				slog.Uint64("replica_id", replicas[i].ReplicaID),
+				slog.Any("error", r.joinAttestation.Admit(ctx, p.ShardID, replicas[i].ReplicaID, replicas[i].RaftAddr, "", nil)))
 			continue
 		}
 		if err := r.promoter.PromoteObserver(ctx, p.ShardID, replicas[i].ReplicaID, replicas[i].RaftAddr); err != nil {

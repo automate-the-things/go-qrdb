@@ -602,6 +602,13 @@ func (s *RebalanceService) moveGenericShard(ctx context.Context, info *quicraft.
 	}
 	newReplicaID := maxID + 1
 
+	// With a join-attestation gate set, the destination joins as a voter
+	// only with an attestation, and a MOVE carries none: refuse before the
+	// proposal, as a tenant-group MOVE's destination is refused.
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, move.ShardID, newReplicaID, move.ToNode, "", nil)
+	}
+
 	identity, err := ResolveMemberIdentity(ctx, s.host, move.ShardID, newReplicaID, move.ToNode, "")
 	if err != nil {
 		return err

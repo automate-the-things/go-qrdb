@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal/clustersealtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
@@ -1663,6 +1664,53 @@ func TestTenantShardReconciler_ObserverReadyPromotedToActiveByLeader(t *testing.
 	r.ReconcileOnce(context.Background())
 	if promoter.promotedCount() != 1 {
 		t.Errorf("PromoteObserver called %d times after second pass, want still 1 (no re-promotion)", promoter.promotedCount())
+	}
+}
+
+// TestTenantShardReconciler_JoinAttestationGateRefusesPromotion: with a
+// join-attestation gate set, an ObserverReady replica placed before the gate
+// (it carries no attestation) is never promoted to a voter: the leader does
+// not call PromoteObserver and the replica stays ObserverReady, pass after
+// pass.
+func TestTenantShardReconciler_JoinAttestationGateRefusesPromotion(t *testing.T) {
+	factory := newFakeShardLifecycle()
+	p := &placement.Placement{
+		TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
+		Replicas: []placement.Replica{
+			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
+			{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
+		},
+	}
+	store, err := placement.NewStore(newMemKV())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := store.Put(context.Background(), p); err != nil {
+		t.Fatalf("store.Put: %v", err)
+	}
+	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	promoter := &fakePromoter{leaderID: 1, leaderOK: true}
+	r := NewTenantShardReconciler(store, factory, "local:1", nil,
+		WithReconcilerPollInterval(10*time.Millisecond),
+		WithPromoter(promoter),
+		WithReconcilerJoinAttestation(gate))
+
+	for range 2 {
+		r.ReconcileOnce(context.Background())
+	}
+	if n := promoter.promotedCount(); n != 0 {
+		t.Fatalf("PromoteObserver called %d times with the gate set, want 0", n)
+	}
+	got, err := store.Get(context.Background(), "acme", "orders")
+	if err != nil {
+		t.Fatalf("store.Get: %v", err)
+	}
+	remote, ok := got.ReplicaForNode("remote:1")
+	if !ok || remote.State != placement.ReplicaStateObserverReady {
+		t.Fatalf("remote replica State = %v, want it left ObserverReady", remote.State)
 	}
 }
 
