@@ -102,6 +102,23 @@ func TestHandleCredentialList_EnumerationNotSupported(t *testing.T) {
 	assertStatus(t, rec, http.StatusNotImplemented)
 }
 
+// TestHandleCredentialList_NoDedicatedBarrier proves a tenant without a
+// dedicated barrier is answered 409, a state of the tenant, not 501, a
+// missing node capability (go-qrdb#2081): the web UI's admin-view probe
+// lists credentials on connect and must not see a 5xx.
+func TestHandleCredentialList_NoDedicatedBarrier(t *testing.T) {
+	svc := newCoverageCredentialService()
+	svc.listFn = func(_ context.Context) ([]string, error) {
+		return nil, &service.NoTenantCredentialStoreError{TenantID: "t"}
+	}
+	s := NewServer(&mockKVService{}, newDefaultAdminSvc(), ":0",
+		WithCredentialService(svc))
+	req := httptest.NewRequest(http.MethodGet, "/v1/credentials", nil)
+	rec := httptest.NewRecorder()
+	s.handleCredentialList(rec, req)
+	assertStatus(t, rec, http.StatusConflict)
+}
+
 // ---------------------------------------------------------------------------
 // CredentialRotate
 // ---------------------------------------------------------------------------
