@@ -135,7 +135,22 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         const lines = await sql.showGrants('shop', "o'brien");
         await sql.showGrants('shop');
         expect(sent.map((s) => s.query)).toEqual(["SHOW GRANTS FOR 'o''brien'@'%'", 'SHOW GRANTS']);
-        expect(lines).toEqual(grantsResult.rows.map((r) => r['Grants for `bob`@`%`']));
+        // The server always reports GRANT USAGE ON *.* first; it grants nothing
+        // revocable, so showGrants drops it.
+        expect(lines).toEqual([
+            'GRANT SELECT (`id`, `total`) ON `shop`.`orders` TO `bob`@`%` WITH GRANT OPTION',
+        ]);
+    });
+
+    it('showGrants feeds revokeGrant: the documented loop does not throw on the USAGE line', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        expect(grantsResult.rows[0]['Grants for `bob`@`%`']).toBe('GRANT USAGE ON *.* TO `bob`@`%`');
+        for (const line of await sql.showGrants('shop', 'bob')) await sql.revokeGrant('shop', line);
+        expect(sent.map((s) => s.query)).toEqual([
+            "SHOW GRANTS FOR 'bob'@'%'",
+            'REVOKE SELECT (`id`, `total`), GRANT OPTION ON `shop`.`orders` FROM `bob`@`%`',
+        ]);
     });
 
     it('grant builds a database-, table- and column-scoped GRANT', async () => {
@@ -189,7 +204,7 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         const sent: Sent[] = [];
         const sql = await make(sent);
         await sql.revoke('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES'], withGrantOption: true });
-        await sql.revoke('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES', 'SELECT'], table: 'orders' });
+        await sql.revoke('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES'], table: 'orders' });
         await sql.revokeGrant('shop', 'GRANT ALL PRIVILEGES ON `shop`.* TO `carol`@`%` WITH GRANT OPTION');
         expect(sent.map((s) => s.query)).toEqual([
             "REVOKE ALL ON `shop`.* FROM 'alice'@'%'",
@@ -243,6 +258,29 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         })).rejects.toThrow('take no column list');
         await expect(sql.grant('shop', {
             grantee: 'alice', privileges: ['USAGE'], table: 'orders', columns: ['id'],
+        })).rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
+    it('grant and revoke refuse ALL PRIVILEGES beside another privilege', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await expect(sql.grant('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES', 'SELECT'] }))
+            .rejects.toThrow('ALL PRIVILEGES stands alone');
+        await expect(sql.revoke('shop', {
+            grantee: 'alice', privileges: ['USAGE', 'ALL PRIVILEGES'], table: 'orders',
+        })).rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
+    it('grant and revoke refuse a column list on ALL PRIVILEGES', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await expect(sql.grant('shop', {
+            grantee: 'alice', privileges: ['ALL PRIVILEGES'], table: 'orders', columns: ['id'],
+        })).rejects.toThrow('ALL PRIVILEGES takes no column list');
+        await expect(sql.revoke('shop', {
+            grantee: 'alice', privileges: ['ALL PRIVILEGES'], table: 'orders', columns: ['id'], withGrantOption: true,
         })).rejects.toThrow(SQLGrantRequestError);
         expect(sent).toEqual([]);
     });

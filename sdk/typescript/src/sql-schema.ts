@@ -178,11 +178,18 @@ export function showGrantsStatement(grantee?: string): string {
     return grantee ? `SHOW GRANTS FOR ${quoteAccount(grantee)}` : 'SHOW GRANTS';
 }
 
-/** Parses SHOW GRANTS: one GRANT statement per row, in its only column. */
+/**
+ * Parses SHOW GRANTS: one GRANT statement per row, in its only column. The
+ * server always reports `GRANT USAGE ON *.* TO ...` first; that line only
+ * says the account exists and grants nothing revocable, so it is dropped and
+ * every line returned can be passed to revokeGrant.
+ */
 export function parseGrants(result: SQLQueryResult): string[] {
     const col = result.columns[0];
     if (col === undefined) return [];
-    return result.rows.map((row) => cell(row, col)).filter((line) => line !== '');
+    return result.rows
+        .map((row) => cell(row, col))
+        .filter((line) => line !== '' && !line.startsWith('GRANT USAGE ON *.* TO '));
 }
 
 function privilegeTarget(database: string, req: SQLGrantRequest): { privs: string[]; on: string } {
@@ -202,6 +209,18 @@ function privilegeTarget(database: string, req: SQLGrantRequest): { privs: strin
     }
     if (columns.length > 0 && req.privileges.some((p) => p === 'GRANT OPTION' || p === 'USAGE')) {
         throw new SQLGrantRequestError('GRANT OPTION and USAGE take no column list');
+    }
+    // ALL PRIVILEGES covers every data privilege: beside another one it is
+    // refused rather than silently widening or narrowing the request. GRANT
+    // OPTION may stand beside it (sent as WITH GRANT OPTION, or as a second
+    // REVOKE). It is database- or table-scoped only.
+    if (req.privileges.includes('ALL PRIVILEGES')) {
+        if (req.privileges.some((p) => p !== 'ALL PRIVILEGES' && p !== 'GRANT OPTION')) {
+            throw new SQLGrantRequestError('ALL PRIVILEGES stands alone: list no other privilege beside it');
+        }
+        if (columns.length > 0) {
+            throw new SQLGrantRequestError('ALL PRIVILEGES takes no column list');
+        }
     }
     const colList = columns.length > 0 ? ` (${columns.map(quoteIdent).join(', ')})` : '';
     const privs = req.privileges.map((p) => p + colList);
