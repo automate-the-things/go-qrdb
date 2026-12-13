@@ -274,11 +274,26 @@ func testRotationClaim(t *testing.T, want credentials.BackendDescriptor, nodes [
 		expectRead(t, n, name, 0, name+"-rotated", 2, want)
 	}
 
-	// A second due pass rotates again and trims the history to the
-	// policy's RetainVersions.
+	// A second due pass rotates again, to version 3, and trims the
+	// history to the policy's RetainVersions: version 2 is retained and
+	// version 1 is removed.
 	later := due.Add(2 * time.Hour)
-	if _, err := nodes[1].RotateDue(ctx, later); err != nil {
+	k, err := nodes[1].RotateDue(ctx, later)
+	if err != nil {
 		t.Fatalf("second RotateDue: %v", err)
+	}
+	if k != 1 {
+		t.Errorf("the second due pass rotated %d credentials, want 1", k)
+	}
+	if d := draws(name); d != 2 {
+		t.Errorf("the rotation value was drawn %d times after two passes, want twice", d)
+	}
+	for _, n := range nodes {
+		expectRead(t, n, name, 0, name+"-rotated", 3, want)
+		expectRead(t, n, name, 2, name+"-rotated", 2, want)
+		if _, err := n.ReadCredential(ctx, name, 1); err == nil {
+			t.Errorf("version 1 is still readable after the trim")
+		}
 	}
 	versions, err := nodes[0].ListCredentialVersions(ctx, name)
 	if err != nil {
@@ -287,10 +302,18 @@ func testRotationClaim(t *testing.T, want credentials.BackendDescriptor, nodes [
 	if len(versions) != policy.RetainVersions {
 		t.Errorf("versions after two scheduled rotations: %+v, want %d retained", versions, policy.RetainVersions)
 	}
+	seen := map[uint64]bool{}
 	for _, v := range versions {
+		seen[v.Version] = true
 		if v.Custody != want.Custody {
 			t.Errorf("version %d custody %q, want %q", v.Version, v.Custody, want.Custody)
 		}
+		if v.IsCurrent != (v.Version == 3) {
+			t.Errorf("version %d IsCurrent = %v, want it current only at 3", v.Version, v.IsCurrent)
+		}
+	}
+	if !seen[3] || !seen[2] || seen[1] {
+		t.Errorf("versions after two scheduled rotations: %+v, want 3 and 2, not 1", versions)
 	}
 }
 
