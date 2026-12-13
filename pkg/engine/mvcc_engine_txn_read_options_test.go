@@ -146,9 +146,11 @@ func TestMVCC_TxnReadOptionsChargeTheShapedAnswer(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		entries = append(entries, mvccPutEntry(uint64(i+1), []byte{'k', byte('0' + i)}, big, 0))
 	}
+	// j: a small key sorting before every k, which a branch deletes.
+	entries = append(entries, mvccPutEntry(6, []byte("j"), []byte("v"), 0))
 	applyMVCCEntries(t, eng, entries)
 
-	_, r := applyExtTxn(t, eng, 6, nil, [][]byte{
+	_, r := applyExtTxn(t, eng, 7, nil, [][]byte{
 		shapedOp(protocol.OpMVCCRange, "k", "l", protocol.ReadOptions{CountOnly: true}),
 		shapedOp(protocol.OpMVCCRange, "k", "l", protocol.ReadOptions{KeysOnly: true}),
 		shapedOp(protocol.OpMVCCRange, "k", "l", protocol.ReadOptions{Limit: 1}),
@@ -176,8 +178,14 @@ func TestMVCC_TxnReadOptionsChargeTheShapedAnswer(t *testing.T) {
 			extOp(t, protocol.OpMVCCPut, "s3", string(big), "", 0),
 			shapedOp(protocol.OpMVCCRange, "s", "t", protocol.ReadOptions{Limit: 4}),
 		},
+		// The delete removes j, so the limited read answers k0..k3, four
+		// whole values: the charge must not count j in their place.
+		"a key deleted before the read": {
+			extOp(t, protocol.OpMVCCDelete, "j", "", "", 0),
+			shapedOp(protocol.OpMVCCRange, "j", "l", protocol.ReadOptions{Limit: 4}),
+		},
 	}
-	index := uint64(7)
+	index := uint64(8)
 	for name, ops := range cases {
 		res, err := runExtTxnRaw(t, eng, index, nil, ops, nil)
 		index++

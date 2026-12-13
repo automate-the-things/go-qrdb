@@ -2436,6 +2436,9 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 // answers, service.TxnReplyKVBytes plus its key and value.
 type txnStagedPuts struct {
 	puts btree.Map[string, int64]
+	// deleted is the stored keys a staged delete removed and no later put
+	// wrote again: a shaped read must not select them.
+	deleted map[string]bool
 	// visited counts the staged entries reads were charged, for the tests.
 	visited int
 }
@@ -2447,8 +2450,13 @@ func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
 	switch {
 	case op.Type == protocol.OpMVCCPut:
 		p.puts.Set(string(op.Key), service.TxnReplyKVBytes+int64(len(op.Key))+int64(len(op.Value)))
+		delete(p.deleted, string(op.Key))
 	case op.Type == protocol.OpMVCCDelete && len(op.RangeEnd) == 0:
 		p.puts.Delete(string(op.Key))
+		if p.deleted == nil {
+			p.deleted = make(map[string]bool)
+		}
+		p.deleted[string(op.Key)] = true
 	}
 }
 
@@ -2497,6 +2505,10 @@ func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int
 	cost := make(map[string]int64, len(stored))
 	keys := make([]string, 0, len(stored))
 	for _, kv := range stored {
+		if p.deleted[string(kv.Key)] {
+			// Removed earlier in the branch: the read will not answer it.
+			continue
+		}
 		cost[string(kv.Key)] = -1
 		keys = append(keys, string(kv.Key))
 	}
