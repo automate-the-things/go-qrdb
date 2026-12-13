@@ -19,9 +19,16 @@
  *   2. Unknown-key 404: a GET for a key that was never written returns 404
  *      regardless of what X-QRDB-Tenant value is sent.
  *
- *   3. Tenant admin CRUD is unaffected: isolation_type change on an empty
- *      tenant succeeds, and on a tenant with data it returns 409. These
- *      operations use explicit tenantID URL path params, not the header.
+ *   3. Tenant admin CRUD is unaffected: an isolation_type change to barrier
+ *      on the no-seal daemon's tenant is refused with 422 and changes
+ *      nothing. These operations use explicit tenantID URL path params, not
+ *      the header.
+ *
+ * A tenant exists only with its first admin bound (SPEC row
+ * tenant-first-admin), and the shared no-seal daemon has no tenant
+ * onboarding (POST /v1/tenants answers 501), so a spec that registers a
+ * tenant does so on `onboardingDaemon` (seal on, "none" strategy, auth off)
+ * with a first admin.
  *
  * TODO — multi-identity isolation (requires per-tenant mTLS certs):
  *   The original spec intent was: identity A (OU=tenantA) sees only tenantA
@@ -42,6 +49,7 @@
 import { test, expect } from "./fixtures/daemon.ts";
 import { ApiClient } from "./fixtures/api.ts";
 import type { TenantInfo } from "./fixtures/api.ts";
+import { firstAdmin } from "./fixtures/first-admin.ts";
 
 function uid(label: string): string {
   return `iso-${label}-${Date.now()}`;
@@ -98,7 +106,10 @@ test.describe("Per-tenant isolation (real backend)", () => {
    */
   test(
     "sending X-QRDB-Tenant with a registered tenant ID does not change the effective tenant",
-    async ({ request, daemon }) => {
+    async ({ request, onboardingDaemon }) => {
+      // The tenant is registered, with its first admin, on the daemon that
+      // serves tenant onboarding; the KV traffic below goes to that daemon.
+      const daemon = onboardingDaemon;
       const api = new ApiClient(request, daemon.adminUrl);
       const tenantId = uid("real");
 
@@ -107,19 +118,22 @@ test.describe("Per-tenant isolation (real backend)", () => {
         id: tenantId,
         name: "Real Tenant",
         isolation_type: "prefix",
+        ...firstAdmin(tenantId),
       });
+      expect(await api.getStatus(`/v1/tenants/${tenantId}`)).toBe(200);
 
       const k = `iso-real-tenant-${Date.now()}`;
       const value = "written-as-system";
 
       // Write a key without the header (system tenant).
-      await request.put(
+      const writeResp = await request.put(
         `${daemon.adminUrl}/kv/${encodeURIComponent(k)}`,
         {
           data: value,
           headers: { "Content-Type": "text/plain" },
         },
       );
+      expect(writeResp.ok()).toBe(true);
 
       // Read while presenting the registered tenant ID as the header.
       // The read must succeed and return the system-tenant value because
@@ -170,56 +184,33 @@ test.describe("Per-tenant isolation (real backend)", () => {
   });
 
   /**
-   * PUT isolation_type on a tenant that has data (written as system tenant)
-   * returns 409.
+   * PUT isolation_type to barrier on a no-seal daemon returns 422.
    *
-   * The key is written without a tenant header. The original test wrote via
-   * X-QRDB-Tenant=<id>, which the server now ignores — the data was always
-   * landing in the system tenant's keyspace. The 409 guard checks whether
-   * the tenant's own isolated storage has data, which requires the data to
-   * actually be in that tenant's keyspace. Because the current daemon fixture
-   * runs without mTLS there is no way to write into an isolated tenant's
-   * keyspace from a test.
-   *
-   * This test is therefore restructured to verify the 409 path using a
-   * prefix-isolated tenant where the system-tenant write does contribute
-   * to the shared prefix keyspace, or alternatively it now asserts only
-   * the "empty tenant → isolation change succeeds" path which remains
-   * fully testable. The "has-data → 409" path is left as a TODO pending
-   * per-identity mTLS harness support.
-   *
-   * TODO: Once the per-tenant mTLS fixture is available, add a sub-test
-   * that authenticates as the tenant identity, writes a key, then attempts
-   * the isolation_type change and expects 409.
+   * The "has-data → 409" path is left as a TODO pending per-identity mTLS
+   * harness support (see the TODO below).
    */
   test(
-    "PUT isolation_type to barrier on empty tenant fails closed (422) without seal",
+    "PUT isolation_type to barrier on the no-seal daemon's tenant fails closed (422)",
     async ({ request, daemon }) => {
-      const api = new ApiClient(request, daemon.adminUrl);
-      const id = uid("empty");
-
-      await api.post<TenantInfo>("/v1/tenants", {
-        id,
-        name: "Empty Tenant",
-        isolation_type: "prefix",
-      });
-
-      // Barrier isolation requires the seal subsystem. The shared
-      // real-backend daemon runs without it, and barrier isolation is
+      // A no-seal daemon creates no tenant (POST /v1/tenants answers 501:
+      // no tenant onboarding); the tenant it has is `system`. Barrier
+      // isolation requires the seal subsystem, and barrier isolation is
       // fail-closed: the change is rejected with 422
-      // (ErrBarrierIsolationUnavailable) even on an empty tenant.
-      const resp = await request.put(`${daemon.adminUrl}/v1/tenants/${id}`, {
+      // (ErrBarrierIsolationUnavailable) and nothing is written.
+      const api = new ApiClient(request, daemon.adminUrl);
+      const before = await api.get<TenantInfo>("/v1/tenants/system");
+      expect(before.isolation_type).toBe("prefix");
+
+      const resp = await request.put(`${daemon.adminUrl}/v1/tenants/system`, {
         data: { isolation_type: "barrier" },
         headers: { "Content-Type": "application/json" },
       });
       expect(resp.status()).toBe(422);
 
       // The tenant must be unchanged.
-      const fetched = await api.get<TenantInfo>(`/v1/tenants/${id}`);
+      const fetched = await api.get<TenantInfo>("/v1/tenants/system");
       expect(fetched.isolation_type).toBe("prefix");
-
-      // Cleanup
-      await api.delete(`/v1/tenants/${id}`);
+      expect(fetched.updatedAt).toBe(before.updatedAt);
     },
   );
 

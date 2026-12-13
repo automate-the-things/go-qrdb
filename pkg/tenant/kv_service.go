@@ -42,9 +42,14 @@ var ErrBarrierNotEnabled = errors.New("tenant: barrier not enabled (seal subsyst
 var ErrBarrierIsolationUnavailable = errors.New("tenant: barrier isolation requires the seal subsystem (disabled)")
 
 // kvTenantService implements TenantServicer using a kvstore.KVStore backend.
-// It is used when the seal subsystem is not enabled and provides full tenant
-// CRUD with no-op barrier operations (TenantBarrierInit, TenantBarrierUnseal
-// return ErrBarrierNotEnabled).
+// It is used when the seal subsystem is not enabled, with no-op barrier
+// operations (TenantBarrierInit, TenantBarrierUnseal return
+// ErrBarrierNotEnabled). Such a node has no certificate provider and so no
+// tenant onboarding: REST, gRPC and QUIC create no tenant there (501 /
+// UNIMPLEMENTED), and CreateTenant is reached only by a caller that binds a
+// first admin itself. The node's tenants (system) are read, updated and
+// deleted here; UpdateTenant refuses barrier isolation with
+// ErrBarrierIsolationUnavailable before it looks the tenant up.
 type kvTenantService struct {
 	store kvstore.KVStore
 

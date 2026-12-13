@@ -16,6 +16,7 @@
 
 import { test, expect } from "./fixtures/daemon.ts";
 import { RestClient } from "../../../../../sdk/typescript/src/rest.js";
+import { sdkFirstAdmin } from "./fixtures/first-admin.ts";
 
 // The SDK RestClient uses Node's global fetch, which rejects the daemon's
 // self-signed TLS certificate (Playwright's ignoreHTTPSErrors only applies to
@@ -139,22 +140,30 @@ test.describe("SDK RestClient wire-format (real daemon)", () => {
 test.describe(
   "SDK outbound transform — tenant isolationType → isolation_type (real daemon)",
   () => {
+    // A tenant exists only with its first admin bound (SPEC row
+    // tenant-first-admin), and tenant onboarding needs a certificate
+    // provider: the creates run on `onboardingDaemon` (seal on, "none"
+    // strategy) and name a first admin. The shared `daemon` runs with the
+    // seal off and answers every create with 501.
     test(
       "create with isolationType:'prefix' persists as prefix, not barrier",
-      async ({ daemon }) => {
-        const client = new RestClient(daemon.adminUrl);
-        await client.connection.connect(daemon.adminUrl);
+      async ({ onboardingDaemon }) => {
+        const client = new RestClient(onboardingDaemon.adminUrl);
+        await client.connection.connect(onboardingDaemon.adminUrl);
 
         const id = `sdk-iso-prefix-${Date.now()}`;
         const resp = await client.tenants.create({
           id,
           name: "SDK Prefix Tenant",
           isolationType: "prefix",
+          ...sdkFirstAdmin(id),
         });
 
         // The SDK response is snake→camel transformed on inbound.
         // TenantInfo.isolationType should reflect what the server persisted.
         expect(resp.tenant.isolationType).toBe("prefix");
+        // adminUsername went out as admin_username: onboarding enrolled it.
+        expect(resp.admin.username).toBe(`${id}-admin`);
 
         // Fetch directly to confirm server-side persistence.
         const got = await client.tenants.get(id);
@@ -166,42 +175,91 @@ test.describe(
     );
 
     test(
-      "create with isolationType:'barrier' is rejected on a no-seal daemon (422)",
+      "create with isolationType:'barrier' is refused on a no-seal daemon (501, no tenant onboarding)",
       async ({ daemon }) => {
         const client = new RestClient(daemon.adminUrl);
         await client.connection.connect(daemon.adminUrl);
 
         const id = `sdk-iso-barrier-${Date.now()}`;
-        // The shared real-backend daemon runs WITHOUT the seal subsystem, and
-        // barrier isolation is fail-closed: the server rejects the request
-        // with 422 (ErrBarrierIsolationUnavailable). This still proves the
-        // outbound transform: if the SDK had sent `isolationType` (camelCase)
-        // instead of `isolation_type`, the server would have silently
-        // defaulted to "prefix" and the create would have SUCCEEDED.
+        // The shared real-backend daemon runs WITHOUT the seal subsystem, so
+        // it has no tenant onboarding: the create is refused with 501 before
+        // any isolation check (docs/multi-tenancy/api.md).
         let statusCode: number | undefined;
         try {
           await client.tenants.create({
             id,
             name: "SDK Barrier Tenant",
             isolationType: "barrier",
+            ...sdkFirstAdmin(id),
           });
         } catch (err) {
           statusCode = (err as { statusCode?: number }).statusCode;
         }
-        expect(statusCode).toBe(422);
+        expect(statusCode).toBe(501);
+
+        // Nothing was created.
+        let getStatus: number | undefined;
+        try {
+          await client.tenants.get(id);
+        } catch (err) {
+          getStatus = (err as { statusCode?: number }).statusCode;
+        }
+        expect(getStatus).toBe(404);
+      },
+    );
+
+    test(
+      "create with isolationType:'barrier' reaches the server as barrier isolation",
+      async ({ onboardingDaemon }) => {
+        const client = new RestClient(onboardingDaemon.adminUrl);
+        await client.connection.connect(onboardingDaemon.adminUrl);
+
+        // The id does not contain "barrier", so the refusal's message names the
+        // isolation, not the id.
+        const id = `sdk-iso-dedicated-${Date.now()}`;
+        // The onboarding daemon has no volume pool, so the server cannot
+        // register the tenant's barrier and refuses the create, naming the
+        // barrier. This proves the outbound transform: had the SDK sent
+        // `isolationType` (camelCase) instead of `isolation_type`, the server
+        // would have defaulted to "prefix" and the create would have
+        // SUCCEEDED.
+        let refusal: { statusCode?: number; message?: string } | undefined;
+        try {
+          await client.tenants.create({
+            id,
+            name: "SDK Barrier Tenant",
+            isolationType: "barrier",
+            ...sdkFirstAdmin(id),
+          });
+        } catch (err) {
+          refusal = err as { statusCode?: number; message?: string };
+        }
+        expect(refusal).toBeDefined();
+        expect(refusal!.statusCode).toBeGreaterThanOrEqual(400);
+        expect(refusal!.message).toContain("barrier");
+
+        // Nothing was created.
+        let getStatus: number | undefined;
+        try {
+          await client.tenants.get(id);
+        } catch (err) {
+          getStatus = (err as { statusCode?: number }).statusCode;
+        }
+        expect(getStatus).toBe(404);
       },
     );
 
     test(
       "create without isolationType defaults to prefix (server default)",
-      async ({ daemon }) => {
-        const client = new RestClient(daemon.adminUrl);
-        await client.connection.connect(daemon.adminUrl);
+      async ({ onboardingDaemon }) => {
+        const client = new RestClient(onboardingDaemon.adminUrl);
+        await client.connection.connect(onboardingDaemon.adminUrl);
 
         const id = `sdk-iso-default-${Date.now()}`;
         const resp = await client.tenants.create({
           id,
           name: "SDK Default Tenant",
+          ...sdkFirstAdmin(id),
         });
 
         // Server default is "prefix" when isolation_type is omitted —

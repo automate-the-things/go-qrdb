@@ -527,6 +527,12 @@ steps in the same order, because keyspace isolation is not a property of
 encryption: a node with the seal subsystem off still has prefix tenants, and
 they are exactly the tenants whose data stayed readable after a delete.
 
+Such a node creates no tenant itself. It has no certificate provider, so it
+builds no tenant onboarding, and `POST /v1/tenants` answers 501 (a tenant exists
+only with its first admin bound, row `tenant-first-admin`). It starts with one
+tenant, `system`. `kvTenantService` serves that tenant's reads and updates, and refuses an
+isolation change to `barrier` with `ErrBarrierIsolationUnavailable` (422).
+
 ```
 refuse a RESERVED id
   -> refuse if databases remain
