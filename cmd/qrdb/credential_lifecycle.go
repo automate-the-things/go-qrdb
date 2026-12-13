@@ -29,7 +29,11 @@ func newCredentialSoftDeleteCmd() *cobra.Command {
 		Short: "Mark a credential deleted and keep its versions; reads are refused until undelete",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := client.Credentials().CredentialSoftDelete(cmd.Context(),
+			lc, err := client.CredentialLifecycle()
+			if err != nil {
+				return err
+			}
+			if err := lc.CredentialSoftDelete(cmd.Context(),
 				&transport.CredentialSoftDeleteRequest{Name: args[0]}); err != nil {
 				return err
 			}
@@ -45,7 +49,11 @@ func newCredentialUndeleteCmd() *cobra.Command {
 		Short: "Make a soft-deleted credential live again",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := client.Credentials().CredentialUndelete(cmd.Context(),
+			lc, err := client.CredentialLifecycle()
+			if err != nil {
+				return err
+			}
+			if err := lc.CredentialUndelete(cmd.Context(),
 				&transport.CredentialUndeleteRequest{Name: args[0]}); err != nil {
 				return err
 			}
@@ -66,7 +74,11 @@ func newCredentialDestroyCmd() *cobra.Command {
 			for i, v := range flagVersions {
 				versions[i] = uint64(v)
 			}
-			if err := client.Credentials().CredentialDestroyVersions(cmd.Context(),
+			lc, err := client.CredentialLifecycle()
+			if err != nil {
+				return err
+			}
+			if err := lc.CredentialDestroyVersions(cmd.Context(),
 				&transport.CredentialDestroyVersionsRequest{Name: args[0], Versions: versions}); err != nil {
 				return err
 			}
@@ -101,7 +113,11 @@ func newCredentialMetadataSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := client.Credentials().CredentialSetMetadata(cmd.Context(),
+			lc, err := client.CredentialLifecycle()
+			if err != nil {
+				return err
+			}
+			if err := lc.CredentialSetMetadata(cmd.Context(),
 				&transport.CredentialSetMetadataRequest{Name: args[0], Metadata: md}); err != nil {
 				return err
 			}
@@ -117,7 +133,11 @@ func newCredentialMetadataGetCmd() *cobra.Command {
 		Short: "Show a credential's metadata",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := client.Credentials().CredentialDescribe(cmd.Context(),
+			lc, err := client.CredentialLifecycle()
+			if err != nil {
+				return err
+			}
+			resp, err := lc.CredentialDescribe(cmd.Context(),
 				&transport.CredentialDescribeRequest{Name: args[0]})
 			if err != nil {
 				return err
@@ -141,7 +161,11 @@ func newCredentialDescribeCmd() *cobra.Command {
 		Short: "Show a credential's version, delete and destroy state and metadata (never its value)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			resp, err := client.Credentials().CredentialDescribe(cmd.Context(),
+			lc, err := client.CredentialLifecycle()
+			if err != nil {
+				return err
+			}
+			resp, err := lc.CredentialDescribe(cmd.Context(),
 				&transport.CredentialDescribeRequest{Name: args[0]})
 			if err != nil {
 				return err
