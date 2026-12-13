@@ -120,9 +120,9 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			watchers[watchID] = w
 			mu.Unlock()
 
-			// Send created response.
+			// Send created response, at the revision the watch opened on.
 			if sendErr := stream.Send(&pb.WatchResponse{
-				Header:  responseHeader(s.clusterID, s.memberID, 0, 0),
+				Header:  responseHeader(s.clusterID, s.memberID, s.currentRevision(ctx), 0),
 				WatchId: watchID,
 				Created: true,
 			}); sendErr != nil {
@@ -142,7 +142,7 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			mu.Unlock()
 
 			if sendErr := stream.Send(&pb.WatchResponse{
-				Header:   responseHeader(s.clusterID, s.memberID, 0, 0),
+				Header:   responseHeader(s.clusterID, s.memberID, s.currentRevision(ctx), 0),
 				WatchId:  cancelID,
 				Canceled: true,
 			}); sendErr != nil {
@@ -238,9 +238,10 @@ func commonPrefixLen(a, b []byte) int {
 // Canceled with the reason and no watch ID, which an etcd client reports as
 // the watch's error.
 func (s *watchServer) refuseCreate(stream pb.Watch_WatchServer, watchID int64, watchErr error) error {
-	if compacted, ok := compactedResponse(s.clusterID, s.memberID, watchID, watchErr); ok {
+	rev := s.currentRevision(stream.Context())
+	if compacted, ok := compactedResponse(s.clusterID, s.memberID, rev, watchID, watchErr); ok {
 		if err := stream.Send(&pb.WatchResponse{
-			Header:  responseHeader(s.clusterID, s.memberID, 0, 0),
+			Header:  responseHeader(s.clusterID, s.memberID, rev, 0),
 			WatchId: watchID,
 			Created: true,
 		}); err != nil {
@@ -267,17 +268,31 @@ func (s *watchServer) failCreate(stream pb.Watch_WatchServer, reason string) err
 
 // compactedResponse builds etcd's compacted-watch response for watch id when
 // err is a compaction refusal carrying a floor, and reports false otherwise.
-func compactedResponse(clusterID, memberID uint64, id int64, err error) (*pb.WatchResponse, bool) {
+func compactedResponse(clusterID, memberID uint64, rev, id int64, err error) (*pb.WatchResponse, bool) {
 	var compacted *watch.CompactedError
 	if !errors.As(err, &compacted) || compacted.CompactRevision <= 0 {
 		return nil, false
 	}
 	return &pb.WatchResponse{
-		Header:          responseHeader(clusterID, memberID, 0, 0),
+		Header:          responseHeader(clusterID, memberID, rev, 0),
 		WatchId:         id,
 		CompactRevision: compacted.CompactRevision,
 		Canceled:        true,
 	}, true
+}
+
+// currentRevision is the database's current revision, which etcd carries in
+// the header of a watch's Created and Canceled responses. A listener with no
+// MVCC service, or a read that fails, answers 0, as the header did before.
+func (s *watchServer) currentRevision(ctx context.Context) int64 {
+	if s.mvccSvc == nil {
+		return 0
+	}
+	rev, err := s.mvccSvc.CurrentRevision(ctx)
+	if err != nil {
+		return 0
+	}
+	return rev
 }
 
 // forwardEvents reads from a qrdb Watcher and sends etcd WatchResponses
@@ -293,12 +308,13 @@ func (s *watchServer) forwardEvents(stream pb.Watch_WatchServer, id int64, watch
 		if err == nil {
 			return
 		}
-		if compacted, ok := compactedResponse(s.clusterID, s.memberID, id, err); ok {
+		rev := s.currentRevision(stream.Context())
+		if compacted, ok := compactedResponse(s.clusterID, s.memberID, rev, id, err); ok {
 			_ = stream.Send(compacted)
 			return
 		}
 		_ = stream.Send(&pb.WatchResponse{
-			Header:       responseHeader(s.clusterID, s.memberID, 0, 0),
+			Header:       responseHeader(s.clusterID, s.memberID, rev, 0),
 			WatchId:      id,
 			Canceled:     true,
 			CancelReason: err.Error(),
