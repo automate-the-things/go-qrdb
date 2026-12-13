@@ -262,7 +262,7 @@ system store; any other tenant gets its per-tenant store, whose store of
 record is the tenant's replicated home store. The tenant barrier is read once,
 as the migration source of records under the old layout. A tenant with no
 dedicated barrier, one on the shared system barrier, is refused with
-`CapabilityUnsupportedError` and never falls back to the system store
+`NoTenantCredentialStoreError` and never falls back to the system store
 ([architecture.md](architecture.md#tenant-stores)).
 
 A caller that holds the node's pieces rather than a `CredentialServicer`

@@ -31,8 +31,30 @@ export function openSheet(name: string): void {
   routerStore.sheet = name;
 }
 
-/** Closes the open sheet. */
+/**
+ * Set by closeSheetReplace; read and cleared by the router's next hash
+ * write. Not reactive: it only qualifies the write the sheet change itself
+ * triggers.
+ */
+let replaceNextWrite = false;
+
+/**
+ * Closes the open sheet. This is the user's own close: it pushes a history
+ * entry, so Back reopens the sheet.
+ */
 export function closeSheet(): void {
+  routerStore.sheet = "";
+}
+
+/**
+ * Closes the open sheet for the page itself, when the sheet's subject is
+ * gone (a filter dropped it): the sheet's history entry is replaced rather
+ * than a new one pushed, so Back does not return to a sheet that would close
+ * again at once.
+ */
+export function closeSheetReplace(): void {
+  if (routerStore.sheet === "") return;
+  replaceNextWrite = true;
   routerStore.sheet = "";
 }
 
@@ -131,13 +153,16 @@ export function startRouter(opts: {
   const stopEffect = $effect.root(() => {
     $effect(() => {
       const route = routeOf(navStore.context, routerStore.sheet, opts.tenantOf);
+      const replace = replaceNextWrite;
+      replaceNextWrite = false;
       if (route === null) return;
       const hash = formatRoute(route);
       const current = parseRoute(window.location.hash);
       if (current !== null && formatRoute(current) === hash) return;
-      if (current === null) {
+      if (current === null || replace) {
         // The first route of the page replaces the bare URL rather than
-        // stacking a history entry under it.
+        // stacking a history entry under it; a page's own sheet close
+        // (closeSheetReplace) replaces the sheet's entry.
         history.replaceState(history.state, "", hash);
       } else {
         window.location.hash = hash;

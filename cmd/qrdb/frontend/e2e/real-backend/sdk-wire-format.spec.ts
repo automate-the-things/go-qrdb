@@ -14,8 +14,14 @@
  * HealthResponse.isLeader was undefined (the wire sends is_leader).
  */
 
-import { test, expect } from "./fixtures/daemon.ts";
+import { mergeTests } from "@playwright/test";
+import { test as daemonTest } from "./fixtures/daemon.ts";
+import { test as sealedTest } from "./fixtures/sealed-daemon.ts";
+import { registerVolumePool, tenantAdmin } from "./fixtures/officer-bootstrap.ts";
 import { RestClient } from "../../../../../sdk/typescript/src/rest.js";
+
+const test = mergeTests(daemonTest, sealedTest);
+const { expect } = test;
 
 // The SDK RestClient uses Node's global fetch, which rejects the daemon's
 // self-signed TLS certificate (Playwright's ignoreHTTPSErrors only applies to
@@ -136,12 +142,21 @@ test.describe("SDK RestClient wire-format (real daemon)", () => {
 // After the fix, jsonBody() applies deepCamelToSnake before serialization.
 // ---------------------------------------------------------------------------
 
+/** The tenant's first admin, which main's onboarding requires on create. */
+function sdkAdmin(id: string): { adminUsername: string; adminCsrPem: string } {
+  const a = tenantAdmin(id);
+  return { adminUsername: a.admin_username, adminCsrPem: a.admin_csr_pem };
+}
+
+// Tenant onboarding is served only by a node with a barrier (see
+// fixtures/sealed-daemon.ts initializedDaemon), so these cases run there.
 test.describe(
   "SDK outbound transform — tenant isolationType → isolation_type (real daemon)",
   () => {
     test(
       "create with isolationType:'prefix' persists as prefix, not barrier",
-      async ({ daemon }) => {
+      async ({ initializedDaemon }) => {
+        const daemon = initializedDaemon;
         const client = new RestClient(daemon.adminUrl);
         await client.connection.connect(daemon.adminUrl);
 
@@ -150,6 +165,7 @@ test.describe(
           id,
           name: "SDK Prefix Tenant",
           isolationType: "prefix",
+          ...sdkAdmin(id),
         });
 
         // The SDK response is snake→camel transformed on inbound.
@@ -166,35 +182,34 @@ test.describe(
     );
 
     test(
-      "create with isolationType:'barrier' is rejected on a no-seal daemon (422)",
-      async ({ daemon }) => {
+      "create with isolationType:'barrier' persists as barrier, not the prefix default",
+      async ({ request, initializedDaemon }) => {
+        const daemon = initializedDaemon;
+        await registerVolumePool(request, daemon.adminUrl);
         const client = new RestClient(daemon.adminUrl);
         await client.connection.connect(daemon.adminUrl);
 
         const id = `sdk-iso-barrier-${Date.now()}`;
-        // The shared real-backend daemon runs WITHOUT the seal subsystem, and
-        // barrier isolation is fail-closed: the server rejects the request
-        // with 422 (ErrBarrierIsolationUnavailable). This still proves the
-        // outbound transform: if the SDK had sent `isolationType` (camelCase)
-        // instead of `isolation_type`, the server would have silently
-        // defaulted to "prefix" and the create would have SUCCEEDED.
-        let statusCode: number | undefined;
-        try {
-          await client.tenants.create({
-            id,
-            name: "SDK Barrier Tenant",
-            isolationType: "barrier",
-          });
-        } catch (err) {
-          statusCode = (err as { statusCode?: number }).statusCode;
-        }
-        expect(statusCode).toBe(422);
+        // Proves the outbound transform: had the SDK sent `isolationType`
+        // (camelCase) instead of `isolation_type`, the server would have
+        // defaulted to "prefix".
+        const resp = await client.tenants.create({
+          id,
+          name: "SDK Barrier Tenant",
+          isolationType: "barrier",
+          ...sdkAdmin(id),
+        });
+        expect(resp.tenant.isolationType).toBe("barrier");
+
+        const got = await client.tenants.get(id);
+        expect(got.tenant.isolationType).toBe("barrier");
       },
     );
 
     test(
       "create without isolationType defaults to prefix (server default)",
-      async ({ daemon }) => {
+      async ({ initializedDaemon }) => {
+        const daemon = initializedDaemon;
         const client = new RestClient(daemon.adminUrl);
         await client.connection.connect(daemon.adminUrl);
 
@@ -202,6 +217,7 @@ test.describe(
         const resp = await client.tenants.create({
           id,
           name: "SDK Default Tenant",
+          ...sdkAdmin(id),
         });
 
         // Server default is "prefix" when isolation_type is omitted —

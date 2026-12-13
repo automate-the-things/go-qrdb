@@ -99,13 +99,7 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI â
 
   // Seed a pending account, as an invitation would leave it.
   const created = await request.post(`${adminUrl}/users`, {
-    data: {
-      username: USERNAME,
-      email: EMAIL,
-      tenant_id: "system",
-      role_ids: [],
-      lifecycle: "pending",
-    },
+    data: { username: USERNAME, email: EMAIL, tenant_id: "system", role_ids: [], lifecycle: "pending" },
     headers: { "Content-Type": "application/json" },
   });
   expect(created.ok(), `POST /users: ${created.status()} ${await created.text()}`).toBeTruthy();
