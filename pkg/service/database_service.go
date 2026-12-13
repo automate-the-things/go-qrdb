@@ -1993,6 +1993,18 @@ func (s *DatabaseService) createForTenantWithCredentials(ctx context.Context, cf
 		cfg.Replicas = 0
 	}
 
+	// With a join-attestation gate set, a replica joins a group as a voter
+	// only with an attestation, and placement carries none: a dedicated-raft
+	// group of more than one replica would have its followers founded or
+	// invited around the gate. Refuse it here, before any quota reservation,
+	// placement or key distribution, so no reconciler starts a founder.
+	if s.joinAttestation != nil && cfg.Backend == database.BackendRaft && cfg.Replicas > 1 {
+		return nil, &cluster.JoinAttestationError{
+			Reason: cluster.JoinAttestationMissing,
+			Err:    fmt.Errorf("database %q: a %d-replica raft group is placed without join attestations; create it with one replica", cfg.Name, cfg.Replicas),
+		}
+	}
+
 	// 4d Option C: a per-tenant-KEY WAL opt-in is honored only for a
 	// dedicated-raft database (the tenant's own barrier encrypts the dedicated
 	// WAL). Gate the opt-in on both the dedicated_wal entitlement and the
