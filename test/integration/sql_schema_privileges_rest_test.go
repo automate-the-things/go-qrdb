@@ -481,6 +481,22 @@ func TestSQL_REST_SchemaAndPrivilegeStatements_Standalone(t *testing.T) {
 	assertIndexedSelects(t, client, adminPort, sqlClusterDatabase)
 }
 
+// TestSQL_REST_SchemaAndPrivilegeStatements_StandaloneMode runs the same
+// schema and privilege statements against a node started with
+// --mode standalone, whose SQL services are wired apart from the cluster
+// path the test above starts.
+func TestSQL_REST_SchemaAndPrivilegeStatements_StandaloneMode(t *testing.T) {
+	db, restPort, ca := startStandaloneSQLNodeWithREST(t)
+	createSchemaTestTables(t, db)
+	seedSchemaTestRows(t, db)
+
+	client := mtlsHTTPClient(t, ca, 15*time.Second)
+	assertSchemaStatements(t, client, restPort, sqlClusterDatabase)
+	assertPrivilegeStatements(t, client, restPort, restPort, sqlClusterDatabase)
+	assertIndexStatement(t, client, restPort, sqlClusterDatabase)
+	assertIndexedSelects(t, client, restPort, sqlClusterDatabase)
+}
+
 // TestSQL_REST_SchemaAndPrivilegeStatements_Raft runs them on a three-node
 // cluster: the schema read on a follower, a grant made through the leader
 // read on a follower.

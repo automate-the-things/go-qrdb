@@ -568,6 +568,15 @@ func sqlColumnNamesOf(t *testing.T, db *sql.DB, table string) []string {
 // connection authenticated as the bound admin.
 func startStandaloneSQLNode(t *testing.T) *sql.DB {
 	t.Helper()
+	db, _, _ := startStandaloneSQLNodeWithREST(t)
+	return db
+}
+
+// startStandaloneSQLNodeWithREST starts a node in --mode standalone and
+// returns its MySQL connection, the REST (admin) port it serves, and the
+// CA whose client certificate authenticates REST calls as admin.
+func startStandaloneSQLNodeWithREST(t *testing.T) (*sql.DB, int, *testCA) {
+	t.Helper()
 	bin := buildBinary(t)
 	ca := generateTestCA(t)
 	dataDir := t.TempDir()
@@ -595,7 +604,7 @@ func startStandaloneSQLNode(t *testing.T) *sql.DB {
 	waitForAdmin(t, ca.Pool, restPort, 90*time.Second)
 
 	certPath, keyPath := ca.boundAdminCert(t, dataDir)
-	return waitForMySQL(t, ca, certPath, keyPath, mysqlPort, "admin")
+	return waitForMySQL(t, ca, certPath, keyPath, mysqlPort, "admin"), restPort, ca
 }
 
 // TestSQL_MySQL_CreateTableIfNotExists_Standalone: a repeated CREATE TABLE
