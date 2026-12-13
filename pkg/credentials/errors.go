@@ -297,11 +297,22 @@ func (e *OperationError) Unwrap() error { return e.Cause }
 type LayoutConflictError struct {
 	// Names are the conflicting credential names, sorted.
 	Names []string
+	// Refused are the credentials, sorted, whose release-on-evidence
+	// policy the new store's backend refuses (a provider-plaintext
+	// custody class), or whose metadata does not decode so that policy
+	// cannot be read: they are not moved.
+	Refused []string
 }
 
 func (e *LayoutConflictError) Error() string {
-	return "credentials: the new credential store already holds records of " +
-		strings.Join(e.Names, ", ") + "; their records stay in the earlier store"
+	var parts []string
+	if len(e.Names) > 0 {
+		parts = append(parts, "the new credential store already holds records of "+strings.Join(e.Names, ", "))
+	}
+	if len(e.Refused) > 0 {
+		parts = append(parts, "the new credential store's backend refuses the release-on-evidence policy of "+strings.Join(e.Refused, ", "))
+	}
+	return "credentials: " + strings.Join(parts, "; ") + "; their records stay in the earlier store"
 }
 
 // CredentialMigrationConflictError reports a credential whose node-local
