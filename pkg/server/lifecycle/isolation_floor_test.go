@@ -430,7 +430,6 @@ func TestIsolationFloorRequired_NilErrorWhenAllActive(t *testing.T) {
 	require.NoError(t, isolationFloorRequired(gatedHost{enabled: enabled})())
 }
 
-
 // A mixed-version cluster that has activated guarded writes but not strict
 // isolation keeps the floor gate closed: the first floor write waits for
 // both features.

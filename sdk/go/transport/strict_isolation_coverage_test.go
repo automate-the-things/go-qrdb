@@ -45,7 +45,6 @@ func TestInvalidIsolationPolicyMetadata_RoundTrips(t *testing.T) {
 	}
 }
 
-
 func TestIsolationPolicyChangeMetadata_RoundTrips(t *testing.T) {
 	in := &tenant.IsolationPolicyChangeError{From: "strict", To: "operator-access"}
 	got := IsolationPolicyChangeFromMetadata(IsolationPolicyChangeMetadata(in))
