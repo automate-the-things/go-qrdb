@@ -1551,6 +1551,57 @@ func TestAdminService_JoinProposalBoundToAdmittedTerm(t *testing.T) {
 	}
 }
 
+// Each attested add's proposal context is released once its result has
+// arrived, so completed adds on a long-lived caller context leave nothing
+// registered on it; an add that is not an attested admission is proposed on
+// the caller's context itself.
+func TestAdminService_RequestAddReleasesProposalContext(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	f.host.memberships[1] = &quicraft.Membership{Identities: map[uint64]string{}}
+	var proposed []context.Context
+	prev := f.host.requestAddNodeFn
+	f.host.requestAddNodeFn = func(ctx context.Context, shardID, replicaID uint64, addr string) (*quicraft.RequestState, error) {
+		proposed = append(proposed, ctx)
+		if prev != nil {
+			return prev(ctx, shardID, replicaID, addr)
+		}
+		return nil, nil
+	}
+	caller, cancelCaller := context.WithCancel(context.Background())
+	defer cancelCaller()
+
+	const adds = 3
+	for i := range adds {
+		admitted, err := f.svc.admitJoin(caller, 1, 3, gatedObserverAddr, gatedObserverID, f.attest(t))
+		if err != nil {
+			t.Fatalf("admitJoin %d: %v", i, err)
+		}
+		if _, err := f.svc.requestAdd(admitted, nil, 1, 3, gatedObserverAddr, gatedObserverID, 0); err != nil {
+			t.Fatalf("requestAdd %d: %v", i, err)
+		}
+	}
+	if len(proposed) != adds {
+		t.Fatalf("proposed %d add(s), want %d", len(proposed), adds)
+	}
+	for i, pctx := range proposed {
+		if pctx.Err() == nil {
+			t.Fatalf("the proposal context of completed add %d is still live", i)
+		}
+	}
+	if caller.Err() != nil {
+		t.Fatal("releasing a proposal canceled the caller's context")
+	}
+
+	// Not an attested admission: proposed on the caller's own context.
+	proposed = nil
+	if _, err := f.svc.requestAdd(caller, nil, 1, 4, gatedObserverAddr, gatedObserverID, 0); err != nil {
+		t.Fatalf("requestAdd without admission: %v", err)
+	}
+	if len(proposed) != 1 || proposed[0] != caller {
+		t.Fatalf("an add without admission was proposed on %v, want the caller's context", proposed)
+	}
+}
+
 // An attested add whose wait ends with its outcome unknown is resolved by
 // re-proposing it; once its admission's deadline passes no re-proposal can be
 // made, so the resolution ends instead of retrying forever, and pending

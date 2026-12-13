@@ -1476,27 +1476,41 @@ func (s *AdminService) addSettled(a pendingAdd, stop <-chan struct{}) bool {
 // outcome unknown (awaitAdd).
 func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, shardID, replicaID uint64, raftAddr, identity string, configChangeID uint64) (<-chan struct{}, error) {
 	admitted := ctx
-	propose := func(ctx context.Context) (*quicraft.RequestState, error) {
-		// An attested join's admission, its deadline and its leadership,
-		// bounds every proposal of it, a re-proposal included.
+	// proposeBound proposes the add; release frees the context the proposal
+	// runs under once its result has arrived. An attested join's admission,
+	// its deadline and its leadership, bounds every proposal of it, a
+	// re-proposal included; an add that is not an attested admission runs
+	// on ctx itself and registers nothing.
+	proposeBound := func(ctx context.Context) (rs *quicraft.RequestState, release context.CancelFunc, err error) {
 		if err := s.checkJoinAdmission(admitted, shardID, replicaID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		// The proposal runs under the admission's deadline. Its result is
-		// waited on after propose returns (awaitAdd, resolveAdd), so the
-		// bound context is released when the caller's context ends, or by
-		// the deadline itself, not on return.
 		pctx, cancel := joinProposalContext(admitted, ctx)
-		context.AfterFunc(ctx, cancel)
-		return s.host.RequestAddNodeWithIdentity(pctx, shardID, replicaID, raftAddr, identity, configChangeID)
+		rs, err = s.host.RequestAddNodeWithIdentity(pctx, shardID, replicaID, raftAddr, identity, configChangeID)
+		if err != nil {
+			cancel()
+			return nil, nil, err
+		}
+		return rs, cancel, nil
 	}
-	rs, err := propose(ctx)
+	// A re-proposal (resolveAdd) runs under a context resolveAdd cancels as
+	// soon as that proposal's result arrives; the bound context derived from
+	// it ends with it, so nothing outlives the result.
+	repropose := func(ctx context.Context) (*quicraft.RequestState, error) {
+		rs, _, err := proposeBound(ctx)
+		return rs, err
+	}
+	rs, release, err := proposeBound(ctx)
 	if err != nil {
 		return nil, s.translateMembershipError("add", err)
 	}
+	// awaitAdd waits for this proposal's result before it returns (an
+	// ambiguous outcome is resolved by re-proposals), so the proposal's
+	// context is released here.
 	pending, err := s.awaitAdd(s.membershipResultOf(rs), pendingAdd{
-		shardID: shardID, replicaID: replicaID, configChangeID: configChangeID, repropose: propose,
+		shardID: shardID, replicaID: replicaID, configChangeID: configChangeID, repropose: repropose,
 	}, stop)
+	release()
 	if err != nil {
 		return pending, s.translateMembershipError("add", err)
 	}
