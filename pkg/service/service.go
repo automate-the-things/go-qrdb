@@ -1475,9 +1475,9 @@ func (s *AdminService) addSettled(a pendingAdd, stop <-chan struct{}) bool {
 func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, shardID, replicaID uint64, raftAddr, identity string, configChangeID uint64) (<-chan struct{}, error) {
 	admitted := ctx
 	propose := func(ctx context.Context) (*quicraft.RequestState, error) {
-		// An attested join's admission bounds every proposal of it, a
-		// re-proposal included.
-		if err := checkJoinDeadline(admitted, shardID, replicaID); err != nil {
+		// An attested join's admission, its deadline and its leadership,
+		// bounds every proposal of it, a re-proposal included.
+		if err := s.checkJoinAdmission(admitted, shardID, replicaID); err != nil {
 			return nil, err
 		}
 		return s.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, configChangeID)
@@ -1620,7 +1620,7 @@ func (s *AdminService) promoteMember(ctx context.Context, shardID, replicaID uin
 		if ctx, err = s.admitJoin(ctx, shardID, replicaID, addr, identity, att); err != nil {
 			return err
 		}
-		if err := checkJoinDeadline(ctx, shardID, replicaID); err != nil {
+		if err := s.checkJoinAdmission(ctx, shardID, replicaID); err != nil {
 			return err
 		}
 	}

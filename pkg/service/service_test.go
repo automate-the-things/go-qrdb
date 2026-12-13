@@ -1422,6 +1422,52 @@ func TestAdminService_RequestAddRefusesExpiredAdmission(t *testing.T) {
 	}
 }
 
+// An admitted join is bound to the leadership it was admitted under: when
+// the term moves while the verifier runs, or the leader moves off this host
+// before a later proposal of the join, nothing is proposed and the join is
+// refused as leadership-changed.
+func TestAdminService_JoinProposalBoundToAdmittedTerm(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	ctx := context.Background()
+	leader, term := uint64(1), uint64(7)
+	f.host.getLeaderIDFn = func(uint64) (uint64, bool, error) { return leader, true, nil }
+	f.host.getShardRaftStateFn = func(uint64) (uint64, uint64, error) { return 0, term, nil }
+
+	att := f.attest(t)
+	f.onVerify = func() { term = 8 }
+	requireJoinReason(t, f.svc.PromoteMemberAttested(ctx, 1, 3, att), cluster.JoinAttestationLeadershipChanged)
+	if f.proposed != 0 {
+		t.Fatalf("a join admitted in term 7 proposed %d config change(s) in term 8", f.proposed)
+	}
+	f.onVerify, term = nil, 7
+
+	admitted, err := f.svc.admitJoin(ctx, 1, 3, gatedObserverAddr, gatedObserverID, f.attest(t))
+	if err != nil {
+		t.Fatalf("admitJoin: %v", err)
+	}
+	leader = 2
+	_, err = f.svc.requestAdd(admitted, nil, 1, 3, gatedObserverAddr, gatedObserverID, 0)
+	requireJoinReason(t, err, cluster.JoinAttestationLeadershipChanged)
+	var nle *NotLeaderError
+	if !errors.As(err, &nle) || nle.LeaderID != 2 {
+		t.Fatalf("requestAdd after the leader moved = %v; want it to name leader 2", err)
+	}
+	leader, term = 1, 9
+	_, err = f.svc.requestAdd(admitted, nil, 1, 3, gatedObserverAddr, gatedObserverID, 0)
+	requireJoinReason(t, err, cluster.JoinAttestationLeadershipChanged)
+	if f.proposed != 0 || len(f.host.addedReplicaIDs) != 0 {
+		t.Fatalf("a join admitted in term 7 proposed %d config change(s) under another leadership", f.proposed)
+	}
+
+	term = 7
+	if _, err := f.svc.requestAdd(admitted, nil, 1, 3, gatedObserverAddr, gatedObserverID, 0); err != nil {
+		t.Fatalf("requestAdd under the admitted leadership = %v", err)
+	}
+	if f.proposed != 1 {
+		t.Fatalf("an admitted join proposed %d config change(s), want 1", f.proposed)
+	}
+}
+
 // Without a gate PromoteMember is unchanged (see
 // TestAdminService_PromoteMember_Success), and the attested promotion is
 // refused as unavailable rather than performed unchecked.

@@ -16,6 +16,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -176,8 +177,9 @@ func (s *AdminService) localReplicaID(shardID uint64) (uint64, bool) {
 }
 
 // admitJoin asks the gate to admit att under the leadership this node sees
-// now, and returns ctx carrying the admission's deadline, which every
-// membership proposal made for the join checks first (checkJoinDeadline).
+// now, and returns ctx carrying the admission's deadline and that
+// leadership, which every membership proposal made for the join checks
+// first (checkJoinAdmission).
 func (s *AdminService) admitJoin(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, att *cluster.JoinAttestation) (context.Context, error) {
 	lead, err := s.joinLeadership(shardID, replicaID)
 	if err != nil {
@@ -187,7 +189,7 @@ func (s *AdminService) admitJoin(ctx context.Context, shardID, replicaID uint64,
 	if err != nil {
 		return ctx, err
 	}
-	return context.WithValue(ctx, joinAdmissionKey{}, joinAdmission{gate: s.joinAttestation, adm: adm}), nil
+	return context.WithValue(ctx, joinAdmissionKey{}, joinAdmission{gate: s.joinAttestation, adm: adm, lead: lead}), nil
 }
 
 type joinAdmissionKey struct{}
@@ -195,21 +197,42 @@ type joinAdmissionKey struct{}
 type joinAdmission struct {
 	gate *cluster.JoinAttestationGate
 	adm  cluster.JoinAdmission
+	lead cluster.JoinLeadership
 }
 
-// checkJoinDeadline refuses a membership proposal for an admitted join whose
-// deadline has passed (reason stale): the admission is a freshness proof,
-// and a join that waited out an election or a slow leader past it is
-// proposed under a fresh attestation or not at all. A ctx that carries no
-// admission is not a gated join and passes.
-func checkJoinDeadline(ctx context.Context, shardID, replicaID uint64) error {
+// checkJoinAdmission refuses a membership proposal for an admitted join
+// whose deadline has passed (reason stale): the admission is a freshness
+// proof, and a join that waited out an election or a slow leader past it is
+// proposed under a fresh attestation or not at all. It also refuses one made
+// once this host no longer leads the shard in the term the join was admitted
+// under (reason leadership-changed): the nonce was redeemed against that
+// leadership, and a proposal under another one is not bound to it. A ctx that
+// carries no admission is not a gated join and passes.
+func (s *AdminService) checkJoinAdmission(ctx context.Context, shardID, replicaID uint64) error {
 	a, ok := ctx.Value(joinAdmissionKey{}).(joinAdmission)
-	if !ok || !a.gate.Expired(a.adm) {
+	if !ok {
 		return nil
 	}
+	if a.gate.Expired(a.adm) {
+		return &cluster.JoinAttestationError{
+			ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationStale,
+			Err: fmt.Errorf("the admission's deadline %s passed before the membership proposal", a.adm.Deadline.UTC().Format(time.RFC3339Nano)),
+		}
+	}
+	now, err := s.joinLeadership(shardID, replicaID)
+	if err == nil && now == a.lead {
+		return nil
+	}
+	var jae *cluster.JoinAttestationError
+	if errors.As(err, &jae) && jae.Reason == cluster.JoinAttestationLeadershipChanged {
+		return err
+	}
+	if err == nil {
+		err = fmt.Errorf("admitted under leader %d term %d, proposing under leader %d term %d",
+			a.lead.LeaderReplicaID, a.lead.Term, now.LeaderReplicaID, now.Term)
+	}
 	return &cluster.JoinAttestationError{
-		ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationStale,
-		Err: fmt.Errorf("the admission's deadline %s passed before the membership proposal", a.adm.Deadline.UTC().Format(time.RFC3339Nano)),
+		ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationLeadershipChanged, Err: err,
 	}
 }
 
