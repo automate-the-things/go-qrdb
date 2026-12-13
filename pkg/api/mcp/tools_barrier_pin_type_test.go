@@ -110,7 +110,7 @@ func TestMCP_HandleBarrierInitialize_WellFormedPINsProvision(t *testing.T) {
 	backend := newStubPINBackend()
 	_, err := handleBarrierInitialize(svc, backend)(context.Background(),
 		buildCallToolRequest(t, "qrdb_barrier_initialize", map[string]any{
-			"secret": "s", "so_pin_b64": "MTIzNA==", "user_pin_b64": "NTY3OA==",
+			"secret": "s", "so_pin_b64": "MTIzNDU2", "user_pin_b64": "NTY3ODkw",
 		}))
 	if err != nil {
 		t.Fatalf("handleBarrierInitialize: %v", err)
@@ -119,7 +119,7 @@ func TestMCP_HandleBarrierInitialize_WellFormedPINsProvision(t *testing.T) {
 		t.Fatalf("initialized=%v SetSOPIN x%d SetUserPIN x%d; want true, 1, 1",
 			initialized, backend.setSOPINCalls, backend.setUserPINCalls)
 	}
-	if backend.storedSOPIN != "1234" || backend.storedUserPIN != "5678" {
-		t.Fatalf("stored PINs = %q, %q; want 1234, 5678", backend.storedSOPIN, backend.storedUserPIN)
+	if backend.storedSOPIN != "123456" || backend.storedUserPIN != "567890" {
+		t.Fatal("stored PINs differ from the decoded so_pin_b64 and user_pin_b64")
 	}
 }

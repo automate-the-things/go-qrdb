@@ -131,19 +131,6 @@ type CeremonyInitializeOptions struct {
 	Secret *secure.Buffer
 }
 
-// Destroy releases the protected material the options carry: the sealed
-// SOPin and UserPin and the Secret buffer. The transport that built the
-// options (holderwire.CeremonyInitFrom, holderpb.CeremonyInitFromPB) defers
-// it once CeremonyInitialize returns. Nil-safe; a second call is a no-op.
-func (o *CeremonyInitializeOptions) Destroy() {
-	if o == nil {
-		return
-	}
-	o.SOPin.Destroy()
-	o.UserPin.Destroy()
-	o.Secret.Destroy()
-}
-
 // CeremonyOfficerConfig names one initial share holder. CSRPEM is a PEM
 // string, the canonical wire form. It carries the same fields
 // BarrierOfficerRegisterRequest does (go-qrdb#4578 review item 1):

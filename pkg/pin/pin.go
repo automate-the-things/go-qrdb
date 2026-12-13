@@ -120,18 +120,6 @@ func withPIN(ctx context.Context, p *secure.Secret, fn func(pin []byte) error) e
 	return p.WithBytes(ctx, fn)
 }
 
-// Seal seals a PIN a transport has just decoded into the sealed type every
-// function here takes, and wipes decoded on every path (secure.NewSecret owns
-// it from the call on). An empty decoded is "no PIN" and returns (nil, nil),
-// since secure.NewSecret refuses to seal nothing. The caller destroys the
-// returned Secret when its handler returns (Destroy is nil-safe).
-func Seal(ctx context.Context, decoded []byte) (*secure.Secret, error) {
-	if len(decoded) == 0 {
-		return nil, nil
-	}
-	return secure.NewSecret(ctx, decoded)
-}
-
 // checkPINLength opens p only to check its length.
 func checkPINLength(ctx context.Context, p *secure.Secret) error {
 	return withPIN(ctx, p, validatePINLength)

@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/internal/ceremonyopts"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderpb"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -54,7 +55,7 @@ func (s *qrdbServiceServer) CeremonyInitialize(ctx context.Context, req *pb.Cere
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
-	defer opts.Destroy()
+	defer ceremonyopts.Release(opts)
 
 	result, err := s.ceremonySvc.CeremonyInitialize(ctx, s.ceremonyCA, opts)
 	if err != nil {

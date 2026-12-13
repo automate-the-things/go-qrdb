@@ -18,6 +18,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ceremonyopts"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -26,7 +27,7 @@ func requireWiped(t *testing.T, name string, b []byte) {
 	t.Helper()
 	for _, c := range b {
 		if c != 0 {
-			t.Errorf("%s not wiped: %q", name, b)
+			t.Errorf("%s not wiped (%d bytes)", name, len(b))
 			return
 		}
 	}
@@ -44,7 +45,7 @@ func TestCeremonyInit_SecretIsSealedAndTheRequestWiped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CeremonyInitFrom: %v", err)
 	}
-	defer opts.Destroy()
+	defer ceremonyopts.Release(opts)
 	requireWiped(t, "SOPin", req.SOPin)
 	requireWiped(t, "UserPin", req.UserPin)
 	requireWiped(t, "Secret", req.Secret)
@@ -62,6 +63,37 @@ func TestCeremonyInit_SecretIsSealedAndTheRequestWiped(t *testing.T) {
 
 // A PIN that cannot be sealed fails the conversion and leaves no plaintext
 // behind in the request, whichever PIN failed.
+// SOPin, UserPin and Secret may alias one buffer. Sealing one must not zero
+// another before it is read: every field crosses with its own bytes, and the
+// shared buffer is still wiped.
+func TestCeremonyInit_OverlappingFieldsEachCrossIntact(t *testing.T) {
+	ctx := context.Background()
+	shared := []byte("shared-pin-1234")
+	req := &transport.CeremonyInitializeRequest{
+		SOPin: transport.Secret(shared), UserPin: transport.Secret(shared), Secret: shared,
+	}
+	opts, err := CeremonyInitFrom(ctx, req)
+	if err != nil {
+		t.Fatalf("CeremonyInitFrom: %v", err)
+	}
+	defer ceremonyopts.Release(opts)
+	if opts.SOPin == nil || opts.UserPin == nil || opts.Secret == nil {
+		t.Fatalf("a field sharing its buffer was lost: SOPin=%t UserPin=%t Secret=%t",
+			opts.SOPin != nil, opts.UserPin != nil, opts.Secret != nil)
+	}
+	if pintest.String(ctx, opts.SOPin) != "shared-pin-1234" {
+		t.Error("SO PIN did not cross intact")
+	}
+	if pintest.String(ctx, opts.UserPin) != "shared-pin-1234" {
+		t.Error("user PIN did not cross intact")
+	}
+	var same bool
+	if err := opts.Secret.WithBytes(func(b []byte) error { same = string(b) == "shared-pin-1234"; return nil }); err != nil || !same {
+		t.Errorf("Secret did not cross intact (err %v)", err)
+	}
+	requireWiped(t, "shared request buffer", shared)
+}
+
 func TestCeremonyInit_SealFailureWipesTheRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -71,7 +103,7 @@ func TestCeremonyInit_SealFailureWipesTheRequest(t *testing.T) {
 		Secret: []byte("barrier-secret"),
 	}
 	if opts, err := CeremonyInitFrom(ctx, soFails); err == nil {
-		opts.Destroy()
+		ceremonyopts.Release(opts)
 		t.Fatal("SO PIN seal on a cancelled context must fail")
 	}
 	requireWiped(t, "SOPin", soFails.SOPin)
@@ -83,7 +115,7 @@ func TestCeremonyInit_SealFailureWipesTheRequest(t *testing.T) {
 		Secret:  []byte("barrier-secret"),
 	}
 	if opts, err := CeremonyInitFrom(ctx, userFails); err == nil {
-		opts.Destroy()
+		ceremonyopts.Release(opts)
 		t.Fatal("user PIN seal on a cancelled context must fail")
 	}
 	requireWiped(t, "UserPin", userFails.UserPin)

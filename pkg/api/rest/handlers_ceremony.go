@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/jeremyhahn/go-qrdb/internal/ceremonyopts"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/holderwire"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -107,7 +108,7 @@ func (s *Server) handleCeremonyInitialize(w http.ResponseWriter, r *http.Request
 		writeErrorJSON(w, mapHTTPError(err), err)
 		return
 	}
-	defer opts.Destroy()
+	defer ceremonyopts.Release(opts)
 
 	result, err := s.ceremonySvc.CeremonyInitialize(r.Context(), s.ceremonyCA, opts)
 	if err != nil {

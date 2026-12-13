@@ -28,7 +28,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
-	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -238,6 +237,15 @@ func TenantRegisterToPB(r *ceremony.RegisterOfficerResult) *pb.TenantBarrierOffi
 // FactorsFromPB/FactorParamsError decoding RegisterFromPB uses
 // (go-qrdb#4578 review item 1): CeremonyOfficer is now the same shape as
 // BarrierOfficerRegisterRequest.
+// sealOptionalPIN seals a decoded PIN into protected memory, wiping p. An
+// empty PIN is no PIN and yields nil; the caller destroys a non-nil Secret.
+func sealOptionalPIN(ctx context.Context, p []byte) (*secure.Secret, error) {
+	if len(p) == 0 {
+		return nil, nil
+	}
+	return secure.NewSecret(ctx, p)
+}
+
 func CeremonyInitFromPB(ctx context.Context, req *pb.CeremonyInitializeRequest) (*service.CeremonyInitializeOptions, error) {
 	var holders []service.CeremonyOfficerConfig
 	if len(req.GetOfficers()) > 0 {
@@ -267,15 +275,15 @@ func CeremonyInitFromPB(ctx context.Context, req *pb.CeremonyInitializeRequest) 
 	// caller of CeremonyInitFromPB owns it and must Destroy it once the
 	// ceremony call returns.
 	// The PINs are sealed from a []byte copy of the proto string, which
-	// pin.Seal wipes on every path; the proto string itself is the decoded
+	// sealOptionalPIN wipes on every path; the proto string itself is the decoded
 	// frame (out of scope, docs/plans/1809.md). The caller owns the returned
 	// options and defers their Destroy.
-	soPIN, err := pin.Seal(ctx, []byte(req.GetSoPin()))
+	soPIN, err := sealOptionalPIN(ctx, []byte(req.GetSoPin()))
 	if err != nil {
 		secure.Wipe(req.GetSecret())
 		return nil, err
 	}
-	userPIN, err := pin.Seal(ctx, []byte(req.GetUserPin()))
+	userPIN, err := sealOptionalPIN(ctx, []byte(req.GetUserPin()))
 	if err != nil {
 		soPIN.Destroy()
 		secure.Wipe(req.GetSecret())
