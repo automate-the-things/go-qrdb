@@ -641,8 +641,48 @@ func (s *CredentialService) listBarrier(ctx context.Context) ([]string, error) {
 		// Only values live under the prefix, so every key is a name.
 		names = append(names, strings.TrimPrefix(k, credentialPrefix))
 	}
+	// A credential whose current version was destroyed has no value but
+	// is still one while a retained version lives: its record names it.
+	// An empty record GCExpiredVersions left, or one with nothing live, is
+	// no credential.
+	metaKeys, err := s.store.List(ctx, MetaKeyPrefix)
+	if err != nil {
+		return nil, &OperationError{Op: "list barrier", Cause: err}
+	}
+	listed := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		listed[n] = struct{}{}
+	}
+	for _, k := range metaKeys {
+		name := strings.TrimPrefix(k, MetaKeyPrefix)
+		if _, ok := listed[name]; ok {
+			continue
+		}
+		raw, err := s.getOptional(ctx, k)
+		if err != nil {
+			return nil, &OperationError{Op: "list barrier: read meta", Cause: err}
+		}
+		var meta credentialMeta
+		if raw == nil || json.Unmarshal(raw, &meta) != nil {
+			continue
+		}
+		if meta.currentDestroyed(raw) && meta.hasLiveHistory() {
+			names = append(names, name)
+		}
+	}
 	sortStrings(names)
 	return names, nil
+}
+
+// hasLiveHistory reports whether the record retains a version that was not
+// destroyed.
+func (m *credentialMeta) hasLiveHistory() bool {
+	for _, h := range m.History {
+		if !m.destroyed(h.Version) {
+			return true
+		}
+	}
+	return false
 }
 
 // rotateBarrier lands a rotation in one guarded batch: the retained copy of
