@@ -388,7 +388,6 @@ func TestHostAdapter_ProposeBound_CancelledContext(t *testing.T) {
 	}
 }
 
-
 // mapKV is an in-memory ActivationKV a started gate can write decisions to.
 type mapKV struct {
 	mu   sync.Mutex

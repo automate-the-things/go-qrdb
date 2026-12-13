@@ -188,7 +188,6 @@ func TestCommit_EnablesOnlyAfterLedgerAndActivationRecord(t *testing.T) {
 	})
 }
 
-
 // futureFeature is a feature this binary does not gate.
 const futureFeature = feature.Feature("future_feature")
 
