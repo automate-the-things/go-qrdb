@@ -48,6 +48,17 @@ type sealOnReadFS struct {
 // errSSTableRead is the read error an armed failRead read returns.
 var errSSTableRead = errors.New("sstable read failed under the seal")
 
+// sealOnReadOptions opens the store over fs with automatic compactions
+// off, so the two flushed sstables stay as the test laid them out. A
+// background L0 compaction otherwise merges them once the second flush
+// lands: if it finishes before armLastTable, the armed "last" table is the
+// compaction output, which the read never opens; if it runs during the
+// test, the compaction's own read of the armed table seals the barrier
+// instead of the read under test.
+func sealOnReadOptions(fs *sealOnReadFS) *pebble.Options {
+	return &pebble.Options{FS: fs, DisableAutomaticCompactions: true}
+}
+
 func (fs *sealOnReadFS) Quiesce() *quiesce.Gate { return &fs.gate }
 func (fs *sealOnReadFS) BarrierSealed() bool    { return fs.sealed.Load() }
 
@@ -140,7 +151,7 @@ func TestPebbleStore_PrefixAndListQueryRefusedAfterSealGateClose(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			fs := &sealOnReadFS{FS: vfs.NewMem()}
-			s := NewPebbleStateMachine(&pebble.Options{FS: fs})
+			s := NewPebbleStateMachine(sealOnReadOptions(fs))
 			if _, err := s.Open(context.Background(), "sm", nil); err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -206,7 +217,7 @@ func TestPebbleStore_IndexReadsRefusedWhenSealedDuringRead(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				fs := &sealOnReadFS{FS: vfs.NewMem(), failRead: failRead}
-				s := NewPebbleStateMachine(&pebble.Options{FS: fs})
+				s := NewPebbleStateMachine(sealOnReadOptions(fs))
 				if _, err := s.Open(context.Background(), "sm", nil); err != nil {
 					t.Fatalf("Open: %v", err)
 				}
