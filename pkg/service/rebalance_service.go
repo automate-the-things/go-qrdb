@@ -711,6 +711,15 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "volume-move", Err: err}
 	}
 
+	// Step -0.25: with a join-attestation gate set, the destination is
+	// refused (addObserverReplica's refusal), so refuse before Step 0 can
+	// transfer leadership away from a local source for a MOVE that would
+	// never run.
+	if s.joinAttestation != nil {
+		err := s.joinAttestation.Admit(ctx, p.ShardID, placementMaxReplicaID(p)+1, move.ToNode, "", nil)
+		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "add-observer", Err: err}
+	}
+
 	// Step 0: route to the dedicated group's current Raft leader. When the
 	// source is ALSO the local node, resolveMoveLeader additionally
 	// transfers leadership away before reporting itself as not-the-leader

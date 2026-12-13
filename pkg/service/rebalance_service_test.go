@@ -898,6 +898,46 @@ func TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate(t *tes
 	}
 }
 
+
+// TestMoveTenantGroupShard_JoinGateRefusesBeforeLeaderTransfer checks that a
+// gated MOVE whose source is the local leader is refused before Step 0
+// transfers leadership away: the destination would be refused anyway, so a
+// transfer would only move leadership for a MOVE that never runs.
+func TestMoveTenantGroupShard_JoinGateRefusesBeforeLeaderTransfer(t *testing.T) {
+	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	p := newTestPlacement("acme", "db1", 10)
+	store := newTestPlacementStore(t, p)
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	svc := &RebalanceService{
+		host:            hostForMove(t),
+		placementStore:  store,
+		selfNodeID:      "node-a:9100",
+		raftHost:        host,
+		joinAttestation: gate,
+		logger:          testLogger(),
+	}
+
+	move := RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}
+	err = svc.moveTenantGroupShard(context.Background(), move, p)
+	var jerr *cluster.JoinAttestationError
+	if !errors.As(err, &jerr) || jerr.Reason != cluster.JoinAttestationMissing {
+		t.Fatalf("gated MOVE = %v, want *cluster.JoinAttestationError (missing)", err)
+	}
+	var nle *NotLeaderError
+	if errors.As(err, &nle) {
+		t.Fatalf("gated MOVE routed to a leader (%v); want the gate's refusal first", err)
+	}
+	if len(host.transferCalls) != 0 {
+		t.Errorf("RequestLeaderTransfer called %d times on a gated MOVE, want 0", len(host.transferCalls))
+	}
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Error("a gated MOVE made a membership change")
+	}
+}
+
 // TestRebalanceService_MoveGenericShard_UnreadableMembership pins that a
 // membership that cannot be read refuses the move instead of guessing which
 // replica IDs are free.
