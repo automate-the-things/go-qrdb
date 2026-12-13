@@ -180,6 +180,13 @@ type ChainFileLogger struct {
 	rotateFunc func() error
 	renameFunc func(oldpath, newpath string) error
 
+	// scanFunc, when non-nil, replaces EmitOnce's read of one file of the
+	// trail, so a test can hold an archive scan open and prove an Emit is
+	// not waiting behind it. Like the seams above it is unexported and set
+	// only by a test in this package, before the logger is shared; EmitOnce
+	// reads it without l.mu.
+	scanFunc func(path string, f Filter) ([]AuditEvent, error)
+
 	// closed records that the OWNER closed this logger, as distinct from the
 	// logger having lost its handle to a failed rotation. ensureOpen reopens
 	// the second and refuses the first: a Close()d sink must stay closed, not
