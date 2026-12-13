@@ -52,7 +52,10 @@ type RoleServicer interface {
 	// leaving custom roles untouched. It is the ONE sanctioned writer to a
 	// system role's permissions; UpdateRole and DeleteRole still refuse every
 	// other caller. Idempotent: a converged tenant is reported unchanged and
-	// nothing is written.
+	// nothing is written. A built-in name held under a non-canonical id is
+	// refused (BuiltInRoleIDConflictError), never adopted: the other
+	// built-ins still converge, and the report (listing the refusal in
+	// Failed) is returned together with the error.
 	//
 	// Call it AFTER module permission registration — BuiltInRoles reads the
 	// registry at call time.

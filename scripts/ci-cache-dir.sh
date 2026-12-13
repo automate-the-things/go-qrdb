@@ -52,11 +52,24 @@ fi
 
 writable_dir() { [ -d "$1" ] && [ -w "$1" ]; }
 
+# ci-template v1.85.0 (the cache trust split): one cache tree per trust
+# class, CI_CACHE_CLASS `main` (a push or a schedule on main), `mq` (a
+# merge_group run) or `pr` (everything else), so a pull request stage never
+# writes a cache a main or merge queue stage reads.
+class=${CI_CACHE_CLASS:-pr}
+case $class in
+  pr | mq | main) ;;
+  *)
+    echo "ci-cache-dir: CI_CACHE_CLASS must be pr, mq or main: $class" >&2
+    exit 2
+    ;;
+esac
+
 base=
 if writable_dir "$root/gh-runner-cache"; then
-  base=$root/gh-runner-cache/go-qrdb/ci-cache
+  base=$root/gh-runner-cache/go-qrdb/ci-cache/$class
 elif writable_dir "$root"; then
-  base=$root/go-qrdb-ci-cache
+  base=$root/go-qrdb-ci-cache/$class
 fi
 if [ -z "$base" ] || ! mkdir -p "$base" 2>/dev/null || ! writable_dir "$base"; then
   named_volumes "No writable cache directory under $root"

@@ -492,8 +492,10 @@ member-side CSR approval path (`req.Token == ""`; see
 three require permission `cluster:join_token` (`ScopeCross`,
 platform-only) — the identical whole-cluster admission decision minting a
 join token already requires. Available whenever an admin service is
-configured; reports `501` when member-side CSR join itself is not
-configured on this node, exactly as the join-token verb above does.
+configured. When member-side CSR join is not configured on this node
+the list is empty (`200`, `{"requests": []}`): such a node holds no join
+requests. Approve and reject report `501` then, exactly as the join-token
+verb above does.
 
 | Request | Response |
 |---|---|
@@ -502,7 +504,7 @@ configured on this node, exactly as the join-token verb above does.
 | `POST .../reject` `{"id", "reason"}` | `200` → `{"status":"ok"}` — a terminal refusal |
 | `node_id` already admitted or reserved | `409` — `*clusterenroll.ExistingMemberError`, the identical refusal `join-token mint` reports for the same condition |
 | `id` absent, expired, or already decided | `404` — `*clusterenroll.PendingJoinRequestNotFoundError` |
-| member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
+| approve or reject with member-side CSR join not configured on this node | `501` — `*service.ClusterJoinTokenNotConfiguredError` |
 
 Implemented on all six transports (`transport.JoinRequestReviewer`,
 consumed by the `qrdb admin join-request` CLI — see [cli.md](cli.md)):

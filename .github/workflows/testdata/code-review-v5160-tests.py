@@ -48,6 +48,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 SRC = WORKFLOW.read_text()
 BASE_COMMIT = "aeaaa17"
 REL = "software/templates/github-actions/code-review.yml"
@@ -114,6 +118,26 @@ def attempt_jq(src):
 
 JOBS = jobs_of(SRC)
 ATTEMPT_JQ = attempt_jq(SRC)
+
+
+def head_env(src):
+    """The workflow-level env the head approval reads (HEAD_APPROVAL_JQ and its inputs)."""
+    out = {}
+    m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["HEAD_APPROVAL_JQ"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    for k in ("TENANT_APPROVER_ID", "SENSITIVE_PATHS", "SENSITIVE_WORDS", "SENSITIVE_PARTS"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
+    out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    return out
+
+
+HEAD_ENV = head_env(SRC)
 
 
 def scripts(src=SRC):
@@ -254,7 +278,7 @@ def run_step(script, routes, env_extra):
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(d), "FAKE_ROUTER": str(d / "router.py"),
                "FAKE_ROUTES": str(d / "routes.json"), "FAKE_LOG": str(d / "log"), "FAKE_BASE": API,
                "FAKE_TOKEN": TOKEN, "GH_API_TOKEN": TOKEN, "REPO_API": API, "REVIEWER": REVIEWER,
-               "REVIEW_APPROVERS": DEFAULT, "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, "FORGE": "github"}
+               "REVIEW_APPROVERS": DEFAULT, "CODEX_ATTEMPT_JQ": ATTEMPT_JQ, "FORGE": "github", **HEAD_ENV}
         env.update(env_extra)
         env = {k: v for k, v in env.items() if v is not None}
         p = subprocess.run(["bash", "--noprofile", "--norc", "-c", STUB + script], cwd=d, env=env,
@@ -263,7 +287,8 @@ def run_step(script, routes, env_extra):
 
 
 def pr_body(author=AUTHOR, labels=("code-review", "task:ready")):
-    b = {"number": 7, "state": "open", "draft": False, "head": {"sha": H, "repo": {"full_name": "o/r"}},
+    b = {"number": 7, "state": "open", "draft": False, "changed_files": 1,
+         "head": {"sha": H, "repo": {"full_name": "o/r"}},
          "base": {"ref": "main", "repo": {"full_name": "o/r"}}, "labels": [{"name": n} for n in labels]}
     if author is not None:
         b["user"] = {"login": author}
@@ -288,6 +313,8 @@ def routes_for(reviews, author=AUTHOR, attempts=(), twins=(), labels=("code-revi
     # A twin: its folded job reviewing the head.
     r += [[f"GET /actions/runs/{i}/jobs?*", 200, json.dumps(codex_job("review"))] for i in twins]
     r += [["GET /pulls/7", 200, json.dumps(pr_body(author, labels))],
+          ["GET /pulls/7/files?*page=1", 200, json.dumps([{"filename": "pkg/x.go"}])],
+          ["GET /pulls/7/files?*", 200, "[]"],
           ["GET /pulls/7/reviews?*page=1", 200, json.dumps(reviews)]]
     if page2 is not None:
         r.append(["GET /pulls/7/reviews?*page=2", 200, json.dumps(page2)])
@@ -405,7 +432,7 @@ def run_cases(prefix, script, env, extra=()):
 def section_v():
     m = re.match(r"# code-review-template: v5\.(1[6-9]|[2-9]\d)\.\d+ ", SRC)
     check(m is not None, "V1 line 1 is v5.16.0 or later")
-    head = SRC.split("\njobs:\n", 1)[0]
+    head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     entry = block(head, "# v5.16.0 (2026-12-05, Tenant Agent order 06:58Z", "# v5.15.2 (") or ""
     check(bool(entry), "V2 the header has the v5.16.0 changelog entry (2026-12-05, Tenant Agent order 06:58Z)")
     check("ruling 590" in entry and "sdlc.md" in entry and "code-review-v5160-tests.py" in entry,
@@ -447,7 +474,7 @@ def section_h():
     for name, job in (("gate", "gate"), ("queue", "queue")):
         check(re.search(r"\n      REVIEW_APPROVERS: \$\{\{", JOBS.get(job, "")) is not None,
               f"H5 the {name} job's env sets REVIEW_APPROVERS")
-    head = SRC.split("\njobs:\n", 1)[0]
+    head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     check(re.search(r"\n  REVIEW_APPROVERS: \$\{\{", head) is not None,
           "H6 the workflow env sets REVIEW_APPROVERS (the codex job's gate step)")
 
@@ -477,10 +504,14 @@ DIGESTS = {
 def unchanged_parts(src):
     s = scripts(src)
     out = {}
-    head = src.split("\njobs:\n", 1)[0]
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     out["env CONFIG_ONLY_*"] = "".join(l + "\n" for l in head.split("\n") if l.startswith("  CONFIG_ONLY_"))
     for name, t in s.items():
-        out[f"{name}: the config-only reader"] = block(t, "THE CONFIG-ONLY READER", "# End of the config-only reader.")
+        r = block(t, "THE CONFIG-ONLY READER", "# End of the config-only reader.")
+        # v5.19.0 (Tenant review B1): the reader's one added line, the Tenant's approval on a
+        # sensitive path (code-review-v5190-tests.py), is the only change since aeaaa17.
+        out[f"{name}: the config-only reader"] = r and "".join(
+            l for l in r.splitlines(True) if not l.rstrip().endswith("# v5.19.0 B1"))
     for name in ("hosted gate", "folded gate step"):
         t = s[name]
         m = re.search(r"(?ms)^config=''\n.*?\n  exit 0\nfi\n", t or "")
@@ -525,7 +556,7 @@ def section_b():
 def section_x():
     v = load("code-review-v5130-tests")
     ev = v.load_ev(WORKFLOW)
-    head = SRC.split("\njobs:\n", 1)[0]
+    head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     exprs = {"workflow env": re.search(r"\n  REVIEW_APPROVERS: (\$\{\{.*\}\})\n", head),
              "gate job env": re.search(r"\n      REVIEW_APPROVERS: (\$\{\{.*\}\})\n", JOBS.get("gate", "")),
              "queue job env": re.search(r"\n      REVIEW_APPROVERS: (\$\{\{.*\}\})\n", JOBS.get("queue", ""))}
@@ -560,8 +591,9 @@ def section_p():
         def decide(reviews, author=AUTHOR, approvers=DEFAULT, reviewer=REVIEWER):
             pre = 'set -euo pipefail\nfail() { echo "FAIL $*" >&2; exit 3; }\n'
             env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "REVIEWER": reviewer, "REVIEW_APPROVERS": approvers,
-                   "R": json.dumps(reviews), "A": author}
-            p = subprocess.run(["bash", "--noprofile", "--norc", "-c", pre + fn + 'approval_of "$R" "' + H + '" "$A"'],
+                   "R": json.dumps(reviews), "A": author, **HEAD_ENV}
+            p = subprocess.run(["bash", "--noprofile", "--norc", "-c",
+                                pre + fn + 'approval_of "$R" "' + H + '" "$A" \'["cmd/app/main.go"]\''],
                                env=env, capture_output=True, text=True, timeout=60)
             if p.returncode != 0:
                 return {"rc": p.returncode, "err": p.stderr.strip()}
@@ -665,6 +697,8 @@ def main():
             fatal(f"{tool} is not on PATH")
     if not ATTEMPT_JQ:
         fatal("the workflow env has no CODEX_ATTEMPT_JQ")
+    if not HEAD_ENV["HEAD_APPROVAL_JQ"]:
+        fatal("the workflow env has no HEAD_APPROVAL_JQ")
     section_v()
     section_h()
     section_b()

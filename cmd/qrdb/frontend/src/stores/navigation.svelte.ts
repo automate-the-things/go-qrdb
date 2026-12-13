@@ -44,15 +44,18 @@ export type AdminView =
     | 'auth-factors'
     | 'volume-pools'
     | 'certificates'
+    | 'authorize'
     | 'databases'
     | 'backups'
     | 'rebalance'
     | 'credentials'
+    | 'tenant-keys'
     | 'audit-log'
     | 'metrics'
     | 'embeddings'
     | 'daemon'
-    | 'settings';
+    | 'settings'
+    | 'my-permissions';
 
 /**
  * The set of per-database tool views.
@@ -71,6 +74,7 @@ export type DbTool =
     | 'locks'
     | 'timeseries'
     | 'vector'
+    | 'rag'
     | 'vlog'
     | 'sql'
     | 'db-settings';
@@ -106,14 +110,17 @@ export const ADMIN_VIEW_LABELS: Readonly<Record<AdminView, string>> = {
     'auth-factors': 'Auth Factors',
     'volume-pools': 'Volume Pools',
     'certificates': 'Certificates',
+    'authorize': 'Authorize',
     'databases': 'Databases',
     'backups': 'Backups',
     'rebalance': 'Rebalance',
     'credentials': 'Credentials',
+    'tenant-keys': 'Tenant keys',
     'audit-log': 'Audit Log',
     'metrics': 'Metrics',
     'embeddings': 'Embeddings',
     'daemon': 'Daemon',
+    'my-permissions': 'My permissions',
     'settings': 'Settings',
 } as const;
 
@@ -129,6 +136,7 @@ export const DB_TOOL_LABELS: Readonly<Record<DbTool, string>> = {
     'locks': 'Locks',
     'timeseries': 'Time series',
     'vector': 'Vectors',
+    'rag': 'RAG',
     'vlog': 'Verifiable logs',
     'sql': 'SQL browser',
     'db-settings': 'Settings',

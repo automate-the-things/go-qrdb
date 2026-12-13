@@ -16,6 +16,7 @@ package featuregate
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
@@ -31,6 +32,28 @@ type UnsupportedFeatureError struct {
 func (e *UnsupportedFeatureError) Error() string {
 	return "featuregate: the cluster has activated feature " + string(e.Feature) +
 		", which this binary does not implement; run a release that does"
+}
+
+// WithdrawActivatedError refuses a withdrawal of a feature whose activation
+// has committed: the activated decision is the point past which rollback is
+// refused (rolling-upgrades clause (4)).
+type WithdrawActivatedError struct {
+	Feature feature.Feature
+}
+
+func (e *WithdrawActivatedError) Error() string {
+	return "featuregate: feature " + string(e.Feature) +
+		" is activated cluster-wide; an activated feature cannot be withdrawn"
+}
+
+// UnknownFeatureError refuses a request naming a feature this binary does
+// not gate.
+type UnknownFeatureError struct {
+	Feature feature.Feature
+}
+
+func (e *UnknownFeatureError) Error() string {
+	return "featuregate: feature " + string(e.Feature) + " is not gated by this binary"
 }
 
 // ConfigError reports a Gate built or started without a required field.
@@ -59,6 +82,30 @@ func (e *StoreError) Unwrap() error { return e.Err }
 
 // NotAMemberError reports that the local node is not a member of the system
 // shard, so it has no committed address to advertise.
+// NotActivatedError reports that a wait for activation ended, with its
+// context, before every named feature was activated. Missing names the
+// features still inactive; Cause is the context's error.
+type NotActivatedError struct {
+	Missing []feature.Feature
+	Cause   error
+}
+
+// Error implements error.
+func (e *NotActivatedError) Error() string {
+	names := make([]string, len(e.Missing))
+	for i, f := range e.Missing {
+		names[i] = string(f)
+	}
+	msg := "featuregate: features not activated: " + strings.Join(names, ", ")
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the cause.
+func (e *NotActivatedError) Unwrap() error { return e.Cause }
+
 type NotAMemberError struct {
 	ReplicaID uint64
 	ShardID   uint64
@@ -68,6 +115,18 @@ type NotAMemberError struct {
 func (e *NotAMemberError) Error() string {
 	return "featuregate: replica " + strconv.FormatUint(e.ReplicaID, 10) +
 		" is not a member of shard " + strconv.FormatUint(e.ShardID, 10)
+}
+
+// ClosedError refuses a bound system-shard addition proposed after the Gate
+// closed: a closed gate can no longer fence the addition's outcome, so it
+// claims no release intent and proposes nothing.
+type ClosedError struct {
+	ShardID uint64
+}
+
+// Error implements error.
+func (e *ClosedError) Error() string {
+	return "featuregate: gate closed; bound addition to shard " + strconv.FormatUint(e.ShardID, 10) + " refused"
 }
 
 // UnsupportedReplicaError refuses to add a replica of a group on a node that
@@ -87,4 +146,53 @@ func (e *UnsupportedReplicaError) Error() string {
 		" on " + e.Address + ": no live feature advertisement from that node names " + string(e.Feature) +
 		", which the group uses; a joining node's advertisement is published by its enrollment, " +
 		"a member's by its own gate -- enroll or upgrade the node first"
+}
+
+// UnknownMemberReleaseError is returned by AdmitReplica when a committed
+// system-shard member has neither a live advertisement naming its release
+// nor a recorded release, so the candidate's adjacency to it cannot be
+// established.
+type UnknownMemberReleaseError struct {
+	ShardID   uint64
+	ReplicaID uint64
+	Address   string
+}
+
+// Error implements error.
+func (e *UnknownMemberReleaseError) Error() string {
+	return "feature gate: release of system-shard member " + strconv.FormatUint(e.ReplicaID, 10) +
+		" at " + e.Address + " cannot be established"
+}
+
+// UnannouncedCandidateError is returned by AdmitReplica when a candidate for
+// the system shard has no live advertisement at all, so neither its release
+// nor its features can be read from the authoritative store. A joining
+// node's advertisement is published by its enrollment.
+type UnannouncedCandidateError struct {
+	ShardID uint64
+	Address string
+}
+
+// Error implements error.
+func (e *UnannouncedCandidateError) Error() string {
+	return "feature gate: no live advertisement from " + e.Address +
+		" announces its release; a joining node's advertisement is published by its enrollment -- enroll the node first"
+}
+
+// UntoldCandidateError is returned by AdmitReplicaAt when the cluster has
+// activated a feature and the candidate has neither recorded it in its
+// ledger nor been told of it by its enrolment reply: an activation that
+// committed after the reply. Admitted, the candidate could replay an entry
+// that needs the feature before its gate writes its ledger. Enrolling it
+// again tells it.
+type UntoldCandidateError struct {
+	ShardID uint64
+	Address string
+	Feature feature.Feature
+}
+
+// Error implements error.
+func (e *UntoldCandidateError) Error() string {
+	return "feature gate: candidate " + e.Address + " for shard " + strconv.FormatUint(e.ShardID, 10) +
+		" was not told at enrolment that the cluster activated " + strconv.Quote(string(e.Feature)) + "; enroll it again"
 }

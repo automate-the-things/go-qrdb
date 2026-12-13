@@ -317,6 +317,49 @@ func WithReplicaStorageFactory(f ReplicaStorageFactory) NodeOption {
 	return func(o *nodeOptions) { o.replicaStorageFactory = f }
 }
 
+// WithObjectStorage supplies the opener a standalone node's database manager
+// uses for a `backend: objstore` database with an Objstore block of its own
+// (one with no block lives in the node's configured provider and opens
+// through a database.ObjstoreOpener, row #1862). The SDK node does not link
+// the object-storage engine itself, so an embedder that wants it passes
+// objstoredb.Open (pkg/database/objstoredb). Without it such a database is
+// refused with *database.ObjectStorageNotWiredError, and an opener whose
+// store does not implement storage.Reclaimer with
+// *database.ObjectStorageNotReclaimableError; a sealed node refuses
+// such a database with *database.SealedNodeBackendError either way (one with
+// no block is served from the node's provider under the node barrier).
+func WithObjectStorage(open database.ObjectStorageOpener) NodeOption {
+	return func(o *nodeOptions) { o.objectStorage = open }
+}
+
+// WithObjectStorageValidator supplies the settings validator the standalone
+// database manager runs on a database's Objstore block before the catalog
+// write (pkg/database/objstoredb.ValidateSettings refuses an inline
+// credential). Without it a database with an Objstore block is refused with
+// *database.ObjectStorageNotWiredError.
+func WithObjectStorageValidator(validate database.ObjectStorageSettingsValidator) NodeOption {
+	return func(o *nodeOptions) { o.objectStorageValidate = validate }
+}
+
+// WithObjectStorageNamespace supplies the namespacer the standalone database
+// manager uses to tell whether a dropped object-storage database's namespace
+// is the one a re-created database of its name holds
+// (pkg/database/objstoredb.Namespace). Without it such a namespace release is
+// kept pending, never guessed.
+func WithObjectStorageNamespace(ns database.ObjectStorageNamespacer) NodeOption {
+	return func(o *nodeOptions) { o.objectStorageNamespace = ns }
+}
+
+// WithObjectStorageMarkerCheck supplies the owner-marker check the standalone
+// database manager runs before it releases a dropped object-storage
+// database's namespace (pkg/database/objstoredb.OwnerMarkerHeld). Without it
+// the release cannot be shown safe, so the drop's owner marker, release entry
+// and catalog claim stay and the name cannot be created again on that
+// namespace.
+func WithObjectStorageMarkerCheck(check database.ObjectStorageMarkerCheck) NodeOption {
+	return func(o *nodeOptions) { o.objectStorageCheck = check }
+}
+
 // WithDEKProvider replaces the software tenant DEK keyring with a composer's
 // dek.Provider, typically one backed by a device that never exports the
 // tenant keys. Equivalent to server.WithDEKProvider; forwarded in both boot
@@ -349,6 +392,12 @@ func WithInvitationRedeemLimiter(l ratelimit.Limiter) NodeOption {
 	return func(o *nodeOptions) { o.invitationRedeemLimiter = l }
 }
 
+// WithRegistrationGate installs the composer's RegistrationGate on the
+// public Register verb. Equivalent to server.WithRegistrationGate.
+func WithRegistrationGate(g service.RegistrationGate) NodeOption {
+	return func(o *nodeOptions) { o.registrationGate = g }
+}
+
 // WithHolderActLimiter replaces the built-in token bucket that throttles
 // share-holder acts, on the ceremony and on the embedded transport.
 // Equivalent to server.WithHolderActLimiter; the caller closes it.
@@ -368,6 +417,7 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		server.WithDEKProvider(n.dekProvider),
 		server.WithHeadSignerProvider(n.headSignerProvider),
 		server.WithInvitationRedeemLimiter(n.invitationRedeemLimiter),
+		server.WithRegistrationGate(n.registrationGate),
 		server.WithHolderActLimiter(n.holderActLimiter),
 		server.WithCertKeyProviderFactory(n.certKeyProviderFactory),
 	}
@@ -380,6 +430,25 @@ func mergeSeamOptions(n nodeOptions, serverOpts []server.ServerOption) []server.
 		merged = append(merged, server.WithCertProvider(n.certProvider))
 	}
 	return append(merged, serverOpts...)
+}
+
+// checkNodeObjstoreConfig refuses an objstore section the node would fail to
+// open, with the open's typed refusal under a *config.ValidationError naming
+// the key (lifecycle.CheckObjstoreConfig), before the node opens or writes
+// anything. backup.destination is checked in both run modes whenever it is
+// set; storage.objstore only on a standalone node whose store is objstore
+// (an empty provider is local): a section the node never opens does not stop
+// it, and a raft node's store is raft.
+func checkNodeObjstoreConfig(cfg *qrdbconfig.Config, standalone bool) error {
+	if standalone && database.BackendType(cfg.Storage.Backend) == database.BackendObjstore {
+		if err := lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreStorageField, cfg.Storage.Objstore, "local"); err != nil {
+			return err
+		}
+	}
+	if d := cfg.Backup.Destination; d != nil {
+		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
+	}
+	return nil
 }
 
 // openNodeBackupDestination opens the configuration's backup.destination,
@@ -503,10 +572,15 @@ type nodeOptions struct {
 	backupSinkSet           bool // WithBackupSink was applied, nil sink included
 	storageFactory          server.StorageFactory
 	replicaStorageFactory   ReplicaStorageFactory
+	objectStorage           database.ObjectStorageOpener
+	objectStorageValidate   database.ObjectStorageSettingsValidator
+	objectStorageNamespace  database.ObjectStorageNamespacer
+	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
+	registrationGate        service.RegistrationGate
 	holderActLimiter        ratelimit.Limiter
 	certKeyProviderFactory  cakey.ProviderFactory
 	certProvider            cert.CertProvider
@@ -631,6 +705,10 @@ type nodeOptions struct {
 	// clock is the clock the node's lessor measures lease time on. Nil keeps
 	// the real clock. See WithClock.
 	clock clock.Clock
+
+	// http3, when set, overrides cfg.Protocols.HTTP3 for the node's REST
+	// server. See WithHTTP3.
+	http3 *bool
 }
 
 // NodeOption is a functional option for NewStandaloneNode / NewClusteredNode.
@@ -742,6 +820,16 @@ func MemberIdentityFromPEM(certPEM []byte) (string, error) {
 // otherwise cause Raft proposal timeouts. Never use in production.
 func WithNoSyncWrites() NodeOption {
 	return func(o *nodeOptions) { o.noSyncWrites = true }
+}
+
+// WithHTTP3 turns the node's REST HTTP/3 listener on or off, overriding
+// cfg.Protocols.HTTP3 (protocols.http3, on by default). Off, the REST port is
+// TCP only: no UDP socket is bound on it and no response carries Alt-Svc.
+// WebTransport is served over HTTP/3, so a node built with
+// server.WithWebTransportHandler and WithHTTP3(false) fails to start with
+// *rest.HTTP3DisabledError.
+func WithHTTP3(enabled bool) NodeOption {
+	return func(o *nodeOptions) { o.http3 = &enabled }
 }
 
 // WithSessionIssuer injects the SessionIssuer that the unified-login
@@ -1006,6 +1094,7 @@ func withCryptoInfra(infra lifecycle.Infra, cfg *qrdbconfig.Config, serverOpts [
 	infra.DEKProvider = crypto.DEKProvider
 	infra.HeadSignerProvider = crypto.HeadSignerProvider
 	infra.InvitationRedeemLimiter = crypto.InvitationRedeemLimiter
+	infra.RegistrationGate = crypto.RegistrationGate
 	infra.HolderActLimiter = crypto.HolderActLimiter
 	// The login CA is built inside BuildServices, so its seams are forwarded
 	// here rather than to server.New, which would be too late.
@@ -1519,6 +1608,23 @@ type Node struct {
 	// constructor).
 	tenantIsolation bool
 
+	// objectStorage is the WithObjectStorage opener, copied from nodeOptions
+	// so the standalone database manager's factory can open a
+	// `backend: objstore` database; nil refuses one.
+	objectStorage database.ObjectStorageOpener
+
+	// objectStorageValidate is the WithObjectStorageValidator validator,
+	// copied from nodeOptions; nil refuses an Objstore block.
+	objectStorageValidate database.ObjectStorageSettingsValidator
+
+	// objectStorageNamespace is the WithObjectStorageNamespace namespacer,
+	// copied from nodeOptions; nil keeps a re-created name's release pending.
+	objectStorageNamespace database.ObjectStorageNamespacer
+
+	// objectStorageCheck is the WithObjectStorageMarkerCheck check, copied
+	// from nodeOptions; nil keeps a dropped namespace's release pending.
+	objectStorageCheck database.ObjectStorageMarkerCheck
+
 	// watchHubOpts configures every watch hub this node builds, its own and
 	// its tenants': watch.buffer_size and the one watch.max_watchers limit
 	// they share (server.WatchHubOptions). Set once by the constructor so a
@@ -1605,7 +1711,19 @@ type Node struct {
 	// no barrier or no cluster.
 	shardPauser *server.ShardPauser
 	featureAdv  atomic.Pointer[cluster.Advertiser]
-	featureWG   sync.WaitGroup
+	// refusal is the terminal release refusal that quarantined this node
+	// (see Node.quarantine); nil while the node may serve.
+	refusal   atomic.Pointer[nodeRefusal]
+	featureWG sync.WaitGroup
+	// releasePending is true from the moment a clustered node holds a
+	// feature gate until startFeatureGate's release admission succeeds
+	// (SPEC rolling upgrades clause (3)): while it is set the node's seal
+	// probes report it sealed and unconfirmed, so the embedded caller
+	// client and every listener refuse with the retryable "not yet
+	// confirmed" refusal, while the internal feature client (no probe) runs
+	// the check. A refusal leaves it set and quarantine takes over; a
+	// standalone node never sets it.
+	releasePending atomic.Bool
 
 	// memberAdv publishes this node's member record once startMemberRecord
 	// has brought it up; memberWG tracks that goroutine so Close can wait it
@@ -1623,6 +1741,10 @@ type Node struct {
 	// clock is the clock the node's lessor and its lease-expiry sweeper run
 	// on. Nil keeps the real clock.
 	clock clock.Clock
+
+	// http3, when set, overrides cfg.Protocols.HTTP3 for the node's REST
+	// server. See WithHTTP3.
+	http3 *bool
 }
 
 // quicraftCloser is satisfied by *quicraft.Host and allows tests to inject
@@ -1644,7 +1766,25 @@ func (n *Node) Client() *sdk.Client { return n.client.Load() }
 // protocol servers) use this accessor. When the node is in the sealed state
 // this returns a Node that has only the seal-layer services populated (Barrier,
 // Ceremony, Credential); data-plane services are nil.
-func (n *Node) Services() *lifecycle.Node { return n.svcNode.Load() }
+//
+// The returned services are the raw graph, guarded by no seal probe, so on
+// a clustered node Services returns nil until the restart release check
+// admits the node (SPEC rolling upgrades clause (3)), and keeps returning
+// nil once the node is quarantined (Refusal is non-nil). KVService and
+// AdminService follow the same rule.
+func (n *Node) Services() *lifecycle.Node { return n.admittedServices() }
+
+// admittedServices is the node's service graph when the node may serve
+// callers: nil while the restart release check is pending
+// (Node.releasePending) or after it refused the node (Node.Refusal).
+// Node-internal code that must reach the graph before admission (boot,
+// close, the release check itself) reads n.svcNode directly.
+func (n *Node) admittedServices() *lifecycle.Node {
+	if n.releasePending.Load() || n.Refusal() != nil {
+		return nil
+	}
+	return n.svcNode.Load()
+}
 
 // BarrierRegistry returns the per-tenant barrier registry built during the
 // seal subsystem phase. Embedders use it to reach a tenant's barrier.
@@ -1950,6 +2090,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           pending.cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: pending.cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// Reuse the sealed-window ceremony service: holder registrations made
@@ -2090,9 +2231,42 @@ func (n *Node) startLeaseExpiryStandalone(lr *lease.Lessor, leaseSvc service.Lea
 // refused while sealed. The manager carries the node's database_defaults
 // (standaloneDatabaseDefaults), as the daemon's does.
 func (n *Node) newStandaloneDatabaseManager(dataDir string, cfg *qrdbconfig.Config) *database.Manager {
-	dbManager := database.NewManager(n.logger, dataDir, database.WithDefaults(standaloneDatabaseDefaults(cfg)))
+	dbManager := database.NewManager(n.logger, dataDir, database.WithDefaults(standaloneDatabaseDefaults(cfg)),
+		database.WithSealedNode(cfg.Seal.Enabled),
+		database.WithBackendFactory(database.NewEmbeddedBackendFactory(database.WithObjectStorage(n.objectStorage),
+			database.WithObjectStorageValidator(n.objectStorageValidate),
+			database.WithObjectStorageNamespace(n.objectStorageNamespace),
+			database.WithObjectStorageMarkerCheck(n.objectStorageCheck))),
+		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 	return dbManager
+}
+
+// databaseObjstoreOpener serves the node's "objstore" databases from its
+// storage.objstore backend, an empty provider defaulting to "local" under
+// dataDir. The encryptor is resolved at each open from the node's barrier,
+// which a sealed boot installs only at unseal: an open while sealed fails
+// closed, and the database opens on its next access after unseal. A
+// barrier-bound tenant's database is sealed under its tenant key: the
+// service node and barrier registry are read at each open, and while either
+// is missing the open fails closed, never under the node key.
+func (n *Node) databaseObjstoreOpener(dataDir string, cfg *qrdbconfig.Config) database.ManagerOption {
+	var storageCfg qrdbconfig.StorageConfig
+	if cfg != nil {
+		storageCfg = cfg.Storage
+	}
+	return database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(dataDir, storageCfg, n.atRestEncryptor,
+		lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(dataDir,
+			n.svcNode.Load, n.barrierRegistry.Load))))
+}
+
+// atRestEncryptor is the node's at-rest encryptor over its current barrier;
+// nil while the node has none.
+func (n *Node) atRestEncryptor() *atrest.Encryptor {
+	if barrier := n.barrier.Load(); barrier != nil {
+		return atrest.New(barrier)
+	}
+	return nil
 }
 
 // closeDatabaseManager closes the node's database catalog, if open.
@@ -2433,6 +2607,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 			// stopped.
 			n.host = nil
 			n.featureGate = nil
+			n.releasePending.Store(false)
 			n.svcNode.Store(preBootSvcNode)
 			n.retractDataPlaneServices()
 			n.encMigrator.Store(nil)
@@ -2518,10 +2693,11 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 	// node owns the manager's lifetime; lifecycle does NOT add a closer for an
 	// externally-supplied manager.
 	dbManager := database.NewManager(n.logger, pending.cfg.Raft.DataDir,
-		database.WithDefaults(clusteredDatabaseDefaults(pending.cfg)))
+		database.WithDefaults(clusteredDatabaseDefaults(pending.cfg)),
+		n.databaseObjstoreOpener(pending.cfg.Raft.DataDir, pending.cfg))
 	n.dbManager = dbManager
 
-	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV)
+	gate, err := raftbackend.NewFeatureGate(host, pending.cfg.Raft.ReplicaID, shard.ShardKV, pending.cfg.Raft.DataDir)
 	if err != nil {
 		_ = host.Close()
 		_ = dbManager.Close()
@@ -2529,6 +2705,9 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		return &HostCreateError{Err: err}
 	}
 	n.featureGate = gate
+	// Closed to callers until the release check admits this node; set
+	// before any listener or caller client exists.
+	n.releasePending.Store(true)
 	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
 
 	// Attach the volume-pool catalog BEFORE buildServices: the TenantService
@@ -2606,6 +2785,7 @@ func (n *Node) completeClusteredBoot(ctx context.Context, pending *pendingCluste
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           pending.cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: pending.cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        pending.cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// Reuse the sealed-window ceremony service: holder registrations made
@@ -3308,6 +3488,11 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	if err != nil {
 		return nil, err
 	}
+	// An objstore section the node would fail to open is refused before
+	// anything is opened or written (row object-storage-provider-seam).
+	if err := checkNodeObjstoreConfig(cfg, true); err != nil {
+		return nil, err
+	}
 
 	// Seal disabled: the store opens on this call, so a data directory that
 	// holds another backend's node store is refused, read-only, before the
@@ -3349,6 +3534,10 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		identityHydrator:          nOpts.identityHydrator,
 		contextBinder:             nOpts.contextBinder,
 		tenantIsolation:           nOpts.tenantIsolation,
+		objectStorage:             nOpts.objectStorage,
+		objectStorageValidate:     nOpts.objectStorageValidate,
+		objectStorageNamespace:    nOpts.objectStorageNamespace,
+		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
 		abacPolicies:              nOpts.abacPolicies,
@@ -3363,6 +3552,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		clusterCACertPEM:          nOpts.clusterCACertPEM,
 		clusterCAKeyPEM:           nOpts.clusterCAKeyPEM,
 		clock:                     server.ResolveCryptoOptions(serverOpts...).Clock,
+		http3:                     nOpts.http3,
 		embeddedCaller:            embeddedCaller,
 		servicePrincipal:          servicePrincipal,
 	}
@@ -3481,6 +3671,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 		// The tenant defaults qrdbd applies, read from the same configuration
@@ -3558,6 +3749,11 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	if len(members) == 0 {
 		return nil, &ConfigError{Field: "members", Message: "must not be empty"}
 	}
+	// An objstore section the node would fail to open is refused before
+	// anything is opened or written (row object-storage-provider-seam).
+	if err := checkNodeObjstoreConfig(cfg, false); err != nil {
+		return nil, err
+	}
 
 	nOpts := &nodeOptions{}
 	for _, o := range nodeOpts {
@@ -3592,6 +3788,10 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		identityHydrator:          nOpts.identityHydrator,
 		contextBinder:             nOpts.contextBinder,
 		tenantIsolation:           nOpts.tenantIsolation,
+		objectStorage:             nOpts.objectStorage,
+		objectStorageValidate:     nOpts.objectStorageValidate,
+		objectStorageNamespace:    nOpts.objectStorageNamespace,
+		objectStorageCheck:        nOpts.objectStorageCheck,
 		watchHubOpts:              server.WatchHubOptions(cfg.Watch),
 		defaultTenantEntitlements: nOpts.defaultTenantEntitlements,
 		abacPolicies:              nOpts.abacPolicies,
@@ -3606,6 +3806,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		clusterCACertPEM:          nOpts.clusterCACertPEM,
 		clusterCAKeyPEM:           nOpts.clusterCAKeyPEM,
 		clock:                     server.ResolveCryptoOptions(serverOpts...).Clock,
+		http3:                     nOpts.http3,
 	}
 	if n.embeddedCaller, err = parseEmbeddedCaller(nOpts.embeddedCaller); err != nil {
 		return nil, err
@@ -3709,12 +3910,15 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	}
 	n.host = host
 
-	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV)
+	gate, err := raftbackend.NewFeatureGate(host, cfg.Raft.ReplicaID, shard.ShardKV, cfg.Raft.DataDir)
 	if err != nil {
 		_ = host.Close()
 		return nil, &HostCreateError{Err: err}
 	}
 	n.featureGate = gate
+	// Closed to callers until the release check admits this node; set
+	// before any listener or caller client exists.
+	n.releasePending.Store(true)
 	hostAdapter := raftbackend.New(host, raftbackend.WithFeatureGate(gate))
 
 	// Pinned per instance, as the sealed path pins it: without it the node
@@ -3731,7 +3935,8 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 	// database_defaults against the same manager. The node owns its
 	// lifetime; lifecycle adds no closer for a supplied manager.
 	dbManager := database.NewManager(n.logger, dataDir,
-		database.WithDefaults(clusteredDatabaseDefaults(cfg)))
+		database.WithDefaults(clusteredDatabaseDefaults(cfg)),
+		n.databaseObjstoreOpener(dataDir, cfg))
 	n.dbManager = dbManager
 
 	infra, err := withCryptoInfra(lifecycle.Infra{
@@ -3756,6 +3961,7 @@ func NewClusteredNode(ctx context.Context, cfg *qrdbconfig.Config, members map[u
 		// users:invite and its unauthenticated redemption.
 		InvitationTTL:           cfg.Auth.InvitationTTL,
 		InvitationRequireKeyPin: cfg.Auth.InvitationRequireKeyPin,
+		RegistrationMode:        cfg.Auth.RegistrationMode,
 		// The node's own auth-chain vocabulary (see Node.authMethods).
 		AuthMethodVocabulary: n.authMethods.IsAuthMethod,
 	}, cfg, serverOpts)
@@ -4636,12 +4842,15 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		// delegating tenant through a certificate that tenant's CA issued.
 		DelegatedPrincipal:  n.servicePrincipal,
 		PendingTenantAdmins: svcNode.PendingAdmins,
-		CertTargetGuard:     svcNode.CertTargets,
-		RevocationCacheTTL:  revocationTTL,
-		MTLSBindingPolicy:   bindingPolicy,
-		PeerAttestation:     n.peerAttestation,
-		RateLimitPolicies:   n.rateLimitPolicies,
-		RateLimiter:         n.rateLimiter,
+		// A pending first admin presenting its onboarded certificate
+		// completes its account on that request (go-qrdb#1851).
+		PendingAdminCompleter: svcNode,
+		CertTargetGuard:       svcNode.CertTargets,
+		RevocationCacheTTL:    revocationTTL,
+		MTLSBindingPolicy:     bindingPolicy,
+		PeerAttestation:       n.peerAttestation,
+		RateLimitPolicies:     n.rateLimitPolicies,
+		RateLimiter:           n.rateLimiter,
 		// A principal of a suspended or disabled tenant is refused.
 		TenantStatusReader: svcNode.Tenant,
 		// unix.peer_credentials: a Unix-socket caller's SO_PEERCRED uid/gid
@@ -4713,14 +4922,11 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// The caller's client refuses what the node's network listeners refuse:
 	// every request outside the sealed-window allowlist while the node
 	// barrier is sealed, or a cluster seal holds the node, cuts it off, or
-	// is not yet confirmed.
-	if barrier != nil {
-		var cs server.ClusterSeal
-		if n.clusterSeal != nil {
-			cs = n.clusterSeal
-		}
-		embeddedOpts = append(embeddedOpts, embedded.WithSealProbe(server.NodeSealProbe(barrier, cs)))
-	}
+	// is not yet confirmed. The quarantine refusal holds on every transport,
+	// the embedded client included, seal enabled or not: a seal-disabled
+	// node has no barrier, so the probe consults Node.Refusal alone (a nil
+	// inner probe, never a typed-nil barrier inside the interface).
+	embeddedOpts = append(embeddedOpts, embedded.WithSealProbe(n.embeddedSealProbe(barrier)))
 	// The gate refuses a watch as it opens; a watch opened before a seal is
 	// a stream the seal must end, as it ends a network listener's.
 	if n.clusterSeal != nil {
@@ -4762,7 +4968,23 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 
 	// Build multi-protocol server.
 	serverCfg := buildNodeServerConfig(cfg)
+	if n.http3 != nil {
+		// A fresh pointer: serverCfg is a shallow copy of the caller's cfg.
+		serverCfg.Protocols.HTTP3 = qrdbconfig.BoolPtr(*n.http3)
+	}
+	// The quarantine and pending-release refusal holds on every network
+	// listener (REST, gRPC, QUIC, unix, MCP), seal enabled or not: the
+	// listeners read the refusal-wrapped barrier, a nil inner probe on a
+	// seal-disabled node. An embedder that passes its own
+	// server.WithSealedWindowProbe adds to the sealed window, but never
+	// replaces the node's storage barrier or the release gate: the listener
+	// probe composes the barrier, the caller's probe and the refusal, so the
+	// listeners refuse when any of them refuses. The composed probe is
+	// appended after the caller's options so it is the one the server keeps;
+	// applyClusterSeal wraps it with the cluster seal afterwards.
+	listenerProbe := n.listenerSealProbe(barrier, server.ResolveSealedWindowProbe(callerOpts...))
 	allOpts := buildServerOpts(svcNode, ceremonySvc, n.dbManager, callerOpts, standalone)
+	allOpts = append(allOpts, server.WithSealedWindowProbe(listenerProbe))
 	fwdOpt, fwdErr := n.replicaForwardingOption(cfg, standalone, placementChangesOf(svcNode), featureClient)
 	if fwdErr != nil {
 		_ = client.Close()
@@ -4784,9 +5006,6 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	allOpts = append(allOpts, n.clusterJoin.ServerOptions()...)
 	if awaitingAdminCredentialProbe != nil {
 		allOpts = append(allOpts, server.WithAwaitingAdminCredentialProbe(awaitingAdminCredentialProbe))
-	}
-	if barrier != nil {
-		allOpts = append(allOpts, server.WithSealedWindowProbe(barrier))
 	}
 	if n.clusterSeal != nil {
 		allOpts = append(allOpts, server.WithClusterSeal(n.clusterSeal))
@@ -5079,6 +5298,9 @@ func (n *Node) buildEmbeddedOpts(svcNode *lifecycle.Node, ceremonySvc service.Ce
 	if svcNode.Invitations != nil {
 		opts = append(opts, embedded.WithInvitations(svcNode.Invitations))
 	}
+	if svcNode.Registration != nil {
+		opts = append(opts, embedded.WithRegistration(svcNode.Registration))
+	}
 	if svcNode.TenantOnboarding != nil {
 		opts = append(opts, embedded.WithTenantOnboarding(svcNode.TenantOnboarding))
 	}
@@ -5359,6 +5581,9 @@ func buildServerOpts(svcNode *lifecycle.Node, ceremonySvc service.CeremonyServic
 	if svcNode.Invitations != nil {
 		opts = append(opts, server.WithInvitations(svcNode.Invitations))
 	}
+	if svcNode.Registration != nil {
+		opts = append(opts, server.WithRegistration(svcNode.Registration))
+	}
 	// The SO PIN store the SO gate verifies against is the one tenant create
 	// commits a tenant SO's PIN to, as cmd/qrdbd wires it. Without it a
 	// strict tenant create is refused, and the refusal names the option the
@@ -5600,6 +5825,14 @@ func buildClusteredHost(
 	}
 	if events != nil {
 		hostCfg.EventListener = events.Listener()
+	}
+
+	// A binary that lacks a feature this node has seen activated refuses
+	// before the shard starts: its state machine would refuse that
+	// feature's log entries as an absent capability and advance past them,
+	// and the replica would diverge (featuregate.LedgerFile).
+	if err := featuregate.CheckLedger(cfg.Raft.DataDir); err != nil {
+		return nil, nil, err
 	}
 
 	// A caller that has given up gets its cancellation, not a host: building
@@ -5864,18 +6097,20 @@ func (n *Node) closeSeal() {
 }
 
 // KVService returns the node's KVServicer. Convenience accessor so
-// embedders do not need to dig through Services().
+// embedders do not need to dig through Services(). Nil, like Services,
+// until release admission passes and after a refusal.
 func (n *Node) KVService() service.KVServicer {
-	svcNode := n.svcNode.Load()
+	svcNode := n.admittedServices()
 	if svcNode == nil {
 		return nil
 	}
 	return svcNode.KV
 }
 
-// AdminService returns the node's AdminServicer.
+// AdminService returns the node's AdminServicer. Nil, like Services,
+// until release admission passes and after a refusal.
 func (n *Node) AdminService() service.AdminServicer {
-	svcNode := n.svcNode.Load()
+	svcNode := n.admittedServices()
 	if svcNode == nil {
 		return nil
 	}
@@ -5885,8 +6120,10 @@ func (n *Node) AdminService() service.AdminServicer {
 // RebalanceService returns the node's RebalanceServicer (shard stats, plan,
 // execute, imbalance report), or nil if the node has no service layer. It pairs
 // with AdminService for composers that host qrdb's control plane directly.
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) RebalanceService() service.RebalanceServicer {
-	svcNode := n.svcNode.Load()
+	svcNode := n.admittedServices()
 	if svcNode == nil {
 		return nil
 	}
@@ -5902,7 +6139,12 @@ func (n *Node) RebalanceService() service.RebalanceServicer {
 // Returns nil when the node was built without a User service (the login
 // ceremony is only wired when svcNode.User != nil) or before Unseal has
 // completed the boot.
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) UserAuthFactorService() service.UserAuthFactorServicer {
+	if !n.releaseAdmitted() {
+		return nil
+	}
 	if p := n.loginFactorSvc.Load(); p != nil {
 		return *p
 	}
@@ -5919,7 +6161,12 @@ func (n *Node) UserAuthFactorService() service.UserAuthFactorServicer {
 // Returns nil when the node was constructed without a FactorRegistry or
 // explicit WithAuthFactorService option, or before wireClientAndServer
 // completes (sealed state).
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) AuthFactorService() service.AuthFactorServicer {
+	if !n.releaseAdmitted() {
+		return nil
+	}
 	if p := n.authFactorSvc.Load(); p != nil {
 		return *p
 	}
@@ -5930,12 +6177,31 @@ func (n *Node) AuthFactorService() service.AuthFactorServicer {
 // pairs with UserAuthFactorService so composers can resolve a subject
 // (tenant + username) to a uint64 user id against the same user store the
 // login ceremony uses.
+//
+// Nil, like Services, until release admission passes and after a refusal.
 func (n *Node) UserService() user.UserServicer {
+	svcNode := n.admittedServices()
+	if svcNode == nil {
+		return nil
+	}
+	return svcNode.User
+}
+
+// bootUserService is the node's UserServicer for node-internal boot code
+// (first boot), which runs before release admission as the daemon's own
+// bootstrap does; callers outside the node use UserService.
+func (n *Node) bootUserService() user.UserServicer {
 	svcNode := n.svcNode.Load()
 	if svcNode == nil {
 		return nil
 	}
 	return svcNode.User
+}
+
+// releaseAdmitted reports whether the node may serve callers: the restart
+// release check has passed and has not refused the node (admittedServices).
+func (n *Node) releaseAdmitted() bool {
+	return !n.releasePending.Load() && n.Refusal() == nil
 }
 
 // newHolderActLimit returns the embedded transport's throttle for anonymous

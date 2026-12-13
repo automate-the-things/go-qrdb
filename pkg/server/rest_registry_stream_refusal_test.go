@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -35,7 +36,7 @@ import (
 func TestRESTRegistry_StreamRefusalNamesEverySealThatKeepsAStreamShut(t *testing.T) {
 	svc, reg := newRaftReattachFixture(t)
 	ctx := context.Background()
-	if _, err := svc.CreateTenant(ctx, "racme", "Acme", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true)); err != nil {
+	if _, err := svc.CreateTenant(ctx, "racme", "Acme", tenant.IsolationRaft, tenant.WithBarrierAutoUnseal(true), tenanttest.FirstAdmin()); err != nil {
 		t.Fatalf("CreateTenant(racme): %v", err)
 	}
 	cs := newTestClusterSeal()
@@ -79,5 +80,28 @@ func TestRESTRegistry_StreamRefusalNamesEverySealThatKeepsAStreamShut(t *testing
 	var nodeSealed *clusterseal.SealedError
 	if err := r.StreamRefusal(tenantid.System, "app"); !errors.As(err, &nodeSealed) || nodeSealed.Barrier != clusterseal.NodeBarrier() {
 		t.Fatalf("StreamRefusal with the node barrier sealed = %v, want *SealedError for the node barrier", err)
+	}
+}
+
+// flagProbe is a SealedWindowProbe a test flips.
+type flagProbe struct{ sealed bool }
+
+func (p *flagProbe) IsSealed() bool { return p.sealed }
+
+// TestRESTRegistry_StreamRefusalAsksTheNodeProbe: a listener stream's
+// re-check after it subscribed asks the server's sealed-window probe, which a
+// node the release check quarantined reports sealed, so a stream that
+// subscribes after the quarantine ended every open stream is refused.
+func TestRESTRegistry_StreamRefusalAsksTheNodeProbe(t *testing.T) {
+	probe := &flagProbe{}
+	s := &Server{opts: serverOptions{sealedWindowProbe: probe}}
+	r := newRESTRegistry(nil, nil, tenantid.System, withNodeRefusal(s.nodeRefusal))
+	if err := r.StreamRefusal("acme", "default"); err != nil {
+		t.Fatalf("a serving node refused a stream: %v", err)
+	}
+	probe.sealed = true
+	var sealed *clusterseal.SealedError
+	if err := r.StreamRefusal("acme", "default"); !errors.As(err, &sealed) {
+		t.Fatalf("a quarantined node's stream: err = %v, want the node's sealed refusal", err)
 	}
 }

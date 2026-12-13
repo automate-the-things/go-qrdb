@@ -205,7 +205,7 @@ func TestDefault_Remove(t *testing.T) {
 
 func TestDefault_RemoveAll(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "d")
-	if err := filesys.Default.MkdirAll(filepath.Join(dir, "e"), 0o755); err != nil {
+	if err := filesys.Default.MkdirAll(filepath.Join(dir, "e"), 0o750); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 	writeFile(t, filepath.Join(dir, "e", "a"), "x")
@@ -238,10 +238,10 @@ func TestDefault_Rename(t *testing.T) {
 
 func TestDefault_MkdirAll(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a", "b", "c")
-	if err := filesys.Default.MkdirAll(dir, 0o755); err != nil {
+	if err := filesys.Default.MkdirAll(dir, 0o750); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := filesys.Default.MkdirAll(dir, 0o755); err != nil {
+	if err := filesys.Default.MkdirAll(dir, 0o750); err != nil {
 		t.Errorf("MkdirAll of an existing dir: %v", err)
 	}
 	fi, err := filesys.Default.Stat(dir)
@@ -320,7 +320,7 @@ func TestDefault_TakesNoLockOfItsOwn(t *testing.T) {
 func TestDefault_CreateOverNonEmptyDirFails(t *testing.T) {
 	dir := t.TempDir()
 	name := filepath.Join(dir, "occupied")
-	if err := os.MkdirAll(filepath.Join(name, "child"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(name, "child"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	f, err := filesys.Default.Create(name)

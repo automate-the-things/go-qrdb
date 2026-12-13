@@ -15,7 +15,9 @@
 package buildgates
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -31,88 +33,86 @@ import (
 // because the server and the CLI that drove it had each compiled a
 // different, incomplete feature set.
 //
-// The fix makes the Dockerfile take the tag set as an ARG
-// (QRDB_BUILD_TAGS), which `make integration-image` overrides with
-// BUILD_TAGS itself (one Makefile variable, no second hardcoded list on
-// the make side). The ARG still carries a literal DEFAULT -- #302 requires
-// a build that skips make (VS Code "Reopen in Container", a bare `docker
-// compose build`) keep working -- and that default is the second copy this
-// gate exists to hold in step, the same role check-tool-versions.sh plays
-// for the scanner-version ARGs right above it in the same file.
+// The fix made the tag set one Makefile variable, BUILD_TAGS. Since #2181
+// the standalone stack compiles qrdbd and qrdb itself, once per run, in its
+// one-shot qrdb-bin service (test/integration/api/docker-compose.yml): both
+// `go build` lines take `-tags "$${QRDB_BUILD_TAGS}"`, and the service
+// REQUIRES that variable (`${QRDB_BUILD_TAGS:?...}`, no default), which the
+// Makefile exports as $(strip $(BUILD_TAGS)). There is no second, literal
+// copy of the list left to drift; this gate holds that: the variable must
+// be required, the value make hands the stack must be exactly the set
+// `make -s print-build-tags` prints, and both binaries must take it.
 
-// dockerfilePath is build/docker/devcontainer/Dockerfile (its dev-integration
-// stage bakes the binaries), relative to the repo root.
-func dockerfilePath(t *testing.T) string {
+// stackComposePath is the standalone stack's compose file, whose qrdb-bin
+// service builds the binaries, relative to the repo root.
+func stackComposePath(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(repoRoot(t), "build", "docker", "devcontainer", "Dockerfile")
+	return filepath.Join(repoRoot(t), "test", "integration", "api", "docker-compose.yml")
 }
 
-// qrdbBuildTagsArgDefault reads `ARG QRDB_BUILD_TAGS="..."`'s default value
-// out of build/docker/devcontainer/Dockerfile. A lookup that finds nothing is a FAILURE,
-// not a vacuous pass: the pattern depends on a file path and a spelling that
-// a future edit could move, and a gate that silently compares two empty
-// strings would stop testing anything while still reporting green.
-func qrdbBuildTagsArgDefault(t *testing.T) string {
+func readStackCompose(t *testing.T) string {
 	t.Helper()
-	path := dockerfilePath(t)
+	path := stackComposePath(t)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	re := regexp.MustCompile(`(?m)^ARG QRDB_BUILD_TAGS="([^"]*)"\s*$`)
-	m := re.FindStringSubmatch(string(data))
-	if m == nil {
-		t.Fatalf("no 'ARG QRDB_BUILD_TAGS=\"...\"' line found in %s -- the pattern that reads it has "+
-			"stopped matching (a renamed ARG or a reformatted default), which is a failure here and not "+
-			"a pass: an empty value would otherwise compare equal to another empty value", path)
-	}
-	return m[1]
+	return string(data)
 }
 
-// qrdbBuildTagsGoBuildCount counts how many `go build` invocations in
-// build/docker/devcontainer/Dockerfile (dev-integration stage) pass `-tags "${QRDB_BUILD_TAGS}"`. The gate
-// requires at least 2 (qrdbd and qrdb): a literal tag list reintroduced on
-// either `go build` line -- the exact regression #555 fixed -- would leave
-// this below the floor.
-func qrdbBuildTagsGoBuildCount(t *testing.T) int {
+// exportedBuildTags is the QRDB_BUILD_TAGS value a make recipe (and so the
+// `docker compose` it runs) sees in its environment, read through make
+// itself rather than by parsing the Makefile.
+func exportedBuildTags(t *testing.T) string {
 	t.Helper()
-	path := dockerfilePath(t)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
+	cmd := exec.Command("make", "-s",
+		"--eval", `_buildgates_qrdb_build_tags: ; @printf '%s' "$$QRDB_BUILD_TAGS"`,
+		"_buildgates_qrdb_build_tags")
+	cmd.Dir = repoRoot(t)
+	var out, errOut bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("make -s _buildgates_qrdb_build_tags: %v\n%s", err, errOut.String())
 	}
-	return strings.Count(string(data), `-tags "${QRDB_BUILD_TAGS}"`)
+	return out.String()
 }
 
-// TestDockerBuildTags_ArgDefaultMatchesMakefile asserts
-// build/docker/devcontainer/Dockerfile's QRDB_BUILD_TAGS ARG default is exactly the set
-// `make -s print-build-tags` prints -- byte for byte, not just as a set:
-// the two are maintained by hand in two files, and a byte-for-byte match is
-// what lets a reviewer diff them on sight rather than having to evaluate
-// set equality mentally.
+// TestDockerBuildTags_ArgDefaultMatchesMakefile asserts the tag set the
+// standalone stack builds with is exactly the set `make -s
+// print-build-tags` prints -- byte for byte -- and that the stack has no
+// fallback of its own: qrdb-bin requires QRDB_BUILD_TAGS, so a run that
+// skips make fails loudly instead of baking a stale, narrower list.
 func TestDockerBuildTags_ArgDefaultMatchesMakefile(t *testing.T) {
+	compose := readStackCompose(t)
+	re := regexp.MustCompile(`(?m)^\s*- QRDB_BUILD_TAGS=\$\{QRDB_BUILD_TAGS:\?[^}]*\}\s*$`)
+	if !re.MatchString(compose) {
+		t.Fatalf("%s: no `- QRDB_BUILD_TAGS=${QRDB_BUILD_TAGS:?...}` environment line; the qrdb-bin "+
+			"service must require the Makefile's BUILD_TAGS (no default: a default is a second copy "+
+			"of the list that drifts, the go-qrdb#555 failure)", stackComposePath(t))
+	}
+	if strings.Contains(compose, "${QRDB_BUILD_TAGS:-") || strings.Contains(compose, "${QRDB_BUILD_TAGS-") {
+		t.Fatalf("%s gives QRDB_BUILD_TAGS a default; it must require it", stackComposePath(t))
+	}
 	want := strings.Join(fullBuildTags(t), " ")
-	got := qrdbBuildTagsArgDefault(t)
-	if got != want {
-		t.Fatalf("`ARG QRDB_BUILD_TAGS` default in build/docker/devcontainer/Dockerfile is %q, but "+
-			"`make -s print-build-tags` prints %q. These must agree: `make integration-image` "+
-			"overrides the ARG with the Makefile's own value, but a bare `docker compose build` or "+
-			"VS Code \"Reopen in Container\" (#302) falls back to the Dockerfile's default alone, so a "+
-			"stale default silently bakes qrdbd/qrdb with the wrong feature set in that path.", got, want)
+	if got := exportedBuildTags(t); got != want {
+		t.Fatalf("make hands the integration stack QRDB_BUILD_TAGS=%q, but `make -s print-build-tags` "+
+			"prints %q. These must agree, or the stack's qrdbd and qrdb compile a different feature "+
+			"set from the one the Makefile builds and tests.", got, want)
 	}
 }
 
 // TestDockerBuildTags_BothBinariesShareTheArg asserts both `go build`
-// invocations in the dev-integration stage use `-tags "${QRDB_BUILD_TAGS}"`
+// invocations in the qrdb-bin service use `-tags "$${QRDB_BUILD_TAGS}"`
 // rather than a literal list -- the qrdbd daemon and the qrdb CLI must
 // compile the same feature set, or the CLI offers a flag the server it
 // drives never compiled a handler for (or refuses one the server supports).
 func TestDockerBuildTags_BothBinariesShareTheArg(t *testing.T) {
 	const wantCount = 2 // qrdbd and qrdb
-	if got := qrdbBuildTagsGoBuildCount(t); got != wantCount {
-		t.Fatalf("found %d `go build ... -tags \"${QRDB_BUILD_TAGS}\"` invocations in "+
+	if got := strings.Count(readStackCompose(t), `-tags "$${QRDB_BUILD_TAGS}"`); got != wantCount {
+		t.Fatalf("found %d `go build ... -tags \"$${QRDB_BUILD_TAGS}\"` invocations in "+
 			"%s, want %d (qrdbd and qrdb). A count below %d means at least one binary's `-tags` was "+
 			"replaced with a literal list, reintroducing the drift go-qrdb#555 fixed; a count above means "+
-			"this gate's floor needs raising for a newly added binary.", got, dockerfilePath(t), wantCount, wantCount)
+			"this gate's floor needs raising for a newly added binary.", got, stackComposePath(t), wantCount, wantCount)
 	}
 }

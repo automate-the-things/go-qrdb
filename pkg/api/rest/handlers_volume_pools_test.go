@@ -51,25 +51,46 @@ func decodeVolumePoolBody[T any](t *testing.T, rr *httptest.ResponseRecorder) T 
 	return v
 }
 
-func TestVolumePoolHandlers_NoServiceIsNotImplemented(t *testing.T) {
+func TestVolumePoolRoutes_NotRegisteredWithoutService(t *testing.T) {
 	srv := NewServer(&mockKVService{}, &mockAdminService{}, ":0")
 	cases := []struct {
-		name    string
-		handler http.HandlerFunc
-		method  string
+		method string
+		path   string
+		body   string
 	}{
-		{"list", srv.handleListVolumePools, http.MethodGet},
-		{"create", srv.handleCreateVolumePool, http.MethodPost},
-		{"by-name", srv.handleVolumePoolByName, http.MethodGet},
+		{http.MethodGet, "/v1/volume-pools/list", ""},
+		{http.MethodPost, "/v1/volume-pools", `{"name":"fast","provider":"dir"}`},
+		{http.MethodGet, "/v1/volume-pools/fast", ""},
+		{http.MethodPut, "/v1/volume-pools/fast", "{}"},
+		{http.MethodDelete, "/v1/volume-pools/fast", ""},
+		{http.MethodGet, "/v1/volume-pools/fast/tenants", ""},
+		{http.MethodPost, "/v1/volume-pools/fast/tenants/t1/move", ""},
+		{http.MethodGet, "/v1/tenants/t1/volume-move", ""},
+		{http.MethodDelete, "/v1/tenants/t1/volume-move", ""},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			tc.handler(rr, volumePoolRequest(tc.method, "/v1/volume-pools/fast", "fast", "{}"))
-			if rr.Code != http.StatusNotImplemented {
-				t.Fatalf("status = %d, want 501: %s", rr.Code, rr.Body.String())
+			srv.dispatch(rr, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+			if rr.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404: %s", rr.Code, rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestVolumePoolRoutes_ListServedWithService(t *testing.T) {
+	svc := &volumetest.Service{T: t, ListPoolsFn: func(context.Context) ([]volume.PoolView, error) {
+		return []volume.PoolView{{Pool: volume.Pool{Name: "fast", Provider: "dir", Overcommit: 1}}}, nil
+	}}
+	rr := httptest.NewRecorder()
+	newVolumePoolTestServer(svc).dispatch(rr, httptest.NewRequest(http.MethodGet, "/v1/volume-pools/list", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	resp := decodeVolumePoolBody[listVolumePoolsResponse](t, rr)
+	if len(resp.Pools) != 1 || resp.Pools[0].Name != "fast" {
+		t.Fatalf("pools = %+v, want [fast]", resp.Pools)
 	}
 }
 
