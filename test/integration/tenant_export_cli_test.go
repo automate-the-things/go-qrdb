@@ -19,6 +19,8 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -142,10 +144,16 @@ func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiPr
 			}
 		}
 	}
-	wantDBs := make([]string, 0, len(pairs))
+	// A bulk database of incompressible values puts the bundle above the
+	// 4 MiB cap on one message of every transport, so the export and the
+	// import travel as chunked transfers.
+	bulkDB := "bulk-" + suffix
+	bulkCount := loadBulkDatabase(t, x.a, conn, proto, bulkDB)
+	wantDBs := make([]string, 0, len(pairs)+1)
 	for db := range pairs {
 		wantDBs = append(wantDBs, db)
 	}
+	wantDBs = append(wantDBs, bulkDB)
 	slices.Sort(wantDBs)
 
 	// Export from A.
@@ -162,6 +170,9 @@ func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiPr
 	aBundle, err := os.ReadFile(bundlePath)
 	if err != nil {
 		t.Fatalf("read A's bundle: %v", err)
+	}
+	if len(aBundle) <= bulkBundleFloor {
+		t.Fatalf("[%s] A's bundle is %d bytes, want more than %d: the transfer must exceed one message", proto.name, len(aBundle), bulkBundleFloor)
 	}
 	decoded, err := service.DecodeTenantBundle(aBundle)
 	if err != nil {
@@ -280,6 +291,9 @@ func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiPr
 	if got := sortedKeys(bPairs); !slices.Equal(got, wantDBs) {
 		t.Fatalf("B's re-export databases = %v, want %v", got, wantDBs)
 	}
+	if got := len(aPairs[bulkDB]); got != bulkCount {
+		t.Fatalf("A's bundle database %s holds %d pairs, want the %d imported", bulkDB, got, bulkCount)
+	}
 	for _, db := range wantDBs {
 		// The comparison is not vacuous: A's bundle carries every pair put.
 		for k, v := range pairs[db] {
@@ -297,6 +311,53 @@ func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiPr
 			}
 		}
 	}
+}
+
+// bulkBundleFloor is the 4 MiB cap on one message of every transport.
+const bulkBundleFloor = 4 << 20
+
+// loadBulkDatabase creates db on node and fills it through the CLI's
+// chunked batch import with 80 values of 64 KiB of random bytes each,
+// base64-encoded, and returns the number of pairs.
+func loadBulkDatabase(t *testing.T, node *multiProtoNode, conn []string, proto multiProtocol, db string) int {
+	t.Helper()
+	if out, err := runQRDB(t, node.cli, conn, "database", "create", db, "--backend", "pebble"); err != nil {
+		t.Fatalf("[%s] database create %s on A: %v\noutput: %s", proto.name, db, err, out)
+	}
+	const count = 80
+	var buf bytes.Buffer
+	raw := make([]byte, 64<<10)
+	for i := 0; i < count; i++ {
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatalf("rand: %v", err)
+		}
+		line, err := json.Marshal(map[string]string{"id": fmt.Sprintf("bulk-%03d", i), "payload": base64.StdEncoding.EncodeToString(raw)})
+		if err != nil {
+			t.Fatalf("marshal bulk record: %v", err)
+		}
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	path := filepath.Join(t.TempDir(), "bulk.ndjson")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write bulk file: %v", err)
+	}
+	out, err := runQRDB(t, node.cli, conn, "--database", db, "--output", "json", "batch", "import",
+		"--file", path, "--format", "ndjson", "--key-field", "id", "--value-mode", "field", "--value-field", "payload")
+	if err != nil {
+		t.Fatalf("[%s] batch import into %s on A: %v\noutput: %s", proto.name, db, err, out)
+	}
+	var result struct {
+		Succeeded int `json:"succeeded"`
+		Failed    int `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("[%s] batch import JSON: %v\noutput: %s", proto.name, err, out)
+	}
+	if result.Succeeded != count || result.Failed != 0 {
+		t.Fatalf("[%s] batch import into %s: %d succeeded, %d failed; want %d and 0\noutput: %s", proto.name, db, result.Succeeded, result.Failed, count, out)
+	}
+	return count
 }
 
 // openBundle opens a bundle in-process and returns each database's pairs.
