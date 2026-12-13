@@ -737,6 +737,12 @@ type Node struct {
 	// Both are nil exactly when CertProv is.
 	CertEnrollment   service.CertEnrollmentServicer
 	TenantOnboarding service.TenantOnboardingServicer
+
+	// TenantTransfer is the store tenant export and import read and write
+	// through; nil exactly when Tenant is. Its database views are the
+	// server's service registry, installed once the server is built
+	// (TenantTransferStore.SetDatabaseViews).
+	TenantTransfer *service.TenantTransferStore
 	// onboarding is TenantOnboarding's concrete service, which AttachSOPINs
 	// gives the SO PIN seam once the node's SO authenticator is built.
 	onboarding *service.TenantOnboardingService
@@ -1768,6 +1774,7 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 		store := service.NewTenantTransferStore(dbManager, n.Tenant,
 			service.WithTenantImportOnboarding(func() service.TenantOnboardingServicer { return n.TenantOnboarding }))
 		service.SetTenantTransferStore(n.Backup, store, store)
+		n.TenantTransfer = store
 	}
 
 	return n, nil

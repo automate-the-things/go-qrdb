@@ -6,7 +6,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -38,13 +40,49 @@ type tenantUndoer interface {
 
 // TenantTransferStore is the TenantDatabaseSource and TenantImportTarget
 // over a node's database manager and tenant service: a tenant database's
-// snapshot is its configuration and every key-value pair its backend
-// holds, and a restore creates the database for the tenant and writes
-// those pairs in one batch.
+// snapshot is its configuration and every key-value pair its data-plane
+// view holds (SetDatabaseViews), and a restore creates the database for
+// the tenant and writes those pairs through the new database's view.
 type TenantTransferStore struct {
 	dbs        TenantTransferDatabases
 	tenants    TenantTransferTenants
 	onboarding func() TenantOnboardingServicer
+	views      atomic.Pointer[tenantDatabaseViewsBox]
+}
+
+// TenantDatabaseViews resolves the per-(tenant, database) key-value view
+// the data plane serves a database through: the "<tenant>/<db>/" namespace
+// of the shared or volume store, or a raft-isolated database's own shard.
+// It is where every API write to the database lands, so it is what an
+// export reads and an import writes; the database's own Backend() holds
+// none of that data. The server's service.Registry implements it.
+type TenantDatabaseViews interface {
+	MVCCService(tenantID, db string) (MVCCKVServicer, error)
+}
+
+type tenantDatabaseViewsBox struct {
+	views TenantDatabaseViews
+}
+
+// SetDatabaseViews installs the resolver SnapshotTenantDatabase reads and
+// RestoreTenantDatabase writes through. A node installs its server's
+// service registry once the server is built, after the store. A nil views
+// leaves the store unchanged.
+func (s *TenantTransferStore) SetDatabaseViews(views TenantDatabaseViews) {
+	if views == nil {
+		return
+	}
+	s.views.Store(&tenantDatabaseViewsBox{views: views})
+}
+
+// databaseView returns (tenantID, name)'s key-value view, or nil when no
+// resolver is installed.
+func (s *TenantTransferStore) databaseView(tenantID, name string) (MVCCKVServicer, error) {
+	box := s.views.Load()
+	if box == nil {
+		return nil, nil
+	}
+	return box.views.MVCCService(tenantID, name)
 }
 
 // TenantTransferStoreOption configures a TenantTransferStore.
@@ -97,7 +135,7 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 	if err != nil {
 		return nil, err
 	}
-	kvs, err := db.Backend().Range(ctx, []byte{}, nil, 0)
+	kvs, err := s.snapshotPairs(ctx, db, tenantID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -153,11 +191,59 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	if len(kvs) == 0 {
 		return nil
 	}
-	ops := make([]database.BatchOp, len(kvs))
-	for i, kv := range kvs {
-		ops[i] = database.BatchOp{Op: database.BatchOpPut, Key: kv.Key, Value: kv.Value}
+	view, err := s.databaseView(tenantID, name)
+	if err != nil {
+		return err
 	}
-	return db.Backend().Batch(ctx, ops)
+	if view == nil {
+		ops := make([]database.BatchOp, len(kvs))
+		for i, kv := range kvs {
+			ops[i] = database.BatchOp{Op: database.BatchOpPut, Key: kv.Key, Value: kv.Value}
+		}
+		return db.Backend().Batch(ctx, ops)
+	}
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	for _, kv := range kvs {
+		if err := view.Put(tctx, string(kv.Key), kv.Value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// snapshotPairs returns every key-value pair of (tenantID, name), sorted
+// by key: read through the database's view when a resolver is installed
+// (keys relative to the database's namespace), else from its backend.
+// ListAll, not List: the database's internal records (time-series
+// indexes, collection documents) are its data too.
+func (s *TenantTransferStore) snapshotPairs(ctx context.Context, db *database.Database, tenantID, name string) ([]database.KeyValue, error) {
+	view, err := s.databaseView(tenantID, name)
+	if err != nil {
+		return nil, err
+	}
+	if view == nil {
+		return db.Backend().Range(ctx, []byte{}, nil, 0)
+	}
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	keys, err := view.ListAll(tctx, "")
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(keys)
+	kvs := make([]database.KeyValue, 0, len(keys))
+	for _, key := range keys {
+		value, err := view.Get(tctx, key)
+		if err != nil {
+			var missing *KeyNotFoundError
+			if errors.As(err, &missing) {
+				// Deleted between the listing and the read.
+				continue
+			}
+			return nil, err
+		}
+		kvs = append(kvs, database.KeyValue{Key: []byte(key), Value: value})
+	}
+	return kvs, nil
 }
 
 // DeleteImportedTenant drops every database of tenantID, then undoes the

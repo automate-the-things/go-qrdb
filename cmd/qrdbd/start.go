@@ -3334,6 +3334,14 @@ func runStart(f *startFlags) (err error) {
 			serverOpts = append(serverOpts, server.WithVersion(version))
 
 			srv := server.New(serverCfg, kvSvc, adminSvc, serverOpts...)
+			// Tenant export and import read and write each database through
+			// the view the data plane serves it from: its namespace of the
+			// shared or volume store, or its own raft shard.
+			if svcNode.TenantTransfer != nil {
+				if views := srv.ServiceRegistry(); views != nil {
+					svcNode.TenantTransfer.SetDatabaseViews(views)
+				}
+			}
 			if err := srv.Start(); err != nil {
 				stopMoveWorker()
 				_ = shutdownNode(nodeCloser)
