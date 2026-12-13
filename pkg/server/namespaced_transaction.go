@@ -127,8 +127,12 @@ func refuseEmptyNestedCompareKeys(opSets ...[]service.Op) error {
 	return nil
 }
 
-// requireOwnedLeases refuses a put, nested ones included, whose lease this
-// namespace does not own, before anything is proposed.
+// requireOwnedLeases refuses a put, nested ones included, whose lease
+// another namespace owns, before anything is proposed. A lease the lessor no
+// longer has -- revoked or expired -- is left to the apply, which refuses it
+// only on the branch the compares select, so it fails no transaction whose
+// running branch does not name it. Lease IDs are never reused, so a lease
+// missing now cannot become another namespace's before the apply.
 func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
 	for _, ops := range opSets {
 		for _, op := range ops {
@@ -141,7 +145,7 @@ func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, o
 				if s.leases == nil {
 					return &service.LeaseNotFoundError{LeaseID: op.LeaseID}
 				}
-				if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
+				if err := s.leases.refuseForeign(ctx, op.LeaseID); err != nil {
 					return err
 				}
 			}
@@ -219,7 +223,7 @@ func (s *namespacedTransactionService) Execute(ctx context.Context, compares []s
 		return nil, err
 	}
 	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
-		return nil, err
+		return nil, service.MarkNotStored(err)
 	}
 	prefixedSuccess := s.prefixOps(successOps)
 	prefixedFailure := s.prefixOps(failureOps)
@@ -242,7 +246,7 @@ func (s *namespacedTransactionService) ExecuteWithMode(ctx context.Context, comp
 		return nil, err
 	}
 	if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
-		return nil, err
+		return nil, service.MarkNotStored(err)
 	}
 	prefixedSuccess := s.prefixOps(successOps)
 	prefixedFailure := s.prefixOps(failureOps)

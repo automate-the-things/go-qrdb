@@ -88,6 +88,13 @@ func markNotStored(err error) error {
 	return &notStoredError{err: err}
 }
 
+// MarkNotStored wraps err so that it also matches ErrNotStored, keeping every
+// type and sentinel it matched: for a refusal decided before anything was
+// proposed. A nil error is returned unchanged.
+func MarkNotStored(err error) error {
+	return markNotStored(err)
+}
+
 // Error returns the wrapped error's message unchanged: the marker is a fact
 // about the error, not something to read in a log line.
 func (e *notStoredError) Error() string {
