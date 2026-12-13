@@ -94,6 +94,66 @@ func TestValidateAssignable_TenantOwnSystemRoleNotGloballyValid(t *testing.T) {
 	}
 }
 
+// TestValidateAssignable_TenantAgentSameTenant: a tenant's own tenant-agent
+// role is assignable within that tenant (row #1877).
+func TestValidateAssignable_TenantAgentSameTenant(t *testing.T) {
+	svc := newTestStore(t)
+	seedBuiltIns(t, svc, "acme")
+
+	id := SystemRoleID("acme", RoleNameTenantAgent)
+	if err := ValidateAssignable(context.Background(), svc, nil, id, "acme"); err != nil {
+		t.Fatalf("ValidateAssignable(acme tenant-agent, acme) = %v, want nil", err)
+	}
+}
+
+// TestValidateAssignable_TenantAgentOtherTenantIsNotAssignable: a tenant's
+// tenant-agent role assigned in another tenant is *NotAssignableError.
+func TestValidateAssignable_TenantAgentOtherTenantIsNotAssignable(t *testing.T) {
+	svc := newTestStore(t)
+	seedBuiltIns(t, svc, "acme")
+	seedBuiltIns(t, svc, "globex")
+
+	id := SystemRoleID("acme", RoleNameTenantAgent)
+	err := ValidateAssignable(context.Background(), svc, nil, id, "globex")
+	var na *NotAssignableError
+	if !errors.As(err, &na) {
+		t.Fatalf("ValidateAssignable(acme tenant-agent, globex) = %v, want *NotAssignableError", err)
+	}
+	var scope *TenantAgentScopeError
+	if errors.As(err, &scope) {
+		t.Fatalf("ValidateAssignable(acme tenant-agent, globex) = %v, want no *TenantAgentScopeError", err)
+	}
+}
+
+// TestValidateAssignable_TenantAgentInSystemTenantIsRefused: the system
+// tenant's tenant-agent id is refused with *TenantAgentScopeError, for an
+// assignment in the system tenant and in a tenant, on the self path too.
+func TestValidateAssignable_TenantAgentInSystemTenantIsRefused(t *testing.T) {
+	svc := newTestStore(t)
+	seedBuiltIns(t, svc, tenantid.System)
+	seedBuiltIns(t, svc, "acme")
+	ctx := context.Background()
+
+	id := SystemRoleID(tenantid.System, RoleNameTenantAgent)
+	if _, err := svc.GetRole(ctx, id); err == nil {
+		t.Fatalf("the system tenant holds a tenant-agent role %q; want none", id)
+	}
+	for _, tenant := range []string{tenantid.System, "acme"} {
+		err := ValidateAssignable(ctx, svc, nil, id, tenant)
+		var scope *TenantAgentScopeError
+		if !errors.As(err, &scope) {
+			t.Fatalf("ValidateAssignable(system tenant-agent, %s) = %v, want *TenantAgentScopeError", tenant, err)
+		}
+		if scope.RoleID != id || scope.TenantID != tenant {
+			t.Errorf("TenantAgentScopeError = %+v, want RoleID %q TenantID %q", scope, id, tenant)
+		}
+		err = ValidateSelfAssignable(ctx, svc, nil, id, tenant)
+		if !errors.As(err, &scope) {
+			t.Fatalf("ValidateSelfAssignable(system tenant-agent, %s) = %v, want *TenantAgentScopeError", tenant, err)
+		}
+	}
+}
+
 // TestNotAssignableError_Message pins the error string.
 func TestNotAssignableError_Message(t *testing.T) {
 	err := &NotAssignableError{RoleID: "r1", TenantID: "acme"}

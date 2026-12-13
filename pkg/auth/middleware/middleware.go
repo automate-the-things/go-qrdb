@@ -104,6 +104,11 @@ type AuthMiddleware struct {
 	// checkFirstInitCertificate). Nil reads as "no tenant has one".
 	pendingAdmins PendingTenantAdmins
 
+	// pendingCompleter writes a tenant's pending first admin when that
+	// admin's first request arrives before onboarding has (see
+	// WithPendingAdminCompleter). Nil leaves the record to onboarding.
+	pendingCompleter PendingAdminCompleter
+
 	// firstAdminPins holds the first admin each tenant barrier was pinned to
 	// at onboarding, which the window admits once the pending record is
 	// consumed (see firstInitAdmin). Nil reads as "no barrier has one".
@@ -965,10 +970,23 @@ func (k userKey) get(ctx context.Context, users user.UserServicer, tenantID stri
 // rather than answering the request with a 503. Any other error is final at
 // once. Each attempt is bounded by the policy's Attempt, so a read lost with a
 // killed leader is re-issued to the next one instead of holding the budget.
+//
+// A dedicated tenant's first admin is written after the tenant create that
+// issued its certificate answers (go-qrdb#1851). When this lookup finds no
+// account, or one without a binding, for that certificate, the pending record
+// is completed here and the account read once more: the second read is of
+// the write this request just made, not a retry (completePendingAdmin).
 func (m *AuthMiddleware) lookupUser(ctx context.Context, tenantID string, key userKey) (*user.User, error) {
-	return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (*user.User, error) {
-		return m.lookupUserOnce(attemptCtx, tenantID, key)
-	})
+	lookup := func() (*user.User, error) {
+		return service.SettleLeadership(ctx, m.lookupSettle, func(attemptCtx context.Context) (*user.User, error) {
+			return m.lookupUserOnce(attemptCtx, tenantID, key)
+		})
+	}
+	u, err := lookup()
+	if m.completePendingAdmin(ctx, tenantID, u, err) {
+		return lookup()
+	}
+	return u, err
 }
 
 // lookupUserOnce is one attempt of lookupUser: the user store, then, for the

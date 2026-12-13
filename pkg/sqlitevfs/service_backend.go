@@ -107,6 +107,26 @@ func (b *ServiceBackend) GetAt(ctx context.Context, key []byte, rev int64) ([]by
 	return kv.Value, true, nil
 }
 
+// rangeAt is rangeReader's ranged read: one Range at revision rev, in key
+// order, so a read-ahead of many pages is one round trip.
+func (b *ServiceBackend) rangeAt(ctx context.Context, start, end []byte, rev, limit int64) (keys, values [][]byte, err error) {
+	if rev <= 0 {
+		return nil, nil, nil
+	}
+	kvs, _, _, err := b.kv.Range(ctx, start, end,
+		lock.WithRevision(rev), lock.WithLimit(limit), lock.WithSort(lock.SortAscend, lock.SortByKey))
+	if err != nil {
+		return nil, nil, fmt.Errorf("sqlitevfs: read keys [%q, %q) at revision %d: %w", start, end, rev, err)
+	}
+	keys = make([][]byte, 0, len(kvs))
+	values = make([][]byte, 0, len(kvs))
+	for _, kv := range kvs {
+		keys = append(keys, kv.Key)
+		values = append(values, kv.Value)
+	}
+	return keys, values, nil
+}
+
 // Keys returns every key live at revision rev under prefix, in key order,
 // paging the Range by keysPageSize keys.
 func (b *ServiceBackend) Keys(ctx context.Context, prefix []byte, rev int64) ([][]byte, error) {
