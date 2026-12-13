@@ -200,6 +200,29 @@ type joinAdmission struct {
 	lead cluster.JoinLeadership
 }
 
+// expired refuses (reason stale) once the admission's deadline has passed.
+func (a joinAdmission) expired(shardID, replicaID uint64) error {
+	if !a.gate.Expired(a.adm) {
+		return nil
+	}
+	return &cluster.JoinAttestationError{
+		ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationStale,
+		Err: fmt.Errorf("the admission's deadline %s passed before the membership proposal", a.adm.Deadline.UTC().Format(time.RFC3339Nano)),
+	}
+}
+
+// joinProposalContext bounds ctx by the deadline of the join admission
+// admitted carries, so a proposal for an attested join cannot outlive the
+// evidence that admitted it; a ctx with no admission is returned as is. The
+// caller calls the CancelFunc once the proposal's result is in.
+func joinProposalContext(admitted, ctx context.Context) (context.Context, context.CancelFunc) {
+	a, ok := admitted.Value(joinAdmissionKey{}).(joinAdmission)
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, a.adm.Deadline)
+}
+
 // checkJoinAdmission refuses a membership proposal for an admitted join
 // whose deadline has passed (reason stale): the admission is a freshness
 // proof, and a join that waited out an election or a slow leader past it is
@@ -213,15 +236,15 @@ func (s *AdminService) checkJoinAdmission(ctx context.Context, shardID, replicaI
 	if !ok {
 		return nil
 	}
-	if a.gate.Expired(a.adm) {
-		return &cluster.JoinAttestationError{
-			ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationStale,
-			Err: fmt.Errorf("the admission's deadline %s passed before the membership proposal", a.adm.Deadline.UTC().Format(time.RFC3339Nano)),
-		}
+	if err := a.expired(shardID, replicaID); err != nil {
+		return err
 	}
 	now, err := s.joinLeadership(shardID, replicaID)
 	if err == nil && now == a.lead {
-		return nil
+		// The leadership reads take time of their own (a slow host, a
+		// contended lock): sample the clock again, so a proposal never
+		// starts past the admission's deadline.
+		return a.expired(shardID, replicaID)
 	}
 	var jae *cluster.JoinAttestationError
 	if errors.As(err, &jae) && jae.Reason == cluster.JoinAttestationLeadershipChanged {

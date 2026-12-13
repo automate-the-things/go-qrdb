@@ -1328,6 +1328,33 @@ func TestAdminService_StartShard_GatedMultiVoterBootstrapIsRefused(t *testing.T)
 	}
 }
 
+// TestPromoteMemberAttested_DeadlinePassedDuringLeadershipReadIsStale proves
+// the admission's deadline is checked again after the leadership reads that
+// precede a proposal: a clock that passes the deadline during the final
+// lookup gets a stale refusal and no proposal.
+func TestPromoteMemberAttested_DeadlinePassedDuringLeadershipReadIsStale(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	att := f.attest(t)
+	lookups := 0
+	local := localReplicaInfo(1, 1)
+	f.host.getNodeHostInfoFn = func(opt quicraft.NodeHostInfoOption) *quicraft.NodeHostInfo {
+		lookups++
+		// The first lookup admits the join; the second is the proposal's
+		// leadership check, during which the deadline passes.
+		if lookups == 2 {
+			f.now = f.now.Add(cluster.DefaultJoinNonceTTL + cluster.DefaultJoinAttestationMaxAge)
+		}
+		return local(opt)
+	}
+	requireJoinReason(t, f.svc.PromoteMemberAttested(context.Background(), 1, 3, att), cluster.JoinAttestationStale)
+	if lookups != 2 {
+		t.Fatalf("NodeHostInfo looked up %d time(s); want 2", lookups)
+	}
+	if f.proposed != 0 {
+		t.Fatalf("a promotion whose deadline passed during the leadership read proposed %d change(s)", f.proposed)
+	}
+}
+
 func (f *gatedPromoteFixture) attest(t *testing.T) *cluster.JoinAttestation {
 	t.Helper()
 	nonce, err := f.svc.IssueJoinNonce(1, 3)

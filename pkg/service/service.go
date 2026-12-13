@@ -1482,7 +1482,13 @@ func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, sha
 		if err := s.checkJoinAdmission(admitted, shardID, replicaID); err != nil {
 			return nil, err
 		}
-		return s.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, configChangeID)
+		// The proposal runs under the admission's deadline. Its result is
+		// waited on after propose returns (awaitAdd, resolveAdd), so the
+		// bound context is released when the caller's context ends, or by
+		// the deadline itself, not on return.
+		pctx, cancel := joinProposalContext(admitted, ctx)
+		context.AfterFunc(ctx, cancel)
+		return s.host.RequestAddNodeWithIdentity(pctx, shardID, replicaID, raftAddr, identity, configChangeID)
 	}
 	rs, err := propose(ctx)
 	if err != nil {
@@ -1627,6 +1633,10 @@ func (s *AdminService) promoteMember(ctx context.Context, shardID, replicaID uin
 		}
 	}
 
+	// An attested promotion is proposed under its admission's deadline, so
+	// it cannot outlive the evidence that admitted it.
+	ctx, cancel := joinProposalContext(ctx, ctx)
+	defer cancel()
 	rs, err := s.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, addr, identity, 0)
 	if err != nil {
 		return s.translateMembershipError("promote", err)
