@@ -20,7 +20,7 @@ import { bootstrapShamirBarrier, mustSubmit, submitShare } from "./fixtures/offi
 
 test.describe("Root token generation", () => {
   test("the threshold-reaching submission returns the root token", async ({ request, shamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
 
     const first = mustSubmit(shamirDaemon, holders[0]!, "root-token");
     expect(first).toMatchObject({ op: "root-token", required: 3, submitted: 1, complete: false });
@@ -34,7 +34,7 @@ test.describe("Root token generation", () => {
   });
 
   test("a holder counts once: a second submission to the round is refused", async ({ request, shamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
 
     mustSubmit(shamirDaemon, holders[0]!, "root-token");
     const again = submitShare(shamirDaemon, holders[0]!, "root-token");
@@ -42,3 +42,4 @@ test.describe("Root token generation", () => {
     expect(again.stderr + again.stdout).toMatch(/already/i);
   });
 });
+

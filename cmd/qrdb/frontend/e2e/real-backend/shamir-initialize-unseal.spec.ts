@@ -6,14 +6,14 @@
  *
  * End-to-end M-of-N (3-of-5) seal and unseal through the holder quorum.
  *
- * Initialization splits the unseal key to the enrolled holders and leaves the
- * barrier unsealed. Sealing and unsealing a Shamir barrier are both quorum
+ * The first-boot ceremony (POST /v1/ceremony/initialize) names the holders,
+ * splits the unseal key to them and leaves the barrier unsealed. Sealing and unsealing a Shamir barrier are both quorum
  * rounds: each holder opens its envelope and submits its share with a factor
  * proof (qrdb barrier quorum submit), and the submission that reaches the
  * threshold performs the operation.
  *
  * Covered flows:
- *   - initialization is share-free and leaves the barrier unsealed;
+ *   - the ceremony is share-free and leaves the barrier unsealed;
  *   - a seal quorum seals it; an unseal quorum unseals it;
  *   - below the threshold a submission is counted and changes nothing;
  *   - an unseal submission while unsealed is refused;
@@ -31,7 +31,7 @@ import {
 
 test.describe("Shamir initialize + quorum seal and unseal (3-of-5)", () => {
   test("seal quorum then unseal quorum; status tracks both", async ({ request, shamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
 
     const status = await request.get(`${shamirDaemon.adminUrl}/v1/barrier/status`);
     expect(await status.json()).toMatchObject({ sealed: false, strategy: "shamir", shamir_threshold: 3, shamir_total: 5 });
@@ -46,7 +46,7 @@ test.describe("Shamir initialize + quorum seal and unseal (3-of-5)", () => {
   });
 
   test("below the threshold a submission is counted and the barrier stays sealed", async ({ request, shamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     quorum(shamirDaemon, holders, 3, "seal");
     await waitForSealed(request, shamirDaemon.adminUrl, true);
 
@@ -57,10 +57,12 @@ test.describe("Shamir initialize + quorum seal and unseal (3-of-5)", () => {
   });
 
   test("an unseal submission to an unsealed barrier is refused", async ({ request, shamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
 
     const res = submitShare(shamirDaemon, holders[0]!, "unseal");
     expect(res.status).not.toBe(0);
     expect(res.stderr + res.stdout).toMatch(/unsealed/i);
   });
 });
+
+

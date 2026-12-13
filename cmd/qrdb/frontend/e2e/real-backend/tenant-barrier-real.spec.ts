@@ -19,7 +19,7 @@
  * Secrets are []byte on the server so they can be zeroized: base64 in JSON.
  *
  * The daemon is spawned with seal enabled + a volume pool; the system barrier
- * is initialized via REST before tenants are created.
+ * is brought up with the first-boot ceremony before tenants are created.
  */
 
 import { test, expect } from "@playwright/test";
@@ -28,7 +28,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { b64, findFreePort, waitForSealedWindow, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { b64, findFreePort, waitForSealedWindow } from "./fixtures/daemon-helpers.ts";
+import { ceremonyPassphrase } from "./fixtures/ceremony.ts";
 import { enrolHolders, mustClaim, newHolder, quorum, submitShare } from "./fixtures/officer-bootstrap.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -116,10 +117,10 @@ test.beforeAll(async () => {
 
   await new Promise((r) => setTimeout(r, 300));
   await waitForSealedWindow(adminUrl);
-  // Initialize the system barrier, then wait for full bootstrap.
-  const init = await https("POST", `${adminUrl}/v1/barrier/initialize`, { secret: b64("system-secret") });
-  expect(init.status).toBe(204);
-  await waitForHealthExported(adminUrl, 30_000);
+  // Bring the system barrier up with the first-boot ceremony (qrdbd refuses
+  // POST /v1/barrier/initialize); the helper waits for full bootstrap.
+  const init = await ceremonyPassphrase(adminUrl, "system-secret");
+  expect(init.response.state).toBe("operational");
 });
 
 test.afterAll(async () => {
@@ -271,3 +272,4 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
     expect(quorum(daemon, holders, 2, "rekey", scope)).toMatchObject({ complete: true, share_count: 2 });
   });
 });
+

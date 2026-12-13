@@ -29,13 +29,14 @@ import {
   quorum,
   waitForSealed,
 } from "./fixtures/officer-bootstrap.ts";
+import { CEREMONY_SO_PIN } from "./fixtures/ceremony.ts";
 
-const SO_PIN = "so-pin-e2e";
+const SO_PIN = CEREMONY_SO_PIN;
 const RECOVERY = { domain: "recovery" as const };
 
 test.describe("Recovery holders and the recovery key", () => {
   test("generating with no recovery holders enrolled is refused", async ({ request, shamirDaemon }) => {
-    await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/recovery/generate`, {
       data: { threshold: 2, so_pin: SO_PIN },
     });
@@ -43,7 +44,7 @@ test.describe("Recovery holders and the recovery key", () => {
   });
 
   test("recovery enrolment returns the issued certificate, never a share", async ({ request, shamirDaemon }) => {
-    await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     const holder = newHolder("rec-alice");
     const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/recovery/officers`, {
       data: { username: holder.username, role: holder.role, csr_pem: holder.csrPem },
@@ -58,7 +59,7 @@ test.describe("Recovery holders and the recovery key", () => {
     request,
     shamirDaemon,
   }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     const recovery = ["rec-a", "rec-b", "rec-c"].map((n) => newHolder(n, "custodian"));
     await enrolHolders(request, shamirDaemon.adminUrl, recovery, RECOVERY);
 
@@ -85,8 +86,9 @@ test.describe("Recovery holders and the recovery key", () => {
   });
 
   test("a recovery claim without a client certificate is 401", async ({ request, shamirDaemon }) => {
-    await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/recovery/officers/rec-a/claim/begin`);
     expect(resp.status()).toBe(401);
   });
 });
+

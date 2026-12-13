@@ -6,6 +6,9 @@
  *
  * Per-tenant barrier initialization and status on a seal-enabled+unsealed daemon.
  *
+ * The system barrier is brought up with the first-boot ceremony
+ * (POST /v1/ceremony/initialize); qrdbd refuses POST /v1/barrier/initialize.
+ *
  * Per-tenant barrier routes (requires seal.enabled=true daemon):
  *   POST /v1/tenants/{id}/barrier/init/complete {passphrase}  -> 204
  *   GET  /v1/tenants/{id}/barrier/status               -> 200 {tenant_id, sealed, initialized, strategy, hardware_backed}
@@ -23,7 +26,8 @@
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
-import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { b64 } from "./fixtures/daemon-helpers.ts";
+import { ceremonyPassphrase } from "./fixtures/ceremony.ts";
 
 function tenantId(): string {
   return `e2e-tb-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -34,16 +38,8 @@ test.describe("Per-tenant barrier", () => {
     request,
     sealedDaemon,
   }) => {
-    // Initialize the system barrier first.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Bring the system barrier up with the first-boot ceremony first.
+    await ceremonyPassphrase(sealedDaemon.adminUrl, "sys-barrier-secret");
 
     const tid = tenantId();
 
@@ -98,15 +94,8 @@ test.describe("Per-tenant barrier", () => {
     request,
     sealedDaemon,
   }) => {
-    // Initialize the system barrier to get a healthy daemon.
-    await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret-2") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Bring the system barrier up (ceremony) to get a healthy daemon.
+    await ceremonyPassphrase(sealedDaemon.adminUrl, "sys-barrier-secret-2");
 
     // The route IS registered. A nonexistent tenant ID returns 404 {error:"tenant: not found"}.
     // (The old spec incorrectly claimed the route was unregistered returning 405.)
@@ -123,15 +112,8 @@ test.describe("Per-tenant barrier", () => {
     request,
     sealedDaemon,
   }) => {
-    // Initialize system barrier.
-    await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret-3") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Bring the system barrier up with the ceremony.
+    await ceremonyPassphrase(sealedDaemon.adminUrl, "sys-barrier-secret-3");
 
     const tid = tenantId();
 
@@ -171,3 +153,4 @@ test.describe("Per-tenant barrier", () => {
     await request.delete(`${sealedDaemon.adminUrl}/v1/tenants/${encodeURIComponent(tid)}`);
   });
 });
+

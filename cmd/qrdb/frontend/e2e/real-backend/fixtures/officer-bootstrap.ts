@@ -25,7 +25,7 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { generateKeyPairSync } from "crypto";
-import { waitForHealthExported } from "./daemon-helpers.ts";
+import { ceremonyShamir, type AdminCredential, type CeremonyResult } from "./ceremony.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -249,34 +249,47 @@ export function mustSubmit(
 export interface ShamirBootstrap {
   holders: Holder[];
   threshold: number;
+  /** The bootstrap admin's generated credential, both PEM. */
+  admin: AdminCredential;
 }
 
 /**
- * bootstrapShamirBarrier enrols n unseal holders, initializes the Shamir
- * barrier with the given threshold, and has every holder claim its envelope.
- * The barrier is unsealed on return. soPin, when given, provisions the SO PIN
- * at initialization; rekey and revocation require it.
+ * ceremonyHolders brings the system Shamir barrier up through the first-boot
+ * ceremony (POST /v1/ceremony/initialize) with holders as its officers and
+ * writes each holder's issued certificate to certPath. No holder has claimed
+ * its envelope on return; the barrier is unsealed and the daemon healthy.
+ */
+export async function ceremonyHolders(
+  daemon: HolderDaemon,
+  holders: Holder[],
+  threshold: number,
+): Promise<CeremonyResult> {
+  const result = await ceremonyShamir(daemon.adminUrl, holders, threshold);
+  const certs = new Map((result.response.holders ?? []).map((c) => [c.username, c.cert_pem]));
+  for (const h of holders) {
+    const cert = certs.get(h.username);
+    if (!cert) throw new Error(`ceremony issued no certificate for ${h.username}`);
+    writeFileSync(h.certPath, cert);
+  }
+  return result;
+}
+
+/**
+ * bootstrapShamirBarrier brings the system barrier up under Shamir custody
+ * through the first-boot ceremony, threshold-of-n, with n holders named as
+ * its officers (the first a Security Officer, the rest custodians), and has
+ * every holder claim its envelope. The barrier is unsealed on return. The
+ * ceremony provisions CEREMONY_SO_PIN; rekey and revocation require it.
  */
 export async function bootstrapShamirBarrier(
-  request: APIRequestContext,
   daemon: HolderDaemon,
   n: number,
   threshold: number,
-  soPin?: string,
 ): Promise<ShamirBootstrap> {
   const holders = Array.from({ length: n }, (_, i) => newHolder(`holder-${i + 1}`, i === 0 ? "so" : "custodian"));
-  await enrolHolders(request, daemon.adminUrl, holders);
-  const init = await request.post(`${daemon.adminUrl}/v1/barrier/shamir/initialize`, {
-    data: { threshold, total_shares: n, ...(soPin ? { so_pin: soPin } : {}) },
-  });
-  if (!init.ok()) {
-    throw new Error(`shamir/initialize: ${init.status()} ${await init.text()}`);
-  }
-  // Initialization unseals and swaps the sealed-window listener for the full
-  // server; wait out the swap before the holders connect.
-  await waitForHealthExported(daemon.adminUrl, 60_000);
+  const { admin } = await ceremonyHolders(daemon, holders, threshold);
   for (const h of holders) mustClaim(daemon, h);
-  return { holders, threshold };
+  return { holders, threshold, admin };
 }
 
 /**
@@ -334,3 +347,4 @@ export async function holderContext(
     ],
   });
 }
+

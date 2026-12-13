@@ -25,12 +25,13 @@ import {
   submitShare,
   type Holder,
 } from "./fixtures/officer-bootstrap.ts";
+import { CEREMONY_SO_PIN } from "./fixtures/ceremony.ts";
 
-const SO_PIN = "so-pin-e2e";
+const SO_PIN = CEREMONY_SO_PIN;
 
 test.describe("Shamir rekey and revocation", () => {
   test("opening a rekey answers the round, share-free", async ({ request, shamirDaemon }) => {
-    await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    await bootstrapShamirBarrier(shamirDaemon, 5, 3);
 
     const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/rekey/start`, {
       data: { domain: "unseal", threshold: 2, so_pin: SO_PIN },
@@ -42,7 +43,7 @@ test.describe("Shamir rekey and revocation", () => {
   });
 
   test("opening a rekey without the SO PIN is refused", async ({ request, shamirDaemon }) => {
-    await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/rekey/start`, {
       data: { domain: "unseal", threshold: 2, so_pin: "wrong" },
     });
@@ -50,7 +51,7 @@ test.describe("Shamir rekey and revocation", () => {
   });
 
   test("a completed rekey issues new envelopes and retires the old ones", async ({ request, shamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     const oldEnvelopes = holders.map((h) => {
       const copy = `${h.envelopePath}.old`;
       copyFileSync(h.envelopePath, copy);
@@ -81,7 +82,7 @@ test.describe("Shamir rekey and revocation", () => {
   });
 
   test("revoking a holder leaves it out of the new share set", async ({ request, shamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, shamirDaemon, 5, 3, SO_PIN);
+    const { holders } = await bootstrapShamirBarrier(shamirDaemon, 5, 3);
     const revoked = holders[4]!;
 
     const start = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/officers/revoke`, {
@@ -102,3 +103,4 @@ test.describe("Shamir rekey and revocation", () => {
     expect(claimEnvelope(shamirDaemon, revoked).status).not.toBe(0);
   });
 });
+

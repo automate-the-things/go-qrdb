@@ -7,9 +7,10 @@
  * Validates that barrier-encrypted data persists across a daemon restart.
  *
  * Flow:
- *   1. Initialize passphrase barrier (daemon enters sealed-window, then full boot)
+ *   1. Bring the passphrase barrier up with the first-boot ceremony (POST
+ *      /v1/ceremony/initialize; the daemon leaves the sealed window, then full boot)
  *   2. Write a KV entry while unsealed
- *   3. Seal the barrier
+ *   3. Seal the barrier with the SO PIN the ceremony provisioned
  *   4. Restart the daemon (daemon comes back SEALED — serves /v1/barrier/status 200,
  *      /health 503)
  *   5. Unseal with the same secret
@@ -22,6 +23,7 @@
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { CEREMONY_SO_PIN, ceremonyPassphrase } from "./fixtures/ceremony.ts";
 
 function kvKey(label: string): string {
   return `seal-persist-${label}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -36,16 +38,8 @@ test.describe("Seal + restart persistence", () => {
     const key = kvKey("main");
     const value = "barrier-encrypted-value";
 
-    // 1) Initialize.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // 1) Bring the barrier up with the ceremony (waits for /health 200).
+    await ceremonyPassphrase(sealedDaemon.adminUrl, secret);
 
     // 2) Write KV entry.
     const putResp = await request.put(
@@ -64,9 +58,10 @@ test.describe("Seal + restart persistence", () => {
     expect(readBeforeSeal.ok()).toBe(true);
     expect(await readBeforeSeal.text()).toBe(value);
 
-    // 3) Seal.
+    // 3) Seal, with the SO PIN the ceremony provisioned.
     const sealResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/barrier/seal`,
+      { data: { so_pin: CEREMONY_SO_PIN } },
     );
     expect(sealResp.status()).toBe(204);
 
@@ -108,19 +103,14 @@ test.describe("Seal + restart persistence", () => {
   }) => {
     const secret = "restart-sealed-verify-secret";
 
-    // Initialize and wait for full health.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Bring the barrier up with the ceremony and wait for full health.
+    await ceremonyPassphrase(sealedDaemon.adminUrl, secret);
 
-    // Seal.
-    await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`);
+    // Seal, with the SO PIN the ceremony provisioned.
+    const sealResp = await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`, {
+      data: { so_pin: CEREMONY_SO_PIN },
+    });
+    expect(sealResp.status()).toBe(204);
 
     // Restart.
     await sealedDaemon.restart();
@@ -131,14 +121,18 @@ test.describe("Seal + restart persistence", () => {
     const healthBody = await health.json() as Record<string, unknown>;
     expect(healthBody["error"]).toBe("barrier sealed");
 
-    // /v1/barrier/status must report sealed:true with the stored strategy.
+    // /v1/barrier/status must report sealed:true and initialized.
     const statusResp = await request.get(
       `${sealedDaemon.adminUrl}/v1/barrier/status`,
     );
     expect(statusResp.status()).toBe(200);
     const status = await statusResp.json() as Record<string, unknown>;
     expect(status["sealed"]).toBe(true);
-    // After restart the strategy field reflects the stored configuration.
-    expect(typeof status["initialized_at"]).toBe("string");
+    // A sealed node reports only that it is sealed and initialized: no
+    // strategy and no initialized_at until it is unsealed
+    // (docs/barrier-seal/api.md, Get Status).
+    expect(status["initialized"]).toBe(true);
+    expect(status["strategy"]).toBe("");
   });
 });
+

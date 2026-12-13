@@ -6,9 +6,10 @@
  *
  * The share-holder claim through a daemon whose auth middleware is active.
  *
- * Every other sealed-daemon spec runs with --auth-enabled=false. Here holders
- * are enrolled and the barrier initialized during the sealed window (which
- * runs without the auth middleware: no user store exists yet), and then every
+ * Every other sealed-daemon spec runs with --auth-enabled=false. Here the
+ * first-boot ceremony names the holders and brings the barrier up during the
+ * sealed window (which runs without the auth middleware: no user store
+ * exists yet), issuing the bootstrap admin's credential, and then every
  * holder claims its envelope through the FULL server, whose auth middleware
  * is on. The claim routes are identity-gated: the middleware requires only an
  * authenticated caller, and the handler checks the certificate against the
@@ -23,17 +24,16 @@
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
-import { waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 import {
   bootstrapShamirBarrier,
-  enrolHolders,
+  ceremonyHolders,
   holderContext,
   newHolder,
 } from "./fixtures/officer-bootstrap.ts";
 
 test.describe("Share-holder claim with auth enabled (identity-gated authz)", () => {
   test("every holder claims through the auth-enabled full server", async ({ request, playwright, authShamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, authShamirDaemon, 5, 3);
+    const { holders, admin: cred } = await bootstrapShamirBarrier(authShamirDaemon, 5, 3);
     expect(holders).toHaveLength(5);
 
     const anon = await request.get(`${authShamirDaemon.adminUrl}/v1/barrier/status`);
@@ -42,7 +42,7 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
     const admin = await playwright.request.newContext({
       ignoreHTTPSErrors: true,
       clientCertificates: [
-        { origin: authShamirDaemon.adminUrl, certPath: authShamirDaemon.adminCertPath, keyPath: authShamirDaemon.adminKeyPath },
+        { origin: authShamirDaemon.adminUrl, cert: Buffer.from(cred.cert), key: Buffer.from(cred.key) },
       ],
     });
     try {
@@ -64,7 +64,7 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
     playwright,
     authShamirDaemon,
   }) => {
-    await bootstrapShamirBarrier(request, authShamirDaemon, 5, 3);
+    const { admin: cred } = await bootstrapShamirBarrier(authShamirDaemon, 5, 3);
 
     const anon = await request.get(`${authShamirDaemon.adminUrl}/v1/barrier/officers`);
     expect(anon.status()).toBe(401);
@@ -72,7 +72,7 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
     const admin = await playwright.request.newContext({
       ignoreHTTPSErrors: true,
       clientCertificates: [
-        { origin: authShamirDaemon.adminUrl, certPath: authShamirDaemon.adminCertPath, keyPath: authShamirDaemon.adminKeyPath },
+        { origin: authShamirDaemon.adminUrl, cert: Buffer.from(cred.cert), key: Buffer.from(cred.key) },
       ],
     });
     try {
@@ -89,17 +89,12 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
   });
 
   test("another holder's certificate authenticates but is refused for this claim (403)", async ({
-    request,
     playwright,
     authShamirDaemon,
   }) => {
-    const holders = ["xa", "xb", "xc", "xd", "xe"].map((s) => newHolder(`xauth-${s}`));
-    await enrolHolders(request, authShamirDaemon.adminUrl, holders);
-    const init = await request.post(`${authShamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
-    expect(init.status()).toBe(200);
-    await waitForHealthExported(authShamirDaemon.adminUrl, 60_000);
+    const holders = ["xa", "xb", "xc", "xd", "xe"].map((s, i) => newHolder(`xauth-${s}`, i === 0 ? "so" : "custodian"));
+    const init = await ceremonyHolders(authShamirDaemon, holders, 3);
+    expect(init.response.state).toBe("enrolling");
 
     const ctx = await holderContext(playwright.request, authShamirDaemon.adminUrl, holders[1]!);
     try {
@@ -110,3 +105,6 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
     }
   });
 });
+
+
+
