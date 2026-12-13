@@ -27,6 +27,7 @@ import (
 	qrdbconfig "github.com/jeremyhahn/go-qrdb/pkg/config"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -116,7 +117,7 @@ var _ service.KVServicer = fakeAuthFactorKV{}
 // thing that must not be a stub here.
 func newDaemonStoreResolver(t *testing.T, tenantIDs ...string) (tenant.StoreResolver, kvstore.KVStore) {
 	t.Helper()
-	store := kvstore.NewMemoryKVStore()
+	store := kvstoretest.NewGuardedMemoryStore()
 	tenants, err := tenant.NewKVTenantService(store, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	for _, id := range tenantIDs {

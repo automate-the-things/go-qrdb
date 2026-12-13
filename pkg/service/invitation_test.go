@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/invite"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/ratelimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
@@ -55,11 +56,16 @@ func (r *invitationResolver) Resolve(_ context.Context, tenantID string) (kvstor
 	defer r.mu.Unlock()
 	s, ok := r.stores[tenantID]
 	if !ok {
-		s = kvstore.NewMemoryKVStore()
+		s = kvstoretest.NewGuardedMemoryStore()
 		r.stores[tenantID] = s
 	}
 	return s, nil
 }
+
+// InHome makes invitationResolver a tenant.HomeLocator that keeps every
+// identity claim in the shared store, so a claim and its per-tenant entry
+// are written in one guarded batch there.
+func (r *invitationResolver) InHome(context.Context, string) (bool, error) { return false, nil }
 
 var _ tenant.StoreResolver = (*invitationResolver)(nil)
 

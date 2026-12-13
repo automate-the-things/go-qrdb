@@ -374,9 +374,12 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 - **An index entry is a CLAIM, taken atomically, before the record is
   written.** Role ids are caller-supplied, so a last-writer-wins entry would
   let one tenant capture another's id and redirect every by-id operation on
-  it. The claim uses `kvstore.AtomicKVStore.PutIfAbsent`, which every state
-  machine implements — `PebbleStateMachine`, `MVCCEngine` and `KVEngine`
-  handle `kv.OpPutIfAbsent`. A store without it is
+  it. `Record` takes the claim and, for a deletable tenant, its per-tenant
+  entry in ONE guarded batch
+  (`kvstore.MultiGuardedBatchKVStore.PutAllIfAllUnchanged`, guarded on the
+  claim key being absent), so both are written or neither is: a lost race
+  writes no entry and never overwrites the winner's. A store without the
+  guarded batch (or one whose `HasGuardedBatch` reports false) is
   REFUSED (`tenant.ErrIdentityStoreNotAtomic`), never downgraded to
   read-then-write. Refusing before the first write is what leaves a refused
   capture with nothing behind.
@@ -555,14 +558,16 @@ then the entry, guarded on its token. The cost is one prefix list plus one read
 and up to two guarded deletes per identity of the deleted tenant; no other
 tenant's claims or entries are read, however many the deployment holds. A claim
 another tenant now holds is left alone. The removal is idempotent: a re-issued
-delete lists what is left and finishes it. `Record` writes the entry before the
-claim and reads the tombstone after both, so a create racing the teardown is
+delete lists what is left and finishes it. `Record` writes the claim and the entry
+together and reads the tombstone after both, so a create racing the teardown is
 either refused (and removes its own claim and entry) or listed by it. The
 system tenant, which is never deleted, and an isolated tenant, which takes no
-claim, write no entry. Nor does an index built over a resolver that is not a
-`HomeLocator`: it cannot tell a tenant homed in the shared store from one routed
-to a store of its own, and an entry for the latter would put that tenant into
-the shared store. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
+claim, write no entry. An index built over a resolver that is not a
+`HomeLocator` cannot tell a tenant homed in the shared store from one routed
+to a store of its own, so it FAILS CLOSED: `Record` and `PrepareClaim` refuse
+every tenant but the system tenant with
+`tenant.ErrIdentityIndexNoHomeLocator` rather than write a claim the teardown
+could not find. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
 existed have none, so a store must be created at or after this change. A
 failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
