@@ -57,6 +57,10 @@ func (s *fakeKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			delete(s.m, w.Key)
+			continue
+		}
 		s.m[w.Key] = append([]byte(nil), w.Value...)
 	}
 	return true, nil
@@ -68,6 +72,23 @@ func (s *fakeKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gu
 }
 
 func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]byte)} }
+
+
+// sharedClaimAndEntry reports whether shared holds the identity claim on id
+// and tenantID's per-tenant entry for it. It asks Exists, so a key a batch
+// deleted is absent rather than an empty value.
+func sharedClaimAndEntry(t *testing.T, ctx context.Context, shared kvstore.KVStore, kind tenant.IdentityKind, id, tenantID string) (claim, entry bool) {
+	t.Helper()
+	claim, err := shared.Exists(ctx, tenant.IdentityIndexKeyspace+"tenant/"+string(kind)+"/"+id)
+	if err != nil {
+		t.Fatalf("Exists(claim): %v", err)
+	}
+	entry, err = shared.Exists(ctx, tenant.IdentityIndexKeyspace+"by-tenant/"+tenantID+"/"+string(kind)+"/"+id)
+	if err != nil {
+		t.Fatalf("Exists(entry): %v", err)
+	}
+	return claim, entry
+}
 
 // HasGuardedBatch reports the guarded batch PutAllIfAllUnchanged applies
 // under the store's lock, as a production store reports its own.
@@ -941,17 +962,28 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 		{"name index", func(string) string { return "__sys:role_idx/name/acme/chosen" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// acme is a shared (prefix) tenant, so its create takes a claim
+			// and a per-tenant entry in the shared store: a home tenant takes
+			// neither, and the rollback would have nothing to release.
 			tenantStore := newFaultStore()
+			shared := newFakeKVStore()
 			resolver := &fakeResolver{
-				shared:  newFakeKVStore(),
-				tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+				shared:   shared,
+				prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 			}
 			svc, err := NewRoutingService(resolver)
 			if err != nil {
 				t.Fatalf("NewRoutingService: %v", err)
 			}
 			ctx := tenant.WithTenantID(context.Background(), "acme")
-			tenantStore.failPut[tc.key(chosenID)] = 1
+			failKey := tc.key(chosenID)
+			tenantStore.failPut[failKey] = 1
+			var claimBefore, entryBefore bool
+			tenantStore.onPut = func(key string) {
+				if key == failKey {
+					claimBefore, entryBefore = sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme")
+				}
+			}
 
 			req := &CreateRoleRequest{
 				ID: chosenID, Name: "chosen", TenantID: "acme",
@@ -959,6 +991,13 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 			}
 			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
 				t.Fatalf("CreateRole = %v, want the injected fault", err)
+			}
+			tenantStore.onPut = nil
+			if !claimBefore || !entryBefore {
+				t.Fatalf("before the failed write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
+			}
+			if claim, entry := sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme"); claim || entry {
+				t.Fatalf("after the failed create: claim=%v entry=%v, want both released", claim, entry)
 			}
 
 			// The claim must be gone, or the caller's chosen id is burned.
@@ -1002,10 +1041,12 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 		{"tenant index", "__sys:roles/tenant/acme/" + chosenID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A shared (prefix) tenant: its create claims in the shared store.
 			tenantStore := newFaultStore()
+			shared := newFakeKVStore()
 			resolver := &fakeResolver{
-				shared:  newFakeKVStore(),
-				tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+				shared:   shared,
+				prefixed: map[string]kvstore.KVStore{"acme": tenantStore},
 			}
 			svc, err := NewRoutingService(resolver)
 			if err != nil {
@@ -1013,6 +1054,12 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 			}
 			ctx := tenant.WithTenantID(context.Background(), "acme")
 			tenantStore.commitThenFailPut[tc.key] = 1
+			var claimBefore, entryBefore bool
+			tenantStore.onPut = func(key string) {
+				if key == tc.key {
+					claimBefore, entryBefore = sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme")
+				}
+			}
 
 			req := &CreateRoleRequest{
 				ID: chosenID, Name: "chosen", TenantID: "acme",
@@ -1020,6 +1067,13 @@ func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
 			}
 			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
 				t.Fatalf("CreateRole = %v, want the injected fault", err)
+			}
+			tenantStore.onPut = nil
+			if !claimBefore || !entryBefore {
+				t.Fatalf("before the ambiguous write: claim=%v entry=%v, want both held", claimBefore, entryBefore)
+			}
+			if claim, entry := sharedClaimAndEntry(t, ctx, shared, tenant.IdentityRole, chosenID, "acme"); claim || entry {
+				t.Fatalf("after the rolled-back create: claim=%v entry=%v, want both released", claim, entry)
 			}
 
 			if raw, gerr := tenantStore.Get(ctx, tc.key); gerr != nil || raw != nil {
