@@ -22,6 +22,7 @@ import (
 
 	"github.com/cockroachdb/pebble/v2/vfs"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebblestore "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
 )
 
@@ -34,13 +35,13 @@ type barrierFS struct {
 
 func (f *barrierFS) BarrierSealed() bool { return f.sealed.Load() }
 
-// openSealedStore opens a store with data on fs's barrier and a Retirer
-// over the same directory, then seals the barrier.
-func openSealedStore(t *testing.T) (*pebblestore.PebbleStorage, *Retirer) {
+// openSealableStore opens a store with data on a barrier the test seals and
+// a Retirer over the same directory. The barrier is left unsealed.
+func openSealableStore(t *testing.T) (*pebblestore.PebbleStorage, *Retirer, *barrierFS) {
 	t.Helper()
 	mem := vfs.NewMem()
 	const dir = "seal"
-	if err := mem.MkdirAll(dir, 0o755); err != nil {
+	if err := mem.MkdirAll(dir, 0o750); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 	fs := &barrierFS{FS: mem}
@@ -57,33 +58,68 @@ func openSealedStore(t *testing.T) (*pebblestore.PebbleStorage, *Retirer) {
 	if err := store.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
-	fs.sealed.Store(true)
 	r := &Retirer{store: store, fs: pebblestore.NewNoRecycleFS(pebblestore.FromVFS(mem)), dir: dir}
-	return store, r
+	return store, r, fs
+}
+
+// sealAtSSTables seals fs at the nth call to sstablesHook (1-based): after
+// every flush and write before that SSTables call has succeeded, so only the
+// store's SSTables gate stands between the sealed barrier and the read.
+func sealAtSSTables(t *testing.T, fs *barrierFS, nth int) {
+	t.Helper()
+	calls := 0
+	sstablesHook = func() {
+		calls++
+		if calls == nth {
+			fs.sealed.Store(true)
+		}
+	}
+	t.Cleanup(func() { sstablesHook = nil })
+}
+
+// refusedAtSSTables reports whether err is a *SealedError refused by the
+// store's table listing itself, not by a later compaction or write.
+func refusedAtSSTables(err error) bool {
+	var sealed *pebblestore.SealedError
+	var op *storage.OpError
+	return errors.As(err, &sealed) && errors.As(err, &op) && op.Op == "sstables"
 }
 
 // TestCompactor_SealedStoreRefuses pins that the retirement's compaction
-// reads nothing from a sealed store: it fails with a *SealedError.
+// reads nothing from a sealed store: a barrier that seals after its flush
+// fails it with a *SealedError at the table listing.
 func TestCompactor_SealedStoreRefuses(t *testing.T) {
-	store, _ := openSealedStore(t)
-	var sealed *pebblestore.SealedError
-	if err := Compactor(store)(); !errors.As(err, &sealed) {
-		t.Fatalf("Compactor on a sealed store = %v; want a *SealedError", err)
+	store, _, fs := openSealableStore(t)
+	sealAtSSTables(t, fs, 1)
+	if err := Compactor(store)(); !refusedAtSSTables(err) {
+		t.Fatalf("Compactor on a store sealed after its flush = %v; want a *SealedError from the sstables listing", err)
 	}
+	var sealed *pebblestore.SealedError
 	if _, err := store.SSTables(); !errors.As(err, &sealed) {
 		t.Fatalf("SSTables on a sealed store = %v; want a *SealedError", err)
 	}
 }
 
-// TestRetirer_SealedStoreRefuses pins that a retirement, compaction and WAL
-// rotation alike, refuses a sealed store with a *SealedError.
+// TestRetirer_SealedStoreRefuses pins that a retirement refuses a sealed
+// store with a *SealedError: a barrier that seals after the compaction and
+// the WAL rotations fails retireFiles' own table listing, through Retire and
+// retireFiles alike.
 func TestRetirer_SealedStoreRefuses(t *testing.T) {
-	_, r := openSealedStore(t)
-	var sealed *pebblestore.SealedError
-	if err := r.Retire(context.Background()); !errors.As(err, &sealed) {
-		t.Fatalf("Retire on a sealed store = %v; want a *SealedError", err)
-	}
-	if err := r.retireFiles(context.Background()); !errors.As(err, &sealed) {
-		t.Fatalf("retireFiles on a sealed store = %v; want a *SealedError", err)
+	for name, run := range map[string]func(*Retirer) error{
+		"Retire":      func(r *Retirer) error { return r.Retire(context.Background()) },
+		"retireFiles": func(r *Retirer) error { return r.retireFiles(context.Background()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, r, fs := openSealableStore(t)
+			// Call 1 is the compaction's listing; call 2 is retireFiles' own,
+			// after the rotations.
+			sealAtSSTables(t, fs, 2)
+			if err := run(r); !refusedAtSSTables(err) {
+				t.Fatalf("%s on a store sealed after its rotations = %v; want a *SealedError from the sstables listing", name, err)
+			}
+			if !fs.sealed.Load() {
+				t.Fatalf("%s never reached retireFiles' table listing", name)
+			}
+		})
 	}
 }
