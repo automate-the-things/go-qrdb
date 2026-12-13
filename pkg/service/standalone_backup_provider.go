@@ -1594,8 +1594,15 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 	if err != nil {
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: %w", src.Unit.Name(), err)}
 	}
+	// A database selection takes the selected databases' records only. The
+	// unit's vector namespaces belong to no database, so they are left out
+	// before the target's capabilities are checked: a namespace in a
+	// whole-unit backup never blocks restoring one of its databases.
+	if len(src.Unit.Databases) != 0 {
+		vectorPart = nil
+	}
 	if (len(storePart) > 0 && src.Store == nil) || (len(shardPart) > 0 && src.Shard == nil) ||
-		(len(vectorPart) > 0 && (src.VectorPart == nil || len(src.Unit.Databases) != 0)) {
+		(len(vectorPart) > 0 && src.VectorPart == nil) {
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: the backup holds a part the target unit does not have", src.Unit.Name())}
 	}
 	if src.Shard != nil && len(shardPart) == 0 {
