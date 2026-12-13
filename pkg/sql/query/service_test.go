@@ -207,6 +207,12 @@ func (m *mockRegistry) CollectionService(string, string) (service.CollectionServ
 	return nil, nil
 }
 
+// IndexService serves no index service, which the query service reads as a
+// database with no secondary indexes.
+func (m *mockRegistry) IndexService(string, string) (service.IndexServicer, error) {
+	return nil, nil
+}
+
 func (m *mockRegistry) PrivilegeService(tenantID, db string) (service.PrivilegeServicer, error) {
 	if m.privilegeServiceFn != nil {
 		return m.privilegeServiceFn(tenantID, db)

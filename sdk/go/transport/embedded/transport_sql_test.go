@@ -41,6 +41,12 @@ func (sqlScopeRegistry) TableService(string, string) (service.TableServicer, err
 	return nil, &service.SubsystemNotConfiguredError{Subsystem: "table"}
 }
 
+// IndexService reports no index service, which the SQL query service reads
+// as a database whose KV and collection tables list no secondary indexes.
+func (sqlScopeRegistry) IndexService(string, string) (service.IndexServicer, error) {
+	return nil, &service.SubsystemNotConfiguredError{Subsystem: "index"}
+}
+
 func (sqlScopeRegistry) CollectionService(string, string) (service.CollectionServicer, error) {
 	return nil, nil
 }

@@ -182,3 +182,37 @@ func TestPrivilegeGate_WithoutAuthorizerAdmitsOnlyTheSystemTenant(t *testing.T) 
 		t.Fatalf("got %T %v, want *PrivilegeAdministrationUnavailableError", err, err)
 	}
 }
+
+// listedIndexes is an index service that lists fixed index names.
+type listedIndexes struct {
+	service.IndexServicer
+	names []string
+}
+
+func (l *listedIndexes) ListIndexes(context.Context) ([]string, error) { return l.names, nil }
+
+// TestExecute_ReadOnly_ShowIndexListsTheKVTablesIndexes: the read-only query
+// service resolves the index service of the request's tenant and database,
+// so SHOW INDEX on the KV table names the secondary indexes that exist.
+func TestExecute_ReadOnly_ShowIndexListsTheKVTablesIndexes(t *testing.T) {
+	h := sqltest.NewHarness()
+	var scopes []string
+	h.Registry.(*sqltest.FakeRegistry).IndexServiceFn = func(tenantID, db string) (service.IndexServicer, error) {
+		scopes = append(scopes, tenantID+"/"+db)
+		return &listedIndexes{names: []string{"Email"}}, nil
+	}
+	reader := &rbacAuthorizer{held: map[permission.Permission]bool{permission.KVRange: true}}
+	svc := NewService(newMockKV(), &mockDB{getFn: ownedKV("acme")},
+		WithRegistry(h.Registry), WithReadOnly(), WithPrivilegeAuthorizer(reader))
+
+	res, err := svc.Execute(authedContext("acme"), "testdb", "SHOW INDEX FROM kv")
+	if err != nil {
+		t.Fatalf("SHOW INDEX FROM kv: %v", err)
+	}
+	if len(res.Rows) != 1 || res.Rows[0]["Expression"] != "kv.Email" {
+		t.Fatalf("SHOW INDEX FROM kv rows = %v, want the Email index", res.Rows)
+	}
+	if len(scopes) == 0 || scopes[0] != "acme/testdb" {
+		t.Fatalf("index service resolved for %v, want acme/testdb", scopes)
+	}
+}

@@ -485,6 +485,17 @@ type FakeRegistry struct {
 	LockServiceFn        func(tenant, db string) (service.LockServicer, error)
 	LeaseServiceFn       func(tenant, db string) (service.LeaseServicer, error)
 	WatchServiceFn       func(tenant, db string) (service.WatchServicer, error)
+	IndexServiceFn       func(tenant, db string) (service.IndexServicer, error)
+}
+
+// IndexService implements service.Registry. Like CollectionService it
+// tolerates an unset function field -- reporting no index service -- because
+// the ad-hoc SQL query service resolves it for every statement.
+func (r *FakeRegistry) IndexService(tenant, db string) (service.IndexServicer, error) {
+	if r.IndexServiceFn == nil {
+		return nil, nil
+	}
+	return r.IndexServiceFn(tenant, db)
 }
 
 // KVService implements service.Registry.

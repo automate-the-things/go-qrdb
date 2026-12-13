@@ -254,6 +254,14 @@ func (s *sqlService) Execute(ctx context.Context, dbName, query string) (*servic
 		// the registry's TableService/MVCCService, scoped exactly like the
 		// KV service above -- see provider.WithRegistry.
 		provOpts = append(provOpts, provider.WithRegistry(s.registry))
+		// The secondary indexes of the KV and collection tables, resolved
+		// for the same (tenant, database): without an index service those
+		// tables list none, so SHOW INDEX would deny indexes that exist.
+		// A database that serves no index service lists none, as before,
+		// rather than failing the query.
+		if idxSvc, err := s.registry.IndexService(tenantID, dbName); err == nil && idxSvc != nil {
+			provOpts = append(provOpts, provider.WithIndexService(idxSvc))
+		}
 	}
 
 	// Confirm the database exists and is this tenant's before building a
