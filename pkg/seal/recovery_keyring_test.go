@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 )
 
 // newRecoveryKeyringSource initializes a software-strategy barrier (the
@@ -184,6 +186,60 @@ func TestRecoveryKeyring_ReplaceInstallsOverAStaleSealedRecord(t *testing.T) {
 	pt, err := dst.Decrypt(ct)
 	if err != nil || string(pt) != "tenant row" {
 		t.Fatalf("Decrypt after recovery = %q, %v", pt, err)
+	}
+}
+
+
+// putFailingBackend refuses every single-key write while its guarded batch
+// still applies: a storage failure at the point the old replace re-wrote
+// the records one at a time.
+type putFailingBackend struct {
+	StorageBackend
+	batch guardedBatchBackend
+}
+
+var errPutRefused = errors.New("put refused")
+
+func (p putFailingBackend) Put(context.Context, string, []byte) error { return errPutRefused }
+
+func (p putFailingBackend) PutIfAbsent(context.Context, string, []byte) (bool, error) {
+	return false, errPutRefused
+}
+
+func (p putFailingBackend) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return p.batch.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// A replacement never passes through a state without the barrier's key
+// records: a write failure leaves a complete set, the old or the new.
+func TestRecoveryKeyring_ReplaceNeverLeavesTheBarrierWithoutItsRecords(t *testing.T) {
+	ctx := context.Background()
+	src := newRecoveryKeyringSource(t)
+	if _, err := src.b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	blob, err := src.b.ExportRecoveryKeyring(ctx)
+	if err != nil {
+		t.Fatalf("ExportRecoveryKeyring: %v", err)
+	}
+	stale := newRecoveryKeyringSource(t)
+	if _, err := stale.b.GenerateRecoveryKeys(ctx, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	dst := stale.b
+	if err := dst.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	batch, ok := dst.base.(guardedBatchBackend)
+	if !ok {
+		t.Fatal("test precondition: the fixture's backend applies guarded batches")
+	}
+	dst.base = putFailingBackend{StorageBackend: dst.base, batch: batch}
+	_ = dst.ReplaceRecoveryKeyring(ctx, blob)
+	for _, p := range []string{dst.config.RootKeyPath, dst.wrappedKeyPath(DomainRecovery)} {
+		if exists, err := dst.base.Exists(ctx, p); err != nil || !exists {
+			t.Fatalf("record %s after a failed write: exists=%v, %v", p, exists, err)
+		}
 	}
 }
 
