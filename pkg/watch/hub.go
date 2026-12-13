@@ -548,8 +548,12 @@ func (h *Hub) notifyRevision(rev int64, changes []Change) {
 			}
 		}
 	}
+	// A revision too large for the watcher's fragment size travels split, as
+	// the replay sends it: every part but the last marked Fragment.
 	for _, w := range order {
-		w.send(WatchResponse{WatchID: int64(w.id), Events: events[w], Revision: rev})
+		for _, part := range fragment(WatchResponse{WatchID: int64(w.id), Events: events[w], Revision: rev}, w.fragmentBytes) {
+			w.send(part)
+		}
 	}
 }
 

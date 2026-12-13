@@ -41,6 +41,9 @@ type watcher struct {
 	prevKV        bool
 	startRevision int64
 	filters       []WatchFilter
+	// fragmentBytes is the size a live revision's response is split at
+	// (WithFragment), 0 for never.
+	fragmentBytes int
 
 	// holdsSlot is set when the watcher took a slot of its hub's
 	// WatcherLimit (a counted watch; see CountedContext), which
@@ -103,6 +106,7 @@ func newWatcher(id uint64, key, rangeEnd []byte, opts WatchOptions, bufferSize i
 		prevKV:        opts.PrevKV,
 		startRevision: opts.StartRevision,
 		filters:       opts.Filters,
+		fragmentBytes: opts.FragmentBytes,
 		replayDone:    make(chan struct{}),
 		deregistered:  make(chan struct{}),
 	}
