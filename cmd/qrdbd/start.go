@@ -2938,9 +2938,14 @@ func runStart(f *startFlags) (err error) {
 			if standalone && bootRestore {
 				// The tenant units import once their barriers and hosts
 				// exist and before any listener opens; a failure stops
-				// the boot with its error (#1777).
-				err := restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
-					service.RestorePartTenants, complianceAudit, auditPolicy)
+				// the boot with its error (#1777). The system unit's vector
+				// namespaces, staged by the system phase before the vector
+				// store existed, go in first.
+				err := units.ImportStagedVectors(sigCtx)
+				if err == nil {
+					err = restoreStandaloneFromBackup(sigCtx, f, units.Provider(complianceAuditPath(f.dataDir)),
+						service.RestorePartTenants, complianceAudit, auditPolicy)
+				}
 				units.EndBootRestore()
 				if err != nil {
 					return err
