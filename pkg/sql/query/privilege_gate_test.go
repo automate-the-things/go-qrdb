@@ -19,11 +19,13 @@ package query
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/internal/sqltest"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // rbacAuthorizer grants the permissions in held and refuses every other,
@@ -103,7 +105,28 @@ func TestExecute_ReadOnly_PrivilegeMutationWithoutAuthorizer(t *testing.T) {
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("got %T %v, want *PrivilegeAdministrationUnavailableError", err, err)
 	}
+	if unavailable.TenantID != "acme" {
+		t.Fatalf("refusal names tenant %q, want acme", unavailable.TenantID)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "acme") || !strings.Contains(msg, string(PrivilegeAdministrationPermission)) {
+		t.Fatalf("refusal %q must name the tenant and %s", msg, PrivilegeAdministrationPermission)
+	}
 	if latched(t, h) {
 		t.Fatal("a refused first GRANT must not arm the catalog")
+	}
+}
+
+// Without an authorizer only the system tenant may administer privileges:
+// it holds every permission structurally, and every other tenant is refused.
+func TestPrivilegeGate_WithoutAuthorizerAdmitsOnlyTheSystemTenant(t *testing.T) {
+	svc := &sqlService{}
+	for _, id := range []string{tenantid.System, ""} {
+		if err := svc.privilegeGate(id)(context.Background()); err != nil {
+			t.Fatalf("system tenant %q refused: %v", id, err)
+		}
+	}
+	var unavailable *PrivilegeAdministrationUnavailableError
+	if err := svc.privilegeGate("acme")(context.Background()); !errors.As(err, &unavailable) {
+		t.Fatalf("got %T %v, want *PrivilegeAdministrationUnavailableError", err, err)
 	}
 }
