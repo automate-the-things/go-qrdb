@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 )
 
 var errDecisionFault = errors.New("decision store fault")
@@ -184,4 +186,244 @@ func TestCommit_EnablesOnlyAfterLedgerAndActivationRecord(t *testing.T) {
 		assert.True(t, g.Activated(f))
 		assert.True(t, kv.has(ActivationPrefix+string(f)))
 	})
+}
+
+
+// futureFeature is a feature this binary does not gate.
+const futureFeature = feature.Feature("future_feature")
+
+// listExtraKV lists extra keys under DecisionPrefix beside memKV's, as a
+// store whose listing is not exact would.
+type listExtraKV struct {
+	*memKV
+	extra []string
+}
+
+func (k *listExtraKV) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := k.memKV.ListAll(ctx, prefix)
+	if err != nil || prefix != DecisionPrefix {
+		return keys, err
+	}
+	return append(keys, k.extra...), nil
+}
+
+// A binary that lacks a feature whose decision reads activated is refused
+// at startup before the committed-acknowledgement round completes: the gate
+// stores the refusal and wakes its waiters. A withdrawn or open decision of
+// that feature refuses nothing, and a decision that cannot be read is an
+// error but no refusal.
+func TestGateCheckActivated_RefusesAnActivatedDecisionThisBinaryLacks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("activated decision refuses and signals", func(t *testing.T) {
+		kv := newMemKV()
+		writeDecision(t, kv, DecisionRecord{Feature: futureFeature, State: DecisionActivated, ReplicaID: 2})
+		g := decisionGate(t)
+		changed := g.changeSignal()
+		err := g.CheckActivated(ctx, kv)
+		var unsupported *UnsupportedFeatureError
+		require.ErrorAs(t, err, &unsupported)
+		assert.Equal(t, futureFeature, unsupported.Feature)
+		assert.Equal(t, err, g.Refusal(), "the refusal is stored for health")
+		select {
+		case <-changed:
+		default:
+			t.Fatal("a stored refusal must wake WaitActivated")
+		}
+		assert.ErrorAs(t, CheckActivated(ctx, kv), &unsupported, "the gateless check refuses too")
+	})
+	for _, state := range []DecisionState{DecisionWithdrawn, DecisionOpen} {
+		t.Run(string(state)+" decision refuses nothing", func(t *testing.T) {
+			kv := newMemKV()
+			writeDecision(t, kv, DecisionRecord{Feature: futureFeature, State: state, ReplicaID: 2, WithdrawnBy: []uint64{2}})
+			g := decisionGate(t)
+			require.NoError(t, g.CheckActivated(ctx, kv))
+			assert.NoError(t, g.Refusal())
+			assert.NoError(t, CheckActivated(ctx, kv))
+		})
+	}
+	t.Run("unlistable decisions are a store error, no refusal", func(t *testing.T) {
+		kv := newPrefixFaultKV()
+		kv.set(DecisionPrefix, "", "")
+		g := decisionGate(t)
+		changed := g.changeSignal()
+		var storeErr *StoreError
+		require.ErrorAs(t, g.CheckActivated(ctx, kv), &storeErr)
+		assert.ErrorIs(t, storeErr, errPrefixFault)
+		assert.NoError(t, g.Refusal())
+		select {
+		case <-changed:
+			t.Fatal("a read error is no refusal and wakes nobody")
+		default:
+		}
+	})
+	t.Run("an unreadable decision is an error, no refusal", func(t *testing.T) {
+		kv := newMemKV()
+		_, err := kv.PutIfAbsent(ctx, decisionKey(futureFeature), []byte(`{`))
+		require.NoError(t, err)
+		g := decisionGate(t)
+		var unreadable *DecisionUnreadableError
+		require.ErrorAs(t, g.CheckActivated(ctx, kv), &unreadable)
+		assert.NoError(t, g.Refusal())
+	})
+}
+
+// decidedUnsupported reads decision records only: a listed key outside
+// DecisionPrefix, the bare prefix and a feature this binary gates are never
+// read (their values here would not decode), so only an activated decision
+// of a feature this binary lacks refuses.
+func TestDecidedUnsupported_ReadsOnlyDecisionKeys(t *testing.T) {
+	ctx := context.Background()
+	kv := &listExtraKV{memKV: newMemKV(), extra: []string{RecordedPrefix + "elsewhere/1"}}
+	for _, key := range []string{DecisionPrefix, decisionKey(GuardedWrites), RecordedPrefix + "elsewhere/1"} {
+		_, err := kv.PutIfAbsent(ctx, key, []byte(`not a decision`))
+		require.NoError(t, err)
+	}
+	require.NoError(t, decidedUnsupported(ctx, kv))
+
+	writeDecision(t, kv.memKV, DecisionRecord{Feature: futureFeature, State: DecisionActivated, ReplicaID: 3})
+	var unsupported *UnsupportedFeatureError
+	require.ErrorAs(t, decidedUnsupported(ctx, kv), &unsupported)
+	assert.Equal(t, futureFeature, unsupported.Feature)
+}
+
+// allCommitted holds a feature off until every committed system-shard
+// member, witnesses included, has acknowledged it, and on any read that
+// fails.
+func TestAllCommitted_EveryMemberWitnessesIncluded(t *testing.T) {
+	ctx := context.Background()
+	f := GuardedWrites
+	gateOn := func(m *fakeMembers) *Gate {
+		g, err := New(Config{Self: Self{ReplicaID: 1, Address: "n1:7000"}, SystemShardID: systemShard, Members: m, LedgerDir: t.TempDir()})
+		require.NoError(t, err)
+		return g
+	}
+
+	members := threeNodes()
+	g := gateOn(members)
+	kv := newMemKV()
+	markCommitted(t, kv, f, 1)
+	markCommitted(t, kv, f, 2)
+	assert.False(t, g.allCommitted(ctx, kv, f), "member 3 has not acknowledged")
+	markCommitted(t, kv, f, 3)
+	markCommitted(t, kv, GuardedWrites+"_other", 4) // another feature's round counts for nothing
+	assert.True(t, g.allCommitted(ctx, kv, f))
+	assert.Equal(t, "__sys:cluster/features/committed/"+string(f)+"/3", committedKey(f, 3))
+
+	members.setWitnesses(systemShard, map[uint64]string{4: "n4:7000"})
+	assert.False(t, g.allCommitted(ctx, kv, f), "a witness acknowledges too")
+	markCommitted(t, kv, f, 4)
+	assert.True(t, g.allCommitted(ctx, kv, f))
+
+	failing := newPrefixFaultKV()
+	for id := uint64(1); id <= 4; id++ {
+		markCommitted(t, failing, f, id)
+	}
+	failing.set(CommittedPrefix+string(f)+"/", "", "")
+	assert.False(t, g.allCommitted(ctx, failing, f), "unreadable acknowledgements")
+
+	members.err = errDecisionFault
+	assert.False(t, g.allCommitted(ctx, kv, f), "unreadable membership")
+
+	empty := &fakeMembers{groups: map[uint64]GroupMembership{}}
+	empty.set(systemShard, 1, map[uint64]string{})
+	assert.False(t, gateOn(empty).allCommitted(ctx, kv, f), "no committed member")
+}
+
+// commit enables a feature only once its activation key is written: a
+// failed write leaves it off after this member's acknowledgement, and the
+// next pass completes it.
+func TestCommit_UnwrittenActivationKeyRetries(t *testing.T) {
+	ctx := context.Background()
+	f := GuardedWrites
+	rec := &DecisionRecord{Feature: f, State: DecisionActivated, ReplicaID: 2}
+	kv := newPrefixFaultKV()
+	markCommitted(t, kv, f, 2)
+	markCommitted(t, kv, f, 3)
+	kv.set("", ActivationPrefix, "")
+	g := decisionGate(t)
+	g.commit(ctx, kv, f, rec, false)
+	assert.True(t, kv.has(committedKey(f, 1)), "this member acknowledged")
+	assert.False(t, kv.has(ActivationPrefix+string(f)))
+	assert.False(t, g.Activated(f))
+
+	kv.set("", "", "")
+	g.commit(ctx, kv, f, rec, false)
+	assert.True(t, kv.has(ActivationPrefix+string(f)))
+	assert.True(t, g.Activated(f))
+}
+
+// A decision that cannot be written once every member has recorded the
+// feature is a store error: nothing is decided, and this member's record
+// stands for the next pass.
+func TestPrepareAndDecide_UnwritableDecision(t *testing.T) {
+	ctx := context.Background()
+	f := GuardedWrites
+	kv := newPrefixFaultKV()
+	markRecorded(t, kv.memKV, f, 2)
+	markRecorded(t, kv.memKV, f, 3)
+	kv.set("", DecisionPrefix, "")
+	rec, won, err := decisionGate(t).prepareAndDecide(ctx, kv, f)
+	assert.Nil(t, rec)
+	assert.False(t, won)
+	var storeErr *StoreError
+	require.ErrorAs(t, err, &storeErr)
+	assert.ErrorIs(t, err, errPrefixFault)
+	assert.True(t, kv.has(recordedKey(f, 1)))
+	assert.False(t, kv.has(decisionKey(f)))
+}
+
+// WithdrawDecision returns the record that stands after the withdrawal,
+// and Withdraw's refusals with an empty record.
+func TestWithdrawDecision_ReturnsTheStandingRecord(t *testing.T) {
+	ctx := context.Background()
+	f := GuardedWrites
+	kv, members := newMemKV(), threeNodes()
+	g1 := withdrawGate(t, 1, t.TempDir(), kv, members)
+	g2 := withdrawGate(t, 2, t.TempDir(), kv, members)
+
+	rec, err := g2.WithdrawDecision(ctx, f)
+	require.NoError(t, err)
+	assert.Equal(t, DecisionRecord{Feature: f, State: DecisionWithdrawn, ReplicaID: 2, WithdrawnBy: []uint64{2}}, rec)
+	rec, err = g1.WithdrawDecision(ctx, f)
+	require.NoError(t, err)
+	assert.Equal(t, DecisionRecord{Feature: f, State: DecisionWithdrawn, ReplicaID: 2, WithdrawnBy: []uint64{2, 1}}, rec)
+	assert.Equal(t, decisionOf(t, kv, f), rec)
+
+	var unknown *UnknownFeatureError
+	rec, err = g1.WithdrawDecision(ctx, futureFeature)
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, futureFeature, unknown.Feature)
+	assert.Equal(t, DecisionRecord{}, rec)
+
+	activatedKV := newMemKV()
+	g3 := withdrawGate(t, 3, t.TempDir(), activatedKV, threeNodes())
+	putDecision(t, activatedKV, f, DecisionActivated, 2)
+	var activated *WithdrawActivatedError
+	rec, err = g3.WithdrawDecision(ctx, f)
+	require.ErrorAs(t, err, &activated)
+	assert.Equal(t, f, activated.Feature)
+	assert.Equal(t, DecisionRecord{}, rec)
+}
+
+// The withdrawal refusals round-trip through structured-refusal metadata,
+// so a remote client rebuilds the typed error; empty metadata rebuilds an
+// error naming no feature.
+func TestWithdrawRefusals_MetadataRoundTrip(t *testing.T) {
+	assert.NotEqual(t, ReasonWithdrawActivated, ReasonUnknownFeature)
+
+	activated := &WithdrawActivatedError{Feature: GuardedWrites}
+	assert.Equal(t, map[string]string{"feature": string(GuardedWrites)}, activated.Metadata())
+	assert.Equal(t, activated, WithdrawActivatedFromMetadata(activated.Metadata()))
+	assert.Equal(t, &WithdrawActivatedError{}, WithdrawActivatedFromMetadata(map[string]string{}))
+	assert.Equal(t, &WithdrawActivatedError{}, WithdrawActivatedFromMetadata(nil))
+
+	unknown := &UnknownFeatureError{Feature: futureFeature}
+	assert.Equal(t, map[string]string{"feature": string(futureFeature)}, unknown.Metadata())
+	assert.Equal(t, unknown, UnknownFeatureFromMetadata(unknown.Metadata()))
+	assert.Equal(t, &UnknownFeatureError{}, UnknownFeatureFromMetadata(map[string]string{}))
+	assert.Contains(t, UnknownFeatureFromMetadata(unknown.Metadata()).Error(), string(futureFeature))
+
+	var ungated error = &UngatedError{}
+	assert.Contains(t, ungated.Error(), "no feature gate")
 }
