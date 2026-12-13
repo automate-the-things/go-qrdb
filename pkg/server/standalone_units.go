@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 
@@ -71,6 +73,10 @@ type StandaloneUnits struct {
 	// creates (and discards on failure) even when the restored system
 	// unit's catalog has re-registered its barrier since.
 	restoring map[string]bool
+	// stagedVectors is the system unit's vector part a boot restore
+	// authenticated before the node's vector store existed; it goes in
+	// when the store is attached (ImportStagedVectors).
+	stagedVectors []byte
 	// serial is shared by every provider built over these units, so a
 	// capture and a restore never interleave whichever provider runs them.
 	serial sync.Mutex
@@ -711,6 +717,60 @@ func (u *StandaloneUnits) EndBootRestore() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.restoring = nil
+	u.stagedVectors = nil
+}
+
+// systemVectorPart is the system unit's vector part: the porter's, or,
+// during a boot restore that runs before the node's vector store exists,
+// one that stages the authenticated part for ImportStagedVectors.
+func (u *StandaloneUnits) systemVectorPart(porter service.TenantVectorPorter, boot bool) service.StandaloneVectorPart {
+	if porter != nil || !boot {
+		return vectorPart(porter, tenantid.System)
+	}
+	return stagedVectorPart{units: u}
+}
+
+// stagedVectorPart holds a boot restore's system vector part until the
+// node's vector store is attached.
+type stagedVectorPart struct{ units *StandaloneUnits }
+
+func (s stagedVectorPart) Export(context.Context) ([]byte, error) {
+	return nil, errors.New("the node's vector store is not attached yet")
+}
+
+func (s stagedVectorPart) Import(_ context.Context, data []byte) (func(context.Context) error, error) {
+	s.units.mu.Lock()
+	s.units.stagedVectors = bytes.Clone(data)
+	s.units.mu.Unlock()
+	return func(context.Context) error {
+		s.units.mu.Lock()
+		s.units.stagedVectors = nil
+		s.units.mu.Unlock()
+		return nil
+	}, nil
+}
+
+// ImportStagedVectors puts the system unit's vector namespaces a boot
+// restore staged into the node's vector store, now attached
+// (AttachVectorPorter). A boot restore whose system unit holds vectors on
+// a node with no vector store fails here, before the tenant phase.
+func (u *StandaloneUnits) ImportStagedVectors(ctx context.Context) error {
+	u.mu.Lock()
+	data, porter := u.stagedVectors, u.vectors
+	u.mu.Unlock()
+	if len(data) == 0 {
+		return nil
+	}
+	if porter == nil {
+		return &service.BackupRestoreError{Err: errors.New("unit system: the backup holds vector namespaces and the node has no vector store")}
+	}
+	if _, err := vectorPart(porter, tenantid.System).Import(ctx, data); err != nil {
+		return &service.BackupRestoreError{Err: fmt.Errorf("unit system: vector store: %w", err)}
+	}
+	u.mu.Lock()
+	u.stagedVectors = nil
+	u.mu.Unlock()
+	return nil
 }
 
 // Fence holds every tenant writer, then the system store's writers, for a
@@ -902,7 +962,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			Unit:           service.BackupUnit{Kind: service.BackupUnitSystem, Databases: databases},
 			Dedicated:      onDedicated,
 			Vectors:        systemVectors,
-			VectorPart:     vectorPart(porter, tenantid.System),
+			VectorPart:     u.systemVectorPart(porter, preexisting != nil),
 			Store:          system,
 			DatabasePrefix: SystemDatabasePrefix,
 			// A system database's catalog record sits in the system store
