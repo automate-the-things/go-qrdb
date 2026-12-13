@@ -6,11 +6,14 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -127,5 +130,158 @@ func TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission(t *tes
 				t.Errorf("existing index after the refused re-create: Get = %q, %v; want member/1", keys, err)
 			}
 		})
+	}
+}
+
+// TestPebbleStateMachine_IndexCreateCommitsWhenOnlyGateClosesAfterAdmission
+// checks an index create inside an Update admitted before the quiesce gate
+// closed reuses the update's admission: a gate close alone (the seal's drain
+// waiting for the update) does not refuse it, and the create commits, a
+// fresh index and a re-create at another value type alike (#1821).
+func TestPebbleStateMachine_IndexCreateCommitsWhenOnlyGateClosesAfterAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts protocol.IndexCreateOptions
+	}{
+		{"fresh", protocol.IndexCreateOptions{}},
+		{"by_team", protocol.IndexCreateOptions{Numeric: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fs := openIndexedSealable(t)
+			create, err := protocol.EncodeIndexCreateOpts(tc.name, "team", tc.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updateAdmittedHook = func() { fs.gate.Close() }
+			defer func() { updateAdmittedHook = nil }()
+			err = s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: create}}, make([]sm.Result, 1))
+			updateAdmittedHook = nil
+			fs.gate.Reopen()
+			if err != nil {
+				t.Fatalf("Update index create admitted before the gate closed = %v; want it committed", err)
+			}
+			if _, ok := s.indexes[tc.name]; !ok {
+				t.Fatalf("create admitted before the gate closed did not install index %q", tc.name)
+			}
+			if tc.name == "by_team" && s.indexValueTypes["by_team"] != index.IndexValueTypeNumeric {
+				t.Errorf("re-create admitted before the gate closed kept the old value type")
+			}
+		})
+	}
+}
+
+// TestPebbleStateMachine_DirectIndexCallRefusedAfterGateClose checks a
+// direct call to a store-created index takes an admission of its own: once
+// the quiesce gate has closed, before the barrier reports sealed, the call
+// is refused with a *SealedError, and it is served again once the gate
+// reopens (#1821).
+func TestPebbleStateMachine_DirectIndexCallRefusedAfterGateClose(t *testing.T) {
+	s, fs := openIndexedSealable(t)
+	idx := s.indexes["by_team"]
+	fs.gate.Close()
+	keys, err := idx.Get([]byte("red"))
+	wantSealedErr(t, "index Get after the gate closed", err)
+	if len(keys) != 0 {
+		t.Errorf("index Get after the gate closed answered %q", keys)
+	}
+	_, err = idx.Scan(nil, nil)
+	wantSealedErr(t, "index Scan after the gate closed", err)
+	wantSealedErr(t, "index Put after the gate closed", idx.Put([]byte("member/2"), []byte("blue")))
+
+	fs.gate.Reopen()
+	if keys, err := idx.Get([]byte("red")); err != nil || len(keys) != 1 {
+		t.Errorf("index Get after the gate reopened = %q, %v; want member/1", keys, err)
+	}
+}
+
+// TestPebbleStateMachine_AdmittedIndexCallCompletesDuringDrain checks a
+// direct index call admitted before the quiesce gate closed holds the
+// store's lease for its whole database access: the seal's drain waits for
+// it, and the call completes with its answer rather than being refused
+// mid-read (#1821).
+func TestPebbleStateMachine_AdmittedIndexCallCompletesDuringDrain(t *testing.T) {
+	s, fs := openIndexedSealable(t)
+	idx := s.indexes["by_team"]
+	drained := make(chan error, 1)
+	waited := false
+	indexAdmittedHook = func() {
+		indexAdmittedHook = nil
+		fs.gate.Close()
+		go func() { drained <- fs.gate.Drain(10 * time.Second) }()
+		select {
+		case err := <-drained:
+			t.Errorf("drain returned %v while an admitted index call was in flight", err)
+		case <-time.After(100 * time.Millisecond):
+			waited = true
+		}
+	}
+	defer func() { indexAdmittedHook = nil }()
+
+	keys, err := idx.Get([]byte("red"))
+	if err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+		t.Fatalf("index Get admitted before the gate closed = %q, %v; want member/1", keys, err)
+	}
+	if !waited {
+		t.Fatalf("the admitted call never ran with the gate closed")
+	}
+	if err := <-drained; err != nil {
+		t.Fatalf("drain after the admitted call finished = %v; want nil", err)
+	}
+	fs.gate.Reopen()
+}
+
+// TestPebbleStateMachine_IndexCreateBackfillRefusedBySeal checks a seal that
+// lands while an index create backfills existing keys fails the create
+// rather than publishing an index missing the entries the seal cut off: no
+// definition is installed, and the create's retry after the barrier unseals
+// builds every entry, so the unique index then refuses a duplicate (#1821).
+func TestPebbleStateMachine_IndexCreateBackfillRefusedBySeal(t *testing.T) {
+	s, fs := openIndexedSealable(t)
+	const members = 5
+	entries := make([]sm.Entry, 0, members)
+	for i := 0; i < members; i++ {
+		put := mustEncode(kv.EncodePut([]byte(fmt.Sprintf("member/%d", i+10)), []byte(fmt.Sprintf(`{"badge":"b%d"}`, i))))
+		entries = append(entries, sm.Entry{Index: uint64(2 + i), Cmd: put})
+	}
+	if err := s.Update(context.Background(), entries, make([]sm.Result, len(entries))); err != nil {
+		t.Fatalf("Update puts: %v", err)
+	}
+	create, err := protocol.EncodeIndexCreateOpts("by_badge", "badge", protocol.IndexCreateOptions{Unique: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inserted := 0
+	backfillEntryHook = func() {
+		if inserted++; inserted == 3 {
+			fs.sealed.Store(true)
+		}
+	}
+	defer func() { backfillEntryHook = nil }()
+	err = s.Update(context.Background(), []sm.Entry{{Index: 10, Cmd: create}}, make([]sm.Result, 1))
+	backfillEntryHook = nil
+	fs.sealed.Store(false)
+	if inserted < 3 {
+		t.Fatalf("the backfill inserted %d entries; the seal never landed during it", inserted)
+	}
+	wantSealedErr(t, "index create sealed mid-backfill", err)
+	if _, ok := s.indexes["by_badge"]; ok {
+		t.Fatalf("index create sealed mid-backfill published by_badge")
+	}
+
+	if err := s.Update(context.Background(), []sm.Entry{{Index: 11, Cmd: create}}, make([]sm.Result, 1)); err != nil {
+		t.Fatalf("index create retried after the unseal: %v", err)
+	}
+	idx, ok := s.indexes["by_badge"]
+	if !ok {
+		t.Fatalf("retried create did not publish by_badge")
+	}
+	all, err := idx.GetAll()
+	if err != nil || len(all) != members {
+		t.Fatalf("by_badge after the retry = %q, %v; want all %d members", all, err, members)
+	}
+	var dup *index.UniqueViolationError
+	if err := idx.Put([]byte("member/99"), []byte("b4")); !errors.As(err, &dup) {
+		t.Fatalf("unique by_badge Put of a duplicate = %v; want *index.UniqueViolationError", err)
 	}
 }

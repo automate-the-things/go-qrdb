@@ -12,9 +12,12 @@ import (
 
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
+	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm/kv"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/statedigest"
@@ -154,6 +157,73 @@ func TestPebbleStore_PrefixAndListQueryRefusedAfterSealGateClose(t *testing.T) {
 			}
 			if !emptyQueryResult(got) {
 				t.Fatalf("Lookup across the seal returned %v with its refusal", got)
+			}
+		})
+	}
+}
+
+// TestPebbleStore_IndexReadsRefusedWhenSealedDuringRead checks a direct
+// Get, Scan and GetAll on a store-created index re-check the seal while
+// they iterate: a barrier that seals during an sstable read the call makes
+// refuses the call with a *SealedError and none of the keys it read
+// (#1821). The index holds its entries in two sstables, and the barrier
+// seals as the call reads the second.
+func TestPebbleStore_IndexReadsRefusedWhenSealedDuringRead(t *testing.T) {
+	cases := []struct {
+		name string
+		call func(index.Index) (int, error)
+	}{
+		{"Get", func(idx index.Index) (int, error) {
+			keys, err := idx.Get([]byte("red"))
+			return len(keys), err
+		}},
+		{"Scan", func(idx index.Index) (int, error) {
+			m, err := idx.Scan(nil, nil)
+			return len(m), err
+		}},
+		{"GetAll", func(idx index.Index) (int, error) {
+			keys, err := idx.GetAll()
+			return len(keys), err
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fs := &sealOnReadFS{FS: vfs.NewMem()}
+			s := NewPebbleStateMachine(&pebble.Options{FS: fs})
+			if _, err := s.Open(context.Background(), "sm", nil); err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer func() { _ = s.Close(context.Background()) }()
+			create, err := protocol.EncodeIndexCreateOpts("by_team", "team", protocol.IndexCreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Update(context.Background(), []sm.Entry{{Index: 1, Cmd: create}}, make([]sm.Result, 1)); err != nil {
+				t.Fatalf("Update index create: %v", err)
+			}
+			idx := s.indexes["by_team"]
+			for half := 0; half < 2; half++ {
+				for i := half * 5; i < half*5+5; i++ {
+					if err := idx.Put([]byte(fmt.Sprintf("member/%02d", i)), []byte("red")); err != nil {
+						t.Fatalf("index Put: %v", err)
+					}
+				}
+				if err := s.Sync(); err != nil {
+					t.Fatalf("Sync: %v", err)
+				}
+			}
+
+			fs.armLastTable(t)
+			got, err := c.call(idx)
+			if !fs.didFire() {
+				t.Fatalf("the read never reached the second sstable, so the barrier did not seal during it (got %d, %v)", got, err)
+			}
+			var sealed *pebbleStorage.SealedError
+			if !errors.As(err, &sealed) {
+				t.Fatalf("index %s across the seal = %d keys, %v; want a *SealedError", c.name, got, err)
+			}
+			if got != 0 {
+				t.Fatalf("index %s across the seal returned %d keys with its refusal", c.name, got)
 			}
 		})
 	}
