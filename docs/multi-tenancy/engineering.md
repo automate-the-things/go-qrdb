@@ -554,8 +554,14 @@ system tenant's namespace, so the reclaim never reaches it.
 in the per-tenant index (`system/__sys:identity_idx/by-tenant/{tenant}/{kind}/{id}`,
 holding the claim's token): it lists that one prefix and, for each entry,
 deletes the claim if the tenant still holds it, guarded on the token it read,
-then the entry, guarded on its token. The cost is one prefix list plus one read
-and up to two guarded deletes per identity of the deleted tenant; no other
+then the entry, guarded on its token. The prefix is enumerated with `List`,
+which returns every key, never with `Scan`, which the state machine backends
+cap at 10,000 entries; each entry's token is read with `Get`, so a read fault
+fails the release instead of skipping the entry. A tenant id that is not a
+valid tenant id (`tenant.ValidateTenantIDShape`, which refuses a `/`) is refused
+by `RemoveTenantClaims`, `Record` and `PrepareClaim` before any key is built,
+so no id can name a prefix inside another tenant's entries. The cost is one
+prefix list plus two reads and up to two guarded deletes per identity of the deleted tenant; no other
 tenant's claims or entries are read, however many the deployment holds. A claim
 another tenant now holds is left alone. The removal is idempotent: a re-issued
 delete lists what is left and finishes it. `Record` writes the claim and the entry
@@ -566,12 +572,17 @@ claim, write no entry. A refused create takes its claim and entry back in one
 guarded batch, on a context its caller cannot cancel, so a stop between two
 deletes cannot leave the entry behind a finished teardown. A store that does
 not report an atomic guarded batch (`kvstore.HasGuardedBatch`) is refused
-for a deletable tenant's claim (`tenant.ErrIdentityStoreNotAtomic`). An index
-needs a resolver that is a `HomeLocator`, since without one it cannot tell a
-tenant homed in the shared store from one routed to a store of its own:
-`NewResolvedIdentityIndex` refuses any other resolver with
-`tenant.ErrIdentityIndexNoHomeLocator`, so the wiring fails at construction
-and no create is refused at run time. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
+for a deletable tenant's claim (`tenant.ErrIdentityStoreNotAtomic`). A claim
+write that returns an error is read back: a claim holding the attempt's token
+committed, and is checked against the tombstone like any other (a live tenant's
+create succeeds, a deleted tenant's claim and entry are taken back); an absent
+claim returns the error; another token's claim is a conflict. Writing a
+deletable tenant's claim needs a resolver that is a `HomeLocator`, since
+without one the index cannot tell a tenant homed in the shared store from one
+routed to a store of its own: `NewResolvedIdentityIndex` builds an index over
+any resolver, which serves lookups, but `Record` and `PrepareClaim` refuse a
+deletable tenant with `tenant.ErrIdentityIndexNoHomeLocator` when the resolver
+is not one. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
 existed have none, so a store must be created at or after this change. A
 failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
