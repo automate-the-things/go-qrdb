@@ -72,6 +72,12 @@ func (h *hardConfinedMVCC) KeepsRevisionHistory() bool {
 	return !ok || r.KeepsRevisionHistory()
 }
 
+// HasLeader forwards to the wrapped servicer; one that cannot report is
+// assumed to have a leader.
+func (h *hardConfinedMVCC) HasLeader() bool {
+	return ReportsLeader(h.mvcc)
+}
+
 // CompactionPolicy forwards to the wrapped servicer: a policy is no
 // storage, so there is nothing of the cluster CA's for this wrapper to
 // confine here.
