@@ -367,8 +367,10 @@ func (e *TenantDeletedAuditPendingError) Is(target error) bool {
 // the tenant's own per-tenant entries: it lists
 // "__sys:identity_idx/by-tenant/{tenant}/" and reads only the claims those
 // entries name, so its cost is the tenant's own identities, not every
-// identity in the deployment. Record writes a claim's entry before the claim,
-// so a claim of the tenant with no entry does not exist.
+// identity in the deployment. Record writes a claim and its entry in one
+// guarded batch, and a refused create takes both back in one, so no claim
+// written on this layout exists without its entry. Claims written before the
+// entry existed have none and are not found (there is no backfill).
 //
 // For each entry, the claim it names is deleted guarded on the token read
 // from it, and only while that token is the tenant's: a claim another tenant

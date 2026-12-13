@@ -562,12 +562,16 @@ delete lists what is left and finishes it. `Record` writes the claim and the ent
 together and reads the tombstone after both, so a create racing the teardown is
 either refused (and removes its own claim and entry) or listed by it. The
 system tenant, which is never deleted, and an isolated tenant, which takes no
-claim, write no entry. An index built over a resolver that is not a
-`HomeLocator` cannot tell a tenant homed in the shared store from one routed
-to a store of its own, so it FAILS CLOSED: `Record` and `PrepareClaim` refuse
-every tenant but the system tenant with
-`tenant.ErrIdentityIndexNoHomeLocator` rather than write a claim the teardown
-could not find. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
+claim, write no entry. A refused create takes its claim and entry back in one
+guarded batch, on a context its caller cannot cancel, so a stop between two
+deletes cannot leave the entry behind a finished teardown. A store that does
+not report an atomic guarded batch (`kvstore.HasGuardedBatch`) is refused
+for a deletable tenant's claim (`tenant.ErrIdentityStoreNotAtomic`). An index
+needs a resolver that is a `HomeLocator`, since without one it cannot tell a
+tenant homed in the shared store from one routed to a store of its own:
+`NewResolvedIdentityIndex` refuses any other resolver with
+`tenant.ErrIdentityIndexNoHomeLocator`, so the wiring fails at construction
+and no create is refused at run time. `NewStoreResolver` is a `HomeLocator`. There is no backfill: claims written before the entry
 existed have none, so a store must be created at or after this change. A
 failed release is a `*TeardownError` wrapping
 `*tenant.IdentityReleaseError`, and the `tenant_deleted` audit record is written
@@ -604,10 +608,15 @@ not receive the event. The auditor delivers before it marks, so a crash
 between the two re-delivers nothing to a trail the ledger marks delivered and
 loses no event.
 
-A tenant deleted before identity release existed left its identity-index
-claims behind. Issuing its delete again resumes the teardown, which releases
-those claims; its tombstone carries no deletion record, so no
-`tenant_deleted` is recorded for it.
+An interrupted deletion on this layout is finished by issuing it again: every
+claim the tenant holds has its per-tenant entry, so the re-issued teardown
+lists the entries left and removes them. Claims written before the per-tenant
+entry existed are another matter. There is no backfill, so such a claim has no
+entry and no teardown finds it: a tenant deleted before identity release
+existed, or whose claims predate the entry, keeps those claims, and issuing its
+delete again does not release them. A store must therefore be created at or
+after this change. A tombstone that carries no deletion record records no
+`tenant_deleted` when its delete is issued again.
 
 ### Persist the retirement before anything irreversible
 
