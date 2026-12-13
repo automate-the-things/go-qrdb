@@ -81,15 +81,20 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiRootSegments are the first path segments the REST server routes, every
-// one of them conditionally registered somewhere, plus /api and /debug. A
+// one of them conditionally registered somewhere, plus /api and /debug. It
+// holds every prefix of the frontend's cmd/qrdb/frontend/api-routes.ts
+// (TestAPIRootSegments_CoverFrontendAPIPrefixes reads that file), so a path
+// the UI sends to the server is never answered with the SPA page. A
 // request under one of them is never answered by the SPA: the web UI routes
 // with the URL hash, so it owns no path under these roots.
 var apiRootSegments = map[string]struct{}{
-	"admin": {}, "api": {}, "batch": {}, "capabilities": {}, "certs": {},
-	"debug": {}, "drain": {}, "groups": {}, "grpc-web": {}, "index": {},
-	"invitations": {}, "kv": {}, "lease": {}, "lock": {}, "mcp": {}, "membership": {}, "metrics": {},
-	"peers": {}, "permissions": {}, "roles": {}, "snapshot": {}, "sql": {},
-	"status": {}, "ts": {}, "tx": {}, "users": {}, "vector": {}, "vlog": {},
+	"admin": {}, "api": {}, "audit": {}, "authfactor": {}, "backup": {}, "barrier": {},
+	"batch": {}, "capabilities": {}, "ceremony": {}, "certs": {}, "cluster": {},
+	"collection": {}, "databases": {}, "debug": {}, "drain": {}, "groups": {},
+	"grpc-web": {}, "index": {}, "invitations": {}, "kv": {}, "lease": {}, "lock": {},
+	"mcp": {}, "membership": {}, "metrics": {}, "peers": {}, "permissions": {},
+	"rebalance": {}, "roles": {}, "seal": {}, "snapshot": {}, "sql": {}, "status": {},
+	"tenants": {}, "ts": {}, "tx": {}, "users": {}, "vector": {}, "vlog": {},
 	"watch": {},
 }
 

@@ -8,6 +8,7 @@ import { test } from "@playwright/test";
 import assert from "node:assert/strict";
 import {
   AUDIT_SHEET_PREFIX,
+  AuditRowKeyer,
   auditRows,
   clientIpOf,
   eventKey,
@@ -148,4 +149,33 @@ test("only the latest query's response applies; an older one answering late is d
   const more = ++latest;
   assert.equal(isCurrentRequest(clear, latest), false);
   assert.equal(isCurrentRequest(more, latest), true);
+});
+
+test("appending a cursor page keys only its events and keeps the rows already built", () => {
+  const denied: WireAuditEvent = { ...base, outcome: "denied:policy" };
+  const ops: WireAuditEvent = { ...base, actor: "ops" };
+  const keyer = new AuditRowKeyer();
+  const first = keyer.reset([base, denied]);
+  const appended = keyer.append([base, ops]);
+
+  // The rows of the earlier page are the very same objects: nothing was re-keyed.
+  assert.notEqual(appended, first, "each call returns a new array");
+  assert.equal(appended.length, 4);
+  assert.equal(appended[0], first[0]);
+  assert.equal(appended[1], first[1]);
+  // The keys equal keying the whole list at once, the occurrence count carried
+  // across the page boundary (base repeats on the second page: ~2).
+  assert.deepEqual(
+    appended.map((r) => r.key),
+    auditRows([base, denied, base, ops]).map((r) => r.key),
+  );
+  assert.equal(appended[2]?.key, `${eventKey(base)}~2`);
+});
+
+test("a query's response resets the keyed rows and the occurrence counts", () => {
+  const keyer = new AuditRowKeyer();
+  keyer.reset([base, base]);
+  const replaced = keyer.reset([base]);
+  assert.equal(replaced.length, 1);
+  assert.equal(replaced[0]?.key, eventKey(base), "no occurrence suffix carried over from the replaced list");
 });

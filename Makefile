@@ -293,7 +293,7 @@ include test/integration/features.mk
 all: build test lint
 
 .PHONY: build
-build: build-server-webui build-client
+build: _build-server-webui-shared build-client
 
 # Headless build: qrdbd and the qrdb CLI with every feature tag of the build but no UI tag; no frontend, no
 # desktop client.
@@ -314,19 +314,37 @@ build-server-headless:
 build-cli:
 	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(CLIENT_BINARY) ./cmd/qrdb
 
-# Build server with embedded web UI. _stage-webui waits for the frontend build (safe under make -j).
-.PHONY: build-server-webui
-build-server-webui: _stage-webui
-	$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
-
-# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed, once build-frontend-devcontainer has finished.
-.PHONY: _stage-webui
-_stage-webui: build-frontend-devcontainer
+# build-qrdbd-webui compiles qrdbd around the bundle staged in cmd/qrdbd/webui_dist; stage-webui stages it.
+build-qrdbd-webui = $(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
+define stage-webui
 	@rm -rf cmd/qrdbd/webui_dist
 	@cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist
+endef
+
+# Build server with embedded web UI from a host frontend build (Go and Node, no Docker): the standalone target,
+# runnable in the devcontainer. _stage-webui waits for the frontend build (safe under make -j).
+.PHONY: build-server-webui
+build-server-webui: _stage-webui
+	$(build-qrdbd-webui)
+
+# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed, once build-frontend has finished.
+.PHONY: _stage-webui
+_stage-webui: build-frontend
+	$(stage-webui)
+
+# _build-server-webui-shared is make build's qrdbd: it embeds the bundle build-frontend-devcontainer built, the
+# same one build-client embeds, so make build builds the frontend once and needs no host Node toolchain.
+.PHONY: _build-server-webui-shared
+_build-server-webui-shared: _stage-webui-shared
+	$(build-qrdbd-webui)
+
+# Copy the devcontainer-built frontend dist into cmd/qrdbd/webui_dist/, once build-frontend-devcontainer has finished.
+.PHONY: _stage-webui-shared
+_stage-webui-shared: build-frontend-devcontainer
+	$(stage-webui)
 
 # build-frontend-devcontainer builds the frontend bundle in the devcontainer's client-build service, so the
-# host needs no Node toolchain. It is the one frontend build of `make build`: build-client and _stage-webui
+# host needs no Node toolchain. It is the one frontend build of `make build`: build-client and _stage-webui-shared
 # both wait for it, so `make -j build` builds the bundle once and nothing reads it early.
 .PHONY: build-frontend-devcontainer
 build-frontend-devcontainer:

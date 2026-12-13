@@ -17,7 +17,7 @@
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
   import { closeSheet, closeSheetReplace, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText } from "../cluster/cluster-form.ts";
-  import { auditRows, clientIpOf, isCurrentRequest, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
+  import { AuditRowKeyer, clientIpOf, isCurrentRequest, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
   import type { AuditRow as Row, WireAuditEvent } from "./audit-rows.ts";
 
   let { client }: { client: Client } = $props();
@@ -51,7 +51,7 @@
   let sheet = $derived(routerStore.sheet ?? "");
 
   /**
-   * The keyed rows of events, computed once per response (setEvents): the
+   * The keyed rows of events, computed once per event (setEvents, appendEvents): the
    * table and the sheet share them, so no event is fingerprinted twice.
    */
   let rows = $state.raw<Row[]>([]);
@@ -118,10 +118,19 @@
    */
   let requestGen = 0;
 
-  /** Replaces the loaded events and their keyed rows in one step. */
+  /** Keys the rows: a cursor page's events only, never the ones already loaded. */
+  const keyer = new AuditRowKeyer();
+
+  /** Replaces the loaded events and their keyed rows in one step (a query's response). */
   function setEvents(next: WireAuditEvent[]): void {
     events = next;
-    rows = auditRows(next);
+    rows = keyer.reset(next);
+  }
+
+  /** Appends a cursor page's events and their keyed rows, keying only the page. */
+  function appendEvents(page: readonly WireAuditEvent[]): void {
+    events = [...events, ...page];
+    rows = keyer.append(page);
   }
 
   async function fetchEvents(): Promise<void> {
@@ -159,7 +168,7 @@
       // A cursor page's total counts the events from the cursor onward
       // (-1 means the server does not know it).
       total = page.total >= 0 ? events.length + page.total : page.total;
-      setEvents([...events, ...page.events]);
+      appendEvents(page.events);
       nextCursor = page.next ?? "";
       okRows = rows;
     } catch (err: unknown) {

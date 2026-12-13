@@ -93,15 +93,40 @@ export function eventKey(e: WireAuditEvent): string {
 
 export type AuditRow = WireAuditEvent & { readonly key: string };
 
+/**
+ * Keyed rows built a page at a time. A query's response starts the list over
+ * (reset); a cursor page is appended (append), which fingerprints only the
+ * page's own events and carries the occurrence counts over, so loading page
+ * n costs that page alone, not every event loaded before it. Each call
+ * returns a new array (for $state.raw); rows already built are reused as is.
+ */
+export class AuditRowKeyer {
+  #seen = new Map<string, number>();
+  #rows: AuditRow[] = [];
+
+  /** Forgets every row and occurrence count, then keys events as the whole list. */
+  reset(events: readonly WireAuditEvent[]): AuditRow[] {
+    this.#seen = new Map();
+    this.#rows = [];
+    return this.append(events);
+  }
+
+  /** Keys events as the next rows of the list; a repeat of an earlier row gets its occurrence number. */
+  append(events: readonly WireAuditEvent[]): AuditRow[] {
+    const added = events.map((e) => {
+      const base = eventKey(e);
+      const n = (this.#seen.get(base) ?? 0) + 1;
+      this.#seen.set(base, n);
+      return { ...e, key: n === 1 ? base : `${base}~${n}` };
+    });
+    this.#rows = [...this.#rows, ...added];
+    return this.#rows;
+  }
+}
+
 /** The events with their keys; a repeat of an identical event gets its occurrence number (~2, ~3, ...). */
 export function auditRows(events: readonly WireAuditEvent[]): AuditRow[] {
-  const seen = new Map<string, number>();
-  return events.map((e) => {
-    const base = eventKey(e);
-    const n = (seen.get(base) ?? 0) + 1;
-    seen.set(base, n);
-    return { ...e, key: n === 1 ? base : `${base}~${n}` };
-  });
+  return new AuditRowKeyer().reset(events);
 }
 
 /** The row an audit sheet id names, or null when it names none of them. */
