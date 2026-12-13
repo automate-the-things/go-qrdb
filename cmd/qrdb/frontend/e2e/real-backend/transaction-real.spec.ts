@@ -142,24 +142,34 @@ test.describe("Transaction (real backend — bug #8)", () => {
   );
 
   test(
-    "a get op in a branch is refused (400) and the key is untouched",
-    async ({ request, daemon }) => {
-      // A transaction branch only writes: get and range ops are refused before
-      // anything is proposed, rather than defaulting to a write that would
-      // overwrite the key (docs/transactions/api.md).
-      const api = new ApiClient(request, daemon.adminUrl);
+    "a get op in a branch reads the key on an MVCC daemon and leaves it untouched",
+    async ({ request, mvccDaemon }) => {
+      // docs/transactions/api.md: `get` is a branch op that reads `key` inside
+      // the transaction and needs raft.sm_type: mvcc. It is answered as a
+      // read, never defaulted to a write that would overwrite the key.
+      const api = new ApiClient(request, mvccDaemon.adminUrl);
       const k = key("get-op");
 
       await api.putText(`/kv/${encodeURIComponent(k)}`, "get-me");
 
-      const resp = await request.post(`${daemon.adminUrl}/tx`, {
+      const resp = await request.post(`${mvccDaemon.adminUrl}/tx`, {
         data: { compares: [], success_ops: [{ type: "get", key: k }], failure_ops: [] },
         headers: { "Content-Type": "application/json" },
       });
-      expect(resp.status()).toBe(400);
-      expect(await resp.text()).toContain("transaction branches support only Put and Delete");
+      expect(resp.status()).toBe(200);
+      const tx = (await resp.json()) as {
+        succeeded: boolean;
+        responses: { count?: number; kvs?: { key: string; value: string }[] }[];
+      };
+      expect(tx.succeeded).toBe(true);
+      expect(tx.responses).toHaveLength(1);
+      expect(tx.responses[0].count).toBe(1);
+      // REST carries a read's key and value as base64 (JSON []byte).
+      const kv = tx.responses[0].kvs?.[0];
+      expect(Buffer.from(kv?.key ?? "", "base64").toString()).toBe(k);
+      expect(Buffer.from(kv?.value ?? "", "base64").toString()).toBe("get-me");
 
-      const after = await request.get(`${daemon.adminUrl}/kv/${encodeURIComponent(k)}`);
+      const after = await request.get(`${mvccDaemon.adminUrl}/kv/${encodeURIComponent(k)}`);
       expect(await after.text()).toBe("get-me");
 
       // Cleanup

@@ -102,7 +102,9 @@ Response — `TransactionResponse`:
 
 `responses` holds one entry per op of the branch that ran, in order. A write's
 entry carries no `kvs`; a read's carries the keys it found, with their MVCC
-metadata, and `count`. An absent key answers `count: 0`.
+metadata, and `count`. An absent key answers `count: 0`. On REST `/tx` a
+read's `key` and `value` are base64 (RFC 4648), as JSON carries `[]byte`; the
+example above shows them decoded.
 
 `POST /batch` — `{"ops": [Op, ...]}`, response
 `{"revision": 4712, "responses": [OpResponse, ...]}`. `revision` is the single

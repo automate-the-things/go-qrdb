@@ -98,15 +98,16 @@ test.describe("Index query (real backend — bug #10)", () => {
   );
 
   test(
-    "GET /index/query on missing index returns 500 (server documents non-existence as error)",
+    "GET /index/query on missing index returns 404, never a silent full scan",
     async ({ request, daemon }) => {
-      // The server returns HTTP 500 for a missing index query, not 404.
-      // This spec documents and asserts that contract so a future change to
-      // return 404 instead will be caught by this test.
+      // docs/secondary-indexes/api.md "Status and error mapping": an unknown
+      // or dropped index on query is 404 (service.IndexNotFoundError), never
+      // a silent full scan and never a 500.
+      const indexName = `no-such-index-${Date.now()}`;
       const resp = await request.get(
-        `${daemon.adminUrl}/index/query?index_name=no-such-index-${Date.now()}&value=x`,
+        `${daemon.adminUrl}/index/query?index_name=${indexName}&value=x`,
       );
-      expect(resp.status()).toBe(500);
+      expect(resp.status()).toBe(404);
     },
   );
 
