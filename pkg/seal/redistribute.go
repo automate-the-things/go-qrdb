@@ -82,6 +82,16 @@ func (b *StorageBarrier) redistributeTo(ctx context.Context, target *StorageBarr
 		return nil, err
 	}
 	defer release()
+	return b.redistributeToLocked(ctx, target, domain, rootKey, threshold, policy, remove, expectTotal)
+}
+
+// redistributeToLocked is redistributeTo for a caller that already holds
+// domain's redistribution slot (lockRedistribution), so the caller can read
+// the key it wraps and write the blob as one operation.
+func (b *StorageBarrier) redistributeToLocked(ctx context.Context, target *StorageBarrier, domain QuorumDomain, rootKey *secure.Buffer, threshold int, policy FactorPolicy, remove []string, expectTotal int) (*ShamirInitParams, error) {
+	if b.distributor == nil {
+		return nil, ErrCeremonyDistributorNotConfigured
+	}
 	if !policy.Valid() {
 		return nil, &InvalidRosterError{Reason: "unknown factor policy " + string(policy)}
 	}
