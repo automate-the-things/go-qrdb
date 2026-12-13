@@ -56,7 +56,7 @@ func TestSharedStorePart_RevertRestoresLeaseTableAndFloors(t *testing.T) {
 	if _, err := srcKV.PutWithLease(ctx, key, []byte("v"), l.ID); err != nil {
 		t.Fatalf("PutWithLease: %v", err)
 	}
-	data, err := sharedStorePart{store: src, tenantID: "t1", watermark: systemWatermark(nil)}.ExportSnapshot(ctx)
+	data, err := sharedStorePart{store: src, tenantID: "t1", watermark: systemWatermark(nil, nil)}.ExportSnapshot(ctx)
 	if err != nil {
 		t.Fatalf("ExportSnapshot: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestSharedStorePart_RevertRestoresLeaseTableAndFloors(t *testing.T) {
 	before := nodeRecords(t, dst)
 
 	written := new([][]byte)
-	part := sharedStorePart{store: dst, tenantID: "t1", watermark: systemWatermark(nil), written: written}
+	part := sharedStorePart{store: dst, tenantID: "t1", watermark: systemWatermark(nil, nil), written: written}
 	if err := part.ImportSnapshot(ctx, data); err != nil {
 		t.Fatalf("ImportSnapshot: %v", err)
 	}

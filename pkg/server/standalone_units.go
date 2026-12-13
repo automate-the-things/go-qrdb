@@ -17,6 +17,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/store"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
@@ -751,7 +752,7 @@ func DatabaseSelectionPrefixes(ns string) [][]byte {
 // the MVCC engine's, and a fencer that runs that engine (LocalBackend)
 // reloads its counter after an import. A boot restore attaches no fencer:
 // the engine is built after the import and reads the counter then.
-func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
+func systemWatermark(fencer BackupFencer, stg storage.Storage) *service.StandaloneStoreWatermark {
 	w := &service.StandaloneStoreWatermark{
 		Of:         mvcc.StoredRevision,
 		Stage:      mvcc.StageRevisionWatermark,
@@ -761,7 +762,7 @@ func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
 	rev, hasRev := fencer.(interface{ ReloadRevision() error })
 	idx, hasIdx := fencer.(interface{ ReloadIndexes() error })
 	les, hasLes := fencer.(interface{ ReloadLeases() error })
-	if !hasRev && !hasIdx && !hasLes {
+	if !hasRev && !hasIdx && !hasLes && stg == nil {
 		return w
 	}
 	// All run while the restore still holds the write fence: the counter
@@ -770,6 +771,14 @@ func systemWatermark(fencer BackupFencer) *service.StandaloneStoreWatermark {
 	// then the lessor, so a restored key's lease is held (and expires it)
 	// before any write the fence held back touches the key.
 	w.Reload = func() error {
+		// No unit carries the global time-series tag index (its keys hold
+		// tag values with no tenant prefix, StandaloneUnits.Sources), so
+		// it is rebuilt from the points the import brought back.
+		if stg != nil {
+			if err := timeseries.RebuildTagIndex(stg); err != nil {
+				return err
+			}
+		}
 		if hasRev {
 			if err := rev.ReloadRevision(); err != nil {
 				return err
@@ -881,11 +890,15 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 			// the time-series and secondary-index records written beside
 			// the engine carry it as is.
 			StoreKey: mvcc.StoredSelectionKey,
-			Exclude:  tenantPrefixes,
+			// The time-series tag index is global: a strict tenant's points
+			// write their tag values under it with no tenant prefix, so the
+			// operator-keyed system unit never carries it, and a restore
+			// rebuilds it from the points it imports (systemWatermark).
+			Exclude: append(append([][]byte(nil), tenantPrefixes...), []byte(timeseries.KeyPrefixTagIndex)),
 			// A database restore imports records beneath the running
 			// engine: the import's counter covers them, and the engine
 			// (when one runs over the store) takes it up.
-			Watermark: systemWatermark(fencer),
+			Watermark: systemWatermark(fencer, system),
 			// The system store holds the node engine's lease table: a
 			// database selection carries its keys' leases.
 			LeaseTable: true,
@@ -919,7 +932,7 @@ func (u *StandaloneUnits) Sources(ctx context.Context, create []service.BackupUn
 	}
 	if system != nil {
 		hooks.SharedStore = system
-		hooks.SharedWatermark = systemWatermark(fencer)
+		hooks.SharedWatermark = systemWatermark(fencer, system)
 	}
 	register := hooks.Create
 	hooks.Create = func(ctx context.Context, u service.BackupUnit) error {
