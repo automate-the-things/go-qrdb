@@ -68,7 +68,12 @@ func (s Secret) GoString() string { return secretRedacted }
 
 // Format writes the redaction marker for every verb, ignoring flags, width
 // and precision, so %s, %q, %x, %d and the rest never print the PIN or its
-// length. A nil and an empty Secret print the same marker.
+// length. A nil and an empty Secret print the same marker. %T and %p are
+// fmt's own output, which no method replaces: the type name and the address
+// of the backing array, never the bytes. fmt calls no method of an
+// unexported struct field, so a type that holds a Secret in an unexported
+// field prints its raw bytes unless it has its own redacting Format or
+// String; every such type defines one.
 func (s Secret) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, secretRedacted)
 }

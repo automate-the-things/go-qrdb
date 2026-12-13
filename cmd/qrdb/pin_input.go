@@ -214,6 +214,27 @@ func nonEmptyPIN(pin transport.Secret, p *pinInput, source string) (transport.Se
 // past the newline is consumed. A trailing "\r" is stripped. It returns
 // a PINInputError wrapping ctx.Err() as soon as ctx is done (SIGINT or
 // SIGTERM through the command context), with any partial PIN wiped.
+// pinReadResult carries readPINLine's reader result across its channel.
+// fmt never calls a method of an unexported field, so the Secret's own
+// redaction does not apply to pin when the struct is printed: the struct
+// redacts it itself, under every verb.
+type pinReadResult struct {
+	pin transport.Secret
+	err error
+}
+
+// String prints the result with the PIN redacted.
+func (r pinReadResult) String() string {
+	return fmt.Sprintf("{pin:%v err:%v}", r.pin, r.err)
+}
+
+// Format writes String for every verb, so %v, %+v, %#v, %s, %x and the
+// rest never print the PIN's bytes.
+func (r pinReadResult) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, r.String())
+}
+
+
 func readPINLine(ctx context.Context, r io.Reader, p *pinInput) (transport.Secret, error) {
 	canceled := func(err error) error {
 		return &PINInputError{Which: p.label, Source: "stdin", Reason: "canceled", Err: err}
@@ -221,14 +242,10 @@ func readPINLine(ctx context.Context, r io.Reader, p *pinInput) (transport.Secre
 	if err := ctx.Err(); err != nil {
 		return nil, canceled(err)
 	}
-	type result struct {
-		pin transport.Secret
-		err error
-	}
-	ch := make(chan result, 1)
+	ch := make(chan pinReadResult, 1)
 	go func() {
 		pin, err := readPINLineUntil(ctx, r, p)
-		ch <- result{pin, err}
+		ch <- pinReadResult{pin, err}
 	}()
 	select {
 	case res := <-ch:
