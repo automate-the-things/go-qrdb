@@ -1318,7 +1318,8 @@ func (e *SealDisabledError) Error() string {
 // node's barrier): a tenant credential store is kept only under a tenant's
 // own barrier. It is a state of the tenant, not a missing node capability,
 // so it classifies FailedPrecondition (REST 409), not Unimplemented
-// (go-qrdb#2081). It matches credentials.ErrNoTenantBarrier.
+// (go-qrdb#2081). It matches credentials.ErrNoTenantBarrier and
+// ErrNotStored.
 type NoTenantCredentialStoreError struct {
 	TenantID string
 }
@@ -1332,6 +1333,11 @@ func (e *NoTenantCredentialStoreError) Error() string {
 func (e *NoTenantCredentialStoreError) Unwrap() error {
 	return credentials.ErrNoTenantBarrier
 }
+
+// Is reports the ErrNotStored marker: the operation was refused before
+// anything was written. credentials.ErrNoTenantBarrier still matches
+// through Unwrap.
+func (e *NoTenantCredentialStoreError) Is(target error) bool { return target == ErrNotStored }
 
 // InvalidRaftTopologyError is returned when a raft-backed database's
 // requested Raft cluster-mode topology is internally incoherent (e.g.

@@ -454,10 +454,12 @@ func (s *CredentialService) CredentialRotateDue(ctx context.Context, now time.Ti
 		c, err := s.boundedStore(tctx)
 		var sealed *BarrierSealedError
 		var unbound *CapabilityUnsupportedError
-		if errors.As(err, &sealed) || errors.As(err, &unbound) {
+		if errors.As(err, &sealed) || errors.As(err, &unbound) || errors.Is(err, credentials.ErrNoTenantBarrier) {
 			// A sealed barrier's store cannot be read until it is
 			// unsealed, and its policies fall due at the first check
-			// after that; a tenant removed since the listing has none.
+			// after that; a tenant removed since the listing has none,
+			// and neither has a tenant with no dedicated barrier, which
+			// keeps no credential store at all (go-qrdb#2081).
 			continue
 		}
 		if err == nil {
