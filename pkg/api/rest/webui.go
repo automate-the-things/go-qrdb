@@ -43,17 +43,9 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path = "index.html"
 	}
 
-	// Never intercept API paths — let them return proper 404s.
-	if strings.HasPrefix(path, "v1/") ||
-		strings.HasPrefix(path, "kv/") ||
-		strings.HasPrefix(path, "ts/") ||
-		strings.HasPrefix(path, "users/") ||
-		strings.HasPrefix(path, "roles/") ||
-		strings.HasPrefix(path, "health") ||
-		strings.HasPrefix(path, "status") ||
-		strings.HasPrefix(path, "peers") ||
-		strings.HasPrefix(path, "metrics") ||
-		strings.HasPrefix(path, "capabilities") {
+	// Never intercept API paths: an API route that is not registered (its
+	// feature off, or a typo) gets a 404, never the SPA page with a 200.
+	if isAPIPath(path) {
 		http.NotFound(w, r)
 		return
 	}
@@ -78,4 +70,44 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// SPA fallback: serve index.html for client-side routing.
 	r.URL.Path = "/"
 	h.fileServer.ServeHTTP(w, r)
+}
+
+// apiRootSegments are the first path segments the REST server routes, every
+// one of them conditionally registered somewhere, plus /api and /debug. A
+// request under one of them is never answered by the SPA: the web UI routes
+// with the URL hash, so it owns no path under these roots.
+var apiRootSegments = map[string]struct{}{
+	"admin": {}, "api": {}, "batch": {}, "capabilities": {}, "certs": {},
+	"debug": {}, "drain": {}, "groups": {}, "index": {}, "kv": {},
+	"lease": {}, "lock": {}, "mcp": {}, "membership": {}, "metrics": {},
+	"peers": {}, "permissions": {}, "roles": {}, "snapshot": {}, "sql": {},
+	"status": {}, "ts": {}, "tx": {}, "users": {}, "vector": {}, "vlog": {},
+	"watch": {},
+}
+
+// isAPIPath reports whether path (without its leading slash) lies under an
+// API root: a segment of apiRootSegments, a versioned root such as v1, or a
+// health endpoint (health, healthz, ...).
+func isAPIPath(path string) bool {
+	seg, _, _ := strings.Cut(path, "/")
+	if _, ok := apiRootSegments[seg]; ok {
+		return true
+	}
+	if strings.HasPrefix(seg, "health") {
+		return true
+	}
+	return isVersionSegment(seg)
+}
+
+// isVersionSegment reports whether seg is "v" followed by one or more digits.
+func isVersionSegment(seg string) bool {
+	if len(seg) < 2 || seg[0] != 'v' {
+		return false
+	}
+	for _, c := range seg[1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

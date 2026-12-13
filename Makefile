@@ -165,9 +165,6 @@ endif
 ifeq ($(WITH_QRDB_EMBEDDED),1)
   BUILD_TAGS += qrdb_embedded
 endif
-ifeq ($(WITH_QRDBD_WEBUI),1)
-  BUILD_TAGS += qrdbd_webui
-endif
 # Object-storage (go-objstore) cloud backends.
 ifeq ($(WITH_AWS_S3),1)
   BUILD_TAGS += awss3
@@ -192,6 +189,11 @@ endif
 ifeq ($(WITH_QRDB_FTS),1)
   BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAGS)) qrdb_fts)
 endif
+ifeq ($(WITH_QRDBD_WEBUI),1)
+  BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAGS)) qrdbd_webui)
+endif
+# WEBUI_BUILD_TAGS are qrdbd's tags in `make build`: the tag set above, GO_BUILD_TAGS included, plus qrdbd_webui.
+WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAGS)) qrdbd_webui)
 DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)
 # The desktop e2e tier's `wails dev` tags: the desktop build without
 # `production` (wails dev adds its own `dev` tag) and always with the embedded
@@ -279,33 +281,39 @@ all: build test lint
 .PHONY: build
 build: build-server-webui build-client
 
-# Headless build: qrdbd without the embedded web UI and no frontend build.
+# Headless build: qrdbd without the embedded web UI and the headless qrdb CLI; no frontend, no desktop client.
 .PHONY: build-headless
-build-headless: build-server build-client
+build-headless: build-server build-cli-headless
 
 .PHONY: build-server
 build-server:
 	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
-# Build server with embedded web UI. Requires frontend to be built first.
+# Build server with embedded web UI. _stage-webui waits for the frontend build (safe under make -j).
 .PHONY: build-server-webui
-build-server-webui: build-frontend _stage-webui
-	WITH_QRDBD_WEBUI=1 $(MAKE) build-server
+build-server-webui: _stage-webui
+	$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
-# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed.
+# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed, once build-frontend has finished.
 .PHONY: _stage-webui
-_stage-webui:
+_stage-webui: build-frontend
 	@rm -rf cmd/qrdbd/webui_dist
 	@cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist
 
+# build-client embeds the frontend bundle, so the frontend build finishes before the devcontainer reads it.
 .PHONY: build-client
-build-client:
+build-client: build-frontend
 	@echo "==> Building client binary in devcontainer..."
 	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) run --rm --build client-build
+	docker compose -f $(COMPOSE_FILE) run --rm --build client-build make _build-client-binary
 
 .PHONY: _build-client
 _build-client: build-frontend
+	$(MAKE) --no-print-directory _build-client-binary
+
+# _build-client-binary compiles the desktop client around the frontend bundle build-frontend left in frontend/dist.
+.PHONY: _build-client-binary
+_build-client-binary:
 	CGO_ENABLED=1 $(GOBUILD) $(DESKTOP_TAG_FLAG) -o bin/$(CLIENT_BINARY) ./cmd/qrdb
 
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
@@ -1948,7 +1956,7 @@ LINT_GATES_buildgates := check-action-pins
 LINT_GATES_analyzer   := test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
-	test-cluster-cpus test-ci-image test-in-toolchain-image \
+	test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
@@ -2094,7 +2102,7 @@ test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 # Tests that the default build embeds the web UI and the headless targets stay headless.
 .PHONY: test-build-webui
 test-build-webui: ## Test that make build embeds the web UI in qrdbd
-	@./scripts/build-webui_test.sh
+	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" ./scripts/build-webui_test.sh
 
 # Tests for scripts/ci-image.sh against a stub docker.
 .PHONY: test-ci-image

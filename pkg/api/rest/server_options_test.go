@@ -152,6 +152,35 @@ func TestSPAHandler_APIPathReturns404(t *testing.T) {
 	}
 }
 
+// TestSPAHandler_APIRootsNeverFallBack: a path under any API root the REST
+// server routes (registered or not on this node) is a 404, never index.html
+// with a 200; client-side paths outside them still fall back.
+func TestSPAHandler_APIRootsNeverFallBack(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte("<html/>")},
+	}
+	handler := NewSPAHandler(fsys)
+	serve := func(path string) int {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code
+	}
+	for _, path := range []string{
+		"/sql", "/sql/query", "/api", "/api/unknown", "/admin/topology",
+		"/v2/anything", "/healthz", "/tx", "/vector/search", "/watch/x",
+		"/lease/1", "/membership",
+	} {
+		if code := serve(path); code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404 (not the SPA page)", path, code)
+		}
+	}
+	for _, path := range []string{"/", "/dashboard", "/sqlite-notes", "/version", "/v1x"} {
+		if code := serve(path); code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200 (the SPA page)", path, code)
+		}
+	}
+}
+
 func TestSPAHandler_StaticAssetNotFound(t *testing.T) {
 	fsys := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html/>")},

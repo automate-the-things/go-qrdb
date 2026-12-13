@@ -36,3 +36,18 @@ func TestWebUIHandler_ServesEmbeddedIndex(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "<html")
 }
+
+// TestWebUIHandler_APIPathsAreNotTheSPA: the embedded handler is the REST
+// server's fallback for unmatched routes, so an API path (an unregistered
+// /sql, an unknown /api/... path) must get a 404, never index.html with 200.
+func TestWebUIHandler_APIPathsAreNotTheSPA(t *testing.T) {
+	h := webUIHandler()
+	require.NotNil(t, h)
+
+	for _, path := range []string{"/sql", "/sql/query", "/api/unknown", "/v1/nope"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		assert.Equal(t, http.StatusNotFound, rec.Code, "GET %s", path)
+		assert.NotContains(t, rec.Body.String(), "<html", "GET %s served the SPA page", path)
+	}
+}
