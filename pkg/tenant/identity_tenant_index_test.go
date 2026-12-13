@@ -137,11 +137,16 @@ func (f *tenantIndexFixture) entry(t *testing.T, ctx context.Context, tenantID s
 	return string(v)
 }
 
-// identityKeys snapshots every claim and entry in the index.
+// identityKeys snapshots every claim and entry in the index. The teardown
+// fences are left out: every RemoveTenantClaims moves its tenant's fence by
+// design (go-qrdb#1786).
 func (f *tenantIndexFixture) identityKeys(t *testing.T, ctx context.Context) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	if err := f.store.Scan(ctx, kvstore.ReservedPrefixSystem+"identity_idx/", func(k string, v []byte) error {
+		if strings.HasPrefix(k, identityFenceKeyPrefix) {
+			return nil
+		}
 		out[k] = string(v)
 		return nil
 	}); err != nil {

@@ -82,12 +82,14 @@ func assertNoClaimOrEntry(t *testing.T, ctx context.Context, index *kvIdentityIn
 	if err != nil {
 		t.Fatalf("index store: %v", err)
 	}
-	entry, err := store.Get(ctx, identityTenantEntryKey(tenantID, kind, id))
+	// Exists, not an empty Get: a delete a store turned into an empty put
+	// would pass a Get check while the key still lists.
+	present, err := store.Exists(ctx, identityTenantEntryKey(tenantID, kind, id))
 	if err != nil {
-		t.Fatalf("Get entry: %v", err)
+		t.Fatalf("Exists entry: %v", err)
 	}
-	if len(entry) != 0 {
-		t.Fatalf("the per-tenant entry of a refused claim survived: %q", entry)
+	if present {
+		t.Fatalf("the per-tenant entry of a refused claim survived")
 	}
 }
 
@@ -341,4 +343,133 @@ func TestRecord_AmbiguousCommitIsReadBack(t *testing.T) {
 		}
 		assertNoClaimOrEntry(t, ctx, kv, IdentityUser, "u-1", "acme")
 	})
+}
+
+
+// A Record that read the tenant's teardown fence, then paused while a whole
+// teardown ran (tombstone, fence, entry sweep), cannot commit its batch: the
+// fence moved, so the batch is refused before anything is written, and the
+// retry finds the tombstone. Without the fence the batch committed after the
+// sweep, and a writer that stopped before its liveness check left the claim
+// and its entry for good (go-qrdb#1786, Codex round 4 on #2075).
+func TestRecord_TeardownFenceRefusesAClaimReadBeforeIt(t *testing.T) {
+	for _, kind := range []IdentityKind{IdentityUser, IdentityRole} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := context.Background()
+			store := kvstoretest.NewGuardedMemoryStore()
+			idx, err := NewIdentityIndex(store)
+			if err != nil {
+				t.Fatalf("NewIdentityIndex: %v", err)
+			}
+			kv := idx.(*kvIdentityIndex)
+			live := &tombstoneAfterClaim{}
+			kv.live = live
+			tornDown := false
+			kv.afterFence = func() {
+				if tornDown {
+					return
+				}
+				tornDown = true
+				live.deleted = true
+				if err := kv.RemoveTenantClaims(ctx, "acme"); err != nil {
+					t.Errorf("RemoveTenantClaims: %v", err)
+				}
+			}
+			committed := false
+			kv.afterClaim = func() { committed = true }
+
+			_, err = kv.Record(ctx, kind, "id-1", "acme")
+			assertTenantDeleted(t, err)
+			if committed {
+				t.Fatalf("the claim batch committed after the teardown removed the tenant's entries")
+			}
+			assertNoClaimOrEntry(t, ctx, kv, kind, "id-1", "acme")
+			fence, err := store.Get(ctx, identityFenceKey("acme"))
+			if err != nil || len(fence) == 0 {
+				t.Fatalf("fence = %q err=%v, want the nonce the teardown wrote", fence, err)
+			}
+		})
+	}
+}
+
+// RemoveTenantClaims moves the fence before it lists: a guard taken on the
+// fence before the call fails after it, and a second call moves it again.
+func TestRemoveTenantClaims_MovesTheFence(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	guards, err := ClaimFenceGuards(ctx, kv, "acme")
+	if err != nil || len(guards) != 1 {
+		t.Fatalf("ClaimFenceGuards = %v, %v; want one guard", guards, err)
+	}
+	if moved, err := ClaimFenceMoved(ctx, store, guards); err != nil || moved {
+		t.Fatalf("ClaimFenceMoved before a teardown = %v, %v", moved, err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		if err := kv.RemoveTenantClaims(ctx, "acme"); err != nil {
+			t.Fatalf("RemoveTenantClaims: %v", err)
+		}
+		if moved, err := ClaimFenceMoved(ctx, store, guards); err != nil || !moved {
+			t.Fatalf("pass %d: ClaimFenceMoved = %v, %v; want moved", pass, moved, err)
+		}
+		if guards, err = ClaimFenceGuards(ctx, kv, "acme"); err != nil {
+			t.Fatalf("ClaimFenceGuards: %v", err)
+		}
+	}
+	if guards, err := ClaimFenceGuards(ctx, kv, ""); err != nil || len(guards) != 0 {
+		t.Fatalf("system tenant fence = %v, %v; want none", guards, err)
+	}
+	live := &tombstoneAfterClaim{deleted: true}
+	kv.live = live
+	_, err = ClaimFenceGuards(ctx, kv, "acme")
+	assertTenantDeleted(t, err)
+}
+
+// cancelAfterCommitStore commits the next claim batch, then cancels the
+// request and reports the cancel, as a store does whose reply missed the
+// request's deadline.
+type cancelAfterCommitStore struct {
+	*kvstoretest.GuardedMemoryStore
+	cancel context.CancelFunc
+}
+
+func (s *cancelAfterCommitStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if s.cancel == nil || (len(writes) > 0 && writes[0].Delete) {
+		return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+	}
+	if _, err := s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes); err != nil {
+		return false, err
+	}
+	s.cancel()
+	s.cancel = nil
+	return false, ctx.Err()
+}
+
+// A claim batch that committed while its request was canceled is taken back:
+// the caller gets the cancel and no token, so a claim left stored would hold
+// the id with nobody able to release it, and a retry of a caller-chosen id
+// would report it taken (Codex round 4 on #2075).
+func TestRecord_CanceledCommitIsTakenBack(t *testing.T) {
+	reqCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &cancelAfterCommitStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(), cancel: cancel}
+	idx, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	kv := idx.(*kvIdentityIndex)
+	token, err := kv.Record(reqCtx, IdentityRole, "r-1", "acme")
+	if !errors.Is(err, context.Canceled) || token != "" {
+		t.Fatalf("Record = %q, %v; want no token and the cancel", token, err)
+	}
+	ctx := context.Background()
+	assertNoClaimOrEntry(t, ctx, kv, IdentityRole, "r-1", "acme")
+	again, err := kv.Record(ctx, IdentityRole, "r-1", "acme")
+	if err != nil || again == "" {
+		t.Fatalf("a second Record of the same id = %q, %v; want a fresh claim", again, err)
+	}
 }

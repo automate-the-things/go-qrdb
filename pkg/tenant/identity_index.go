@@ -21,6 +21,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -358,6 +359,9 @@ type kvIdentityIndex struct {
 	// afterClaim is a test seam: it runs between Record's claim write and its
 	// liveness check, so a test can land a DeleteTenant in that window.
 	afterClaim func()
+	// afterFence is a test seam: it runs once Record has read the tenant's
+	// teardown fence, so a test can run a whole teardown before the batch.
+	afterFence func()
 }
 
 // NewIdentityIndex returns an IdentityIndex over a store that is ALREADY
@@ -467,6 +471,147 @@ func takesTenantEntry(tenantID string) bool {
 	return !tenantid.IsSystem(tenantID)
 }
 
+
+// IdentityIndexKeyspace is the prefix every key of the identity index lives
+// under: the claims, the per-tenant entries and the teardown fences. A store
+// that keeps a tenant's records in the tenant's namespace and the index in the
+// system tenant's (the built-in role seeder) routes on it.
+const IdentityIndexKeyspace = kvstore.ReservedPrefixSystem + "identity_idx/"
+
+// identityFenceKeyPrefix holds one teardown fence per deletable tenant, at
+// "__sys:identity_idx/fence/{tenant}". Its value is a nonce RemoveTenantClaims
+// rewrites before it lists the tenant's entries. It is absent until the tenant
+// id is first torn down and is never deleted afterwards (go-qrdb#1786).
+//
+// A claim of a deletable tenant is written in a batch guarded on the fence
+// being unchanged since the writer read it. A teardown that rewrote the fence
+// after that read refuses the batch, so a create that resolved the tenant
+// live, then paused while the teardown listed and removed the tenant's
+// entries, cannot commit a claim and an entry the teardown never saw.
+const identityFenceKeyPrefix = IdentityIndexKeyspace + "fence/"
+
+func identityFenceKey(tenantID string) string {
+	return identityFenceKeyPrefix + tenantID
+}
+
+// ErrIdentityFenceUnavailable is returned when a deletable tenant's claim is
+// prepared through an IdentityIndex that cannot fence it against the tenant's
+// teardown (it does not implement IdentityClaimFencer). The claim is refused,
+// never written unfenced.
+var ErrIdentityFenceUnavailable = errors.New("tenant: identity index cannot fence the tenant's teardown")
+
+// IdentityClaimFencer is implemented by an IdentityIndex whose PrepareClaim
+// writes a deletable tenant's claim. A caller that folds PrepareClaim's
+// writes into its own guarded batch adds ClaimFence's guards to that batch,
+// so a teardown that ran since the read refuses it (go-qrdb#1786).
+type IdentityClaimFencer interface {
+	// ClaimFence reads tenantID's teardown fence and returns the guard
+	// "fence unchanged since this read", or no guard for the system tenant,
+	// which is never torn down. A tenant already tombstoned is refused with
+	// *TenantDeletedError when the index can read tombstones.
+	ClaimFence(ctx context.Context, tenantID string) ([]kvstore.Guard, error)
+}
+
+// ClaimFenceGuards returns the fence guards a batch carrying a claim that
+// index.PrepareClaim made for tenantID must add. It refuses a deletable tenant
+// whose index cannot fence with ErrIdentityFenceUnavailable.
+func ClaimFenceGuards(ctx context.Context, index IdentityIndex, tenantID string) ([]kvstore.Guard, error) {
+	if !takesTenantEntry(tenantID) {
+		return nil, nil
+	}
+	fencer, ok := index.(IdentityClaimFencer)
+	if !ok {
+		return nil, ErrIdentityFenceUnavailable
+	}
+	return fencer.ClaimFence(ctx, tenantID)
+}
+
+// ClaimFenceMoved reports whether any of the fence guards ClaimFenceGuards
+// returned no longer holds in store: a teardown of the tenant ran since the
+// read. A caller whose batch was refused asks it to tell a retiring tenant
+// from a uniqueness conflict.
+func ClaimFenceMoved(ctx context.Context, store kvstore.KVStore, guards []kvstore.Guard) (bool, error) {
+	for _, g := range guards {
+		value, err := store.Get(ctx, g.Key)
+		if err != nil {
+			return false, err
+		}
+		if string(value) != string(g.Value) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ErrIdentityTenantRetiring is returned when a claim's batch was refused
+// because its tenant's teardown fence moved since the claim was prepared.
+var ErrIdentityTenantRetiring = errors.New("tenant: the tenant is being torn down")
+
+// readFence reads tenantID's teardown fence and returns the guard that holds
+// while it is unchanged: its current value, or absent.
+func readFence(ctx context.Context, store kvstore.KVStore, tenantID string) (kvstore.Guard, error) {
+	key := identityFenceKey(tenantID)
+	value, err := store.Get(ctx, key)
+	if err != nil {
+		return kvstore.Guard{}, err
+	}
+	if len(value) == 0 {
+		return kvstore.Guard{Key: key}, nil
+	}
+	return kvstore.Guard{Key: key, Value: value}, nil
+}
+
+
+// writeFence stores a fresh nonce in tenantID's teardown fence, so every
+// guard a writer took on the fence's earlier value fails.
+func writeFence(ctx context.Context, store kvstore.KVStore, tenantID string) error {
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	return store.Put(ctx, identityFenceKey(tenantID), []byte(hex.EncodeToString(nonce)))
+}
+
+// refuseIfTombstoned refuses a deletable tenant that is already tombstoned,
+// before any claim of it is written. The fence alone cannot: a writer that
+// read the fence after a completed teardown rewrote it holds a guard that
+// still matches.
+func (i *kvIdentityIndex) refuseIfTombstoned(ctx context.Context, tenantID string) error {
+	if i.live == nil || !takesTenantEntry(tenantID) {
+		return nil
+	}
+	at, tombstoned, err := i.live.deletedAt(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if tombstoned {
+		return &TenantDeletedError{TenantID: tenantID, DeletedAt: at}
+	}
+	return nil
+}
+
+// ClaimFence implements IdentityClaimFencer.
+func (i *kvIdentityIndex) ClaimFence(ctx context.Context, tenantID string) ([]kvstore.Guard, error) {
+	if tenantid.IsSystem(tenantID) {
+		return nil, nil
+	}
+	if err := i.checkEntryTenant(tenantID, true); err != nil {
+		return nil, err
+	}
+	store, err := i.store(ctx)
+	if err != nil {
+		return nil, err
+	}
+	fence, err := readFence(ctx, store, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := i.refuseIfTombstoned(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	return []kvstore.Guard{fence}, nil
+}
+
 // Record implements IdentityIndex.
 //
 // It CLAIMS the id: it succeeds only when this call is the one that created
@@ -555,7 +700,30 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 		entry = identityTenantEntryKey(tenantID, kind, id)
 		writes = append(writes, kvstore.KV{Key: entry, Value: []byte(token)})
 	}
-	guards := []kvstore.Guard{{Key: key}}
+	// A deletable tenant's batch is also guarded on its teardown fence being
+	// unchanged since this attempt read it (go-qrdb#1786): a teardown that
+	// rewrote the fence, and so may have listed the tenant's entries before
+	// this batch's entry existed, refuses it. The fence is read, and the
+	// tombstone checked, again on every attempt.
+	var guards []kvstore.Guard
+	prepare := func() error {
+		guards = []kvstore.Guard{{Key: key}}
+		if batch == nil {
+			return nil
+		}
+		fence, ferr := readFence(ctx, store, tenantID)
+		if ferr != nil {
+			return ferr
+		}
+		if i.afterFence != nil {
+			i.afterFence()
+		}
+		if terr := i.refuseIfTombstoned(ctx, tenantID); terr != nil {
+			return terr
+		}
+		guards = append(guards, fence)
+		return nil
+	}
 	claim := func() (bool, error) {
 		if batch == nil {
 			return atomicStore.PutIfAbsent(ctx, key, []byte(token))
@@ -564,27 +732,44 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	}
 
 	// Two attempts, not a loop: a refused claim whose holder has since been
-	// released (a concurrent delete) is retried once, rather than reported as
-	// a conflict with nobody. A second refusal with no holder is contention,
-	// and reporting that is more honest than spinning.
+	// released (a concurrent delete), or whose tenant's fence moved, is
+	// retried once, rather than reported as a conflict with nobody. A second
+	// refusal with no holder is contention, and reporting that is more honest
+	// than spinning.
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := prepare(); err != nil {
+			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: err}
+		}
 		applied, perr := claim()
 		if perr != nil {
 			// The write's outcome is unknown: a store may report an error
 			// after the batch committed (a lost reply, a timeout racing the
 			// apply). Read the claim back rather than assume it failed: a
-			// claim holding this attempt's token is ours, and must be checked
-			// for liveness like any claim taken, or a create that raced a
-			// DeleteTenant would leave it and its entry behind.
-			value, held, herr := i.holder(ctx, store, key)
+			// claim holding this attempt's token is ours. The read-back runs
+			// on a bounded context the caller's cancel cannot stop, since
+			// the error is often that very cancel: a read on the expired
+			// context would fail and strand a committed claim no caller
+			// holds a token for.
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordReadBackTimeout)
+			value, held, herr := i.holder(readCtx, store, key)
 			switch {
 			case herr != nil:
+				cancel()
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(perr, herr)}
+			case held && value == token && ctx.Err() != nil:
+				// Ours, but the caller is gone and will never receive the
+				// token to release it: take the claim and its entry back.
+				derr := takeBackClaim(readCtx, atomicStore, batch, key, entry, token)
+				cancel()
+				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(ctx.Err(), derr)}
 			case held && value == token:
+				cancel()
 				applied = true
 			case held:
+				cancel()
 				return "", &IdentityClaimConflictError{Kind: kind, ID: id}
 			default:
+				cancel()
 				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
 			}
 		}
@@ -605,6 +790,10 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	}
 	return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: ErrIdentityClaimContended}
 }
+
+// recordReadBackTimeout bounds Record's read-back, and take-back, of a claim
+// batch whose outcome the store did not report.
+const recordReadBackTimeout = 5 * time.Second
 
 // refuseIfNotLive is Record's liveness check (go-qrdb#1786). It runs AFTER the
 // claim is written, and that order is what makes it atomic against a

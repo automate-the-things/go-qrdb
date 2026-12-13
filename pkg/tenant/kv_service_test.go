@@ -117,6 +117,12 @@ func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Gu
 		}
 	}
 	for _, w := range writes {
+		if w.Delete {
+			// A delete removes the key, as a real store's batch does; an
+			// empty value left in its place would answer Exists and List.
+			delete(m.data, w.Key)
+			continue
+		}
 		cp := make([]byte, len(w.Value))
 		copy(cp, w.Value)
 		m.data[w.Key] = cp
