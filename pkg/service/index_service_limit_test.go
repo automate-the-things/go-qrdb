@@ -43,6 +43,8 @@ type indexRegistryHost struct {
 	barrier *sync.WaitGroup
 	// rescopes records the Rescope flag of every create proposed.
 	rescopes []bool
+	// batchBackfills records the BatchBackfill flag of every create proposed.
+	batchBackfills []bool
 }
 
 func newIndexRegistryHost(names ...string) *indexRegistryHost {
@@ -66,6 +68,7 @@ func newIndexRegistryHost(names ...string) *indexRegistryHost {
 		defer h.mu.Unlock()
 		h.caps = append(h.caps, opts.MaxIndexes)
 		h.rescopes = append(h.rescopes, opts.Rescope)
+		h.batchBackfills = append(h.batchBackfills, opts.BatchBackfill)
 		exists := slices.Contains(h.names, name)
 		if index.CreateExceedsCap(exists, len(h.names), opts.MaxIndexes) {
 			return sm.Result{Data: protocol.EncodeLimitRefusal(protocol.LimitIndexes, opts.MaxIndexes)}, nil
@@ -94,6 +97,12 @@ func (h *indexRegistryHost) proposedRescopes() []bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.rescopes)
+}
+
+func (h *indexRegistryHost) proposedBatchBackfills() []bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.batchBackfills)
 }
 
 func TestWithMaxIndexes_SetsTheCap(t *testing.T) {
@@ -152,6 +161,39 @@ func TestIndexService_CreateIndex_RescopeFollowsTheFeatureGate(t *testing.T) {
 	}
 	if !slices.Contains(gated.asked, featuregate.IndexRescope) {
 		t.Fatalf("asked %v, want %s", gated.asked, featuregate.IndexRescope)
+	}
+}
+
+// The batch-backfill flag is proposed only once featuregate.IndexBatchBackfill
+// is enabled on a gated host, and always on an ungated one.
+func TestIndexService_CreateIndex_BatchBackfillFollowsTheFeatureGate(t *testing.T) {
+	for name, c := range map[string]struct {
+		host interface {
+			Host
+			proposedBatchBackfills() []bool
+		}
+		want bool
+	}{
+		"gated off": {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost()}, want: false},
+		"gated on":  {host: &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost(), active: true}, want: true},
+		"ungated":   {host: newIndexRegistryHost(), want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := NewIndexService(c.host, 1)
+			if err := svc.CreateIndex(context.Background(), "a", "f", IndexConfig{KeyPrefix: "member/"}); err != nil {
+				t.Fatalf("CreateIndex: %v", err)
+			}
+			if got := c.host.proposedBatchBackfills(); !slices.Equal(got, []bool{c.want}) {
+				t.Fatalf("proposed BatchBackfill = %v, want [%v]", got, c.want)
+			}
+		})
+	}
+	gated := &capsGatedIndexHost{indexRegistryHost: newIndexRegistryHost()}
+	if err := NewIndexService(gated, 1).CreateIndex(context.Background(), "a", "f", IndexConfig{}); err != nil {
+		t.Fatalf("CreateIndex: %v", err)
+	}
+	if !slices.Contains(gated.asked, featuregate.IndexBatchBackfill) {
+		t.Fatalf("asked %v, want %s", gated.asked, featuregate.IndexBatchBackfill)
 	}
 }
 

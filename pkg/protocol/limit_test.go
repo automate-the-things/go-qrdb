@@ -91,6 +91,21 @@ func TestIndexCreateOpts_RescopeRoundTrip(t *testing.T) {
 	}
 }
 
+// BatchBackfill round-trips alone and beside Rescope, in the one flags byte.
+func TestIndexCreateOpts_BatchBackfillRoundTrip(t *testing.T) {
+	for _, rescope := range []bool{false, true} {
+		in := IndexCreateOptions{Owner: "o", BatchBackfill: true, Rescope: rescope}
+		cmd, err := EncodeIndexCreateOpts("idx", "f", in)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		_, _, opts, err := DecodeIndexCreateOpts(cmd[1:])
+		if err != nil || !opts.BatchBackfill || opts.Rescope != rescope {
+			t.Fatalf("decode = (%+v, %v), want BatchBackfill with Rescope %v", opts, err, rescope)
+		}
+	}
+}
+
 // Without Rescope the encoding is byte-identical to the one written before
 // the flag existed, capped and uncapped, so older replicas decode it as
 // before.
@@ -122,7 +137,7 @@ func TestDecodeIndexCreateOpts_UnknownFlagRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	for _, flags := range []byte{0x02, 0x80, 0x03} {
+	for _, flags := range []byte{0x04, 0x80, 0x07} {
 		bad := append([]byte(nil), cmd...)
 		bad[len(bad)-1] = flags
 		_, _, _, err := DecodeIndexCreateOpts(bad[1:])

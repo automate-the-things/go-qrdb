@@ -96,6 +96,9 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 		// A re-create with a different key scope rebuilds the index only
 		// once every replica can apply it the same way.
 		Rescope: indexRescope(s.host, s.shardID),
+		// The create reads the update batch it applies in only once every
+		// replica builds it that way.
+		BatchBackfill: indexBatchBackfill(s.host, s.shardID),
 		// The definition goes into the replicated index catalog only once
 		// every member of the group writes it (featuregate.IndexCatalog).
 		Catalog: s.catalogEnabled(),
@@ -112,6 +115,18 @@ func (s *IndexService) CreateIndex(ctx context.Context, name, fieldName string, 
 // re-create; a standalone or embedded host gets it at once.
 func indexRescope(host Host, shardID uint64) bool {
 	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, featuregate.IndexRescope) {
+		return false
+	}
+	return true
+}
+
+// indexBatchBackfill reports whether an index create is proposed with the
+// batch-backfill flag: on a gated host only once
+// featuregate.IndexBatchBackfill is enabled for the shard, since an older
+// replica backfills from committed storage alone; a standalone or embedded
+// host gets it at once.
+func indexBatchBackfill(host Host, shardID uint64) bool {
+	if gated, ok := host.(FeatureGatedHost); ok && !gated.FeatureEnabled(shardID, featuregate.IndexBatchBackfill) {
 		return false
 	}
 	return true

@@ -823,6 +823,14 @@ type IndexCreateOptions struct {
 	// sets it once featuregate.IndexRescope is enabled for the group.
 	Rescope bool
 
+	// BatchBackfill makes the create read the update batch it applies in,
+	// not committed storage alone, for its backfill and its unique rescope
+	// check, so a record an earlier entry of the same update wrote is
+	// indexed and checked. Without it the create reads committed storage,
+	// as every command written before the flag meant. The proposer sets it
+	// once featuregate.IndexBatchBackfill is enabled for the group.
+	BatchBackfill bool
+
 	// Catalog records the definition in the index catalog when the create
 	// applies (IndexFlagCatalog). The proposer sets it only under the
 	// index-catalog cluster feature, so every replica of a group writes the
@@ -835,6 +843,14 @@ type IndexCreateOptions struct {
 // IndexCreateFlagRescope is the bit of the OpIndexCreate flags trailer that
 // carries IndexCreateOptions.Rescope.
 const IndexCreateFlagRescope byte = 0x01
+
+// IndexCreateFlagBatchBackfill is the bit of the OpIndexCreate flags trailer
+// that carries IndexCreateOptions.BatchBackfill.
+const IndexCreateFlagBatchBackfill byte = 0x02
+
+// indexCreateKnownFlags is every bit of the OpIndexCreate flags trailer this
+// binary applies.
+const indexCreateKnownFlags = IndexCreateFlagRescope | IndexCreateFlagBatchBackfill
 
 // IndexDropOptions carries the properties an OpIndexDrop command encodes.
 // The zero value is an UNCONDITIONAL drop, which is what every drop command
@@ -963,11 +979,19 @@ func EncodeIndexCreateOpts(name, fieldName string, opts IndexCreateOptions) ([]b
 	// ends at the owner, as it did before the cap existed. A rescope create
 	// always carries the cap (zero when uncapped) followed by one flags
 	// byte; without Rescope the payload is the one written before the flag.
-	if opts.MaxIndexes > 0 || opts.Rescope {
+	// BatchBackfill rides the same flags byte.
+	var trailer byte
+	if opts.Rescope {
+		trailer |= IndexCreateFlagRescope
+	}
+	if opts.BatchBackfill {
+		trailer |= IndexCreateFlagBatchBackfill
+	}
+	if opts.MaxIndexes > 0 || trailer != 0 {
 		buf = binary.LittleEndian.AppendUint32(buf, opts.MaxIndexes)
 	}
-	if opts.Rescope {
-		buf = append(buf, IndexCreateFlagRescope)
+	if trailer != 0 {
+		buf = append(buf, trailer)
 	}
 
 	return buf, nil
@@ -1886,10 +1910,11 @@ func DecodeIndexCreateOpts(payload []byte) (name, fieldName string, opts IndexCr
 	opts.MaxIndexes = binary.LittleEndian.Uint32(payload[off:])
 	if rest == 5 {
 		flags := payload[off+4]
-		if flags&^IndexCreateFlagRescope != 0 {
+		if flags&^indexCreateKnownFlags != 0 {
 			return "", "", IndexCreateOptions{}, &InvalidCommandError{Reason: "index create: unknown flags"}
 		}
 		opts.Rescope = flags&IndexCreateFlagRescope != 0
+		opts.BatchBackfill = flags&IndexCreateFlagBatchBackfill != 0
 	}
 	return name, fieldName, opts, nil
 }
