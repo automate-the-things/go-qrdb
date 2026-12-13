@@ -471,7 +471,7 @@ func newBackupImportTenantCmd() *cobra.Command {
 	_ = cmd.MarkFlagRequired("isolation")
 	cmd.Flags().StringVar(&decryptionKeyRef, "decryption-key-file", "", "Name of a key file, inside the server's configured key directory, that overrides the key reference the bundle records; left unset, the recorded reference is used. A bare file name, never a path.")
 	cmd.Flags().BoolVar(&barrierAutoUnseal, "barrier-auto-unseal", false,
-		"For a dedicated-isolation tenant (barrier/volume/raft), use system-managed auto-unseal instead of the secure self-managed default (entitlement-gated)")
+		"Required to import onto a dedicated-isolation rung (barrier/volume/raft): the tenant gets a system-managed auto-unseal barrier (entitlement-gated). A self-managed barrier is refused: it stays sealed until its admin initialises it, which needs a staged import that is not supported")
 	cmd.Flags().StringVar(&volumePool, "pool", "",
 		"For a volume/raft isolation tenant, place it on this volume pool instead of its default; the tenant must be entitled to the pool")
 	cmd.Flags().StringVar(&adminUsername, "admin-username", "", "The imported tenant's first admin; nothing about the admin is read from the bundle")

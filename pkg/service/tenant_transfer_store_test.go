@@ -191,7 +191,7 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	importer := newTenantExportService(t)
 	dstStore := NewTenantTransferStore(dstMgr, dstTenants, withBackendViews(dstMgr), fakeTransferOnboarding(dstTenants))
 	SetTenantTransferStore(importer, dstStore, dstStore)
-	imported, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationBarrier, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}})
+	imported, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationBarrier, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", BarrierAutoUnseal: true}})
 	if err != nil {
 		t.Fatalf("ImportTenantBundle: %v", err)
 	}
@@ -265,11 +265,31 @@ func (v *fakeDatabaseViews) view(tenantID, db string) *fakeDatabaseView {
 }
 
 func (v *fakeDatabaseViews) MVCCService(tenantID, db string) (MVCCKVServicer, error) {
+	if err := v.refuseRaftDefault(tenantID, db); err != nil {
+		return nil, err
+	}
 	return v.view(tenantID, db), nil
 }
 
 func (v *fakeDatabaseViews) KVService(tenantID, db string) (KVServicer, error) {
+	if err := v.refuseRaftDefault(tenantID, db); err != nil {
+		return nil, err
+	}
 	return v.view(tenantID, db), nil
+}
+
+// errFakeRaftDefault is what the server's registry answers for the empty
+// database name of a raft-isolated tenant: every database there is its
+// own shard, and no shard is placed under the empty name.
+var errFakeRaftDefault = errors.New("placement: database name must not be empty")
+
+func (v *fakeDatabaseViews) refuseRaftDefault(tenantID, db string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.raft[tenantID] && db == "" {
+		return errFakeRaftDefault
+	}
+	return nil
 }
 
 func (v *fakeDatabaseViews) LeaseService(string, string) (LeaseServicer, error) {
@@ -466,7 +486,7 @@ func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
 				WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
 			dstStore.SetDatabaseViews(dstViews)
 			SetTenantTransferStore(importer, dstStore, dstStore)
-			if _, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tc.dst, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}}); err != nil {
+			if _, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tc.dst, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", BarrierAutoUnseal: tc.dst != tenant.IsolationPrefix}}); err != nil {
 				t.Fatalf("ImportTenantBundle: %v", err)
 			}
 

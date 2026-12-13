@@ -309,6 +309,34 @@ func (e *TenantImportRestoreSkippedError) Error() string {
 	return "service: import of tenant " + e.TenantID + " refused: the onboarding activated the tenant without restoring its databases"
 }
 
+// TenantImportSelfManagedBarrierError refuses, before anything is created,
+// an import onto a dedicated rung (barrier, volume, raft) whose barrier
+// would be self-managed. Such a barrier is created sealed and
+// uninitialised, so the bundle could not be restored into it until the
+// tenant admin initialises it with their own unseal material. That needs a
+// staged import (create the tenant and return its first-admin credential,
+// then restore after the admin initialises the barrier), which is not
+// offered: import with barrier auto-unseal instead.
+type TenantImportSelfManagedBarrierError struct {
+	TenantID  string
+	Isolation tenant.IsolationType
+}
+
+func (e *TenantImportSelfManagedBarrierError) Error() string {
+	return "service: import of tenant " + e.TenantID + " onto " + string(e.Isolation) +
+		" isolation refused: a self-managed barrier is sealed until its admin initialises it, which needs a staged import" +
+		" (create, initialise the barrier, then restore) that is not supported; import with barrier auto-unseal"
+}
+
+// dedicatedIsolation reports whether iso gives a tenant its own barrier.
+func dedicatedIsolation(iso tenant.IsolationType) bool {
+	switch iso {
+	case tenant.IsolationBarrier, tenant.IsolationVolume, tenant.IsolationRaft:
+		return true
+	}
+	return false
+}
+
 // validImportIsolation reports whether iso is a rung of the tenant model.
 func validImportIsolation(iso tenant.IsolationType) bool {
 	switch iso {

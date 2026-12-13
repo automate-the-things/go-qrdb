@@ -163,6 +163,23 @@ is refused with the error tenant create gives, and an import whose admin
 cannot be enrolled leaves no tenant behind. The response carries the admin's
 credential; there is never a private key.
 
+The tenant stays `provisioning` while its databases are restored and turns
+`active` only after every restore has committed. A failed import drops only
+the databases it created and undoes the tenant create, so the same bundle
+can be imported again; a node whose tenant service cannot undo a create
+without retiring the tenant ID refuses the import before creating anything.
+
+On a dedicated rung (`barrier`, `volume`, `raft`) the import needs
+`barrier_auto_unseal`. A self-managed barrier is created sealed and stays
+sealed until its admin initialises it, so nothing could be restored into it:
+that needs a staged import (create, initialise the barrier, then restore),
+which is not supported, and the import is refused up front with
+`InvalidArgument`.
+
+A database that proxies to a remote server is refused at export: the bundle
+carries no connection. A database exported with a dedicated WAL is refused
+at import unless the destination honours it, which needs a `raft` tenant.
+
 ```json
 { "bundle": "…", "isolation": "barrier", "decryption_key_ref": "tenant-bundle.key",
   "barrier_auto_unseal": true, "admin_username": "acme-admin", "admin_csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…" }
