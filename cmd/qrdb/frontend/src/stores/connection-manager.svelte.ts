@@ -732,7 +732,13 @@ async function resolveWebConnectionState(
             }
         }
         return { profileId: profile.id, status: 'connected', isEmbedded: false };
-    } catch {
+    } catch (err: unknown) {
+        // A 403 is the server refusing an authenticated caller whose role
+        // lacks the seal-status permission: the server is reachable and
+        // serves this caller, only the seal state is unknown to it.
+        if (isForbidden(err)) {
+            return { profileId: profile.id, status: 'connected', isEmbedded: false };
+        }
         return { profileId: profile.id, status: 'error', isEmbedded: false, error: 'Unreachable' };
     }
 }
