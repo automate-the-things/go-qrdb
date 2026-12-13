@@ -532,7 +532,9 @@ func TestPromoteToSystemUser_AmbiguousBatchIsReportedAndRetryable(t *testing.T) 
 // write the sentinel and the record in one guarded batch is refused, rather
 // than promoted in two steps a crash could split.
 func TestPromoteToSystemUser_RequiresGuardedBatch(t *testing.T) {
-	svcAny, err := NewStore(newFakeKVStore(), newTestIDGen(t))
+	// The interface hides fakeKVStore's guarded batch: an atomic store with
+	// no batch.
+	svcAny, err := NewStore(struct{ kvstore.AtomicKVStore }{newFakeKVStore()}, newTestIDGen(t))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}

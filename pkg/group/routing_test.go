@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -32,6 +33,11 @@ type routeResolver struct {
 	tenants map[string]kvstore.KVStore
 	sealed  map[string]bool
 }
+
+// InHome makes this resolver a tenant.HomeLocator, so the identity index
+// takes claims for the tenants it serves (go-qrdb#1787). Every claim is kept
+// in the shared store here, as these tests read it there.
+func (r *routeResolver) InHome(context.Context, string) (bool, error) { return false, nil }
 
 func (r *routeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
 	if r.sealed[tenantID] {
@@ -46,7 +52,7 @@ func (r *routeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVS
 func newRouted(t *testing.T) (*routeResolver, GroupServicer) {
 	t.Helper()
 	resolver := &routeResolver{
-		shared:  kvstore.NewMemoryKVStore(),
+		shared:  kvstoretest.NewGuardedMemoryStore(),
 		tenants: map[string]kvstore.KVStore{"vault": kvstore.NewMemoryKVStore()},
 		sealed:  map[string]bool{},
 	}
@@ -200,7 +206,7 @@ func TestRoutingGroupService_DeletedGroupClaimIsReconciled(t *testing.T) {
 
 func TestRoutingGroupService_ClaimReleaseAndRevoke(t *testing.T) {
 	resolver := &routeResolver{
-		shared:  kvstore.NewMemoryKVStore(),
+		shared:  kvstoretest.NewGuardedMemoryStore(),
 		tenants: map[string]kvstore.KVStore{"vault": kvstore.NewMemoryKVStore()},
 		sealed:  map[string]bool{},
 	}
@@ -261,19 +267,23 @@ func TestRoutingGroupService_ClaimReleaseAndRevoke(t *testing.T) {
 
 type resolverFunc func(ctx context.Context, tenantID string) (kvstore.KVStore, error)
 
+// InHome makes this resolver a tenant.HomeLocator (go-qrdb#1787); its one
+// store is the shared one, so no tenant is homed elsewhere.
+func (f resolverFunc) InHome(context.Context, string) (bool, error) { return false, nil }
+
 func (f resolverFunc) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
 	return f(ctx, tenantID)
 }
 
 // uncomparableKV is an atomic store whose value cannot key a map.
 type uncomparableKV struct {
-	*kvstore.MemoryKVStore
+	*kvstoretest.GuardedMemoryStore
 	_ []int
 }
 
 func TestRoutingGroupService_StoreForAndNilRequests(t *testing.T) {
 	ctx := tenant.WithTenantID(context.Background(), "acme")
-	kv := uncomparableKV{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	kv := uncomparableKV{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
 	svc, err := NewRoutingService(resolverFunc(func(context.Context, string) (kvstore.KVStore, error) { return kv, nil }))
 	if err != nil {
 		t.Fatalf("NewRoutingService: %v", err)
