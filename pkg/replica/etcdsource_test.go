@@ -29,7 +29,12 @@ import (
 	"github.com/cockroachdb/pebble/v2"
 	"github.com/cockroachdb/pebble/v2/vfs"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/etcd"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -98,7 +103,8 @@ func (admitAll) AuthorizeRequest(ctx context.Context, _ permission.Permission) (
 // certificate: the source cluster a replica ships from.
 func startEtcdSource(t *testing.T) *clientv3.Client {
 	t.Helper()
-	cli, err := serveEtcdSource(t)()
+	dial, _ := serveEtcdSource(t)
+	cli, err := dial()
 	if err != nil {
 		t.Fatalf("dial etcd listener: %v", err)
 	}
@@ -107,8 +113,9 @@ func startEtcdSource(t *testing.T) *clientv3.Client {
 }
 
 // serveEtcdSource starts the source listener and returns a dial of a fresh
-// client to it, which the caller closes.
-func serveEtcdSource(t *testing.T) func() (*clientv3.Client, error) {
+// client to it, with opts added to its gRPC dial, which the caller closes,
+// and the source's MVCC service, for writes the etcd wire cannot make.
+func serveEtcdSource(t *testing.T, opts ...grpc.DialOption) (func() (*clientv3.Client, error), service.PrefixMover) {
 	t.Helper()
 	ctx := context.Background()
 	hub := watch.NewHub()
@@ -119,12 +126,17 @@ func serveEtcdSource(t *testing.T) func() (*clientv3.Client, error) {
 	}
 	t.Cleanup(func() { _ = machine.Close(ctx) })
 	host := &etcdHost{machine: machine}
+	mvcc := service.NewMVCCKVService(host, 1)
+	mover, ok := mvcc.(service.PrefixMover)
+	if !ok {
+		t.Fatal("the MVCC service moves no prefix")
+	}
 
 	ca := replicaforwardtest.NewCA(t)
 	srv := etcd.NewServer("t1", "127.0.0.1:0",
 		etcd.WithTLS(ca.TLS(t, "source-node")),
 		etcd.WithRequestAuthorizer(admitAll{}),
-		etcd.WithMVCC(scopedMVCC{MVCCKVServicer: service.NewMVCCKVService(host, 1), prefix: etcdScope}),
+		etcd.WithMVCC(scopedMVCC{MVCCKVServicer: mvcc, prefix: etcdScope}),
 		etcd.WithWatch(service.NewWatchService(hub)),
 	)
 	if err := srv.Start(); err != nil {
@@ -138,8 +150,9 @@ func serveEtcdSource(t *testing.T) func() (*clientv3.Client, error) {
 			Endpoints:   []string{srv.Addr()},
 			DialTimeout: 5 * time.Second,
 			TLS:         &tls.Config{Certificates: caller.Certificates, RootCAs: ca.Pool, MinVersion: tls.VersionTLS13},
+			DialOptions: opts,
 		})
-	}
+	}, mover
 }
 
 func etcdPut(t *testing.T, cli *clientv3.Client, key, val string) int64 {
@@ -412,7 +425,8 @@ func TestEtcdSourceWatcherMapsAndCloses(t *testing.T) {
 }
 
 func TestEtcdSourceClosedClientEndsStreamWithError(t *testing.T) {
-	other, err := serveEtcdSource(t)()
+	dialOther, _ := serveEtcdSource(t)
+	other, err := dialOther()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,4 +464,100 @@ func TestEtcdSourceWatchFromRefusesUnreachableSource(t *testing.T) {
 	if _, err := (&EtcdSource{Client: cli, Prefix: srcPrefix}).WatchFrom(ctx, 1); err == nil {
 		t.Fatal("WatchFrom with a cancelled context = nil error")
 	}
+}
+
+// errCutStream is the receive error cutStream injects: Unavailable, the
+// transport error an etcd client watch would reopen the stream after itself.
+var errCutStream = status.Error(codes.Unavailable, "test: watch stream cut")
+
+// cutStream fails the receive after the first watch response carrying a
+// DELETE event, once: the stream breaks between two responses of one
+// revision when the source sends that revision's deletes one per response.
+type cutStream struct {
+	mu   sync.Mutex
+	seen bool // a DELETE response was received
+	cut  bool // the injected error was returned
+}
+
+func (c *cutStream) intercept(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	cs, err := streamer(ctx, desc, cc, method, opts...)
+	if err != nil || method != "/etcdserverpb.Watch/Watch" {
+		return cs, err
+	}
+	return &cutClientStream{ClientStream: cs, c: c}, nil
+}
+
+func (c *cutStream) wasCut() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cut
+}
+
+type cutClientStream struct {
+	grpc.ClientStream
+	c *cutStream
+}
+
+func (s *cutClientStream) RecvMsg(m any) error {
+	s.c.mu.Lock()
+	if s.c.seen && !s.c.cut {
+		s.c.cut = true
+		s.c.mu.Unlock()
+		return errCutStream
+	}
+	s.c.mu.Unlock()
+	if err := s.ClientStream.RecvMsg(m); err != nil {
+		return err
+	}
+	if wr, ok := m.(*etcdserverpb.WatchResponse); ok {
+		for _, ev := range wr.Events {
+			if ev.Type == mvccpb.DELETE {
+				s.c.mu.Lock()
+				s.c.seen = true
+				s.c.mu.Unlock()
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// TestEtcdSourceBrokenStreamResumesMidRevision: a delete of two keys at one
+// revision, which the source sends as two responses; the stream breaks
+// between them. The source stream ends, the shipper reopens it from its persisted
+// position, and the replica ends with neither key.
+func TestEtcdSourceBrokenStreamResumesMidRevision(t *testing.T) {
+	cut := &cutStream{}
+	dial, mvcc := serveEtcdSource(t, grpc.WithChainStreamInterceptor(cut.intercept))
+	cli, err := dial()
+	if err != nil {
+		t.Fatalf("dial etcd listener: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+	st := kvstore.NewMemoryKVStore()
+	cfg := etcdShipCfg(cli, st)
+	cfg.RetryInterval = 20 * time.Millisecond
+	sh, stop := startShipper(t, cfg)
+	defer func() { _ = stop() }()
+
+	etcdPut(t, cli, srcPrefix+"range/a", "1")
+	etcdPut(t, cli, srcPrefix+"range/b", "2")
+	waitFor(t, 5*time.Second, "both keys at the replica", func() bool {
+		return equalMaps(etcdSnapshot(t, cli), replicaSnapshot(t, st))
+	})
+	// The etcd listener's DeleteRange deletes key by key, a revision each;
+	// a prefix move out of the shipped prefix deletes both at one revision.
+	rev, err := mvcc.MovePrefix(context.Background(), &service.MovePrefixRequest{
+		Src: srcPrefix + "range/", Dst: "/moved/range/", ExpectedKeys: 2,
+	})
+	if err != nil {
+		t.Fatalf("MovePrefix: %v", err)
+	}
+	waitFor(t, 5*time.Second, "the stream cut between the two deletes", cut.wasCut)
+	waitFor(t, 5*time.Second, "replica holds neither key after the reconnect", func() bool {
+		snap := replicaSnapshot(t, st)
+		_, a := snap[srcPrefix+"range/a"]
+		_, b := snap[srcPrefix+"range/b"]
+		return !a && !b && sh.Status().AppliedRevision >= rev
+	})
 }

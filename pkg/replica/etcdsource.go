@@ -19,10 +19,12 @@ package replica
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 
@@ -35,7 +37,7 @@ import (
 const etcdRevisionReadTimeout = 5 * time.Second
 
 // errEtcdStreamClosed is a source stream that ended without a cancel from
-// either side: the client's watch channel closed under it.
+// either side: the server closed the watch stream under it.
 var errEtcdStreamClosed = errors.New("qrdb/replica: etcd source watch closed")
 
 // EtcdSource is a Source over a remote database's etcd listener: the keys
@@ -56,26 +58,48 @@ type EtcdSource struct {
 
 // WatchFrom opens a prefix watch at startRev with progress notifications, and
 // refreshes the cached source revision first so lag is known before the first
-// event. The returned Watcher maps the client's responses to the hub's: an
-// eventless response is a Progress watermark, a compaction past startRev
-// ends the stream with a *watch.CompactedError (Shipper.Run reports
-// ErrResyncRequired), and a cancel or a closed client channel ends it with
-// the reason. A revision the listener fragments reaches the stream whole:
-// the client joins the fragments.
+// event. It speaks the etcd watch RPC directly rather than through the
+// client's Watch, which reopens a broken stream itself from the revision
+// after the last event it delivered: when the source splits one revision
+// over several responses, that resume skips the rest of the revision. Here a
+// broken stream ends the source stream instead (Canceled, with the error),
+// and Shipper reopens it from its persisted position, the revision before
+// the last one it started applying.
+//
+// The returned Watcher maps the responses to the hub's: an eventless response
+// is a Progress watermark, a compaction past startRev ends the stream with a
+// *watch.CompactedError (Shipper.Run reports ErrResyncRequired), and a cancel
+// or a broken stream ends it with the reason. A response the listener
+// fragments reaches the stream whole.
 func (s *EtcdSource) WatchFrom(ctx context.Context, startRev int64) (watch.Watcher, error) {
 	if err := s.refresh(ctx); err != nil {
 		return nil, err
 	}
 	wctx, cancel := context.WithCancel(ctx)
-	ch := s.Client.Watch(wctx, s.Prefix,
-		clientv3.WithPrefix(), clientv3.WithRev(startRev),
-		clientv3.WithProgressNotify(), clientv3.WithFragment(), clientv3.WithCreatedNotify())
+	stream, err := etcdserverpb.NewWatchClient(s.Client.ActiveConnection()).Watch(wctx)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	req := &etcdserverpb.WatchRequest{RequestUnion: &etcdserverpb.WatchRequest_CreateRequest{
+		CreateRequest: &etcdserverpb.WatchCreateRequest{
+			Key:            []byte(s.Prefix),
+			RangeEnd:       []byte(clientv3.GetPrefixRangeEnd(s.Prefix)),
+			StartRevision:  startRev,
+			ProgressNotify: true,
+			Fragment:       true,
+		},
+	}}
+	if err := stream.Send(req); err != nil {
+		cancel()
+		return nil, err
+	}
 	w := &etcdWatcher{
 		src:    s,
 		id:     s.ids.Add(1),
 		ctx:    wctx,
 		cancel: cancel,
-		in:     ch,
+		stream: stream,
 		out:    make(chan watch.WatchResponse, 16),
 		done:   make(chan struct{}),
 	}
@@ -112,13 +136,13 @@ func (s *EtcdSource) refresh(ctx context.Context) error {
 	return nil
 }
 
-// etcdWatcher is the watch.Watcher over one etcd client watch.
+// etcdWatcher is the watch.Watcher over one etcd watch stream.
 type etcdWatcher struct {
 	src    *EtcdSource
 	id     int64
 	ctx    context.Context
 	cancel context.CancelFunc
-	in     clientv3.WatchChan
+	stream etcdserverpb.Watch_WatchClient
 	out    chan watch.WatchResponse
 	done   chan struct{} // closed when run returns
 
@@ -155,32 +179,35 @@ func (w *etcdWatcher) setErr(err error) {
 	}
 }
 
-// run maps the client's responses until the stream ends, then drains the
-// client's channel, which the client closes once the watch's context is
-// cancelled.
+// run maps the stream's responses until it ends. A receive error while the
+// watch is live ends the source stream with that error; the stream itself is
+// never reopened here.
 func (w *etcdWatcher) run() {
 	defer close(w.done)
 	defer close(w.out)
-	defer func() {
-		w.cancel()
-		drain(w.in)
-	}()
+	defer w.cancel()
+	var pending *etcdserverpb.WatchResponse
 	for {
-		var (
-			wr clientv3.WatchResponse
-			ok bool
-		)
-		select {
-		case <-w.ctx.Done():
-			return
-		case wr, ok = <-w.in:
-		}
-		if !ok {
+		wr, err := w.stream.Recv()
+		if err != nil {
 			if w.ctx.Err() == nil {
-				w.setErr(errEtcdStreamClosed)
-				w.send(watch.WatchResponse{WatchID: w.id, Canceled: true, CancelReason: errEtcdStreamClosed.Error()})
+				if errors.Is(err, io.EOF) {
+					err = errEtcdStreamClosed
+				}
+				w.setErr(err)
+				w.send(watch.WatchResponse{WatchID: w.id, Canceled: true, CancelReason: err.Error()})
 			}
 			return
+		}
+		if pending != nil {
+			pending.Events = append(pending.Events, wr.Events...)
+			pending.Fragment = wr.Fragment
+			wr = pending
+			pending = nil
+		}
+		if wr.Fragment {
+			pending = wr
+			continue
 		}
 		resp, end := w.mapResponse(wr)
 		if !w.send(resp) || end {
@@ -189,10 +216,13 @@ func (w *etcdWatcher) run() {
 	}
 }
 
-// mapResponse maps one client response to the hub's shape, and reports
+// mapResponse maps one whole response to the hub's shape, and reports
 // whether it ends the stream.
-func (w *etcdWatcher) mapResponse(wr clientv3.WatchResponse) (watch.WatchResponse, bool) {
-	rev := wr.Header.Revision
+func (w *etcdWatcher) mapResponse(wr *etcdserverpb.WatchResponse) (watch.WatchResponse, bool) {
+	var rev int64
+	if wr.Header != nil {
+		rev = wr.Header.Revision
+	}
 	resp := watch.WatchResponse{WatchID: w.id, Revision: rev}
 	switch {
 	case wr.CompactRevision > 0:
@@ -200,10 +230,10 @@ func (w *etcdWatcher) mapResponse(wr clientv3.WatchResponse) (watch.WatchRespons
 		resp.CompactRevision = wr.CompactRevision
 		resp.Canceled = true
 		return resp, true
-	case wr.Canceled || wr.Err() != nil:
-		err := wr.Err()
-		if err == nil {
-			err = errEtcdStreamClosed
+	case wr.Canceled:
+		err := errEtcdStreamClosed
+		if wr.CancelReason != "" {
+			err = errors.New(wr.CancelReason)
 		}
 		w.setErr(err)
 		resp.Canceled = true
@@ -213,7 +243,7 @@ func (w *etcdWatcher) mapResponse(wr clientv3.WatchResponse) (watch.WatchRespons
 		w.src.seen(rev)
 		resp.Created = true
 		return resp, false
-	case wr.IsProgressNotify():
+	case len(wr.Events) == 0 && rev != 0:
 		w.src.seen(rev)
 		// A failed read leaves the cached revision as the header set it;
 		// the next progress or event raises it.
