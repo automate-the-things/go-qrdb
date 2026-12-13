@@ -662,14 +662,16 @@ func restoreRaftBoot(t *testing.T, backupDir, keyDir, dataDir string) *startFlag
 // Booting the same restore again onto the data directory it already
 // restored is not an error: the backup does not advance the shard's
 // recorded snapshot, so the import is taken as already applied and the
-// shard starts from its existing state, with the keyrings handed over
-// again.
+// shard starts from its existing state. That state may be newer than the
+// backup, so its keyrings are not handed over again: only the import that
+// took the backup's data offers them (the first boot installed them).
 func TestRestoreShardFromBackup_RerunOnRestoredDataDir(t *testing.T) {
 	auto := service.RaftTenantKeyring{TenantID: "auto", AutoUnseal: true, Keyring: []byte(`{"version":1,"tenant":"auto"}`)}
 	backupDir, keyDir := seedRaftShardBackup(t, []service.RaftTenantKeyring{auto})
 	first := restoreRaftBoot(t, backupDir, keyDir, "")
+	require.Equal(t, map[string][]byte{auto.TenantID: auto.Keyring}, first.carriedKeyrings)
 	again := restoreRaftBoot(t, backupDir, keyDir, first.dataDir)
-	require.Equal(t, map[string][]byte{auto.TenantID: auto.Keyring}, again.carriedKeyrings)
+	require.Nil(t, again.carriedKeyrings, "a stale import offered the backup's keyrings")
 }
 
 // A raft boot restore hands the backup's carried recovery keyrings to the

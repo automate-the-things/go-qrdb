@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -1015,6 +1016,7 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 		return nil
 	}
 	var assignments []volume.Assignment
+	var installErrs []error
 	err := r.startupRead(ctx, "volume tenant restore: catalog list", func(actx context.Context) error {
 		var lerr error
 		assignments, lerr = allocator.ListAll(actx)
@@ -1091,7 +1093,12 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			continue
 		}
 		if uerr := r.UnsealTenant(ctx, tenantID, Credentials{}); uerr != nil {
-			if r.installCarriedKeyring(ctx, tenantID) {
+			installed, ierr := r.installCarriedKeyring(ctx, tenantID)
+			if ierr != nil {
+				installErrs = append(installErrs, ierr)
+				continue
+			}
+			if installed {
 				continue
 			}
 			r.logger.Warn("registry: restore: auto-unseal failed for restored tenant",
@@ -1103,8 +1110,23 @@ func (r *BarrierRegistry) RestoreVolumeTenants(ctx context.Context) error {
 			slog.String("tenant", tenantID),
 			slog.String("pool", a.Pool))
 	}
-	return nil
+	return errors.Join(installErrs...)
 }
+
+// CarriedKeyringInstallError is a raft boot restore's carried recovery
+// keyring that did not install over its tenant's stale sealed record. The
+// keyring stays carried, and the boot restore fails with it: the tenant's
+// recovery holders could not open the record left in place.
+type CarriedKeyringInstallError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *CarriedKeyringInstallError) Error() string {
+	return fmt.Sprintf("tenant %s: carried recovery keyring not installed: %v", e.TenantID, e.Err)
+}
+
+func (e *CarriedKeyringInstallError) Unwrap() error { return e.Err }
 
 // SetCarriedRecoveryKeyrings hands RestoreVolumeTenants the recovery
 // keyrings a raft boot restore's backup carried, by tenant (plan 1777 F18,
@@ -1127,30 +1149,29 @@ func (r *BarrierRegistry) hasCarriedKeyring(tenantID string) bool {
 }
 
 // installCarriedKeyring installs tenantID's carried recovery keyring over its
-// sealed barrier's stale record and reports whether it did.
-func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string) bool {
-	v, ok := r.carriedKeyrings.LoadAndDelete(tenantID)
+// sealed barrier's stale record and reports whether it did. The keyring
+// stays carried until the install succeeds; a failed install is a
+// *CarriedKeyringInstallError.
+func (r *BarrierRegistry) installCarriedKeyring(ctx context.Context, tenantID string) (bool, error) {
+	v, ok := r.carriedKeyrings.Load(tenantID)
 	if !ok {
-		return false
+		return false, nil
 	}
 	keyring, isBytes := v.([]byte)
 	if !isBytes {
-		r.logger.Warn("registry: restore: carried recovery keyring not installed: stored value is not a keyring",
-			slog.String("tenant", tenantID))
-		return false
+		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: errors.New("stored value is not a keyring")}
 	}
 	tb, err := r.GetTenant(tenantID)
 	if err == nil {
 		err = tb.Barrier().ReplaceRecoveryKeyring(ctx, keyring)
 	}
 	if err != nil {
-		r.logger.Warn("registry: restore: carried recovery keyring not installed",
-			slog.String("tenant", tenantID), slog.Any("error", err))
-		return false
+		return false, &CarriedKeyringInstallError{TenantID: tenantID, Err: err}
 	}
+	r.carriedKeyrings.Delete(tenantID)
 	r.logger.Info("registry: restore: carried recovery keyring installed; waiting for the tenant's recovery quorum",
 		slog.String("tenant", tenantID))
-	return true
+	return true, nil
 }
 
 // RegisterVolumeTenant registers a durable, barrier-isolated tenant for the
