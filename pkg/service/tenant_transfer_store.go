@@ -123,14 +123,31 @@ func (s *TenantTransferStore) SetDatabaseViews(views TenantDatabaseViews) {
 	s.views.Store(&tenantDatabaseViewsBox{views: views})
 }
 
-// databaseView returns (tenantID, name)'s key-value view, or nil when no
-// resolver is installed.
+// databaseView returns (tenantID, name)'s key-value view. It refuses
+// (TenantTransferViewsNotInstalledError) when no resolver is installed.
 func (s *TenantTransferStore) databaseView(tenantID, name string) (MVCCKVServicer, error) {
 	box := s.views.Load()
 	if box == nil {
-		return nil, nil
+		return nil, &TenantTransferViewsNotInstalledError{}
 	}
-	return box.views.MVCCService(tenantID, name)
+	view, err := box.views.MVCCService(tenantID, name)
+	if err != nil {
+		return nil, err
+	}
+	if view == nil {
+		return nil, &TenantTransferViewsNotInstalledError{}
+	}
+	return view, nil
+}
+
+// TenantTransferViewsNotInstalledError refuses a tenant export or import
+// on a store with no data-plane views installed (SetDatabaseViews): a
+// database's own Backend() holds none of the data the API wrote to it, so
+// reading or writing it there would move nothing.
+type TenantTransferViewsNotInstalledError struct{}
+
+func (e *TenantTransferViewsNotInstalledError) Error() string {
+	return "service: tenant export and import need the node's data-plane views, and none are installed"
 }
 
 // TenantTransferStoreOption configures a TenantTransferStore.
@@ -226,6 +243,9 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	if err != nil {
 		return err
 	}
+	if s.views.Load() == nil {
+		return &TenantTransferViewsNotInstalledError{}
+	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	dbCfg := database.DatabaseConfig{
 		Name:         name,
@@ -234,11 +254,10 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		Mode:         cfg.Mode,
 		StorageCodec: cfg.StorageCodec,
 	}
-	var db *database.Database
 	if p := s.provisioner(); p != nil {
 		_, err = p.CreateForTenant(tctx, dbCfg)
 	} else {
-		db, err = s.dbs.CreateForTenant(tctx, dbCfg)
+		_, err = s.dbs.CreateForTenant(tctx, dbCfg)
 	}
 	if err != nil {
 		return err
@@ -249,18 +268,6 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	view, err := s.databaseView(tenantID, name)
 	if err != nil {
 		return err
-	}
-	if view == nil {
-		if db == nil {
-			if db, err = s.dbs.GetOwned(name, tenantID); err != nil {
-				return err
-			}
-		}
-		ops := make([]database.BatchOp, len(kvs))
-		for i, kv := range kvs {
-			ops[i] = database.BatchOp{Op: database.BatchOpPut, Key: kv.Key, Value: kv.Value}
-		}
-		return db.Backend().Batch(ctx, ops)
 	}
 	for _, kv := range kvs {
 		if err := view.Put(tctx, string(kv.Key), kv.Value); err != nil {
@@ -280,9 +287,6 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, db *database.Da
 	if err != nil {
 		return nil, err
 	}
-	if view == nil {
-		return db.Backend().Range(ctx, []byte{}, nil, 0)
-	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
 	keys, err := view.ListAll(tctx, "")
 	if err != nil {
@@ -295,8 +299,9 @@ func (s *TenantTransferStore) snapshotPairs(ctx context.Context, db *database.Da
 		if err != nil {
 			var missing *KeyNotFoundError
 			if errors.As(err, &missing) {
-				// Deleted between the listing and the read.
-				continue
+				// Deleted between the listing and the read: the pairs
+				// read so far are no longer one point in time.
+				return nil, &TenantDatabaseChangedError{TenantID: tenantID, Database: name}
 			}
 			return nil, err
 		}
@@ -376,6 +381,18 @@ func encodeTenantDatabaseSnapshot(cfg tenantDatabaseSnapshotConfig, kvs []databa
 		writeLenPrefixed(&buf, kv.Value)
 	}
 	return buf.Bytes(), nil
+}
+
+// TenantDatabaseChangedError refuses a snapshot of a database that
+// changed while it was read: a key it listed was gone when read. The
+// export is retried, never completed with the key skipped.
+type TenantDatabaseChangedError struct {
+	TenantID string
+	Database string
+}
+
+func (e *TenantDatabaseChangedError) Error() string {
+	return "service: tenant " + e.TenantID + " database " + e.Database + " changed while it was exported; retry the export"
 }
 
 // TenantDatabaseSnapshotError refuses a tenant database snapshot that

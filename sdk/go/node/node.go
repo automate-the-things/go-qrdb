@@ -4986,6 +4986,12 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	}
 
 	srv := server.New(serverCfg, svcNode.KV, svcNode.Admin, allOpts...)
+	// Tenant export and import read and write each tenant database through
+	// the view the data plane serves it from, as qrdbd's start does; a
+	// store with no views installed refuses both verbs.
+	if views := srv.ServiceRegistry(); views != nil {
+		service.SetTenantTransferViews(svcNode.Backup, views)
+	}
 	if err := srv.Start(); err != nil {
 		_ = client.Close()
 		n.client.Store(nil)

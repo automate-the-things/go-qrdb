@@ -162,7 +162,7 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	seedTransferDatabase(t, srcMgr, "other", "secret", map[string]string{"k": "not acme's"})
 	srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
 	exporter := newTenantExportService(t)
-	srcStore := NewTenantTransferStore(srcMgr, srcTenants)
+	srcStore := NewTenantTransferStore(srcMgr, srcTenants, withBackendViews(srcMgr))
 	SetTenantTransferStore(exporter, srcStore, srcStore)
 
 	keyRef := writeTestKeyFile(t, 0xE1)
@@ -177,7 +177,7 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	dstMgr := newTransferManager(t)
 	dstTenants := newFakeTransferTenants()
 	importer := newTenantExportService(t)
-	dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants))
+	dstStore := NewTenantTransferStore(dstMgr, dstTenants, withBackendViews(dstMgr), fakeTransferOnboarding(dstTenants))
 	SetTenantTransferStore(importer, dstStore, dstStore)
 	imported, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationBarrier, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}})
 	if err != nil {
@@ -307,7 +307,7 @@ func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
 
 			srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tc.src})
 			exporter := newTenantExportService(t)
-			srcStore := NewTenantTransferStore(srcMgr, srcTenants)
+			srcStore := NewTenantTransferStore(srcMgr, srcTenants, withBackendViews(srcMgr))
 			SetTenantTransferStore(exporter, srcStore, srcStore)
 			SetTenantTransferViews(exporter, srcViews)
 			exported, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE3)})
@@ -321,7 +321,7 @@ func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
 			dstTenants := newFakeTransferTenants()
 			importer := newTenantExportService(t)
 			provisioned := &recordingProvisioner{mgr: dstMgr}
-			dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants),
+			dstStore := NewTenantTransferStore(dstMgr, dstTenants, withBackendViews(dstMgr), fakeTransferOnboarding(dstTenants),
 				WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
 			dstStore.SetDatabaseViews(dstViews)
 			SetTenantTransferStore(importer, dstStore, dstStore)
@@ -411,7 +411,7 @@ func TestTenantTransferStore_DeleteImportedTenantDropsThroughProvisioner(t *test
 	mgr := newTransferManager(t)
 	tenants := newFakeTransferTenants()
 	provisioned := &recordingProvisioner{mgr: mgr}
-	store := NewTenantTransferStore(mgr, tenants, fakeTransferOnboarding(tenants),
+	store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), fakeTransferOnboarding(tenants),
 		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
 	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
 		t.Fatalf("CreateImportedTenant: %v", err)
@@ -445,7 +445,7 @@ func TestTenantTransferStore_DeleteImportedTenant(t *testing.T) {
 		if undo {
 			tenants = undoingTransferTenants{fake}
 		}
-		store := NewTenantTransferStore(mgr, tenants, fakeTransferOnboarding(tenants))
+		store := NewTenantTransferStore(mgr, tenants, withBackendViews(mgr), fakeTransferOnboarding(tenants))
 		if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
 			t.Fatalf("CreateImportedTenant: %v", err)
 		}
@@ -496,7 +496,7 @@ func importTransferFixture(t *testing.T, deps TenantOnboardingDeps) ([]byte, *Ba
 	seedTransferDatabase(t, srcMgr, "acme", "users", map[string]string{"u/alice": "admin"})
 	srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
 	exporter := newTenantExportService(t)
-	srcStore := NewTenantTransferStore(srcMgr, srcTenants)
+	srcStore := NewTenantTransferStore(srcMgr, srcTenants, withBackendViews(srcMgr))
 	SetTenantTransferStore(exporter, srcStore, srcStore)
 	exported, err := exporter.ExportTenantBundle(context.Background(), ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE2)})
 	if err != nil {
@@ -506,7 +506,7 @@ func importTransferFixture(t *testing.T, deps TenantOnboardingDeps) ([]byte, *Ba
 	onboarding := NewTenantOnboardingService(deps)
 	dstMgr := newTransferManager(t)
 	importer := newTenantExportService(t)
-	dstStore := NewTenantTransferStore(dstMgr, deps.Tenants,
+	dstStore := NewTenantTransferStore(dstMgr, deps.Tenants, withBackendViews(dstMgr),
 		WithTenantImportOnboarding(func() TenantOnboardingServicer { return onboarding }))
 	SetTenantTransferStore(importer, dstStore, dstStore)
 	return exported.Bundle, importer, dstMgr
