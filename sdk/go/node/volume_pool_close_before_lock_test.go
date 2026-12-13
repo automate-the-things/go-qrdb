@@ -112,7 +112,10 @@ func TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume(t *testing.T)
 		{Name: "default", Backend: string(database.BackendPebble)},
 	}
 	cfg.Seal.Enabled = true
-	cfg.Seal.Strategy = "none"
+	// passphrase, not none: a no-encryption barrier holds no root key
+	// (go-quicraft ErrNoRootKeyAvailable), so no volume key derives from it
+	// and a Lockable pool could not be unlocked at all.
+	cfg.Seal.Strategy = "passphrase"
 	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{
 		{Name: "default", Path: poolDir, Provider: "testlockable"},
 	}
@@ -126,14 +129,15 @@ func TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume(t *testing.T)
 	n, err := NewStandaloneNode(ctx, cfg, nil,
 		WithTenantIsolation(),
 		WithDefaultTenantEntitlements(volumeEntitlements()),
-		WithVolumeProvider(provider))
+		WithVolumeProvider(provider),
+		WithSealPassphrase([]byte("volume-pool-seal")))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = n.Close() })
-	require.False(t, n.IsSealed(), "none-strategy node must boot unsealed")
+	require.False(t, n.IsSealed(), "a node given its passphrase must boot unsealed")
 	require.NotNil(t, provider.vol, "Open must have run against the configured pool during boot")
 
 	// Boot's own unlockAll already ran against the tracked Lockable volume:
-	// a none-strategy barrier auto-unseals during NewStandaloneNode.
+	// the passphrase barrier auto-unseals during NewStandaloneNode.
 	unlocks, locks := provider.vol.counts()
 	require.Equal(t, 1, unlocks, "boot must unlock the tracked Lockable volume exactly once")
 	require.Zero(t, locks, "the volume must not be locked before Seal")
