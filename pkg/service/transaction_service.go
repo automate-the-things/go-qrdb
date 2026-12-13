@@ -429,10 +429,12 @@ var opTypeMap = map[OpType]byte{
 
 // refuseInvertedRanges refuses, before anything is proposed, a transaction
 // read or compare whose range end does not sort after its key: such a get or
-// compare names no key range. Nested transactions are checked too.
+// compare names no key range. A range end of one 0x00 byte is etcd's "every
+// key from Key on" and is never inverted. Nested transactions are checked
+// too.
 func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error {
 	for _, c := range compares {
-		if len(c.RangeEnd) > 0 && bytes.Compare(c.RangeEnd, c.Key) <= 0 {
+		if inverted(c.Key, c.RangeEnd) {
 			return &EncodeRequestError{Err: &TransactionCompareRangeEndError{Key: c.Key}}
 		}
 	}
@@ -443,12 +445,18 @@ func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error
 				if err := refuseInvertedRanges(op.Txn.Compares, op.Txn.Success, op.Txn.Failure); err != nil {
 					return err
 				}
-			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && bytes.Compare(op.RangeEnd, op.Key) <= 0:
+			case (op.Type == OpGet || op.Type == OpRange) && inverted(op.Key, op.RangeEnd):
 				return &EncodeRequestError{Err: &TransactionGetRangeEndError{Key: op.Key}}
 			}
 		}
 	}
 	return nil
+}
+
+// inverted reports whether a range end names no key range from key: it is
+// set, is not etcd's open end of one 0x00 byte, and does not sort after key.
+func inverted(key, end []byte) bool {
+	return len(end) > 0 && !bytes.Equal(end, []byte{0}) && bytes.Compare(end, key) <= 0
 }
 
 // encodeServiceOp encodes one op outside a transaction branch (batch and

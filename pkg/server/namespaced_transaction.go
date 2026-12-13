@@ -15,6 +15,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -100,7 +101,7 @@ func (s *namespacedTransactionService) prefixCompares(compares []service.Compare
 func (s *namespacedTransactionService) prefixCompare(c service.Compare) service.Compare {
 	if len(c.RangeEnd) > 0 {
 		c.Key = prefixStartBytes(c.Key, s.prefix)
-		c.RangeEnd = prefixEndBytes(c.RangeEnd, s.prefix)
+		c.RangeEnd = prefixTxnRangeEnd(c.RangeEnd, s.prefix)
 	} else {
 		c.Key = prefixBytes(c.Key, s.prefix)
 	}
@@ -307,7 +308,7 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 		}
 		if isRangeOp(op) {
 			op.Key = prefixStartBytes(op.Key, s.prefix)
-			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
+			op.RangeEnd = prefixTxnRangeEnd(op.RangeEnd, s.prefix)
 		} else {
 			op.Key = prefixKeyBytes(op.Key, s.prefix)
 			op.RangeEnd = prefixBytes(op.RangeEnd, s.prefix)
@@ -315,6 +316,20 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 		out[i] = op
 	}
 	return out
+}
+
+// prefixTxnRangeEnd namespaces a transaction's range end. etcd's range end
+// of one 0x00 byte, "every key from Key on", ends at the end of the
+// namespace; with no namespace prefix (a dedicated shard) it stays the open
+// end the engine resolves past every key.
+func prefixTxnRangeEnd(end []byte, prefix string) []byte {
+	if !bytes.Equal(end, []byte{0}) {
+		return prefixEndBytes(end, prefix)
+	}
+	if succ := prefixSuccessor(prefix); succ != nil {
+		return succ
+	}
+	return []byte{0}
 }
 
 // stripResponse returns a copy of resp with key-value keys stripped from each

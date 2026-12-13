@@ -96,11 +96,11 @@ func TestTxn_IsOneTransactionServiceEntry(t *testing.T) {
 		},
 		Success: []*pb.RequestOp{
 			{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("c")}}},
-			{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("k"), Value: []byte("new"), Lease: 9, PrevKv: true}}},
+			{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("b"), Value: []byte("new"), Lease: 9, PrevKv: true}}},
 			{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("d"), RangeEnd: []byte{0}, PrevKv: true}}},
 			{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{
 				Compare: []*pb.Compare{{Key: []byte("n"), Target: pb.Compare_CREATE, Result: pb.Compare_EQUAL, TargetUnion: &pb.Compare_CreateRevision{CreateRevision: 5}}},
-				Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("never"), Value: []byte("x")}}}},
+				Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("c0"), Value: []byte("x")}}}},
 				Failure: []*pb.RequestOp{{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("n")}}}},
 			}}},
 		},
@@ -117,19 +117,20 @@ func TestTxn_IsOneTransactionServiceEntry(t *testing.T) {
 	wantCompares := []service.Compare{
 		{Key: []byte("k"), Target: service.CompareModRevision, Result: service.CompareEqual},
 		{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: service.CompareValue, Result: service.CompareNotEqual, Value: []byte("x")},
+		{Key: []byte("p/"), RangeEnd: []byte("p0"), Target: service.CompareVersion, Result: service.CompareGreater},
 		{Key: []byte("l"), Target: service.CompareLease, Result: service.CompareGreater, Lease: 7},
-		{Key: []byte("v"), RangeEnd: keyspaceEnd, Target: service.CompareVersion, Result: service.CompareLess, Version: 3},
+		{Key: []byte("v"), RangeEnd: []byte{0}, Target: service.CompareVersion, Result: service.CompareLess, Version: 3},
 	}
 	if !reflect.DeepEqual(tx.compares, wantCompares) {
 		t.Fatalf("compares = %+v\nwant %+v", tx.compares, wantCompares)
 	}
 	wantSuccess := []service.Op{
 		{Type: service.OpGet, Key: []byte("a"), RangeEnd: []byte("c")},
-		{Type: service.OpPut, Key: []byte("k"), Value: []byte("new"), LeaseID: 9, PrevKV: true},
-		{Type: service.OpDelete, Key: []byte("d"), RangeEnd: keyspaceEnd, PrevKV: true},
+		{Type: service.OpPut, Key: []byte("b"), Value: []byte("new"), LeaseID: 9, PrevKV: true},
+		{Type: service.OpDelete, Key: []byte("d"), RangeEnd: []byte{0}, PrevKV: true},
 		{Type: service.OpTxn, Txn: &service.TxnOp{
 			Compares: []service.Compare{{Key: []byte("n"), Target: service.CompareCreateRevision, Result: service.CompareEqual, CreateRevision: 5}},
-			Success:  []service.Op{{Type: service.OpPut, Key: []byte("never"), Value: []byte("x")}},
+			Success:  []service.Op{{Type: service.OpPut, Key: []byte("c0"), Value: []byte("x")}},
 			Failure:  []service.Op{{Type: service.OpGet, Key: []byte("n")}},
 		}},
 	}
@@ -200,10 +201,6 @@ func TestTxn_RefusesWhatTheServiceCannotExpress(t *testing.T) {
 		"empty compare key":   {Compare: []*pb.Compare{{Target: pb.Compare_VERSION}}},
 		"unknown target":      {Compare: []*pb.Compare{{Key: []byte("k"), Target: pb.Compare_CompareTarget(99)}}},
 		"unknown result":      {Compare: []*pb.Compare{{Key: []byte("k"), Result: pb.Compare_CompareResult(99)}}},
-		"range limit":         {Success: []*pb.RequestOp{get(&pb.RangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), Limit: 1})}},
-		"range revision":      {Success: []*pb.RequestOp{get(&pb.RangeRequest{Key: []byte("a"), Revision: 3})}},
-		"range count only":    {Success: []*pb.RequestOp{get(&pb.RangeRequest{Key: []byte("a"), CountOnly: true})}},
-		"range sort":          {Success: []*pb.RequestOp{get(&pb.RangeRequest{Key: []byte("a"), SortOrder: pb.RangeRequest_DESCEND})}},
 		"empty range key":     {Success: []*pb.RequestOp{get(&pb.RangeRequest{})}},
 		"put ignore value":    {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("k"), IgnoreValue: true}}}}},
 		"empty put key":       {Failure: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{}}}}},
@@ -257,6 +254,144 @@ func TestTxn_LeaseNotFoundIsEtcdsError(t *testing.T) {
 		if !errors.Is(err, rpctypes.ErrGRPCLeaseNotFound) {
 			t.Errorf("%s: err = %v, want %v", name, err, rpctypes.ErrGRPCLeaseNotFound)
 		}
+	}
+}
+
+// TestTxn_SingleKeyDeleteIsCounted: a single-key delete is proposed as the
+// one-key range, in the format that answers the keys removed, and a cluster
+// that has not activated that format refuses it Unavailable.
+func TestTxn_SingleKeyDeleteIsCounted(t *testing.T) {
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Responses: []service.OpResponse{{Deleted: 1}}}}
+	req := &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("k")}}}}}
+	resp, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	if want := []service.Op{{Type: service.OpDelete, Key: []byte("k"), RangeEnd: []byte("k\x00")}}; !reflect.DeepEqual(tx.success, want) {
+		t.Fatalf("success = %+v, want %+v", tx.success, want)
+	}
+	if d := resp.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 1 {
+		t.Fatalf("delete response = %+v, want 1 deleted", d)
+	}
+	tx = &recordingTx{err: &feature.NotActiveError{}}
+	if _, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), req); status.Code(err) != codes.Unavailable {
+		t.Fatalf("inactive extended format: err = %v, want Unavailable", err)
+	}
+}
+
+// TestTxn_DuplicateKeys: etcd's duplicate-key rule holds on every execution
+// path before anything is proposed, and mutually exclusive branches may
+// write the same key.
+func TestTxn_DuplicateKeys(t *testing.T) {
+	put := func(k string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte(k)}}}
+	}
+	del := func(k, end string) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte(k), RangeEnd: []byte(end)}}}
+	}
+	nested := func(then []*pb.RequestOp, els ...*pb.RequestOp) *pb.RequestOp {
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestTxn{RequestTxn: &pb.TxnRequest{Success: then, Failure: els}}}
+	}
+	refused := map[string][]*pb.RequestOp{
+		"two puts":                   {put("k"), put("k")},
+		"put then its delete":        {put("k"), del("k", "")},
+		"put inside a deleted range": {del("a", "c"), put("b")},
+		"put past an open delete":    {del("a", "\x00"), put("\xff\xff\xff\xff\xff\xff\xff\xffz")},
+		"nested put of a put key":    {put("k"), nested([]*pb.RequestOp{put("k")})},
+		"nested delete of a put":     {put("b"), nested([]*pb.RequestOp{del("a", "c")})},
+		"else put of an outer put":   {put("k"), nested(nil, put("k"))},
+	}
+	for name, ops := range refused {
+		tx := &recordingTx{}
+		_, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: ops})
+		if !errors.Is(err, rpctypes.ErrGRPCDuplicateKey) || tx.calls != 0 {
+			t.Errorf("%s: err = %v, %d Execute calls; want %v and none", name, err, tx.calls, rpctypes.ErrGRPCDuplicateKey)
+		}
+	}
+	allowed := map[string][]*pb.RequestOp{
+		"exclusive branches":       {nested([]*pb.RequestOp{put("k")}, put("k"))},
+		"deletes overlap":          {del("a", "c"), del("b", "d"), put("d")},
+		"success and failure path": {put("k")},
+		"put past a closed delete": {del("a", "c"), put("c")},
+	}
+	for name, ops := range allowed {
+		tx := &recordingTx{err: errors.New("stop")}
+		_, _ = newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: ops, Failure: []*pb.RequestOp{put("k")}})
+		if tx.calls != 1 {
+			t.Errorf("%s: refused before Execute", name)
+		}
+	}
+}
+
+// TestTxn_RangeOptions: a range in a transaction answers its limit, sort,
+// filters, keys_only and count_only as etcd's Range does, from every key the
+// entry read; count stays the range's.
+func TestTxn_RangeOptions(t *testing.T) {
+	kvs := []*kv.KeyValue{
+		{Key: []byte("a"), Value: []byte("3"), CreateRevision: 2, ModRevision: 5},
+		{Key: []byte("b"), Value: []byte("1"), CreateRevision: 3, ModRevision: 3},
+		{Key: []byte("c"), Value: []byte("2"), CreateRevision: 4, ModRevision: 4},
+	}
+	get := func(g *pb.RangeRequest) *pb.RequestOp {
+		g.Key, g.RangeEnd = []byte("a"), []byte("d")
+		return &pb.RequestOp{Request: &pb.RequestOp_RequestRange{RequestRange: g}}
+	}
+	reqs := []*pb.RequestOp{
+		get(&pb.RangeRequest{Limit: 2}),
+		get(&pb.RangeRequest{CountOnly: true}),
+		get(&pb.RangeRequest{KeysOnly: true, SortOrder: pb.RangeRequest_DESCEND}),
+		get(&pb.RangeRequest{SortTarget: pb.RangeRequest_VALUE, Limit: 1}),
+		get(&pb.RangeRequest{MinModRevision: 4}),
+	}
+	answers := make([]service.OpResponse, len(reqs))
+	for i := range answers {
+		answers[i] = service.OpResponse{Kvs: kvs, Count: 3}
+	}
+	tx := &recordingTx{resp: &service.TransactionResponse{Succeeded: true, Revision: 9, Responses: answers}}
+	resp, err := newTestKVServer(noReadsMVCC(t), tx).Txn(context.Background(), &pb.TxnRequest{Success: reqs})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	keys := func(i int) string {
+		var out []byte
+		for _, k := range resp.Responses[i].GetResponseRange().Kvs {
+			out = append(out, k.Key...)
+			out = append(out, k.Value...)
+		}
+		return string(out)
+	}
+	rng := func(i int) *pb.RangeResponse { return resp.Responses[i].GetResponseRange() }
+	if keys(0) != "a3b1" || !rng(0).More || rng(0).Count != 3 {
+		t.Errorf("limit 2 = %q more %v count %d, want a3b1, more, 3", keys(0), rng(0).More, rng(0).Count)
+	}
+	if keys(1) != "" || rng(1).Count != 3 {
+		t.Errorf("count_only = %q count %d, want no keys and 3", keys(1), rng(1).Count)
+	}
+	if keys(2) != "cba" {
+		t.Errorf("keys_only descending = %q, want cba", keys(2))
+	}
+	if keys(3) != "b1" {
+		t.Errorf("by value, limit 1 = %q, want b1", keys(3))
+	}
+	if keys(4) != "a3c2" || rng(4).Count != 3 {
+		t.Errorf("min mod revision 4 = %q count %d, want a3c2 and 3", keys(4), rng(4).Count)
+	}
+	if tx.success[0].RangeEnd == nil || len(tx.success) != len(reqs) {
+		t.Errorf("the entry did not read each range: %+v", tx.success)
+	}
+}
+
+// TestTxn_FutureRevisionRead: a range at a revision past the store's is
+// refused before anything is proposed.
+func TestTxn_FutureRevisionRead(t *testing.T) {
+	m := noReadsMVCC(t)
+	m.currentRevisionFn = func(context.Context) (int64, error) { return 5, nil }
+	tx := &recordingTx{}
+	_, err := newTestKVServer(m, tx).Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestRange{RequestRange: &pb.RangeRequest{Key: []byte("a"), Revision: 6}}},
+	}})
+	if !errors.Is(err, rpctypes.ErrGRPCFutureRev) || tx.calls != 0 {
+		t.Fatalf("err = %v, %d Execute calls; want %v and none", err, tx.calls, rpctypes.ErrGRPCFutureRev)
 	}
 }
 

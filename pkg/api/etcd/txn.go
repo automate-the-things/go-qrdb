@@ -21,8 +21,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -31,10 +33,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
-
-// keyspaceEnd is the range end that stands for etcd's "every key from Key
-// on" (a range end of one 0x00 byte), as Range answers it.
-var keyspaceEnd = []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 
 // Txn answers an etcd Txn as one entry of the transaction service: the
 // compares, range_end compares included, are decided at the entry's log
@@ -49,11 +47,25 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+	for _, branch := range [][]*pb.RequestOp{req.Success, req.Failure} {
+		if _, _, err := writtenKeys(branch); err != nil {
+			return nil, err
+		}
+	}
+	if rev := maxReadRevision(req.Success, req.Failure); rev > 0 {
+		cur, err := s.mvccSvc.CurrentRevision(ctx)
+		if err != nil {
+			return nil, revisionStatus("txn", err)
+		}
+		if rev > cur {
+			return nil, rpctypes.ErrGRPCFutureRev
+		}
+	}
 	resp, err := s.txSvc.Execute(ctx, txn.Compares, txn.Success, txn.Failure)
 	if err != nil {
 		return nil, txnStatus(err)
 	}
-	return s.txnToEtcd(req.Success, req.Failure, resp)
+	return s.txnToEtcd(ctx, req.Success, req.Failure, resp)
 }
 
 // txnFromEtcd translates an etcd transaction, nested ones included, into the
@@ -71,6 +83,14 @@ func txnFromEtcd(compares []*pb.Compare, success, failure []*pb.RequestOp, depth
 			return nil, err
 		}
 		txn.Compares = append(txn.Compares, cmp)
+		if cmp.Target == service.CompareValue {
+			// etcd fails a value compare on a key, or a range, holding no
+			// key: there is no value to compare. A version above 0 over the
+			// same keys holds exactly when a key is there.
+			txn.Compares = append(txn.Compares, service.Compare{
+				Key: cmp.Key, RangeEnd: cmp.RangeEnd, Target: service.CompareVersion, Result: service.CompareGreater,
+			})
+		}
 	}
 	var err error
 	if txn.Success, err = opsFromEtcd(success, depth); err != nil {
@@ -86,7 +106,7 @@ func compareFromEtcd(c *pb.Compare) (service.Compare, error) {
 	if len(c.Key) == 0 {
 		return service.Compare{}, &InvalidRequestError{Detail: "compare key is required"}
 	}
-	cmp := service.Compare{Key: c.Key, RangeEnd: rangeEndFromEtcd(c.RangeEnd)}
+	cmp := service.Compare{Key: c.Key, RangeEnd: c.RangeEnd}
 	switch c.Result {
 	case pb.Compare_EQUAL:
 		cmp.Result = service.CompareEqual
@@ -116,15 +136,6 @@ func compareFromEtcd(c *pb.Compare) (service.Compare, error) {
 	return cmp, nil
 }
 
-// rangeEndFromEtcd answers etcd's range end of one 0x00 byte, "every key
-// from Key on", with the end Range uses for it.
-func rangeEndFromEtcd(end []byte) []byte {
-	if bytes.Equal(end, []byte{0}) {
-		return keyspaceEnd
-	}
-	return end
-}
-
 func opsFromEtcd(reqs []*pb.RequestOp, depth int) ([]service.Op, error) {
 	ops := make([]service.Op, 0, len(reqs))
 	for _, r := range reqs {
@@ -144,11 +155,13 @@ func opFromEtcd(r *pb.RequestOp, depth int) (service.Op, error) {
 		if len(g.Key) == 0 {
 			return service.Op{}, &InvalidRequestError{Detail: "range key is required"}
 		}
-		if g.Limit != 0 || g.Revision != 0 || g.SortOrder != pb.RangeRequest_NONE || g.SortTarget != pb.RangeRequest_KEY ||
-			g.KeysOnly || g.CountOnly || g.MinModRevision != 0 || g.MaxModRevision != 0 || g.MinCreateRevision != 0 || g.MaxCreateRevision != 0 {
-			return service.Op{}, &InvalidRequestError{Detail: "a range in a transaction takes no limit, revision, sort, keys_only, count_only or revision filter"}
+		if g.Revision > 0 {
+			// A past revision's keys no write in the entry changes; the
+			// branch holds the read's place and txnToEtcd reads at the
+			// revision, which Txn has checked is not a future one.
+			return service.Op{Type: service.OpGet, Key: g.Key}, nil
 		}
-		return service.Op{Type: service.OpGet, Key: g.Key, RangeEnd: rangeEndFromEtcd(g.RangeEnd)}, nil
+		return service.Op{Type: service.OpGet, Key: g.Key, RangeEnd: g.RangeEnd}, nil
 	case *pb.RequestOp_RequestPut:
 		p := o.RequestPut
 		if len(p.Key) == 0 {
@@ -163,7 +176,15 @@ func opFromEtcd(r *pb.RequestOp, depth int) (service.Op, error) {
 		if len(d.Key) == 0 {
 			return service.Op{}, &InvalidRequestError{Detail: "delete key is required"}
 		}
-		return service.Op{Type: service.OpDelete, Key: d.Key, RangeEnd: rangeEndFromEtcd(d.RangeEnd), PrevKV: d.PrevKv}, nil
+		end := d.RangeEnd
+		if len(end) == 0 {
+			// A delete answers the keys it removed, which only the extended
+			// format counts: the one-key range [Key, Key+0x00) is proposed
+			// in it, so a cluster that has not activated it refuses the
+			// transaction before it is proposed rather than answer 0.
+			end = append(append([]byte{}, d.Key...), 0)
+		}
+		return service.Op{Type: service.OpDelete, Key: d.Key, RangeEnd: end, PrevKV: d.PrevKv}, nil
 	case *pb.RequestOp_RequestTxn:
 		t := o.RequestTxn
 		nested, err := txnFromEtcd(t.Compare, t.Success, t.Failure, depth+1)
@@ -176,9 +197,126 @@ func opFromEtcd(r *pb.RequestOp, depth int) (service.Op, error) {
 	}
 }
 
+// writtenKeys applies etcd's duplicate-key rule to one branch, nested
+// transactions included: on any one execution path a key is put at most once
+// and is not both put and inside a deleted range, wherever the put and the
+// delete sit on the path. A nested transaction's success and failure branches
+// are mutually exclusive, so they may write the same key. It answers the keys
+// the branch puts and the ranges it deletes.
+func writtenKeys(reqs []*pb.RequestOp) (map[string]bool, *deletedRanges, error) {
+	dels := &deletedRanges{}
+	for _, r := range reqs {
+		if d := r.GetRequestDeleteRange(); d != nil {
+			dels.add(d.Key, d.RangeEnd)
+		}
+	}
+	puts := map[string]bool{}
+	claim := func(key string, mayRepeat bool) error {
+		if (puts[key] && !mayRepeat) || dels.covers([]byte(key)) {
+			return rpctypes.ErrGRPCDuplicateKey
+		}
+		puts[key] = true
+		return nil
+	}
+	for _, r := range reqs {
+		t := r.GetRequestTxn()
+		if t == nil {
+			continue
+		}
+		thenPuts, thenDels, err := writtenKeys(t.Success)
+		if err != nil {
+			return nil, nil, err
+		}
+		elsePuts, elseDels, err := writtenKeys(t.Failure)
+		if err != nil {
+			return nil, nil, err
+		}
+		for k := range thenPuts {
+			if err := claim(k, false); err != nil {
+				return nil, nil, err
+			}
+		}
+		for k := range elsePuts {
+			if err := claim(k, thenPuts[k]); err != nil {
+				return nil, nil, err
+			}
+		}
+		dels.union(thenDels)
+		dels.union(elseDels)
+	}
+	for _, r := range reqs {
+		if p := r.GetRequestPut(); p != nil {
+			if err := claim(string(p.Key), false); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return puts, dels, nil
+}
+
+// deletedRanges is the key ranges a branch deletes: [start, end), a single
+// key when end is empty, every key from start on when end is etcd's one 0x00
+// byte. covers answers from the ranges sorted by start and merged, so a
+// branch of many deletes and puts is checked in n log n.
+type deletedRanges struct {
+	spans  []deletedSpan
+	sorted bool
+}
+
+// deletedSpan is one deleted range; an open span has no end.
+type deletedSpan struct {
+	start, end []byte
+	open       bool
+}
+
+func (d *deletedRanges) add(key, end []byte) {
+	s := deletedSpan{start: key}
+	switch {
+	case len(end) == 0:
+		s.end = append(append([]byte{}, key...), 0)
+	case bytes.Equal(end, []byte{0}):
+		s.open = true
+	default:
+		s.end = end
+	}
+	if s.open || bytes.Compare(s.end, s.start) > 0 {
+		d.spans = append(d.spans, s)
+		d.sorted = false
+	}
+}
+
+func (d *deletedRanges) union(o *deletedRanges) {
+	d.spans = append(d.spans, o.spans...)
+	d.sorted = false
+}
+
+func (d *deletedRanges) covers(key []byte) bool {
+	if !d.sorted {
+		sort.Slice(d.spans, func(i, j int) bool { return bytes.Compare(d.spans[i].start, d.spans[j].start) < 0 })
+		merged := d.spans[:0]
+		for _, s := range d.spans {
+			if n := len(merged); n > 0 && (merged[n-1].open || bytes.Compare(s.start, merged[n-1].end) <= 0) {
+				last := &merged[n-1]
+				if s.open || (!last.open && bytes.Compare(s.end, last.end) > 0) {
+					last.end, last.open = s.end, s.open
+				}
+				continue
+			}
+			merged = append(merged, s)
+		}
+		d.spans, d.sorted = merged, true
+	}
+	i := sort.Search(len(d.spans), func(i int) bool { return bytes.Compare(d.spans[i].start, key) > 0 })
+	if i == 0 {
+		return false
+	}
+	s := d.spans[i-1]
+	return s.open || bytes.Compare(key, s.end) < 0
+}
+
 // txnToEtcd answers the branch the service chose, op by op, with the
 // entry's revision in every header.
-func (s *kvServer) txnToEtcd(success, failure []*pb.RequestOp, resp *service.TransactionResponse) (*pb.TxnResponse, error) {
+func (s *kvServer) txnToEtcd(ctx context.Context, success, failure []*pb.RequestOp, resp *service.TransactionResponse) (*pb.TxnResponse, error) {
 	reqs := failure
 	if resp.Succeeded {
 		reqs = success
@@ -192,9 +330,23 @@ func (s *kvServer) txnToEtcd(success, failure []*pb.RequestOp, resp *service.Tra
 		got := resp.Responses[i]
 		switch o := r.Request.(type) {
 		case *pb.RequestOp_RequestRange:
-			out.Responses = append(out.Responses, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{ResponseRange: &pb.RangeResponse{
-				Header: header, Kvs: kvsToEtcd(got.Kvs), Count: rangeCount(got),
-			}}})
+			g := o.RequestRange
+			kvs, count := kvsToEtcd(got.Kvs), rangeCount(got)
+			if g.Revision > 0 {
+				end := g.RangeEnd
+				if len(end) == 0 {
+					// Range answers a single key at the current revision
+					// only; the one-key range [Key, Key+0x00) is read at
+					// the revision.
+					end = append(append([]byte{}, g.Key...), 0)
+				}
+				past, err := s.Range(ctx, &pb.RangeRequest{Key: g.Key, RangeEnd: end, Revision: g.Revision})
+				if err != nil {
+					return nil, err
+				}
+				kvs, count = past.Kvs, past.Count
+			}
+			out.Responses = append(out.Responses, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{ResponseRange: shapeRange(g, header, kvs, count)}})
 		case *pb.RequestOp_RequestPut:
 			put := &pb.PutResponse{Header: header}
 			if o.RequestPut.PrevKv && len(got.PrevKvs) > 0 {
@@ -211,7 +363,7 @@ func (s *kvServer) txnToEtcd(success, failure []*pb.RequestOp, resp *service.Tra
 			if got.Txn == nil {
 				return nil, status.Error(codes.Internal, "txn: a nested transaction answered without its response")
 			}
-			nested, err := s.txnToEtcd(o.RequestTxn.Success, o.RequestTxn.Failure, got.Txn)
+			nested, err := s.txnToEtcd(ctx, o.RequestTxn.Success, o.RequestTxn.Failure, got.Txn)
 			if err != nil {
 				return nil, err
 			}
@@ -219,6 +371,79 @@ func (s *kvServer) txnToEtcd(success, failure []*pb.RequestOp, resp *service.Tra
 		}
 	}
 	return out, nil
+}
+
+// maxReadRevision is the highest revision a range in either branch, nested
+// ones included, reads at; 0 when every range reads the entry's state.
+func maxReadRevision(branches ...[]*pb.RequestOp) int64 {
+	var rev int64
+	for _, reqs := range branches {
+		for _, r := range reqs {
+			if g := r.GetRequestRange(); g != nil {
+				rev = max(rev, g.Revision)
+			}
+			if t := r.GetRequestTxn(); t != nil {
+				rev = max(rev, maxReadRevision(t.Success, t.Failure))
+			}
+		}
+	}
+	return rev
+}
+
+// shapeRange answers a range of a transaction from every key it read, as
+// etcd's Range does: the revision filters prune the keys, the sort orders
+// them, the limit cuts them and sets more, keys_only drops the values and
+// count_only the keys. count stays every key in the range.
+func shapeRange(g *pb.RangeRequest, header *pb.ResponseHeader, kvs []*mvccpb.KeyValue, count int64) *pb.RangeResponse {
+	kept := kvs[:0:0]
+	for _, kv := range kvs {
+		if (g.MinModRevision > 0 && kv.ModRevision < g.MinModRevision) || (g.MaxModRevision > 0 && kv.ModRevision > g.MaxModRevision) ||
+			(g.MinCreateRevision > 0 && kv.CreateRevision < g.MinCreateRevision) || (g.MaxCreateRevision > 0 && kv.CreateRevision > g.MaxCreateRevision) {
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	order := g.SortOrder
+	if order == pb.RangeRequest_NONE && g.SortTarget != pb.RangeRequest_KEY {
+		order = pb.RangeRequest_ASCEND
+	}
+	if order != pb.RangeRequest_NONE {
+		less := func(a, b *mvccpb.KeyValue) bool {
+			switch g.SortTarget {
+			case pb.RangeRequest_VERSION:
+				return a.Version < b.Version
+			case pb.RangeRequest_CREATE:
+				return a.CreateRevision < b.CreateRevision
+			case pb.RangeRequest_MOD:
+				return a.ModRevision < b.ModRevision
+			case pb.RangeRequest_VALUE:
+				return bytes.Compare(a.Value, b.Value) < 0
+			default:
+				return bytes.Compare(a.Key, b.Key) < 0
+			}
+		}
+		sort.SliceStable(kept, func(i, j int) bool {
+			if order == pb.RangeRequest_DESCEND {
+				return less(kept[j], kept[i])
+			}
+			return less(kept[i], kept[j])
+		})
+	}
+	resp := &pb.RangeResponse{Header: header, Count: count}
+	if g.CountOnly {
+		return resp
+	}
+	if g.Limit > 0 && int64(len(kept)) > g.Limit {
+		kept = kept[:g.Limit]
+	}
+	resp.More = count > int64(len(kept))
+	if g.KeysOnly {
+		for i, kv := range kept {
+			kept[i] = &mvccpb.KeyValue{Key: kv.Key, CreateRevision: kv.CreateRevision, ModRevision: kv.ModRevision, Version: kv.Version, Lease: kv.Lease}
+		}
+	}
+	resp.Kvs = kept
+	return resp
 }
 
 // rangeCount is the keys a get answered for: its Count, or the keys it
