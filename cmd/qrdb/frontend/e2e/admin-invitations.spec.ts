@@ -28,6 +28,7 @@ import {
 } from "./fixtures/wails-mock.ts";
 import { waitForConnectionManager } from "./fixtures/embedded-wizard-steps.ts";
 import type { Page } from "@playwright/test";
+import { createHash, generateKeyPairSync } from "node:crypto";
 
 const LOAD_TIMEOUT = 10_000;
 
@@ -231,8 +232,12 @@ test.describe("Admin - Invitations", () => {
       await expect(page.getByTestId("invitations-empty")).toBeVisible();
     });
 
-    // A SubjectPublicKeyInfo SHA-256 in base64url: 43 characters, no padding.
-    const KEY_PIN = "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg";
+    // A SubjectPublicKeyInfo SHA-256 in base64url: 43 characters, no padding,
+    // derived from a fresh Ed25519 key so the spec carries no key material.
+    const { publicKey } = generateKeyPairSync("ed25519");
+    const KEY_PIN = createHash("sha256")
+      .update(publicKey.export({ type: "spki", format: "der" }))
+      .digest("base64url");
 
     test("a pinned reissue sends the key pin and shows it beside the token", async ({ page }) => {
       await page.goto("/");
