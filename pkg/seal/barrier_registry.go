@@ -1376,6 +1376,72 @@ func (r *BarrierRegistry) RegisterBarrierTenant(ctx context.Context, tenantID st
 	return tb, err
 }
 
+// TenantLocationOccupiedError refuses to register a tenant a restore
+// recreates when the pool location its assignment resolves to already holds
+// data: a tenant volume that outlived the node's data directory. The
+// registration would open that directory, and a failed restore's cleanup
+// would delete it.
+type TenantLocationOccupiedError struct {
+	TenantID string
+	Path     string
+}
+
+func (e *TenantLocationOccupiedError) Error() string {
+	return "seal: tenant " + e.TenantID + ": pool location " + e.Path + " already holds data"
+}
+
+// RegisterFreshBarrierTenant is RegisterBarrierTenant for a restore that
+// recreates a tenant: before anything is registered it resolves the pool
+// location the tenant's assignment names, and refuses with
+// TenantLocationOccupiedError when that location already holds data, taking
+// back an assignment this call reserved. The location the registration
+// then uses is therefore one this registration created, and only that is
+// what a failed restore's discard removes.
+func (r *BarrierRegistry) RegisterFreshBarrierTenant(ctx context.Context, tenantID string, autoUnseal bool) (*TenantBarrier, error) {
+	if tenantID == "" {
+		return nil, ErrEmptyTenantID
+	}
+	if r.perTenantRegistry() == nil {
+		return nil, ErrPerTenantRegistryNotConfigured
+	}
+	if r.system == nil || r.system.IsSealed() {
+		return nil, ErrSealed
+	}
+	allocator, _ := r.volumeResources()
+	reserved := false
+	if allocator != nil {
+		if _, err := allocator.Resolve(ctx, tenantID); err != nil {
+			var notFound *volume.AssignmentNotFoundError
+			if !errors.As(err, &notFound) {
+				return nil, err
+			}
+			reserved = true
+		}
+	}
+	if err := r.ensureGenericPoolAssignment(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	takeBack := func(err error) error {
+		if reserved {
+			return errors.Join(err, r.DropTenantRecords(ctx, tenantID))
+		}
+		return err
+	}
+	path, err := r.RequireInsideLocalPool(ctx, tenantID)
+	if err != nil {
+		return nil, takeBack(err)
+	}
+	entries, err := os.ReadDir(path)
+	switch {
+	case err != nil && !os.IsNotExist(err):
+		return nil, takeBack(err)
+	case len(entries) > 0:
+		return nil, takeBack(&TenantLocationOccupiedError{TenantID: tenantID, Path: path})
+	}
+	_, tb, err := r.registerVolumeTenant(ctx, tenantID, autoUnseal, false)
+	return tb, err
+}
+
 // RegisterTenantPooledWithStrategy creates and registers a durable,
 // barrier-isolated tenant on a durable Pebble-pool backend, sealing the
 // tenant's DEK with the GIVEN strategies instead of inheriting the system
