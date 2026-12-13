@@ -197,16 +197,18 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 		mu      sync.Mutex
 		watches = make(map[int64]streamWatch) // watchID -> watch
 		nextID  = int64(1)
-		// failed carries a forwarder's failure to read the current
-		// revision: the stream ends with it, as it does on the request
-		// loop's own reads.
-		failed = make(chan error, 1)
+		// failed closes on the first forwarder that cannot read the
+		// current revision, and the stream ends with its error, failErr,
+		// as it does on the request loop's own reads.
+		failed   = make(chan struct{})
+		failErr  error
+		failOnce sync.Once
 	)
 	fail := func(err error) {
-		select {
-		case failed <- err:
-		default:
-		}
+		failOnce.Do(func() {
+			failErr = err
+			close(failed)
+		})
 	}
 
 	// Cleanup all watchers on stream close.
@@ -228,8 +230,8 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 		select {
 		case <-leaderLost:
 			return rpctypes.ErrGRPCNoLeader
-		case err := <-failed:
-			return err
+		case <-failed:
+			return failErr
 		case r := <-reqs:
 			if r.err != nil {
 				return r.err

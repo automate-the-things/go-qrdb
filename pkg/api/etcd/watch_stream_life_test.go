@@ -138,6 +138,61 @@ func TestWatch_RequireLeaderLostEndsStream(t *testing.T) {
 	}
 }
 
+// flippingLeaderMVCC is an MVCC service whose Raft group reports a leader
+// until the test takes it away.
+type flippingLeaderMVCC struct {
+	*mockMVCCKVServicer
+	has atomic.Bool
+}
+
+func (m *flippingLeaderMVCC) HasLeader() bool { return m.has.Load() }
+
+// TestWatch_RequireLeaderGroupLosesLeaderWithLiveWatch proves, through the
+// listener's own leader check of the MVCC service, that a require-leader
+// stream serving a live watch ends with etcd's no-leader error once the
+// group reports no leader, as etcd ends it, and the watch is closed.
+func TestWatch_RequireLeaderGroupLosesLeaderWithLiveWatch(t *testing.T) {
+	mvcc := &flippingLeaderMVCC{mockMVCCKVServicer: revisionMVCC(5)}
+	mvcc.has.Store(true)
+	w := newMockWatcher(1, 0)
+	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
+	srv := &watchServer{
+		watchSvc:            &mockWatchServicer{watchFn: open},
+		mvccSvc:             mvcc,
+		clusterID:           1,
+		memberID:            2,
+		hasLeader:           mvccLeaderCheck(mvcc),
+		leaderCheckInterval: time.Millisecond,
+	}
+	ctx := metadata.NewIncomingContext(context.Background(),
+		metadata.Pairs(rpctypes.MetadataRequireLeaderKey, rpctypes.MetadataHasLeader))
+	stream := newMockWatchStream(ctx)
+	t.Cleanup(func() { close(stream.recvCh) })
+	done := make(chan error, 1)
+	go func() { done <- srv.Watch(stream) }()
+
+	stream.recvCh <- createReq("/k", 3, false)
+	waitFor(t, "created", func() bool { return len(stream.getSent()) >= 1 })
+	if resp := stream.getSent()[0]; !resp.Created || resp.Canceled {
+		t.Fatalf("create = %+v, want the watch created while the group has a leader", resp)
+	}
+	mvcc.has.Store(false)
+	select {
+	case err := <-done:
+		if got, want := rpctypes.ErrorDesc(err), rpctypes.ErrNoLeader.Error(); got != want {
+			t.Fatalf("Watch err = %v, want etcd's %q", err, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Watch did not end after the group lost its leader")
+	}
+	w.mu.Lock()
+	closed := w.closed
+	w.mu.Unlock()
+	if !closed {
+		t.Fatal("live watch left open after the stream ended")
+	}
+}
+
 // TestWatch_ProgressNotifierStopsOnCancel proves a cancel request stops the
 // watch's progress notifier while the stream lives on.
 func TestWatch_ProgressNotifierStopsOnCancel(t *testing.T) {

@@ -229,6 +229,20 @@ func TestWatch_RevisionReadFailsEndsStream(t *testing.T) {
 			name: "missing key",
 			reqs: []*pb.WatchRequest{createReq("", 3, false)},
 		},
+		{
+			name: "duplicate watch ID",
+			open: func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
+				return &createdAtWatcher{mockWatcher: newMockWatcher(1, 0), created: 7}, nil
+			},
+			reqs: []*pb.WatchRequest{createReq("/k", 3, false), createReq("/k", 3, false)},
+		},
+		{
+			name: "watch that cannot answer progress",
+			open: func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
+				return silentStreamWatcher{newMockWatcher(1, 0)}, nil
+			},
+			reqs: []*pb.WatchRequest{createReq("/k", 3, false)},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
