@@ -233,9 +233,7 @@ func (s *CredentialService) store(ctx context.Context) (*credentials.CredentialS
 			Message: "credentials: tenant credential stores are not bound on this node",
 		}
 	case errors.Is(err, credentials.ErrNoTenantBarrier):
-		return nil, &CapabilityUnsupportedError{
-			Message: "credentials: tenant " + strconv.Quote(tenantID) + " has no dedicated barrier to keep a credential store under",
-		}
+		return nil, &NoTenantCredentialStoreError{TenantID: tenantID}
 	case errors.Is(err, credentials.ErrTenantBarrierSealed):
 		return nil, &BarrierSealedError{TenantID: tenantID}
 	case errors.Is(err, credentials.ErrTenantHomesUnbound):

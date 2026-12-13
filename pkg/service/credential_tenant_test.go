@@ -269,16 +269,19 @@ func TestCredentialService_UnboundTenantStoresRefuse(t *testing.T) {
 }
 
 // A tenant with no dedicated barrier (one on the shared system barrier) is
-// refused on every verb.
+// refused on every verb with *NoTenantCredentialStoreError naming it
+// (go-qrdb#2081: a state of the tenant, not a missing node capability).
 func TestCredentialService_SharedBarrierTenantRefuses(t *testing.T) {
 	f := newTenantCredentialFixture(t)
 	ctx := tenant.WithTenantID(context.Background(), "initech")
 	for name, verb := range credentialVerbs {
 		t.Run(name, func(t *testing.T) {
-			var unsupported *CapabilityUnsupportedError
+			var noStore *NoTenantCredentialStoreError
 			err := verb(ctx, f.svc)
-			require.True(t, errors.As(err, &unsupported), "got %v, want *CapabilityUnsupportedError", err)
-			assert.Contains(t, unsupported.Message, `"initech"`)
+			require.True(t, errors.As(err, &noStore), "got %v, want *NoTenantCredentialStoreError", err)
+			assert.Equal(t, "initech", noStore.TenantID)
+			assert.ErrorIs(t, err, credentials.ErrNoTenantBarrier)
+			assert.Contains(t, err.Error(), "dedicated barrier")
 		})
 	}
 }
