@@ -39,6 +39,43 @@ async function statusOf(p: Promise<unknown>): Promise<number | undefined> {
   }
 }
 
+type DatabaseApi = RestClient["database"];
+
+/**
+ * Creates a raft database through the SDK. A freshly booted cluster refuses
+ * a raft create with 503 "... is not active yet" until every node's
+ * advertisement has activated cluster-shard-ids (the create claims its shard
+ * ID from the cluster-wide high-water mark), and the refusal comes before any
+ * side effect. Only that refusal is retried, as createRaftDatabase in
+ * e2e/dom/rebalance-roundtrip.spec.ts does; any other error fails the test.
+ */
+async function createRaft(
+  db: DatabaseApi,
+  opts: Parameters<DatabaseApi["create"]>[0],
+): Promise<Awaited<ReturnType<DatabaseApi["create"]>>> {
+  let created: Awaited<ReturnType<DatabaseApi["create"]>> | undefined;
+  let refusal = "";
+  await expect
+    .poll(
+      async () => {
+        try {
+          created = await db.create(opts);
+          return "created";
+        } catch (err) {
+          const e = err as { statusCode?: number; message?: string };
+          if (e.statusCode === 503 && String(e.message).includes("is not active yet")) {
+            refusal = String(e.message);
+            return "not active yet";
+          }
+          throw err;
+        }
+      },
+      { message: `create ${opts.name}: still refused as not active yet: ${refusal}`, timeout: 60_000 },
+    )
+    .toBe("created");
+  return created!;
+}
+
 function useCluster(seal: ClusterSealMode): {
   cluster: () => DomCluster;
   client: () => RestClient;
@@ -62,7 +99,7 @@ test.describe("SDK database cluster fields (3-node cluster)", () => {
 
   test("create raft, replicas and dedicatedWal round-trip", async () => {
     const db = ctx.client().database;
-    const created = await db.create({
+    const created = await createRaft(db, {
       name: "wire_dist",
       backend: "raft",
       replicas: 3,
@@ -80,7 +117,7 @@ test.describe("SDK database cluster fields (3-node cluster)", () => {
 
   test("create raft local with localNodeCount round-trips", async () => {
     const db = ctx.client().database;
-    await db.create({
+    await createRaft(db, {
       name: "wire_local",
       backend: "raft",
       raft: { clusterMode: "local", localNodeCount: 3 },
@@ -92,7 +129,7 @@ test.describe("SDK database cluster fields (3-node cluster)", () => {
 
   test("updateRaft sets the cluster mode both ways", async () => {
     const db = ctx.client().database;
-    await db.create({ name: "wire_r1", backend: "raft" });
+    await createRaft(db, { name: "wire_r1", backend: "raft" });
     // Create records the resolved raft block: a cluster mode neither the
     // request nor the node names is none, and the state storage falls back
     // to pebble, "so a later change of the node's default never moves an
@@ -165,7 +202,7 @@ test.describe("SDK database cluster fields (3-node cluster)", () => {
     // once the server scales the caller's (system) tenant.
     test.fail();
     const db = ctx.client().database;
-    await db.create({ name: "wire_scale", backend: "raft", replicas: 3 });
+    await createRaft(db, { name: "wire_scale", backend: "raft", replicas: 3 });
     const scaled = await db.scale("wire_scale", 1);
     expect(scaled.replicas).toBe(1);
   });
