@@ -206,7 +206,12 @@ POST /v1/authfactors/{factor}/verify
 POST /v1/backups
 POST /v1/backups/restore
 POST /v1/backups/tenant-export
+POST /v1/backups/tenant-export/read
 POST /v1/backups/tenant-import
+POST /v1/backups/tenant-import/abort
+POST /v1/backups/tenant-import/append
+POST /v1/backups/tenant-import/begin
+POST /v1/backups/tenant-import/commit
 POST /v1/backups/{id}/verify
 POST /v1/barrier/change-passphrase
 POST /v1/barrier/cluster-unseal

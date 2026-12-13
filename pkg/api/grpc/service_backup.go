@@ -187,15 +187,106 @@ func (s *qrdbServiceServer) BackupExportTenant(ctx context.Context, req *pb.Back
 	if err != nil {
 		return nil, err
 	}
-	result, err := transfer.ExportTenantBundle(ctx, service.ExportTenantOptions{
+	opts := service.ExportTenantOptions{
 		TenantID:      req.GetTenantId(),
 		KeyProviderID: req.GetKeyProviderId(),
 		KeyRef:        req.GetKeyRef(),
-	})
+	}
+	if sessions, ok := transfer.(service.TenantTransferSessionServicer); ok {
+		begin, err := sessions.BeginTenantExport(ctx, opts)
+		if err != nil {
+			return nil, mapServiceError(err)
+		}
+		return &pb.BackupExportTenantResponse{
+			BundleId: begin.BundleID, Databases: begin.Databases, Bundle: begin.Bundle,
+			TransferId: begin.TransferID, BundleSize: begin.Size,
+		}, nil
+	}
+	result, err := transfer.ExportTenantBundle(ctx, opts)
 	if err != nil {
 		return nil, mapServiceError(err)
 	}
-	return &pb.BackupExportTenantResponse{BundleId: result.BundleID, Databases: result.Databases, Bundle: result.Bundle}, nil
+	return &pb.BackupExportTenantResponse{
+		BundleId: result.BundleID, Databases: result.Databases, Bundle: result.Bundle,
+		BundleSize: uint64(len(result.Bundle)),
+	}, nil
+}
+
+// tenantTransferSessions returns the backup service's chunked tenant
+// transfer side.
+func (s *qrdbServiceServer) tenantTransferSessions() (service.TenantTransferSessionServicer, error) {
+	transfer, err := s.tenantTransfer()
+	if err != nil {
+		return nil, err
+	}
+	sessions, ok := transfer.(service.TenantTransferSessionServicer)
+	if !ok {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "tenant transfer sessions"})
+	}
+	return sessions, nil
+}
+
+// BackupExportTenantRead reads the next piece of an export transfer.
+func (s *qrdbServiceServer) BackupExportTenantRead(ctx context.Context, req *pb.BackupExportTenantReadRequest) (*pb.BackupExportTenantReadResponse, error) {
+	sessions, err := s.tenantTransferSessions()
+	if err != nil {
+		return nil, err
+	}
+	chunk, err := sessions.ReadTenantExport(ctx, req.GetTransferId(), req.GetOffset())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.BackupExportTenantReadResponse{Data: chunk.Data, Eof: chunk.EOF}, nil
+}
+
+// BackupImportTenantBegin opens an import transfer.
+func (s *qrdbServiceServer) BackupImportTenantBegin(ctx context.Context, req *pb.BackupImportTenantRequest) (*pb.BackupImportTenantBeginResponse, error) {
+	sessions, err := s.tenantTransferSessions()
+	if err != nil {
+		return nil, err
+	}
+	id, err := sessions.BeginTenantImport(ctx, importTenantOptions(req))
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.BackupImportTenantBeginResponse{TransferId: id}, nil
+}
+
+// BackupImportTenantAppend stages the next piece of an import transfer.
+func (s *qrdbServiceServer) BackupImportTenantAppend(ctx context.Context, req *pb.BackupImportTenantAppendRequest) (*pb.BackupImportTenantAppendResponse, error) {
+	sessions, err := s.tenantTransferSessions()
+	if err != nil {
+		return nil, err
+	}
+	if err := sessions.AppendTenantImport(ctx, req.GetTransferId(), req.GetSeq(), req.GetData()); err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.BackupImportTenantAppendResponse{}, nil
+}
+
+// BackupImportTenantCommit imports an import transfer's staged bundle.
+func (s *qrdbServiceServer) BackupImportTenantCommit(ctx context.Context, req *pb.BackupImportTenantCommitRequest) (*pb.BackupImportTenantResponse, error) {
+	sessions, err := s.tenantTransferSessions()
+	if err != nil {
+		return nil, err
+	}
+	result, err := sessions.CommitTenantImport(ctx, req.GetTransferId())
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return tenantImportResponse(result), nil
+}
+
+// BackupImportTenantAbort releases a transfer.
+func (s *qrdbServiceServer) BackupImportTenantAbort(ctx context.Context, req *pb.BackupImportTenantAbortRequest) (*pb.BackupImportTenantAbortResponse, error) {
+	sessions, err := s.tenantTransferSessions()
+	if err != nil {
+		return nil, err
+	}
+	if err := sessions.AbortTenantImport(ctx, req.GetTransferId()); err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.BackupImportTenantAbortResponse{}, nil
 }
 
 // BackupImportTenant creates a bundle's tenant on the requested isolation
@@ -205,22 +296,32 @@ func (s *qrdbServiceServer) BackupImportTenant(ctx context.Context, req *pb.Back
 	if err != nil {
 		return nil, err
 	}
-	result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
+	result, err := transfer.ImportTenantBundle(ctx, importTenantOptions(req))
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return tenantImportResponse(result), nil
+}
+
+// importTenantOptions maps a tenant import request onto the service's.
+func importTenantOptions(req *pb.BackupImportTenantRequest) service.ImportTenantOptions {
+	return service.ImportTenantOptions{
 		Bundle:           req.GetBundle(),
 		Isolation:        tenant.IsolationType(req.GetIsolation()),
 		DecryptionKeyRef: req.GetDecryptionKeyRef(),
 		FirstAdmin:       importFirstAdmin(req),
-	})
-	if err != nil {
-		return nil, mapServiceError(err)
 	}
+}
+
+// tenantImportResponse maps an import's result onto the wire.
+func tenantImportResponse(result *service.TenantImportResult) *pb.BackupImportTenantResponse {
 	return &pb.BackupImportTenantResponse{
 		BundleId:  result.BundleID,
 		TenantId:  result.TenantID,
 		Isolation: string(result.Isolation),
 		Databases: result.Databases,
 		Admin:     tenantAdminCredentialToProto(result.Admin),
-	}, nil
+	}
 }
 
 // importFirstAdmin carries the tenant import's first-admin input, the same

@@ -59,7 +59,7 @@ func TestHandleBackupExportTenant_Success(t *testing.T) {
 	if err := proto.Unmarshal(resp, &out); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	wantResp := &pb.BackupExportTenantResponse{BundleId: "tb-1", Databases: []string{"orders"}, Bundle: []byte("sealed")}
+	wantResp := &pb.BackupExportTenantResponse{BundleId: "tb-1", Databases: []string{"orders"}, Bundle: []byte("sealed"), BundleSize: 6}
 	if !proto.Equal(&out, wantResp) {
 		t.Fatalf("response = %v, want %v", &out, wantResp)
 	}

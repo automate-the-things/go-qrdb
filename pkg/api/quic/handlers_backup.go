@@ -235,19 +235,128 @@ func (s *Server) handleBackupExportTenant(ctx context.Context, payload []byte) (
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	result, err := transfer.ExportTenantBundle(ctx, service.ExportTenantOptions{
+	opts := service.ExportTenantOptions{
 		TenantID:      req.GetTenantId(),
 		KeyProviderID: req.GetKeyProviderId(),
 		KeyRef:        req.GetKeyRef(),
-	})
-	if err != nil {
-		return nil, err
 	}
-	resp, err := proto.Marshal(&pb.BackupExportTenantResponse{BundleId: result.BundleID, Databases: result.Databases, Bundle: result.Bundle})
+	var out *pb.BackupExportTenantResponse
+	if sessions, ok := transfer.(service.TenantTransferSessionServicer); ok {
+		begin, err := sessions.BeginTenantExport(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		out = &pb.BackupExportTenantResponse{
+			BundleId: begin.BundleID, Databases: begin.Databases, Bundle: begin.Bundle,
+			TransferId: begin.TransferID, BundleSize: begin.Size,
+		}
+	} else {
+		result, err := transfer.ExportTenantBundle(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		out = &pb.BackupExportTenantResponse{
+			BundleId: result.BundleID, Databases: result.Databases, Bundle: result.Bundle,
+			BundleSize: uint64(len(result.Bundle)),
+		}
+	}
+	return marshalTenantTransfer(out)
+}
+
+// marshalTenantTransfer marshals a tenant transfer response.
+func marshalTenantTransfer(m proto.Message) ([]byte, error) {
+	resp, err := proto.Marshal(m)
 	if err != nil {
 		return nil, &MarshalError{Err: err}
 	}
 	return resp, nil
+}
+
+// tenantTransferSessions resolves the backup service's chunked tenant
+// transfer side and unmarshals payload into req.
+func (s *Server) tenantTransferSessions(payload []byte, req proto.Message) (service.TenantTransferSessionServicer, error) {
+	transfer, err := s.tenantTransfer()
+	if err != nil {
+		return nil, err
+	}
+	sessions, ok := transfer.(service.TenantTransferSessionServicer)
+	if !ok {
+		return nil, &ServiceNotConfiguredError{Service: "tenant transfer sessions"}
+	}
+	if err := proto.Unmarshal(payload, req); err != nil {
+		return nil, &UnmarshalError{Err: err}
+	}
+	return sessions, nil
+}
+
+// handleBackupExportTenantRead reads the next piece of an export transfer.
+func (s *Server) handleBackupExportTenantRead(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.BackupExportTenantReadRequest
+	sessions, err := s.tenantTransferSessions(payload, &req)
+	if err != nil {
+		return nil, err
+	}
+	chunk, err := sessions.ReadTenantExport(ctx, req.GetTransferId(), req.GetOffset())
+	if err != nil {
+		return nil, err
+	}
+	return marshalTenantTransfer(&pb.BackupExportTenantReadResponse{Data: chunk.Data, Eof: chunk.EOF})
+}
+
+// handleBackupImportTenantBegin opens an import transfer.
+func (s *Server) handleBackupImportTenantBegin(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.BackupImportTenantRequest
+	sessions, err := s.tenantTransferSessions(payload, &req)
+	if err != nil {
+		return nil, err
+	}
+	id, err := sessions.BeginTenantImport(ctx, importTenantOptions(&req))
+	if err != nil {
+		return nil, err
+	}
+	return marshalTenantTransfer(&pb.BackupImportTenantBeginResponse{TransferId: id})
+}
+
+// handleBackupImportTenantAppend stages the next piece of an import
+// transfer.
+func (s *Server) handleBackupImportTenantAppend(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.BackupImportTenantAppendRequest
+	sessions, err := s.tenantTransferSessions(payload, &req)
+	if err != nil {
+		return nil, err
+	}
+	if err := sessions.AppendTenantImport(ctx, req.GetTransferId(), req.GetSeq(), req.GetData()); err != nil {
+		return nil, err
+	}
+	return marshalTenantTransfer(&pb.BackupImportTenantAppendResponse{})
+}
+
+// handleBackupImportTenantCommit imports an import transfer's staged
+// bundle.
+func (s *Server) handleBackupImportTenantCommit(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.BackupImportTenantCommitRequest
+	sessions, err := s.tenantTransferSessions(payload, &req)
+	if err != nil {
+		return nil, err
+	}
+	result, err := sessions.CommitTenantImport(ctx, req.GetTransferId())
+	if err != nil {
+		return nil, err
+	}
+	return marshalTenantTransfer(tenantImportResponse(result))
+}
+
+// handleBackupImportTenantAbort releases a transfer.
+func (s *Server) handleBackupImportTenantAbort(ctx context.Context, payload []byte) ([]byte, error) {
+	var req pb.BackupImportTenantAbortRequest
+	sessions, err := s.tenantTransferSessions(payload, &req)
+	if err != nil {
+		return nil, err
+	}
+	if err := sessions.AbortTenantImport(ctx, req.GetTransferId()); err != nil {
+		return nil, err
+	}
+	return marshalTenantTransfer(&pb.BackupImportTenantAbortResponse{})
 }
 
 // handleBackupImportTenant creates a bundle's tenant on the requested
@@ -261,26 +370,32 @@ func (s *Server) handleBackupImportTenant(ctx context.Context, payload []byte) (
 	if err := proto.Unmarshal(payload, &req); err != nil {
 		return nil, &UnmarshalError{Err: err}
 	}
-	result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
-		Bundle:           req.GetBundle(),
-		Isolation:        tenant.IsolationType(req.GetIsolation()),
-		DecryptionKeyRef: req.GetDecryptionKeyRef(),
-		FirstAdmin:       importFirstAdmin(&req),
-	})
+	result, err := transfer.ImportTenantBundle(ctx, importTenantOptions(&req))
 	if err != nil {
 		return nil, err
 	}
-	resp, err := proto.Marshal(&pb.BackupImportTenantResponse{
+	return marshalTenantTransfer(tenantImportResponse(result))
+}
+
+// importTenantOptions maps a tenant import request onto the service's.
+func importTenantOptions(req *pb.BackupImportTenantRequest) service.ImportTenantOptions {
+	return service.ImportTenantOptions{
+		Bundle:           req.GetBundle(),
+		Isolation:        tenant.IsolationType(req.GetIsolation()),
+		DecryptionKeyRef: req.GetDecryptionKeyRef(),
+		FirstAdmin:       importFirstAdmin(req),
+	}
+}
+
+// tenantImportResponse maps an import's result onto the wire.
+func tenantImportResponse(result *service.TenantImportResult) *pb.BackupImportTenantResponse {
+	return &pb.BackupImportTenantResponse{
 		BundleId:  result.BundleID,
 		TenantId:  result.TenantID,
 		Isolation: string(result.Isolation),
 		Databases: result.Databases,
 		Admin:     tenantAdminCredentialToProto(result.Admin),
-	})
-	if err != nil {
-		return nil, &MarshalError{Err: err}
 	}
-	return resp, nil
 }
 
 // importFirstAdmin carries the tenant import's first-admin input, the same
