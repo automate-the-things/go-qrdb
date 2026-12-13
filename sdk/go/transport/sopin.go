@@ -27,6 +27,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -75,17 +78,155 @@ func (s Secret) MarshalJSON() ([]byte, error) {
 	return json.Marshal(string(s))
 }
 
-// UnmarshalJSON decodes a JSON string (or null) into the secret.
+// UnmarshalJSON decodes a JSON string into the secret. The string is
+// unescaped straight into a buffer the Secret owns, so no Go string (which
+// could never be wiped) ever holds the PIN. A previous value is wiped before
+// it is replaced, so an object that repeats a PIN member leaves no copy of
+// the earlier one behind. null leaves the secret unchanged, as encoding/json
+// does for a string. The decoding matches encoding/json's for a string:
+// escapes, surrogate pairs, and U+FFFD for invalid UTF-8 or a lone
+// surrogate.
 func (s *Secret) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
+	if bytes.Equal(data, []byte("null")) {
 		return nil
 	}
-	var str string
-	if err := json.Unmarshal(data, &str); err != nil {
-		return err
+	if len(data) < 2 || data[0] != '"' || data[len(data)-1] != '"' {
+		return &json.UnmarshalTypeError{Value: jsonKind(data), Type: reflect.TypeFor[Secret]()}
 	}
-	*s = Secret(str)
+	decoded, ok := unquoteJSONBytes(data[1 : len(data)-1])
+	if !ok {
+		return &json.UnmarshalTypeError{Value: "string", Type: reflect.TypeFor[Secret]()}
+	}
+	clear(*s)
+	*s = decoded
 	return nil
+}
+
+// jsonKind names the JSON value kind data starts with, for a type error that
+// never quotes the value itself.
+func jsonKind(data []byte) string {
+	if len(data) == 0 {
+		return "value"
+	}
+	switch data[0] {
+	case '{':
+		return "object"
+	case '[':
+		return "array"
+	case 't', 'f':
+		return "bool"
+	default:
+		return "number"
+	}
+}
+
+// unquoteJSONBytes unescapes the body of a JSON string (the bytes between
+// its quotes) into a fresh buffer sized for the worst case up front, so the
+// plaintext is never copied by a growing append. On failure the partial
+// buffer is wiped and ok is false.
+func unquoteJSONBytes(in []byte) (out Secret, ok bool) {
+	// Each input byte yields at most three output bytes (an invalid byte
+	// becomes the three-byte U+FFFD).
+	out = make(Secret, 0, 3*len(in))
+	defer func() {
+		if !ok {
+			clear(out[:cap(out)])
+			out = nil
+		}
+	}()
+	for i := 0; i < len(in); {
+		c := in[i]
+		switch {
+		case c == '\\':
+			if i+1 >= len(in) {
+				return out, false
+			}
+			switch in[i+1] {
+			case '"', '\\', '/':
+				out = append(out, in[i+1])
+			case 'b':
+				out = append(out, '\b')
+			case 'f':
+				out = append(out, '\f')
+			case 'n':
+				out = append(out, '\n')
+			case 'r':
+				out = append(out, '\r')
+			case 't':
+				out = append(out, '\t')
+			case 'u':
+				r, n := unquoteJSONRune(in[i:])
+				if n == 0 {
+					return out, false
+				}
+				out = utf8.AppendRune(out, r)
+				i += n
+				continue
+			default:
+				return out, false
+			}
+			i += 2
+		case c < 0x20:
+			return out, false
+		case c < utf8.RuneSelf:
+			out = append(out, c)
+			i++
+		default:
+			r, size := utf8.DecodeRune(in[i:])
+			if r == utf8.RuneError && size == 1 {
+				out = utf8.AppendRune(out, utf8.RuneError)
+			} else {
+				out = append(out, in[i:i+size]...)
+			}
+			i += size
+		}
+	}
+	return out, true
+}
+
+// unquoteJSONRune decodes the \uXXXX escape at the start of in, joining a
+// surrogate pair the way encoding/json does: a lone or mismatched surrogate
+// is U+FFFD. It returns the rune and the bytes consumed, 0 when the escape is
+// malformed.
+func unquoteJSONRune(in []byte) (rune, int) {
+	r := hex4(in)
+	if r < 0 {
+		return 0, 0
+	}
+	if !utf16.IsSurrogate(r) {
+		return r, 6
+	}
+	if len(in) >= 12 && in[6] == '\\' && in[7] == 'u' {
+		if r2 := hex4(in[6:]); r2 >= 0 {
+			if dec := utf16.DecodeRune(r, r2); dec != unicode.ReplacementChar {
+				return dec, 12
+			}
+		}
+	}
+	return unicode.ReplacementChar, 6
+}
+
+// hex4 reads the four hex digits of the \uXXXX escape at the start of in,
+// or returns -1.
+func hex4(in []byte) rune {
+	if len(in) < 6 || in[0] != '\\' || in[1] != 'u' {
+		return -1
+	}
+	var r rune
+	for _, c := range in[2:6] {
+		switch {
+		case '0' <= c && c <= '9':
+			c -= '0'
+		case 'a' <= c && c <= 'f':
+			c = c - 'a' + 10
+		case 'A' <= c && c <= 'F':
+			c = c - 'A' + 10
+		default:
+			return -1
+		}
+		r = r*16 + rune(c)
+	}
+	return r
 }
 
 // Wipe zeroes the secret's bytes in place.
