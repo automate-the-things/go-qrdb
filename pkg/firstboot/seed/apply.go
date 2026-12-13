@@ -169,7 +169,6 @@ func Apply(ctx context.Context, s *Seed, ledger Ledger, target Target, holder st
 	}
 	result := &Result{Digest: s.Digest, IssuedCertPEM: map[string][]byte{}}
 	for _, t := range s.Document.Tenants {
-		t := t
 		err := a.step(ctx, Item{Kind: KindTenant, Tenant: t.ID}, func() (bool, error) {
 			created, cert, err := target.EnsureTenant(ctx, t)
 			if len(cert) > 0 {
