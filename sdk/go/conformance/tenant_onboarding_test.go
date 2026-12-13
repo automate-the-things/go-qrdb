@@ -145,6 +145,9 @@ func bootOnboardingCell(t *testing.T, tk transportKind, opts ...func(*qrdbconfig
 		TenantID: tenantid.System,
 		Permissions: []permission.Permission{
 			permission.TenantsCreate, permission.TenantsCreateCross, permission.TenantsRead,
+			// The cluster isolation floor is platform state, read under
+			// tenants:read:cross.
+			permission.TenantsReadCross,
 			permission.VolumePoolCreate,
 		},
 	})
