@@ -1963,7 +1963,7 @@ LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gose
 	gui-coverage-counts test-gui-coverage-counts \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
-	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
+	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules test-test-tags \
 	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
 LINT_GATES  := $(foreach l,$(LINT_GATES_LEGS),$(LINT_GATES_$(l)))
 LINT_SWEEPS := vet-tags secure-analyzer
@@ -2206,7 +2206,8 @@ SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterpro
 # TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
 # CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
 # matrix), split by measured time (minutes per set in a merge queue run; each
-# leg's first set also compiles, about 3): leg 1 the full set (5) and etcd off
+# leg's first set also compiles, about 3): leg 1 the full set (5 over every
+# TEST_TAGS_PKGS package; now over TEST_TAGS_FULL_PKGS alone) and etcd off
 # (2.4), leg 2 PostgreSQL off (4.4) and the SQL family off (2.5) plus the
 # codec_cbor run (2), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud
 # step (3.4). Every set is in exactly one leg, so the legs together run
@@ -2224,6 +2225,17 @@ TEST_TAGS_CBOR_LEG := 2
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 
+# TEST_TAGS_FULL_SET, the full rung, is the tag set the coverage legs
+# TEST_TAGS_FULL_LEGS already run with -race and no -run or -skip filter
+# (coverage-leg's TAG_FLAG is BUILD_TAGS, LINT_TAGS joined by commas), so
+# test-tags runs it only over TEST_TAGS_FULL_PKGS: the TEST_TAGS_PKGS packages
+# those legs do not run. ./cmd/qrdbd is one, coverage-merge-subprocess.sh
+# --list takes it out of the auth leg. test/buildgates' TestTestTagsFullRung
+# fails if a package left out of TEST_TAGS_FULL_PKGS is not in those legs.
+TEST_TAGS_FULL_SET  := $(LINT_TAGS)
+TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/...
+TEST_TAGS_FULL_LEGS := auth service
+
 # The CBOR codec compiles only under codec_cbor, so test-tags runs its packages once more with it.
 CODEC_CBOR_TAGS := $(LINT_TAGS),codec_cbor
 CODEC_CBOR_TEST_PKGS := ./pkg/dao ./pkg/service
@@ -2240,7 +2252,7 @@ vet-tags:
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)"
+	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)" "$(TEST_TAGS_FULL_SET)" "$(TEST_TAGS_FULL_PKGS)"
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_CBOR_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
@@ -2248,6 +2260,21 @@ test-tags:
 .PHONY: print-test-tags-legs
 print-test-tags-legs:
 	@printf '%s\n' $(TEST_TAGS_LEGS)
+
+# print-test-tags-full prints, one per line, the full rung's tag set, then
+# the packages test-tags runs under it, the coverage legs that run the rest of
+# TEST_TAGS_PKGS under it, and TEST_TAGS_PKGS, each line a key and its words.
+.PHONY: print-test-tags-full
+print-test-tags-full:
+	@printf 'set %s\n' "$(TEST_TAGS_FULL_SET)"
+	@printf 'pkgs %s\n' "$(TEST_TAGS_FULL_PKGS)"
+	@printf 'legs %s\n' "$(TEST_TAGS_FULL_LEGS)"
+	@printf 'all %s\n' "$(TEST_TAGS_PKGS)"
+
+# test-test-tags runs the tests of scripts/test-tags.sh.
+.PHONY: test-test-tags
+test-test-tags:
+	@./scripts/test-tags_test.sh
 
 # print-test-tags-sets prints the sets test-tags runs (of leg TEST_TAGS_LEG alone when set), one per line.
 .PHONY: print-test-tags-sets
