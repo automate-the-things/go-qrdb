@@ -85,7 +85,7 @@ func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	infos, err := m.followTenant(ctx, cat, tenant.FromContext(ctx))
+	infos, _, err := m.followTenant(ctx, cat, tenant.FromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -96,17 +96,31 @@ func (m *Manager) ListForTenant(ctx context.Context) ([]DatabaseInfo, error) {
 // followTenant brings this node's entries for tenantID's databases in line
 // with the tenant's catalog records, as ListForTenant describes, and returns
 // what it found, unsorted: every record another node holds as the catalog
-// records it, and every other record as the entry it opened here.
-func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string) ([]DatabaseInfo, error) {
-	metas, err := cat.ListTenant(ctx, tenantID)
-	if err != nil {
-		return nil, err
+// records it, and every other record as the entry it opened here. A record
+// that did not open, an entry that was not released and a record that names
+// no valid database of the tenant are logged and skipped; their errors are
+// joined into failed, for the catalog pass to retry. err is the catalog read's
+// own failure, when nothing could be followed.
+func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string) (infos []DatabaseInfo, failed, err error) {
+	metas, lerr := cat.ListTenant(ctx, tenantID)
+	if lerr != nil {
+		return nil, nil, lerr
 	}
 
+	var failures []error
 	recorded := make(map[string]DatabaseMeta, len(metas))
+	valid := metas[:0:0]
 	for _, meta := range metas {
+		if verr := validateRecordMeta(keyFor(tenantID, meta.Name), meta); verr != nil {
+			m.logger.Warn("database catalog record refused: it names no valid database of the tenant",
+				slog.String("tenant", tenantID), slog.String("error", verr.Error()))
+			failures = append(failures, verr)
+			continue
+		}
 		recorded[meta.Name] = meta
+		valid = append(valid, meta)
 	}
+	metas = valid
 	m.databases.Range(func(key, value any) bool {
 		k, _ := key.(dbKey)
 		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
@@ -114,15 +128,16 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			return true
 		}
 		meta, ok := recorded[k.name]
-		if _, err := m.reconcile(ctx, cat, k, db, meta, ok); err != nil {
+		if _, rerr := m.reconcile(ctx, cat, k, db, meta, ok); rerr != nil {
 			m.logger.Warn("obsolete database entry not released; it is refused until it is",
 				slog.String("tenant", k.tenant), slog.String("name", k.name),
-				slog.String("error", err.Error()))
+				slog.String("error", rerr.Error()))
+			failures = append(failures, rerr)
 		}
 		return true
 	})
 
-	infos := make([]DatabaseInfo, 0, len(metas))
+	infos = make([]DatabaseInfo, 0, len(metas))
 	for _, meta := range metas {
 		key := keyFor(tenantID, meta.Name)
 		// Another node holds it: it is listed as the catalog records it,
@@ -131,17 +146,23 @@ func (m *Manager) followTenant(ctx context.Context, cat Catalog, tenantID string
 			infos = append(infos, remoteInfo(meta))
 			continue
 		}
-		db, err := m.openRecord(ctx, key, meta)
-		if err != nil {
+		db, oerr := m.openRecord(ctx, key, meta)
+		if oerr != nil {
 			m.logger.Warn("database recorded in the catalog did not open",
 				slog.String("tenant", tenantID),
 				slog.String("name", meta.Name),
-				slog.String("error", err.Error()))
+				slog.String("error", oerr.Error()))
+			var notFound *NotFoundError
+			if !errors.As(oerr, &notFound) {
+				// Not found: a drop that held the name removed the record
+				// meanwhile, and there was nothing to open.
+				failures = append(failures, oerr)
+			}
 			continue
 		}
 		infos = append(infos, db.Info())
 	}
-	return infos, nil
+	return infos, errors.Join(failures...), nil
 }
 
 // reconcile brings db, the entry this node holds open for key, in line with

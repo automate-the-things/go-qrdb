@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -39,12 +40,20 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 		return err
 	}
 	key := keyFor(tenantID, name)
+	if err := validateRecordKey(key); err != nil {
+		return err
+	}
 	meta, err := cat.Get(ctx, key.tenant, key.name)
 	var notFound *NotFoundError
 	if err != nil && !errors.As(err, &notFound) {
 		return err
 	}
 	recorded := err == nil
+	if recorded {
+		if err := validateRecordMeta(key, meta); err != nil {
+			return err
+		}
+	}
 	if db, ok := m.Local(key.name, key.tenant); ok {
 		released, err := m.reconcile(ctx, cat, key, db, meta, recorded)
 		if err != nil || !released {
@@ -57,7 +66,15 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 	if _, held := m.ownerRefusal(key, meta); held {
 		return nil
 	}
-	_, err = m.openRecord(ctx, key, meta)
+	db, err := m.openRecord(ctx, key, meta)
+	if err == nil {
+		// openRecord may return the database another opener stored while
+		// this waited on its claim, opened from the record that opener read:
+		// an older one than meta, perhaps. It is reconciled with meta, so
+		// the change this follow was called for is not consumed by it.
+		_, err = m.reconcile(ctx, cat, key, db, meta, true)
+		return err
+	}
 	var opening *AlreadyExistsError
 	if errors.As(err, &opening) {
 		// Another operation on this node held the name past the wait (a
@@ -82,7 +99,10 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 // node's watch does not see that store's writes, so this pass is the one
 // that releases or updates what the tenant changed through another node.
 // A tenant that fails to follow does not stop the others; their errors are
-// joined.
+// joined, and so are those of every record that did not open or release, so
+// the watch retries the pass. A record whose tenant or name is not a valid
+// one, or whose content names another database than its key, is refused
+// (*InvalidCatalogRecordError): nothing is opened or released for it.
 func (m *Manager) FollowCatalog(ctx context.Context) error {
 	cat, err := m.catalog("follow database catalog")
 	if err != nil {
@@ -93,8 +113,14 @@ func (m *Manager) FollowCatalog(ctx context.Context) error {
 		return err
 	}
 	tenants := make(map[string]struct{}, len(metas))
+	var errs []error
 	for _, meta := range metas {
-		tenants[tenantid.Normalize(meta.TenantID)] = struct{}{}
+		t := tenantid.Normalize(meta.TenantID)
+		if err := tenant.ValidateTenantIDShape(t); err != nil {
+			errs = append(errs, &InvalidCatalogRecordError{TenantID: t, Name: meta.Name, Err: err})
+			continue
+		}
+		tenants[t] = struct{}{}
 	}
 	m.databases.Range(func(key, _ any) bool {
 		if k, ok := key.(dbKey); ok {
@@ -102,11 +128,63 @@ func (m *Manager) FollowCatalog(ctx context.Context) error {
 		}
 		return true
 	})
-	var errs []error
 	for t := range tenants {
-		if _, err := m.followTenant(ctx, cat, t); err != nil {
+		_, failed, err := m.followTenant(ctx, cat, t)
+		if err != nil {
 			errs = append(errs, err)
+		}
+		if failed != nil {
+			errs = append(errs, failed)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// InvalidCatalogRecordError is returned when a catalog record a follow was
+// asked to act on names no valid database: its tenant is not a valid tenant
+// id, its name is not a valid database name (DatabaseConfig.Validate's rule),
+// or the record's content names another tenant or database than its key.
+// Nothing is opened, reconciled or released for such a record: a database's
+// directory is derived from its tenant and name.
+type InvalidCatalogRecordError struct {
+	TenantID string
+	Name     string
+	// Err is the tenant id's validation error, when that is what failed.
+	Err error
+	// Reason says what is wrong when Err is nil.
+	Reason string
+}
+
+// Error returns a human-readable description.
+func (e *InvalidCatalogRecordError) Error() string {
+	msg := "database: catalog record " + e.TenantID + "/" + e.Name + " refused: "
+	if e.Err != nil {
+		return msg + e.Err.Error()
+	}
+	return msg + e.Reason
+}
+
+// Unwrap returns the tenant id's validation error, if any.
+func (e *InvalidCatalogRecordError) Unwrap() error { return e.Err }
+
+// validateRecordKey refuses a (tenant, name) a catalog follow must not act on:
+// a tenant id of an unusable shape or a database name outside namePattern.
+func validateRecordKey(key dbKey) error {
+	if err := tenant.ValidateTenantIDShape(key.tenant); err != nil {
+		return &InvalidCatalogRecordError{TenantID: key.tenant, Name: key.name, Err: err}
+	}
+	if !namePattern.MatchString(key.name) {
+		return &InvalidCatalogRecordError{TenantID: key.tenant, Name: key.name, Reason: "not a valid database name"}
+	}
+	return nil
+}
+
+// validateRecordMeta refuses a record read under key whose content names
+// another tenant or database than key, or an invalid one.
+func validateRecordMeta(key dbKey, meta DatabaseMeta) error {
+	if tenantid.Normalize(meta.TenantID) != key.tenant || meta.Name != key.name {
+		return &InvalidCatalogRecordError{TenantID: key.tenant, Name: key.name,
+			Reason: "the record names " + tenantid.Normalize(meta.TenantID) + "/" + meta.Name}
+	}
+	return validateRecordKey(key)
 }
