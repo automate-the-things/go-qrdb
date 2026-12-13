@@ -99,9 +99,10 @@ func (m *credentialMeta) reviveForStore() bool {
 }
 
 // refuseCurrentRead returns the error a plain read of name gets, nil when
-// it may proceed. A record that cannot be decoded does not fail the read:
-// the plain read has never depended on the record, and its value is still
-// stored; every operation that writes the record fails on it instead.
+// it may proceed. A missing record is a legacy credential and is served. A
+// record that is present but cannot be decoded fails the read closed: it
+// may mark the credential deleted or its current version destroyed, whose
+// value soft deletion keeps in storage.
 func (s *CredentialService) refuseCurrentRead(ctx context.Context, name string) error {
 	raw, err := s.getOptional(ctx, metaKey(name))
 	if err != nil {
@@ -112,9 +113,9 @@ func (s *CredentialService) refuseCurrentRead(ctx context.Context, name string) 
 	}
 	var meta credentialMeta
 	if err := json.Unmarshal(raw, &meta); err != nil {
-		s.logger.Warn("credential metadata record undecodable; serving the stored value",
+		s.logger.Warn("credential metadata record undecodable; refusing the read",
 			slog.String("name", name), slog.String("error", err.Error()))
-		return nil
+		return &OperationError{Op: "decode meta", Cause: err}
 	}
 	return meta.refuseRead(0)
 }
@@ -165,7 +166,10 @@ func (s *CredentialService) mutateMeta(ctx context.Context, name, op string, fn 
 
 func (s *CredentialService) tryMutateMeta(ctx context.Context, name string, meta *credentialMeta, rawMeta, value []byte,
 	fn func(meta *credentialMeta, hasValue bool) ([]kvstore.KV, error)) (bool, error) {
-	if rawMeta == nil && value == nil {
+	// A record alone is no credential: GCExpiredVersions leaves an empty
+	// one on a name that never held a value. Only a record whose current
+	// version was destroyed stands for a credential with no current value.
+	if value == nil && !meta.currentDestroyed(rawMeta) {
 		return false, ErrCredentialNotFound
 	}
 	writes, err := fn(meta, value != nil)
@@ -356,15 +360,13 @@ func (s *CredentialService) DescribeCredential(ctx context.Context, name string)
 	if err != nil {
 		return nil, err
 	}
-	if rawMeta == nil {
-		value, err := s.getOptional(ctx, credentialPrefix+name)
-		if err != nil {
-			return nil, &OperationError{Op: "read credential", Cause: err}
-		}
-		secure.Wipe(value)
-		if value == nil {
-			return nil, ErrCredentialNotFound
-		}
+	value, err := s.getOptional(ctx, credentialPrefix+name)
+	if err != nil {
+		return nil, &OperationError{Op: "read credential", Cause: err}
+	}
+	secure.Wipe(value)
+	if value == nil && !meta.currentDestroyed(rawMeta) {
+		return nil, ErrCredentialNotFound
 	}
 	return &CredentialInfo{
 		Name:           name,
