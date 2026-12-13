@@ -98,7 +98,9 @@ async function createBackup(
   label: string,
 ): Promise<BackupResponse> {
   const resp = await request.post(`${daemon.adminUrl}/v1/backups`, {
-    data: { destination: destination(label) },
+    // Backups are encrypted by default and this seal-off daemon holds no
+    // backup key, so the plaintext backup is asked for explicitly.
+    data: { destination: destination(label), encryption: "none" },
     headers: { "Content-Type": "application/json" },
   });
   if (resp.status() !== 201) {
@@ -229,7 +231,8 @@ test.describe("Backup manager (real backend)", () => {
 
     const result = await api.post<RestoreResultResponse>(
       "/v1/backups/restore",
-      { backup_id: backup.id },
+      // The backup was taken in plaintext, so its restore opts in to that.
+      { backup_id: backup.id, allow_plaintext: true },
     );
     expect(result.backup_id).toBe(backup.id);
 

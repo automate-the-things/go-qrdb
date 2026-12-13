@@ -140,6 +140,8 @@ The cluster engine and database system for every project in the stack: embedded,
 - **iam-exposure** — the IAM surface go-xkms needs: device-share permissions, roles only from the bound user record, sdk re-exports of devices:onboard, HoldsSystemRole and the keys/certs/passwords/ssh/pin/piv permissions, the object-owner rule, Unix-socket peer-credential identity, a shared-password override permission, a tenant status filter; consumer go-xkms — [#1651](../../issues/1651), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **verifiable-log** — an append-only Merkle-tree database type per tenant with proofs and owner-signed tree heads — [#1613](../../issues/1613), PR [#1655](../../pulls/1655), [docs/databases/](docs/databases/), [docs/plans/1613-verifiable-log.md](docs/plans/1613-verifiable-log.md) — done
 - **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own — [docs/storage-engines/](docs/storage-engines/) — done
+- **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — done
+- **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [#2207](../../issues/2207), [docs/etcd-watch/](docs/etcd-watch/) — done
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [#2204](../../issues/2204), [docs/firstboot-seed/](docs/firstboot-seed/) — done
 
 ## Now
@@ -163,13 +165,11 @@ The cluster engine and database system for every project in the stack: embedded,
 ## Later
 
 - **release-readiness** — release readiness for the public release — [#565](../../issues/565), [docs/release/](docs/release/) — open
-- **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — open
 - **rolling-upgrades** — mixed-version rolling upgrades between adjacent releases: wire-version negotiation, typed refusal of version gaps, a cross-release compatibility matrix (N to N+1 both ways, mid-upgrade cluster) — [#1628](../../issues/1628), PR [#1638](../../pulls/1638), [docs/rolling-upgrades/](docs/rolling-upgrades/) — in review
 - **object-storage-provider** — object storage is configurable as a backend storage provider of go-qrdb's storage API, the `pkg/storage.Storage` seam; go-objstore supplies the backends — [docs/storage-engines/](docs/storage-engines/) — open
 - **etcd-txn** — an etcd `Txn` is one entry of the atomic transaction service at one revision, with an absent key comparing as zero; completes etcd-compatibility — [docs/etcd-compatibility/](docs/etcd-compatibility/) — open
 - **public-surface-stability** — every public surface listed with its version; free to change until the version 1 release-candidate freeze, additive only after it; guards that fail the build on an incompatible change — open
 - **etcd-range-delete** — etcd `Range` with `count` and `more` from one read at one revision, compacted and future-revision errors, `RangeStream` unimplemented; `DeleteRange` at one revision; `Put` returns `prev_kv` — [docs/etcd-range-delete/](docs/etcd-range-delete/) — open
-- **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [docs/etcd-watch/](docs/etcd-watch/) — open
 - **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [docs/etcd-status/](docs/etcd-status/) — open
 - **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — open
 - **etcd-kubernetes-conformance** — a scheduled job runs the upstream API server storage and integration tests, etcd's robustness tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open

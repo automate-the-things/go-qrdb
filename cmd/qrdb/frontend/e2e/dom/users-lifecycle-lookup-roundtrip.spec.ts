@@ -93,7 +93,7 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI â
 
   // Seed a pending account, as an invitation would leave it.
   const created = await request.post(`${adminUrl}/users`, {
-    data: { username: USERNAME, email: EMAIL, tenant_id: "default", role_ids: [], lifecycle: "pending" },
+    data: { username: USERNAME, email: EMAIL, tenant_id: "system", role_ids: [], lifecycle: "pending" },
     headers: { "Content-Type": "application/json" },
   });
   expect(created.ok(), `POST /users: ${created.status()} ${await created.text()}`).toBeTruthy();
@@ -165,7 +165,7 @@ test("lookup of an email-shaped username finds that account, not the one whose e
   const other = { username: "carol-other", email: "carol@example.com" };
   for (const u of [shaped, other]) {
     const resp = await request.post(`${adminUrl}/users`, {
-      data: { ...u, tenant_id: "default", role_ids: [], lifecycle: "active" },
+      data: { ...u, tenant_id: "system", role_ids: [], lifecycle: "active" },
       headers: { "Content-Type": "application/json" },
     });
     expect(resp.ok(), `POST /users ${u.username}: ${resp.status()} ${await resp.text()}`).toBeTruthy();
