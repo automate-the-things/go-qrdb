@@ -109,10 +109,12 @@ func TestComputeFIDO2PINHash_UnopenablePINFails(t *testing.T) {
 	}
 }
 
-func TestService_PushFIDO2Hash_UnopenablePINSkipsTheSetter(t *testing.T) {
+func TestService_PrepareFIDO2Hash_UnopenablePINFails(t *testing.T) {
 	svc := NewService(&stubBackend{strategy: StrategySoftware}, silentLogger())
 	svc.SetFIDO2HashSetter(func([]byte) { t.Error("setter called with a PIN that does not open") })
-	svc.pushFIDO2Hash(context.Background(), destroyedPIN(t))
+	if _, h, err := svc.prepareFIDO2Hash(context.Background(), destroyedPIN(t)); err == nil || h != nil {
+		t.Fatalf("prepareFIDO2Hash(destroyed) = %x, %v; want nil, error", h, err)
+	}
 }
 
 func TestLockoutBackend_ResetLockoutWithTheSOPINReachesTheBackend(t *testing.T) {

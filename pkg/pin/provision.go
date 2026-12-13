@@ -49,12 +49,24 @@ func Provision(ctx context.Context, backend PINBackend, soPIN, userPIN *secure.S
 	if soPIN == nil {
 		return ErrSOPINRequired
 	}
+	createdSO := false
 	if backend.SOPINSet() {
 		if err := backend.VerifySOPIN(ctx, soPIN); err != nil {
 			return err
 		}
-	} else if err := backend.SetSOPIN(ctx, nil, soPIN); err != nil {
-		return err
+	} else {
+		// Open and validate the User PIN this call will set before the SO
+		// PIN is committed, so a User PIN that is too short or cannot be
+		// opened leaves no SO record behind.
+		if userPIN != nil && !backend.UserPINSet() {
+			if err := checkPINLength(ctx, userPIN); err != nil {
+				return err
+			}
+		}
+		if err := backend.SetSOPIN(ctx, nil, soPIN); err != nil {
+			return err
+		}
+		createdSO = true
 	}
 	if userPIN == nil {
 		return nil
@@ -62,7 +74,26 @@ func Provision(ctx context.Context, backend PINBackend, soPIN, userPIN *secure.S
 	if backend.UserPINSet() {
 		return backend.VerifyUserPIN(ctx, userPIN)
 	}
-	return backend.SetUserPIN(ctx, soPIN, userPIN)
+	if err := backend.SetUserPIN(ctx, soPIN, userPIN); err != nil {
+		if createdSO {
+			rollbackCreatedSOPIN(backend)
+		}
+		return err
+	}
+	return nil
+}
+
+// rollbackCreatedSOPIN undoes the SO PIN a failed Provision call set itself,
+// so a retry -- with a different SO PIN, if the operator chooses -- starts
+// from an unprovisioned node. Only a backend that implements
+// ProvisionRollback can; the rollback is best effort, the caller already has
+// the error that triggered it. An SO PIN that was set before the call is
+// never rolled back (Provision only reaches here when it set the SO PIN and
+// no User PIN was set).
+func rollbackCreatedSOPIN(backend PINBackend) {
+	if r, ok := backend.(ProvisionRollback); ok {
+		_ = r.RollbackProvision()
+	}
 }
 
 // VerifyProvisioned authenticates soPIN and userPIN against the PINs the

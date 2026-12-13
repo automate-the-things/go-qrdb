@@ -88,7 +88,7 @@ func (b *SoftwareBackend) SetSOPIN(ctx context.Context, currentSOPIN, newSOPIN *
 			return ErrPINAlreadySet
 		}
 		if err := b.verifySecret(ctx, currentSOPIN, b.soRecord.Load()); err != nil {
-			return ErrInvalidCurrentPIN
+			return currentPINError(err)
 		}
 	}
 	return b.hashAndStoreSOPIN(ctx, newSOPIN)
@@ -104,7 +104,7 @@ func (b *SoftwareBackend) SetUserPIN(ctx context.Context, soPIN, newUserPIN *sec
 		return ErrSOPINRequired
 	}
 	if err := b.verifySecret(ctx, soPIN, b.soRecord.Load()); err != nil {
-		return ErrPINInvalid
+		return err
 	}
 	if b.userPINSet.Load() {
 		return ErrPINAlreadySet
@@ -122,7 +122,7 @@ func (b *SoftwareBackend) ChangeSOPIN(ctx context.Context, currentSOPIN, newSOPI
 		return ErrPINNotSet
 	}
 	if err := b.verifySecret(ctx, currentSOPIN, b.soRecord.Load()); err != nil {
-		return ErrInvalidCurrentPIN
+		return currentPINError(err)
 	}
 	return b.hashAndStoreSOPIN(ctx, newSOPIN)
 }
@@ -137,7 +137,7 @@ func (b *SoftwareBackend) ChangeUserPIN(ctx context.Context, currentUserPIN, new
 		return ErrPINNotSet
 	}
 	if err := b.verifySecret(ctx, currentUserPIN, b.userRecord.Load()); err != nil {
-		return ErrInvalidCurrentPIN
+		return currentPINError(err)
 	}
 	return b.hashAndStoreUserPIN(ctx, newUserPIN)
 }
@@ -298,6 +298,18 @@ func (b *SoftwareBackend) verifySecret(ctx context.Context, pin *secure.Secret, 
 // hashSecret hashes the plaintext of pin under the backend's config, read
 // straight from the Secret's borrow. With fido2 set it also returns the FIDO2
 // digest of the same borrow, so a user PIN is opened once.
+// currentPINError is what a set or change answers when the current PIN did
+// not verify: ErrInvalidCurrentPIN for an actual mismatch (ErrPINInvalid), and
+// any other error -- the Secret could not be opened, the record is not set --
+// unchanged, so the lockout decorator (isSOPINMismatch) does not count a
+// failure to open as a wrong guess.
+func currentPINError(err error) error {
+	if errors.Is(err, ErrPINInvalid) {
+		return ErrInvalidCurrentPIN
+	}
+	return err
+}
+
 func (b *SoftwareBackend) hashSecret(ctx context.Context, pin *secure.Secret, fido2 bool) (*PINRecord, []byte, error) {
 	var record *PINRecord
 	var digest []byte

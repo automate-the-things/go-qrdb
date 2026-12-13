@@ -476,11 +476,15 @@ func TestVerifyFIDO2PINHash_Mismatch(t *testing.T) {
 }
 
 // =============================================================================
-// pushFIDO2Hash internals
+// prepareFIDO2Hash internals
 // =============================================================================
 
-func TestService_PushFIDO2Hash_NilSetterIsNoop(t *testing.T) {
+func TestService_PrepareFIDO2Hash_NilSetterIsNoop(t *testing.T) {
 	svc := NewService(&stubBackend{strategy: StrategySoftware}, silentLogger())
-	// No setter registered — must not panic.
-	svc.pushFIDO2Hash(context.Background(), sealPIN(t, "user-pin"))
+	// No setter registered: nothing is computed and nothing is delivered.
+	setter, h, err := svc.prepareFIDO2Hash(context.Background(), sealPIN(t, "user-pin"))
+	if setter != nil || h != nil || err != nil {
+		t.Fatalf("prepareFIDO2Hash without a setter = %v, %x, %v; want nothing", setter != nil, h, err)
+	}
+	svc.deliverFIDO2Hash(setter, h)
 }

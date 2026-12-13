@@ -195,6 +195,12 @@ func verifyPINRecord(pin []byte, record *PINRecord) (bool, error) {
 	}
 }
 
+// observeVerifyKey is a test seam: verifyArgon2id and verifyPBKDF2 hand it
+// the key they derive for the comparison, before their deferred wipe runs, so
+// a test can keep the slice and check it is zero once the verify returns. It
+// does nothing in production.
+var observeVerifyKey = func([]byte) {}
+
 func verifyArgon2id(pin []byte, record *PINRecord) (bool, error) {
 	var p argon2idParams
 	if err := json.Unmarshal(record.Params, &p); err != nil {
@@ -202,6 +208,7 @@ func verifyArgon2id(pin []byte, record *PINRecord) (bool, error) {
 	}
 	computed := argon2.IDKey(pin, record.Salt, p.Time, p.Memory, p.Threads, p.KeyLen)
 	defer zeroBytes(computed)
+	observeVerifyKey(computed)
 	return subtle.ConstantTimeCompare(computed, record.Hash) == 1, nil
 }
 
@@ -216,6 +223,7 @@ func verifyPBKDF2(pin []byte, record *PINRecord) (bool, error) {
 	}
 	computed := pbkdf2.Key(pin, record.Salt, p.Iterations, int(p.KeyLen), hf)
 	defer zeroBytes(computed)
+	observeVerifyKey(computed)
 	return subtle.ConstantTimeCompare(computed, record.Hash) == 1, nil
 }
 
