@@ -78,3 +78,32 @@ func TestEmbeddingService_ReRegisteredProvider_DoesNotServeThePredecessorsCache(
 		t.Fatalf("third Embed = %v cached=%v newCalls=%d, want cached [2 2] and no new call", third.Embeddings, third.Cached, newCalls)
 	}
 }
+
+
+// A service rebuilt over a cache another service filled must not answer its
+// own provider's request from the vectors the other service's provider of the
+// same name stored: registration numbers are unique for the process, not per
+// service, so the two registrations never share a cache key.
+func TestEmbeddingService_SharedCache_NewServiceDoesNotServeAnotherServicesProvider(t *testing.T) {
+	ctx := context.Background()
+	cache := newMockCache()
+	var aCalls, bCalls int
+	req := &EmbedRequest{Texts: []string{"same text"}, Model: "m"}
+
+	a := newServiceWithCache("p", fixedVectorProvider([]float32{1, 1}, &aCalls), cache)
+	if _, err := a.Embed(ctx, req); err != nil {
+		t.Fatalf("service A Embed: %v", err)
+	}
+
+	b := newServiceWithCache("p", fixedVectorProvider([]float32{2, 2}, &bCalls), cache)
+	got, err := b.Embed(ctx, req)
+	if err != nil {
+		t.Fatalf("service B Embed: %v", err)
+	}
+	if got.Cached || bCalls != 1 {
+		t.Fatalf("service B Embed cached=%v calls=%d, want its own provider called once", got.Cached, bCalls)
+	}
+	if len(got.Embeddings) != 1 || got.Embeddings[0][0] != 2 || got.Embeddings[0][1] != 2 {
+		t.Fatalf("service B Embed = %v, want its provider's [2 2]", got.Embeddings)
+	}
+}

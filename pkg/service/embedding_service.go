@@ -77,16 +77,23 @@ func WithEmbeddingCache(cache EmbeddingCacher) EmbeddingServiceOption {
 	}
 }
 
+// registrationSeq numbers provider registrations for the whole process, not
+// per service: a cache passed in WithEmbeddingCache can outlive the service
+// that filled it, and a service built over it again must never hand a new
+// provider a number -- and so a cache key -- a predecessor's registration
+// already used.
+var registrationSeq atomic.Uint64
+
 // embeddingService is the production implementation of EmbeddingServicer.
 type embeddingService struct {
 	mu        sync.RWMutex
 	providers map[string]EmbeddingProvider
 	// registrations holds each registered provider's registration number,
-	// taken from registrationSeq when RegisterProvider stores it. It is part
+	// taken from the process-wide registrationSeq when RegisterProvider
+	// stores it. It is part
 	// of the cache key, so a provider registered again under the same name
 	// never answers from the vectors its predecessor stored.
 	registrations   map[string]uint64
-	registrationSeq uint64
 	defaultProvider string
 	cache           EmbeddingCacher
 	closed          atomic.Bool
@@ -259,8 +266,7 @@ func (s *embeddingService) RegisterProvider(name string, provider EmbeddingProvi
 	if s.registrations == nil {
 		s.registrations = make(map[string]uint64)
 	}
-	s.registrationSeq++
-	s.registrations[name] = s.registrationSeq
+	s.registrations[name] = registrationSeq.Add(1)
 	return nil
 }
 
