@@ -17,6 +17,7 @@ package database
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -103,6 +104,19 @@ func (m *Manager) FollowCatalogRecord(ctx context.Context, tenantID, name string
 // the watch retries the pass. A record whose tenant or name is not a valid
 // one, or whose content names another database than its key, is refused
 // (*InvalidCatalogRecordError): nothing is opened or released for it.
+// SetCatalogTenants sets the function FollowCatalog asks for the tenants
+// whose catalog records live in a home of their own (isolated tenants). The
+// system catalog does not list them, so without it a pass never finds an
+// isolated tenant's first database on a node that holds none of its
+// databases yet. nil clears it.
+func (m *Manager) SetCatalogTenants(fn func() []string) {
+	if fn == nil {
+		m.catalogTenants.Store(nil)
+		return
+	}
+	m.catalogTenants.Store(&fn)
+}
+
 func (m *Manager) FollowCatalog(ctx context.Context) error {
 	cat, err := m.catalog("follow database catalog")
 	if err != nil {
@@ -128,8 +142,31 @@ func (m *Manager) FollowCatalog(ctx context.Context) error {
 		}
 		return true
 	})
+	// A tenant whose records live in its own home is in neither set until
+	// this node holds one of its databases: List reads the system catalog
+	// only. Its first database is found by asking for its records here.
+	homeOnly := map[string]struct{}{}
+	if fn := m.catalogTenants.Load(); fn != nil {
+		for _, t := range (*fn)() {
+			t = tenantid.Normalize(t)
+			if _, known := tenants[t]; known || tenant.ValidateTenantIDShape(t) != nil {
+				continue
+			}
+			tenants[t] = struct{}{}
+			homeOnly[t] = struct{}{}
+		}
+	}
 	for t := range tenants {
 		_, failed, err := m.followTenant(ctx, cat, t)
+		if _, ok := homeOnly[t]; ok && err != nil {
+			// Its home is not readable here (sealed, or not attached yet):
+			// it holds no database on this node, so there is nothing to
+			// follow until the home attaches, and the caller re-runs the
+			// pass then. Returning it would retry a sealed home forever.
+			m.logger.Debug("database catalog of a tenant not read; followed when its home attaches",
+				slog.String("tenant", t), slog.String("error", err.Error()))
+			err = nil
+		}
 		if err != nil {
 			errs = append(errs, err)
 		}

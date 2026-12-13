@@ -106,6 +106,9 @@ type Manager struct {
 	// etcdObserver follows every database's applied etcd setting on this
 	// node (see SetEtcdObserver); nil observes nothing.
 	etcdObserver atomic.Pointer[etcdObserverRef]
+	// catalogTenants names the tenants whose catalog records live in a home
+	// of their own, for FollowCatalog (see SetCatalogTenants).
+	catalogTenants atomic.Pointer[func() []string]
 	// defaults are the node's database_defaults, filled into a new
 	// database's record at create (WithDefaults).
 	defaults Defaults
