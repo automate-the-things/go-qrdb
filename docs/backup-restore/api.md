@@ -179,6 +179,17 @@ which is not supported, and the import is refused up front with
 A database that proxies to a remote server is refused at export: the bundle
 carries no connection. A database exported with a dedicated WAL is refused
 at import unless the destination honours it, which needs a `raft` tenant.
+A `raft` tenant has no default database (every database is its own
+shard), so a bundle that carries keys in the default database is refused on
+the `raft` rung with `FailedPrecondition`.
+
+A strictly isolated tenant (the cluster floor or the tenant's own isolation
+policy is `strict`, on the `barrier`, `volume` or `raft` rung) is exported
+only under the tenant's own key: `key_ref` must be the tenant ID, the
+reference the tenant's data-encryption keys are wrapped under. Any other key
+is refused with `PermissionDenied` before any data is read, so a strict
+tenant's bundle is never sealed under an operator's key. A tenant whose
+isolation policy cannot be read is refused with `Unavailable`.
 
 ```json
 { "bundle": "…", "isolation": "barrier", "decryption_key_ref": "tenant-bundle.key",

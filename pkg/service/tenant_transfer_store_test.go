@@ -28,6 +28,22 @@ type fakeTransferTenants struct {
 	undone  []string
 	deleted []string
 	noUndo  bool
+	// floor is the cluster isolation-policy floor; floorErr fails its
+	// read.
+	floor    tenant.ClusterIsolationPolicy
+	floorErr error
+}
+
+func (f *fakeTransferTenants) ClusterIsolationPolicy(context.Context) (tenant.ClusterIsolationPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.floorErr != nil {
+		return "", f.floorErr
+	}
+	if f.floor == tenant.ClusterIsolationPolicyUnset {
+		return tenant.ClusterIsolationPolicyOperatorAccess, nil
+	}
+	return f.floor, nil
 }
 
 func newFakeTransferTenants(infos ...*tenant.TenantInfo) *fakeTransferTenants {

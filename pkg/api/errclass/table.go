@@ -875,6 +875,11 @@ var backupRules = []rule{
 	// left to classify by the store error they wrap.
 	as(&service.TenantExportEmptyTenantError{}, InvalidArgument),
 	as(&service.TenantExportKeyRequiredError{}, InvalidArgument),
+	// A strict tenant's export sealed under a key other than the tenant's
+	// own is refused (DS-11434); one whose isolation policy cannot be read
+	// is refused until it can.
+	as(&service.TenantExportStrictKeyError{}, PermissionDenied),
+	as(&service.TenantIsolationPolicyUnreadableError{}, Unavailable),
 	as(&service.TenantImportIsolationError{}, InvalidArgument),
 	// An import onto a self-managed dedicated barrier needs a staged
 	// import this build does not offer: the request is refused as asked.
