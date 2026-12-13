@@ -194,6 +194,8 @@ ifeq ($(WITH_QRDBD_WEBUI),1)
 endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in `make build`: the tag set above, GO_BUILD_TAGS included, plus qrdbd_webui.
 WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAGS)) qrdbd_webui)
+# HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
+HEADLESS_TAGS := $(strip $(filter-out qrdbd_webui desktop production webkit2_41,$(BUILD_TAGS)))
 DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)
 # The desktop e2e tier's `wails dev` tags: the desktop build without
 # `production` (wails dev adds its own `dev` tag) and always with the embedded
@@ -281,31 +283,51 @@ all: build test lint
 .PHONY: build
 build: build-server-webui build-client
 
-# Headless build: qrdbd without the embedded web UI and the headless qrdb CLI; no frontend, no desktop client.
+# Headless build: qrdbd and the qrdb CLI with every feature tag of the build but no UI tag; no frontend, no
+# desktop client.
 .PHONY: build-headless
-build-headless: build-server build-cli-headless
+build-headless: build-server-headless build-cli
 
 .PHONY: build-server
 build-server:
 	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
+
+# build-server-headless builds qrdbd with HEADLESS_TAGS: never the embedded web UI, whatever the tags ask.
+.PHONY: build-server-headless
+build-server-headless:
+	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
+
+# build-cli builds the headless qrdb CLI with HEADLESS_TAGS (build-cli-headless is the e2e tier's fixture build).
+.PHONY: build-cli
+build-cli:
+	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(CLIENT_BINARY) ./cmd/qrdb
 
 # Build server with embedded web UI. _stage-webui waits for the frontend build (safe under make -j).
 .PHONY: build-server-webui
 build-server-webui: _stage-webui
 	$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
-# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed, once build-frontend has finished.
+# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed, once build-frontend-devcontainer has finished.
 .PHONY: _stage-webui
-_stage-webui: build-frontend
+_stage-webui: build-frontend-devcontainer
 	@rm -rf cmd/qrdbd/webui_dist
 	@cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist
 
-# build-client embeds the frontend bundle, so the frontend build finishes before the devcontainer reads it.
+# build-frontend-devcontainer builds the frontend bundle in the devcontainer's client-build service, so the
+# host needs no Node toolchain. It is the one frontend build of `make build`: build-client and _stage-webui
+# both wait for it, so `make -j build` builds the bundle once and nothing reads it early.
+.PHONY: build-frontend-devcontainer
+build-frontend-devcontainer:
+	@echo "==> Building the frontend bundle in devcontainer..."
+	@$(stage-gomodauth) \
+	docker compose -f $(COMPOSE_FILE) run --rm --build client-build make build-frontend
+
+# build-client embeds the frontend bundle build-frontend-devcontainer built; it runs no host npm.
 .PHONY: build-client
-build-client: build-frontend
+build-client: build-frontend-devcontainer
 	@echo "==> Building client binary in devcontainer..."
 	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) run --rm --build client-build make _build-client-binary
+	docker compose -f $(COMPOSE_FILE) run --rm client-build make _build-client-binary
 
 .PHONY: _build-client
 _build-client: build-frontend
