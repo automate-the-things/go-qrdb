@@ -103,7 +103,7 @@ func mustJoinGate(t *testing.T, cfg JoinAttestationConfig) *JoinAttestationGate 
 }
 
 func TestJoinAttestation_UnknownMinLevelIsRefused(t *testing.T) {
-	for _, level := range []auth.AttestationLevel{"bogus", "Hardware"} {
+	for _, level := range []auth.AttestationLevel{"bogus", "Hardware", auth.AttestationLevelNone} {
 		if g, err := NewJoinAttestationGate(JoinAttestationConfig{MinLevel: level}); err == nil || g != nil {
 			t.Fatalf("NewJoinAttestationGate(MinLevel %q) = %v, %v; want an error", level, g, err)
 		}
@@ -366,6 +366,78 @@ func TestJoinAttestation_LeadershipChangeForcesFreshNonce(t *testing.T) {
 	}
 	if !bytes.Equal(newLeader.seen, fresh.Nonce) {
 		t.Fatal("the verifier was not handed the new leader's nonce")
+	}
+}
+
+
+// TestJoinAttestation_NonceBoundToLeadership proves a nonce issued under one
+// leader and term is refused once either has changed, before the verifier runs.
+func TestJoinAttestation_NonceBoundToLeadership(t *testing.T) {
+	issued := JoinLeadership{LeaderReplicaID: 1, Term: 7}
+	for _, now := range []JoinLeadership{{LeaderReplicaID: 2, Term: 7}, {LeaderReplicaID: 1, Term: 8}} {
+		f := newJoinGateFixture(t)
+		nonce, err := f.gate.IssueNonceFor(7, 4, issued)
+		if err != nil {
+			t.Fatalf("IssueNonceFor: %v", err)
+		}
+		att := &JoinAttestation{
+			ReplicaID: 4, Identity: joinIdentity(4), RaftAddr: joinAddr(4),
+			Nonce: nonce, IssuedAt: f.now, Evidence: []byte("quote"),
+		}
+		_, err = f.gate.AdmitFor(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), now, att)
+		requireJoinRefused(t, err, JoinAttestationLeadershipChanged)
+		if f.seen != nil {
+			t.Fatalf("the verifier ran for a nonce issued under %+v and redeemed under %+v", issued, now)
+		}
+		// The refusal consumed the nonce: the issuing leader cannot redeem it either.
+		_, err = f.gate.AdmitFor(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), issued, att)
+		requireJoinRefused(t, err, JoinAttestationUnknownNonce)
+	}
+}
+
+// TestJoinAttestation_AdmissionCarriesDeadline proves the admission's deadline
+// is the earlier of the nonce's expiry and the evidence's age bound, and that
+// Expired turns true exactly at it.
+func TestJoinAttestation_AdmissionCarriesDeadline(t *testing.T) {
+	lead := JoinLeadership{LeaderReplicaID: 1, Term: 3}
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+	}{
+		{"fresh evidence: the nonce expires first", 0},
+		{"old evidence: its age bound comes first", DefaultJoinAttestationMaxAge - time.Minute/2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newJoinGateFixture(t)
+			nonce, err := f.gate.IssueNonceFor(7, 4, lead)
+			if err != nil {
+				t.Fatalf("IssueNonceFor: %v", err)
+			}
+			issuedAt := f.now.Add(-tc.age)
+			att := &JoinAttestation{
+				ReplicaID: 4, Identity: joinIdentity(4), RaftAddr: joinAddr(4),
+				Nonce: nonce, IssuedAt: issuedAt, Evidence: []byte("quote"),
+			}
+			adm, err := f.gate.AdmitFor(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), lead, att)
+			if err != nil {
+				t.Fatalf("AdmitFor: %v", err)
+			}
+			want := f.now.Add(DefaultJoinNonceTTL)
+			if d := issuedAt.Add(DefaultJoinAttestationMaxAge); d.Before(want) {
+				want = d
+			}
+			if !adm.Deadline.Equal(want) {
+				t.Fatalf("Deadline = %v; want %v", adm.Deadline, want)
+			}
+			f.now = want.Add(-time.Nanosecond)
+			if f.gate.Expired(adm) {
+				t.Fatal("Expired before the deadline")
+			}
+			f.now = want
+			if !f.gate.Expired(adm) {
+				t.Fatal("not Expired at the deadline")
+			}
+		})
 	}
 }
 

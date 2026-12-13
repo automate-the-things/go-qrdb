@@ -98,7 +98,28 @@ const (
 	// replica ID, node identity or Raft address than the join admits, or the
 	// join names no identity to bind it to.
 	JoinAttestationIdentityMismatch JoinAttestationReason = "identity-mismatch"
+	// JoinAttestationLeadershipChanged: the nonce was issued under another
+	// leader or Raft term than the one admitting the join.
+	JoinAttestationLeadershipChanged JoinAttestationReason = "leadership-changed"
 )
+
+// JoinLeadership is the leadership a nonce is issued under: the replica that
+// leads the group and its Raft term. A nonce issued under one leadership is
+// refused under any other (JoinAttestationLeadershipChanged), so a nonce
+// outlives neither a leader change nor a new term, even on a leader that
+// keeps its gate across them.
+type JoinLeadership struct {
+	LeaderReplicaID uint64
+	Term            uint64
+}
+
+// JoinAdmission is what an admitted join carries into its membership
+// proposal: Deadline is the earlier of the nonce's expiry and the evidence's
+// age bound. A proposal at or past Deadline must be refused (Expired), so an
+// admission that waited out an election is not acted on stale.
+type JoinAdmission struct {
+	Deadline time.Time
+}
 
 // JoinAttestationError is the typed refusal of a replica join.
 type JoinAttestationError struct {
@@ -187,6 +208,7 @@ type joinNonceKey struct{ shardID, replicaID uint64 }
 type joinNonce struct {
 	value   []byte
 	expires time.Time
+	lead    JoinLeadership
 }
 
 // JoinAttestationGate is the leader's join admission: it issues nonces and
@@ -200,13 +222,19 @@ type JoinAttestationGate struct {
 
 // NewJoinAttestationGate returns a gate for cfg, filling its defaults. It
 // refuses a MinLevel that is not a known attestation level, rather than
-// letting a misspelt level decide what a join must prove.
+// letting a misspelt level decide what a join must prove, and a MinLevel of
+// none, which would admit evidence that proves nothing.
 func NewJoinAttestationGate(cfg JoinAttestationConfig) (*JoinAttestationGate, error) {
 	if cfg.MinLevel == "" {
 		cfg.MinLevel = auth.AttestationLevelSoftware
 	}
 	if !cfg.MinLevel.Valid() {
 		return nil, fmt.Errorf("cluster: join attestation: unknown minimum level %q", cfg.MinLevel)
+	}
+	if !cfg.MinLevel.AtLeast(auth.AttestationLevelSoftware) {
+		// A minimum of none would admit evidence that proves nothing.
+		return nil, fmt.Errorf("cluster: join attestation: minimum level %q proves nothing; need %q or %q",
+			cfg.MinLevel, auth.AttestationLevelSoftware, auth.AttestationLevelHardware)
 	}
 	if cfg.NonceTTL <= 0 {
 		cfg.NonceTTL = DefaultJoinNonceTTL
@@ -223,8 +251,15 @@ func NewJoinAttestationGate(cfg JoinAttestationConfig) (*JoinAttestationGate, er
 // IssueNonce mints the one nonce replicaID may redeem to join shardID. While
 // an earlier nonce for that pair is unexpired and unredeemed it is refused
 // with ErrJoinNonceOutstanding; past the per-group or leader-wide bound on
-// outstanding nonces it is refused with ErrJoinNonceLimit.
+// outstanding nonces it is refused with ErrJoinNonceLimit. The nonce is
+// bound to no leadership; IssueNonceFor binds one.
 func (g *JoinAttestationGate) IssueNonce(shardID, replicaID uint64) ([]byte, error) {
+	return g.IssueNonceFor(shardID, replicaID, JoinLeadership{})
+}
+
+// IssueNonceFor mints a nonce as IssueNonce does, bound to lead: AdmitFor
+// redeems it only under the same leader and Raft term.
+func (g *JoinAttestationGate) IssueNonceFor(shardID, replicaID uint64, lead JoinLeadership) ([]byte, error) {
 	b := make([]byte, joinNonceBytes)
 	if _, err := rand.Read(b); err != nil {
 		return nil, fmt.Errorf("cluster: join nonce: %w", err)
@@ -249,7 +284,7 @@ func (g *JoinAttestationGate) IssueNonce(shardID, replicaID uint64) ([]byte, err
 	if perShard >= maxOutstandingJoinNoncesPerShard {
 		return nil, fmt.Errorf("%w: %d for group %d", ErrJoinNonceLimit, perShard, shardID)
 	}
-	g.nonces[key] = joinNonce{value: b, expires: now.Add(g.cfg.NonceTTL)}
+	g.nonces[key] = joinNonce{value: b, expires: now.Add(g.cfg.NonceTTL), lead: lead}
 	return append([]byte(nil), b...), nil
 }
 
@@ -266,10 +301,19 @@ func (g *JoinAttestationGate) sweepLocked(now time.Time) {
 // raftAddr. att nil is a missing attestation. The issued nonce is consumed
 // by any attempt that presents it, whatever the outcome, so one nonce backs
 // at most one attempt; an attempt that presents another nonce leaves the
-// issued one in place.
+// issued one in place. It redeems only a nonce bound to no leadership;
+// AdmitFor redeems a bound one.
 func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, att *JoinAttestation) error {
-	refuse := func(r JoinAttestationReason, err error) error {
-		return &JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: r, Err: err}
+	_, err := g.AdmitFor(ctx, shardID, replicaID, raftAddr, identity, JoinLeadership{}, att)
+	return err
+}
+
+// AdmitFor decides a join as Admit does, under lead: a nonce issued under
+// another leader or Raft term is refused (JoinAttestationLeadershipChanged).
+// An admitted join returns the JoinAdmission its proposal must honour.
+func (g *JoinAttestationGate) AdmitFor(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, lead JoinLeadership, att *JoinAttestation) (JoinAdmission, error) {
+	refuse := func(r JoinAttestationReason, err error) (JoinAdmission, error) {
+		return JoinAdmission{}, &JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: r, Err: err}
 	}
 	if att == nil {
 		return refuse(JoinAttestationMissing, nil)
@@ -290,6 +334,9 @@ func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint
 	switch {
 	case !ok:
 		return refuse(JoinAttestationUnknownNonce, nil)
+	case issued.lead != lead:
+		return refuse(JoinAttestationLeadershipChanged, fmt.Errorf("nonce issued under leader %d term %d, admitting under leader %d term %d",
+			issued.lead.LeaderReplicaID, issued.lead.Term, lead.LeaderReplicaID, lead.Term))
 	case att.ReplicaID != replicaID:
 		return refuse(JoinAttestationIdentityMismatch, fmt.Errorf("attestation names replica %d", att.ReplicaID))
 	case identity == "":
@@ -313,7 +360,16 @@ func (g *JoinAttestationGate) Admit(ctx context.Context, shardID, replicaID uint
 	if !verified.Level.AtLeast(g.cfg.MinLevel) {
 		return refuse(JoinAttestationUnverified, fmt.Errorf("proved %s, need %s", verified.Level, g.cfg.MinLevel))
 	}
-	return nil
+	deadline := issued.expires
+	if d := att.IssuedAt.Add(g.cfg.MaxAge); d.Before(deadline) {
+		deadline = d
+	}
+	return JoinAdmission{Deadline: deadline}, nil
+}
+
+// Expired reports whether a's deadline has passed on the gate's clock.
+func (g *JoinAttestationGate) Expired(a JoinAdmission) bool {
+	return !g.cfg.Now().Before(a.Deadline)
 }
 
 // equalConstantTime reports a == b in time independent of where they differ.

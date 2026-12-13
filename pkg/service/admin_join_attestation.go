@@ -16,6 +16,8 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 )
@@ -91,12 +93,71 @@ func WithRebalanceJoinAttestation(gate *cluster.JoinAttestationGate) RebalanceSe
 }
 
 // IssueJoinNonce mints the nonce replicaID's attestation must cover to join
-// shardID. Without a gate it is refused as unavailable.
+// shardID, bound to the leader and Raft term this node sees for shardID: a
+// leader change or a new term before the join is admitted refuses it
+// (cluster.JoinAttestationLeadershipChanged), and the joiner asks for a
+// fresh nonce. Without a gate it is refused as unavailable.
 func (s *AdminService) IssueJoinNonce(shardID, replicaID uint64) ([]byte, error) {
 	if s.joinAttestation == nil {
 		return nil, &cluster.JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationUnavailable}
 	}
-	return s.joinAttestation.IssueNonce(shardID, replicaID)
+	lead, err := s.joinLeadership(shardID)
+	if err != nil {
+		return nil, err
+	}
+	return s.joinAttestation.IssueNonceFor(shardID, replicaID, lead)
+}
+
+// joinLeadership is the leader and Raft term this node sees for shardID,
+// the leadership a join nonce is bound to.
+func (s *AdminService) joinLeadership(shardID uint64) (cluster.JoinLeadership, error) {
+	leaderID, _, err := s.host.LeaderID(shardID)
+	if err != nil {
+		return cluster.JoinLeadership{}, s.translateMembershipError("join-nonce", err)
+	}
+	_, term, err := s.host.GetShardRaftState(shardID)
+	if err != nil {
+		return cluster.JoinLeadership{}, s.translateMembershipError("join-nonce", err)
+	}
+	return cluster.JoinLeadership{LeaderReplicaID: leaderID, Term: term}, nil
+}
+
+// admitJoin asks the gate to admit att under the leadership this node sees
+// now, and returns ctx carrying the admission's deadline, which every
+// membership proposal made for the join checks first (checkJoinDeadline).
+func (s *AdminService) admitJoin(ctx context.Context, shardID, replicaID uint64, raftAddr, identity string, att *cluster.JoinAttestation) (context.Context, error) {
+	lead, err := s.joinLeadership(shardID)
+	if err != nil {
+		return ctx, err
+	}
+	adm, err := s.joinAttestation.AdmitFor(ctx, shardID, replicaID, raftAddr, identity, lead, att)
+	if err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, joinAdmissionKey{}, joinAdmission{gate: s.joinAttestation, adm: adm}), nil
+}
+
+type joinAdmissionKey struct{}
+
+type joinAdmission struct {
+	gate *cluster.JoinAttestationGate
+	adm  cluster.JoinAdmission
+}
+
+// checkJoinDeadline refuses a membership proposal for an admitted join whose
+// deadline has passed (reason stale): the admission is a freshness proof,
+// and a join that waited out an election or a slow leader past it is
+// proposed under a fresh attestation or not at all. A ctx that carries no
+// admission is not a gated join and passes.
+func checkJoinDeadline(ctx context.Context, shardID, replicaID uint64) error {
+	a, ok := ctx.Value(joinAdmissionKey{}).(joinAdmission)
+	if !ok || !a.gate.Expired(a.adm) {
+		return nil
+	}
+	return &cluster.JoinAttestationError{
+		ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationStale,
+		Err: fmt.Errorf("the admission's deadline %s passed before the membership proposal", a.adm.Deadline.UTC().Format(time.RFC3339Nano)),
+	}
 }
 
 // AddMemberAttested adds replicaID to shardID as AddMember does, once the
@@ -106,7 +167,8 @@ func (s *AdminService) AddMemberAttested(ctx context.Context, shardID, replicaID
 	if s.joinAttestation == nil {
 		return &cluster.JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationUnavailable}
 	}
-	if err := s.joinAttestation.Admit(ctx, shardID, replicaID, raftAddr, identity, att); err != nil {
+	ctx, err := s.admitJoin(ctx, shardID, replicaID, raftAddr, identity, att)
+	if err != nil {
 		return err
 	}
 	return s.addMember(ctx, shardID, replicaID, raftAddr, identity)

@@ -1473,7 +1473,13 @@ func (s *AdminService) addSettled(a pendingAdd, stop <-chan struct{}) bool {
 // waits for the result; pending is non-nil when that wait ended with the
 // outcome unknown (awaitAdd).
 func (s *AdminService) requestAdd(ctx context.Context, stop <-chan struct{}, shardID, replicaID uint64, raftAddr, identity string, configChangeID uint64) (<-chan struct{}, error) {
+	admitted := ctx
 	propose := func(ctx context.Context) (*quicraft.RequestState, error) {
+		// An attested join's admission bounds every proposal of it, a
+		// re-proposal included.
+		if err := checkJoinDeadline(admitted, shardID, replicaID); err != nil {
+			return nil, err
+		}
 		return s.host.RequestAddNodeWithIdentity(ctx, shardID, replicaID, raftAddr, identity, configChangeID)
 	}
 	rs, err := propose(ctx)
@@ -1611,7 +1617,10 @@ func (s *AdminService) promoteMember(ctx context.Context, shardID, replicaID uin
 	}
 	identity := m.Identities[replicaID]
 	if att != nil {
-		if err := s.joinAttestation.Admit(ctx, shardID, replicaID, addr, identity, att); err != nil {
+		if ctx, err = s.admitJoin(ctx, shardID, replicaID, addr, identity, att); err != nil {
+			return err
+		}
+		if err := checkJoinDeadline(ctx, shardID, replicaID); err != nil {
 			return err
 		}
 	}

@@ -1233,6 +1233,127 @@ func TestAdminService_PromoteMember_GatedNeedsAttestation(t *testing.T) {
 	}
 }
 
+// gatedPromoteFixture is a mock host whose shard 1 holds observer 3, an
+// AdminService gated with a verifier that runs onVerify and admits evidence
+// covering the nonce, a clock the test moves, and a count of proposals.
+type gatedPromoteFixture struct {
+	host     *mockHost
+	svc      *AdminService
+	now      time.Time
+	onVerify func()
+	proposed int
+}
+
+const (
+	gatedObserverAddr = "127.0.0.1:5000"
+	gatedObserverID   = "spki:abc"
+)
+
+func newGatedPromoteFixture(t *testing.T) *gatedPromoteFixture {
+	t.Helper()
+	f := &gatedPromoteFixture{now: time.Unix(1_800_000_000, 0)}
+	f.host = &mockHost{
+		memberships: map[uint64]*quicraft.Membership{
+			1: {Observers: map[uint64]string{3: gatedObserverAddr}, Identities: map[uint64]string{3: gatedObserverID}},
+		},
+		requestAddNodeFn: func(context.Context, uint64, uint64, string) (*quicraft.RequestState, error) {
+			f.proposed++
+			return newCompletedRequestState(quicraft.RequestResult{}), nil
+		},
+	}
+	gate := mustJoinGate(t, cluster.JoinAttestationConfig{
+		Now: func() time.Time { return f.now },
+		Verifier: cluster.JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att cluster.JoinAttestation) (auth.VerifiedAttestation, error) {
+			if f.onVerify != nil {
+				f.onVerify()
+			}
+			if string(att.Evidence) != "quote:"+string(att.Nonce) {
+				return auth.VerifiedAttestation{}, errors.New("evidence does not cover the nonce")
+			}
+			return auth.VerifiedAttestation{Level: auth.AttestationLevelHardware}, nil
+		}),
+	})
+	svc, ok := NewAdminService(f.host, WithJoinAttestation(gate)).(*AdminService)
+	if !ok {
+		t.Fatal("NewAdminService did not return *AdminService")
+	}
+	f.svc = svc
+	return f
+}
+
+func (f *gatedPromoteFixture) attest(t *testing.T) *cluster.JoinAttestation {
+	t.Helper()
+	nonce, err := f.svc.IssueJoinNonce(1, 3)
+	if err != nil {
+		t.Fatalf("IssueJoinNonce: %v", err)
+	}
+	return &cluster.JoinAttestation{
+		ReplicaID: 3, Identity: gatedObserverID, RaftAddr: gatedObserverAddr,
+		Nonce: nonce, IssuedAt: f.now, Evidence: []byte("quote:" + string(nonce)),
+	}
+}
+
+// A join nonce is bound to the leader and Raft term that issued it: redeemed
+// after the leader changes, or after a new term under the same leader, it is
+// refused as leadership-changed and nothing is proposed; under the leadership
+// that issued it, it promotes.
+func TestAdminService_JoinNonceBoundToLeaderAndTerm(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	ctx := context.Background()
+	leader, term := uint64(1), uint64(7)
+	f.host.getLeaderIDFn = func(uint64) (uint64, bool, error) { return leader, true, nil }
+	f.host.getShardRaftStateFn = func(uint64) (uint64, uint64, error) { return 0, term, nil }
+
+	att := f.attest(t)
+	leader = 2
+	requireJoinReason(t, f.svc.PromoteMemberAttested(ctx, 1, 3, att), cluster.JoinAttestationLeadershipChanged)
+
+	leader = 1
+	att = f.attest(t)
+	term = 8
+	requireJoinReason(t, f.svc.PromoteMemberAttested(ctx, 1, 3, att), cluster.JoinAttestationLeadershipChanged)
+	if f.proposed != 0 {
+		t.Fatalf("a nonce from another leadership proposed %d config change(s)", f.proposed)
+	}
+
+	if err := f.svc.PromoteMemberAttested(ctx, 1, 3, f.attest(t)); err != nil {
+		t.Fatalf("PromoteMemberAttested(same leadership) = %v", err)
+	}
+	if f.proposed != 1 {
+		t.Fatalf("an admitted promotion proposed %d config change(s), want 1", f.proposed)
+	}
+}
+
+// An admitted join carries its deadline into the membership proposal: when
+// the deadline passes between admission and proposal (here, a verifier that
+// takes longer than the nonce lives), the proposal is refused as stale and
+// nothing is proposed.
+func TestAdminService_JoinAdmissionDeadlineRefusesLateProposal(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	att := f.attest(t)
+	f.onVerify = func() { f.now = f.now.Add(cluster.DefaultJoinNonceTTL) }
+	requireJoinReason(t, f.svc.PromoteMemberAttested(context.Background(), 1, 3, att), cluster.JoinAttestationStale)
+	if f.proposed != 0 {
+		t.Fatalf("an admission past its deadline proposed %d config change(s)", f.proposed)
+	}
+}
+
+// An attested add's deadline bounds the proposal itself: a request whose
+// context carries an expired admission proposes nothing.
+func TestAdminService_RequestAddRefusesExpiredAdmission(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	ctx, err := f.svc.admitJoin(context.Background(), 1, 3, gatedObserverAddr, gatedObserverID, f.attest(t))
+	if err != nil {
+		t.Fatalf("admitJoin: %v", err)
+	}
+	f.now = f.now.Add(cluster.DefaultJoinNonceTTL)
+	_, err = f.svc.requestAdd(ctx, nil, 1, 3, gatedObserverAddr, gatedObserverID, 0)
+	requireJoinReason(t, err, cluster.JoinAttestationStale)
+	if f.proposed != 0 || len(f.host.addedReplicaIDs) != 0 {
+		t.Fatalf("an expired admission proposed %d config change(s)", f.proposed)
+	}
+}
+
 // Without a gate PromoteMember is unchanged (see
 // TestAdminService_PromoteMember_Success), and the attested promotion is
 // refused as unavailable rather than performed unchecked.
