@@ -672,6 +672,17 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 	// live state at any point after the first Put below would write its
 	// pre-migration key back over the migrated one. Nothing here holds a
 	// barrier lock, so it waits rather than refuses.
+	//
+	// The recovery domain's redistribution slot is taken first (the order
+	// every redistribution takes them in): the recovery keys wrap the
+	// pre-migration root key and are deleted below, and a GenerateRecoveryKeys
+	// running alongside must either finish before that delete or start after
+	// the new root key is in force, never wrap the old key after it.
+	releaseRecovery, err := b.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		return err
+	}
+	defer releaseRecovery()
 	b.rootKeyRewrap.Lock()
 	defer b.rootKeyRewrap.Unlock()
 
@@ -706,6 +717,17 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 			return perr
 		}
 	}
+
+	// The recovery keys wrap the root key this commit replaces: a recovery
+	// quorum would rebuild a key that opens nothing (for a no-encryption
+	// source, a random key no barrier ever held). They go before the commit,
+	// so a crash leaves at worst a source barrier without recovery keys (and
+	// HasRecoveryKeys false, so they are generated again), never a migrated
+	// barrier whose recovery holders believe they hold a working quorum.
+	if err := b.base.Delete(ctx, b.wrappedKeyPath(DomainRecovery)); err != nil && !isSecretNotFound(err) {
+		return err
+	}
+	b.destroyDomainRounds(DomainRecovery)
 
 	// Overwrite the canonical root-key blob with the keyed sealed root key.
 	// This MUST be the last durable write in the commit sequence (see the

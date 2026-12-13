@@ -43,6 +43,12 @@ var ErrRecoveryKeysExist = errors.New("qrdb/seal: recovery keys already exist; r
 //
 // The barrier must be unsealed. It is refused with ErrRecoveryKeysExist when
 // a recovery key already exists.
+//
+// The recovery keys wrap the root key in force when they are generated. An
+// encryption migration (AdoptMigratedRootKey) installs a new root key and
+// deletes them, so after it HasRecoveryKeys is false and they are generated
+// again; generation and that adoption hold the recovery domain's
+// redistribution slot, so neither sees the other half done.
 func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int, policy FactorPolicy) (*RecoveryKeyResult, error) {
 	if b.IsSealed() {
 		return nil, ErrSealed
@@ -50,6 +56,14 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	if threshold < 2 {
 		return nil, ErrShamirThresholdInvalid
 	}
+	if b.distributor == nil {
+		return nil, ErrCeremonyDistributorNotConfigured
+	}
+	release, err := b.lockRedistribution(ctx, DomainRecovery)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	exists, err := b.base.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
 	if err != nil {
 		return nil, err
@@ -63,7 +77,7 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	}
 	defer rootKey.Destroy()
 
-	params, err := b.redistribute(ctx, DomainRecovery, rootKey, threshold, policy, nil, 0)
+	params, err := b.redistributeToLocked(ctx, b, DomainRecovery, rootKey, threshold, policy, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +92,11 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 // the no-encryption sealed blob with that key and unseals through it (see
 // stampNoneOriginSealedState), and the no-encryption strategy accepts any
 // key, so the random one authenticates the recover exactly as a root key
-// would. The caller owns the buffer and must destroy it.
+// would. Those recovery keys open nothing a no-encryption barrier does not
+// already serve to anyone; their worth is the recover ceremony, and they last
+// only while the barrier stays unencrypted: the migration that encrypts it
+// deletes them (AdoptMigratedRootKey). The caller owns the buffer and must
+// destroy it.
 func (b *StorageBarrier) recoveryRootKey(ctx context.Context) (*secure.Buffer, error) {
 	if active, _ := b.activeStrategy.Load().(StrategyID); active == StrategyNone {
 		return newUnsealKey()
