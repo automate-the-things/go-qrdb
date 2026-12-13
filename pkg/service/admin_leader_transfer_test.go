@@ -94,6 +94,31 @@ func TestAdminService_TransferLeadership_WaitsThroughElection(t *testing.T) {
 	}
 }
 
+func TestAdminService_TransferLeadership_AsksAgainAfterARefusedTransfer(t *testing.T) {
+	// The first request lapses, as when the target is in its post-restart
+	// vote hold-down and ignores the leader's one TimeoutNow; only a later
+	// request moves leadership. The wait must ask again rather than time out.
+	var requests atomic.Int32
+	var leader atomic.Uint64
+	leader.Store(1)
+	host := &mockHost{
+		getLeaderIDFn: func(uint64) (uint64, bool, error) { return leader.Load(), true, nil },
+		requestLeaderTransferFn: func(_ context.Context, _, to uint64) error {
+			if requests.Add(1) > 1 {
+				leader.Store(to)
+			}
+			return nil
+		},
+	}
+
+	if err := transferLeadership(t, NewAdminService(host), 1, 2); err != nil {
+		t.Fatalf("TransferLeadership: %v", err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("RequestLeaderTransfer called %d times, want 2", got)
+	}
+}
+
 func TestAdminService_TransferLeadership_ToCurrentLeader(t *testing.T) {
 	// The host treats a transfer to itself as done; the first poll agrees.
 	host := newTransferHost(func(uint64) (uint64, bool, error) { return 1, true, nil })
@@ -262,6 +287,7 @@ func TestAwaitLeaderTransfer_SettlesOnFirstPoll(t *testing.T) {
 	err := awaitLeaderTransfer(context.Background(),
 		func() (uint64, bool, error) { return 2, true, nil },
 		func(id uint64) bool { return id == 2 },
+		nil,
 		timeoutErr)
 	if err != nil {
 		t.Fatalf("awaitLeaderTransfer: %v", err)
@@ -273,6 +299,7 @@ func TestAwaitLeaderTransfer_ReturnsTheGivenTimeoutError(t *testing.T) {
 	err := awaitLeaderTransfer(context.Background(),
 		func() (uint64, bool, error) { return 1, true, nil },
 		func(id uint64) bool { return id != 1 },
+		nil,
 		timeoutErr)
 	if err != timeoutErr {
 		t.Fatalf("got %v, want the timeout error it was given", err)
@@ -285,6 +312,7 @@ func TestAwaitLeaderTransfer_ContextCanceled(t *testing.T) {
 	err := awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return 0, false, errors.New("no leader") },
 		func(uint64) bool { return true },
+		nil,
 		&LeaderTransferTimeoutError{Timeout: time.Hour})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
