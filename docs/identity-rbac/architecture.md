@@ -640,6 +640,50 @@ the permission matrix. The load-bearing one is the **Security Officer's explicit
 denial of crypto operations**: governance and key use are different people, and
 that is the FIPS 140-3 AS10.03 separation-of-duties control.
 
+Every tenant other than `system` also carries a sixth built-in, `tenant-agent`
+(row #1877), which is not a FIPS role: `BuiltInRoles(tenantID)` appends it
+when `!tenantid.IsSystem(tenantID)`, so it is seeded at tenant create and
+reconciled like the five. Its grant set (`registerTenantAgentGrants`) reads
+the tenant's users, roles, permissions, groups and audit, reads and writes
+its KV, watch, lease, index, time series and vector data, and assigns and unassigns roles (`roles:assign`, `roles:unassign`, row
+#1877 slice 3); every grant is one the tenant's Admin, Operator or Auditor holds, and
+it holds no `roles:create`, `roles:update` or `roles:delete`. The agent
+assigns and unassigns custom roles only (ruling 1876, item 436 (c)): a custom
+role passes [the grant rule](#the-grant-rule) like any other, so it may carry
+only permissions the agent holds, and every built-in role is refused, to and
+from any account, the agent's own included, with
+`*role.TenantAgentBuiltInRoleError` (`PermissionDenied`) when the caller
+holds `tenant-agent` and not `admin` in the tenant
+(`role.HoldsTenantAgentWithoutAdmin`). `validateAssignable` refuses the
+assignment, and `AuthMiddleware.AuthorizeRoleUnassignment` the removal, which
+recognises a built-in role by its canonical id (`role.SystemRoleIDs`). A
+caller that also holds `admin` is unaffected. Slice 4 (ruling 1873, item
+464) adds the further data families and group reads: watch, leases (with
+`mvcc:put_with_lease`), `index:query` and `index:scan`, time series write,
+batch write, query and aggregate, vector data (upsert, get, delete, batch,
+list, metadata update and the four searches), the vector namespace list
+and info, index stats and rebuild and compaction progress reads, and
+`groups:read` and `groups:list`. Owner ruling 1888 (QR-10b) adds
+`audit:stream` and `timeseries:write_point`, `rich_query`, `get_retention`
+and `list_metrics`; the built-in Operator gains the four time series calls
+in every tenant on reconcile (`registerOperatorGrants`), and the Auditor
+holds `audit:stream`. `TestTenantAgentGrants_SubsetOfAdminOperatorOrAuditor`
+keeps every grant one the tenant's Admin, Operator or Auditor holds, so
+`permissions:resolve`, which none of the three holds, stays out (the agent
+holds `permissions:list`). SQL data statements need none of their own: the ad-hoc SQL
+surface is authorized as `kv:range`. It holds no schema permission (index,
+vector namespace or database create, update or drop), no compaction, rebuild
+or `mvcc:restore`, no `timeseries:set_retention` or
+`timeseries:delete_series`, no `secrets:*` or `credentials:*`, no
+`audit:delete` or `audit:verify_replicated` and no broker data-plane
+permission; `TestTenantAgentGrants_HoldNoneOfTheRefusedPermissions` pins
+that. Its name is reserved in every tenant, `system` included
+(`systemRoleNames`). `validateAssignable` refuses the system tenant's
+would-be id, `SystemRoleID(tenantid.System, "tenant-agent")`, before it
+resolves the role, with `*role.TenantAgentScopeError`; the tenant's own copy
+named from another tenant does not resolve there and is a
+`*role.ReferenceError`. See [../auth/roles.md](../auth/roles.md#the-tenant-agent-role-not-a-fips-role).
+
 ### Reconciliation: the one sanctioned writer
 
 A built-in role is immutable — `UpdateRole` refuses to replace its permission

@@ -56,23 +56,27 @@ runs every package the unit legs run, each whole and once, never a subset: a
 FIPS job over part of the suite cannot tell you the product is FIPS-clean. It
 runs without the race detector (ci-template v1.80): the coverage legs already
 run every package of both modules under `-race`. Speed comes from sharding,
-not from narrowing. `make -s print-fips-packages` lists the packages as
-`<module dir> <import path>` lines in a fixed order: `pkg/tenant`, `pkg/seal`
-and `pkg/server` (the slowest, the Makefile's `FIPS_SHARD_FIRST`) first, then
-the rest of the root module sorted by import path, then `sdk/go` sorted. The
-`FIPS_LEGS` shards (`shard-1` to `shard-6`) take them round-robin: `shard-k`
-runs positions k-1, k-1+N, k-1+2N, ... of N shards
-(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every package lands
-in exactly one shard, the slowest three open separate shards, and the shards'
-package counts differ by at most one. The last shard also runs
-`make test-clusterproof`. Each shard's limit is 120 minutes, go test's
+not from narrowing. `make -s print-fips-packages` lists what the shards run
+as `<module dir> <import path>` lines, a package run whole, and
+`<module dir> <import path> <unit leg>` lines, the share of a package one
+shard cannot hold that the unit leg's test filter selects: `pkg/server` and
+`sdk/go/node` run split this way, with the filters the unit legs use
+(`test/buildgates/fips_split_test.go` proves they select each test once), on
+the shards the Makefile's `FIPS_SHARD_<shard>` gives them. The other
+`FIPS_LEGS` shards (`shard-1` to `shard-8`) take every other package whole,
+heaviest first, each to the least loaded shard, by the seconds the package
+measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
+(`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
+exactly one shard and no shard carries two of the slowest. The last shard
+also runs `make test-clusterproof`. Each shard's limit is 120 minutes, go test's
 per-package budget 5 minutes inside.
 
 `make -s print-fips-legs` prints the shards.
 `test/buildgates/fips_legs_test.go` fails when a package of `make test`,
-`make test-sdk` or any unit leg is in no shard, a package is in two shards or
-outside both suites, a shard is empty, the shards' counts differ by more than
-one, ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
+`make test-sdk` or any unit leg is in no shard, a package or split leg is in
+two shards or outside both suites, a split package lacks one of its split
+legs, a shard is empty, `FIPS_WEIGHTS` weighs a package of neither suite,
+ci.yml's matrix is not `FIPS_LEGS`, its step runs `-race`, or a shard has
 no limit of its own, one over 350 minutes, or a per-package budget other than
 its limit less 5 minutes. A new package joins a shard on its own; nothing is
 left out.
