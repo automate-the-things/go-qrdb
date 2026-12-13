@@ -153,6 +153,31 @@ test.describe("Admin - Audit Log", () => {
     await expect(page).not.toHaveURL(/[?&]sheet=/);
   });
 
+  test("a failed refetch leaves the open event sheet (#1824)", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("admin").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.locator("table tbody tr").filter({ hasText: "admin" }).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(sheet.getByText("unseal on barrier")).toBeVisible();
+
+    // The refetch fails: its error toast shows, and the sheet stays open on
+    // its event with the URL still naming it.
+    await injectError(page, "AuditBinding.Query", "internal server error");
+    await page.evaluate(() => {
+      const form = document.querySelector<HTMLFormElement>('[data-testid="audit-filters"]');
+      if (form === null) throw new Error("audit filter form not found");
+      form.requestSubmit();
+    });
+    await expect(page.getByText("internal server error")).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(sheet.getByText("unseal on barrier")).toBeVisible();
+    await expect(page).toHaveURL(/[?&]sheet=audit-/);
+
+    await clearError(page, "AuditBinding.Query");
+  });
+
   test("refresh button reloads events", async ({ page }) => {
     await navigateToAuditLog(page);
 

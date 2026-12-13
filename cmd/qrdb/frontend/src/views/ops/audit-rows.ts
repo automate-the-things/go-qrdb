@@ -13,12 +13,14 @@ export const AUDIT_SHEET_PREFIX = "audit-";
 
 /**
  * An audit event as the transports deliver it: the REST transport camel-cases
- * the server's request_id and tenant_id to requestId and tenantId, while the
- * desktop (Wails) transport keeps sdk/go's requestID and tenantID. Both are read.
+ * the server's request_id, tenant_id and client_ip to requestId, tenantId and
+ * clientIp, while the desktop (Wails) transport keeps sdk/go's requestID,
+ * tenantID and clientIP. Both are read.
  */
 export type WireAuditEvent = AuditEvent & {
   readonly requestId?: string;
   readonly tenantId?: string;
+  readonly clientIp?: string;
 };
 
 /** The event's request trace id, or "". */
@@ -31,25 +33,62 @@ export function tenantIdOf(e: WireAuditEvent): string {
   return e.tenantId ?? e.tenantID ?? "";
 }
 
+/** The event's client IP address, or "". */
+export function clientIpOf(e: WireAuditEvent): string {
+  return e.clientIp ?? e.clientIP ?? "";
+}
+
+/** The fields of an event that name one spelling for each value; never part of a fingerprint. */
+const WIRE_SPELLINGS = new Set(["requestId", "requestID", "tenantId", "tenantID", "clientIp", "clientIP", "key"]);
+
+/** JSON of v with every object's keys sorted, at any depth; undefined members are dropped as JSON drops them. */
+function canonicalJSON(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? "null" : canonicalJSON(x))).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    const entries = Object.entries(v as Record<string, unknown>)
+      .filter(([, x]) => x !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}:${canonicalJSON(x)}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
+/** The complete event in one spelling per field, as canonical JSON. */
+function normalizedRecord(e: WireAuditEvent): string {
+  const record: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(e)) {
+    if (!WIRE_SPELLINGS.has(k)) record[k] = v;
+  }
+  record.requestID = requestIdOf(e);
+  record.tenantID = tenantIdOf(e);
+  record.clientIP = clientIpOf(e);
+  return canonicalJSON(record);
+}
+
+/** cyrb53: a 53-bit string hash, seeded; two seeds give the fingerprint 106 bits. */
+function hash53(s: string, seed: number): string {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
+}
+
 /**
- * An event's key, built from the event's own fields (outcome included) and
- * URL-encoded, so an open sheet names the event and not its position in the
- * list: after a refetch the sheet shows the same event or closes, never
- * another one.
+ * An event's key: a fingerprint of the complete event (every field, role,
+ * client IP and attributes included, each wire spelling read as one), so an
+ * open sheet names the event and not its position in the list: after a
+ * refetch the sheet shows the same event or closes, never another one. Audit
+ * events carry no id of their own.
  */
 export function eventKey(e: WireAuditEvent): string {
-  return encodeURIComponent(
-    JSON.stringify([
-      e.timestamp,
-      e.actor,
-      e.action,
-      e.resource,
-      e.outcome,
-      requestIdOf(e),
-      e.prevHash ?? "",
-      tenantIdOf(e),
-    ]),
-  );
+  const record = normalizedRecord(e);
+  return hash53(record, 0) + hash53(record, 0x9e3779b9);
 }
 
 export type AuditRow = WireAuditEvent & { readonly key: string };
@@ -73,11 +112,13 @@ export function selectedRow(sheet: string, rows: readonly AuditRow[]): AuditRow 
 }
 
 /**
- * Whether an open audit sheet names an event the loaded list no longer holds
- * (filtered out, or gone after a refetch), so the page should close it and
- * drop sheet from the URL. While a load is in flight nothing is stale yet.
+ * Whether an open audit sheet names an event the last successful load no
+ * longer holds (filtered out, or gone after a refetch), so the page should
+ * close it and drop sheet from the URL. okRows are the rows of the last load
+ * that succeeded, null before any has: a failed load never makes a sheet
+ * stale, and while a load is in flight nothing is stale yet.
  */
-export function isStaleSheet(sheet: string, rows: readonly AuditRow[], loading: boolean): boolean {
-  if (loading || !sheet.startsWith(AUDIT_SHEET_PREFIX)) return false;
-  return selectedRow(sheet, rows) === null;
+export function isStaleSheet(sheet: string, okRows: readonly AuditRow[] | null, loading: boolean): boolean {
+  if (loading || okRows === null || !sheet.startsWith(AUDIT_SHEET_PREFIX)) return false;
+  return selectedRow(sheet, okRows) === null;
 }

@@ -2,11 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Unit tests for the audit page's row keys and stale-sheet rule (#1824).
-// Run with `npm run test:unit` (node --test).
+// Run with `npm run test:unit` (Playwright's unit tier, playwright.unit.config.ts).
 
-import { test } from "node:test";
+import { test } from "@playwright/test";
 import assert from "node:assert/strict";
-import { AUDIT_SHEET_PREFIX, auditRows, eventKey, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
+import {
+  AUDIT_SHEET_PREFIX,
+  auditRows,
+  clientIpOf,
+  eventKey,
+  isStaleSheet,
+  requestIdOf,
+  selectedRow,
+  tenantIdOf,
+} from "./audit-rows.ts";
 import type { AuditRow, WireAuditEvent } from "./audit-rows.ts";
 
 const bare: WireAuditEvent = {
@@ -69,4 +78,55 @@ test("a sheet whose event was filtered out is stale", () => {
   assert.equal(isStaleSheet(sheet, filtered, true), false);
   assert.equal(isStaleSheet("", filtered, false), false);
   assert.equal(isStaleSheet("user-alice", filtered, false), false);
+});
+
+test("events equal but for role, client IP or one attribute get different keys", () => {
+  const full: WireAuditEvent = { ...base, role: "admin", clientIp: "10.0.0.1", attributes: { a: 1, nested: { x: "y" } } };
+  assert.notEqual(eventKey(full), eventKey({ ...full, role: "operator" }));
+  assert.notEqual(eventKey(full), eventKey({ ...full, clientIp: "10.0.0.2" }));
+  assert.notEqual(eventKey(full), eventKey({ ...full, attributes: { a: 2, nested: { x: "y" } } }));
+  assert.notEqual(eventKey(full), eventKey({ ...full, attributes: { a: 1, nested: { x: "z" } } }));
+  assert.notEqual(eventKey(full), eventKey({ ...full, attributes: { a: 1, nested: { x: "y" }, b: true } }));
+  assert.notEqual(eventKey(full), eventKey({ ...full, prevHash: "abc" }));
+
+  // So they are distinct rows, not one event and its "repeat".
+  const [first, second] = two(auditRows([full, { ...full, role: "operator" }]));
+  assert.ok(!second.key.includes("~"));
+  assert.notEqual(first.key, second.key);
+});
+
+test("the key is the same event's across a refetch and both wire spellings", () => {
+  const attributes = { b: [1, { d: 2, c: 3 }], a: "x" };
+  const full: WireAuditEvent = { ...base, role: "admin", clientIp: "10.0.0.1", attributes };
+  // A refetch delivers an equal object, its attribute keys in any order.
+  const refetched: WireAuditEvent = JSON.parse(
+    JSON.stringify({ ...full, attributes: { a: "x", b: [1, { c: 3, d: 2 }] } }),
+  ) as WireAuditEvent;
+  assert.equal(eventKey(refetched), eventKey(full));
+  // The desktop transport's spellings name the same event.
+  const desktop: WireAuditEvent = { ...bare, role: "admin", requestID: "req-1", tenantID: "acme", clientIP: "10.0.0.1", attributes };
+  assert.equal(eventKey(desktop), eventKey(full));
+  assert.equal(clientIpOf(desktop), "10.0.0.1");
+  assert.equal(clientIpOf(bare), "");
+  // A row's key does not feed its own key.
+  const [row] = auditRows([full]);
+  assert.ok(row !== undefined);
+  assert.equal(eventKey(row), row.key);
+  // The key is URL-safe as it is.
+  assert.equal(encodeURIComponent(row.key), row.key);
+});
+
+test("a failed refetch never makes a sheet stale; a successful one without the event does", () => {
+  const denied: WireAuditEvent = { ...base, outcome: "denied:policy" };
+  const loaded = auditRows([base, denied]);
+  const sheet = AUDIT_SHEET_PREFIX + two(loaded)[1].key;
+
+  // Before any load succeeded, and after a failed refetch (the page keeps the
+  // last successful rows), the sheet stays.
+  assert.equal(isStaleSheet(sheet, null, false), false);
+  assert.equal(isStaleSheet(sheet, loaded, false), false);
+  assert.equal(selectedRow(sheet, loaded)?.outcome, "denied:policy");
+
+  // A successful refetch that no longer holds the event closes it.
+  assert.equal(isStaleSheet(sheet, auditRows([base]), false), true);
 });

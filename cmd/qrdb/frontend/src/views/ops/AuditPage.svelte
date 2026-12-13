@@ -17,7 +17,7 @@
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText } from "../cluster/cluster-form.ts";
-  import { auditRows, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
+  import { auditRows, clientIpOf, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
   import type { AuditRow as Row, WireAuditEvent } from "./audit-rows.ts";
 
   let { client }: { client: Client } = $props();
@@ -50,13 +50,21 @@
 
   let sheet = $derived(routerStore.sheet ?? "");
 
+  /**
+   * The events of the last load that succeeded, null before one has. Only a
+   * successful load decides whether an open sheet's event is gone: a failed
+   * refresh keeps the sheet and the event it shows.
+   */
+  let loadedOk = $state<WireAuditEvent[] | null>(null);
+
   let rows = $derived(auditRows(events));
-  let selected = $derived(selectedRow(sheet, rows));
+  let okRows = $derived(loadedOk === null ? null : auditRows(loadedOk));
+  let selected = $derived(selectedRow(sheet, okRows ?? rows));
 
   // An open event that a filter or refetch dropped from the list closes, so
   // the URL drops its sheet instead of naming an event the page cannot show.
   $effect(() => {
-    if (isStaleSheet(sheet, rows, loading)) closeSheet();
+    if (isStaleSheet(sheet, okRows, loading)) closeSheet();
   });
 
   const columns: Column<Row>[] = [
@@ -106,6 +114,7 @@
       events = [...page.events];
       total = page.total;
       nextCursor = page.next ?? "";
+      loadedOk = events;
     } catch (err: unknown) {
       events = [];
       total = 0;
@@ -127,6 +136,7 @@
       total = page.total >= 0 ? events.length + page.total : page.total;
       events = [...events, ...page.events];
       nextCursor = page.next ?? "";
+      loadedOk = events;
     } catch (err: unknown) {
       showToast("error", `${errorText(err)}.`);
     } finally {
@@ -312,7 +322,7 @@
       <div><dt class="text-lichen">Resource</dt><dd class="break-all">{selected.resource}</dd></div>
       <div><dt class="text-lichen">Action</dt><dd>{selected.action}</dd></div>
       <div><dt class="text-lichen">Outcome</dt><dd>{selected.outcome}</dd></div>
-      {#if selected.clientIP}<div><dt class="text-lichen">Client IP</dt><dd class="font-mono">{selected.clientIP}</dd></div>{/if}
+      {#if clientIpOf(selected)}<div><dt class="text-lichen">Client IP</dt><dd class="font-mono">{clientIpOf(selected)}</dd></div>{/if}
       {#if requestIdOf(selected)}<div><dt class="text-lichen">Request ID</dt><dd class="break-all font-mono">{requestIdOf(selected)}</dd></div>{/if}
       {#if selected.prevHash}<div><dt class="text-lichen">Previous hash</dt><dd class="break-all font-mono">{selected.prevHash}</dd></div>{/if}
       {#if selected.attributes && Object.keys(selected.attributes).length > 0}
