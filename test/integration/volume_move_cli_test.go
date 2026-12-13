@@ -1344,6 +1344,10 @@ func volumeMoveClusterExpectDirs(t *testing.T, proto multiProtocol, dirs [3]volu
 	}
 }
 
+// volumeMoveStrictActivation bounds how long a seed waits for the cluster to
+// activate strict-isolation before its first isolated-tenant database create.
+const volumeMoveStrictActivation = 90 * time.Second
+
 // volumeMoveClusterSeed creates a raft tenant (placed on every node of the
 // cluster) on pool default, a database in it and one key, and returns the
 // tenant and its data-plane connection to each node.
@@ -1366,7 +1370,19 @@ func volumeMoveClusterSeed(t *testing.T, nodes [3]*multiProtoNode, proto multiPr
 		conns[i] = tenantCLIArgsForProto(node, proto, certPath, keyPath)
 	}
 	mt.conn = conns[0]
-	if out, err := runQRDB(t, nodes[0].cli, mt.conn, "database", "create", mt.dbName, "--backend", "pebble"); err != nil {
+	// An isolated tenant's database is placed only once the cluster has
+	// activated strict-isolation (every node advertises it), which a freshly
+	// started cluster may not have done yet: the create is refused, before
+	// any side effect, as not active yet (503) until then.
+	var (
+		out string
+		err error
+	)
+	pollUntil(volumeMoveStrictActivation, 250*time.Millisecond, func() bool {
+		out, err = runQRDB(t, nodes[0].cli, mt.conn, "database", "create", mt.dbName, "--backend", "pebble")
+		return err == nil || !strings.Contains(out, "is not active yet")
+	})
+	if err != nil {
 		t.Fatalf("[%s] tenant database create: %v\noutput: %s", proto.name, err, out)
 	}
 	volumeMoveClusterPut(t, nodes[0], proto, mt, mt.conn, mt.key, mt.value)

@@ -1802,9 +1802,9 @@ func TestScaleForTenant_RefusedWithJoinAttestationGate(t *testing.T) {
 		t.Errorf("refused scale-up changed quota usage: increments %d -> %d, decrements %d -> %d; want none",
 			incBefore, f.incTotal, decBefore, f.decTotal)
 	}
-	p, err := store.Get(scaleCtx(), scaleTenantID, "db1")
+	p, err := store.GetByName(scaleCtx(), scaleTenantID, "db1")
 	if err != nil {
-		t.Fatalf("placement Get: %v", err)
+		t.Fatalf("placement GetByName: %v", err)
 	}
 	if p.RF != 2 || len(p.Replicas) != 2 {
 		t.Errorf("placement after a refused scale-up has RF %d and %d replicas; want 2 and 2", p.RF, len(p.Replicas))
