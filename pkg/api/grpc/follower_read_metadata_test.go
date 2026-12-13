@@ -120,6 +120,7 @@ func TestReadOptionsFor_Metadata(t *testing.T) {
 func TestReadOptionsFor_LinearizableBeatsInheritedFollowerRead(t *testing.T) {
 	linearizable := pb.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE
 	unspecified := pb.ConsistencyLevel_CONSISTENCY_LEVEL_UNSPECIFIED
+	strong := pb.ConsistencyLevel_CONSISTENCY_LEVEL_STRONG
 	withMD := func(vs ...string) context.Context {
 		md := metadata.MD{}
 		md.Append(consistencyMetadataKey, vs...)
@@ -129,15 +130,18 @@ func TestReadOptionsFor_LinearizableBeatsInheritedFollowerRead(t *testing.T) {
 		name  string
 		ctx   context.Context
 		level pb.ConsistencyLevel
+		want  consistency.Level
 	}{
-		{"body linearizable, inherited follower_read", withMD("follower_read"), linearizable},
-		{"metadata follower_read then linearizable", withMD("follower_read", "linearizable"), unspecified},
-		{"metadata linearizable then follower_read", withMD("linearizable", "follower_read"), unspecified},
+		{"body linearizable, inherited follower_read", withMD("follower_read"), linearizable, consistency.Linearizable},
+		{"metadata follower_read then linearizable", withMD("follower_read", "linearizable"), unspecified, consistency.Linearizable},
+		{"metadata linearizable then follower_read", withMD("linearizable", "follower_read"), unspecified, consistency.Linearizable},
+		{"body strong, inherited follower_read", withMD("follower_read"), strong, consistency.Strong},
+		{"body strong, inherited follower_read and linearizable", withMD("follower_read", "linearizable"), strong, consistency.Strong},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			opts, ok := readOptionsFor(c.ctx, c.level)
-			if !ok || opts.Consistency != consistency.Linearizable {
-				t.Fatalf("got %+v, %v; want Linearizable, true", opts, ok)
+			if !ok || opts.Consistency != c.want {
+				t.Fatalf("got %+v, %v; want %v, true", opts, ok, c.want)
 			}
 		})
 	}
