@@ -63,7 +63,7 @@ shard cannot hold that the unit leg's test filter selects: `pkg/server` and
 `sdk/go/node` run split this way, with the filters the unit legs use
 (`test/buildgates/fips_split_test.go` proves they select each test once), on
 the shards the Makefile's `FIPS_SHARD_<shard>` gives them. The other
-`FIPS_LEGS` shards (`shard-1` to `shard-8`) take every other package whole,
+`FIPS_LEGS` shards (`make -s print-fips-legs`) take every other package whole,
 heaviest first, each to the least loaded shard, by the seconds the package
 measured under FIPS (`FIPS_WEIGHTS`) plus a per-package build cost
 (`make -s print-fips-leg-packages FIPS_LEG=<shard>`), so every test runs in
@@ -71,7 +71,7 @@ exactly one shard and no shard carries two of the slowest. The last shard
 also runs `make test-clusterproof`. Each shard's limit is 120 minutes, go test's
 per-package budget 5 minutes inside.
 
-`make -s print-fips-legs` prints the shards.
+`make -s print-fips-legs` prints the shards, and the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests.
 `test/buildgates/fips_legs_test.go` fails when a package of `make test`,
 `make test-sdk` or any unit leg is in no shard, a package or split leg is in
 two shards or outside both suites, a split package lacks one of its split

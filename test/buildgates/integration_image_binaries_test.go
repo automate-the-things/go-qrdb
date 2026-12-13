@@ -214,16 +214,32 @@ func stageRunCommands(src, name string) []string {
 	return cmds
 }
 
+// prebuildMatches reports whether the shell command c is the prebuild w
+// exactly: w.cmd, at most an output path (-o <path>), and w.pkg. Any other
+// flag (a -race, -gcflags or -ldflags) asks for a different build than the
+// feature run's, so its cache entries would never be hit.
+func prebuildMatches(c string, w integrationPrebuild) bool {
+	rest, ok := strings.CutPrefix(c, w.cmd+" ")
+	if !ok {
+		return false
+	}
+	f := strings.Fields(rest)
+	switch {
+	case len(f) == 1:
+		return f[0] == w.pkg
+	case len(f) == 3:
+		return f[0] == "-o" && !strings.HasPrefix(f[1], "-") && f[2] == w.pkg
+	}
+	return false
+}
+
 // integrationPrebuildDefects reports each prebuild the integration stage of
 // the Dockerfile src does not run.
 func integrationPrebuildDefects(src string, want []integrationPrebuild) []string {
 	cmds := stageRunCommands(src, integrationStage)
 	var defects []string
 	for _, w := range want {
-		found := slices.ContainsFunc(cmds, func(c string) bool {
-			fields := strings.Fields(c)
-			return strings.HasPrefix(c, w.cmd+" ") && fields[len(fields)-1] == w.pkg
-		})
+		found := slices.ContainsFunc(cmds, func(c string) bool { return prebuildMatches(c, w) })
 		if !found {
 			defects = append(defects, "the `"+integrationStage+"` stage does not run `"+w.cmd+" ... "+w.pkg+
 				"` ("+w.why+"), so every feature run compiles it again")
@@ -245,6 +261,22 @@ func TestIntegrationImagePrebuildsFeatureBuilds(t *testing.T) {
 	// cache hit needs exactly the harness's tags.
 	if got := makeOutput(t, root, "print-it-harness-tags"); got != qrdbdharness.DefaultBuildTags {
 		t.Errorf("make print-it-harness-tags = %q, want qrdbdharness.DefaultBuildTags %q", got, qrdbdharness.DefaultBuildTags)
+	}
+}
+
+// TestITTagHashesHarnessTags holds the integration image's content tag to its
+// build arguments: IT_HARNESS_TAGS picks what the image prebuilds, so two
+// values on one tree must name two images, or the second build reuses the
+// first image's cache.
+func TestITTagHashesHarnessTags(t *testing.T) {
+	root := repoRoot(t)
+	a := makeOutput(t, root, "it-hash", "IT_HARNESS_TAGS=codec_json raft")
+	b := makeOutput(t, root, "it-hash", "IT_HARNESS_TAGS=codec_json raft qrdb_sql")
+	if a == "" || a == b {
+		t.Errorf("make it-hash gives %q under two IT_HARNESS_TAGS values, want two hashes", a)
+	}
+	if c := makeOutput(t, root, "it-hash", "IT_HARNESS_TAGS=codec_json raft"); c != a {
+		t.Errorf("make it-hash is %q then %q for one IT_HARNESS_TAGS value, want one hash", a, c)
 	}
 }
 
@@ -316,6 +348,9 @@ func TestIntegrationPrebuildDefectsFixtures(t *testing.T) {
 		{name: "vet only", src: "FROM golang AS base\nFROM base AS integration\nRUN go vet -tags \"${IT_TAGS}\" ./test/integration\n", defects: 3},
 		{name: "prebuilds in a sibling stage", src: strings.Replace(full, "AS integration", "AS toolchain", 1), defects: 4},
 		{name: "qrdb dropped", src: strings.Replace(full, "./cmd/qrdb\n", "./cmd/other\n", 1), defects: 1},
+		{name: "daemon built with -race before -o", src: strings.Replace(full, "-tags \"${IT_HARNESS_TAGS}\" -o \"$out/qrdbd\"", "-tags \"${IT_HARNESS_TAGS}\" -race -o \"$out/qrdbd\"", 1), defects: 1},
+		{name: "test binary with -gcflags", src: strings.Replace(full, "go test -c -tags \"${IT_TAGS}\" -o", "go test -c -tags \"${IT_TAGS}\" -gcflags=all=-N -o", 1), defects: 1},
+		{name: "client with -ldflags after -o", src: strings.Replace(full, "-o \"$out/qrdb\" ./cmd/qrdb\n", "-o \"$out/qrdb\" -ldflags=-s ./cmd/qrdb\n", 1), defects: 1},
 		{name: "daemon without the harness flags", src: strings.Replace(full, "-buildvcs=false -tags \"${IT_HARNESS_TAGS}\" -o \"$out/qrdbd\"", "-o \"$out/qrdbd\"", 1), defects: 1},
 	}
 	for _, tc := range cases {

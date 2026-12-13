@@ -245,7 +245,6 @@ func TestTestTagsFullRung(t *testing.T) {
 	}
 }
 
-
 // TestTestTagsFullRungByPosition holds the position test-tags.sh narrows to the
 // full rung: the set at TEST_TAGS_FULL_AT, in every set and in leg
 // TEST_TAGS_FULL_LEG's sets, is the full rung (the coverage legs' tags), so the
