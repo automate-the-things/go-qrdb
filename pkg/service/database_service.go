@@ -703,10 +703,10 @@ const (
 	// defaultLeaderTransferWindow is how long a leader keeps one transfer
 	// request open: go-quicraft aborts it after an election timeout, and a
 	// repeated request restarts that clock. While a request is open the
-	// leader holds no lease, so reads served on it (the member records a
-	// follower forwards by among them) fail. TransferLeadership therefore asks
-	// again only while the request lapses before its own wait ends, and a
-	// timed-out call leaves no transfer behind. It is the election timeout
+	// leader takes no proposals, the renewals of the lease that keeps its
+	// member record listed among them. TransferLeadership therefore asks
+	// again only once the previous request lapsed and only while the new one
+	// lapses before its own wait ends. It is the election timeout
 	// of go-quicraft's defaults, which a cluster's shards run at.
 	defaultLeaderTransferWindow = time.Duration(quicraftconfig.DefaultElectionRTT*quicraftconfig.DefaultRTTMillisecond) * time.Millisecond
 )
