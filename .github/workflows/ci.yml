@@ -5579,23 +5579,21 @@ jobs:
   # qrdbd), both built from the head. test-typescript runs the mocked tier
   # only, so without this job a web UI change could break the live qrdbd
   # round trip under a green Gate. A web-tier job: it runs on every event
-  # but a held run and a docs-only pull request; it needs preflight alone
-  # (ci-template v1.85.0: it reads no image). It is not in PR_PROVEN_JOBS:
-  # a pr-proven merge_group run runs it too, as only that run puts the web
-  # UI tiers on the queued tree (the Codex review of #2322). On a pull
-  # request its steps run only when
-  # preflight's webui_e2e selects them (a changed file matches
-  # WEBUI_E2E_PATTERN, or ci:full); push, merge_group, schedule and dispatch
-  # always run them, and an unread selection runs them (fail closed).
+  # but a held run, a draft and a pull request preflight's webui_e2e does
+  # not select; it needs preflight alone (ci-template v1.85.0: it reads no
+  # image). preflight's webui_e2e (a changed file matches WEBUI_E2E_PATTERN,
+  # or ci:full) selects it on a pull request, so a pkg/api/rest-only PR and a
+  # ci:full Go-only PR run it, whatever components they touch; push,
+  # merge_group, schedule and dispatch always select it, and an unread
+  # selection runs it (fail closed). It is not in PR_PROVEN_JOBS and CI
+  # Gate does not excuse its skip on a proven push: a pr-proven merge_group
+  # run and a proven push to main run it too (the Codex review of #2322).
   # Natively on the hosted runner, as test-typescript: Go at GO_VERSION,
   # Node 22, Chromium from Playwright. The reports upload on failure only.
   test-webui-e2e:
     name: Test (web UI DOM + real-backend Playwright)
     runs-on: ubuntu-latest
-    # v1.86.0: like test-e2e-desktop, a pull request under the merge queue
-    # that touches neither the web nor the sdkts component skips it
-    # (preflight's components; ",all," on every other run).
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict != 'held' && (contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,'))) && !github.event.pull_request.draft }}   # #2054: web tier; v1.85.0 needs preflight alone; v1.86.0 web/sdkts components; not pr-proven (#2322)
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict != 'held' && needs.preflight.outputs.webui_e2e != 'false') && !github.event.pull_request.draft }}   # #2054: preflight's webui_e2e, not components; v1.85.0 needs preflight alone
     needs: [preflight]
     timeout-minutes: 60
     env:
@@ -6616,6 +6614,10 @@ jobs:
           # v1.86.0: false only on a PR under the merge queue whose files touch
           # neither the web nor the sdkts component (test-typescript skips).
           TS_SEL: ${{ contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,') }}
+          # #2054: false only on a pull request preflight's webui_e2e does not
+          # select (no WEBUI_E2E_PATTERN file, no ci:full); a `webui` job
+          # (test-webui-e2e) skips on it, and on a docs-only PR, and nowhere else.
+          WEBUI_SEL: ${{ needs.preflight.outputs.webui_e2e != 'false' }}
           # v1.55: the Row job runs on pull_request only (a `pull` job).
           # v1.84.0: false only on a PR under the merge queue whose diff
           # misses CODE_PATTERN (a `code` job skips on it, through it_image).
@@ -6679,7 +6681,7 @@ jobs:
             case "$2" in
               success) echo "OK   $1";;
               skipped)
-                if [ "${VERDICT}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
+                if [ "${VERDICT}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ] && [ "$3" != webui ]; then
                   echo "SKIP $1 (commit proven by merge_group run ${PROOF})"
                 elif [ "${VERDICT}" = pr-proven ] && [ -n "${PROOF}" ] && [[ " ${PR_PROVEN_JOBS} " == *" $1 "* ]]; then
                   echo "SKIP $1 (same tree proven by pull request run ${PROOF})"
@@ -6701,6 +6703,10 @@ jobs:
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = web ] && [ "${PULL}" = true ] && [ "${TS_SEL:-}" = false ]; then
                   echo "SKIP $1 (no web or sdkts component file changed; the merge queue runs it)"
+                elif [ "$3" = webui ] && [ "${DOCS_ONLY}" = true ]; then
+                  echo "SKIP $1 (docs-only pull request)"
+                elif [ "$3" = webui ] && [ "${PULL}" = true ] && [ "${WEBUI_SEL:-}" = false ]; then
+                  echo "SKIP $1 (no changed file matches WEBUI_E2E_PATTERN and no ci:full; the merge queue runs it)"
                 elif [ "$3" = publish ] && [ "${CI_PUBLISH}" != true ]; then
                   echo "SKIP $1 (publishes on a push to main only)"
                 else
@@ -6715,7 +6721,9 @@ jobs:
           # preflight's clusterproof selection (#1619) is clusterproof, one
           # skipped on a docs-only or a web-only PR (go-qrdb, DS-3160) is code,
           # one skipped on a docs-only PR alone (test-typescript, owner order
-          # via Tenant Agent 20:53Z 11-30) is web; every other job is pr.
+          # via Tenant Agent 20:53Z 11-30) is web, test-webui-e2e (#2054) is
+          # webui (preflight's webui_e2e, never excused as proven); every other
+          # job is pr.
           # v1.55: row runs on pull_request only, so it is pull.
           check preflight "$RESULT_PREFLIGHT" pr
           check row "$RESULT_ROW" pull
@@ -6732,7 +6740,7 @@ jobs:
           check coverage-fts "$RESULT_COVERAGE_FTS" code
           check test-tags "$RESULT_TEST_TAGS" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" web
-          check test-webui-e2e "$RESULT_TEST_WEBUI_E2E" web   # #2054
+          check test-webui-e2e "$RESULT_TEST_WEBUI_E2E" webui   # #2054: preflight's webui_e2e
           check test-e2e-desktop "$RESULT_TEST_E2E_DESKTOP" web
           check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
