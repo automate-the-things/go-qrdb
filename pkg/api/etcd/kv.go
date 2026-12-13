@@ -456,10 +456,9 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 				step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
 			}
 			start, end := etcdRangeBounds(r.Key, r.RangeEnd)
-			if end == nil {
-				// One key is the range [key, key+"\x00"): a ranged delete
-				// answers how many keys it removed and writes nothing for
-				// an absent key, as etcd's delete does.
+			single := end == nil
+			if single {
+				// One key covers the range [key, key+"\x00").
 				end = append(append([]byte(nil), start...), 0)
 			}
 			dels = append(dels, [2][]byte{start, end})
@@ -468,6 +467,16 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			parts, err := deleteRangesOutsideSQLite(start, end)
 			if err != nil {
 				return nil, err
+			}
+			if single && len(parts) == 1 {
+				// A single-key delete with prev_kv is proposed in the
+				// extended format, behind the etcd-txn gate, so it answers
+				// how many keys it removed and writes nothing for an absent
+				// key, as etcd's delete does; and, having no range end, the
+				// quota wrapper prices it by a get of its key.
+				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: start, PrevKV: true}))
+				p.writes = true
+				break
 			}
 			for _, part := range parts {
 				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: part[1]}))
