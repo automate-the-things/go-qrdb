@@ -15,9 +15,9 @@
   import { Button, Field, Select, Sheet, Table, TextInput } from "../../components/ui/index.ts";
   import type { Column } from "../../components/ui/index.ts";
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
-  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
+  import { closeSheet, closeSheetReplace, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText } from "../cluster/cluster-form.ts";
-  import { auditRows, clientIpOf, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
+  import { auditRows, clientIpOf, isCurrentRequest, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
   import type { AuditRow as Row, WireAuditEvent } from "./audit-rows.ts";
 
   let { client }: { client: Client } = $props();
@@ -63,8 +63,11 @@
 
   // An open event that a filter or refetch dropped from the list closes, so
   // the URL drops its sheet instead of naming an event the page cannot show.
+  // The close replaces the sheet's history entry rather than pushing a new
+  // one: Back then leaves the list instead of reopening a sheet that closes
+  // again at once.
   $effect(() => {
-    if (isStaleSheet(sheet, okRows, loading)) closeSheet();
+    if (isStaleSheet(sheet, okRows, loading)) closeSheetReplace();
   });
 
   const columns: Column<Row>[] = [
@@ -106,31 +109,45 @@
     return message.includes("not implemented") || message.includes("no audit client available");
   }
 
+  /**
+   * The generation of the latest query. Each query takes the next one, and
+   * only the latest may apply its response (isCurrentRequest): an older
+   * query that answers late changes nothing.
+   */
+  let requestGen = 0;
+
   async function fetchEvents(): Promise<void> {
+    const gen = ++requestGen;
     loading = true;
     unavailable = false;
     try {
       const page = await client.audit.query(buildFilter());
+      if (!isCurrentRequest(gen, requestGen)) return;
       events = [...page.events];
       total = page.total;
       nextCursor = page.next ?? "";
       loadedOk = events;
     } catch (err: unknown) {
+      if (!isCurrentRequest(gen, requestGen)) return;
       events = [];
       total = 0;
       nextCursor = "";
       if (isUnavailable(err)) unavailable = true;
       else showToast("error", `${errorText(err)}.`);
     } finally {
-      loading = false;
+      if (isCurrentRequest(gen, requestGen)) loading = false;
     }
   }
 
   async function loadMore(): Promise<void> {
-    if (nextCursor === "") return;
+    // A page of the cursor belongs to the list it came with: none while a
+    // query for a new list is in flight.
+    if (nextCursor === "" || loading) return;
+    const gen = ++requestGen;
     loading = true;
     try {
       const page = await client.audit.query(buildFilter(nextCursor));
+      if (!isCurrentRequest(gen, requestGen)) return;
       // A cursor page's total counts the events from the cursor onward
       // (-1 means the server does not know it).
       total = page.total >= 0 ? events.length + page.total : page.total;
@@ -138,9 +155,10 @@
       nextCursor = page.next ?? "";
       loadedOk = events;
     } catch (err: unknown) {
+      if (!isCurrentRequest(gen, requestGen)) return;
       showToast("error", `${errorText(err)}.`);
     } finally {
-      loading = false;
+      if (isCurrentRequest(gen, requestGen)) loading = false;
     }
   }
 

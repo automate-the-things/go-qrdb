@@ -28,6 +28,8 @@ import {
   secondLaunchEmbeddedState,
   injectError,
   clearError,
+  holdCall,
+  heldCallCount,
 } from "./fixtures/wails-mock.ts";
 import type { Page } from "@playwright/test";
 
@@ -39,6 +41,21 @@ async function navigateToAuditLog(page: Page): Promise<void> {
   await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.locator("aside").getByText("Audit Log", { exact: true }).click();
   await expect(page.locator(".breadcrumbs").getByText("Audit Log")).toBeVisible({ timeout: LOAD_TIMEOUT });
+}
+
+/**
+ * Sets the actor filter and submits the filter form in the page: an open
+ * sheet may make the form inert, so it is not clicked.
+ */
+async function submitActorFilter(page: Page, actor: string): Promise<void> {
+  await page.evaluate((value: string) => {
+    const input = document.querySelector<HTMLInputElement>('[data-testid="audit-filter-actor"]');
+    const form = document.querySelector<HTMLFormElement>('[data-testid="audit-filters"]');
+    if (input === null || form === null) throw new Error("audit filter form not found");
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    form.requestSubmit();
+  }, actor);
 }
 
 test.describe("Admin - Audit Log", () => {
@@ -151,6 +168,79 @@ test.describe("Admin - Audit Log", () => {
     await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeHidden();
     // Closing it drops sheet from the URL, so a reload cannot reopen it.
     await expect(page).not.toHaveURL(/[?&]sheet=/);
+  });
+
+  test("an older query answering after a newer one leaves the open event sheet (#1824)", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("admin").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+
+    await page.locator("table tbody tr").filter({ hasText: "admin" }).locator("td").first().click();
+    const sheet = page.getByTestId("audit-event-sheet");
+    await expect(sheet.getByText("unseal on barrier")).toBeVisible();
+
+    // Apply (actor alice: without the open event) is held in flight.
+    await holdCall(page, "AuditBinding.Query");
+    await submitActorFilter(page, "alice");
+    await expect.poll(() => heldCallCount(page, "AuditBinding.Query"), { timeout: LOAD_TIMEOUT }).toBe(1);
+
+    // Clear (no filter: with the open event) goes out after it and answers
+    // first: the held Apply is detached from the hold table, still pending.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __QRDB_MOCK_HOLDS__?: Record<string, { open: () => void }>;
+        __QRDB_STALE_AUDIT__?: { open: () => void };
+      };
+      w.__QRDB_STALE_AUDIT__ = w.__QRDB_MOCK_HOLDS__?.["AuditBinding.Query"];
+      delete w.__QRDB_MOCK_HOLDS__?.["AuditBinding.Query"];
+    });
+    await submitActorFilter(page, "");
+    await expect(page.locator("table tbody tr")).toHaveCount(2, { timeout: LOAD_TIMEOUT });
+
+    // The older Apply answers last, with the list that lacks the event.
+    await page.evaluate(() => {
+      const w = window as unknown as { __QRDB_STALE_AUDIT__?: { open: () => void } };
+      if (w.__QRDB_STALE_AUDIT__ === undefined) throw new Error("the held Apply query was not found");
+      w.__QRDB_STALE_AUDIT__.open();
+    });
+    // Let the late response settle before asserting nothing changed.
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+
+    // It is dropped: Clear's list stays and so does the sheet on its event.
+    await expect(page.locator("table tbody tr")).toHaveCount(2);
+    await expect(sheet.getByText("unseal on barrier")).toBeVisible();
+    await expect(page).toHaveURL(/[?&]sheet=audit-/);
+  });
+
+  test("Back after a filter closed the open event sheet does not reopen it (#1824)", async ({ page }) => {
+    await navigateToAuditLog(page);
+
+    const main = page.locator("main");
+    await expect(main.getByText("admin").first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page).toHaveURL(/audit/);
+    const listURL = page.url();
+
+    await page.locator("table tbody tr").filter({ hasText: "admin" }).locator("td").first().click();
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/[?&]sheet=audit-/);
+
+    // The filter drops the event, so the page closes its sheet.
+    await submitActorFilter(page, "alice");
+    await expect(page.locator("table tbody tr")).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeHidden();
+    await expect(page).not.toHaveURL(/[?&]sheet=/);
+
+    // That close replaced the sheet's history entry: Back once lands on the
+    // list's URL with no sheet, not on the closed sheet ...
+    await page.goBack();
+    await expect(page).toHaveURL(listURL);
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeHidden();
+    // ... and Back again leaves the audit page; a sheet entry that reopened
+    // and closed again would keep Back on it.
+    await page.goBack();
+    await expect(page).not.toHaveURL(/audit/, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeHidden();
   });
 
   test("a failed refetch leaves the open event sheet (#1824)", async ({ page }) => {

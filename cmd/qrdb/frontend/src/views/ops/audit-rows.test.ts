@@ -11,6 +11,7 @@ import {
   auditRows,
   clientIpOf,
   eventKey,
+  isCurrentRequest,
   isStaleSheet,
   requestIdOf,
   selectedRow,
@@ -129,4 +130,22 @@ test("a failed refetch never makes a sheet stale; a successful one without the e
 
   // A successful refetch that no longer holds the event closes it.
   assert.equal(isStaleSheet(sheet, auditRows([base]), false), true);
+});
+
+test("only the latest query's response applies; an older one answering late is dropped", () => {
+  // The page hands out generations in order: Apply takes 1, the Clear that
+  // follows takes 2.
+  let latest = 0;
+  const apply = ++latest;
+  const clear = ++latest;
+
+  // Apply answers after Clear started: it is not current, so its rows
+  // (without the open event) neither replace the list nor close the sheet.
+  assert.equal(isCurrentRequest(apply, latest), false);
+  assert.equal(isCurrentRequest(clear, latest), true);
+
+  // A later query supersedes Clear in turn.
+  const more = ++latest;
+  assert.equal(isCurrentRequest(clear, latest), false);
+  assert.equal(isCurrentRequest(more, latest), true);
 });

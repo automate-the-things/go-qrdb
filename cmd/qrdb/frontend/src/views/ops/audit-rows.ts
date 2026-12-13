@@ -122,3 +122,15 @@ export function isStaleSheet(sheet: string, okRows: readonly AuditRow[] | null, 
   if (loading || okRows === null || !sheet.startsWith(AUDIT_SHEET_PREFIX)) return false;
   return selectedRow(sheet, okRows) === null;
 }
+
+/**
+ * Whether a query's response may still change the page: only the latest
+ * request (generation `gen` of the `latest` handed out) sets the rows, the
+ * cursor, the loading state or the last good load. A response that arrives
+ * after a newer query started -- an Apply answered after the Clear that
+ * followed it -- is dropped, so it cannot show the older filter's rows or
+ * close a sheet whose event the newer query returns.
+ */
+export function isCurrentRequest(gen: number, latest: number): boolean {
+  return gen === latest;
+}

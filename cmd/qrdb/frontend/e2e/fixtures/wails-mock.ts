@@ -4257,6 +4257,7 @@ let authFactorSetVersion = 0;
         },
         AuditBinding: {
           Query: async (f: { actor?: string; resource?: string; action?: string; outcome?: string; tenant_id?: string; limit?: number }) => {
+            await maybeHold("AuditBinding.Query");
             maybeReject("AuditBinding.Query");
             const allEvents = [
               {
