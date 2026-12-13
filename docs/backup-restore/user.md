@@ -148,9 +148,13 @@ runs the full restore before any listener opens. When the system barrier
 needs a passphrase to unseal, the node does not open its usual unseal
 listener for it: it unseals offline, from `--unseal-credentials-file`, a
 file holding the passphrase or `-` to read it from stdin. One trailing
-newline is stripped. The barrier must already be initialized: a boot
-restore onto an empty data directory whose barrier is sealed by a
-passphrase is refused.
+newline is stripped. On an empty data directory the boot initializes the
+barrier with that passphrase and runs the admin bootstrap ceremony
+in-process first, which needs `--restore-admin-cert-file`,
+`--restore-so-pin-file` and `--restore-user-pin-file` as well; see
+[standalone.md](standalone.md#boot-restore-onto-an-empty-data-directory)
+for the full command. A `shamir`-sealed node must be initialized before
+the boot restore.
 
 ```bash
 qrdbd start --restore-backup-id 3f8e2a1c-7b4d-4e9a-9c61-2d5f0b8a7e43 \
