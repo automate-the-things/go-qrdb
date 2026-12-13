@@ -1151,7 +1151,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// The platform's init statement is claimed only now: every node reads the
 	// custody choice it is trusted by from the record just committed.
 	if err := s.claimPlatformInit(ctx, info); err != nil {
-		s.undoCommittedCreate(ctx, id, err)
+		s.undoCommittedCreate(ctx, info, err)
 		return nil, err
 	}
 
@@ -1359,18 +1359,84 @@ func (s *TenantService) rollbackHeld(ctx context.Context, id string, isolationTy
 // platform init statement could not be claimed, so the id is free for the
 // create to be retried rather than left as a tenant no other node can serve.
 // This create won the id, so its barrier and the records naming it are
-// destroyed outright; then the record goes, without a tombstone, since the id
-// was never handed out. Each failure is logged: the caller reports cause.
-func (s *TenantService) undoCommittedCreate(ctx context.Context, id string, cause error) {
+// destroyed outright.
+//
+// The record was published before the claim, so a host role reconcile
+// (lifecycle.BuiltInRoleSeeder) may have committed roles under the tenant's
+// identity namespace meanwhile. The rollback is fenced before it reclaims
+// them: an undone tombstone is written first, which refuses every later
+// seeder write (each is guarded on the tombstone being absent) and every
+// create of the id (no node acknowledges an undo not torn down, so it cannot
+// be released). Then the record goes, the keyspace and identity claims are
+// reclaimed, and only then is the tombstone removed, conditioned on its exact
+// bytes, so the id is released with nothing of this create left under it.
+// A reclamation that fails leaves the tombstone in place: the id stays
+// fenced, and a re-issued UndoCreateTenant or DeleteTenant finishes the
+// teardown. Each failure is logged: the caller reports cause.
+func (s *TenantService) undoCommittedCreate(ctx context.Context, info *TenantInfo, cause error) {
 	ctx = context.WithoutCancel(ctx)
+	id := info.ID
 	if err := s.registry.DestroyTenant(ctx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		s.logger.Warn("tenant create undone after its init statement failed; barrier residue not fully destroyed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
 	}
+	fence, fenceErr := s.fenceCommittedCreate(ctx, info)
+	if fenceErr != nil {
+		s.logger.Warn("tenant create undone after its init statement failed; could not fence the id before reclaiming it",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", fenceErr))
+	}
 	if err := s.store.Delete(ctx, metadataPrefix+id); err != nil {
 		s.logger.Warn("tenant create undone after its init statement failed; record not removed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+		return
 	}
+	if err := s.reclaim(ctx, id); err != nil {
+		s.logger.Warn("tenant create undone after its init statement failed; keyspace not reclaimed, id left fenced",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+		return
+	}
+	if _, err := s.releaseIdentities(ctx, id); err != nil {
+		s.logger.Warn("tenant create undone after its init statement failed; identity claims not released, id left fenced",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+		return
+	}
+	if fence == nil {
+		return
+	}
+	cad, ok := s.store.(compareAndDeleter)
+	if !ok {
+		return
+	}
+	// A tombstone rewritten since (a deletion of the id) is not this undo's
+	// to remove.
+	if _, err := cad.CompareAndDelete(ctx, tombstoneKey(id), fence); err != nil {
+		s.logger.Warn("tenant create undone after its init statement failed; id left fenced",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+	}
+}
+
+// fenceCommittedCreate writes the undone tombstone undoCommittedCreate fences
+// its rollback with, and returns the bytes written.
+func (s *TenantService) fenceCommittedCreate(ctx context.Context, info *TenantInfo) ([]byte, error) {
+	ts := newUndoneTombstone(info, time.Now().UTC())
+	data, err := json.Marshal(ts)
+	if err != nil {
+		return nil, &StoreError{Op: "marshal-tombstone", Err: err}
+	}
+	pia, ok := s.store.(putIfAbsenter)
+	if !ok {
+		return nil, ErrTenantStoreNotAtomic
+	}
+	written, err := pia.PutIfAbsent(ctx, tombstoneKey(info.ID), data)
+	if err != nil {
+		return nil, &StoreError{Op: "put-tombstone", Err: err}
+	}
+	if !written {
+		// A tombstone is already there (a deletion of the id raced the
+		// create): it fences the id itself, and is not this undo's to remove.
+		return nil, nil
+	}
+	return data, nil
 }
 
 // registerDedicatedBarrier registers an IsolationBarrier tenant's per-tenant
@@ -1453,12 +1519,22 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch
 
 // GetTenant retrieves tenant metadata by ID from the storage backend.
 func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*TenantInfo, error) {
+	_, info, err := s.GetTenantRecord(ctx, tenantID)
+	return info, err
+}
+
+// GetTenantRecord is GetTenant that also returns the stored bytes of the
+// record it decoded and checked: a caller that conditions a write on the
+// record guards on exactly the version this lookup validated, never on one
+// read again after it (which a create undone and its id reused meanwhile
+// could have replaced).
+func (s *TenantService) GetTenantRecord(ctx context.Context, tenantID string) ([]byte, *TenantInfo, error) {
 	if tenantID == "" {
-		return nil, ErrEmptyTenantID
+		return nil, nil, ErrEmptyTenantID
 	}
-	_, info, err := s.readTenantRecord(ctx, tenantID)
+	data, info, err := s.readTenantRecord(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// A single Get must show the same refusal ListTenants already does:
@@ -1471,7 +1547,7 @@ func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*Tenant
 			slog.Any("error", rerr))
 	}
 
-	return info, nil
+	return data, info, nil
 }
 
 // readTenantRecord returns the stored bytes of tenantID's record and their
