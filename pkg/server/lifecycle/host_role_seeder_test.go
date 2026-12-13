@@ -286,23 +286,32 @@ func TestBuiltInRoleSeeder_TenantDeletedAfterLookupWritesNothing(t *testing.T) {
 	}
 }
 
-// TestBuiltInRoleSeeder_FenceHoldsOnAnUnchangedTombstone: the fence is the
-// tombstone's value when the call began, not its absence, so a live tenant
-// whose id carries an older tombstone (a deletion undone) is still seeded.
-func TestBuiltInRoleSeeder_FenceHoldsOnAnUnchangedTombstone(t *testing.T) {
-	shared := newGuardedMemKVStore()
-	if err := shared.Put(context.Background(), tenant.TombstonePrefix+"acme", []byte(`{"state":"undone"}`)); err != nil {
-		t.Fatalf("tombstone: %v", err)
-	}
-	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme"}}
-	if _, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme"); err != nil {
-		t.Fatalf("ReconcileBuiltInRoles: %v", err)
-	}
-	names := roleNames(t, tenantRoleStore(t, shared, "acme"), "acme")
-	for _, want := range []string{role.RoleNameAdmin} {
-		if !names[want] {
-			t.Fatalf("role %q not seeded; have %v", want, names)
-		}
+// TestBuiltInRoleSeeder_ExistingTombstoneRefused: a tombstone present when
+// the call begins (a retirement whose record is not yet removed, or an
+// undone one a live tenant would have released) refuses the call, and no
+// role is written.
+func TestBuiltInRoleSeeder_ExistingTombstoneRefused(t *testing.T) {
+	for _, tombstone := range [][]byte{[]byte(`{"state":"retired","deleted_at":"now"}`), []byte(`{"state":"undone"}`)} {
+		t.Run(string(tombstone), func(t *testing.T) {
+			shared := newGuardedMemKVStore()
+			if err := shared.Put(context.Background(), tenant.TombstonePrefix+"acme", tombstone); err != nil {
+				t.Fatalf("tombstone: %v", err)
+			}
+			// The record is still present: the delete has written its
+			// tombstone and not yet removed the record.
+			seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme"}}
+			report, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+			var refused *HostRoleSeederError
+			if !errors.As(err, &refused) || refused.Reason != "tenant does not exist" || refused.TenantID != "acme" {
+				t.Fatalf("ReconcileBuiltInRoles = %v (%T), want the tenant answered as not existing", err, err)
+			}
+			if report != nil {
+				t.Fatalf("report = %+v, want none", report)
+			}
+			if keys := identityKeys(t, shared, "acme"); len(keys) != 0 {
+				t.Fatalf("a tombstoned tenant got identity writes: %v", keys)
+			}
+		})
 	}
 }
 
@@ -410,20 +419,14 @@ func fencedOps() []fencedOp {
 }
 
 // newFaultFenced fences tenant "acme" over a fenceFaultStore whose "k" holds
-// before (absent when nil) and whose tombstone holds tombstone (absent when
-// nil).
-func newFaultFenced(t *testing.T, before, tombstone []byte) (*fenceFaultStore, *tenantFencedKVStore) {
+// before (absent when nil) and which holds no tombstone.
+func newFaultFenced(t *testing.T, before []byte) (*fenceFaultStore, *tenantFencedKVStore) {
 	t.Helper()
 	ctx := context.Background()
 	st := &fenceFaultStore{guardedMemKVStore: newGuardedMemKVStore(), reports: true}
 	if before != nil {
 		if err := st.Put(ctx, "k", before); err != nil {
 			t.Fatalf("seed k: %v", err)
-		}
-	}
-	if tombstone != nil {
-		if err := st.Put(ctx, tenant.TombstonePrefix+"acme", tombstone); err != nil {
-			t.Fatalf("seed tombstone: %v", err)
 		}
 	}
 	f, err := newTenantFencedKVStore(ctx, st, "acme")
@@ -449,54 +452,53 @@ func assertKey(t *testing.T, st *fenceFaultStore, key string, want []byte) {
 }
 
 func TestTenantFencedKVStore_WritesLandWhileTenantPresent(t *testing.T) {
-	for _, tombstone := range [][]byte{nil, []byte(`{"state":"undone"}`)} {
-		for _, op := range fencedOps() {
-			t.Run(fmt.Sprintf("%s/tombstone=%s", op.name, tombstone), func(t *testing.T) {
-				st, f := newFaultFenced(t, op.before, tombstone)
-				applied, err := op.call(context.Background(), f)
-				if err != nil || !applied {
-					t.Fatalf("%s = (%v, %v), want applied", op.name, applied, err)
-				}
-				assertKey(t, st, "k", op.want)
-				assertKey(t, st, tenant.TombstonePrefix+"acme", tombstone)
-			})
-		}
+	for _, op := range fencedOps() {
+		t.Run(op.name, func(t *testing.T) {
+			st, f := newFaultFenced(t, op.before)
+			applied, err := op.call(context.Background(), f)
+			if err != nil || !applied {
+				t.Fatalf("%s = (%v, %v), want applied", op.name, applied, err)
+			}
+			assertKey(t, st, "k", op.want)
+			assertKey(t, st, tenant.TombstonePrefix+"acme", nil)
+		})
 	}
 }
 
 func TestTenantFencedKVStore_TenantGoneWritesNothing(t *testing.T) {
-	cases := []struct {
-		name     string
-		at, then []byte
-	}{
-		{name: "tombstone written", then: []byte(`{"deleted_at":"now"}`)},
-		{name: "tombstone replaced", at: []byte(`{"state":"undone"}`), then: []byte(`{"deleted_at":"now"}`)},
-		{name: "tombstone removed", at: []byte(`{"state":"undone"}`)},
+	for _, op := range fencedOps() {
+		t.Run(op.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, f := newFaultFenced(t, op.before)
+			if err := st.Put(ctx, tenant.TombstonePrefix+"acme", []byte(`{"deleted_at":"now"}`)); err != nil {
+				t.Fatalf("tombstone: %v", err)
+			}
+			applied, err := op.call(ctx, f)
+			var gone *HostRoleSeederError
+			if !errors.As(err, &gone) || gone.TenantID != "acme" || gone.Reason != "tenant does not exist" {
+				t.Fatalf("%s = (%v, %v), want the tenant answered as gone", op.name, applied, err)
+			}
+			if got, want := err.Error(), "host built-in role seeder: tenant acme: tenant does not exist"; got != want {
+				t.Fatalf("Error() = %q, want %q", got, want)
+			}
+			if applied {
+				t.Fatalf("%s applied for a gone tenant", op.name)
+			}
+			assertKey(t, st, "k", op.before)
+		})
 	}
-	for _, tc := range cases {
-		for _, op := range fencedOps() {
-			t.Run(tc.name+"/"+op.name, func(t *testing.T) {
-				ctx := context.Background()
-				st, f := newFaultFenced(t, op.before, tc.at)
-				key := tenant.TombstonePrefix + "acme"
-				if tc.then == nil {
-					st.data.Delete(key)
-				} else if err := st.Put(ctx, key, tc.then); err != nil {
-					t.Fatalf("tombstone: %v", err)
-				}
-				applied, err := op.call(ctx, f)
-				var gone *HostRoleSeederError
-				if !errors.As(err, &gone) || gone.TenantID != "acme" || gone.Reason != "tenant does not exist" {
-					t.Fatalf("%s = (%v, %v), want the tenant answered as gone", op.name, applied, err)
-				}
-				if got, want := err.Error(), "host built-in role seeder: tenant acme: tenant does not exist"; got != want {
-					t.Fatalf("Error() = %q, want %q", got, want)
-				}
-				if applied {
-					t.Fatalf("%s applied for a gone tenant", op.name)
-				}
-				assertKey(t, st, "k", op.before)
-			})
+}
+
+// A tombstone present when the store is built refuses it: any state,
+// retired or undone, answers the tenant as gone.
+func TestNewTenantFencedKVStore_ExistingTombstoneRefused(t *testing.T) {
+	for _, tombstone := range [][]byte{[]byte(`{"state":"retired"}`), []byte(`{"state":"undone"}`), {}} {
+		st := &fenceFaultStore{guardedMemKVStore: newGuardedMemKVStore(), reports: true}
+		st.data.Store(tenant.TombstonePrefix+"acme", tombstone)
+		f, err := newTenantFencedKVStore(context.Background(), st, "acme")
+		var gone *HostRoleSeederError
+		if !errors.As(err, &gone) || gone.Reason != "tenant does not exist" || f != nil {
+			t.Fatalf("newTenantFencedKVStore(tombstone %q) = (%v, %v), want the tenant answered as gone", tombstone, f, err)
 		}
 	}
 }
@@ -505,7 +507,7 @@ func TestTenantFencedKVStore_GetErrorAfterRefusalPassesThrough(t *testing.T) {
 	boom := errors.New("store unavailable")
 	for _, op := range fencedOps() {
 		t.Run(op.name, func(t *testing.T) {
-			st, f := newFaultFenced(t, op.before, nil)
+			st, f := newFaultFenced(t, op.before)
 			st.refuse, st.getErr = true, boom
 			applied, err := op.call(context.Background(), f)
 			if !errors.Is(err, boom) || applied {
@@ -524,7 +526,7 @@ func TestTenantFencedKVStore_BatchErrorPassesThrough(t *testing.T) {
 	boom := errors.New("batch failed")
 	for _, op := range fencedOps() {
 		t.Run(op.name, func(t *testing.T) {
-			st, f := newFaultFenced(t, op.before, nil)
+			st, f := newFaultFenced(t, op.before)
 			st.batchErr = boom
 			applied, err := op.call(context.Background(), f)
 			if !errors.Is(err, boom) || applied {
@@ -542,7 +544,7 @@ func TestTenantFencedKVStore_BatchErrorPassesThrough(t *testing.T) {
 func TestTenantFencedKVStore_RefusedWhileFenceHolds(t *testing.T) {
 	for _, op := range fencedOps() {
 		t.Run(op.name, func(t *testing.T) {
-			st, f := newFaultFenced(t, op.before, nil)
+			st, f := newFaultFenced(t, op.before)
 			st.refuse = true
 			applied, err := op.call(context.Background(), f)
 			if applied {
@@ -571,7 +573,7 @@ func TestTenantFencedKVStore_OwnGuardFailsNotApplied(t *testing.T) {
 			continue
 		}
 		t.Run(op.name, func(t *testing.T) {
-			st, f := newFaultFenced(t, other, nil)
+			st, f := newFaultFenced(t, other)
 			applied, err := op.call(context.Background(), f)
 			if err != nil || applied {
 				t.Fatalf("%s on a changed key = (%v, %v), want not applied", op.name, applied, err)
@@ -585,7 +587,7 @@ func TestTenantFencedKVStore_OwnGuardFailsNotApplied(t *testing.T) {
 // absent key, which CompareAndSwap must not create.
 func TestTenantFencedKVStore_NilExpectedRequiresPresentKey(t *testing.T) {
 	ctx := context.Background()
-	st, f := newFaultFenced(t, nil, nil)
+	st, f := newFaultFenced(t, nil)
 	if applied, err := f.CompareAndSwap(ctx, "k", nil, []byte("v1")); err != nil || applied {
 		t.Fatalf("CompareAndSwap(absent, nil) = (%v, %v), want not applied", applied, err)
 	}

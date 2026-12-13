@@ -1,7 +1,6 @@
 package lifecycle
 
 import (
-	"bytes"
 	"context"
 	"errors"
 
@@ -47,8 +46,7 @@ func errTenantGone(tenantID string) *HostRoleSeederError {
 
 // tenantFencedKVStore is the shared store a BuiltInRoleSeeder writes
 // through, with every write made conditional, in the same guarded batch, on
-// the tenant's deletion tombstone still holding the value read when the
-// call began. Tenant deletion writes the tombstone before it removes the
+// the tenant's deletion tombstone still being absent. Tenant deletion writes the tombstone before it removes the
 // metadata record and reclaims the keyspace, so a role write that commits
 // after the delete is refused, and one that committed before it is
 // reclaimed by the teardown: no role outlives the tenant. The tombstone and
@@ -72,8 +70,13 @@ var (
 )
 
 // newTenantFencedKVStore reads tenantID's tombstone from shared and returns
-// the store that fences every write on it. A shared store without a guarded
-// batch cannot fence and is refused.
+// the store that fences every write on its absence. A tombstone already
+// present answers errTenantGone and nothing is written: tenant deletion
+// writes it before it removes the metadata record, so a call that starts
+// between the two must not take the retirement tombstone for a live
+// tenant, and a recreated tenant has released its id's undone tombstone,
+// so a live tenant never has one. A shared store without a guarded batch
+// cannot fence and is refused.
 func newTenantFencedKVStore(ctx context.Context, shared kvstore.KVStore, tenantID string) (*tenantFencedKVStore, error) {
 	multi, ok := shared.(kvstore.MultiGuardedBatchKVStore)
 	if !ok {
@@ -84,11 +87,14 @@ func newTenantFencedKVStore(ctx context.Context, shared kvstore.KVStore, tenantI
 	if err != nil {
 		return nil, err
 	}
+	if current != nil {
+		return nil, errTenantGone(tenantID)
+	}
 	return &tenantFencedKVStore{
 		KVStore:  shared,
 		multi:    multi,
 		tenantID: tenantID,
-		fence:    kvstore.Guard{Key: key, Value: current},
+		fence:    kvstore.Guard{Key: key},
 	}, nil
 }
 
@@ -107,7 +113,7 @@ func (f *tenantFencedKVStore) apply(ctx context.Context, guards []kvstore.Guard,
 	if err != nil {
 		return false, err
 	}
-	if (current == nil) != (f.fence.Value == nil) || !bytes.Equal(current, f.fence.Value) {
+	if current != nil {
 		return false, errTenantGone(f.tenantID)
 	}
 	return false, nil
@@ -218,10 +224,9 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	if s.tenants == nil {
 		return nil, &HostRoleSeederError{TenantID: tenantID, Reason: "node not composed: tenant service not bound"}
 	}
-	// The fence is read BEFORE the lookup: a delete that lands between the
-	// two changes the tombstone this call then guards on, so every write
-	// below is refused. Read after the lookup, it could already hold the
-	// deleting tombstone and fence nothing.
+	// The tombstone is read BEFORE the lookup: one already present refuses
+	// the call, and a delete that lands after this read writes the
+	// tombstone every write below requires absent, so each is refused.
 	fenced, err := newTenantFencedKVStore(ctx, s.shared, tenantID)
 	if err != nil {
 		return nil, err
