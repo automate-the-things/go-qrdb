@@ -40,17 +40,13 @@ const LOAD_TIMEOUT = 10_000;
 /** Base state with a seeded "default" database. */
 const stateWithDefault: MockState = {
   ...secondLaunchEmbeddedState,
-  databases: [
-    { name: "default", backend: "pebble", status: "open" },
-  ],
+  databases: [{ name: "default", backend: "pebble", status: "open" }],
 };
 
 /** Raft-mode state with a seeded "default" database — enables the Cluster nav item. */
 const raftStateWithDefault: MockState = {
   ...raftClusterState,
-  databases: [
-    { name: "default", backend: "pebble", status: "open" },
-  ],
+  databases: [{ name: "default", backend: "pebble", status: "open" }],
 };
 
 /** Unsealed and initialized seal status. */
@@ -78,13 +74,13 @@ const unsealedState: MockState = {
  */
 async function enterAdminMode(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await page.locator("aside").getByRole("button", { name: "Home", exact: true }).click();
-  await expect(
-    page.locator(".breadcrumbs").getByText("Home"),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 /** Clicks a sidebar link and waits for the breadcrumb to update. */
@@ -92,9 +88,9 @@ async function navigateTo(page: Page, section: string): Promise<void> {
   // Use title attribute to uniquely target admin nav buttons — avoids strict-mode
   // violations when "Databases" appears both as a section header and an admin nav item.
   await page.locator(`aside button[title="${section}"]`).click();
-  await expect(
-    page.locator(".breadcrumbs").getByText(section),
-  ).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.locator(".breadcrumbs").getByText(section)).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 /**
@@ -137,9 +133,7 @@ async function seedAdminBindings(page: Page): Promise<void> {
       shards: [
         {
           shardId: 1,
-          peers: [
-            { replicaId: 1, address: "127.0.0.1:63001", isLeader: true },
-          ],
+          peers: [{ replicaId: 1, address: "127.0.0.1:63001", isLeader: true }],
         },
       ],
     });
@@ -218,20 +212,15 @@ test.describe("Admin Views - Seal Manager", () => {
 
     const main = page.locator("main");
 
-    await expect(
-      main.locator(".stat-title", { hasText: "Seal Status" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.locator(".badge-success").getByText("Unsealed"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.locator(".stat-title", { hasText: "Initialized" }),
-    ).toBeVisible();
-    await expect(
-      main.locator(".stat-title", { hasText: "Total Shares" }),
-    ).toBeVisible();
+    await expect(main.locator(".stat-title", { hasText: "Seal Status" })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(main.locator(".badge-success").getByText("Unsealed")).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(main.locator(".stat-title", { hasText: "Initialized" })).toBeVisible();
+    await expect(main.locator(".stat-title", { hasText: "Total Shares" })).toBeVisible();
   });
-
 });
 
 // Single-admin sealing only exists for non-shamir barriers: when
@@ -259,9 +248,9 @@ test.describe("Admin Views - Seal Manager (single-admin)", () => {
 
     const main = page.locator("main");
 
-    await expect(
-      main.getByRole("button", { name: "Seal", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByRole("button", { name: "Seal", exact: true })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
   });
 });
 
@@ -278,13 +267,15 @@ test.describe("Admin Views - Tenants", () => {
 
     const main = page.locator("main");
 
-    await expect(main.getByRole("grid", { name: "Data table" }).locator("th", { hasText: "Name" })).toBeVisible({
+    await expect(
+      main.getByRole("grid", { name: "Data table" }).locator("th", { hasText: "Name" }),
+    ).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
     // CrudTable renders the createLabel prop as the button text ("Create Tenant").
-    await expect(
-      main.getByRole("button", { name: "Create Tenant" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByRole("button", { name: "Create Tenant" })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
   });
 });
 
@@ -302,9 +293,7 @@ test.describe("Admin Views - Users", () => {
     const main = page.locator("main");
 
     // Tenant filter is a TenantSelect dropdown ("All tenants" empty option).
-    await expect(
-      main.locator("select#user-filter-tenant"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.locator("select#user-filter-tenant")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // The users table's columns
     await expect(main.locator("th", { hasText: "Username" })).toBeVisible({
@@ -330,18 +319,14 @@ test.describe("Admin Views - Roles", () => {
     const main = page.locator("main");
 
     // Tenant filter is a TenantSelect dropdown ("All tenants" empty option).
-    await expect(
-      main.locator("select#role-filter-tenant"),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.locator("select#role-filter-tenant")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     // CrudTable columns
     await expect(main.locator("th", { hasText: "Name" })).toBeVisible({
       timeout: LOAD_TIMEOUT,
     });
     // CrudTable renders the createLabel prop as the button text ("Create Role").
-    await expect(
-      main.getByRole("button", { name: "Create Role" }),
-    ).toBeVisible();
+    await expect(main.getByRole("button", { name: "Create Role" })).toBeVisible();
   });
 });
 
@@ -359,18 +344,18 @@ test.describe("Admin Views - Certificates", () => {
     const main = page.locator("main");
 
     // The action panel tab buttons are always visible.
-    await expect(
-      main.getByRole("button", { name: "Issue", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.getByRole("button", { name: "Enroll", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.getByRole("button", { name: "Export PKCS#12" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
-    await expect(
-      main.getByRole("button", { name: "Revoke", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByRole("button", { name: "Issue", exact: true })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(main.getByRole("button", { name: "Enroll", exact: true })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(main.getByRole("button", { name: "Export PKCS#12" })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
+    await expect(main.getByRole("button", { name: "Revoke", exact: true })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
     // Empty state message is shown when no certs exist yet.
     await expect(main.getByText("No certificates issued.")).toBeVisible({
@@ -385,9 +370,9 @@ test.describe("Admin Views - Certificates", () => {
     const main = page.locator("main");
 
     // Issue tab button is always present in the action panel header.
-    await expect(
-      main.getByRole("button", { name: "Issue", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByRole("button", { name: "Issue", exact: true })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
   });
 });
 
@@ -421,11 +406,9 @@ test.describe("Admin Views - Databases", () => {
     await enterAdminMode(page);
     await navigateTo(page, "Databases");
 
-    await expect(
-      page
-        .locator("main")
-        .getByRole("button", { name: "Create Database" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(page.locator("main").getByRole("button", { name: "Create Database" })).toBeVisible(
+      { timeout: LOAD_TIMEOUT },
+    );
   });
 });
 
@@ -444,9 +427,9 @@ test.describe("Admin Views - Audit Log", () => {
 
     // The PageHeader h1 must render (the CrudTable also renders an
     // "Audit Log" h3, so target the h1 specifically to stay strict-safe).
-    await expect(
-      main.locator("h1", { hasText: "Audit Log" }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.locator("h1", { hasText: "Audit Log" })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
   });
 });
 
@@ -457,9 +440,7 @@ test.describe("Admin Views - Audit Log", () => {
 test.describe("Admin Views - Settings", () => {
   test.use({ mockState: stateWithDefault });
 
-  test("shows the connection, theme and version sections", async ({
-    page,
-  }) => {
+  test("shows the connection, theme and version sections", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
@@ -475,9 +456,7 @@ test.describe("Admin Views - Settings", () => {
     await expect(version.getByRole("heading", { name: "Version" })).toBeVisible();
   });
 
-  test("settings status reflects connection store state", async ({
-    page,
-  }) => {
+  test("settings status reflects connection store state", async ({ page }) => {
     await enterAdminMode(page);
     await navigateTo(page, "Settings");
 
@@ -510,9 +489,9 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
     // The mocked tenant's row confirms TenantBinding.List resolved and the
     // view rendered its result, so any error from the load has surfaced.
     const main = page.locator("main");
-    await expect(
-      main.getByRole("cell", { name: "Default Tenant", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByRole("cell", { name: "Default Tenant", exact: true })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
 
     expect(
       pageErrors.map((e) => e.message),
@@ -530,9 +509,9 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
     // The empty-store message confirms CertBinding.List resolved and the view
     // rendered its result, so any error from the load has surfaced.
     const main = page.locator("main");
-    await expect(
-      main.getByRole("button", { name: "Issue", exact: true }),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByRole("button", { name: "Issue", exact: true })).toBeVisible({
+      timeout: LOAD_TIMEOUT,
+    });
     await expect(main.getByText("No certificates issued.")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     expect(
@@ -573,9 +552,7 @@ test.describe("Admin Views - No Uncaught Errors on Load", () => {
     const main = page.locator("main");
     // Empty state message shown when cert store is empty; it renders only once
     // the load has resolved.
-    await expect(
-      main.getByText("No certificates issued."),
-    ).toBeVisible({ timeout: LOAD_TIMEOUT });
+    await expect(main.getByText("No certificates issued.")).toBeVisible({ timeout: LOAD_TIMEOUT });
 
     expect(
       pageErrors.map((e) => e.message),

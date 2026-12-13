@@ -43,7 +43,9 @@ async function openAdminView(page: Page, label: "Roles", createLabel: string): P
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("button", { name: label, exact: true }).click();
-  await expect(page.getByRole("button", { name: createLabel })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("button", { name: createLabel })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
 /** Opens the Users page from the shell; Create user shows once it has loaded. */
@@ -62,7 +64,9 @@ async function expectToast(page: Page, text: string): Promise<void> {
     await expect(page.getByText(text).last()).toBeVisible({ timeout: LOAD_TIMEOUT });
   } catch (err) {
     const errors = await page.locator(".toast .alert-error").allInnerTexts();
-    throw new Error(`expected toast "${text}"; error toasts: ${JSON.stringify(errors)}\n${err}`, { cause: err });
+    throw new Error(`expected toast "${text}"; error toasts: ${JSON.stringify(errors)}\n${err}`, {
+      cause: err,
+    });
   }
 }
 
@@ -89,11 +93,17 @@ async function openRow(page: Page, text: string): Promise<void> {
 async function openUser(page: Page): Promise<void> {
   await openUsersView(page);
   await openRow(page, USER);
-  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
-  await expect(page.getByPlaceholder("Enter username")).toHaveValue(USER, { timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
+  await expect(page.getByPlaceholder("Enter username")).toHaveValue(USER, {
+    timeout: LOAD_TIMEOUT,
+  });
 }
 
-test("roles + users create, assign, reassign, delete round-trip (UI ↔ live daemon)", async ({ page }) => {
+test("roles + users create, assign, reassign, delete round-trip (UI ↔ live daemon)", async ({
+  page,
+}) => {
   // Some twenty page loads against a live daemon: past the 30 s default.
   test.setTimeout(120_000);
   expect(daemon).not.toBeNull();
@@ -103,19 +113,25 @@ test("roles + users create, assign, reassign, delete round-trip (UI ↔ live dae
   await createRole(page, ROLE_B);
 
   await openAdminView(page, "Roles", "Create Role");
-  await expect(page.getByRole("cell", { name: ROLE_A, exact: true })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("cell", { name: ROLE_A, exact: true })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await expect(page.getByRole("cell", { name: ROLE_B, exact: true })).toBeVisible();
 
   // Role detail shows the persisted role.
   await openRow(page, ROLE_A);
-  await expect(page.getByRole("heading", { name: "Edit Role" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("heading", { name: "Edit Role" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await expect(page.getByPlaceholder("Enter role name")).toHaveValue(ROLE_A);
   await expect(page.getByTestId("role-delete")).toBeVisible();
 
   // --- 2. A user holding role A ----------------------------------------------
   await openUsersView(page);
   await page.getByTestId("users-create").click();
-  await expect(page.getByRole("dialog", { name: "Create user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Create user" })).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await page.getByPlaceholder("Enter username").fill(USER);
   await page.getByTestId("user-email").fill(`${USER}@example.test`);
   // The sheet's Tenant field: a fresh daemon has no "default" tenant, so it starts on System.
@@ -151,7 +167,9 @@ test("roles + users create, assign, reassign, delete round-trip (UI ↔ live dae
   for (const role of [ROLE_A, ROLE_B]) {
     await openAdminView(page, "Roles", "Create Role");
     await openRow(page, role);
-    await expect(page.getByPlaceholder("Enter role name")).toHaveValue(role, { timeout: LOAD_TIMEOUT });
+    await expect(page.getByPlaceholder("Enter role name")).toHaveValue(role, {
+      timeout: LOAD_TIMEOUT,
+    });
     await page.getByTestId("role-delete").click();
     await expect(page.getByTestId("role-delete")).toHaveText("Confirm Delete");
     await page.getByTestId("role-delete").click();
@@ -160,7 +178,9 @@ test("roles + users create, assign, reassign, delete round-trip (UI ↔ live dae
 
   await openAdminView(page, "Roles", "Create Role");
   // The list has loaded (system roles are always present) before the absence check.
-  await expect(page.getByRole("cell", { name: "System" }).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("cell", { name: "System" }).first()).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   await expect(page.getByRole("cell", { name: ROLE_A, exact: true })).toHaveCount(0);
   await expect(page.getByRole("cell", { name: ROLE_B, exact: true })).toHaveCount(0);
 });

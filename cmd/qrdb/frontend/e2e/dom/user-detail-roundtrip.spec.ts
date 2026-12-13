@@ -105,7 +105,11 @@ interface WireUser {
 }
 
 /** Reads one user from the live server. */
-async function getUser(request: APIRequestContext, adminUrl: string, id: string): Promise<WireUser> {
+async function getUser(
+  request: APIRequestContext,
+  adminUrl: string,
+  id: string,
+): Promise<WireUser> {
   const resp = await request.get(`${adminUrl}/users/${encodeURIComponent(id)}`);
   expect(resp.ok(), `GET /users/${id}: ${resp.status()}`).toBeTruthy();
   return (await resp.json()) as WireUser;
@@ -137,9 +141,21 @@ function selfSignedSpkiThumbprint(): string {
     execFileSync(
       "openssl",
       [
-        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-        "-nodes", "-keyout", keyPath, "-out", certPath,
-        "-subj", `/CN=${RENAMED}`, "-days", "1",
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        keyPath,
+        "-out",
+        certPath,
+        "-subj",
+        `/CN=${RENAMED}`,
+        "-days",
+        "1",
       ],
       { stdio: "ignore" },
     );
@@ -244,7 +260,9 @@ test("user update, disable/enable and cert bindings round-trip (UI ↔ live daem
   await closeUserSheet(page);
   await page.getByTestId("user-thumbprint-input").fill(thumbprint);
   await page.getByTestId("user-thumbprint-submit").click();
-  await expect(page.getByTestId("user-thumbprint-not-found")).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByTestId("user-thumbprint-not-found")).toBeVisible({
+    timeout: LOAD_TIMEOUT,
+  });
   const gone = await request.get(
     `${adminUrl}/users/by-cert-thumbprint/${encodeURIComponent(thumbprint)}`,
   );
