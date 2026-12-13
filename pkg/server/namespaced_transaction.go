@@ -142,25 +142,25 @@ func (s *namespacedTransactionService) refuseUnguardedLeases(opSets ...[]service
 					return err
 				}
 			case op.Type == service.OpPut && op.LeaseID != 0 && (s.leases == nil || op.LeaseID < 0):
-				return &leaseRefusalNotStored{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
+				return &leaseNotStoredError{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
 			}
 		}
 	}
 	return nil
 }
 
-// leaseRefusalNotStored marks a lease refusal as proving nothing was stored,
+// leaseNotStoredError marks a lease refusal as proving nothing was stored,
 // keeping its *service.LeaseNotFoundError for errors.As.
-type leaseRefusalNotStored struct {
+type leaseNotStoredError struct {
 	err error
 }
 
-func (e *leaseRefusalNotStored) Error() string { return e.err.Error() }
+func (e *leaseNotStoredError) Error() string { return e.err.Error() }
 
-func (e *leaseRefusalNotStored) Unwrap() error { return e.err }
+func (e *leaseNotStoredError) Unwrap() error { return e.err }
 
 // Is reports the service.ErrNotStored marker.
-func (e *leaseRefusalNotStored) Is(target error) bool { return target == service.ErrNotStored }
+func (e *leaseNotStoredError) Is(target error) bool { return target == service.ErrNotStored }
 
 // leaseGuards is where guardLeases placed its lease guards in a branch:
 // guards is how many lead the branch, and nested the guards of each nested
@@ -248,7 +248,7 @@ func unguard(resp *service.TransactionResponse, g leaseGuards) {
 func guardRefusal(err error) error {
 	var notFound *service.LeaseNotFoundError
 	if errors.As(err, &notFound) && notFound.LeaseID < 0 {
-		return &leaseRefusalNotStored{err: &service.LeaseNotFoundError{LeaseID: -notFound.LeaseID}}
+		return &leaseNotStoredError{err: &service.LeaseNotFoundError{LeaseID: -notFound.LeaseID}}
 	}
 	return err
 }
