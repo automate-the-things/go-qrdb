@@ -236,3 +236,6 @@ func (w *namespacedWatcher) Close() error { return w.inner.Close() }
 
 // Err returns the first error encountered by the underlying watcher.
 func (w *namespacedWatcher) Err() error { return w.inner.Err() }
+
+// RequestProgress forwards a progress request to the underlying watcher.
+func (w *namespacedWatcher) RequestProgress() { watch.RequestProgress(w.inner) }

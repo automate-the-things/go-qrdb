@@ -159,6 +159,9 @@ func (w *hardConfinedFilteredWatcher) Close() error {
 
 func (w *hardConfinedFilteredWatcher) Err() error { return w.inner.Err() }
 
+// RequestProgress forwards a progress request to the inner watcher.
+func (w *hardConfinedFilteredWatcher) RequestProgress() { watch.RequestProgress(w.inner) }
+
 func (h *hardConfinedWatch) WatchEntity(ctx context.Context, req *WatchEntityRequest) (<-chan WatchEntityEvent, error) {
 	if req != nil {
 		if key := EntityKey(req.EntityType, req.ID); isHardConfinedKey(key) {

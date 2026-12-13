@@ -180,7 +180,12 @@ func WithMVCCWatchHub(hub *watch.Hub) MVCCOption {
 // hub, if it has one.
 func (e *MVCCEngine) attachHistory() {
 	if e.hub != nil {
-		e.hub.SetHistory(newMVCCHistoryAdapter(e.store))
+		h := newMVCCHistoryAdapter(e.store)
+		// History attaches with no batch being applied (start-up, the end
+		// of a snapshot recovery): every committed change is with the
+		// watchers, so the notified watermark starts at the current revision.
+		e.hub.MarkNotified(h.CurrentRevision())
+		e.hub.SetHistory(h)
 	}
 }
 
@@ -331,7 +336,7 @@ func (e *MVCCEngine) update(entries []sm.Entry, results []sm.Result) error {
 	}
 	e.store.MarkCommitted(rev)
 
-	e.DeliverNotifications(notifications)
+	e.DeliverNotifications(rev, notifications)
 	e.ApplyVectorIndexEffects(vectorEffects)
 	return nil
 }
@@ -657,11 +662,11 @@ func (e *MVCCEngine) VectorIndex() *VectorIndexManager {
 
 // DeliverNotifications sends accumulated notifications to the watch hub.
 // Called after a batch is committed. Safe to call with nil hub or empty slice.
-func (e *MVCCEngine) DeliverNotifications(notifications []Notification) {
+func (e *MVCCEngine) DeliverNotifications(rev int64, notifications []Notification) {
 	// The batch has committed: index creates and drops it applied become
 	// visible to readers now, never ahead of their entries.
 	e.publishReaderIndexes()
-	if e.hub == nil || len(notifications) == 0 {
+	if e.hub == nil {
 		return
 	}
 	for _, n := range notifications {
@@ -672,6 +677,9 @@ func (e *MVCCEngine) DeliverNotifications(notifications []Notification) {
 			e.hub.NotifyDelete(n.Key, n.KV, n.PrevKV)
 		}
 	}
+	// Every change of the batch at rev is with the watchers: a progress
+	// response may now report rev.
+	e.hub.MarkNotified(rev)
 }
 
 // ---------------------------------------------------------------------------

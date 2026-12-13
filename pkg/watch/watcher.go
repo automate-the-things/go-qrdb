@@ -47,6 +47,11 @@ type watcher struct {
 	// cleanupOnCancel then returns. Written before the watcher is shared.
 	holdsSlot bool
 
+	// hub is the hub that registered the watcher, nil for one no hub owns.
+	// RequestProgress reads its notified revision and takes its shard lock.
+	// Written before the watcher is shared.
+	hub *Hub
+
 	// Replay handoff state. A watcher created with a start revision begins
 	// UNSYNCED: live events from notify() are held in staging while the replay
 	// goroutine streams the historical range, then flushed (deduped against
@@ -280,6 +285,12 @@ func (w *watcher) finishReplay() {
 	floor := w.deliverFloor.Load()
 	w.stagingMu.Lock()
 	for _, resp := range w.staging {
+		if resp.Progress && len(resp.Events) == 0 {
+			// A RequestProgress held while replaying: answered now,
+			// behind everything staged before it.
+			w.deliverProgress(resp)
+			continue
+		}
 		if resp.Revision > floor {
 			w.deliver(resp)
 		}

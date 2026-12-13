@@ -56,6 +56,12 @@ type Hub struct {
 	watchCount atomic.Uint64
 	closed     atomic.Bool
 
+	// notified is the highest revision every change of which, at or below
+	// it, has been handed to the hub's watchers (MarkNotified). A progress
+	// response carries it, so it never runs ahead of an event a watcher has
+	// yet to be handed.
+	notified atomic.Int64
+
 	// bufferSize is every watcher's event buffer, in responses; see
 	// WithEventBufferSize.
 	bufferSize int
@@ -154,6 +160,7 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	id := h.idSeq.Add(1)
 	w := newWatcher(id, []byte(key), nil, wo, h.bufferSize, ctx)
 	w.holdsSlot = slot
+	w.hub = h
 	if replay != nil {
 		w.beginReplay()
 	}
@@ -208,6 +215,7 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	id := h.idSeq.Add(1)
 	w := newWatcher(id, start, rangeEnd, wo, h.bufferSize, ctx)
 	w.holdsSlot = slot
+	w.hub = h
 	if replay != nil {
 		w.beginReplay()
 	}
@@ -461,6 +469,72 @@ func (h *Hub) NotifyDelete(key []byte, kvVal, prevKv *kv.KeyValue) {
 		return
 	}
 	h.notify(key, EventDelete, kvVal, prevKv)
+}
+
+// MarkNotified records that every change at or below rev has been handed to
+// the hub's watchers. The state machine calls it once a committed batch's
+// notifications are all dispatched, with the batch's revision, so a revision
+// whose events are still being dispatched is never reported.
+func (h *Hub) MarkNotified(rev int64) {
+	for {
+		cur := h.notified.Load()
+		if rev <= cur || h.notified.CompareAndSwap(cur, rev) {
+			return
+		}
+	}
+}
+
+// NotifiedRevision is the highest revision MarkNotified has recorded.
+func (h *Hub) NotifiedRevision() int64 {
+	return h.notified.Load()
+}
+
+// RequestProgress queues a progress response (Progress set, no events) on
+// the watch, behind every event the hub has already handed it. Its Revision
+// is the hub's notified revision (MarkNotified), or the last revision a
+// start-revision replay delivered when that is higher, so it never runs
+// ahead of an event the watch has yet to deliver. A watch still replaying
+// holds the response in staging and delivers it when the replay ends. A
+// closed watch, or one no hub owns, answers nothing.
+func (w *watcher) RequestProgress() {
+	h := w.hub
+	if h == nil {
+		return
+	}
+	// Under the shard read lock, as notify sends: cleanup deregisters under
+	// the write lock before it closes the channel, so a watch whose context
+	// is live here cannot have its channel closed under this send.
+	sh := h.getShard(w.key)
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	if w.ctx.Err() != nil {
+		return
+	}
+	resp := WatchResponse{WatchID: int64(w.id), Revision: h.notified.Load(), Progress: true}
+	if !w.unsynced.Load() {
+		w.deliverProgress(resp)
+		return
+	}
+	w.stagingMu.Lock()
+	if !w.unsynced.Load() {
+		w.stagingMu.Unlock()
+		w.deliverProgress(resp)
+		return
+	}
+	w.staging = append(w.staging, resp)
+	w.stagingMu.Unlock()
+}
+
+// deliverProgress delivers a progress response, raised to the last revision
+// a replay delivered when that is higher: everything through it has
+// reached the channel.
+func (w *watcher) deliverProgress(resp WatchResponse) {
+	if w.didReplay {
+		if floor := w.deliverFloor.Load(); floor > resp.Revision {
+			resp.Revision = floor
+		}
+	}
+	w.deliver(resp)
 }
 
 // WatchCount returns the number of active watchers.

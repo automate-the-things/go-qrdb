@@ -22,6 +22,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
@@ -131,6 +132,9 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 
 			// Start goroutine to forward events.
 			go s.forwardEvents(stream, watchID, w)
+			if cr.ProgressNotify {
+				go notifyProgress(ctx, w)
+			}
 
 		case *pb.WatchRequest_CancelRequest:
 			cancelID := uv.CancelRequest.WatchId
@@ -148,6 +152,36 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			}); sendErr != nil {
 				return sendErr
 			}
+
+		case *pb.WatchRequest_ProgressRequest:
+			// Every watch answers in its own order, behind the events it
+			// has already been handed, with a revision none of them runs
+			// ahead of; forwardEvents sends each answer as an eventless
+			// response, which the client reads as a progress notification.
+			mu.Lock()
+			for _, w := range watchers {
+				watch.RequestProgress(w)
+			}
+			mu.Unlock()
+		}
+	}
+}
+
+// progressNotifyInterval is how often a watch created with progress_notify
+// is sent a progress notification: etcd's default.
+var progressNotifyInterval = 10 * time.Minute
+
+// notifyProgress requests a progress response from w every
+// progressNotifyInterval until ctx is done.
+func notifyProgress(ctx context.Context, w watch.Watcher) {
+	t := time.NewTicker(progressNotifyInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			watch.RequestProgress(w)
 		}
 	}
 }
