@@ -74,15 +74,24 @@ func arm64JobProblems(body []byte) []string {
 	if job.If != std.If {
 		problems = append(problems, arm64IntegrationJob+"'s if: is "+job.If+", not integration-standalone's "+std.If)
 	}
-	for _, n := range nodeStrings(std.Needs) {
-		if !slices.Contains(nodeStrings(job.Needs), n) {
+	armNeeds, stdNeeds := nodeStrings(job.Needs), nodeStrings(std.Needs)
+	for _, n := range stdNeeds {
+		if !slices.Contains(armNeeds, n) {
 			problems = append(problems, arm64IntegrationJob+" does not need "+n+", which integration-standalone needs: it would not run exactly when that job does")
+		}
+	}
+	for _, n := range armNeeds {
+		if !slices.Contains(stdNeeds, n) {
+			problems = append(problems, arm64IntegrationJob+" needs "+n+", which integration-standalone does not: it would not run exactly when that job does")
 		}
 	}
 	runs := 0
 	for _, s := range job.Steps {
 		if strings.Contains(s.Run, "make integration-test-standalone") {
 			runs++
+			if strings.TrimSpace(s.If) != "" {
+				problems = append(problems, arm64IntegrationJob+"'s step "+s.Name+" runs integration-test-standalone under if: "+s.If+": the suite step runs whenever the job does")
+			}
 			if strings.Contains(s.Run, "IT_PREBUILT") {
 				problems = append(problems, arm64IntegrationJob+" runs integration-test-standalone with IT_PREBUILT: the prebuilt integration image is amd64; the job builds its own")
 			}
@@ -134,30 +143,59 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 		"another if":       {"    if: ${{ ((github.event_name != 'workflow_dispatch'", "    if: ${{ github.event_name == 'schedule' && ((github.event_name != 'workflow_dispatch'"},
 		"a second arm job": {"  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-latest", "  integration-standalone:\n    name: Integration (standalone stack)\n    runs-on: ubuntu-24.04-arm"},
 		"required":         {"    needs: [preflight, row, toolchain,", "    needs: [" + arm64IntegrationJob + ", preflight, row, toolchain,"},
-		"a dropped need":   {jobHead, jobHead},
+		"suite disabled":   {"      - name: Integration tests (standalone stack, arm64)\n        run: |\n", "      - name: Integration tests (standalone stack, arm64)\n        if: ${{ false }}\n        run: |\n"},
 		"no suite":         {"make integration-test-standalone INT_PROJECT=\"$INT_PROJECT\"\n", "make integration-test-cluster INT_PROJECT=\"$INT_PROJECT\"\n"},
 		"job gone":         {jobHead, "  " + arm64IntegrationJob + "-old:\n"},
 	}
-	// "a dropped need" edits the job's own needs line, found from its head.
+	// The need cases edit the job's own needs line, found from its head
+	// whatever the order of its entries.
 	i := strings.Index(body, jobHead)
 	if i < 0 {
 		t.Fatalf("ci.yml has no %s", strings.TrimSpace(jobHead))
 	}
-	needsAt := strings.Index(body[i:], "    needs: [integration-image, preflight]\n")
-	if needsAt < 0 {
-		t.Fatalf("%s's needs line moved", arm64IntegrationJob)
+	const needsKey = "    needs: ["
+	n0 := strings.Index(body[i:], needsKey)
+	if steps := strings.Index(body[i:], "\n    steps:\n"); n0 < 0 || steps < 0 || n0 > steps {
+		t.Fatalf("%s has no needs: [...] line", arm64IntegrationJob)
 	}
-	dropped := body[:i+needsAt] + "    needs: [preflight]\n" + body[i+needsAt+len("    needs: [integration-image, preflight]\n"):]
+	n0 += i + len(needsKey)
+	n1 := strings.Index(body[n0:], "]")
+	if n1 < 0 {
+		t.Fatalf("%s's needs line is not closed", arm64IntegrationJob)
+	}
+	n1 += n0
+	needs := strings.Split(body[n0:n1], ",")
+	for k := range needs {
+		needs[k] = strings.TrimSpace(needs[k])
+	}
+	withNeeds := func(list []string) string { return body[:n0] + strings.Join(list, ", ") + body[n1:] }
+	reordered := slices.Clone(needs)
+	slices.Reverse(reordered)
+	if len(needs) < 2 {
+		t.Fatalf("%s needs %v; the fixture wants two or more", arm64IntegrationJob, needs)
+	}
+	if p := arm64JobProblems([]byte(withNeeds(reordered))); len(p) != 0 {
+		t.Errorf("reordered needs %v report %q", reordered, p)
+	}
+	needCases := map[string]string{
+		"an added need":  withNeeds(append(slices.Clone(needs), "toolchain")),
+		"a dropped need": withNeeds(needs[1:]),
+	}
+	for name, mutated := range needCases {
+		if mutated == body {
+			t.Fatalf("%s: the fixture edit did not apply", name)
+		}
+		if len(arm64JobProblems([]byte(mutated))) == 0 {
+			t.Errorf("%s: no problem reported", name)
+		}
+	}
 	for name, c := range cases {
 		mutated := strings.Replace(body, c.old, c.new, 1)
-		if name == "a dropped need" {
-			mutated = dropped
-		}
 		if name == "another if" {
 			// The edit must reach the arm64 job's if:, not integration-standalone's.
 			mutated = body[:i] + strings.Replace(body[i:], c.old, c.new, 1)
 		}
-		if name == "prebuilt image" || name == "no suite" {
+		if name == "prebuilt image" || name == "no suite" || name == "suite disabled" {
 			mutated = body[:i] + strings.Replace(body[i:], c.old, c.new, 1)
 		}
 		if mutated == body {
