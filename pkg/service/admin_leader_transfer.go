@@ -90,6 +90,7 @@ func (s *AdminService) TransferLeadership(ctx context.Context, shardID, targetRe
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return s.host.LeaderID(shardID) },
 		func(id uint64) bool { return id == targetReplicaID },
+		func() { _ = s.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID) },
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: from, ToReplicaID: targetReplicaID, Timeout: timeout})
 }
 
