@@ -252,7 +252,6 @@ func invalidIsolationPolicyRefusal(err error) (string, map[string]string, bool) 
 	return "", nil, false
 }
 
-
 // isolationPolicyChangeRefusal carries a *tenant.IsolationPolicyChangeError
 // to the client typed, with the policy it was refused from and to.
 func isolationPolicyChangeRefusal(err error) (string, map[string]string, bool) {

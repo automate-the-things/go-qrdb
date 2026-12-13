@@ -170,7 +170,6 @@ func TestRefuseStrictTenantsWithoutAuth_KVService(t *testing.T) {
 	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "strictco")
 }
 
-
 // TestRefuseStrictTenantsWithoutAuth_InheritedStrictFloor pins that the boot
 // check compares each tenant's EFFECTIVE policy: a tenant with no policy of
 // its own that inherits a strict cluster floor refuses the start of a node
@@ -190,7 +189,6 @@ func TestRefuseStrictTenantsWithoutAuth_InheritedStrictFloor(t *testing.T) {
 	svc.SetAuthenticationDisabled(true)
 	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "inheritor")
 }
-
 
 // TestRefuseStrictTenantsWithoutAuth_SystemTenantUnderStrictFloor pins that
 // the platform's own tenant, inheriting a strict floor (a FIPS start), does
@@ -239,7 +237,6 @@ func TestRefuseStrictTenantsWithoutAuth_UnreadableFloor(t *testing.T) {
 		t.Fatalf("RefuseStrictTenantsWithoutAuth(unreadable floor) = %v; want *InvalidIsolationPolicyError", err)
 	}
 }
-
 
 // TestKVCreateTenant_PersistsIsolationPolicy pins that the seal-disabled
 // service persists an explicit strict policy in the tenant's initial record,

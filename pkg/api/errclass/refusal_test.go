@@ -348,7 +348,6 @@ func TestRefusal_invalidIsolationPolicy(t *testing.T) {
 	}
 }
 
-
 func TestRefusal_isolationPolicyChange(t *testing.T) {
 	want := &tenant.IsolationPolicyChangeError{From: "strict", To: "operator-access"}
 	reason, md, ok := Refusal(&wrappedError{want})

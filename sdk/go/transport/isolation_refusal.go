@@ -59,7 +59,6 @@ func InvalidIsolationPolicyFromMetadata(md map[string]string) *tenant.InvalidIso
 	return &tenant.InvalidIsolationPolicyError{Value: md[invalidIsolationPolicyKeyValue]}
 }
 
-
 // IsolationPolicyChangeMetadata encodes e as refusal metadata: both the
 // policy the change was refused from and the one it was refused to.
 func IsolationPolicyChangeMetadata(e *tenant.IsolationPolicyChangeError) map[string]string {

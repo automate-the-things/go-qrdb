@@ -169,8 +169,8 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 
 	now := time.Now().UTC()
 	info := &TenantInfo{
-		ID:            id,
-		Name:          name,
+		ID:              id,
+		Name:            name,
 		IsolationType:   isolationType,
 		IsolationPolicy: cfg.isolationPolicy,
 		CreatedAt:       now,
