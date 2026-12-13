@@ -31,11 +31,12 @@ func (e *HostRoleSeederError) Error() string {
 }
 
 // tenantLookup is the tenant-existence check a BuiltInRoleSeeder makes
-// before it writes; *tenant.TenantService satisfies it. GetTenant returns
-// an error matching tenant.ErrTenantNotFound for a tenant with no stored
-// record.
+// before it writes; *tenant.TenantService satisfies it. GetTenantRecord
+// returns the decoded, checked record with the exact stored bytes it
+// decoded, and an error matching tenant.ErrTenantNotFound for a tenant with
+// no stored record.
 type tenantLookup interface {
-	GetTenant(ctx context.Context, tenantID string) (*tenant.TenantInfo, error)
+	GetTenantRecord(ctx context.Context, tenantID string) (*tenant.TenantInfo, []byte, error)
 }
 
 // errTenantGone is the seeder's answer for a tenant that does not exist,
@@ -72,8 +73,8 @@ type tenantFencedKVStore struct {
 	multi    kvstore.MultiGuardedBatchKVStore
 	tenantID string
 	fence    kvstore.Guard
-	// record guards the tenant's metadata record on the bytes the call
-	// read after its lookup (guardRecord): a create undone, which removes
+	// record guards the tenant's metadata record on the exact bytes the
+	// call's lookup decoded and checked (guardRecord): a create undone, which removes
 	// the record and writes no tombstone, or a record replaced, refuses
 	// every later write.
 	record kvstore.Guard
@@ -114,18 +115,16 @@ func newTenantFencedKVStore(ctx context.Context, shared kvstore.KVStore, tenantI
 	}, nil
 }
 
-// guardRecord reads the tenant's metadata record and guards every later
-// write on it holding those bytes. An absent record answers errTenantGone.
-func (f *tenantFencedKVStore) guardRecord(ctx context.Context) error {
-	key := tenant.MetadataKey(f.tenantID)
-	current, err := f.KVStore.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	if current == nil {
+// guardRecord guards every later write on the tenant's metadata record
+// holding record, the exact bytes the lookup decoded and checked: a record
+// removed or replaced after the lookup (an undone create, a reused id)
+// refuses every write, so no write lands for a record the lookup did not
+// validate.
+func (f *tenantFencedKVStore) guardRecord(record []byte) error {
+	if record == nil {
 		return errTenantGone(f.tenantID)
 	}
-	f.record = kvstore.Guard{Key: key, Value: current}
+	f.record = kvstore.Guard{Key: tenant.MetadataKey(f.tenantID), Value: record}
 	return nil
 }
 
@@ -142,16 +141,19 @@ func (f *tenantFencedKVStore) apply(ctx context.Context, guards []kvstore.Guard,
 	if err != nil || applied {
 		return applied, err
 	}
+	// The batch was refused, so it wrote nothing: a failed diagnostic read
+	// still answers a definite refusal (not applied, its cause kept), never
+	// a bare error the role store would poll on as an unknown outcome.
 	tombstone, err := f.KVStore.Get(ctx, f.fence.Key)
 	if err != nil {
-		return false, err
+		return false, &kvstore.NotAppliedError{Err: err}
 	}
 	if tombstone != nil {
 		return false, notApplied(errTenantGone(f.tenantID))
 	}
 	record, err := f.KVStore.Get(ctx, f.record.Key)
 	if err != nil {
-		return false, err
+		return false, &kvstore.NotAppliedError{Err: err}
 	}
 	if record == nil {
 		return false, notApplied(errTenantGone(f.tenantID))
@@ -274,22 +276,30 @@ func (s *BuiltInRoleSeeder) ReconcileBuiltInRoles(ctx context.Context, tenantID 
 	if err != nil {
 		return nil, err
 	}
-	info, err := s.tenants.GetTenant(ctx, tenantID)
+	info, record, err := s.tenants.GetTenantRecord(ctx, tenantID)
 	if err != nil {
 		if errors.Is(err, tenant.ErrTenantNotFound) {
 			return nil, errTenantGone(tenantID)
 		}
 		return nil, err
 	}
+	// A create being undone keeps its record, marked, only to hold the id
+	// while the rollback reclaims what was written under it: the tenant
+	// does not exist, and nothing is seeded for it.
+	if info == nil || info.CreateUndone {
+		return nil, errTenantGone(tenantID)
+	}
 	// A tenant this node refuses to serve (its pool or catalog Assignment
 	// does not resolve here) has nothing opened for it: no role is seeded.
-	if info != nil && info.Refusal != nil {
+	if info.Refusal != nil {
 		return nil, info.Refusal
 	}
-	// The record is read AFTER the lookup and guarded on every write: an
-	// undone create removes it without a tombstone, so the tombstone fence
-	// alone would not refuse writes that follow the rollback.
-	if err := fenced.guardRecord(ctx); err != nil {
+	// Every write is guarded on the exact record bytes the lookup decoded
+	// and checked: a create undone (its record removed or marked, with no
+	// tombstone) or a record replaced after the lookup, the id reused
+	// included, refuses each write, so the call never seeds a tenant whose
+	// record it did not validate.
+	if err := fenced.guardRecord(record); err != nil {
 		return nil, err
 	}
 	report, err := s.reconcile(ctx, fenced, tenantID)
