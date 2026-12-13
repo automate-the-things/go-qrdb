@@ -382,6 +382,11 @@ func TestStandaloneBackup_RunModeMismatchBothWays(t *testing.T) {
 	if _, err := standalone.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID}); !errors.As(err, &mm) || mm.BackupMode != BackupRunModeRaft {
 		t.Fatalf("standalone restore of a raft backup = %v, want mismatch", err)
 	}
+	// Online, a full restore of a raft backup names the mode mismatch, not
+	// the boot-only rule: no selection makes a raft backup restorable here.
+	if _, err := standalone.RestoreBackup(ctx, RestoreOptions{BackupID: rInfo.ID, Online: true}); !errors.As(err, &mm) || mm.BackupMode != BackupRunModeRaft {
+		t.Fatalf("online standalone restore of a raft backup = %v, want mismatch", err)
+	}
 }
 
 func TestStandaloneBackup_Refusals(t *testing.T) {

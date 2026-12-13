@@ -8,7 +8,7 @@ import (
 
 // A restore request that reached a running node through a transport and
 // selects no tenant or database is a full restore, which runs only at boot.
-// It is refused before anything is read or written; the same request
+// It is refused before anything is written; the same request
 // naming a tenant restores that tenant.
 func TestStandaloneBackup_OnlineFullRestoreRefusedBeforeAnyWrite(t *testing.T) {
 	ctx := context.Background()
