@@ -192,6 +192,7 @@ type startFlags struct {
 	invitationTTL           string
 	pendingUserSweep        string
 	invitationRequireKeyPin bool
+	registrationMode        string
 	invitationRedeemLimit   qrdbconfig.InvitationRedeemLimitConfig
 	// revocationCacheTTL is the auth.revocation_cache_ttl duration string.
 	// Empty means the default. See qrdbconfig.AuthConfig.RevocationCacheTTL —
@@ -976,6 +977,7 @@ func applyConfigToFlags(cmd *cobra.Command, f *startFlags, cfg *qrdbconfig.Confi
 	f.invitationTTL = cfg.Auth.InvitationTTL
 	f.pendingUserSweep = cfg.Auth.PendingUserSweepInterval
 	f.invitationRequireKeyPin = cfg.Auth.InvitationRequireKeyPin
+	f.registrationMode = cfg.Auth.RegistrationMode
 	f.invitationRedeemLimit = cfg.Auth.InvitationRedeemLimit
 	f.revocationCacheTTL = cfg.Auth.RevocationCacheTTL
 	f.auditFailurePolicy = cfg.Auth.AuditFailurePolicy
@@ -2198,6 +2200,7 @@ func runStart(f *startFlags) (err error) {
 				ClusterTrustDomain:        f.clusterTrustDomain,
 				InvitationTTL:             f.invitationTTL,
 				InvitationRequireKeyPin:   f.invitationRequireKeyPin,
+				RegistrationMode:          f.registrationMode,
 				InvitationRedeemLimit:     f.invitationRedeemLimit,
 				MTLSBindingPolicy:         f.mtlsBindingPolicy,
 				SeparationOfDuties:        wiring.ResolveStrictSeparation(f.separationOfDuties),
@@ -3170,6 +3173,9 @@ func runStart(f *startFlags) (err error) {
 			}
 			if svcNode.Invitations != nil {
 				serverOpts = append(serverOpts, server.WithInvitations(svcNode.Invitations))
+			}
+			if svcNode.Registration != nil {
+				serverOpts = append(serverOpts, server.WithRegistration(svcNode.Registration))
 			}
 			if svcNode.Credential != nil {
 				serverOpts = append(serverOpts, server.WithCredentialService(svcNode.Credential))
