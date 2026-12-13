@@ -39,6 +39,11 @@ func backupTools(svc service.BackupServicer) []serverTool {
 		{Tool: toolBackupVerify(), Perm: permission.BackupVerify, Handler: handleBackupVerify(svc)},
 		{Tool: toolBackupExportTenant(), Perm: permission.BackupCreate, Handler: handleBackupExportTenant(svc)},
 		{Tool: toolBackupImportTenant(), Perm: permission.BackupRestore, Handler: handleBackupImportTenant(svc)},
+		{Tool: toolBackupExportTenantRead(), Perm: permission.BackupCreate, Handler: handleBackupExportTenantRead(svc)},
+		{Tool: toolBackupImportTenantBegin(), Perm: permission.BackupRestore, Handler: handleBackupImportTenantBegin(svc)},
+		{Tool: toolBackupImportTenantAppend(), Perm: permission.BackupRestore, Handler: handleBackupImportTenantAppend(svc)},
+		{Tool: toolBackupImportTenantCommit(), Perm: permission.BackupRestore, Handler: handleBackupImportTenantCommit(svc)},
+		{Tool: toolBackupImportTenantAbort(), Perm: permission.BackupRestore, Handler: handleBackupImportTenantAbort(svc)},
 	}
 }
 
@@ -251,7 +256,7 @@ func handleBackupVerify(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
 // toolBackupExportTenant defines the qrdb_backup_export_tenant tool schema.
 func toolBackupExportTenant() mcp.Tool {
 	return mcp.NewTool("qrdb_backup_export_tenant",
-		mcp.WithDescription("Seal every database of one tenant into a bundle signed by the deployment's tenant bundle signing key. The result's bundle field is the bundle, base64-encoded."),
+		mcp.WithDescription("Seal every database of one tenant into a bundle signed by the deployment's tenant bundle signing key. The result's bundle field is the bundle, base64-encoded; a bundle larger than one 1 MiB chunk is not inline and transfer_id names the transfer qrdb_backup_export_tenant_read reads it from."),
 		mcp.WithString("tenant_id",
 			mcp.Required(),
 			mcp.Description("The tenant to export."),
@@ -268,9 +273,11 @@ func toolBackupExportTenant() mcp.Tool {
 
 // tenantExportToolResult is the qrdb_backup_export_tenant result.
 type tenantExportToolResult struct {
-	BundleID  string   `json:"bundle_id"`
-	Databases []string `json:"databases"`
-	Bundle    []byte   `json:"bundle"`
+	BundleID   string   `json:"bundle_id"`
+	Databases  []string `json:"databases"`
+	Bundle     []byte   `json:"bundle"`
+	TransferID string   `json:"transfer_id,omitempty"`
+	BundleSize uint64   `json:"bundle_size"`
 }
 
 // handleBackupExportTenant returns a tool handler that exports a tenant.
@@ -284,16 +291,28 @@ func handleBackupExportTenant(svc service.BackupServicer) mcpserver.ToolHandlerF
 		if tenantID == "" {
 			return mcp.NewToolResultError("tenant_id is required"), nil
 		}
-		result, err := transfer.ExportTenantBundle(ctx, service.ExportTenantOptions{
+		opts := service.ExportTenantOptions{
 			TenantID:      tenantID,
 			KeyProviderID: mcp.ParseString(req, "key_provider_id", ""),
 			KeyRef:        mcp.ParseString(req, "key_ref", ""),
-		})
+		}
+		if sessions, ok := transfer.(service.TenantTransferSessionServicer); ok {
+			begin, err := sessions.BeginTenantExport(ctx, opts)
+			if err != nil {
+				return nil, &ToolError{Tool: "qrdb_backup_export_tenant", Err: err}
+			}
+			return marshalToolResult("qrdb_backup_export_tenant", tenantExportToolResult{
+				BundleID: begin.BundleID, Databases: begin.Databases, Bundle: begin.Bundle,
+				TransferID: begin.TransferID, BundleSize: begin.Size,
+			})
+		}
+		result, err := transfer.ExportTenantBundle(ctx, opts)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_backup_export_tenant", Err: err}
 		}
 		return marshalToolResult("qrdb_backup_export_tenant", tenantExportToolResult{
 			BundleID: result.BundleID, Databases: result.Databases, Bundle: result.Bundle,
+			BundleSize: uint64(len(result.Bundle)),
 		})
 	}
 }
@@ -301,11 +320,20 @@ func handleBackupExportTenant(svc service.BackupServicer) mcpserver.ToolHandlerF
 // toolBackupImportTenant defines the qrdb_backup_import_tenant tool schema.
 func toolBackupImportTenant() mcp.Tool {
 	return mcp.NewTool("qrdb_backup_import_tenant",
-		mcp.WithDescription("Create a tenant bundle's tenant on the chosen isolation rung and restore its databases. The bundle's signer must be in the deployment's trust set; a refused bundle leaves nothing behind."),
-		mcp.WithString("bundle",
-			mcp.Required(),
-			mcp.Description("The bundle qrdb_backup_export_tenant returned, base64-encoded."),
-		),
+		append([]mcp.ToolOption{
+			mcp.WithDescription("Create a tenant bundle's tenant on the chosen isolation rung and restore its databases. The bundle's signer must be in the deployment's trust set; a refused bundle leaves nothing behind."),
+			mcp.WithString("bundle",
+				mcp.Required(),
+				mcp.Description("The bundle qrdb_backup_export_tenant returned, base64-encoded."),
+			),
+		}, importTenantToolOptions()...)...,
+	)
+}
+
+// importTenantToolOptions are the parameters qrdb_backup_import_tenant
+// and qrdb_backup_import_tenant_begin share: everything but the bundle.
+func importTenantToolOptions() []mcp.ToolOption {
+	return []mcp.ToolOption{
 		mcp.WithString("isolation",
 			mcp.Required(),
 			mcp.Description("The isolation rung to create the tenant on: prefix, barrier, volume or raft."),
@@ -335,7 +363,7 @@ func toolBackupImportTenant() mcp.Tool {
 		mcp.WithString("trust_anchors_pem",
 			mcp.Description("A PEM bundle of CA certificates to register as the tenant's trust anchors."),
 		),
-	)
+	}
 }
 
 // tenantImportToolResult is the qrdb_backup_import_tenant result.
@@ -364,34 +392,207 @@ func handleBackupImportTenant(svc service.BackupServicer) mcpserver.ToolHandlerF
 		if err != nil {
 			return mcp.NewToolResultError("bundle is not base64"), nil
 		}
-		result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
-			Bundle:           bundle,
-			Isolation:        tenant.IsolationType(mcp.ParseString(req, "isolation", "")),
-			DecryptionKeyRef: mcp.ParseString(req, "decryption_key_ref", ""),
-			FirstAdmin: &service.OnboardTenantRequest{
-				BarrierAutoUnseal: mcp.ParseBoolean(req, "barrier_auto_unseal", false),
-				VolumePool:        mcp.ParseString(req, "volume_pool", ""),
-				AdminUsername:     mcp.ParseString(req, "admin_username", ""),
-				AdminCSRPEM:       []byte(mcp.ParseString(req, "admin_csr_pem", "")),
-				AdminCertPEM:      []byte(mcp.ParseString(req, "admin_cert_pem", "")),
-				AdminChainPEM:     []byte(mcp.ParseString(req, "admin_chain_pem", "")),
-				TrustAnchorsPEM:   []byte(mcp.ParseString(req, "trust_anchors_pem", "")),
-			},
-		})
+		opts := importTenantToolArgs(req)
+		opts.Bundle = bundle
+		result, err := transfer.ImportTenantBundle(ctx, opts)
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_backup_import_tenant", Err: err}
 		}
-		out := tenantImportToolResult{
-			BundleID:  result.BundleID,
-			TenantID:  result.TenantID,
-			Isolation: string(result.Isolation),
-			Databases: result.Databases,
+		return marshalToolResult("qrdb_backup_import_tenant", tenantImportToolOutput(result))
+	}
+}
+
+// importTenantToolArgs reads the import parameters other than the bundle.
+func importTenantToolArgs(req mcp.CallToolRequest) service.ImportTenantOptions {
+	return service.ImportTenantOptions{
+		Isolation:        tenant.IsolationType(mcp.ParseString(req, "isolation", "")),
+		DecryptionKeyRef: mcp.ParseString(req, "decryption_key_ref", ""),
+		FirstAdmin: &service.OnboardTenantRequest{
+			BarrierAutoUnseal: mcp.ParseBoolean(req, "barrier_auto_unseal", false),
+			VolumePool:        mcp.ParseString(req, "volume_pool", ""),
+			AdminUsername:     mcp.ParseString(req, "admin_username", ""),
+			AdminCSRPEM:       []byte(mcp.ParseString(req, "admin_csr_pem", "")),
+			AdminCertPEM:      []byte(mcp.ParseString(req, "admin_cert_pem", "")),
+			AdminChainPEM:     []byte(mcp.ParseString(req, "admin_chain_pem", "")),
+			TrustAnchorsPEM:   []byte(mcp.ParseString(req, "trust_anchors_pem", "")),
+		},
+	}
+}
+
+// tenantImportToolOutput maps an import's result onto the tool result.
+func tenantImportToolOutput(result *service.TenantImportResult) tenantImportToolResult {
+	out := tenantImportToolResult{
+		BundleID:  result.BundleID,
+		TenantID:  result.TenantID,
+		Isolation: string(result.Isolation),
+		Databases: result.Databases,
+	}
+	if result.Admin != nil {
+		admin := credentialJSON(*result.Admin)
+		out.Admin = &admin
+	}
+	return out
+}
+
+// tenantTransferSessions returns svc's chunked tenant transfer side.
+func tenantTransferSessions(svc service.BackupServicer) (service.TenantTransferSessionServicer, bool) {
+	sessions, ok := svc.(service.TenantTransferSessionServicer)
+	return sessions, ok
+}
+
+// transferIDParam is the transfer_id parameter every chunked transfer
+// tool after the first takes.
+func transferIDParam() mcp.ToolOption {
+	return mcp.WithString("transfer_id",
+		mcp.Required(),
+		mcp.Description("The transfer qrdb_backup_export_tenant or qrdb_backup_import_tenant_begin opened."),
+	)
+}
+
+const tenantTransferUnavailable = "chunked tenant transfer is not available on this server"
+
+// toolBackupExportTenantRead defines the qrdb_backup_export_tenant_read
+// tool schema.
+func toolBackupExportTenantRead() mcp.Tool {
+	return mcp.NewTool("qrdb_backup_export_tenant_read",
+		mcp.WithDescription("Read up to 1 MiB of an export transfer's bundle from offset. The result's data field is base64-encoded; eof reports that it ends the bundle, and that read releases the transfer."),
+		transferIDParam(),
+		mcp.WithNumber("offset",
+			mcp.Description("The byte offset to read from. Default 0."),
+		),
+	)
+}
+
+// tenantExportReadToolResult is the qrdb_backup_export_tenant_read result.
+type tenantExportReadToolResult struct {
+	Data []byte `json:"data"`
+	EOF  bool   `json:"eof"`
+}
+
+// handleBackupExportTenantRead returns a tool handler that reads an
+// export transfer.
+func handleBackupExportTenantRead(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sessions, ok := tenantTransferSessions(svc)
+		if !ok {
+			return mcp.NewToolResultError(tenantTransferUnavailable), nil
 		}
-		if result.Admin != nil {
-			admin := credentialJSON(*result.Admin)
-			out.Admin = &admin
+		chunk, err := sessions.ReadTenantExport(ctx, mcp.ParseString(req, "transfer_id", ""), mcp.ParseUInt64(req, "offset", 0))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_export_tenant_read", Err: err}
 		}
-		return marshalToolResult("qrdb_backup_import_tenant", out)
+		return marshalToolResult("qrdb_backup_export_tenant_read", tenantExportReadToolResult{Data: chunk.Data, EOF: chunk.EOF})
+	}
+}
+
+// toolBackupImportTenantBegin defines the qrdb_backup_import_tenant_begin
+// tool schema.
+func toolBackupImportTenantBegin() mcp.Tool {
+	return mcp.NewTool("qrdb_backup_import_tenant_begin",
+		append([]mcp.ToolOption{
+			mcp.WithDescription("Open an import transfer for a tenant bundle sent in 1 MiB pieces (qrdb_backup_import_tenant_append, then qrdb_backup_import_tenant_commit). Takes qrdb_backup_import_tenant's parameters without the bundle."),
+		}, importTenantToolOptions()...)...,
+	)
+}
+
+// handleBackupImportTenantBegin returns a tool handler that opens an
+// import transfer.
+func handleBackupImportTenantBegin(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sessions, ok := tenantTransferSessions(svc)
+		if !ok {
+			return mcp.NewToolResultError(tenantTransferUnavailable), nil
+		}
+		id, err := sessions.BeginTenantImport(ctx, importTenantToolArgs(req))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_import_tenant_begin", Err: err}
+		}
+		return marshalToolResult("qrdb_backup_import_tenant_begin", map[string]string{"transfer_id": id})
+	}
+}
+
+// toolBackupImportTenantAppend defines the
+// qrdb_backup_import_tenant_append tool schema.
+func toolBackupImportTenantAppend() mcp.Tool {
+	return mcp.NewTool("qrdb_backup_import_tenant_append",
+		mcp.WithDescription("Stage the next piece (at most 1 MiB) of an import transfer. Pieces are numbered from 0; a replay of the last piece with the same bytes is a no-op."),
+		transferIDParam(),
+		mcp.WithNumber("seq",
+			mcp.Required(),
+			mcp.Description("The piece's sequence number, from 0."),
+		),
+		mcp.WithString("data",
+			mcp.Required(),
+			mcp.Description("The piece, base64-encoded."),
+		),
+	)
+}
+
+// handleBackupImportTenantAppend returns a tool handler that stages a
+// piece of an import transfer.
+func handleBackupImportTenantAppend(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sessions, ok := tenantTransferSessions(svc)
+		if !ok {
+			return mcp.NewToolResultError(tenantTransferUnavailable), nil
+		}
+		data, err := base64.StdEncoding.DecodeString(mcp.ParseString(req, "data", ""))
+		if err != nil {
+			return mcp.NewToolResultError("data is not base64"), nil
+		}
+		if err := sessions.AppendTenantImport(ctx, mcp.ParseString(req, "transfer_id", ""), mcp.ParseUInt64(req, "seq", 0), data); err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_import_tenant_append", Err: err}
+		}
+		return marshalToolResult("qrdb_backup_import_tenant_append", map[string]bool{"staged": true})
+	}
+}
+
+// toolBackupImportTenantCommit defines the
+// qrdb_backup_import_tenant_commit tool schema.
+func toolBackupImportTenantCommit() mcp.Tool {
+	return mcp.NewTool("qrdb_backup_import_tenant_commit",
+		mcp.WithDescription("Verify an import transfer's whole staged bundle and create its tenant, as qrdb_backup_import_tenant does. The transfer is released either way."),
+		transferIDParam(),
+	)
+}
+
+// handleBackupImportTenantCommit returns a tool handler that imports an
+// import transfer's staged bundle.
+func handleBackupImportTenantCommit(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sessions, ok := tenantTransferSessions(svc)
+		if !ok {
+			return mcp.NewToolResultError(tenantTransferUnavailable), nil
+		}
+		result, err := sessions.CommitTenantImport(ctx, mcp.ParseString(req, "transfer_id", ""))
+		if err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_import_tenant_commit", Err: err}
+		}
+		return marshalToolResult("qrdb_backup_import_tenant_commit", tenantImportToolOutput(result))
+	}
+}
+
+// toolBackupImportTenantAbort defines the qrdb_backup_import_tenant_abort
+// tool schema.
+func toolBackupImportTenantAbort() mcp.Tool {
+	return mcp.NewTool("qrdb_backup_import_tenant_abort",
+		mcp.WithDescription("Release a tenant transfer without importing anything."),
+		transferIDParam(),
+	)
+}
+
+// handleBackupImportTenantAbort returns a tool handler that releases a
+// transfer.
+func handleBackupImportTenantAbort(svc service.BackupServicer) mcpserver.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		sessions, ok := tenantTransferSessions(svc)
+		if !ok {
+			return mcp.NewToolResultError(tenantTransferUnavailable), nil
+		}
+		if err := sessions.AbortTenantImport(ctx, mcp.ParseString(req, "transfer_id", "")); err != nil {
+			return nil, &ToolError{Tool: "qrdb_backup_import_tenant_abort", Err: err}
+		}
+		return marshalToolResult("qrdb_backup_import_tenant_abort", map[string]bool{"aborted": true})
 	}
 }
 

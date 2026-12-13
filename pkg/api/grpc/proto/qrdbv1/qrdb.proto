@@ -1630,6 +1630,35 @@ service QRDBService {
         option (qrdb.v1.permission) = "backup:restore";
     }
 
+    // BackupExportTenantRead reads the next piece of an export transfer
+    // BackupExportTenant opened for a bundle larger than one chunk. The
+    // read that reaches the end releases the transfer.
+    rpc BackupExportTenantRead(BackupExportTenantReadRequest) returns (BackupExportTenantReadResponse) {
+        option (qrdb.v1.permission) = "backup:create";
+    }
+
+    // BackupImportTenantBegin opens an import transfer for a bundle sent
+    // in pieces. The request is BackupImportTenant's with no bundle.
+    rpc BackupImportTenantBegin(BackupImportTenantRequest) returns (BackupImportTenantBeginResponse) {
+        option (qrdb.v1.permission) = "backup:restore";
+    }
+
+    // BackupImportTenantAppend stages the next piece of an import transfer.
+    rpc BackupImportTenantAppend(BackupImportTenantAppendRequest) returns (BackupImportTenantAppendResponse) {
+        option (qrdb.v1.permission) = "backup:restore";
+    }
+
+    // BackupImportTenantCommit verifies the whole staged bundle and
+    // creates its tenant, as BackupImportTenant does.
+    rpc BackupImportTenantCommit(BackupImportTenantCommitRequest) returns (BackupImportTenantResponse) {
+        option (qrdb.v1.permission) = "backup:restore";
+    }
+
+    // BackupImportTenantAbort releases a transfer without importing.
+    rpc BackupImportTenantAbort(BackupImportTenantAbortRequest) returns (BackupImportTenantAbortResponse) {
+        option (qrdb.v1.permission) = "backup:restore";
+    }
+
     // -----------------------------------------------------------------------
     // Rebalance operations
     // -----------------------------------------------------------------------
@@ -6067,11 +6096,29 @@ message BackupExportTenantRequest {
     string key_ref         = 3;
 }
 
-// BackupExportTenantResponse carries the sealed, signed bundle.
+// BackupExportTenantResponse carries the sealed, signed bundle. A bundle
+// larger than one chunk (1 MiB) is not inline: transfer_id names the
+// export transfer BackupExportTenantRead reads it from. bundle_size is
+// the bundle's length in bytes either way.
 message BackupExportTenantResponse {
-    string          bundle_id = 1;
-    repeated string databases = 2;
-    bytes           bundle    = 3;
+    string          bundle_id   = 1;
+    repeated string databases   = 2;
+    bytes           bundle      = 3;
+    string          transfer_id = 4;
+    uint64          bundle_size = 5;
+}
+
+// BackupExportTenantReadRequest reads an export transfer from offset.
+message BackupExportTenantReadRequest {
+    string transfer_id = 1;
+    uint64 offset      = 2;
+}
+
+// BackupExportTenantReadResponse is up to 1 MiB of the bundle; eof
+// reports that data ends it.
+message BackupExportTenantReadResponse {
+    bytes data = 1;
+    bool  eof  = 2;
 }
 
 // BackupImportTenantRequest carries a bundle and the isolation rung
@@ -6103,6 +6150,35 @@ message BackupImportTenantResponse {
     repeated string       databases = 4;
     TenantAdminCredential admin     = 5;
 }
+
+// BackupImportTenantBeginResponse names the opened import transfer.
+message BackupImportTenantBeginResponse {
+    string transfer_id = 1;
+}
+
+// BackupImportTenantAppendRequest stages piece seq (0, 1, ...) of at
+// most 1 MiB. A replay of the last piece with the same bytes is a no-op.
+message BackupImportTenantAppendRequest {
+    string transfer_id = 1;
+    uint64 seq         = 2;
+    bytes  data        = 3;
+}
+
+// BackupImportTenantAppendResponse acknowledges a staged piece.
+message BackupImportTenantAppendResponse {}
+
+// BackupImportTenantCommitRequest names the transfer to import.
+message BackupImportTenantCommitRequest {
+    string transfer_id = 1;
+}
+
+// BackupImportTenantAbortRequest names the transfer to release.
+message BackupImportTenantAbortRequest {
+    string transfer_id = 1;
+}
+
+// BackupImportTenantAbortResponse acknowledges a released transfer.
+message BackupImportTenantAbortResponse {}
 
 // ===========================================================================
 // Rebalance messages

@@ -2528,6 +2528,11 @@ func (s *Server) registerRoutes() {
 	s.routeIf(backupOn, http.MethodPost, "/v1/backups/restore", permission.BackupRestore, s.handleRestoreBackup)
 	s.routeIf(backupOn, http.MethodPost, "/v1/backups/tenant-export", permission.BackupCreate, s.handleExportTenant)
 	s.routeIf(backupOn, http.MethodPost, "/v1/backups/tenant-import", permission.BackupRestore, s.handleImportTenant)
+	s.routeIf(backupOn, http.MethodPost, "/v1/backups/tenant-export/read", permission.BackupCreate, s.handleReadTenantExport)
+	s.routeIf(backupOn, http.MethodPost, "/v1/backups/tenant-import/begin", permission.BackupRestore, s.handleBeginTenantImport)
+	s.routeIf(backupOn, http.MethodPost, "/v1/backups/tenant-import/append", permission.BackupRestore, s.handleAppendTenantImport)
+	s.routeIf(backupOn, http.MethodPost, "/v1/backups/tenant-import/commit", permission.BackupRestore, s.handleCommitTenantImport)
+	s.routeIf(backupOn, http.MethodPost, "/v1/backups/tenant-import/abort", permission.BackupRestore, s.handleAbortTenantImport)
 
 	// Backup path-param routes (the handler nil-checks the backup service).
 	s.route(http.MethodGet, "/v1/backups/{id}", permission.BackupRead, s.handleBackupByID)

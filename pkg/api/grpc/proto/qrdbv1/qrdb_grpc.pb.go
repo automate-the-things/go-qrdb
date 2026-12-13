@@ -291,6 +291,11 @@ const (
 	QRDBService_BackupVerify_FullMethodName                       = "/qrdb.v1.QRDBService/BackupVerify"
 	QRDBService_BackupExportTenant_FullMethodName                 = "/qrdb.v1.QRDBService/BackupExportTenant"
 	QRDBService_BackupImportTenant_FullMethodName                 = "/qrdb.v1.QRDBService/BackupImportTenant"
+	QRDBService_BackupExportTenantRead_FullMethodName             = "/qrdb.v1.QRDBService/BackupExportTenantRead"
+	QRDBService_BackupImportTenantBegin_FullMethodName            = "/qrdb.v1.QRDBService/BackupImportTenantBegin"
+	QRDBService_BackupImportTenantAppend_FullMethodName           = "/qrdb.v1.QRDBService/BackupImportTenantAppend"
+	QRDBService_BackupImportTenantCommit_FullMethodName           = "/qrdb.v1.QRDBService/BackupImportTenantCommit"
+	QRDBService_BackupImportTenantAbort_FullMethodName            = "/qrdb.v1.QRDBService/BackupImportTenantAbort"
 	QRDBService_RebalanceGetShardStats_FullMethodName             = "/qrdb.v1.QRDBService/RebalanceGetShardStats"
 	QRDBService_RebalanceCreatePlan_FullMethodName                = "/qrdb.v1.QRDBService/RebalanceCreatePlan"
 	QRDBService_RebalanceExecute_FullMethodName                   = "/qrdb.v1.QRDBService/RebalanceExecute"
@@ -1030,6 +1035,20 @@ type QRDBServiceClient interface {
 	// isolation rung and restores its databases. The bundle's signer must
 	// be in the deployment's trust set; a refused bundle leaves nothing.
 	BackupImportTenant(ctx context.Context, in *BackupImportTenantRequest, opts ...grpc.CallOption) (*BackupImportTenantResponse, error)
+	// BackupExportTenantRead reads the next piece of an export transfer
+	// BackupExportTenant opened for a bundle larger than one chunk. The
+	// read that reaches the end releases the transfer.
+	BackupExportTenantRead(ctx context.Context, in *BackupExportTenantReadRequest, opts ...grpc.CallOption) (*BackupExportTenantReadResponse, error)
+	// BackupImportTenantBegin opens an import transfer for a bundle sent
+	// in pieces. The request is BackupImportTenant's with no bundle.
+	BackupImportTenantBegin(ctx context.Context, in *BackupImportTenantRequest, opts ...grpc.CallOption) (*BackupImportTenantBeginResponse, error)
+	// BackupImportTenantAppend stages the next piece of an import transfer.
+	BackupImportTenantAppend(ctx context.Context, in *BackupImportTenantAppendRequest, opts ...grpc.CallOption) (*BackupImportTenantAppendResponse, error)
+	// BackupImportTenantCommit verifies the whole staged bundle and
+	// creates its tenant, as BackupImportTenant does.
+	BackupImportTenantCommit(ctx context.Context, in *BackupImportTenantCommitRequest, opts ...grpc.CallOption) (*BackupImportTenantResponse, error)
+	// BackupImportTenantAbort releases a transfer without importing.
+	BackupImportTenantAbort(ctx context.Context, in *BackupImportTenantAbortRequest, opts ...grpc.CallOption) (*BackupImportTenantAbortResponse, error)
 	// RebalanceGetShardStats returns statistics for a single shard including
 	// key count, byte count, leader, and replica count.
 	RebalanceGetShardStats(ctx context.Context, in *RebalanceShardStatsRequest, opts ...grpc.CallOption) (*ShardStats, error)
@@ -3682,6 +3701,56 @@ func (c *qRDBServiceClient) BackupImportTenant(ctx context.Context, in *BackupIm
 	return out, nil
 }
 
+func (c *qRDBServiceClient) BackupExportTenantRead(ctx context.Context, in *BackupExportTenantReadRequest, opts ...grpc.CallOption) (*BackupExportTenantReadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BackupExportTenantReadResponse)
+	err := c.cc.Invoke(ctx, QRDBService_BackupExportTenantRead_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) BackupImportTenantBegin(ctx context.Context, in *BackupImportTenantRequest, opts ...grpc.CallOption) (*BackupImportTenantBeginResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BackupImportTenantBeginResponse)
+	err := c.cc.Invoke(ctx, QRDBService_BackupImportTenantBegin_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) BackupImportTenantAppend(ctx context.Context, in *BackupImportTenantAppendRequest, opts ...grpc.CallOption) (*BackupImportTenantAppendResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BackupImportTenantAppendResponse)
+	err := c.cc.Invoke(ctx, QRDBService_BackupImportTenantAppend_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) BackupImportTenantCommit(ctx context.Context, in *BackupImportTenantCommitRequest, opts ...grpc.CallOption) (*BackupImportTenantResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BackupImportTenantResponse)
+	err := c.cc.Invoke(ctx, QRDBService_BackupImportTenantCommit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) BackupImportTenantAbort(ctx context.Context, in *BackupImportTenantAbortRequest, opts ...grpc.CallOption) (*BackupImportTenantAbortResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BackupImportTenantAbortResponse)
+	err := c.cc.Invoke(ctx, QRDBService_BackupImportTenantAbort_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *qRDBServiceClient) RebalanceGetShardStats(ctx context.Context, in *RebalanceShardStatsRequest, opts ...grpc.CallOption) (*ShardStats, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ShardStats)
@@ -4644,6 +4713,20 @@ type QRDBServiceServer interface {
 	// isolation rung and restores its databases. The bundle's signer must
 	// be in the deployment's trust set; a refused bundle leaves nothing.
 	BackupImportTenant(context.Context, *BackupImportTenantRequest) (*BackupImportTenantResponse, error)
+	// BackupExportTenantRead reads the next piece of an export transfer
+	// BackupExportTenant opened for a bundle larger than one chunk. The
+	// read that reaches the end releases the transfer.
+	BackupExportTenantRead(context.Context, *BackupExportTenantReadRequest) (*BackupExportTenantReadResponse, error)
+	// BackupImportTenantBegin opens an import transfer for a bundle sent
+	// in pieces. The request is BackupImportTenant's with no bundle.
+	BackupImportTenantBegin(context.Context, *BackupImportTenantRequest) (*BackupImportTenantBeginResponse, error)
+	// BackupImportTenantAppend stages the next piece of an import transfer.
+	BackupImportTenantAppend(context.Context, *BackupImportTenantAppendRequest) (*BackupImportTenantAppendResponse, error)
+	// BackupImportTenantCommit verifies the whole staged bundle and
+	// creates its tenant, as BackupImportTenant does.
+	BackupImportTenantCommit(context.Context, *BackupImportTenantCommitRequest) (*BackupImportTenantResponse, error)
+	// BackupImportTenantAbort releases a transfer without importing.
+	BackupImportTenantAbort(context.Context, *BackupImportTenantAbortRequest) (*BackupImportTenantAbortResponse, error)
 	// RebalanceGetShardStats returns statistics for a single shard including
 	// key count, byte count, leader, and replica count.
 	RebalanceGetShardStats(context.Context, *RebalanceShardStatsRequest) (*ShardStats, error)
@@ -5487,6 +5570,21 @@ func (UnimplementedQRDBServiceServer) BackupExportTenant(context.Context, *Backu
 }
 func (UnimplementedQRDBServiceServer) BackupImportTenant(context.Context, *BackupImportTenantRequest) (*BackupImportTenantResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BackupImportTenant not implemented")
+}
+func (UnimplementedQRDBServiceServer) BackupExportTenantRead(context.Context, *BackupExportTenantReadRequest) (*BackupExportTenantReadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BackupExportTenantRead not implemented")
+}
+func (UnimplementedQRDBServiceServer) BackupImportTenantBegin(context.Context, *BackupImportTenantRequest) (*BackupImportTenantBeginResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BackupImportTenantBegin not implemented")
+}
+func (UnimplementedQRDBServiceServer) BackupImportTenantAppend(context.Context, *BackupImportTenantAppendRequest) (*BackupImportTenantAppendResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BackupImportTenantAppend not implemented")
+}
+func (UnimplementedQRDBServiceServer) BackupImportTenantCommit(context.Context, *BackupImportTenantCommitRequest) (*BackupImportTenantResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BackupImportTenantCommit not implemented")
+}
+func (UnimplementedQRDBServiceServer) BackupImportTenantAbort(context.Context, *BackupImportTenantAbortRequest) (*BackupImportTenantAbortResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method BackupImportTenantAbort not implemented")
 }
 func (UnimplementedQRDBServiceServer) RebalanceGetShardStats(context.Context, *RebalanceShardStatsRequest) (*ShardStats, error) {
 	return nil, status.Error(codes.Unimplemented, "method RebalanceGetShardStats not implemented")
@@ -10203,6 +10301,96 @@ func _QRDBService_BackupImportTenant_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _QRDBService_BackupExportTenantRead_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BackupExportTenantReadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BackupExportTenantRead(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BackupExportTenantRead_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BackupExportTenantRead(ctx, req.(*BackupExportTenantReadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_BackupImportTenantBegin_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BackupImportTenantRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BackupImportTenantBegin(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BackupImportTenantBegin_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BackupImportTenantBegin(ctx, req.(*BackupImportTenantRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_BackupImportTenantAppend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BackupImportTenantAppendRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BackupImportTenantAppend(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BackupImportTenantAppend_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BackupImportTenantAppend(ctx, req.(*BackupImportTenantAppendRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_BackupImportTenantCommit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BackupImportTenantCommitRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BackupImportTenantCommit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BackupImportTenantCommit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BackupImportTenantCommit(ctx, req.(*BackupImportTenantCommitRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_BackupImportTenantAbort_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BackupImportTenantAbortRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).BackupImportTenantAbort(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_BackupImportTenantAbort_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).BackupImportTenantAbort(ctx, req.(*BackupImportTenantAbortRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _QRDBService_RebalanceGetShardStats_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RebalanceShardStatsRequest)
 	if err := dec(in); err != nil {
@@ -11683,6 +11871,26 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BackupImportTenant",
 			Handler:    _QRDBService_BackupImportTenant_Handler,
+		},
+		{
+			MethodName: "BackupExportTenantRead",
+			Handler:    _QRDBService_BackupExportTenantRead_Handler,
+		},
+		{
+			MethodName: "BackupImportTenantBegin",
+			Handler:    _QRDBService_BackupImportTenantBegin_Handler,
+		},
+		{
+			MethodName: "BackupImportTenantAppend",
+			Handler:    _QRDBService_BackupImportTenantAppend_Handler,
+		},
+		{
+			MethodName: "BackupImportTenantCommit",
+			Handler:    _QRDBService_BackupImportTenantCommit_Handler,
+		},
+		{
+			MethodName: "BackupImportTenantAbort",
+			Handler:    _QRDBService_BackupImportTenantAbort_Handler,
 		},
 		{
 			MethodName: "RebalanceGetShardStats",
