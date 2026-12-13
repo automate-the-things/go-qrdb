@@ -467,7 +467,8 @@ func (m *Manager) CreateWithCredentials(ctx context.Context, cfg DatabaseConfig,
 // so a restart's Provision reaches Open and keeps the same namespace owner,
 // and a successor of the same tenant and name never shares a dropped one's
 // owner (releaseDatabaseNamespace). Another node that provisions the same
-// namespace is refused with the namespace owner error.
+// namespace is refused with the namespace owner error. On a clustered node
+// (SetLocalNode) one is refused with *SingleWriterBackendError instead.
 func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database, error) {
 	// A provisioned database is created on every node independently, so a
 	// raft one would need a shard ID every node agrees on without a claim,
@@ -581,7 +582,15 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if cfg.Backend == BackendObjstore && cfg.Objstore == nil && m.objstore == nil {
 		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
 	}
-	if err := m.singleWriterRefusal(cfg.Name, cfg.Backend, m.ownerFor(cfg)); err != nil {
+	// A provisioned database is listed in every node's configuration, so on
+	// a clustered node a single-writer (objstore) one is refused as having
+	// no owner, although the first node to provision it would record itself:
+	// every node would otherwise try to open one provider namespace.
+	singleWriterOwner := m.ownerFor(cfg)
+	if shared {
+		singleWriterOwner = ""
+	}
+	if err := m.singleWriterRefusal(cfg.Name, cfg.Backend, singleWriterOwner); err != nil {
 		return nil, err
 	}
 	// Shard IDs are issued by the cluster. A caller naming one could put a
