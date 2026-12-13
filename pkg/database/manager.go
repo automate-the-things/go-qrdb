@@ -2054,10 +2054,11 @@ func (m *Manager) Close() error {
 func (m *Manager) CloseTenant(tenantID string) error {
 	var firstErr error
 	m.databases.Range(func(key, value any) bool {
-		if key.(dbKey).tenant != tenantID { //nolint:errcheck // type assertion on a key this container only ever holds
+		k, _ := key.(dbKey)
+		db, _ := value.(*Database)
+		if k.tenant != tenantID || db == nil {
 			return true
 		}
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
 		// A database the factory materializes in a memory store of its
 		// own holds its contents nowhere else: closing it would lose them.
 		// It stays open across the barrier change; its seal gate resolves
@@ -2839,8 +2840,11 @@ func (m *Manager) ownedByAnother(ctx context.Context, self dbKey, dir string) bo
 		if other == self {
 			return true
 		}
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
-		for _, r := range []string{m.dbDir(other.tenant, other.name), db.DataDir()} {
+		dirs := []string{m.dbDir(other.tenant, other.name)}
+		if db, _ := value.(*Database); db != nil {
+			dirs = append(dirs, db.DataDir())
+		}
+		for _, r := range dirs {
 			if otherRoot, rerr := resolveDataDir(r); rerr == nil && pathContains(resolved, otherRoot) {
 				owned = true
 				return false

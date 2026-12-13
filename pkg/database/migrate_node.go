@@ -371,17 +371,24 @@ func swapDir(dir string) error {
 // can never serve a target whose files or directory entries were still only
 // in the page cache (plan 923, M4). A missing dir syncs nothing.
 func SyncStoreTree(dir string) error {
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+	// The walk and every open go through an os.Root at dir, so no entry
+	// under it (a symlink included) can reach a file outside the store.
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, werr error) error {
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, werr error) error {
 		switch {
 		case werr != nil:
 			return werr
 		case d.IsDir():
-			return fsync.Dir(path)
+			return fsync.Dir(filepath.Join(dir, filepath.FromSlash(rel)))
 		case d.Type().IsRegular():
-			return syncFile(path)
+			return syncFile(root, rel)
 		}
 		return nil
 	})
@@ -391,9 +398,9 @@ func SyncStoreTree(dir string) error {
 	return fsync.Dir(filepath.Dir(dir))
 }
 
-// syncFile fsyncs the regular file at path.
-func syncFile(path string) error {
-	f, err := os.Open(path) // #nosec G304 -- a file under a store directory the migration owns
+// syncFile fsyncs the regular file at rel under root.
+func syncFile(root *os.Root, rel string) error {
+	f, err := root.Open(filepath.FromSlash(rel))
 	if err != nil {
 		return err
 	}
