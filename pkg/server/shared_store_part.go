@@ -115,25 +115,7 @@ func (p sharedStorePart) RevertImport(context.Context) error {
 	if p.written == nil || len(*p.written) == 0 {
 		return nil
 	}
-	batch := p.store.Batch()
-	defer func() { _ = batch.Close() }()
-	// Newest first: a record two imports staged ends at the value it held
-	// before the first.
-	for i := len(*p.written) - 1; i >= 0; i-- {
-		key, prior, held, err := parseUndoEntry((*p.written)[i])
-		if err == nil {
-			if held {
-				err = batch.Set(key, prior)
-			} else {
-				err = batch.Delete(key)
-			}
-		}
-		if err != nil {
-			_ = batch.Rollback()
-			return err
-		}
-	}
-	if err := batch.Commit(); err != nil {
+	if err := p.revertEntries(*p.written); err != nil {
 		return err
 	}
 	*p.written = nil
@@ -141,6 +123,62 @@ func (p sharedStorePart) RevertImport(context.Context) error {
 		return p.watermark.Reload()
 	}
 	return nil
+}
+
+
+// revertEntries takes back the writes the undo entries record, newest
+// first, so a record two imports staged ends at the value it held before
+// the first. A key is put back only while it still holds what the import
+// wrote: once a writer the released fence let through has changed it (a
+// lease granted from the restored sequence, a record of the tenant's), the
+// change is that writer's and stays, so a rollback never undoes it.
+func (p sharedStorePart) revertEntries(entries [][]byte) error {
+	batch := p.store.Batch()
+	defer func() { _ = batch.Close() }()
+	type pending struct {
+		value []byte
+		held  bool
+	}
+	// The batch does not show through to reads, so the values it already
+	// puts back are what the older entries compare against.
+	view := make(map[string]pending)
+	current := func(key []byte) ([]byte, bool, error) {
+		if v, ok := view[string(key)]; ok {
+			return v.value, v.held, nil
+		}
+		held, err := p.store.Exists(key)
+		if err != nil || !held {
+			return nil, false, err
+		}
+		v, err := p.store.Get(key)
+		return v, true, err
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		u, err := parseUndoEntry(entries[i])
+		if err != nil {
+			_ = batch.Rollback()
+			return err
+		}
+		now, held, err := current(u.key)
+		if err != nil {
+			_ = batch.Rollback()
+			return err
+		}
+		if held != u.importedHeld || (held && !bytes.Equal(now, u.imported)) {
+			continue
+		}
+		if u.held {
+			err = batch.Set(u.key, u.prior)
+		} else {
+			err = batch.Delete(u.key)
+		}
+		if err != nil {
+			_ = batch.Rollback()
+			return err
+		}
+		view[string(u.key)] = pending{value: u.prior, held: u.held}
+	}
+	return batch.Commit()
 }
 
 var errSharedStoreRecord = errors.New("shared store part: truncated record")
@@ -377,7 +415,7 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 			_ = batch.Rollback()
 			return err
 		}
-		written = append(written, undoEntry(stored, nil, false))
+		written = append(written, undoEntry(stored, nil, false, val, true))
 	}
 	// The prior values are read before the commit: the store still holds
 	// them, the batch does not show through.
@@ -393,7 +431,8 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 			_ = batch.Rollback()
 			return err
 		}
-		written = append(written, undoEntry(key, prior, held))
+		imported, importedHeld := staged.staged(key)
+		written = append(written, undoEntry(key, prior, held, imported, importedHeld))
 	}
 	if p.watermark != nil && p.watermark.Stage != nil {
 		if err := p.watermark.Stage(p.store, batch, highest); err != nil {
@@ -408,7 +447,29 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 		*p.written = append(*p.written, written...)
 	}
 	if p.watermark != nil && p.watermark.Reload != nil {
-		return p.watermark.Reload()
+		if err := p.watermark.Reload(); err != nil {
+			// The caller arms RevertImport only once the import returns,
+			// so a commit the engine cannot take up is taken back here:
+			// the failed import leaves none of its records behind, and the
+			// next restore does not find the tenant's target occupied.
+			return errors.Join(err, p.undoCommitted(written))
+		}
+	}
+	return nil
+}
+
+// undoCommitted takes one committed WriteKeys back out and drops its undo
+// entries from the import's record, then lets the engine take up the
+// store as it is again.
+func (p sharedStorePart) undoCommitted(written [][]byte) error {
+	if err := p.revertEntries(written); err != nil {
+		return fmt.Errorf("shared store part of tenant %s: revert the committed import: %w", p.tenantID, err)
+	}
+	if p.written != nil {
+		*p.written = (*p.written)[:len(*p.written)-len(written)]
+	}
+	if err := p.watermark.Reload(); err != nil {
+		return fmt.Errorf("shared store part of tenant %s: reload after the revert: %w", p.tenantID, err)
 	}
 	return nil
 }
@@ -420,22 +481,42 @@ type stagedRecords struct {
 	storage.Batch
 	seen map[string]bool
 	keys [][]byte
+	// last holds what the batch leaves each noted key at: its value, or
+	// nil with gone set for a delete.
+	last map[string]stagedValue
 }
 
-func (s *stagedRecords) note(key []byte) {
+
+type stagedValue struct {
+	value []byte
+	gone  bool
+}
+
+// staged reports what the batch leaves key at: its value and true, or
+// nil and false when the batch deletes it.
+func (s *stagedRecords) staged(key []byte) ([]byte, bool) {
+	v := s.last[string(key)]
+	return v.value, !v.gone
+}
+
+func (s *stagedRecords) note(key []byte, v stagedValue) {
 	if !s.seen[string(key)] {
 		s.seen[string(key)] = true
 		s.keys = append(s.keys, append([]byte(nil), key...))
 	}
+	if s.last == nil {
+		s.last = make(map[string]stagedValue)
+	}
+	s.last[string(key)] = v
 }
 
 func (s *stagedRecords) Set(key, value []byte) error {
-	s.note(key)
+	s.note(key, stagedValue{value: append([]byte(nil), value...)})
 	return s.Batch.Set(key, value)
 }
 
 func (s *stagedRecords) Delete(key []byte) error {
-	s.note(key)
+	s.note(key, stagedValue{gone: true})
 	return s.Batch.Delete(key)
 }
 
@@ -445,30 +526,51 @@ func (s *stagedRecords) DeleteRange(start, end []byte) error {
 }
 
 // undoEntry encodes how RevertImport takes back one imported record: a
-// held prior value is set back, a key that held none is deleted.
-func undoEntry(key, prior []byte, held bool) []byte {
+// held prior value is set back, a key that held none is deleted. It also
+// records what the import left the key at (imported, or deleted when
+// importedHeld is false), so the revert leaves a key a later writer has
+// changed alone.
+func undoEntry(key, prior []byte, held bool, imported []byte, importedHeld bool) []byte {
 	var buf bytes.Buffer
+	var flags byte
 	if held {
-		buf.WriteByte(1)
-	} else {
-		buf.WriteByte(0)
+		flags |= 1
 	}
+	if importedHeld {
+		flags |= 2
+	}
+	buf.WriteByte(flags)
 	putUvarintBytes(&buf, key)
-	if held {
-		buf.Write(prior)
-	}
+	putUvarintBytes(&buf, prior)
+	putUvarintBytes(&buf, imported)
 	return buf.Bytes()
 }
 
-func parseUndoEntry(entry []byte) (key, prior []byte, held bool, err error) {
-	if len(entry) == 0 || entry[0] > 1 {
-		return nil, nil, false, fmt.Errorf("shared store part: malformed undo entry")
+func parseUndoEntry(entry []byte) (undoRecord, error) {
+	malformed := fmt.Errorf("shared store part: malformed undo entry")
+	if len(entry) == 0 || entry[0] > 3 {
+		return undoRecord{}, malformed
 	}
-	key, rest, err := takeUvarintBytes(entry[1:])
-	if err != nil {
-		return nil, nil, false, err
+	u := undoRecord{held: entry[0]&1 != 0, importedHeld: entry[0]&2 != 0}
+	rest := entry[1:]
+	var err error
+	for _, field := range []*[]byte{&u.key, &u.prior, &u.imported} {
+		if *field, rest, err = takeUvarintBytes(rest); err != nil {
+			return undoRecord{}, err
+		}
 	}
-	return key, rest, entry[0] == 1, nil
+	if len(rest) != 0 {
+		return undoRecord{}, malformed
+	}
+	return u, nil
+}
+
+// undoRecord is one parsed undo entry: the key, what it held before the
+// import (prior, when held), and what the import left it at (imported,
+// when importedHeld).
+type undoRecord struct {
+	key, prior, imported []byte
+	held, importedHeld   bool
 }
 
 // FloorPrefix implements service.StandaloneShardFloors.
