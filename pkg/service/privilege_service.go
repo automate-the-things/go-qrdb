@@ -112,11 +112,10 @@ func (s *PrivilegeService) Grant(ctx context.Context, req *GrantPrivilegesReques
 	if req == nil {
 		return &PrivilegeNoGrantsError{}
 	}
-	grantees, err := validatePrivilegeMutation(req.Database, req.Grantee, req.AlsoGrantees, req.Grants)
-	if err != nil {
+	if err := validatePrivilegeGrants(req.Database, req.Grantee, req.Grants); err != nil {
 		return err
 	}
-	return s.mutate(ctx, req.Database, grantees, req.AtGeneration, func(set *PrivilegeSet) {
+	return s.mutate(ctx, req.Database, req.Grantee, req.AtGeneration, func(set *PrivilegeSet) {
 		for _, g := range req.Grants {
 			set.grant(g)
 		}
@@ -129,11 +128,10 @@ func (s *PrivilegeService) Revoke(ctx context.Context, req *RevokePrivilegesRequ
 	if req == nil {
 		return &PrivilegeNoGrantsError{}
 	}
-	grantees, err := validatePrivilegeMutation(req.Database, req.Grantee, req.AlsoGrantees, req.Revokes)
-	if err != nil {
+	if err := validatePrivilegeGrants(req.Database, req.Grantee, req.Revokes); err != nil {
 		return err
 	}
-	return s.mutate(ctx, req.Database, grantees, req.AtGeneration, func(set *PrivilegeSet) {
+	return s.mutate(ctx, req.Database, req.Grantee, req.AtGeneration, func(set *PrivilegeSet) {
 		for _, g := range req.Revokes {
 			set.revoke(g)
 		}
@@ -236,9 +234,9 @@ func (s *PrivilegeService) Resolve(ctx context.Context, req *ResolvePrivilegesRe
 	return res, nil
 }
 
-// mutate applies apply to each grantee's record and commits them together
-// with one advance of the database's catalog generation and of each
-// grantee's epoch, as a single compare-and-swap over every key involved.
+// mutate applies apply to a grantee's record and commits it together with an
+// advance of both the database's catalog generation and the grantee's epoch,
+// as a single compare-and-swap over all three keys.
 //
 // apply is invoked fresh on every attempt against a freshly read record, so
 // a retry after a lost race composes with the winner's change rather than
@@ -250,7 +248,7 @@ func (s *PrivilegeService) Resolve(ctx context.Context, req *ResolvePrivilegesRe
 // compare-and-swap pins that generation's revision, so a retry after another
 // mutation moved the catalog stops with *PrivilegeGenerationMovedError
 // instead of committing on an authorization the catalog no longer supports.
-func (s *PrivilegeService) mutate(ctx context.Context, database string, grantees []string, at *uint64, apply func(*PrivilegeSet)) error {
+func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string, at *uint64, apply func(*PrivilegeSet)) error {
 	latchKey := privilegeLatchKey(database)
 
 	err := doWithCatalogRetry(ctx, func(ctx context.Context) error {
@@ -267,21 +265,19 @@ func (s *PrivilegeService) mutate(ctx context.Context, database string, grantees
 		ops := []Op{
 			{Type: OpPut, Key: []byte(latchKey), Value: encodeSequenceCounter(generation + 1)},
 		}
-		for _, grantee := range grantees {
-			gc, gops, err := s.granteeMutation(ctx, database, grantee, apply)
-			if err != nil {
-				return err
-			}
-			compares = append(compares, gc...)
-			ops = append(ops, gops...)
+		gc, gops, err := s.granteeMutation(ctx, database, grantee, apply)
+		if err != nil {
+			return err
 		}
+		compares = append(compares, gc...)
+		ops = append(ops, gops...)
 
 		resp, terr := s.txn.Execute(ctx, compares, ops, nil)
 		if terr != nil {
 			return terr
 		}
 		if !resp.Succeeded {
-			return &TransactionConflictError{Key: privilegeGranteeKey(database, grantees[0])}
+			return &TransactionConflictError{Key: privilegeGranteeKey(database, grantee)}
 		}
 		return nil
 	})
@@ -291,7 +287,7 @@ func (s *PrivilegeService) mutate(ctx context.Context, database string, grantees
 
 	var conflict *TransactionConflictError
 	if errors.As(err, &conflict) {
-		return &PrivilegeConflictError{Database: database, Grantee: strings.Join(grantees, ", "), Err: conflict}
+		return &PrivilegeConflictError{Database: database, Grantee: grantee, Err: conflict}
 	}
 	return err
 }
@@ -459,24 +455,4 @@ func validatePrivilegeGrants(database, grantee string, grants []PrivilegeGrant) 
 		}
 	}
 	return nil
-}
-
-// validatePrivilegeMutation validates a mutation addressed to grantee and
-// also, and returns every grantee it applies to, each once, in order.
-func validatePrivilegeMutation(database, grantee string, also []string, grants []PrivilegeGrant) ([]string, error) {
-	if err := validatePrivilegeGrants(database, grantee, grants); err != nil {
-		return nil, err
-	}
-	grantees := []string{grantee}
-	seen := map[string]bool{grantee: true}
-	for _, g := range also {
-		if err := validatePrivilegeRef(database, g); err != nil {
-			return nil, err
-		}
-		if !seen[g] {
-			seen[g] = true
-			grantees = append(grantees, g)
-		}
-	}
-	return grantees, nil
 }

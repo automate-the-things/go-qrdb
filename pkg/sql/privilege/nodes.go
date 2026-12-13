@@ -60,9 +60,9 @@ const (
 	mutationRevoke
 )
 
-// mutationApplier applies a mutation to every grantee in one commit, pinned to
-// the catalog generation it was authorized at (nil: unpinned).
-type mutationApplier func(ctx context.Context, svc service.PrivilegeServicer, database string, grantees []string, grants []service.PrivilegeGrant, at *uint64) error
+// mutationApplier applies one grantee's worth of a mutation, pinned to the
+// catalog generation it was authorized at (nil: unpinned).
+type mutationApplier func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant, at *uint64) error
 
 // maxReauthorizations bounds how many times a statement's mutation is
 // re-authorized after another mutation moved the catalog under it.
@@ -95,11 +95,11 @@ func mutationGateOf(ctx context.Context) MutationGate {
 // performs it. Both calls take the same shape, which is why one node type
 // serves GRANT and REVOKE.
 var mutationAppliers = map[mutationKind]mutationApplier{
-	mutationGrant: func(ctx context.Context, svc service.PrivilegeServicer, database string, grantees []string, grants []service.PrivilegeGrant, at *uint64) error {
-		return svc.Grant(ctx, &service.GrantPrivilegesRequest{Database: database, Grantee: grantees[0], AlsoGrantees: grantees[1:], Grants: grants, AtGeneration: at})
+	mutationGrant: func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant, at *uint64) error {
+		return svc.Grant(ctx, &service.GrantPrivilegesRequest{Database: database, Grantee: grantee, Grants: grants, AtGeneration: at})
 	},
-	mutationRevoke: func(ctx context.Context, svc service.PrivilegeServicer, database string, grantees []string, grants []service.PrivilegeGrant, at *uint64) error {
-		return svc.Revoke(ctx, &service.RevokePrivilegesRequest{Database: database, Grantee: grantees[0], AlsoGrantees: grantees[1:], Revokes: grants, AtGeneration: at})
+	mutationRevoke: func(ctx context.Context, svc service.PrivilegeServicer, database, grantee string, grants []service.PrivilegeGrant, at *uint64) error {
+		return svc.Revoke(ctx, &service.RevokePrivilegesRequest{Database: database, Grantee: grantee, Revokes: grants, AtGeneration: at})
 	},
 }
 
@@ -185,10 +185,10 @@ func (s *privilegeSpec) databaseLabel() string {
 // grantee named, then returns the OK result MySQL returns for GRANT and
 // REVOKE.
 //
-// Every grantee is authorized against one catalog generation and committed
-// in one compare-and-swap, so a statement naming several accounts changes
-// all of them or none. A first grant that arms the database cannot revoke
-// the caller's own authority to finish the statement partway through.
+// Grantees are applied one at a time rather than atomically as a group,
+// which is MySQL's behaviour too: a multi-grantee GRANT that fails partway
+// leaves the grantees already processed changed. Each individual grantee's
+// record, latch, and epoch still move as one compare-and-swap.
 func (n *mutationNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, error) {
 	svc, database, err := resolvePrivilegeService(ctx, n.registry, n.spec.database, mutationNames[n.kind])
 	if err != nil {
@@ -205,29 +205,52 @@ func (n *mutationNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, err
 	return sqle.RowsToRowIter(sqle.NewRow(types.NewOkResult(0))), nil
 }
 
-// applyAuthorized applies the mutation to every grantee at the catalog
-// generation its authorization was decided at. When another mutation moves
-// the catalog between the check and the commit -- two callers racing to make
-// the first grant of an unarmed database, say -- the commit is refused and
-// the caller is authorized again against the catalog that won, so no grant
-// lands on an authorization the catalog no longer gives.
+// applyAuthorized applies the mutation to each grantee in turn, each commit
+// pinned to the catalog generation the statement's authorization holds at.
+//
+// The statement is authorized once, before its first grantee. Its own commits
+// advance the catalog exactly one generation each, so once one commits the
+// next grantee is pinned to the generation that commit produced: the
+// authorization still holds there, and a first grant that arms the database
+// does not refuse the caller the rest of its own statement. When anything
+// else moves the catalog between the check and a commit -- two callers racing
+// to make the first grant of an unarmed database, say -- that commit is
+// refused and the caller is authorized again against the catalog that won, so
+// no grant lands on an authorization the catalog no longer gives.
 func (n *mutationNode) applyAuthorized(ctx *sqle.Context, svc service.PrivilegeServicer, database string) error {
 	apply := mutationAppliers[n.kind]
-	for attempt := 1; ; attempt++ {
-		generation, pinned, err := n.authorizeTarget(ctx, database)
+	var at *uint64
+	authorized := false
+	reauthorizations := 0
+	for i := 0; i < len(n.spec.grantees); {
+		if !authorized {
+			generation, pinned, err := n.authorizeTarget(ctx, database)
+			if err != nil {
+				return err
+			}
+			at = nil
+			if pinned {
+				at = &generation
+			}
+			authorized = true
+		}
+		err := apply(ctx, svc, database, n.spec.grantees[i], n.spec.grants, at)
+		var moved *service.PrivilegeGenerationMovedError
+		if errors.As(err, &moved) && reauthorizations < maxReauthorizations {
+			reauthorizations++
+			authorized = false
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		var at *uint64
-		if pinned {
-			at = &generation
+		if at != nil {
+			next := *at + 1
+			at = &next
 		}
-		err = apply(ctx, svc, database, n.spec.grantees, n.spec.grants, at)
-		var moved *service.PrivilegeGenerationMovedError
-		if !errors.As(err, &moved) || attempt == maxReauthorizations {
-			return err
-		}
+		i++
 	}
+	return nil
 }
 
 // authorizeTarget requires GRANT OPTION at the database tier of the database

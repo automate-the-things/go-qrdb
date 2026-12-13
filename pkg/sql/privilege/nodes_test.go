@@ -137,6 +137,39 @@ func TestMutationNode_AppliesToEveryGrantee(t *testing.T) {
 	}
 }
 
+// An account literally named alice@% is a different account from alice, so a
+// GRANT naming one must never reach the other: the grant goes from statement
+// conversion through the catalog, and each account's own session resolves only
+// its own grant.
+func TestMutationNode_AccountNamedWithTheHostSuffixStaysDistinct(t *testing.T) {
+	spec, err := grantSpec(&plan.Grant{
+		PrivilegeLevel: plan.PrivilegeLevel{Database: testDatabase, TableRoutine: "orders"},
+		Privileges:     []plan.Privilege{{Type: plan.PrivilegeType_Select}},
+		Users:          []plan.UserName{{Name: "alice@%", Host: anyHost, AnyHost: true}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"alice@%@%"}, spec.grantees)
+
+	h := sqltest.NewHarness()
+	node := &mutationNode{registry: h.Registry, kind: mutationGrant, spec: spec}
+	require.Len(t, rows(t, nodeContext(tenantid.System, "operator", testDatabase), node), 1)
+
+	granted, err := h.PrivSvc.Privileges(context.Background(), testDatabase, canonicalGrantee("alice@%"))
+	require.NoError(t, err)
+	assert.Equal(t, service.PrivilegeSelect, granted.Table("orders"))
+
+	other, err := h.PrivSvc.Privileges(context.Background(), testDatabase, canonicalGrantee("alice"))
+	require.NoError(t, err)
+	assert.True(t, other.IsEmpty(), "the grant to alice@% must not reach alice")
+
+	session := func(userID uint64, name string) sqle.Session {
+		return &fakeSession{BaseSession: sqle.NewBaseSession(), tenantID: "acme", identity: resolvedIdentity("acme", userID, name)}
+	}
+	assert.Equal(t, "alice@%@%", principalOf(session(2, "alice@%")).grantee,
+		"the session of the account named alice@% resolves to the grantee its grant was stored under")
+	assert.Equal(t, "alice@%", principalOf(session(1, "alice")).grantee)
+}
+
 func TestMutationNode_AuthorizesTheTargetDatabase(t *testing.T) {
 	h := sqltest.NewHarness()
 	bg := context.Background()
@@ -512,7 +545,7 @@ func TestMutationNode_GateRefusesEvenTheFirstGrant(t *testing.T) {
 // lands for all of them in one commit. Applied one account at a time, the
 // first write armed the catalog and the caller, holding no GRANT OPTION in
 // it, was refused for the second account with the first already changed.
-func TestMutationNode_FirstGrantToSeveralAccountsCommitsAsOne(t *testing.T) {
+func TestMutationNode_FirstGrantToSeveralAccountsReachesEveryAccount(t *testing.T) {
 	h := sqltest.NewHarness()
 	node := &mutationNode{
 		registry: h.Registry,
@@ -534,5 +567,8 @@ func TestMutationNode_FirstGrantToSeveralAccountsCommitsAsOne(t *testing.T) {
 		assert.NotZero(t, res.Set.Any()&service.PrivilegeSelect, "%s holds SELECT", grantee)
 		generation = res.Generation
 	}
-	assert.Equal(t, uint64(1), generation, "both accounts commit in one advance of the catalog")
+	// Each account commits on its own, as MySQL applies a multi-account
+	// GRANT; the first commit arms the database, and the second is pinned to
+	// the generation that commit produced rather than authorized afresh.
+	assert.Equal(t, uint64(2), generation, "one advance of the catalog per account")
 }
