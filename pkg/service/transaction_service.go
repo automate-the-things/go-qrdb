@@ -228,6 +228,10 @@ func txnResponse(r *protocol.TxnResult, successOps, failureOps []Op, revision in
 			Deleted:   answer.Deleted,
 			PrevKvs:   answer.PrevKvs,
 		}
+		if op.Type == OpDelete {
+			// A delete's count is the value bytes it removed.
+			responses[i].Count, responses[i].DeletedBytes = 0, answer.Count
+		}
 		if op.Type != OpTxn {
 			continue
 		}
@@ -400,7 +404,7 @@ func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error
 				if err := refuseInvertedRanges(op.Txn.Compares, op.Txn.Success, op.Txn.Failure); err != nil {
 					return err
 				}
-			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && bytes.Compare(op.RangeEnd, op.Key) <= 0:
+			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && !op.OpenEnd && bytes.Compare(op.RangeEnd, op.Key) <= 0:
 				return &EncodeRequestError{Err: &TransactionGetRangeEndError{Key: op.Key}}
 			}
 		}
@@ -448,6 +452,11 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	if len(op.Key) == 0 {
 		return nil, &InvalidKeyError{Field: "op"}
 	}
+	if op.OpenEnd && len(op.RangeEnd) == 0 {
+		// An open end is a range: every confinement check reads a range by
+		// its range end, so an open end without one is refused.
+		return nil, &InvalidKeyError{Field: "open-ended op range end"}
+	}
 	var (
 		encoded []byte
 		err     error
@@ -459,10 +468,52 @@ func encodeTxnOp(op Op, ext bool) ([]byte, error) {
 	default:
 		encoded, err = protocol.EncodeOp(protocolOp, op.Key, op.Value, op.RangeEnd, op.LeaseID)
 	}
-	if err != nil || !ext || !op.PrevKV {
+	if err != nil || !ext {
 		return encoded, err
 	}
-	return protocol.EncodeOpExt(encoded, protocol.OpFlagPrevKV), nil
+	var flags byte
+	if op.PrevKV {
+		flags |= protocol.OpFlagPrevKV
+	}
+	if ro, ok := readOptionsOf(op); ok {
+		// The options ride in the op's value, which a read and a delete
+		// otherwise leave empty.
+		flags |= protocol.OpFlagReadOptions
+		switch op.Type {
+		case OpGet, OpRange:
+			encoded, err = protocol.EncodeOp(protocolOp, op.Key, protocol.EncodeReadOptions(ro), op.RangeEnd, 0)
+		default:
+			encoded, err = protocol.EncodeOp(protocolOp, op.Key, protocol.EncodeReadOptions(ro), op.RangeEnd, op.LeaseID)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return protocol.EncodeOpExt(encoded, flags), nil
+}
+
+// readOptionsOf returns the protocol.ReadOptions a transaction op carries
+// (protocol.OpFlagReadOptions): a get or range's limit, keys-only,
+// count-only and open end, or a ranged delete's open end. ok is false when
+// it carries none, so the op is encoded as before the options existed.
+func readOptionsOf(op Op) (protocol.ReadOptions, bool) {
+	var ro protocol.ReadOptions
+	switch op.Type {
+	case OpGet, OpRange:
+		if op.Limit > 0 {
+			ro.Limit = op.Limit
+		}
+		ro.KeysOnly = op.KeysOnly
+		ro.CountOnly = op.CountOnly
+		ro.OpenEnd = op.OpenEnd
+	case OpDelete:
+		ro.OpenEnd = op.OpenEnd
+		ro.ExcludeSQLite = op.ExcludeSQLite && len(op.RangeEnd) > 0
+		if ro.ExcludeSQLite {
+			ro.SQLiteNamespace = string(op.SQLiteNamespace)
+		}
+	}
+	return ro, ro != protocol.ReadOptions{}
 }
 
 // encodeTxnParts encodes a transaction's compares and branches, in the
@@ -514,14 +565,25 @@ func (s *TransactionService) refuseInactiveExt(compares []Compare, successOps, f
 		// Refused before anything is proposed, as refuseInactiveReads is.
 		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxn, ShardID: s.shardID})
 	}
+	if shape.readOpts && !s.featureActive(featuregate.EtcdTxnReadOptions) {
+		// A replica built before the read options refuses the op flag its
+		// peers apply.
+		return markNotStored(&feature.NotActiveError{Feature: featuregate.EtcdTxnReadOptions, ShardID: s.shardID})
+	}
 	return nil
 }
 
 // etcdTxnActive reports whether the cluster activated the extended
 // transaction format. A host that does not gate features runs one binary.
 func (s *TransactionService) etcdTxnActive() bool {
+	return s.featureActive(featuregate.EtcdTxn)
+}
+
+// featureActive reports whether the cluster activated f. A host that does
+// not gate features runs one binary.
+func (s *TransactionService) featureActive(f feature.Feature) bool {
 	if gated, ok := s.host.(FeatureGatedHost); ok {
-		return gated.FeatureEnabled(s.shardID, featuregate.EtcdTxn)
+		return gated.FeatureEnabled(s.shardID, f)
 	}
 	return true
 }
@@ -543,6 +605,9 @@ type txnShape struct {
 	ext bool
 	// del: a delete.
 	del bool
+	// readOpts: an op carrying protocol.ReadOptions (readOptionsOf), which
+	// only the extended format carries, under featuregate.EtcdTxnReadOptions.
+	readOpts bool
 }
 
 func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
@@ -554,8 +619,12 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 	}
 	for _, ops := range opSets {
 		for _, op := range ops {
-			if op.PrevKV {
+			if op.PrevKV || (op.Counted && op.Type == OpDelete) {
 				shape.ext = true
+			}
+			if _, ok := readOptionsOf(op); ok {
+				shape.ext = true
+				shape.readOpts = true
 			}
 			switch op.Type {
 			case OpDelete:
@@ -568,6 +637,7 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 				if op.Txn != nil {
 					nested := shapeOf(op.Txn.Compares, op.Txn.Success, op.Txn.Failure)
 					shape.del = shape.del || nested.del
+					shape.readOpts = shape.readOpts || nested.readOpts
 				}
 			}
 		}

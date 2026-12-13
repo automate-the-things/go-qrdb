@@ -16,6 +16,7 @@ package engine
 
 import (
 	"bytes"
+	"container/heap"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 	"github.com/jeremyhahn/go-qrdb/pkg/statemachine"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
@@ -664,14 +667,18 @@ func (e *MVCCEngine) DeliverNotifications(notifications []Notification) {
 	if e.hub == nil || len(notifications) == 0 {
 		return
 	}
+	// The notifications of one revision are one write: the hub delivers
+	// them to each watcher as one response.
+	changes := make([]watch.Change, 0, len(notifications))
 	for _, n := range notifications {
 		switch n.EventType {
 		case service.EventPut:
-			e.hub.NotifyPut(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventPut, Key: n.Key, Kv: n.KV, PrevKv: n.PrevKV})
 		case service.EventDelete:
-			e.hub.NotifyDelete(n.Key, n.KV, n.PrevKV)
+			changes = append(changes, watch.Change{Type: watch.EventDelete, Key: n.Key, Kv: n.KV, PrevKv: n.PrevKV})
 		}
 	}
+	e.hub.NotifyChanges(changes)
 }
 
 // ---------------------------------------------------------------------------
@@ -2152,7 +2159,7 @@ func planTxn(s *mvcc.Store, batch storage.Batch, cur int64, txn *protocol.Decode
 			}
 			step.nested = nested
 		case protocol.OpMVCCDelete:
-			keys, err := txnDeleteKeys(s, batch, cur, op, overlay)
+			keys, err := txnDeleteKeys(s, batch, op, overlay)
 			if err != nil {
 				return nil, err
 			}
@@ -2197,8 +2204,8 @@ func evaluateTxnCompare(s *mvcc.Store, batch storage.Batch, cur int64, dc protoc
 
 // visibleRange reads [key, end) at rev without the reserved and forged keys
 // no caller may see.
-func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte) ([]*service.KeyValue, error) {
-	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end)
+func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte, opts ...service.RangeOption) ([]*service.KeyValue, error) {
+	kvs, _, _, err := s.RangeInBatchAt(batch, rev, key, end, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2215,8 +2222,8 @@ func visibleRange(s *mvcc.Store, batch storage.Batch, rev int64, key, end []byte
 // txnDeleteKeys resolves a delete to the live keys it removes, in key order:
 // the keys live at cur, as changed by the entry's earlier steps (overlay). An
 // absent key deletes nothing.
-func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.DecodedOp, overlay map[string]bool) ([][]byte, error) {
-	if len(op.RangeEnd) == 0 {
+func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, op protocol.DecodedOp, overlay map[string]bool) ([][]byte, error) {
+	if len(op.RangeEnd) == 0 && !op.Read.OpenEnd {
 		if live, ok := overlay[string(op.Key)]; ok {
 			if live {
 				return [][]byte{op.Key}, nil
@@ -2229,17 +2236,18 @@ func txnDeleteKeys(s *mvcc.Store, batch storage.Batch, cur int64, op protocol.De
 		}
 		return [][]byte{op.Key}, nil
 	}
-	kvs, err := visibleRange(s, batch, cur, op.Key, op.RangeEnd)
+	// A delete excluding SQLite leaves every key a database owns.
+	del := newTxnDeletedRange(op)
+	stored, _, err := txnMatchKeys(batch, op, 0, func(key string) bool { return !del.covers(key) })
 	if err != nil {
 		return nil, err
 	}
-	live := make(map[string]bool, len(kvs))
-	for _, kvResult := range kvs {
-		live[string(kvResult.Key)] = true
+	live := make(map[string]bool, len(stored))
+	for _, key := range stored {
+		live[key] = true
 	}
 	for k, isLive := range overlay {
-		kb := []byte(k)
-		if bytes.Compare(kb, op.Key) >= 0 && bytes.Compare(kb, op.RangeEnd) < 0 {
+		if del.covers(k) {
 			live[k] = isLive
 		}
 	}
@@ -2322,6 +2330,12 @@ func (e *MVCCEngine) applyTxnPlan(s *mvcc.Store, lr *lease.Lessor, batch storage
 				}
 				*notifs = append(*notifs, opNotifs...)
 				answer.Deleted++
+				for _, n := range opNotifs {
+					if n.PrevKV != nil {
+						// A delete's count is the value bytes it removed.
+						answer.Count += int64(len(n.PrevKV.Value))
+					}
+				}
 				wrote = true
 			}
 		default:
@@ -2384,6 +2398,16 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 			staged.stage(op)
 			continue
 		}
+		if op.Flags&protocol.OpFlagReadOptions != 0 {
+			var err error
+			if total, err = staged.chargeShaped(s, batch, rev, op, total); err != nil {
+				return sm.Result{}, false, err
+			}
+			if total > service.MaxReplyBytes {
+				return txnReadRefusalResult(total), true, nil
+			}
+			continue
+		}
 		total = staged.charge(op, total)
 		if total > service.MaxReplyBytes {
 			return txnReadRefusalResult(total), true, nil
@@ -2424,20 +2448,101 @@ func txnReadRefusal(s *mvcc.Store, batch storage.Batch, rev int64, ops []protoco
 // answers, service.TxnReplyKVBytes plus its key and value.
 type txnStagedPuts struct {
 	puts btree.Map[string, int64]
+	// deletedKeys and deletedRanges are the deletes staged so far: a stored
+	// key one covers is gone, unless a later put staged it again (puts).
+	deletedKeys   map[string]struct{}
+	deletedRanges []txnDeletedRange
 	// visited counts the staged entries reads were charged, for the tests.
 	visited int
 }
 
-// stage records a write op of the branch: a put replaces the entry of its
-// key, and a delete of one key removes it. A range delete leaves the puts it
-// covers in place, which only over-charges the reads after it.
-func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
-	switch {
-	case op.Type == protocol.OpMVCCPut:
-		p.puts.Set(string(op.Key), service.TxnReplyKVBytes+int64(len(op.Key))+int64(len(op.Value)))
-	case op.Type == protocol.OpMVCCDelete && len(op.RangeEnd) == 0:
-		p.puts.Delete(string(op.Key))
+// txnDeletedRange is a ranged delete a branch staged: [start, end), or every
+// key from start on when open, less the SQLite keys excludeSQLite leaves.
+// A namespaced store's SQLite keys carry the database namespace
+// (sqliteNamespace) before "sqlite/".
+type txnDeletedRange struct {
+	start, end      string
+	open            bool
+	excludeSQLite   bool
+	sqliteNamespace string
+}
+
+// newTxnDeletedRange returns the range a ranged delete op removes.
+func newTxnDeletedRange(op protocol.DecodedOp) txnDeletedRange {
+	return txnDeletedRange{
+		start:           string(op.Key),
+		end:             string(op.RangeEnd),
+		open:            op.Read.OpenEnd,
+		excludeSQLite:   op.Read.ExcludeSQLite,
+		sqliteNamespace: op.Read.SQLiteNamespace,
 	}
+}
+
+// covers reports whether the delete removes key.
+func (d txnDeletedRange) covers(key string) bool {
+	if key < d.start || (!d.open && key >= d.end) {
+		return false
+	}
+	return !d.excludeSQLite || !sqliteOwnedKey(key, d.sqliteNamespace)
+}
+
+// sqliteOwnedKey reports whether key belongs to a SQLite database, which
+// only its VFS writes: less the namespace prefix of a namespaced store, a
+// key sqlitevfs.DatabaseOfKey owns.
+func sqliteOwnedKey(key, namespace string) bool {
+	if !strings.HasPrefix(key, namespace) {
+		return false
+	}
+	_, owned := sqlitevfs.DatabaseOfKey([]byte(key[len(namespace):]))
+	return owned
+}
+
+// stage records a write op of the branch: a put replaces the entry of its
+// key, and a delete removes the entries it covers and marks the stored keys
+// it covers gone, so a read after it is charged none of them.
+func (p *txnStagedPuts) stage(op protocol.DecodedOp) {
+	switch op.Type {
+	case protocol.OpMVCCPut:
+		p.puts.Set(string(op.Key), service.TxnReplyKVBytes+int64(len(op.Key))+int64(len(op.Value)))
+	case protocol.OpMVCCDelete:
+		if len(op.RangeEnd) == 0 && !op.Read.OpenEnd {
+			p.puts.Delete(string(op.Key))
+			if p.deletedKeys == nil {
+				p.deletedKeys = make(map[string]struct{})
+			}
+			p.deletedKeys[string(op.Key)] = struct{}{}
+			return
+		}
+		d := newTxnDeletedRange(op)
+		var gone []string
+		p.puts.Ascend(d.start, func(key string, _ int64) bool {
+			if !d.open && key >= d.end {
+				return false
+			}
+			if d.covers(key) {
+				gone = append(gone, key)
+			}
+			return true
+		})
+		for _, key := range gone {
+			p.puts.Delete(key)
+		}
+		p.deletedRanges = append(p.deletedRanges, d)
+	}
+}
+
+// deleted reports whether a staged delete removed the stored key; a staged
+// put of it is answered from puts instead.
+func (p *txnStagedPuts) deleted(key string) bool {
+	if _, ok := p.deletedKeys[key]; ok {
+		return true
+	}
+	for _, d := range p.deletedRanges {
+		if d.covers(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // charge adds to total the staged entries a read op answers for -- the key
@@ -2465,6 +2570,188 @@ func (p *txnStagedPuts) charge(read protocol.DecodedOp, total int64) int64 {
 	return total
 }
 
+// chargeShaped adds to total the reply bytes of a read carrying
+// protocol.ReadOptions, charging only the answer the read asked for: none for
+// a count-only read; for the rest, the first Limit keys in byte order of
+// those the read matches (stored and staged alike), each at its key alone
+// for a keys-only read, else at its key and value. A staged put is charged
+// at the entry it stages. It stops as soon as total passes
+// service.MaxReplyBytes.
+func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int64, read protocol.DecodedOp, total int64) (int64, error) {
+	if read.Read.CountOnly {
+		return total, nil
+	}
+	// The stored keys a staged delete removed are not read; the first
+	// Limit of the rest, with the staged puts, hold the first Limit of the
+	// read.
+	stored, _, err := txnMatchKeys(batch, read, read.Read.Limit, p.deleted)
+	if err != nil {
+		return total, err
+	}
+	// cost is each matched key's entry bytes; -1 marks a stored key whose
+	// value is read only if the limit keeps it.
+	cost := make(map[string]int64, len(stored))
+	keys := make([]string, 0, len(stored))
+	for _, key := range stored {
+		cost[key] = -1
+		keys = append(keys, key)
+	}
+	p.ascendRead(read, func(key string, n int64) {
+		if _, ok := cost[key]; !ok {
+			keys = append(keys, key)
+		}
+		cost[key] = n
+	})
+	sort.Strings(keys)
+	if read.Read.Limit > 0 && int64(len(keys)) > read.Read.Limit {
+		keys = keys[:read.Read.Limit]
+	}
+	for _, key := range keys {
+		n := cost[key]
+		switch {
+		case read.Read.KeysOnly:
+			n = service.TxnReplyKVBytes + int64(len(key))
+		case n < 0:
+			kvs, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil)
+			if err != nil {
+				return total, err
+			}
+			n = service.TxnReplyKVBytes + int64(len(key))
+			if len(kvs) == 1 {
+				n += int64(len(kvs[0].Value))
+			}
+		}
+		total += n
+		if total > service.MaxReplyBytes {
+			return total, nil
+		}
+	}
+	return total, nil
+}
+
+// ascendRead visits, in key order, the staged puts a read covers: its key
+// alone for a get, else [Key, RangeEnd), or every key from Key on for an open
+// end (protocol.ReadOptions.OpenEnd, or etcd's single 0x00 range end).
+func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key string, n int64)) {
+	if len(read.RangeEnd) == 0 && !read.Read.OpenEnd {
+		if n, ok := p.puts.Get(string(read.Key)); ok {
+			p.visited++
+			visit(string(read.Key), n)
+		}
+		return
+	}
+	end := string(read.RangeEnd)
+	p.puts.Ascend(string(read.Key), func(key string, n int64) bool {
+		if !read.Read.OpenEnd && key >= end {
+			return false
+		}
+		p.visited++
+		visit(key, n)
+		return true
+	})
+}
+
+// txnMatchKeys enumerates the live keys a transaction read or delete
+// matches in batch from the store's metadata alone, reading no value: count
+// is every match skip does not drop, and keys are, in byte order, none for a
+// negative limit, all of them for 0, else the first limit. The reserved and
+// forged keys no caller may see never match. Only the keys answered are
+// held, so a count or a short page over a large range holds nothing of the
+// rest; the store visits a range by key length and then by bytes, so a
+// limit keeps the smallest keys seen so far.
+func txnMatchKeys(batch storage.Batch, op protocol.DecodedOp, limit int64, skip func(key string) bool) ([]string, int64, error) {
+	end := op.RangeEnd
+	switch {
+	case op.Read.OpenEnd:
+		end = nil
+	case len(end) == 0:
+		end = append(bytes.Clone(op.Key), 0)
+	}
+	iter := batch.NewIterator(&storage.IteratorOptions{LowerBound: mvcc.MetaLowerBound(), UpperBound: mvcc.MetaUpperBound()})
+	defer func() { _ = iter.Close() }()
+	var count int64
+	var page txnKeyHeap
+	err := mvcc.ForEachMetaKeyInRange(iter, op.Key, end, func(k []byte) bool {
+		if statemachine.IsReservedKey(k) || vector.IsForgedKey(k) {
+			return true
+		}
+		key := string(k)
+		if skip != nil && skip(key) {
+			return true
+		}
+		count++
+		switch {
+		case limit < 0:
+		case limit == 0 || int64(len(page)) < limit:
+			heap.Push(&page, key)
+		case key < page[0]:
+			page[0] = key
+			heap.Fix(&page, 0)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	keys := []string(page)
+	sort.Strings(keys)
+	return keys, count, nil
+}
+
+// txnKeyHeap is a max-heap of keys: the first keys of a limited read, its
+// largest on top to be replaced by a smaller one.
+type txnKeyHeap []string
+
+func (h txnKeyHeap) Len() int           { return len(h) }
+func (h txnKeyHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h txnKeyHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+
+// Push implements heap.Interface.
+func (h *txnKeyHeap) Push(x any) {
+	if k, ok := x.(string); ok {
+		*h = append(*h, k)
+	}
+}
+
+// Pop implements heap.Interface.
+func (h *txnKeyHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
+}
+
+// txnReadShaped answers a read carrying protocol.ReadOptions. Its count is
+// every visible key it matches; it answers the first Limit of them in byte
+// order, without values for keys-only and none at all for count-only. Only
+// the values of the keys it answers are read.
+func txnReadShaped(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedOp) (protocol.TxnReadResult, error) {
+	limit := op.Read.Limit
+	if op.Read.CountOnly {
+		limit = -1
+	}
+	keys, count, err := txnMatchKeys(batch, op, limit, nil)
+	if err != nil {
+		return protocol.TxnReadResult{}, err
+	}
+	if op.Read.CountOnly {
+		return protocol.TxnReadResult{Count: count}, nil
+	}
+	var opts []service.RangeOption
+	if op.Read.KeysOnly {
+		opts = append(opts, service.WithKeysOnly())
+	}
+	kvs := make([]*service.KeyValue, 0, len(keys))
+	for _, key := range keys {
+		got, _, _, err := s.RangeInBatchAt(batch, rev, []byte(key), nil, opts...)
+		if err != nil {
+			return protocol.TxnReadResult{}, err
+		}
+		kvs = append(kvs, got...)
+	}
+	return protocol.TxnReadResult{Kvs: kvs, Count: count}, nil
+}
+
 // txnReadRefusalResult is the non-fatal refusal of a transaction whose reply
 // crossed service.MaxReplyBytes at read bytes.
 func txnReadRefusalResult(read int64) sm.Result {
@@ -2478,6 +2765,9 @@ func txnReadRefusalResult(read int64) sm.Result {
 // read's start key was refused before the branch ran, and a range spanning
 // them answers as though they were absent.
 func txnRead(s *mvcc.Store, batch storage.Batch, rev int64, op protocol.DecodedOp) (protocol.TxnReadResult, error) {
+	if op.Flags&protocol.OpFlagReadOptions != 0 {
+		return txnReadShaped(s, batch, rev, op)
+	}
 	var end []byte
 	if len(op.RangeEnd) > 0 {
 		end = op.RangeEnd

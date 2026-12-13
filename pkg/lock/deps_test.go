@@ -50,6 +50,27 @@ func TestApplyRangeOptions_AppliesAllOptions(t *testing.T) {
 	}
 }
 
+func TestApplyRangeOptions_MaxResultBytes(t *testing.T) {
+	ro := ApplyRangeOptions([]RangeOption{WithMaxResultBytes(4096)})
+	if ro.MaxResultBytes != 4096 {
+		t.Errorf("MaxResultBytes = %d, want 4096", ro.MaxResultBytes)
+	}
+
+	plain := ApplyRangeOptions(nil)
+	if plain.MaxResultBytes != 0 {
+		t.Errorf("no options: MaxResultBytes = %d, want 0", plain.MaxResultBytes)
+	}
+}
+
+func TestRecordKey_IsTheInternalLockKey(t *testing.T) {
+	if got, want := RecordKey("jobs/a"), lockKey("jobs/a"); got != want {
+		t.Errorf("RecordKey = %q, want %q", got, want)
+	}
+	if got := userKey(RecordKey("jobs/a")); got != "jobs/a" {
+		t.Errorf("userKey(RecordKey) = %q, want jobs/a", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // prefixEnd
 // ---------------------------------------------------------------------------

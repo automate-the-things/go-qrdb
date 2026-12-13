@@ -15,6 +15,7 @@
 package sqlitevfs
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -29,6 +30,21 @@ import (
 func RefuseKey(key []byte) error {
 	if _, ok := DatabaseOfKey(key); ok {
 		return &service.SQLiteKeyError{Key: string(key)}
+	}
+	return nil
+}
+
+// RefuseRange refuses the key range [start, end) with *service.SQLiteKeyError
+// when it can hold a SQLite database's key: when it overlaps the keyspace
+// under sqlite/. A nil end is the one key start (see RefuseKey).
+func RefuseRange(start, end []byte) error {
+	if end == nil {
+		return RefuseKey(start)
+	}
+	root := []byte(keyRoot)
+	rootEnd := append(root[:len(root)-1:len(root)-1], root[len(root)-1]+1)
+	if bytes.Compare(start, rootEnd) < 0 && bytes.Compare(end, root) > 0 {
+		return &service.SQLiteKeyError{Key: string(start)}
 	}
 	return nil
 }

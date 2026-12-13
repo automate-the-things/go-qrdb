@@ -55,6 +55,13 @@ type quotaTransactionService struct {
 // A key the branch also puts is not read: creditDeletes keeps its put
 // bytes charged for the value it leaves. With no delete to read, ops is
 // returned as is.
+// isRangedDelete reports whether a delete names a range, as the namespace
+// wrapper classifies it: a range end, or an open end (every key from Key on)
+// with none.
+func isRangedDelete(op service.Op) bool {
+	return len(op.RangeEnd) != 0 || op.OpenEnd
+}
+
 func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
 	put := make(map[string]bool)
 	for _, op := range ops {
@@ -67,7 +74,7 @@ func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
 	read := make(map[string]bool)
 	for i, op := range ops {
 		key := string(op.Key)
-		if op.Type == service.OpDelete && len(op.RangeEnd) == 0 && !put[key] && !read[key] {
+		if op.Type == service.OpDelete && !isRangedDelete(op) && !put[key] && !read[key] {
 			if out == nil {
 				out = append(make([]service.Op, 0, len(ops)+1), ops[:i]...)
 			}
@@ -83,6 +90,26 @@ func withDeleteReads(ops []service.Op) ([]service.Op, []int) {
 		return ops, nil
 	}
 	return out, reads
+}
+
+// rangedDeleteBytes returns the value bytes the ranged deletes of ops, the
+// branch the caller sent, removed, as their answers' DeletedBytes report. A
+// ranged delete has no single key a get could price ahead of it; the store
+// counts what it removed without answering the values, so a delete of any
+// size is credited and the caller's reply carries only what it asked for.
+// resp answers one op per op of ops (after takeDeleteReads); a response of
+// any other shape credits nothing.
+func rangedDeleteBytes(resp *service.TransactionResponse, ops []service.Op) int64 {
+	if resp == nil || len(resp.Responses) != len(ops) {
+		return 0
+	}
+	var n int64
+	for i, op := range ops {
+		if op.Type == service.OpDelete && isRangedDelete(op) {
+			n += resp.Responses[i].DeletedBytes
+		}
+	}
+	return n
 }
 
 // takeDeleteReads removes the answers to the gets withDeleteReads placed
@@ -128,8 +155,8 @@ func readsTooLarge(err error) bool {
 }
 
 // execute reserves the larger branch's put bytes, runs the transaction with
-// a get ahead of each credited delete, settles the reservation to the
-// branch that ran, and credits the bytes that branch's deletes removed.
+// a get ahead of each credited single-key delete, settles the reservation to the branch that ran, and credits the
+// bytes that branch's deletes removed.
 func (s *quotaTransactionService) execute(ctx context.Context, successOps, failureOps []service.Op, run func(successOps, failureOps []service.Op) (*service.TransactionResponse, error)) (*service.TransactionResponse, error) {
 	n := branchPutBytes(successOps, failureOps)
 	if err := s.reserve(ctx, n); err != nil {
@@ -150,14 +177,19 @@ func (s *quotaTransactionService) execute(ctx context.Context, successOps, failu
 		// than a credit for bytes another transaction may have removed.
 		// The caller never asked for those values, so they must not fail
 		// its transaction.
+		// The ranged deletes stay credited: the store counts the bytes
+		// they removed without a transaction read.
 		successReads, failureReads = nil, nil
 		resp, err = run(successOps, failureOps)
 	}
-	reads := failureReads
+	reads, ops := failureReads, failureOps
 	if resp != nil && resp.Succeeded {
-		reads = successReads
+		reads, ops = successReads, successOps
 	}
 	credited := takeDeleteReads(resp, reads)
+	if s.credit {
+		credited += rangedDeleteBytes(resp, ops)
+	}
 	if err != nil {
 		if !releasable(err) {
 			return resp, err

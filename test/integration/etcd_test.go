@@ -394,6 +394,119 @@ func TestEtcd_Txn(t *testing.T) {
 	}
 }
 
+// TestEtcd_TxnCreateIfAbsentAndRace drives the etcd Txn a clientv3 caller
+// relies on for leader election and optimistic writes: a put guarded by
+// ModRevision == 0 creates the key once and answers the holder's value after;
+// two clients racing one revision with the same guarded put see exactly one
+// win (docs/SPEC.md: one revision, one winner); and a from-key read in a Txn
+// honours limit and keys_only.
+func TestEtcd_TxnCreateIfAbsentAndRace(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	other := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	t.Run("create if absent", func(t *testing.T) {
+		create := func(c *clientv3.Client, value string) *clientv3.TxnResponse {
+			t.Helper()
+			resp, err := c.Txn(ctx).
+				If(clientv3.Compare(clientv3.ModRevision("/elect/leader"), "=", 0)).
+				Then(clientv3.OpPut("/elect/leader", value)).
+				Else(clientv3.OpGet("/elect/leader")).
+				Commit()
+			if err != nil {
+				t.Fatalf("create-if-absent Txn: %v", err)
+			}
+			return resp
+		}
+		if first := create(cli, "one"); !first.Succeeded {
+			t.Fatal("create-if-absent on an absent key failed its compare")
+		}
+		second := create(other, "two")
+		if second.Succeeded {
+			t.Fatal("create-if-absent on a present key succeeded")
+		}
+		kvs := second.Responses[0].GetResponseRange().Kvs
+		if len(kvs) != 1 || string(kvs[0].Value) != "one" {
+			t.Fatalf("the losing create read %v, want the holder's value one", kvs)
+		}
+	})
+
+	t.Run("two clients race one revision", func(t *testing.T) {
+		for round := 0; round < 10; round++ {
+			put, err := cli.Put(ctx, "/race/key", fmt.Sprintf("base-%d", round))
+			if err != nil {
+				t.Fatalf("round %d put: %v", round, err)
+			}
+			rev := put.Header.Revision
+			var (
+				wg    sync.WaitGroup
+				start = make(chan struct{})
+				won   = make([]bool, 2)
+				errs  = make([]error, 2)
+			)
+			for i, c := range []*clientv3.Client{cli, other} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					resp, err := c.Txn(ctx).
+						If(clientv3.Compare(clientv3.ModRevision("/race/key"), "=", rev)).
+						Then(clientv3.OpPut("/race/key", fmt.Sprintf("client-%d", i))).
+						Commit()
+					if err != nil {
+						errs[i] = err
+						return
+					}
+					won[i] = resp.Succeeded
+				}()
+			}
+			close(start)
+			wg.Wait()
+			if err := errors.Join(errs...); err != nil {
+				t.Fatalf("round %d Txn: %v", round, err)
+			}
+			if won[0] == won[1] {
+				t.Fatalf("round %d: winners %v, want exactly one", round, won)
+			}
+			winner := 0
+			if won[1] {
+				winner = 1
+			}
+			got, err := cli.Get(ctx, "/race/key")
+			if err != nil {
+				t.Fatalf("round %d get: %v", round, err)
+			}
+			if len(got.Kvs) != 1 || string(got.Kvs[0].Value) != fmt.Sprintf("client-%d", winner) || got.Kvs[0].ModRevision != rev+1 {
+				t.Fatalf("round %d: key = %v, want client-%d at revision %d", round, got.Kvs, winner, rev+1)
+			}
+		}
+	})
+
+	t.Run("from-key read with limit and keys only", func(t *testing.T) {
+		for _, k := range []string{"/from/b", "/from/a", "/from/c"} {
+			if _, err := cli.Put(ctx, k, "v"); err != nil {
+				t.Fatalf("put %s: %v", k, err)
+			}
+		}
+		resp, err := cli.Txn(ctx).Then(
+			clientv3.OpGet("/from/", clientv3.WithFromKey(), clientv3.WithLimit(1), clientv3.WithKeysOnly()),
+			clientv3.OpGet("/from/", clientv3.WithPrefix(), clientv3.WithCountOnly()),
+		).Commit()
+		if err != nil {
+			t.Fatalf("from-key Txn: %v", err)
+		}
+		r := resp.Responses[0].GetResponseRange()
+		if len(r.Kvs) != 1 || string(r.Kvs[0].Key) != "/from/a" || len(r.Kvs[0].Value) != 0 || !r.More || r.Count < 3 {
+			t.Fatalf("from-key limit 1 keys only = %v count %d more %v, want /from/a without its value", r.Kvs, r.Count, r.More)
+		}
+		if c := resp.Responses[1].GetResponseRange(); len(c.Kvs) != 0 || c.Count != 3 {
+			t.Fatalf("prefix count only = %d kvs count %d, want none and 3", len(c.Kvs), c.Count)
+		}
+	})
+}
+
 func TestEtcd_Compact(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
