@@ -55,6 +55,89 @@ func (e *InvalidBackendError) Error() string {
 	return "database: invalid backend type: " + strconv.Quote(e.Backend)
 }
 
+// ObjstoreCredentialSettingError is returned when a database's Objstore
+// settings carry a credential inline, by the factory's
+// ObjectStorageSettingsValidator before the catalog write. It names the
+// offending setting, never its value; the credential is named by key_file and
+// secret_file instead. Err is the validator's cause (go-objstore's refusal
+// for pkg/database/objstoredb.ValidateSettings).
+type ObjstoreCredentialSettingError struct {
+	Setting string
+	Err     error
+}
+
+// Error returns a human-readable description naming the setting.
+func (e *ObjstoreCredentialSettingError) Error() string {
+	return "database: objstore setting " + strconv.Quote(e.Setting) + " carries a credential inline; reference it by key_file and secret_file"
+}
+
+// Unwrap returns the validator's cause.
+func (e *ObjstoreCredentialSettingError) Unwrap() error { return e.Err }
+
+// SealedNodeBackendError is returned when a node running under the seal
+// barrier is asked to create a database whose store lies outside the
+// barrier (backend objstore with its own Objstore block): the barrier never
+// reaches that provider's objects, so the database would store its data
+// unencrypted at rest. See WithSealedNode.
+type SealedNodeBackendError struct {
+	Name    string
+	Backend BackendType
+}
+
+func (e *SealedNodeBackendError) Error() string {
+	return "database: " + strconv.Quote(e.Name) + ": backend " + strconv.Quote(string(e.Backend)) +
+		" stores data outside the seal barrier and is refused on a sealed node"
+}
+
+// SingleWriterBackendError is returned when a clustered node (SetLocalNode)
+// is asked to create or open a database whose backend has a single writer
+// (backend objstore) and whose catalog record names no owning node
+// (DatabaseMeta.OwnerNode): a provisioned database, which every node would
+// create and open for itself. Each node would then write one provider
+// namespace with no coordination between them, so the database is refused;
+// a database created through the API records its creator as owner and opens
+// on that node alone.
+type SingleWriterBackendError struct {
+	Name    string
+	Backend BackendType
+}
+
+func (e *SingleWriterBackendError) Error() string {
+	return "database: " + strconv.Quote(e.Name) + ": backend " + strconv.Quote(string(e.Backend)) +
+		" is single-writer and needs an owning node in a cluster"
+}
+
+// ObjectStorageNotWiredError reports a `backend: objstore` database opened by
+// an EmbeddedBackendFactory built without WithObjectStorage, or a database
+// with an Objstore block created through a factory without
+// WithObjectStorageValidator: object storage is
+// not wired into this build (a lean embedder of pkg/database without the node
+// composer, which supplies pkg/database/objstoredb.Open).
+type ObjectStorageNotWiredError struct {
+	Name string
+}
+
+func (e *ObjectStorageNotWiredError) Error() string {
+	return "database: " + strconv.Quote(e.Name) + ": backend \"objstore\" is not wired into this build" +
+		" (the backend factory lacks the WithObjectStorage opener or the WithObjectStorageValidator settings validator)"
+}
+
+// ObjectStorageNotReclaimableError reports a store the factory's
+// WithObjectStorage opener returned that does not implement
+// storage.Reclaimer. Its data lives with its provider, outside the node's
+// data directory, so a drop that removes the directory would leave it in
+// place; the factory refuses the database at open, with the store closed,
+// rather than accept data no drop can reclaim.
+type ObjectStorageNotReclaimableError struct {
+	Name  string
+	Store string // the opener's store type, as %T prints it
+}
+
+func (e *ObjectStorageNotReclaimableError) Error() string {
+	return "database: " + strconv.Quote(e.Name) + ": the WithObjectStorage opener returned a " + e.Store +
+		", which does not implement storage.Reclaimer: a drop could not reclaim its data"
+}
+
 // AlreadyExistsError is returned when attempting to create a database with
 // a name that is already in use.
 type AlreadyExistsError struct {
@@ -1119,21 +1202,88 @@ func (e *DataDirOutsideTenantRootError) Error() string {
 		" is outside the tenant's data root " + strconv.Quote(e.TenantRoot)
 }
 
+// BackendIsolationReason names why a tenant's isolation refuses a backend
+// (OD-7). It is an enum, never free text: clients branch on it.
+type BackendIsolationReason string
+
+const (
+	// BackendIsolationKeyNamesVisible: the backend's key names are file
+	// names, visible to anyone who can list the directory, outside the
+	// tenant's encryption (OD-7's first reason; the file backend).
+	BackendIsolationKeyNamesVisible BackendIsolationReason = "KEY_NAMES_VISIBLE"
+	// BackendIsolationKeyNamesVisibleDataOutsideRoot: the backend's key
+	// names are object names, visible to anyone who can list the bucket,
+	// and the object-store provider places the data outside the tenant's
+	// data root (both of OD-7's reasons; the objstore backend).
+	BackendIsolationKeyNamesVisibleDataOutsideRoot BackendIsolationReason = "KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT"
+	// BackendIsolationNotSealedUnderTenantKey: the backend's store is sealed
+	// under the node's key, not the tenant's (an objstore database for a
+	// barrier-isolated tenant, plan #1862 Q4 a).
+	BackendIsolationNotSealedUnderTenantKey BackendIsolationReason = "NOT_SEALED_UNDER_TENANT_KEY"
+)
+
+// backendIsolationReasonText is the message clause of each reason.
+var backendIsolationReasonText = map[BackendIsolationReason]string{
+	BackendIsolationKeyNamesVisible:                "exposes key names outside the encryption",
+	BackendIsolationKeyNamesVisibleDataOutsideRoot: "exposes key names outside the encryption and places data outside the data root",
+	BackendIsolationNotSealedUnderTenantKey:        "is sealed under the node's key, not the key",
+}
+
+// ReasonBackendIsolationConflict is the structured-refusal reason every
+// transport carries for a *BackendIsolationConflictError; its metadata is
+// the error's fields (Metadata).
+const ReasonBackendIsolationConflict = "BACKEND_ISOLATION_CONFLICT"
+
+// Structured-refusal metadata keys of a *BackendIsolationConflictError.
+const (
+	backendIsolationMetadataName      = "name"
+	backendIsolationMetadataBackend   = "backend"
+	backendIsolationMetadataIsolation = "isolation"
+	backendIsolationMetadataReason    = "reason"
+)
+
 // BackendIsolationConflictError is returned by ResolveBinding for a file or
 // objstore store -- as the database's backend or as its raft group's state
 // storage -- under a volume- or raft-isolated tenant (OD-7, ruled B). Those
 // stores expose key names as file or object names, outside the tenant's
-// encryption.
+// encryption, and an object-store provider also places the data outside the
+// tenant's data root. Reason names which of these applies.
 type BackendIsolationConflictError struct {
 	Name      string
 	Backend   BackendType
 	Isolation string
+	Reason    BackendIsolationReason
 }
 
-// Error returns a human-readable description of the refused backend.
+// Error returns a human-readable description of the refused backend and the
+// reason it is refused.
 func (e *BackendIsolationConflictError) Error() string {
+	clause, ok := backendIsolationReasonText[e.Reason]
+	if !ok {
+		clause = "conflicts with the isolation"
+	}
 	return "database: backend " + strconv.Quote(string(e.Backend)) + " of database " + strconv.Quote(e.Name) +
-		" exposes key names outside the encryption of a " + strconv.Quote(e.Isolation) + "-isolated tenant"
+		" " + clause + " of a " + strconv.Quote(e.Isolation) + "-isolated tenant"
+}
+
+// Metadata encodes e as structured-refusal metadata.
+func (e *BackendIsolationConflictError) Metadata() map[string]string {
+	return map[string]string{
+		backendIsolationMetadataName:      e.Name,
+		backendIsolationMetadataBackend:   string(e.Backend),
+		backendIsolationMetadataIsolation: e.Isolation,
+		backendIsolationMetadataReason:    string(e.Reason),
+	}
+}
+
+// BackendIsolationConflictFromMetadata rebuilds the error Metadata encoded.
+func BackendIsolationConflictFromMetadata(md map[string]string) *BackendIsolationConflictError {
+	return &BackendIsolationConflictError{
+		Name:      md[backendIsolationMetadataName],
+		Backend:   BackendType(md[backendIsolationMetadataBackend]),
+		Isolation: md[backendIsolationMetadataIsolation],
+		Reason:    BackendIsolationReason(md[backendIsolationMetadataReason]),
+	}
 }
 
 // BindingRootUnresolvedError is returned by ResolveBinding when the directory
