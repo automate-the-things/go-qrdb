@@ -17,7 +17,6 @@
 package etcd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 
@@ -196,53 +195,6 @@ func (s *kvServer) DeleteRange(ctx context.Context, req *pb.DeleteRangeRequest) 
 	return resp, nil
 }
 
-// Txn handles etcd Txn (transaction) requests.
-func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse, error) {
-	if s.txSvc == nil {
-		return nil, status.Error(codes.Unimplemented, "transactions not available")
-	}
-
-	// Evaluate compares locally to determine which branch to execute.
-	// etcd evaluates compares server-side, then applies success or failure ops.
-	succeeded := true
-	for _, cmp := range req.Compare {
-		kv, err := s.mvccSvc.GetRevision(ctx, string(cmp.Key))
-		if err != nil {
-			// Key not found: comparison fails for most operations.
-			succeeded = false
-			break
-		}
-		if !evaluateCompare(cmp, kv) {
-			succeeded = false
-			break
-		}
-	}
-
-	var ops []*pb.RequestOp
-	if succeeded {
-		ops = req.Success
-	} else {
-		ops = req.Failure
-	}
-
-	// Execute the selected branch.
-	var responses []*pb.ResponseOp
-	for _, op := range ops {
-		respOp, err := s.executeOp(ctx, op)
-		if err != nil {
-			return nil, err
-		}
-		responses = append(responses, respOp)
-	}
-
-	rev, _ := s.mvccSvc.CurrentRevision(ctx)
-	return &pb.TxnResponse{
-		Header:    responseHeader(s.clusterID, s.memberID, rev, 0),
-		Succeeded: succeeded,
-		Responses: responses,
-	}, nil
-}
-
 // Compact handles etcd Compact requests. The listener's MVCC service is its
 // database's namespaced view, so this compacts that database's history and
 // nothing else.
@@ -254,74 +206,6 @@ func (s *kvServer) Compact(ctx context.Context, req *pb.CompactionRequest) (*pb.
 	return &pb.CompactionResponse{
 		Header: responseHeader(s.clusterID, s.memberID, req.Revision, 0),
 	}, nil
-}
-
-// executeOp executes a single RequestOp and returns the corresponding ResponseOp.
-func (s *kvServer) executeOp(ctx context.Context, op *pb.RequestOp) (*pb.ResponseOp, error) {
-	switch o := op.Request.(type) {
-	case *pb.RequestOp_RequestRange:
-		resp, err := s.Range(ctx, o.RequestRange)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{ResponseRange: resp}}, nil
-	case *pb.RequestOp_RequestPut:
-		resp, err := s.Put(ctx, o.RequestPut)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.ResponseOp{Response: &pb.ResponseOp_ResponsePut{ResponsePut: resp}}, nil
-	case *pb.RequestOp_RequestDeleteRange:
-		resp, err := s.DeleteRange(ctx, o.RequestDeleteRange)
-		if err != nil {
-			return nil, err
-		}
-		return &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: resp}}, nil
-	default:
-		return nil, status.Error(codes.Unimplemented, "unknown operation type")
-	}
-}
-
-// evaluateCompare evaluates a single etcd Compare against a key-value.
-func evaluateCompare(cmp *pb.Compare, kv *service.KeyValue) bool {
-	var result int
-
-	switch cmp.Target {
-	case pb.Compare_VERSION:
-		result = compareInt64(kv.Version, cmp.GetVersion())
-	case pb.Compare_CREATE:
-		result = compareInt64(kv.CreateRevision, cmp.GetCreateRevision())
-	case pb.Compare_MOD:
-		result = compareInt64(kv.ModRevision, cmp.GetModRevision())
-	case pb.Compare_VALUE:
-		result = bytes.Compare(kv.Value, cmp.GetValue())
-	default:
-		return false
-	}
-
-	switch cmp.Result {
-	case pb.Compare_EQUAL:
-		return result == 0
-	case pb.Compare_GREATER:
-		return result > 0
-	case pb.Compare_LESS:
-		return result < 0
-	case pb.Compare_NOT_EQUAL:
-		return result != 0
-	default:
-		return false
-	}
-}
-
-// compareInt64 returns -1, 0, or 1.
-func compareInt64(a, b int64) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
 }
 
 // keepsRevisionHistory reports whether svc's state machine keeps MVCC
