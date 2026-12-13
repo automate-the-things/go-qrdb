@@ -8322,6 +8322,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.ClusterSeal
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.HardwareBacked	field bool `json:"hardware_backed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.Initialized	field bool `json:"initialized"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.InitializedAt	field string `json:"initialized_at,omitempty"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.SealDisabled	field bool `json:"seal_disabled,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.Sealed	field bool `json:"sealed"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.ShamirThreshold	field int `json:"shamir_threshold,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse.ShamirTotal	field int `json:"shamir_total,omitempty"`
