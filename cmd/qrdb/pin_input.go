@@ -234,7 +234,6 @@ func (r pinReadResult) Format(f fmt.State, _ rune) {
 	_, _ = io.WriteString(f, r.String())
 }
 
-
 func readPINLine(ctx context.Context, r io.Reader, p *pinInput) (transport.Secret, error) {
 	canceled := func(err error) error {
 		return &PINInputError{Which: p.label, Source: "stdin", Reason: "canceled", Err: err}
