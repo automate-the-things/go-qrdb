@@ -548,10 +548,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierInitializePreconditio
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierInitializeShamir	method (*T)(ctx context.Context, threshold int, totalShares int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/service.ShamirInitInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierOfficerList	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain) ([]*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierOfficerRegister	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, req *github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerRegisterResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierOfficerRevoke	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, threshold int, soPIN string) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierOfficerRevoke	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, threshold int, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierQuorumBegin	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/service.QuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumChallengeInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierQuorumSubmit	method (*T)(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/service.QuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumOutcomeInfo, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierRekeyStart	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy, soPIN string) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierRekeyStart	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierSeal	method (*T)(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierShareClaimBegin	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, callerCertThumbprint string) (*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierShareClaimChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierService.BarrierShareClaimComplete	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, nonceHex string, signature []byte, callerCertThumbprint string) (*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierShareClaimResult, error)
@@ -568,10 +568,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierInitializePreconditi
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierInitializeShamir	method(ctx context.Context, threshold int, totalShares int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy) (*github.com/jeremyhahn/go-qrdb/pkg/service.ShamirInitInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierOfficerList	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain) ([]*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerStatus, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierOfficerRegister	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, req *github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerRegisterRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierOfficerRegisterResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierOfficerRevoke	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, threshold int, soPIN string) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierOfficerRevoke	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, threshold int, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierQuorumBegin	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/service.QuorumBeginRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumChallengeInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierQuorumSubmit	method(ctx context.Context, req *github.com/jeremyhahn/go-qrdb/pkg/service.QuorumSubmitRequest) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumOutcomeInfo, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierRekeyStart	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy, soPIN string) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierRekeyStart	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, threshold int, policy github.com/jeremyhahn/go-qrdb/pkg/seal.FactorPolicy, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) (*github.com/jeremyhahn/go-qrdb/pkg/service.QuorumRoundInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierSeal	method(ctx context.Context) error
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierShareClaimBegin	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, callerCertThumbprint string) (*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierShareClaimChallenge, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.BarrierServicer.BarrierShareClaimComplete	method(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, nonceHex string, signature []byte, callerCertThumbprint string) (*github.com/jeremyhahn/go-qrdb/pkg/service.BarrierShareClaimResult, error)
@@ -792,7 +792,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CeremonySPKIPinError.Error	method (*T)() st
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonySPKIPinError.Unwrap	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.CeremonyService
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.AdmitSubmission	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain) error
-github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.AuthorizeSOPIN	method (*T)(ctx context.Context, soPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.AuthorizeSOPIN	method (*T)(ctx context.Context, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.Barrier	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/seal.StorageBarrier
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.BeginClaimShare	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, username string, callerThumbprint string) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.ChallengeResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.BeginQuorum	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, op github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOp, username string, factor string) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.QuorumChallenge, error)
@@ -829,13 +829,13 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.SetPINBackend	method (*T)(b
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.SetQuorumLimiter	method (*T)(l github.com/jeremyhahn/go-qrdb/pkg/ceremony.QuorumLimitFunc)
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.SetSeparationOfDuties	method (*T)(strict bool)
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.SetTrustDomain	method (*T)(trustDomain string)
-github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.SignCSRInit	method (*T)(ctx context.Context, username string, soPin string, csrPEM []byte, role string) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.SignCSRInitResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.SignCSRInit	method (*T)(ctx context.Context, username string, soPin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, csrPEM []byte, role string) (*github.com/jeremyhahn/go-qrdb/pkg/ceremony.SignCSRInitResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.StartRekey	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, params github.com/jeremyhahn/go-qrdb/pkg/seal.RekeyParams) (*github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumRoundInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.State	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/ceremony.CeremonyState
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.SystemSOHandoffPending	method (*T)(ctx context.Context) bool
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.ThresholdRegistry	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/ceremony.ThresholdRegistry
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.VerifyHolder	method (*T)(ctx context.Context, domain github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumDomain, op github.com/jeremyhahn/go-qrdb/pkg/seal.QuorumOp, holder string, roster *github.com/jeremyhahn/go-qrdb/pkg/seal.HolderRoster, digest []byte, proof github.com/jeremyhahn/go-qrdb/pkg/seal.HolderProof) error
-github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.VerifyReissueSOPIN	method (*T)(ctx context.Context, soPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyService.VerifyReissueSOPIN	method (*T)(ctx context.Context, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyShamirSplitError	type = github.com/jeremyhahn/go-qrdb/pkg/ceremony.ShamirSplitError
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyShamirSplitError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go.CeremonyShamirSplitError.Error	method (*T)() string
@@ -1056,7 +1056,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CompoundIndexScanRequest.IndexName	field st
 github.com/jeremyhahn/go-qrdb/sdk/go.CompoundIndexScanRequest.PrefixValues	field [][]byte
 github.com/jeremyhahn/go-qrdb/sdk/go.CompoundIndexScanRequest.RangeEnd	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.CompoundIndexScanRequest.RangeStart	field []byte
-github.com/jeremyhahn/go-qrdb/sdk/go.ComputeFIDO2PINHash	var func(pin string) []byte
+github.com/jeremyhahn/go-qrdb/sdk/go.ComputeFIDO2PINHash	var func(ctx context.Context, pin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ComputeSPKIThumbprint	var func(cert *crypto/x509.Certificate) string
 github.com/jeremyhahn/go-qrdb/sdk/go.ConcreteLogger	type = github.com/jeremyhahn/go-qrdb/pkg/logger.Logger
 github.com/jeremyhahn/go-qrdb/sdk/go.ConcreteLogger.Clone	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/logger.Logger
@@ -2962,11 +2962,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.SANs	field []string
 github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.SOCSRPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.SOCertPEM	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.SOChainPEM	field []byte
-github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.SOPin	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.SOPin	field *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret
 github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.SOUsername	field string
 github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.Secret	field *github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer
 github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.Threshold	field int
-github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.UserPin	field string
+github.com/jeremyhahn/go-qrdb/sdk/go.InitializeOptions.UserPin	field *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret
 github.com/jeremyhahn/go-qrdb/sdk/go.InitializeTenantBarrier	var func(ctx context.Context, tenantID string, strategy github.com/jeremyhahn/go-qrdb/pkg/seal.StrategyID, creds github.com/jeremyhahn/go-qrdb/pkg/seal.Credentials, deps github.com/jeremyhahn/go-qrdb/pkg/bootstrap.Dependencies) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Internal	var func(op string, reason string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Internalf	var func(op string, format string, args ...any) error
@@ -3911,18 +3911,18 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Operation	var func(err error) string
 github.com/jeremyhahn/go-qrdb/sdk/go.OwnObject	var func(ctx context.Context, owner string, op string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.OwnTenant	var func(ctx context.Context, requested string, op string) (string, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend	type = github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend
-github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.ChangeSOPIN	method(currentSOPIN string, newSOPIN string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.ChangeUserPIN	method(currentUserPIN string, newUserPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.ChangeSOPIN	method(ctx context.Context, currentSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.ChangeUserPIN	method(ctx context.Context, currentUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.GetLockoutStatus	method() *github.com/jeremyhahn/go-qrdb/pkg/pin.LockoutStatus
 github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.IsInitialized	method() bool
-github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.ResetLockout	method(soPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.ResetLockout	method(ctx context.Context, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.SOPINSet	method() bool
-github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.SetSOPIN	method(currentSOPIN string, newSOPIN string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.SetUserPIN	method(soPIN string, newUserPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.SetSOPIN	method(ctx context.Context, currentSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.SetUserPIN	method(ctx context.Context, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.Strategy	method() github.com/jeremyhahn/go-qrdb/pkg/pin.StrategyID
 github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.UserPINSet	method() bool
-github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.VerifySOPIN	method(pin string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.VerifyUserPIN	method(pin string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.VerifySOPIN	method(ctx context.Context, pin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINBackend.VerifyUserPIN	method(ctx context.Context, pin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINHashConfig	type = github.com/jeremyhahn/go-qrdb/pkg/pin.HashConfig
 github.com/jeremyhahn/go-qrdb/sdk/go.PINHashConfig.Algorithm	field github.com/jeremyhahn/go-qrdb/pkg/pin.HashAlgorithm
 github.com/jeremyhahn/go-qrdb/sdk/go.PINHashConfig.Iterations	field int
@@ -3943,21 +3943,21 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PINLockoutStatus.MaxAttempts	field int `jso
 github.com/jeremyhahn/go-qrdb/sdk/go.PINLockoutStatus.RecoverySeconds	field int `json:"recovery_seconds"`
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService	type = github.com/jeremyhahn/go-qrdb/pkg/pin.Service
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.Backend	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/pin.PINBackend
-github.com/jeremyhahn/go-qrdb/sdk/go.PINService.ChangeSOPIN	method (*T)(currentSOPIN string, newSOPIN string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.PINService.ChangeUserPIN	method (*T)(currentUserPIN string, newUserPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINService.ChangeSOPIN	method (*T)(ctx context.Context, currentSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINService.ChangeUserPIN	method (*T)(ctx context.Context, currentUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.GetLockoutStatus	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/pin.LockoutStatus
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.IsInitialized	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.IsPINSet	method (*T)() bool
-github.com/jeremyhahn/go-qrdb/sdk/go.PINService.ResetLockout	method (*T)(soPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINService.ResetLockout	method (*T)(ctx context.Context, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.SOPINSet	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.SetFIDO2HashSetter	method (*T)(setter github.com/jeremyhahn/go-qrdb/pkg/pin.FIDO2PINHashSetter)
-github.com/jeremyhahn/go-qrdb/sdk/go.PINService.SetSOPIN	method (*T)(currentSOPIN string, newSOPIN string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.PINService.SetUserPIN	method (*T)(soPIN string, newUserPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINService.SetSOPIN	method (*T)(ctx context.Context, currentSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINService.SetUserPIN	method (*T)(ctx context.Context, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.Strategy	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/pin.StrategyID
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.UserPINSet	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.PINService.VerifyFIDO2Hash	method (*T)(hash []byte) bool
-github.com/jeremyhahn/go-qrdb/sdk/go.PINService.VerifySOPIN	method (*T)(pin string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.PINService.VerifyUserPIN	method (*T)(pin string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINService.VerifySOPIN	method (*T)(ctx context.Context, pin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.PINService.VerifyUserPIN	method (*T)(ctx context.Context, pin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINStorage	type = github.com/jeremyhahn/go-qrdb/pkg/pin.Storage
 github.com/jeremyhahn/go-qrdb/sdk/go.PINStorage.Delete	method(ctx context.Context, key string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.PINStorage.Get	method(ctx context.Context, key string) ([]byte, error)
@@ -4742,7 +4742,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ServiceBatchServicer.ImportBegin	method(ctx
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceBatchServicer.ImportCommit	method(ctx context.Context, sessionID string) (*github.com/jeremyhahn/go-qrdb/pkg/service.ImportResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceCeremonyServicer	type = github.com/jeremyhahn/go-qrdb/pkg/service.CeremonyServicer
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceCeremonyServicer.CeremonyInitialize	method(ctx context.Context, ca github.com/jeremyhahn/go-qrdb/pkg/ceremony.CeremonyCA, opts *github.com/jeremyhahn/go-qrdb/pkg/service.CeremonyInitializeOptions) (*github.com/jeremyhahn/go-qrdb/pkg/service.CeremonyInitResult, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.ServiceCeremonyServicer.CeremonySignCSR	method(ctx context.Context, username string, soPin string, csrPEM string, role string) (*github.com/jeremyhahn/go-qrdb/pkg/service.CeremonySignCSRResult, error)
+github.com/jeremyhahn/go-qrdb/sdk/go.ServiceCeremonyServicer.CeremonySignCSR	method(ctx context.Context, username string, soPin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, csrPEM string, role string) (*github.com/jeremyhahn/go-qrdb/pkg/service.CeremonySignCSRResult, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceCeremonyServicer.CeremonyStatus	method(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/service.CeremonyStatusInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceCredentialServicer	type = github.com/jeremyhahn/go-qrdb/pkg/service.CredentialServicer
 github.com/jeremyhahn/go-qrdb/sdk/go.ServiceCredentialServicer.CredentialDelete	method(ctx context.Context, name string) error
@@ -4982,23 +4982,23 @@ github.com/jeremyhahn/go-qrdb/sdk/go.SignCSROptions.ValidityDays	field int
 github.com/jeremyhahn/go-qrdb/sdk/go.SignQuorumChallenge	var func(signer crypto.Signer, challengeID string, purpose string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SignShareClaim	var func(signer crypto.Signer, scopeLabel string, username string, nonce []byte) ([]byte, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend	type = github.com/jeremyhahn/go-qrdb/pkg/pin.SoftwareBackend
-github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.ChangeSOPIN	method (*T)(currentSOPIN string, newSOPIN string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.ChangeUserPIN	method (*T)(currentUserPIN string, newUserPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.ChangeSOPIN	method (*T)(ctx context.Context, currentSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.ChangeUserPIN	method (*T)(ctx context.Context, currentUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.Close	method (*T)()
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.GetLockoutStatus	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/pin.LockoutStatus
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.IsInitialized	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.LoadKnownGood	method (*T)(ctx context.Context, key string) ([]string, error)
-github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.ResetLockout	method (*T)(_ string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.ResetLockout	method (*T)(context.Context, *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.RollbackProvision	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.SOPINSet	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.SaveKnownGood	method (*T)(ctx context.Context, key string, digests []string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.SetSOPIN	method (*T)(currentSOPIN string, newSOPIN string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.SetUserPIN	method (*T)(soPIN string, newUserPIN string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.SetSOPIN	method (*T)(ctx context.Context, currentSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newSOPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.SetUserPIN	method (*T)(ctx context.Context, soPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret, newUserPIN *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.Strategy	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/pin.StrategyID
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.UserPINSet	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.VerifyFIDO2Hash	method (*T)(hash []byte) bool
-github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.VerifySOPIN	method (*T)(pin string) error
-github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.VerifyUserPIN	method (*T)(pin string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.VerifySOPIN	method (*T)(ctx context.Context, pin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
+github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareBackend.VerifyUserPIN	method (*T)(ctx context.Context, pin *github.com/jeremyhahn/go-qrdb/pkg/secure.Secret) error
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareStrategy	type = github.com/jeremyhahn/go-quicraft/pkg/seal.SoftwareStrategy
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareStrategy.Available	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go.SoftwareStrategy.BarrierEncryptor	method (*T)(_ context.Context, _ []byte) (github.com/jeremyhahn/go-quicraft/pkg/seal.SymmetricEncrypter, error)
@@ -6667,8 +6667,11 @@ github.com/jeremyhahn/go-qrdb/sdk/go/secure.RLimitError.Limit	field github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.RLimitError.Requested	field int64
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret	type = github.com/jeremyhahn/go-qrdb/pkg/secure.Secret
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret.Destroy	method (*T)()
+github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret.Format	method (*T)(f fmt.State, verb rune)
+github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret.GoString	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret.IsAlive	method (*T)() bool
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret.Open	method (*T)(ctx context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/secure.Buffer, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret.String	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.Secret.WithBytes	method (*T)(ctx context.Context, fn func([]byte) error) error
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.SetAllocator	func(a github.com/jeremyhahn/go-qrdb/sdk/go/secure.Allocator) error
 github.com/jeremyhahn/go-qrdb/sdk/go/secure.StdinProvider	type = github.com/jeremyhahn/go-qrdb/pkg/secure.StdinProvider
@@ -10597,7 +10600,10 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse.QueryDurati
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse.Results	field []*github.com/jeremyhahn/go-qrdb/sdk/go/transport.VectorSearchResult `json:"results"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SearchSimilarResponse.Timestamp	field int64 `json:"timestamp"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret	type []byte
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.Format	method (T)(f fmt.State, _ rune)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.GoString	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.MarshalJSON	method (T)() ([]byte, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.String	method (T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.UnmarshalJSON	method (*T)(data []byte) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.Secret.Wipe	method (T)()
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.SessionClient	type interface
