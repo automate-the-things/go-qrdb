@@ -17,6 +17,7 @@ package embedding
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"sync"
 	"sync/atomic"
@@ -88,14 +89,17 @@ func NewCache(capacity int) (*Cache, error) {
 // each other's lookups.
 // Using a fixed-width key keeps map memory predictable.
 func cacheKey(tenantID, provider, model, text string) string {
+	// Every field is length-prefixed, not separated: a NUL separator lets a
+	// field that itself holds a NUL shift bytes into its neighbour, so
+	// provider "a\x00b" with model "c" would hash the same as provider "a"
+	// with model "b\x00c".
 	h := sha256.New()
-	h.Write([]byte(tenantID))
-	h.Write([]byte{0x00})
-	h.Write([]byte(provider))
-	h.Write([]byte{0x00})
-	h.Write([]byte(model))
-	h.Write([]byte{0x00})
-	h.Write([]byte(text))
+	var n [8]byte
+	for _, field := range [...]string{tenantID, provider, model, text} {
+		binary.BigEndian.PutUint64(n[:], uint64(len(field)))
+		h.Write(n[:])
+		h.Write([]byte(field))
+	}
 	sum := h.Sum(nil)
 	return hex.EncodeToString(sum[:16]) // 16 bytes → 32 hex chars
 }

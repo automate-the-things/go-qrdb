@@ -132,6 +132,26 @@ func TestCache_ProviderKeyIsolation(t *testing.T) {
 	}
 }
 
+
+// TestCache_ProviderKeyIsolation_EmbeddedNUL: fields are length-prefixed, so
+// a NUL inside one field cannot shift bytes into the next. Provider "a\x00b"
+// with model "c" and provider "a" with model "b\x00c" are different keys.
+func TestCache_ProviderKeyIsolation_EmbeddedNUL(t *testing.T) {
+	c := mustCache(t, 10)
+	c.Put("tenant-a", "a\x00b", "c", "text", []float32{1.0})
+
+	if cacheKey("tenant-a", "a\x00b", "c", "text") == cacheKey("tenant-a", "a", "b\x00c", "text") {
+		t.Fatal("an embedded NUL moved bytes between provider and model in the key")
+	}
+	if v, ok := c.Get("tenant-a", "a", "b\x00c", "text"); ok {
+		t.Fatalf("provider \"a\" model \"b\\x00c\" read the entry stored for provider \"a\\x00b\": %v", v)
+	}
+	c.Put("tenant-a", "a", "b\x00c", "text", []float32{2.0})
+	if got := c.Stats().Size; got != 2 {
+		t.Errorf("Size = %d, want 2 (one entry per provider/model pair)", got)
+	}
+}
+
 // TestCache_TenantKeyIsolation proves an entry one tenant stored never
 // answers another tenant's lookup for the same model and text (#2014,
 // ruling 1350): a shared entry would be a cross-tenant oracle.
