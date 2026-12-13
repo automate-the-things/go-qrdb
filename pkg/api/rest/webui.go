@@ -78,8 +78,8 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // with the URL hash, so it owns no path under these roots.
 var apiRootSegments = map[string]struct{}{
 	"admin": {}, "api": {}, "batch": {}, "capabilities": {}, "certs": {},
-	"debug": {}, "drain": {}, "groups": {}, "index": {}, "kv": {},
-	"lease": {}, "lock": {}, "mcp": {}, "membership": {}, "metrics": {},
+	"debug": {}, "drain": {}, "groups": {}, "grpc-web": {}, "index": {},
+	"invitations": {}, "kv": {}, "lease": {}, "lock": {}, "mcp": {}, "membership": {}, "metrics": {},
 	"peers": {}, "permissions": {}, "roles": {}, "snapshot": {}, "sql": {},
 	"status": {}, "ts": {}, "tx": {}, "users": {}, "vector": {}, "vlog": {},
 	"watch": {},

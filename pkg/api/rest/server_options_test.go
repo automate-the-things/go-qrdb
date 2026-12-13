@@ -168,7 +168,8 @@ func TestSPAHandler_APIRootsNeverFallBack(t *testing.T) {
 	for _, path := range []string{
 		"/sql", "/sql/query", "/api", "/api/unknown", "/admin/topology",
 		"/v2/anything", "/healthz", "/tx", "/vector/search", "/watch/x",
-		"/lease/1", "/membership",
+		"/lease/1", "/membership", "/invitations/redeem", "/invitations",
+		"/grpc-web/qrdb.v1.QRDBService/Get", "/grpc-web",
 	} {
 		if code := serve(path); code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404 (not the SPA page)", path, code)

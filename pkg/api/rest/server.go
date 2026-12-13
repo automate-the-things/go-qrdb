@@ -1284,6 +1284,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
+	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
 
@@ -1877,6 +1878,28 @@ func (s *Server) routeIf(enabled bool, method, pattern string, perm permission.P
 	}
 	s.router.Method(method, pattern, h)
 	s.recordStaticRoute(method, pattern, h)
+}
+
+// webUIBootstrapRoutes are the GET routes that load the embedded web UI: its
+// page and the bundle's hashed assets. They are public so a browser without a
+// client certificate or session can load the app and reach invitation
+// redemption (the no-login verb) from it; every API route still authenticates.
+var webUIBootstrapRoutes = []string{"/", "/index.html", "/favicon.ico", "/assets/*"}
+
+// registerWebUIBootstrap registers webUIBootstrapRoutes as public routes
+// served by the embedded web UI, when one is configured. Without a web UI
+// none of them is registered, so "/" stays an authenticated 404. A route a
+// capability module already registered stays the module's.
+func (s *Server) registerWebUIBootstrap() {
+	if s.webUI == nil {
+		return
+	}
+	for _, pattern := range webUIBootstrapRoutes {
+		if _, taken := s.routeOwners[authmw.RESTRouteKey(http.MethodGet, pattern)]; taken {
+			continue
+		}
+		s.public(http.MethodGet, pattern, s.webUI.ServeHTTP)
+	}
 }
 
 // public registers a route that is reachable WITHOUT authentication. The
