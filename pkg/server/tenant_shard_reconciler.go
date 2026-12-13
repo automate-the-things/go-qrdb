@@ -273,7 +273,8 @@ type TenantShardReconciler struct {
 	promoter        Promoter
 	purgeOnDemotion bool
 	// joinAttestation, when set, refuses every observer -> voter promotion
-	// (WithReconcilerJoinAttestation).
+	// (WithReconcilerJoinAttestation); an observer already promoted under an
+	// attestation is only recorded Active (committedVoter).
 	joinAttestation *cluster.JoinAttestationGate
 	pollInterval    time.Duration
 	logger          *slog.Logger
@@ -572,6 +573,13 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 			continue
 		}
 		if r.joinAttestation != nil {
+			if r.committedVoter(ctx, p.ShardID, replicas[i]) {
+				// Already promoted under an attestation (PromoteMemberAttested):
+				// the placement only records the committed vote.
+				replicas[i].State = placement.ReplicaStateActive
+				promoted = append(promoted, replicas[i].ReplicaID)
+				continue
+			}
 			r.logger.Warn("placement reconciler: observer promotion refused: join attestation required",
 				slog.String("tenant", p.TenantID),
 				slog.String("database", p.Database),
@@ -614,6 +622,32 @@ func (r *TenantShardReconciler) maybePromoteReadyObservers(ctx context.Context, 
 		slog.String("tenant", p.TenantID),
 		slog.String("database", p.Database),
 		slog.Any("replica_ids", promoted))
+}
+
+// committedVoterReader is the optional Promoter capability that reads a
+// shard's committed membership (raftPromoter has it).
+type committedVoterReader interface {
+	// CommittedVoter reports whether replicaID is a voter in shardID's
+	// committed membership and, if so, its committed Raft address and
+	// identity.
+	CommittedVoter(ctx context.Context, shardID, replicaID uint64) (raftAddr, identity string, ok bool, err error)
+}
+
+// committedVoter reports whether rep is already a voter of shardID in the
+// committed membership, at its placed Raft address and with a valid member
+// identity: an observer promoted through the join-attestation gate, whose
+// placement entry the gated reconciler may set Active without proposing
+// anything. It reports false when the promoter cannot read the membership.
+func (r *TenantShardReconciler) committedVoter(ctx context.Context, shardID uint64, rep placement.Replica) bool {
+	reader, ok := r.promoter.(committedVoterReader)
+	if !ok {
+		return false
+	}
+	addr, identity, ok, err := reader.CommittedVoter(ctx, shardID, rep.ReplicaID)
+	if err != nil || !ok {
+		return false
+	}
+	return addr == rep.RaftAddr && cluster.ValidateMemberIdentity(identity) == nil
 }
 
 // ensureStarted starts the shard for the placement's locally assigned replica

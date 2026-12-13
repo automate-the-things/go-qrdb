@@ -1456,6 +1456,13 @@ type fakePromoter struct {
 	promoteErr  error
 	promoted    []promotedCall
 	promoteCall int
+	// voters is the committed membership's voters, by replica ID, that
+	// CommittedVoter reports.
+	voters map[uint64]committedVoterEntry
+}
+
+type committedVoterEntry struct {
+	raftAddr, identity string
 }
 
 type promotedCall struct {
@@ -1479,6 +1486,13 @@ func (f *fakePromoter) PromoteObserver(_ context.Context, shardID, replicaID uin
 	}
 	f.promoted = append(f.promoted, promotedCall{shardID: shardID, replicaID: replicaID, raftAddr: raftAddr})
 	return nil
+}
+
+func (f *fakePromoter) CommittedVoter(_ context.Context, _ uint64, replicaID uint64) (string, string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.voters[replicaID]
+	return v.raftAddr, v.identity, ok, nil
 }
 
 func (f *fakePromoter) promotedCount() int {
@@ -1711,6 +1725,76 @@ func TestTenantShardReconciler_JoinAttestationGateRefusesPromotion(t *testing.T)
 	remote, ok := got.ReplicaForNode("remote:1")
 	if !ok || remote.State != placement.ReplicaStateObserverReady {
 		t.Fatalf("remote replica State = %v, want it left ObserverReady", remote.State)
+	}
+}
+
+// TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion: with
+// the gate set, an ObserverReady replica that is already a committed voter
+// (promoted through PromoteMemberAttested) at its placed Raft address and
+// with a valid identity is recorded Active without a proposal; one that is
+// not a voter, or is a voter at another address or without a valid identity,
+// stays ObserverReady and is never proposed.
+func TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion(t *testing.T) {
+	valid := "spki:" + strings.Repeat("cd", 32)
+	cases := []struct {
+		name       string
+		voters     map[uint64]committedVoterEntry
+		wantActive bool
+	}{
+		{"committed voter", map[uint64]committedVoterEntry{2: {"remote:1", valid}}, true},
+		{"not a voter", nil, false},
+		{"voter at another address", map[uint64]committedVoterEntry{2: {"elsewhere:1", valid}}, false},
+		{"voter without an identity", map[uint64]committedVoterEntry{2: {"remote:1", ""}}, false},
+		{"voter with a malformed identity", map[uint64]committedVoterEntry{2: {"remote:1", "node-2"}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &placement.Placement{
+				TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
+				Replicas: []placement.Replica{
+					{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
+					{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
+				},
+			}
+			store, err := placement.NewStore(newMemKV())
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			if err := store.Put(context.Background(), p); err != nil {
+				t.Fatalf("store.Put: %v", err)
+			}
+			gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+			if err != nil {
+				t.Fatalf("NewJoinAttestationGate: %v", err)
+			}
+			promoter := &fakePromoter{leaderID: 1, leaderOK: true, voters: tc.voters}
+			r := NewTenantShardReconciler(store, newFakeShardLifecycle(), "local:1", nil,
+				WithReconcilerPollInterval(10*time.Millisecond),
+				WithPromoter(promoter),
+				WithReconcilerJoinAttestation(gate))
+
+			for range 2 {
+				r.ReconcileOnce(context.Background())
+			}
+			promoter.mu.Lock()
+			calls := promoter.promoteCall
+			promoter.mu.Unlock()
+			if calls != 0 {
+				t.Fatalf("PromoteObserver called %d times with the gate set, want 0", calls)
+			}
+			got, err := store.Get(context.Background(), "acme", "orders")
+			if err != nil {
+				t.Fatalf("store.Get: %v", err)
+			}
+			remote, ok := got.ReplicaForNode("remote:1")
+			want := placement.ReplicaStateObserverReady
+			if tc.wantActive {
+				want = placement.ReplicaStateActive
+			}
+			if !ok || remote.State != want {
+				t.Fatalf("remote replica State = %v, want %v", remote.State, want)
+			}
+		})
 	}
 }
 
