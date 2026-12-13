@@ -282,15 +282,24 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	// authentication on a follower as a role-less base identity (see
 	// AuthMiddleware.authenticate), which is refused admin:capabilities just
 	// the same. So the create waits until target has applied every system-shard
-	// entry the provisioning wrote, and then runs exactly once.
+	// entry the provisioning wrote, and then runs exactly once. A pending TTL
+	// is gated on the cluster feature pending-user-ttl, which activates only
+	// once every member has acknowledged it, learned on the next refresh: on
+	// a fresh cluster the create can be refused as not active yet, before
+	// any side effect. Only that refusal is retried; it creates nothing, so
+	// the create that succeeds still runs exactly once, and any other answer
+	// is the test's verdict.
 	awaitSystemShardApplied(t, members, target, proto)
 	pendingName := base + "-pending"
-	out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
-		"--username", pendingName,
-		"--email", pendingName+"@example.com",
-		"--pending",
-		"--pending-ttl", "1h",
-	)
+	pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
+		out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
+			"--username", pendingName,
+			"--email", pendingName+"@example.com",
+			"--pending",
+			"--pending-ttl", "1h",
+		)
+		return err == nil || !strings.Contains(out, "is not active yet")
+	})
 	if err != nil {
 		t.Fatalf("[%s] users create --pending --pending-ttl 1h as the users:create-only identity: %v\noutput: %s",
 			proto.name, err, out)
