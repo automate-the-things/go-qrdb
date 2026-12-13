@@ -129,7 +129,12 @@ const (
 	// ubuntu-latest runner (owner ruling 999), which has python3.
 	templateHarnessJob    = "template-harness"
 	templateHarnessRunsOn = `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`
-	reviewRunsOn          = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
+	// arm64IntegrationJob (#2155) is ci.yml's one arm64 job, the standalone
+	// integration suite on GitHub's free hosted arm64 runner, arm64HostedRunner;
+	// that label is allowed on this job alone, and it is not a required check.
+	arm64IntegrationJob = "integration-standalone-arm64"
+	arm64HostedRunner   = "ubuntu-24.04-arm"
+	reviewRunsOn        = `${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest' }}`
 	// runnerSelectStep is preflight's step that writes runner and
 	// runner_docker; its env names github.server_url.
 	runnerSelectStep = "- name: Balanced runner pool (ruling 1137)\n"
@@ -377,6 +382,8 @@ func runnerProblems(file string, body []byte) (problems []string, jobs int) {
 		case file == ciFile && slices.Contains(ruling862Jobs, name) && runsOn == ruling862RunsOn:
 			// DS-10476 (ruling 862): the no-image legs on the pool for main
 			// and same-repository heads, hosted otherwise.
+		case file == ciFile && name == arm64IntegrationJob && runsOn == arm64HostedRunner:
+			// #2155: GitHub-hosted arm64, the standalone suite on arm64.
 		case file == ciFile && name == templateHarnessJob && runsOn == templateHarnessRunsOn:
 			// ci-template v1.78 (DS-11253): hosted ubuntu-latest on github.com.
 		case file == ciFile && name == "ci-gate" && runsOn == gateRunsOn,
@@ -901,6 +908,7 @@ func TestRunnerProblems_CanFail(t *testing.T) {
 		"a written GOMAXPROCS":                    {hostedFile, "make leg", "GOMAXPROCS=4 make leg", "GOMAXPROCS or -p count"},
 		"a written -p":                            {hostedFile, "make leg", "go test -p 4 ./...", "GOMAXPROCS or -p count"},
 		"a GOMAXPROCS step env":                   {hostedFile, "      - run: make leg", "      - run: make leg\n        env:\n          GOMAXPROCS: \"8\"", "sets GOMAXPROCS in a step's env"},
+		"the arm64 label on another job":          {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ubuntu-24.04-arm", "carries no `# self-hosted: <category>: <reason>` waiver"},
 		"a self-hosted label in ci.yml":           {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: bigdisk", "carries no `# self-hosted: <category>: <reason>` waiver"},
 		"an expression with a waiver":             {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: ${{ 'bigdisk' }}  # self-hosted: oversize: a fixture reason", "not the literal ubuntu-latest nor one self-hosted label"},
 		"a review label in ci.yml":                {ciFile, "  build:\n    runs-on: ubuntu-latest", "  build:\n    runs-on: codex  # self-hosted: hardware: a fixture reason", "label is reserved to code-review.yml's review job"},

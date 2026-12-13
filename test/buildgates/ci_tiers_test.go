@@ -281,7 +281,18 @@ var outsideGate = map[string]string{
 	failureIssueJob:      failureIssueIf,
 	queueSweepJob:        queueSweepIf,
 	affectedAuditJob:     affectedAuditIf,
+	// #2155: the standalone suite on arm64 is not a required check; it
+	// runs on the full tier, under integration-standalone's own if:.
+	arm64IntegrationJob: arm64IntegrationIf,
 }
+
+// arm64IntegrationIf is integration-standalone-arm64's if:, integration-standalone's
+// full-tier trigger (#2155).
+const arm64IntegrationIf = "${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && " +
+	"(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && " +
+	"needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && " +
+	"needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && " +
+	"!github.event.pull_request.draft }}"
 
 // queueSweepJob and affectedAuditJob are ci-template v1.86.0's jobs outside
 // the gate; queueSweepIf and affectedAuditIf are their `if:`s: the
