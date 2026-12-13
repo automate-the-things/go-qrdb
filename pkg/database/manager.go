@@ -2037,7 +2037,6 @@ func (m *Manager) awaitClaim(ctx context.Context, key dbKey) (func(), error) {
 	}
 }
 
-
 // awaitOpenClaim takes key's claim for an open, waiting at most
 // catalogTimeout for its holder. A wait that runs out answers
 // *AlreadyExistsError, as a busy name always did; one whose caller gave up
