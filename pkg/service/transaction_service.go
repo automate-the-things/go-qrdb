@@ -74,7 +74,7 @@ func NewTransactionService(host Host, shardID uint64) TransactionServicer {
 // are applied; otherwise failureOps are applied.
 func (s *TransactionService) Execute(ctx context.Context, compares []Compare, successOps, failureOps []Op) (*TransactionResponse, error) {
 	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
-		return nil, &EncodeRequestError{Err: &TransactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+		return nil, &EncodeRequestError{Err: &transactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
 	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func (s *TransactionService) Execute(ctx context.Context, compares []Compare, su
 // otherwise failureOps are applied.
 func (s *TransactionService) ExecuteWithMode(ctx context.Context, compares []Compare, successOps, failureOps []Op, mode writemode.Mode) (*TransactionResponse, error) {
 	if depth := txnDepth(successOps, failureOps); depth > protocol.MaxTxnDepth {
-		return nil, &EncodeRequestError{Err: &TransactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
+		return nil, &EncodeRequestError{Err: &transactionDepthError{Depth: depth, Max: protocol.MaxTxnDepth}}
 	}
 	if err := refuseInvertedRanges(compares, successOps, failureOps); err != nil {
 		return nil, err
@@ -152,15 +152,15 @@ func (s *TransactionService) encodeTransactionCommand(compares []Compare, succes
 	return protocol.EncodeTransactionFlags(encodedCompares, encodedSuccess, encodedFailure, flags)
 }
 
-// TransactionDepthError reports a transaction that nests deeper than one
+// transactionDepthError reports a transaction that nests deeper than one
 // entry may carry (protocol.MaxTxnDepth). It is refused before proposal: the
 // decoder refuses such an entry at apply time, which would stop the group.
-type TransactionDepthError struct {
+type transactionDepthError struct {
 	// Depth is how deep the request nests; Max is the bound.
 	Depth, Max int
 }
 
-func (e *TransactionDepthError) Error() string {
+func (e *transactionDepthError) Error() string {
 	return fmt.Sprintf("transaction nests %d levels deep, at most %d", e.Depth, e.Max)
 }
 
