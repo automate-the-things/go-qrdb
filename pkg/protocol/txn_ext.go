@@ -73,12 +73,17 @@ const opFlagsKnown = OpFlagPrevKV | OpFlagReadOptions
 // makes a range, or a ranged delete, run from the op's key through the end
 // of the keyspace, whatever its range end says. ExcludeSQLite makes a
 // ranged delete leave every key a SQLite database owns in place.
+// SQLiteNamespace is the database namespace a namespaced store's keys carry
+// ("<tenant>/<db>/"), set by the proposer's namespace wrapper and never by
+// a client: a key is a SQLite database's when, less that prefix, it is one
+// sqlitevfs.DatabaseOfKey owns. It rides only with ExcludeSQLite.
 type ReadOptions struct {
-	Limit         int64
-	KeysOnly      bool
-	CountOnly     bool
-	OpenEnd       bool
-	ExcludeSQLite bool
+	Limit           int64
+	KeysOnly        bool
+	CountOnly       bool
+	OpenEnd         bool
+	ExcludeSQLite   bool
+	SQLiteNamespace string
 }
 
 // The bits of a ReadOptions payload's first byte.
@@ -90,11 +95,12 @@ const (
 	readOptsKnown             = readOptKeysOnly | readOptCountOnly | readOptOpenEnd | readOptExcludeSQLite
 )
 
-// readOptionsLen is a ReadOptions payload's length: the bits and the limit.
+// readOptionsLen is a ReadOptions payload's fixed length: the bits and the
+// limit. The SQLite namespace, when there is one, follows them.
 const readOptionsLen = 1 + 8
 
-// EncodeReadOptions encodes o as an op value: one byte of bits, then the
-// limit as a little-endian int64.
+// EncodeReadOptions encodes o as an op value: one byte of bits, the limit
+// as a little-endian int64, then the SQLite namespace's bytes.
 func EncodeReadOptions(o ReadOptions) []byte {
 	var bits byte
 	if o.KeysOnly {
@@ -109,13 +115,17 @@ func EncodeReadOptions(o ReadOptions) []byte {
 	if o.ExcludeSQLite {
 		bits |= readOptExcludeSQLite
 	}
-	return binary.LittleEndian.AppendUint64([]byte{bits}, uint64(o.Limit))
+	out := binary.LittleEndian.AppendUint64([]byte{bits}, uint64(o.Limit))
+	return append(out, o.SQLiteNamespace...)
 }
 
 // DecodeReadOptions decodes EncodeReadOptions' payload.
 func DecodeReadOptions(v []byte) (ReadOptions, error) {
-	if len(v) != readOptionsLen {
+	if len(v) < readOptionsLen {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: read options length"}
+	}
+	if len(v) > readOptionsLen && v[0]&readOptExcludeSQLite == 0 {
+		return ReadOptions{}, &InvalidCommandError{Reason: "txn: SQLite namespace without ExcludeSQLite"}
 	}
 	if v[0]&^readOptsKnown != 0 {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: unknown read options"}
@@ -125,11 +135,12 @@ func DecodeReadOptions(v []byte) (ReadOptions, error) {
 		return ReadOptions{}, &InvalidCommandError{Reason: "txn: negative read limit"}
 	}
 	return ReadOptions{
-		Limit:         limit,
-		KeysOnly:      v[0]&readOptKeysOnly != 0,
-		CountOnly:     v[0]&readOptCountOnly != 0,
-		OpenEnd:       v[0]&readOptOpenEnd != 0,
-		ExcludeSQLite: v[0]&readOptExcludeSQLite != 0,
+		Limit:           limit,
+		KeysOnly:        v[0]&readOptKeysOnly != 0,
+		CountOnly:       v[0]&readOptCountOnly != 0,
+		OpenEnd:         v[0]&readOptOpenEnd != 0,
+		ExcludeSQLite:   v[0]&readOptExcludeSQLite != 0,
+		SQLiteNamespace: string(v[readOptionsLen:]),
 	}, nil
 }
 

@@ -88,3 +88,31 @@ func TestMVCC_TxnRangedDeleteExcludesSQLiteAndCountsBytes(t *testing.T) {
 		}
 	}
 }
+
+
+// TestMVCC_TxnRangedDeleteExcludesNamespacedSQLite pins that on a namespaced
+// store, whose SQLite keys carry the database namespace, a ranged delete
+// excluding SQLite in that namespace leaves the database's pages and meta
+// record in place and removes its ordinary keys.
+func TestMVCC_TxnRangedDeleteExcludesNamespacedSQLite(t *testing.T) {
+	eng, stg := newMVCCEngine(t)
+	t.Cleanup(func() { _ = stg.Close() })
+	t.Cleanup(func() { _ = eng.Close(context.Background()) })
+	applyMVCCEntries(t, eng, []sm.Entry{
+		mvccPutEntry(1, []byte("t1/db/sqlite/app/meta"), []byte("m"), 0),
+		mvccPutEntry(2, []byte("t1/db/sqlite/app/page/1"), []byte("pppp"), 0),
+		mvccPutEntry(3, []byte("t1/db/k"), []byte("x"), 0),
+	})
+	_, r := applyExtTxn(t, eng, 10, nil, [][]byte{
+		shapedOp(protocol.OpMVCCDelete, "t1/db/", "t1/db0", protocol.ReadOptions{ExcludeSQLite: true, SQLiteNamespace: "t1/db/"}),
+	}, nil)
+	if got := r.Ops[0]; got.Deleted != 1 {
+		t.Fatalf("namespaced ranged delete removed %d keys, want 1 (t1/db/k)", got.Deleted)
+	}
+	for key, want := range map[string]bool{"t1/db/sqlite/app/meta": true, "t1/db/sqlite/app/page/1": true, "t1/db/k": false} {
+		_, err := eng.Lookup(context.Background(), service.MVCCGetQuery{Key: []byte(key)})
+		if (err == nil) != want {
+			t.Fatalf("%s present = %v after the delete, want %v", key, err == nil, want)
+		}
+	}
+}

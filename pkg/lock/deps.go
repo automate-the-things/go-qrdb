@@ -225,6 +225,13 @@ type Op struct {
 	// VFS writes, and remove the rest of its range.
 	ExcludeSQLite bool
 
+	// SQLiteNamespace is the namespace prefix ("<tenant>/<db>/") a
+	// namespaced store's keys carry before a SQLite database's "sqlite/":
+	// ExcludeSQLite strips it before asking sqlitevfs.DatabaseOfKey. Only
+	// the namespace wrapper sets it, to its own prefix, replacing whatever
+	// a caller put there.
+	SQLiteNamespace []byte
+
 	// Limit, KeysOnly and CountOnly shape a transaction read's answer as
 	// the WithLimit, WithKeysOnly and WithCountOnly range options do: Limit
 	// keeps the first Limit keys in byte order (OpResponse.Count still

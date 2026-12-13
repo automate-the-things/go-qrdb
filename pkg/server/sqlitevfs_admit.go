@@ -138,7 +138,7 @@ var (
 
 // refuseUncountedSQLiteWrites returns errSQLiteUncountedWrite when an op set
 // holds a nested transaction writing a key of the SQLite keyspace, or a ranged
-// delete whose range overlaps it.
+// delete whose range overlaps it and does not exclude it.
 func refuseUncountedSQLiteWrites(opSets ...[]service.Op) error {
 	for _, ops := range opSets {
 		for _, op := range ops {
@@ -147,8 +147,11 @@ func refuseUncountedSQLiteWrites(opSets ...[]service.Op) error {
 				if nestedWritesSQLite(op.Txn.Success) || nestedWritesSQLite(op.Txn.Failure) {
 					return errSQLiteUncountedWrite
 				}
-			case op.Type == service.OpDelete && len(op.RangeEnd) != 0:
-				if writesSQLite(op) {
+			case op.Type == service.OpDelete && (len(op.RangeEnd) != 0 || op.OpenEnd):
+				// A delete excluding SQLite leaves every key a database
+				// owns in place (Op.ExcludeSQLite), so nothing it removes
+				// is the gate's to count.
+				if !op.ExcludeSQLite && writesSQLite(op) {
 					return errSQLiteUncountedWrite
 				}
 			}
@@ -183,13 +186,13 @@ func writesSQLite(op service.Op) bool {
 	if bytes.HasPrefix(op.Key, sqliteKeyRoot) {
 		return true
 	}
-	if op.Type != service.OpDelete || len(op.RangeEnd) == 0 {
+	if op.Type != service.OpDelete || (len(op.RangeEnd) == 0 && !op.OpenEnd) {
 		return false
 	}
 	if bytes.Compare(op.Key, sqliteKeyRootEnd) >= 0 {
 		return false
 	}
-	if len(op.RangeEnd) == 1 && op.RangeEnd[0] == 0 {
+	if op.OpenEnd || (len(op.RangeEnd) == 1 && op.RangeEnd[0] == 0) {
 		return true
 	}
 	return bytes.Compare(op.RangeEnd, sqliteKeyRoot) > 0 && bytes.Compare(op.RangeEnd, op.Key) > 0
