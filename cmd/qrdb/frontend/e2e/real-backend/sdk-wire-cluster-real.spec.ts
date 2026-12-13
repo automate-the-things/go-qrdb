@@ -76,7 +76,15 @@ async function createRaft(
   return created!;
 }
 
-function useCluster(seal: ClusterSealMode): {
+/**
+ * Boots the cluster once for the describe block. With awaitRaftActive the
+ * setup hook also waits, inside its own 180 s, for the cluster to accept a
+ * raft create (createRaft's up-to-60 s poll on "is not active yet"), by
+ * creating a probe database no test reads. Without it the first test would
+ * spend that wait under the 30 s per-test timeout of playwright.real.config.ts
+ * and fail, skipping the rest of the serial suite (#2331).
+ */
+function useCluster(seal: ClusterSealMode, awaitRaftActive = false): {
   cluster: () => DomCluster;
   client: () => RestClient;
 } {
@@ -87,6 +95,9 @@ function useCluster(seal: ClusterSealMode): {
     cluster = await startCluster(3, { seal });
     client = new RestClient(cluster.adminUrl);
     await client.connection.connect(cluster.adminUrl);
+    if (awaitRaftActive) {
+      await createRaft(client.database, { name: "wire_activation_probe", backend: "raft" });
+    }
   });
   test.afterAll(async () => {
     await stopCluster(cluster);
@@ -95,7 +106,7 @@ function useCluster(seal: ClusterSealMode): {
 }
 
 test.describe("SDK database cluster fields (3-node cluster)", () => {
-  const ctx = useCluster("none");
+  const ctx = useCluster("none", true);
 
   test("create raft, replicas and dedicatedWal round-trip", async () => {
     const db = ctx.client().database;

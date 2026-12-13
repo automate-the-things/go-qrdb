@@ -21,6 +21,7 @@
  * Holders claim and submit with the qrdb CLI (see fixtures/officer-bootstrap).
  */
 
+import type { APIResponse } from "@playwright/test";
 import { test, expect } from "./fixtures/sealed-daemon.ts";
 import {
   newHolder,
@@ -32,8 +33,10 @@ import {
   quorum,
   waitForSealed,
   DEFAULT_SO_PIN,
+  DEFAULT_USER_PIN,
   type Holder,
 } from "./fixtures/officer-bootstrap.ts";
+import { waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 
 function fiveHolders(prefix: string): Holder[] {
   return ["a", "b", "c", "d", "e"].map((s, i) => newHolder(`${prefix}-${s}`, i === 0 ? "so" : "custodian"));
@@ -86,21 +89,58 @@ test.describe("Share-holder bootstrap", () => {
   });
 
   test("initialization is share-free: share_count and each holder's certificate, never a share", async ({
+    request,
     shamirDaemon,
   }) => {
-    // The init answer reports the share count and, per holder, only who it
-    // is and its certificate (transport.CeremonyInitializeResponse) --
-    // never a share, a share index or an envelope.
-    const { response } = await initSystem(shamirDaemon, { strategy: "shamir", holders: fiveHolders("init"), threshold: 3 });
-    expect(response["share_count"]).toBe(5);
-    for (const field of ["share", "shares", "share_bytes", "share_index", "envelope", "envelopes"]) {
-      expect(response[field]).toBeUndefined();
+    // The server's own answer to POST /v1/ceremony/initialize -- not the
+    // CLI's rendering of it, which could drop a field the wire carries --
+    // reports the share count and, per holder, only who it is and its
+    // certificate (transport.CeremonyInitializeResponse): never a share, a
+    // share index or an envelope. The answer carries the generated admin
+    // key, so only field names are ever asserted on or reported.
+    const holders = fiveHolders("init");
+    const body = {
+      so_pin: DEFAULT_SO_PIN,
+      user_pin: DEFAULT_USER_PIN,
+      admin_generate: true,
+      credential_seal_strategy: "shamir",
+      threshold: 3,
+      officers: holders.map((h) => ({ username: h.username, role: h.role, csr_pem: h.csrPem })),
+    };
+    const url = `${shamirDaemon.adminUrl}/v1/ceremony/initialize`;
+    // The sealed-window listener is up, but only a refused connection is
+    // retried: initialization is not idempotent.
+    const post = async (attempt: number): Promise<APIResponse> => {
+      try {
+        return await request.post(url, { data: body });
+      } catch (err) {
+        if (attempt >= 20 || !/ECONNREFUSED/.test(String(err))) throw err;
+        await new Promise((r) => setTimeout(r, 250));
+        return post(attempt + 1);
+      }
+    };
+    const resp = await post(0);
+    expect(resp.status(), "POST /v1/ceremony/initialize status").toBe(200);
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse(await resp.text()) as Record<string, unknown>;
+    } catch {
+      // A SyntaxError quotes the text it could not parse; report none of it.
+      throw new Error("POST /v1/ceremony/initialize: the answer is not JSON");
     }
-    const issued = response["holders"] as Record<string, unknown>[];
-    expect(issued).toHaveLength(5);
-    for (const h of issued) {
-      expect(Object.keys(h).sort()).toEqual(["cert_pem", "role", "username"]);
+    const shareish = (key: string): boolean => /share|envelope/i.test(key) && key !== "share_count";
+
+    expect(raw["share_count"]).toBe(5);
+    expect(Object.keys(raw).filter(shareish), "share or envelope fields in the init answer").toEqual([]);
+    const issued = raw["holders"];
+    expect(Array.isArray(issued), "holders is an array").toBe(true);
+    expect((issued as unknown[]).length).toBe(5);
+    for (const [i, h] of (issued as Record<string, unknown>[]).entries()) {
+      expect(Object.keys(h).sort(), `field names of holder ${i}`).toEqual(["cert_pem", "role", "username"]);
     }
+    // Init swaps the sealed-window listener for the full server; let the
+    // swap finish before the fixture tears the daemon down.
+    await waitForHealthExported(shamirDaemon.adminUrl, 60_000);
   });
 
   test("each holder claims exactly once; a second claim fails", async ({ request, shamirDaemon }) => {
