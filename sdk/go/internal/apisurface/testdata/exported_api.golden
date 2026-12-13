@@ -714,6 +714,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CAKeyStaticProvider.Signer	method (*T)(cont
 github.com/jeremyhahn/go-qrdb/sdk/go.CanonicalAuthMethod	var func(name string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities	type = github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.Backup	field bool `json:"backup"`
+github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.BackupScope	field bool `json:"backupScope"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.Batch	field bool `json:"batch"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.Cluster	field bool `json:"cluster"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.Etcd	field bool `json:"etcd"`
@@ -8392,6 +8393,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CAParseError.Error	method (*T)() 
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CAParseError.Path	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.Backup	field bool `json:"backup"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.BackupScope	field bool `json:"backupScope"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.Batch	field bool `json:"batch"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.Cluster	field bool `json:"cluster"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.Etcd	field bool `json:"etcd"`
@@ -10388,6 +10390,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequestError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequestError.RetryAfter	field time.Duration
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequestError.StatusCode	field int
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequestError.Unwrap	method (*T)() error
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequireBackupScope	func(ctx context.Context, probe func(context.Context) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse, error), op string, tenants []string, databases []string) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.RequireTLSForBarrierSecret	func(transportName string, tlsConn bool, req github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierSecretCarrier) error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ResolvePermissionsRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ResolvePermissionsRequest.RoleIDs	field []string `json:"role_ids"`
