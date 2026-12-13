@@ -139,6 +139,29 @@ func (s *namespacedLeaseService) requireOwned(ctx context.Context, leaseID int64
 	return err
 }
 
+// refuseForeign refuses a lease another namespace owns with
+// *service.LeaseNotFoundError. A lease the lessor does not have passes: the
+// apply refuses it on the branch that names it.
+func (s *namespacedLeaseService) refuseForeign(ctx context.Context, leaseID int64) error {
+	l, err := s.inner.TimeToLive(ctx, leaseID)
+	var stale *service.LeaseTTLNotLeaderError
+	if errors.As(err, &stale) {
+		l, err = stale.Lease, nil
+	}
+	var gone *lease.NotFoundError
+	var missing *service.LeaseNotFoundError
+	if errors.As(err, &gone) || errors.As(err, &missing) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !s.owns(l) {
+		return &service.LeaseNotFoundError{LeaseID: leaseID}
+	}
+	return nil
+}
+
 // Grant creates a new lease with the specified TTL and records this namespace
 // as its owner. A lease whose ownership cannot be recorded is revoked and the
 // failure returned, so no lease exists that no namespace owns.
