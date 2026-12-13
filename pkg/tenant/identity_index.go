@@ -98,14 +98,17 @@ var ErrEmptyClaimToken = errors.New("tenant: empty claim token")
 // of #41), so a store reaching this is a wiring mistake, not a deployment.
 var ErrIdentityStoreNotAtomic = errors.New("tenant: identity index store cannot claim atomically")
 
-// ErrIdentityIndexNoHomeLocator is returned by NewResolvedIdentityIndex when
-// its resolver is not a HomeLocator. Such an index cannot tell a tenant homed
-// in the shared store from one routed to a store of its own, so it cannot
-// write the per-tenant entry the tenant's teardown removes a claim by: an
-// entry naming a tenant whose records live elsewhere would put that tenant
+// ErrIdentityIndexNoHomeLocator is returned by Record and PrepareClaim of an
+// index built by NewResolvedIdentityIndex over a resolver that is not a
+// HomeLocator, for a deletable tenant. Such an index cannot tell a tenant
+// homed in the shared store from one routed to a store of its own, so it
+// cannot write the per-tenant entry the tenant's teardown removes a claim by:
+// an entry naming a tenant whose records live elsewhere would put that tenant
 // into the shared store, and a claim without its entry would outlive the
-// tenant (go-qrdb#1787). Refusing at construction fails the wiring, never a
-// create. The resolver NewStoreResolver returns is a HomeLocator.
+// tenant (go-qrdb#1787). Lookups need no home, so the index is still built and
+// serves them; only the writes that take an entry are refused. The system
+// tenant takes no entry and is not refused. The resolver NewStoreResolver
+// returns is a HomeLocator.
 var ErrIdentityIndexNoHomeLocator = errors.New("tenant: identity index resolver is not a HomeLocator")
 
 // IdentityIndex maps a globally unique identity id to the tenant whose
@@ -344,6 +347,10 @@ type kvIdentityIndex struct {
 	// home, when set, names the tenants whose records live in their home
 	// store. They take no claim: see Record.
 	home HomeLocator
+	// noHome is set on a resolved index whose resolver is not a HomeLocator.
+	// It serves lookups, but refuses to write a deletable tenant's claim and
+	// entry: see ErrIdentityIndexNoHomeLocator.
+	noHome bool
 	// live, when set, answers whether a tenant id is tombstoned: deleting,
 	// torn down, or an undone create. Record refuses a claim for such a
 	// tenant (go-qrdb#1786). See Record for why the check follows the write.
@@ -380,17 +387,15 @@ func NewIdentityIndex(store kvstore.KVStore) (IdentityIndex, error) {
 // store the resolver hands out now, not the one it handed out at
 // construction.
 //
-// The resolver must also be a HomeLocator (the one NewStoreResolver returns
-// is): it decides which tenants take no claim at all (see Record). Any other
-// resolver is refused with ErrIdentityIndexNoHomeLocator.
+// A resolver that is also a HomeLocator (the one NewStoreResolver returns
+// is) decides which tenants take no claim at all (see Record). Any other
+// resolver builds an index that serves lookups but refuses, with
+// ErrIdentityIndexNoHomeLocator, to write a deletable tenant's claim.
 func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 	if resolver == nil {
 		return nil, ErrNilIdentityIndexResolver
 	}
 	home, ok := resolver.(HomeLocator)
-	if !ok {
-		return nil, ErrIdentityIndexNoHomeLocator
-	}
 	var live tombstoneLookup
 	if src, ok := resolver.(tombstoneSource); ok {
 		live = src.liveness()
@@ -399,8 +404,9 @@ func NewResolvedIdentityIndex(resolver StoreResolver) (IdentityIndex, error) {
 		store: func(ctx context.Context) (kvstore.KVStore, error) {
 			return resolver.Resolve(ctx, tenantid.System)
 		},
-		home: home,
-		live: live,
+		home:   home,
+		noHome: !ok,
+		live:   live,
 	}, nil
 }
 
@@ -439,6 +445,24 @@ func identityTenantEntryKey(tenantID string, kind IdentityKind, id string) strin
 
 // takesTenantEntry reports whether a claim of tenantID carries a per-tenant
 // entry: every tenant but the system tenant, which is never torn down.
+// checkEntryTenant refuses, before any key naming tenantID is built, a
+// deletable tenant whose id is not a valid tenant id (a slash-bearing id
+// would build an entry prefix inside another tenant's entries, go-qrdb#1787),
+// and a deletable tenant's write on an index that cannot locate its home. The
+// system tenant takes no entry and passes.
+func (i *kvIdentityIndex) checkEntryTenant(tenantID string, writes bool) error {
+	if !takesTenantEntry(tenantID) {
+		return nil
+	}
+	if err := ValidateTenantIDShape(tenantID); err != nil {
+		return err
+	}
+	if writes && i.noHome {
+		return ErrIdentityIndexNoHomeLocator
+	}
+	return nil
+}
+
 func takesTenantEntry(tenantID string) bool {
 	return !tenantid.IsSystem(tenantID)
 }
@@ -475,6 +499,9 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	// cannot be stored as two different values and route two different ways.
 	if tenantid.IsSystem(tenantID) {
 		tenantID = tenantid.System
+	}
+	if err := i.checkEntryTenant(tenantID, true); err != nil {
+		return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: err}
 	}
 	if i.home != nil {
 		inHome, herr := i.home.InHome(ctx, tenantID)
@@ -543,7 +570,23 @@ func (i *kvIdentityIndex) Record(ctx context.Context, kind IdentityKind, id, ten
 	for attempt := 0; attempt < 2; attempt++ {
 		applied, perr := claim()
 		if perr != nil {
-			return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
+			// The write's outcome is unknown: a store may report an error
+			// after the batch committed (a lost reply, a timeout racing the
+			// apply). Read the claim back rather than assume it failed: a
+			// claim holding this attempt's token is ours, and must be checked
+			// for liveness like any claim taken, or a create that raced a
+			// DeleteTenant would leave it and its entry behind.
+			value, held, herr := i.holder(ctx, store, key)
+			switch {
+			case herr != nil:
+				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: errors.Join(perr, herr)}
+			case held && value == token:
+				applied = true
+			case held:
+				return "", &IdentityClaimConflictError{Kind: kind, ID: id}
+			default:
+				return "", &IdentityIndexError{Op: "record", Kind: kind, ID: id, Err: perr}
+			}
 		}
 		if applied {
 			if lerr := i.refuseIfNotLive(ctx, atomicStore, batch, key, entry, token, tenantID); lerr != nil {
@@ -741,6 +784,9 @@ func (i *kvIdentityIndex) PrepareClaim(kind IdentityKind, id, tenantID string) (
 	}
 	if tenantid.IsSystem(tenantID) {
 		tenantID = tenantid.System
+	}
+	if err := i.checkEntryTenant(tenantID, true); err != nil {
+		return nil, "", &IdentityIndexError{Op: "prepare_claim", Kind: kind, ID: id, Err: err}
 	}
 	token, err := newClaimToken(tenantID)
 	if err != nil {
