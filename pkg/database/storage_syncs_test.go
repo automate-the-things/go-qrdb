@@ -47,7 +47,7 @@ func TestOpenStorage_FileSyncsRecordUnderFile(t *testing.T) {
 	reg := syncwatchtest.FreshRegistry(t)
 	captureDefaultLog(t)
 
-	s, err := openStorage(DatabaseConfig{Name: "orders", Backend: BackendFile}, t.TempDir(), nil)
+	s, err := openStorage(DatabaseConfig{Name: "orders", Backend: BackendFile}, t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatalf("openStorage: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestOpenStorage_FileSyncsRecordUnderFile(t *testing.T) {
 func TestOpenStorage_PebbleRegistersPebbleSeries(t *testing.T) {
 	reg := syncwatchtest.FreshRegistry(t)
 
-	s, err := openStorage(DatabaseConfig{Name: "orders", Backend: BackendPebble}, t.TempDir(), nil)
+	s, err := openStorage(DatabaseConfig{Name: "orders", Backend: BackendPebble}, t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatalf("openStorage: %v", err)
 	}
