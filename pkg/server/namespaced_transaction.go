@@ -149,6 +149,35 @@ func (s *namespacedTransactionService) refuseUnguardedLeases(opSets ...[]service
 	return nil
 }
 
+// requireOwnedLeases decides, before anything is proposed, the lease of every
+// put in either branch, nested ones included, on a state machine that cannot
+// apply the guards (leaseOwnership.guardsInEntry): a lease this namespace
+// does not own -- another namespace's, or one the lessor does not have --
+// refuses the transaction whichever branch runs. Lease IDs are allocated in
+// sequence and never reused, so a lease owned now stays this namespace's
+// until it ends, and the apply refuses one that ended in between.
+func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, opSets ...[]service.Op) error {
+	for _, ops := range opSets {
+		for _, op := range ops {
+			switch {
+			case op.Type == service.OpTxn && op.Txn != nil:
+				if err := s.requireOwnedLeases(ctx, op.Txn.Success, op.Txn.Failure); err != nil {
+					return err
+				}
+			case op.Type == service.OpPut && op.LeaseID != 0:
+				if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
+					var notFound *service.LeaseNotFoundError
+					if errors.As(err, &notFound) {
+						return &leaseNotStoredError{err: err}
+					}
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // leaseNotStoredError marks a lease refusal as proving nothing was stored,
 // keeping its *service.LeaseNotFoundError for errors.As.
 type leaseNotStoredError struct {
@@ -203,7 +232,7 @@ func (s *namespacedTransactionService) guardLeases(ops []service.Op) ([]service.
 				g.nested[i] = &nestedLeaseGuards{success: successGuards, failure: failureGuards}
 				op.Txn = &service.TxnOp{Compares: op.Txn.Compares, Success: success, Failure: failure}
 			}
-		case op.Type == service.OpPut && op.LeaseID > 0 && !seen[op.LeaseID] && s.leases != nil:
+		case op.Type == service.OpPut && op.LeaseID > 0 && !seen[op.LeaseID] && s.leases != nil && s.leases.guardsInEntry():
 			if c, ok := s.leases.ownershipCompare(op.LeaseID); ok {
 				seen[op.LeaseID] = true
 				guards = append(guards, service.Op{Type: service.OpTxn, Txn: &service.TxnOp{
@@ -266,6 +295,11 @@ func (s *namespacedTransactionService) execute(ctx context.Context, compares []s
 	}
 	if err := s.refuseUnguardedLeases(successOps, failureOps); err != nil {
 		return nil, err
+	}
+	if s.leases != nil && !s.leases.guardsInEntry() {
+		if err := s.requireOwnedLeases(ctx, successOps, failureOps); err != nil {
+			return nil, err
+		}
 	}
 	success, successGuards := s.guardLeases(s.prefixOps(successOps))
 	failure, failureGuards := s.guardLeases(s.prefixOps(failureOps))

@@ -112,6 +112,83 @@ func TestNamespacedTransaction_RevokedLeaseIsNotFound(t *testing.T) {
 	}
 }
 
+// historylessMVCC is the MVCC view of a KV state machine that keeps no
+// revision history, which applies no nested transaction.
+type historylessMVCC struct{ *sharedLessor }
+
+func (historylessMVCC) KeepsRevisionHistory() bool { return false }
+
+// leaseRecordingTxn records the branches forwarded to it.
+type leaseRecordingTxn struct {
+	service.TransactionServicer
+	success, failure []service.Op
+	calls            int
+}
+
+func (r *leaseRecordingTxn) Execute(_ context.Context, _ []service.Compare, s, f []service.Op) (*service.TransactionResponse, error) {
+	r.calls++
+	r.success, r.failure = s, f
+	return &service.TransactionResponse{Succeeded: true, Responses: make([]service.OpResponse, len(s))}, nil
+}
+
+func (r *leaseRecordingTxn) ExecuteWithMode(ctx context.Context, cmps []service.Compare, s, f []service.Op, _ writemode.Mode) (*service.TransactionResponse, error) {
+	return r.Execute(ctx, cmps, s, f)
+}
+
+// TestNamespacedTransaction_HistorylessStateMachineDecidesLeasesFirst proves
+// that over a state machine without revision history, which cannot apply
+// the nested lease guard, a transaction is forwarded unguarded: a put naming
+// the namespace's own lease goes as written, and one naming another
+// namespace's lease, or a revoked one, in either branch or nested, is
+// refused before anything is forwarded, proven not stored.
+func TestNamespacedTransaction_HistorylessStateMachineDecidesLeasesFirst(t *testing.T) {
+	ctx := context.Background()
+	shared := newSharedLessor()
+	acme := newNamespacedLeaseService(shared, historylessMVCC{shared}, "acme/app/")
+	globex := newNamespacedLeaseService(shared, historylessMVCC{shared}, "globex/app/")
+	if acme.guardsInEntry() {
+		t.Fatal("guardsInEntry over a historyless state machine = true, want false")
+	}
+	own, err := acme.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant(acme): %v", err)
+	}
+	foreign, err := globex.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant(globex): %v", err)
+	}
+	revoked, err := acme.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant(acme, revoked): %v", err)
+	}
+	if err := acme.Revoke(ctx, revoked.ID); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	inner := &leaseRecordingTxn{}
+	txn := newNamespacedTransactionService(inner, "acme/app/")
+	txn.leases = acme
+	put := func(id int64) service.Op {
+		return service.Op{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: id}
+	}
+	resp, err := txn.Execute(ctx, nil, []service.Op{put(own.ID)}, nil)
+	if err != nil || !resp.Succeeded {
+		t.Fatalf("own lease: resp=%+v err=%v, want success", resp, err)
+	}
+	if len(inner.success) != 1 || inner.success[0].Type != service.OpPut || inner.success[0].LeaseID != own.ID {
+		t.Fatalf("own lease: forwarded %+v, want the put alone, unguarded", inner.success)
+	}
+	for name, id := range map[string]int64{"foreign": foreign.ID, "revoked": revoked.ID} {
+		nested := service.Op{Type: service.OpTxn, Txn: &service.TxnOp{Failure: []service.Op{put(id)}}}
+		var notFound *service.LeaseNotFoundError
+		if _, err := txn.Execute(ctx, nil, nil, []service.Op{nested}); !errors.As(err, &notFound) || notFound.LeaseID != id || !errors.Is(err, service.ErrNotStored) {
+			t.Fatalf("%s lease in a nested unselected branch: err=%v, want *service.LeaseNotFoundError for %d not stored", name, err, id)
+		}
+	}
+	if inner.calls != 1 {
+		t.Fatalf("forwarded %d transactions, want only the owned one", inner.calls)
+	}
+}
+
 // TestTransaction_RevokedLeaseOnlyFailsItsBranch proves, through the
 // registered services, that a revoked lease named only in the branch that
 // does not run fails nothing, and named in the branch that runs refuses the
