@@ -726,6 +726,24 @@ func TestManagerCache_HashKey_ProviderAndModel(t *testing.T) {
 	}
 }
 
+// TestManagerCache_ProviderKeyIsolation_EmbeddedNUL proves the Manager cache
+// key is length-prefixed: a NUL inside a field cannot shift bytes into its
+// neighbour and make two different (provider, model, text) triples collide.
+func TestManagerCache_ProviderKeyIsolation_EmbeddedNUL(t *testing.T) {
+	c, _ := newManagerCache(10, 0, false)
+	if c.hashKey("a\x00b", "c", "t") == c.hashKey("a", "b\x00c", "t") {
+		t.Error("provider/model keys collide across an embedded NUL")
+	}
+	if c.hashKey("p", "m\x00x", "y") == c.hashKey("p", "m", "x\x00y") {
+		t.Error("model/text keys collide across an embedded NUL")
+	}
+
+	c.put("a\x00b", "c", "t", []float32{1})
+	if _, ok := c.get("a", "b\x00c", "t"); ok {
+		t.Error("provider a lookup answered by provider a\\x00b's entry")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // managerCache — get / put / size / hits / misses
 // ---------------------------------------------------------------------------

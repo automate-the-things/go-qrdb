@@ -19,9 +19,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"fmt"
+	"encoding/hex"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -343,13 +342,8 @@ func newManagerCache(capacity, ttlSeconds int, compress bool) (*managerCache, er
 // (NUL-separated) for use as a map key, so one text embedded by two providers
 // or two models never shares an entry.
 func (c *managerCache) hashKey(provider, model, text string) string {
-	h := sha256.New()
-	h.Write([]byte(provider))
-	h.Write([]byte{0x00})
-	h.Write([]byte(model))
-	h.Write([]byte{0x00})
-	h.Write([]byte(text))
-	return fmt.Sprintf("%x", h.Sum(nil))
+	sum := lengthPrefixedDigest(provider, model, text)
+	return hex.EncodeToString(sum[:])
 }
 
 // get retrieves the embedding for (provider, model, text) if it exists and

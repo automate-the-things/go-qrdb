@@ -89,19 +89,26 @@ func NewCache(capacity int) (*Cache, error) {
 // each other's lookups.
 // Using a fixed-width key keeps map memory predictable.
 func cacheKey(tenantID, provider, model, text string) string {
-	// Every field is length-prefixed, not separated: a NUL separator lets a
-	// field that itself holds a NUL shift bytes into its neighbour, so
-	// provider "a\x00b" with model "c" would hash the same as provider "a"
-	// with model "b\x00c".
+	sum := lengthPrefixedDigest(tenantID, provider, model, text)
+	return hex.EncodeToString(sum[:16]) // 16 bytes → 32 hex chars
+}
+
+// lengthPrefixedDigest hashes fields with SHA-256, each preceded by its
+// length as a big-endian uint64. Every field is length-prefixed, not
+// separated: a NUL separator lets a field that itself holds a NUL shift bytes
+// into its neighbour, so provider "a\x00b" with model "c" would hash the same
+// as provider "a" with model "b\x00c". Both embedding caches key with it.
+func lengthPrefixedDigest(fields ...string) [sha256.Size]byte {
 	h := sha256.New()
 	var n [8]byte
-	for _, field := range [...]string{tenantID, provider, model, text} {
+	for _, field := range fields {
 		binary.BigEndian.PutUint64(n[:], uint64(len(field)))
 		h.Write(n[:])
 		h.Write([]byte(field))
 	}
-	sum := h.Sum(nil)
-	return hex.EncodeToString(sum[:16]) // 16 bytes → 32 hex chars
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 // Get returns the cached embedding for (tenantID, provider, model, text) and
