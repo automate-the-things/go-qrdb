@@ -890,9 +890,15 @@ func TestManager_SealedTenantNeitherBlocksNorEscapesRoots(t *testing.T) {
 		if len(metas) != 1 || metas[0].Name != "healthy" {
 			t.Fatalf("ListAll metas = %v, want the healthy database", metas)
 		}
+		// ListRecords returns the same partial result: the healthy database
+		// with the skip as a typed error, never the partial list as all.
 		records, err := m.ListRecords(ctx)
-		if err != nil || len(records) != 1 || records[0].Name != "healthy" {
-			t.Fatalf("ListRecords = %v, %v; want the healthy database", records, err)
+		var recSkipped *TenantsSkippedError
+		if !errors.As(err, &recSkipped) || len(recSkipped.Tenants) != 1 || recSkipped.Tenants[0].TenantID != "iso" {
+			t.Fatalf("ListRecords err = %v, want *TenantsSkippedError naming iso", err)
+		}
+		if len(records) != 1 || records[0].Name != "healthy" {
+			t.Fatalf("ListRecords records = %v, want the healthy database", records)
 		}
 	})
 
