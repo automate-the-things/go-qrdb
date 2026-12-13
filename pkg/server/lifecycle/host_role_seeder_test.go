@@ -339,7 +339,6 @@ func TestBuiltInRoleSeeder_UnguardedStoreRefused(t *testing.T) {
 	}
 }
 
-
 // fenceFaultStore is a guardedMemKVStore whose Get and guarded batch can be
 // made to fail, and whose batch can be made to refuse while every guard
 // still holds, for driving tenantFencedKVStore's failure paths.
