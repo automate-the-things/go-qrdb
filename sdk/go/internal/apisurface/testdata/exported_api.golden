@@ -3506,6 +3506,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager.CreateWithCredentials	method (*T)(c
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.DataDir	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Drop	method (*T)(ctx context.Context, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.DropForTenant	method (*T)(ctx context.Context, name string) error
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.FollowCatalog	method (*T)(ctx context.Context) error
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.FollowCatalogRecord	method (*T)(ctx context.Context, tenantID string, name string) error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.Get	method (*T)(name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.GetForTenant	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.GetForTenantIgnoringFence	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/pkg/database.Database, error)
@@ -3527,6 +3529,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.Manager.ResolveDefaults	method (*T)(cfg git
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SealBarrierDatabases	method (*T)() error
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetBarrierManager	method (*T)(bm *github.com/jeremyhahn/go-qrdb/pkg/database.DatabaseBarrierManager)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetCatalog	method (*T)(c github.com/jeremyhahn/go-qrdb/pkg/database.Catalog)
+github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetCatalogTenants	method (*T)(fn func() []string)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetDropFencedHook	method (*T)(h github.com/jeremyhahn/go-qrdb/pkg/database.DropFencedHook)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetEtcdObserver	method (*T)(fn github.com/jeremyhahn/go-qrdb/pkg/database.EtcdObserver)
 github.com/jeremyhahn/go-qrdb/sdk/go.Manager.SetKeyspaceReclaimer	method (*T)(r github.com/jeremyhahn/go-qrdb/pkg/database.KeyspaceReclaimer)
