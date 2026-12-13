@@ -198,10 +198,15 @@ type Op struct {
 	Value []byte
 
 	// RangeEnd defines the end of a range for range operations.
-	// When nil, the operation targets a single key. In a transaction, a
-	// range end of a single 0x00 byte is etcd's open end: a get, range or
-	// delete of every key from Key on.
+	// When nil, the operation targets a single key. A range end is always
+	// a literal upper bound; an open end is OpenEnd.
 	RangeEnd []byte
+
+	// OpenEnd makes a transaction get, range or delete cover every key
+	// from Key on (etcd's open end, a range end of a single 0x00 byte),
+	// whatever RangeEnd says. Only the etcd adapter sets it: a native
+	// caller's range end of 0x00 stays the literal bound it names.
+	OpenEnd bool
 
 	// LeaseID attaches a lease to the key for put operations.
 	LeaseID int64
@@ -209,6 +214,13 @@ type Op struct {
 	// PrevKV asks a put or delete to answer with the key-values it
 	// replaced or removed (OpResponse.PrevKvs).
 	PrevKV bool
+
+	// CountDeleted asks a single-key delete to answer how many keys it
+	// removed (OpResponse.Deleted) and to write nothing for an absent key,
+	// as etcd's delete does, without asking for the removed values: the
+	// transaction goes in the extended format a ranged delete or PrevKV
+	// also selects.
+	CountDeleted bool
 
 	// Limit, KeysOnly and CountOnly shape a transaction read's answer as
 	// the WithLimit, WithKeysOnly and WithCountOnly range options do: Limit

@@ -596,11 +596,12 @@ func TestTxn_DeleteRangeIsOneExtendedTransaction(t *testing.T) {
 	if d := absent.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 0 {
 		t.Fatalf("delete of an absent key = %+v, want Deleted 0", d)
 	}
-	// A single-key delete is the key itself with prev_kv, in the extended
-	// format: counted, and priced by the quota wrapper's get of its key.
+	// A single-key delete is the key itself in the extended format:
+	// counted, priced by the quota wrapper's get of its key, and without
+	// prev_kv when the client did not ask for it.
 	if txn := rec.lastTxn(t); txn.Flags&protocol.CmdFlagTxnExtended == 0 || len(txn.SuccessOps) != 1 ||
-		string(txn.SuccessOps[0].Key) != "b/1" || len(txn.SuccessOps[0].RangeEnd) != 0 || txn.SuccessOps[0].Flags&protocol.OpFlagPrevKV == 0 {
-		t.Fatalf("single-key delete proposed %+v (flags %#x), want an extended delete of b/1 alone with prev_kv", txn.SuccessOps, txn.Flags)
+		string(txn.SuccessOps[0].Key) != "b/1" || len(txn.SuccessOps[0].RangeEnd) != 0 || txn.SuccessOps[0].Flags&protocol.OpFlagPrevKV != 0 {
+		t.Fatalf("single-key delete proposed %+v (flags %#x), want an extended delete of b/1 alone without prev_kv", txn.SuccessOps, txn.Flags)
 	}
 	if after := s.get(t, "a").Header.Revision; absent.Header.Revision != before || after != before {
 		t.Fatalf("delete of an absent key wrote revision %d (store %d -> %d), want no write", absent.Header.Revision, before, after)
@@ -810,6 +811,62 @@ func TestTxn_ReadPastMaxReplyBytesIsResourceExhausted(t *testing.T) {
 				t.Fatalf("count_only: %d kvs, more %v", len(got.Kvs), got.More)
 			}
 		}
+	}
+}
+
+// TestTxn_SingleKeyDeletesChargeNoValuesWithoutPrevKv pins that a branch of
+// single-key deletes whose values pass service.MaxReplyBytes commits when the
+// client asks only for counts, and that prev_kv answers each removed value
+// once, from the delete itself.
+func TestTxn_SingleKeyDeletesChargeNoValuesWithoutPrevKv(t *testing.T) {
+	s := newTxnStack(t)
+	value := strings.Repeat("v", 1<<20)
+	var dels []*pb.RequestOp
+	for n := 0; n*(1<<20) <= service.MaxReplyBytes; n++ {
+		k := fmt.Sprintf("big/%02d", n)
+		s.put(t, k, value)
+		dels = append(dels, &pb.RequestOp{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte(k)}}})
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: dels})
+	for i, r := range resp.Responses {
+		if d := r.GetResponseDeleteRange(); d.Deleted != 1 || len(d.PrevKvs) != 0 {
+			t.Fatalf("delete %d: Deleted %d, %d prev_kvs; want 1 and none", i, d.Deleted, len(d.PrevKvs))
+		}
+	}
+
+	s.put(t, "p", "pv")
+	resp = s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{
+		{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("p"), PrevKv: true}}},
+	}})
+	if d := resp.Responses[0].GetResponseDeleteRange(); d.Deleted != 1 || len(d.PrevKvs) != 1 || string(d.PrevKvs[0].Value) != "pv" {
+		t.Fatalf("delete p with prev_kv = %+v, want Deleted 1 and its value", d)
+	}
+}
+
+// TestTxn_SQLiteKeyspaceIsOnePredicate pins that a Txn refuses a put and a
+// single-key delete of a key in the SQLite keyspace that names no database
+// (sqlite/foo), as a ranged delete leaves it in place: no key a Txn may
+// write is one it cannot delete, and a delete never reports a kept key.
+func TestTxn_SQLiteKeyspaceIsOnePredicate(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	if _, err := s.kv.mvccSvc.PutWithLease(ctx, "sqlite/foo", []byte("v"), 0); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	_, err := s.kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{putOp("sqlite/foo", "x")}})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("put of sqlite/foo: err = %v, want InvalidArgument", err)
+	}
+	_, err = s.kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("sqlite/foo"), PrevKv: true}}}}})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("delete of sqlite/foo: err = %v, want InvalidArgument", err)
+	}
+	resp := s.txn(t, &pb.TxnRequest{Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestDeleteRange{RequestDeleteRange: &pb.DeleteRangeRequest{Key: []byte("s"), RangeEnd: []byte("t"), PrevKv: true}}}}})
+	if d := resp.Responses[0].GetResponseDeleteRange(); d.Deleted != 0 || len(d.PrevKvs) != 0 {
+		t.Fatalf("ranged delete over sqlite/foo: Deleted %d, %d prev_kvs; want 0 and none", d.Deleted, len(d.PrevKvs))
+	}
+	if got := s.get(t, "sqlite/foo"); len(got.Kvs) != 1 {
+		t.Fatal("sqlite/foo was removed")
 	}
 }
 

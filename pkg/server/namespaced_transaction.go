@@ -213,14 +213,17 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 			continue
 		}
 		if isRangeOp(op) {
-			open := service.IsOpenRangeEnd(op.RangeEnd)
 			op.Key = prefixStartBytes(op.Key, s.prefix)
-			op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
-			if succ := prefixSuccessor(s.prefix); open && succ != nil {
-				// etcd's open end is every key from Key on: inside the
-				// namespace, every key of it from Key on.
+			if !op.OpenEnd {
+				// A literal bound, as a native caller names it.
+				op.RangeEnd = prefixEndBytes(op.RangeEnd, s.prefix)
+			} else if succ := prefixSuccessor(s.prefix); succ != nil {
+				// An open end (etcd's) is every key from Key on: inside
+				// the namespace, every key of it from Key on, a bounded
+				// range the inner service reads as given.
 				op.RangeEnd = succ
-			} else if open {
+				op.OpenEnd = false
+			} else {
 				op.RangeEnd = []byte{0}
 			}
 		} else {

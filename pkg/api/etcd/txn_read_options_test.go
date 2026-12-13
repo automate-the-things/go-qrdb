@@ -63,14 +63,14 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 		t.Fatalf("Execute ran %d times, want 2 (shaped, then legacy)", len(calls))
 	}
 	shaped, legacy := calls[0], calls[1]
-	if op := shaped[0]; !service.IsOpenRangeEnd(op.RangeEnd) || op.Limit != 2 || !op.KeysOnly || op.CountOnly {
+	if op := shaped[0]; !op.OpenEnd || op.Limit != 2 || !op.KeysOnly || op.CountOnly {
 		t.Fatalf("shaped open range = %+v, want an open end, limit 2 and keys only", op)
 	}
 	if op := shaped[1]; string(op.RangeEnd) != "z" || !op.CountOnly || op.Limit != 0 {
 		t.Fatalf("shaped count-only range = %+v", op)
 	}
 	for i, op := range legacy {
-		if op.Limit != 0 || op.KeysOnly || op.CountOnly || service.IsOpenRangeEnd(op.RangeEnd) {
+		if op.Limit != 0 || op.KeysOnly || op.CountOnly || op.OpenEnd {
 			t.Fatalf("legacy op %d = %+v, want no read options", i, op)
 		}
 	}

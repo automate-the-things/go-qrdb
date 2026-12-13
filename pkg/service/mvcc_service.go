@@ -772,6 +772,13 @@ func (s *MVCCKVService) GetAtRevisionWithConsistency(ctx context.Context, key st
 	return kv, nil
 }
 
+// ErrRangeOpenEndUnsupported refuses lock.WithOpenEnd on an MVCC service
+// read: the query it sends carries no open end, so the read would answer a
+// point lookup or the bounded range instead of every key from start on. An
+// open end is read only inside a transaction (Op.OpenEnd), where the
+// namespaced service confines it to its database.
+var ErrRangeOpenEndUnsupported = errors.New("service: an open range end is not supported by an MVCC service range; use a transaction op with OpenEnd")
+
 // Range returns key-value pairs in the half-open interval [start, end)
 // using a linearizable read.
 func (s *MVCCKVService) Range(ctx context.Context, start, end []byte, opts ...RangeOption) ([]*KeyValue, int64, int64, error) {
@@ -779,6 +786,9 @@ func (s *MVCCKVService) Range(ctx context.Context, start, end []byte, opts ...Ra
 	var ro RangeOptions
 	for _, o := range opts {
 		o(&ro)
+	}
+	if ro.OpenEnd {
+		return nil, 0, 0, ErrRangeOpenEndUnsupported
 	}
 	result, err := s.host.SyncRead(ctx, s.shardID, MVCCRangeQuery{
 		Start:      start,
@@ -809,6 +819,9 @@ func (s *MVCCKVService) RangeWithConsistency(ctx context.Context, start, end []b
 	var ro RangeOptions
 	for _, o := range rangeOpts {
 		o(&ro)
+	}
+	if ro.OpenEnd {
+		return nil, 0, 0, ErrRangeOpenEndUnsupported
 	}
 	result, err := s.host.ReadWithConsistency(ctx, s.shardID, MVCCRangeQuery{
 		Start:      start,

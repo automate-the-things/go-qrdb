@@ -375,15 +375,25 @@ func refuseReservedTxnKey(op string, key, rangeEnd []byte) error {
 	return status.Errorf(codes.InvalidArgument, "txn %s: key %q is in the reserved 0x00 namespace", op, key)
 }
 
-// refuseSQLiteTxnWrite refuses, as InvalidArgument, a Txn put of a SQLite
-// database's key before anything is proposed. The transaction service is
-// also the SQLite VFS's own entry point and admits page writes, so the guard
-// GuardedMVCC applies to a plain put is applied here, at the etcd boundary.
+// refuseSQLiteTxnWrite refuses, as InvalidArgument, a Txn put or single-key
+// delete of a key in the SQLite keyspace before anything is proposed. The
+// transaction service is also the SQLite VFS's own entry point and admits
+// page writes, so the guard is applied here, at the etcd boundary. It is the
+// one predicate a Txn put, delete and prev_kv answer share
+// (inSQLiteKeyspace): a ranged delete leaves that whole keyspace in place, so
+// a Txn neither writes nor removes a key of it, rather than accepting a put
+// of sqlite/foo it could then never delete.
 func refuseSQLiteTxnWrite(op string, key []byte) error {
-	if err := sqlitevfs.RefuseKey(key); err != nil {
-		return status.Errorf(codes.InvalidArgument, "txn %s: %v", op, err)
+	if inSQLiteKeyspace(key) {
+		return status.Errorf(codes.InvalidArgument, "txn %s: %v", op, &service.SQLiteKeyError{Key: string(key)})
 	}
 	return nil
+}
+
+// inSQLiteKeyspace reports whether key lies in the keyspace a SQLite
+// database's pages and metadata live under (sqliteKeyspace).
+func inSQLiteKeyspace(key []byte) bool {
+	return bytes.Compare(key, sqliteKeyspace[0]) >= 0 && bytes.Compare(key, sqliteKeyspace[1]) < 0
 }
 
 // sqliteKeyspace bounds the keys a SQLite database's pages and metadata live
@@ -464,7 +474,7 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 				read.Limit = r.Limit
 				read.KeysOnly = r.KeysOnly
 				read.CountOnly = r.CountOnly
-				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || service.IsOpenRangeEnd(read.RangeEnd)
+				p.shaped = p.shaped || read.Limit > 0 || read.KeysOnly || read.CountOnly || read.OpenEnd
 			}
 			step.read = p.add(read)
 		case *pb.RequestOp_RequestPut:
@@ -492,13 +502,13 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 			if err := refuseReservedTxnKey("delete", r.Key, r.RangeEnd); err != nil {
 				return nil, err
 			}
-			if r.PrevKv {
-				read := txnReadOp(r.Key, r.RangeEnd, shaped)
-				p.shaped = p.shaped || service.IsOpenRangeEnd(read.RangeEnd)
-				step.read = p.add(read)
-			}
 			start, end, open := etcdRangeBounds(r.Key, r.RangeEnd)
 			single := end == nil
+			if r.PrevKv && !single {
+				read := txnReadOp(r.Key, r.RangeEnd, shaped)
+				p.shaped = p.shaped || read.OpenEnd
+				step.read = p.add(read)
+			}
 			if single {
 				// One key covers the range [key, key+"\x00").
 				end = append(append([]byte(nil), start...), 0)
@@ -515,23 +525,27 @@ func txnBranch(in []*pb.RequestOp, shaped bool) (*txnPlan, error) {
 				return nil, err
 			}
 			if single && len(parts) == 1 {
-				// A single-key delete with prev_kv is proposed in the
-				// extended format, behind the etcd-txn gate, so it answers
+				// A single-key delete is a counted delete, proposed in the
+				// extended format behind the etcd-txn gate, so it answers
 				// how many keys it removed and writes nothing for an absent
-				// key, as etcd's delete does; and, having no range end, the
-				// quota wrapper prices it by a get of its key.
-				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: start, PrevKV: true}))
+				// key, as etcd's delete does; it answers the removed value
+				// itself only when prev_kv asks (no read step), so a
+				// count-only delete charges no value to the reply. Having
+				// no range end, the quota wrapper prices it by a get of
+				// its key.
+				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: start, CountDeleted: true, PrevKV: r.PrevKv}))
 				p.writes = true
 				break
 			}
 			for _, part := range parts {
-				partEnd := part[1]
-				if open && shaped && bytes.Equal(partEnd, end) {
+				del := service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: part[1]}
+				if open && shaped && bytes.Equal(part[1], end) {
 					// The part through the end of the keyspace.
-					partEnd = []byte{0}
+					del.RangeEnd = []byte{0}
+					del.OpenEnd = true
 					p.shaped = true
 				}
-				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: partEnd}))
+				step.deletes = append(step.deletes, p.add(del))
 			}
 			p.writes = true
 		case *pb.RequestOp_RequestTxn:
@@ -584,11 +598,19 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 				del.Deleted += resp.Responses[i].Deleted
 			}
 			if o.RequestDeleteRange.PrevKv {
-				// The keys the delete removed: the SQLite keys its range
-				// read are left in place.
-				prev := make([]*service.KeyValue, 0, len(read.Kvs))
-				for _, kv := range read.Kvs {
-					if sqlitevfs.RefuseKey(kv.Key) == nil {
+				// The keys the delete removed: a single-key delete answers
+				// them itself; a ranged one's read also saw the SQLite
+				// keys it leaves in place.
+				kvs := read.Kvs
+				if step.read < 0 {
+					kvs = nil
+					for _, i := range step.deletes {
+						kvs = append(kvs, resp.Responses[i].PrevKvs...)
+					}
+				}
+				prev := make([]*service.KeyValue, 0, len(kvs))
+				for _, kv := range kvs {
+					if !inSQLiteKeyspace(kv.Key) {
 						prev = append(prev, kv)
 					}
 				}
@@ -638,7 +660,7 @@ func txnRangeResponse(req *pb.RangeRequest, read service.OpResponse, header *pb.
 // key when the range end is empty, else a range over etcdRangeBounds.
 //
 // With open, a range through the end of the keyspace keeps etcd's open end
-// (service.IsOpenRangeEnd), which the engine reads to the last key; the
+// (service.Op.OpenEnd), which the engine reads to the last key; the
 // caller then also sends the request's limit, keys_only and count_only with
 // the op, and the engine charges service.MaxReplyBytes on that answer alone.
 // Without (a cluster that has not activated featuregate.EtcdTxnReadOptions),
@@ -652,7 +674,7 @@ func txnReadOp(key, rangeEnd []byte, open bool) service.Op {
 		return service.Op{Type: service.OpGet, Key: start}
 	}
 	if isOpen && open {
-		end = []byte{0}
+		return service.Op{Type: service.OpRange, Key: start, RangeEnd: []byte{0}, OpenEnd: true}
 	}
 	return service.Op{Type: service.OpRange, Key: start, RangeEnd: end}
 }

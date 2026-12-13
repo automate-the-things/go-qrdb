@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/importstage"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
+	"github.com/jeremyhahn/go-qrdb/pkg/lock"
 	"github.com/jeremyhahn/go-qrdb/pkg/logger"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
@@ -2534,7 +2535,7 @@ func (p *txnStagedPuts) chargeShaped(s *mvcc.Store, batch storage.Batch, rev int
 
 // ascendRead visits, in key order, the staged puts a read covers: its key
 // alone for a get, else [Key, RangeEnd), or every key from Key on for an open
-// end (protocol.ReadOptions.OpenEnd, or etcd's single 0x00 range end).
+// end (protocol.ReadOptions.OpenEnd).
 func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key string, n int64)) {
 	if len(read.RangeEnd) == 0 && !read.Read.OpenEnd {
 		if n, ok := p.puts.Get(string(read.Key)); ok {
@@ -2543,7 +2544,7 @@ func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key strin
 		}
 		return
 	}
-	toEnd := read.Read.OpenEnd || bytes.Equal(read.RangeEnd, []byte{0})
+	toEnd := read.Read.OpenEnd
 	end := string(read.RangeEnd)
 	p.puts.Ascend(string(read.Key), func(key string, n int64) bool {
 		if !toEnd && key >= end {
@@ -2560,7 +2561,7 @@ func (p *txnStagedPuts) ascendRead(read protocol.DecodedOp, visit func(key strin
 // single key, else its range end.
 func txnReadBounds(op protocol.DecodedOp) ([]byte, []service.RangeOption) {
 	if op.Read.OpenEnd {
-		return nil, []service.RangeOption{service.WithOpenEnd()}
+		return nil, []service.RangeOption{lock.WithOpenEnd()}
 	}
 	if len(op.RangeEnd) > 0 {
 		return op.RangeEnd, nil

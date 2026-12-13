@@ -400,7 +400,7 @@ func refuseInvertedRanges(compares []Compare, successOps, failureOps []Op) error
 				if err := refuseInvertedRanges(op.Txn.Compares, op.Txn.Success, op.Txn.Failure); err != nil {
 					return err
 				}
-			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && !IsOpenRangeEnd(op.RangeEnd) && bytes.Compare(op.RangeEnd, op.Key) <= 0:
+			case (op.Type == OpGet || op.Type == OpRange) && len(op.RangeEnd) > 0 && !op.OpenEnd && bytes.Compare(op.RangeEnd, op.Key) <= 0:
 				return &EncodeRequestError{Err: &TransactionGetRangeEndError{Key: op.Key}}
 			}
 		}
@@ -502,9 +502,9 @@ func readOptionsOf(op Op) (protocol.ReadOptions, bool) {
 		}
 		ro.KeysOnly = op.KeysOnly
 		ro.CountOnly = op.CountOnly
-		ro.OpenEnd = IsOpenRangeEnd(op.RangeEnd)
+		ro.OpenEnd = op.OpenEnd
 	case OpDelete:
-		ro.OpenEnd = IsOpenRangeEnd(op.RangeEnd)
+		ro.OpenEnd = op.OpenEnd
 	}
 	return ro, ro != protocol.ReadOptions{}
 }
@@ -593,7 +593,7 @@ func (s *TransactionService) extended(compares []Compare, successOps, failureOps
 // txnShape is what a transaction's compares and ops, nested ones included,
 // use.
 type txnShape struct {
-	// ext: a range or lease compare, a prev_kv, a ranged delete or a
+	// ext: a range or lease compare, a prev_kv, a ranged or counted delete or a
 	// nested transaction, which only the extended format carries.
 	ext bool
 	// del: a delete.
@@ -622,7 +622,7 @@ func shapeOf(compares []Compare, opSets ...[]Op) txnShape {
 			switch op.Type {
 			case OpDelete:
 				shape.del = true
-				if len(op.RangeEnd) != 0 {
+				if len(op.RangeEnd) != 0 || op.CountDeleted {
 					shape.ext = true
 				}
 			case OpTxn:
