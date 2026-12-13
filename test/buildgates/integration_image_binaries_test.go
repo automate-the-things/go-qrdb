@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	gocodecyaml "github.com/jeremyhahn/go-codec/pkg/yaml"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 )
@@ -254,12 +254,8 @@ func TestIntegrationGocacheSeededFromImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", composeFile, err)
 	}
-	var doc struct {
-		Services map[string]struct {
-			Volumes []yaml.Node `yaml:"volumes"`
-		} `yaml:"services"`
-	}
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	var doc gocacheComposeDoc
+	if err := gocodecyaml.New[gocacheComposeDoc]().Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse %s: %v", composeFile, err)
 	}
 	svc, ok := doc.Services[integrationStage]
@@ -272,28 +268,35 @@ func TestIntegrationGocacheSeededFromImage(t *testing.T) {
 	}
 }
 
+// gocacheComposeDoc is the part of compose.yaml the gocache check reads: each
+// service's volumes, a short "src:dst" string or a long-form mapping.
+type gocacheComposeDoc struct {
+	Services map[string]struct {
+		Volumes []any `yaml:"volumes"`
+	} `yaml:"services"`
+}
+
 // gocacheVolumeCopiesImage reports whether one of vols mounts a named volume
 // at /gocache without nocopy, so a new volume starts as the image's /gocache.
-func gocacheVolumeCopiesImage(vols []yaml.Node) bool {
+func gocacheVolumeCopiesImage(vols []any) bool {
 	for _, v := range vols {
-		var short string
-		if v.Decode(&short) == nil {
-			src, dst, ok := strings.Cut(short, ":")
+		switch v := v.(type) {
+		case string:
+			src, dst, ok := strings.Cut(v, ":")
 			if ok && dst == "/gocache" && src != "" && !strings.HasPrefix(src, ".") && !strings.HasPrefix(src, "/") {
 				return true
 			}
-			continue
-		}
-		var long struct {
-			Type   string `yaml:"type"`
-			Source string `yaml:"source"`
-			Target string `yaml:"target"`
-			Volume struct {
-				NoCopy bool `yaml:"nocopy"`
-			} `yaml:"volume"`
-		}
-		if v.Decode(&long) == nil && long.Type == "volume" && long.Source != "" && long.Target == "/gocache" && !long.Volume.NoCopy {
-			return true
+		case map[string]any:
+			typ, _ := v["type"].(string)
+			source, _ := v["source"].(string)
+			target, _ := v["target"].(string)
+			noCopy := false
+			if opts, ok := v["volume"].(map[string]any); ok {
+				noCopy, _ = opts["nocopy"].(bool)
+			}
+			if typ == "volume" && source != "" && target == "/gocache" && !noCopy {
+				return true
+			}
 		}
 	}
 	return false
@@ -340,8 +343,8 @@ func TestGocacheVolumeCopiesImageFixtures(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var vols []yaml.Node
-			if err := yaml.Unmarshal([]byte(tc.src), &vols); err != nil {
+			var vols []any
+			if err := gocodecyaml.New[[]any]().Unmarshal([]byte(tc.src), &vols); err != nil {
 				t.Fatalf("parse: %v", err)
 			}
 			if got := gocacheVolumeCopiesImage(vols); got != tc.want {
