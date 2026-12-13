@@ -18,9 +18,12 @@ package etcd
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
@@ -80,6 +83,52 @@ func TestTxn_ReadOptionsSentAndFallBack(t *testing.T) {
 	}
 	if r1 := resp.Responses[1].GetResponseRange(); len(r1.Kvs) != 0 || r1.Count != 3 || r1.More {
 		t.Fatalf("fallback count only = %d kvs count %d more %v", len(r1.Kvs), r1.Count, r1.More)
+	}
+}
+
+// TestTxn_ExecuteFailureIsInternal pins that a service error with no etcd
+// meaning (not a lease, reply size or revision error) answers Internal.
+func TestTxn_ExecuteFailureIsInternal(t *testing.T) {
+	tx := &mockTransactionServicer{executeFn: func(context.Context, []service.Compare, []service.Op, []service.Op) (*service.TransactionResponse, error) {
+		return nil, errors.New("disk on fire")
+	}}
+	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
+	_, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("a")}),
+	}})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("Txn error = %v, want Internal", err)
+	}
+}
+
+// TestTxn_SingleKeyGetWithoutCountCountsItsKeys pins that a single-key read
+// answered without a count (an OpGet) reports the keys it found as its count.
+func TestTxn_SingleKeyGetWithoutCountCountsItsKeys(t *testing.T) {
+	var ops []service.Op
+	tx := &mockTransactionServicer{executeFn: func(_ context.Context, _ []service.Compare, success, _ []service.Op) (*service.TransactionResponse, error) {
+		ops = success
+		return &service.TransactionResponse{Succeeded: true, Revision: 2, Responses: []service.OpResponse{
+			{Kvs: []*kv.KeyValue{{Key: []byte("a"), Value: []byte("1"), ModRevision: 2}}},
+		}}, nil
+	}}
+	s := newTestKVServer(&mockMVCCKVServicer{}, tx)
+	resp, err := s.Txn(context.Background(), &pb.TxnRequest{Success: []*pb.RequestOp{
+		rangeOp(&pb.RangeRequest{Key: []byte("a")}),
+	}})
+	if err != nil {
+		t.Fatalf("Txn: %v", err)
+	}
+	if len(ops) != 1 || ops[0].Type != service.OpGet {
+		t.Fatalf("ops = %+v, want one OpGet", ops)
+	}
+	if r := resp.Responses[0].GetResponseRange(); r.Count != 1 || len(r.Kvs) != 1 || r.More {
+		t.Fatalf("range = count %d, %d kvs, more %v; want count 1, 1 kv", r.Count, len(r.Kvs), r.More)
+	}
+}
+
+func TestAuthNotEnabledError_Message(t *testing.T) {
+	if got := (&AuthNotEnabledError{}).Error(); got != "etcd: authentication is not enabled" {
+		t.Fatalf("Error() = %q", got)
 	}
 }
 

@@ -219,32 +219,19 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 	if err != nil {
 		return nil, err
 	}
-	success, err := txnBranch(req.Success, true)
-	if err != nil {
+	success, failure, resp, err := s.executeTxn(ctx, req, compares, true)
+	if success == nil {
+		// Refused before executing: a malformed request, or a write to a
+		// store without revision history.
 		return nil, err
 	}
-	failure, err := txnBranch(req.Failure, true)
-	if err != nil {
-		return nil, err
-	}
-	// An etcd write answers with the revision it wrote at; a store without
-	// revision history has none (see Put).
-	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
-		return nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
-	}
-
-	resp, err := s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
 	if readOptionsInactive(err) && (success.shaped || failure.shaped) {
 		// The cluster has not activated the read options yet (a rolling
 		// upgrade): nothing was proposed, and the branches go again as
-		// before them, the whole range read and shaped here.
-		if success, err = txnBranch(req.Success, false); err != nil {
-			return nil, err
-		}
-		if failure, err = txnBranch(req.Failure, false); err != nil {
-			return nil, err
-		}
-		resp, err = s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+		// before them, the whole range read and shaped here. The request
+		// passed the shaped plan's checks, which refuse a superset of what
+		// the unshaped plan's refuse.
+		success, failure, resp, err = s.executeTxn(ctx, req, compares, false)
 	}
 	var tooLarge *service.TxnReadResultTooLargeError
 	if errors.As(err, &tooLarge) {
@@ -273,6 +260,24 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		Succeeded: resp.Succeeded,
 		Responses: responses,
 	}, nil
+}
+
+// executeTxn plans the request's branches, with the etcd read options sent
+// with each range when shaped, and executes them.
+func (s *kvServer) executeTxn(ctx context.Context, req *pb.TxnRequest, compares []service.Compare, shaped bool) (success, failure *txnPlan, resp *service.TransactionResponse, err error) {
+	if success, err = txnBranch(req.Success, shaped); err != nil {
+		return nil, nil, nil, err
+	}
+	if failure, err = txnBranch(req.Failure, shaped); err != nil {
+		return nil, nil, nil, err
+	}
+	// An etcd write answers with the revision it wrote at; a store without
+	// revision history has none (see Put).
+	if (success.writes || failure.writes) && !keepsRevisionHistory(s.mvccSvc) {
+		return nil, nil, nil, status.Error(codes.FailedPrecondition, (&RevisionHistoryRequiredError{}).Error())
+	}
+	resp, err = s.txSvc.Execute(ctx, compares, success.ops, failure.ops)
+	return success, failure, resp, err
 }
 
 // txnCompares translates etcd compares to the transaction service's.
