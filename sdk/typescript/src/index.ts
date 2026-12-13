@@ -30,13 +30,8 @@ export { WailsClient } from './wails.js';
 export {
     SQL_PRIVILEGES,
     SQLGrantRequestError,
-    quoteIdent,
-    quoteAccount,
     grantStatement,
-    revokeStatement,
-    revokeStatements,
     revokeStatementForGrant,
-    revokeStatementsForGrant,
     sqlCell,
 } from './sql-schema.js';
 

@@ -363,6 +363,35 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         expect(sent).toEqual([]);
     });
 
+    it('revokeGrant rebuilds every privilege of the list, with its columns', async () => {
+        const sent: Sent[] = [];
+        await (await make(sent)).revokeGrant(
+            'shop',
+            'GRANT SELECT (`id`), UPDATE (`a``b`, `c`), INSERT ON `shop`.`orders` TO `bob`@`%` WITH GRANT OPTION',
+        );
+        expect(sent.map((s) => s.query)).toEqual([
+            'REVOKE SELECT (`id`), UPDATE (`a``b`, `c`), INSERT, GRANT OPTION ON `shop`.`orders` FROM `bob`@`%`',
+        ]);
+    });
+
+    it.each([
+        ['an unsupported privilege', 'GRANT PROCESS ON `shop`.* TO `bob`@`%`'],
+        ['a statement smuggled into the list', 'GRANT SELECT; DROP TABLE `orders`; SELECT ON `shop`.* TO `bob`@`%`'],
+        ['a trailing token after a privilege', 'GRANT SELECT x ON `shop`.* TO `bob`@`%`'],
+        ['a trailing token after a column list', 'GRANT SELECT (`id`) x ON `shop`.`orders` TO `bob`@`%`'],
+        ['an unquoted column', 'GRANT SELECT (id) ON `shop`.`orders` TO `bob`@`%`'],
+        ['an unclosed column list', 'GRANT SELECT (`id` ON `shop`.`orders` TO `bob`@`%`'],
+        ['an empty list entry', 'GRANT SELECT, , INSERT ON `shop`.* TO `bob`@`%`'],
+        ['ALL PRIVILEGES beside another privilege', 'GRANT ALL PRIVILEGES, SELECT ON `shop`.* TO `bob`@`%`'],
+        ['columns on ALL PRIVILEGES', 'GRANT ALL PRIVILEGES (`id`) ON `shop`.`orders` TO `bob`@`%`'],
+        ['a token after the account', 'GRANT SELECT ON `shop`.* TO `bob`@`%` x'],
+        ['a token after WITH GRANT OPTION', 'GRANT SELECT ON `shop`.* TO `bob`@`%` WITH GRANT OPTION x'],
+    ])('revokeGrant refuses %s', async (_what, line) => {
+        const sent: Sent[] = [];
+        await expect((await make(sent)).revokeGrant('shop', line)).rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
     it('revokeGrant splits at the ON outside a quoted column or table name', async () => {
         const sent: Sent[] = [];
         await (await make(sent)).revokeGrant('shop', 'GRANT SELECT (`a ON b`) ON `shop`.`sales ON hold` TO `bob`@`%`');
