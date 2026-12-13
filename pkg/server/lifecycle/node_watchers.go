@@ -27,9 +27,9 @@ import (
 //     out by TTL alone;
 //   - undone-tenant acknowledgement (startUndoneWatch), so a create of an
 //     undone id is not held until this node's next deleted-tenant reconcile;
-//   - database catalog following (startCatalogWatch), so a database setting
-//     changed through another node -- its etcd listener above all -- takes
-//     effect here as it commits, not at the next access to the database.
+//
+// Database catalog following is not among them: it opens databases, so it
+// starts only once boot has opened its own (StartCatalogWatch).
 //
 // Call once, after BuildServices, with the node's long-lived background
 // context. n.Stop ends every watcher this starts and waits for it, before it
@@ -42,6 +42,5 @@ func StartNodeWatchers(ctx context.Context, n *Node) error {
 	return errors.Join(
 		WatchCertProviderEvictions(ctx, n),
 		startUndoneWatch(ctx, n),
-		startCatalogWatch(ctx, n),
 	)
 }

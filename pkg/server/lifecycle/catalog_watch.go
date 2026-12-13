@@ -56,7 +56,7 @@ func (e *CatalogWatchError) Error() string {
 // Unwrap returns the watch service's error.
 func (e *CatalogWatchError) Unwrap() error { return e.Err }
 
-// startCatalogWatch makes this node follow a change to a database's catalog
+// StartCatalogWatch makes this node follow a change to a database's catalog
 // record as the change is applied here, instead of at the next access to the
 // database (go-qrdb#2068): a setting updated through another node -- the
 // database's etcd listener above all -- takes effect on this node as it
@@ -72,11 +72,17 @@ func (e *CatalogWatchError) Unwrap() error { return e.Err }
 // the home's own watch hub; the full pass follows those tenants (see
 // database.Manager.FollowCatalog), and an access still revalidates them.
 //
-// Runs until ctx is canceled or n stops; StartNodeWatchers calls it once per
-// node. The watch is n's own work (nodeWork), so Stop cancels it and waits
+// Runs until ctx is canceled or n stops. Call it once per node, with the
+// node's long-lived background context, after StartNodeWatchers and after
+// boot has opened the databases it opens itself (qrdbd's provisioning): the
+// watch's first pass opens every recorded database, and boot's own open of
+// one must not have to share it with that pass. The manager serializes the
+// two either way (a later opener waits for the earlier and returns its
+// database), so the order is what boot expects, not what keeps it correct.
+// The watch is n's own work (nodeWork), so Stop cancels it and waits
 // for it before closing the storage a follow reads through. A node without a
 // watch service or a database manager starts nothing.
-func startCatalogWatch(ctx context.Context, n *Node) error {
+func StartCatalogWatch(ctx context.Context, n *Node) error {
 	if n == nil || n.Watch == nil || n.dbManager == nil {
 		return nil
 	}

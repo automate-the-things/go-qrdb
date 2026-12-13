@@ -126,7 +126,7 @@ func TestWatchDatabaseCatalog_OpenFailure(t *testing.T) {
 
 // TestStartNodeWatchers_CatalogChangeReachesEtcdObserver drives the real
 // path: a node built by BuildServices, whose engine publishes its applies to
-// the node's watch hub, runs StartNodeWatchers. A catalog record updated
+// the node's watch hub, runs StartNodeWatchers and StartCatalogWatch. A catalog record updated
 // through the node's replicated system KV -- what another node's committed
 // update looks like when this node applies it -- reaches the manager's
 // EtcdObserver with the new setting, and nothing accesses the database.
@@ -167,6 +167,9 @@ func TestStartNodeWatchers_CatalogChangeReachesEtcdObserver(t *testing.T) {
 	})
 	if err := StartNodeWatchers(ctx, n); err != nil {
 		t.Fatalf("StartNodeWatchers: %v", err)
+	}
+	if err := StartCatalogWatch(ctx, n); err != nil {
+		t.Fatalf("StartCatalogWatch: %v", err)
 	}
 
 	cat, err := database.NewKVCatalog(newKVStoreAdapter(n.KV, n.Index), nil)

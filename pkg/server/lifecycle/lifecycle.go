@@ -606,7 +606,7 @@ type Infra struct {
 // second.
 type Node struct {
 	// dbManager is the node's database manager, which the catalog watch
-	// (startCatalogWatch) drives; nil until BuildServices sets it.
+	// (StartCatalogWatch) drives; nil until BuildServices sets it.
 	dbManager *database.Manager
 
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
