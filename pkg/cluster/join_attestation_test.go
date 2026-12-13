@@ -516,7 +516,6 @@ func TestJoinAttestation_PriorTermNonceDoesNotBlockIssue(t *testing.T) {
 	}
 }
 
-
 // A request that read leadership in term N, then reached the gate after the
 // same host issued nonces in term N+1, is refused and leaves the N+1 nonces
 // redeemable (issue #2327, review of #2290).

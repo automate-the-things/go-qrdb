@@ -1269,7 +1269,6 @@ func TestRaftBackendFactory_SealTenant_ShardRestartsAfterUnseal(t *testing.T) {
 	}
 }
 
-
 // TestRaftBackendFactory_ReplicaRecordAdmitsRestartUnderJoinGate: the
 // concrete factory reads durable replica records (ReplicaRecordReader), so
 // after a process restart, with nothing in ListStarted, the join-attestation
