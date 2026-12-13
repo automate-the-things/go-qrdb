@@ -16,11 +16,13 @@ package vlog
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/transparency-dev/merkle/rfc6962"
@@ -213,6 +215,78 @@ func TestChain_Create_RefusesInvalidDescriptor(t *testing.T) {
 				t.Fatalf("a refused Create staged records:\n%s", got)
 			}
 		})
+	}
+}
+
+// cosignerKey returns a cosigner record named name whose 32-byte key is
+// fill repeated.
+func cosignerKey(name string, fill byte) CosignerKey {
+	return CosignerKey{Name: name, PublicKey: bytes.Repeat([]byte{fill}, 32)}
+}
+
+func TestChain_Create_RefusesInvalidCosigners(t *testing.T) {
+	w1, w2 := cosignerKey("witness1.example.com", 1), cosignerKey("witness2.example.com", 2)
+	for name, tc := range map[string]struct {
+		cosigners []CosignerKey
+		threshold int
+	}{
+		"invalid name":             {[]CosignerKey{cosignerKey("bad name", 1)}, 1},
+		"empty name":               {[]CosignerKey{cosignerKey("", 1)}, 1},
+		"name over 255 bytes":      {[]CosignerKey{cosignerKey(strings.Repeat("w", 256), 1)}, 1},
+		"duplicate name":           {[]CosignerKey{w1, cosignerKey(w1.Name, 3)}, 1},
+		"short key":                {[]CosignerKey{{Name: "w", PublicKey: make([]byte, 31)}}, 1},
+		"no key":                   {[]CosignerKey{{Name: "w"}}, 1},
+		"shared key":               {[]CosignerKey{w1, cosignerKey("witness3.example.com", 1)}, 1},
+		"threshold above set":      {[]CosignerKey{w1, w2}, 3},
+		"threshold with empty set": {nil, 1},
+		"zero threshold":           {[]CosignerKey{w1, w2}, 0},
+		"negative threshold":       {[]CosignerKey{w1}, -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			desc := testDescriptor(false)
+			desc.Cosigners, desc.CosignThreshold = tc.cosigners, tc.threshold
+			stg := memory.NewStorage()
+			var ide *InvalidDescriptorError
+			if err := NewChain().Create(stg, testLog, desc); !errors.As(err, &ide) {
+				t.Fatalf("Create() = %v, want *InvalidDescriptorError", err)
+			}
+			if got := dump(t, stg); got != "" {
+				t.Fatalf("a refused Create staged records:\n%s", got)
+			}
+		})
+	}
+}
+
+// TestDescriptor_CosignersRoundTrip checks a descriptor stored before the
+// cosigner fields existed reads unchanged, one without cosigners stores
+// without the fields, and one with them reads back whole.
+func TestDescriptor_CosignersRoundTrip(t *testing.T) {
+	old := []byte(`{"origin":"db.example.com/acme/certs","hash":"sha256","verifier_keys":["key-1"]}`)
+	var got Descriptor
+	if err := json.Unmarshal(old, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(got, testDescriptor(false)) || got.validate() != nil {
+		t.Fatalf("old descriptor = %+v", got)
+	}
+	again, err := json.Marshal(got)
+	if err != nil || !bytes.Equal(again, old) {
+		t.Fatalf("old descriptor re-marshals as %s, %v", again, err)
+	}
+
+	desc := testDescriptor(false)
+	desc.Cosigners = []CosignerKey{cosignerKey("witness1.example.com", 1), cosignerKey("witness2.example.com", 2)}
+	desc.CosignThreshold = 2
+	c, stg := NewChain(), memory.NewStorage()
+	if err := c.Create(stg, testLog, desc); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	read, err := ReadDescriptor(stg, testLog)
+	if err != nil {
+		t.Fatalf("ReadDescriptor: %v", err)
+	}
+	if !reflect.DeepEqual(*read, desc) {
+		t.Fatalf("ReadDescriptor = %+v, want %+v", *read, desc)
 	}
 }
 
