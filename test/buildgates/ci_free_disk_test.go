@@ -168,16 +168,10 @@ func TestCIFreeDisk_StepRemovesOnlyWhenShort(t *testing.T) {
 		t.Fatalf("bash: %v", err)
 	}
 	wf := parseFreeDiskWorkflow(t, readCIWorkflowBytes(t))
-	bin := t.TempDir()
-	stubs := map[string]string{
-		"df":   "#!/bin/sh\ncase \"$*\" in\n  *--output=avail*) printf 'Avail\\n  %s\\n' \"$FAKE_AVAIL\" ;;\n  *) echo \"df-h-stub $*\" ;;\nesac\n",
-		"sudo": "#!/bin/sh\necho \"$*\" >> \"$SUDO_LOG\"\n",
-	}
-	for name, body := range stubs {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// The stubs are bash functions ahead of the step, so the script file
+	// needs no exec bit and no stub is put on PATH.
+	stubs := "df() {\n  case \"$*\" in\n    *--output=avail*) printf 'Avail\\n  %s\\n' \"$FAKE_AVAIL\" ;;\n    *) echo \"df-h-stub $*\" ;;\n  esac\n}\n" +
+		"sudo() {\n  echo \"$*\" >> \"$SUDO_LOG\"\n}\n"
 	for _, job := range freeDiskKeptJobs {
 		var step *freeDiskStep
 		for i, s := range wf.Jobs[job].Steps {
@@ -192,7 +186,7 @@ func TestCIFreeDisk_StepRemovesOnlyWhenShort(t *testing.T) {
 		need, _ := strconv.Atoi(step.Env["NEED_GIB"])
 		margin, _ := strconv.Atoi(step.Env["MARGIN_GIB"])
 		script := filepath.Join(t.TempDir(), "step.sh")
-		if err := os.WriteFile(script, []byte(step.Run), 0o600); err != nil {
+		if err := os.WriteFile(script, []byte(stubs+step.Run), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
@@ -206,7 +200,6 @@ func TestCIFreeDisk_StepRemovesOnlyWhenShort(t *testing.T) {
 			log := filepath.Join(t.TempDir(), "sudo.log")
 			cmd := exec.Command(bash, "--noprofile", "--norc", "-eo", "pipefail", script)
 			cmd.Env = append(os.Environ(),
-				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"FAKE_AVAIL="+strconv.Itoa(tc.avail),
 				"SUDO_LOG="+log,
 				"NEED_GIB="+step.Env["NEED_GIB"],
