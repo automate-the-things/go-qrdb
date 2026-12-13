@@ -28,6 +28,10 @@ func (v backendViews) LeaseService(string, string) (LeaseServicer, error) {
 }
 
 func (v backendViews) KVService(tenantID, db string) (KVServicer, error) {
+	if db == "" {
+		// The tenant's default database: never written in these tests.
+		return &backendView{db: nil}, nil
+	}
 	d, err := v.mgr.GetOwned(db, tenantID)
 	if err != nil {
 		return nil, err
@@ -58,6 +62,9 @@ func (b *backendView) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (b *backendView) ListAll(ctx context.Context, prefix string) ([]string, error) {
+	if b.db == nil {
+		return nil, nil
+	}
 	kvs, err := b.db.Backend().Range(ctx, []byte{}, nil, 0)
 	if err != nil {
 		return nil, err

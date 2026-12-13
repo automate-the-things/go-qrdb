@@ -10,8 +10,10 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
 
 // TenantTransferTenants is the part of the tenant service the tenant
@@ -139,6 +141,7 @@ func (s *TenantTransferStore) databaseView(tenantID, name string) (MVCCKVService
 	if box == nil || box.views == nil {
 		return nil, nil, &TenantTransferViewsNotInstalledError{}
 	}
+	name = viewDatabase(name)
 	view, err := box.views.MVCCService(tenantID, name)
 	var notMVCC *MVCCBackendRequiredError
 	switch {
@@ -163,7 +166,7 @@ func (s *TenantTransferStore) leaseView(tenantID, name string) (LeaseServicer, e
 	if box == nil || box.views == nil {
 		return nil, &TenantTransferViewsNotInstalledError{}
 	}
-	leases, err := box.views.LeaseService(tenantID, name)
+	leases, err := box.views.LeaseService(tenantID, viewDatabase(name))
 	if err != nil {
 		return nil, err
 	}
@@ -224,18 +227,48 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 	if _, err := s.tenants.GetTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
-	return s.dbs.TenantDatabases(ctx, tenantID)
+	names, err := s.dbs.TenantDatabases(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if name == tenant.DefaultDatabase {
+			return names, nil
+		}
+	}
+	// The tenant's default database has no catalog record: a client that
+	// names no database writes it. It is exported when it holds a key.
+	_, kv, err := s.databaseView(tenantID, tenant.DefaultDatabase)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := kv.ListAll(tenant.WithTenantID(ctx, tenantID), "")
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) > 0 {
+		names = append(names, tenant.DefaultDatabase)
+	}
+	return names, nil
 }
 
 // SnapshotTenantDatabase reads one of tenantID's databases whole.
 func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenantID, name string) ([]byte, error) {
 	db, err := s.dbs.GetOwned(name, tenantID)
-	if err != nil {
+	var missing *database.NotFoundError
+	implicit := err != nil && name == tenant.DefaultDatabase && errors.As(err, &missing)
+	if err != nil && !implicit {
+		return nil, err
+	}
+	if err := s.refuseEngineContent(ctx, tenantID, name); err != nil {
 		return nil, err
 	}
 	pairs, leases, err := s.snapshotPairs(ctx, tenantID, name)
 	if err != nil {
 		return nil, err
+	}
+	if implicit {
+		return encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{ImplicitDefault: true, Leases: leases}, pairs)
 	}
 	cfg := db.Config()
 	return encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{
@@ -245,6 +278,94 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 		StorageCodec: cfg.StorageCodec,
 		Leases:       leases,
 	}, pairs)
+}
+
+// viewDatabase is the name the data-plane views resolve a database by:
+// the tenant's default database, which has no catalog record, is the
+// empty name.
+func viewDatabase(name string) string {
+	if name == tenant.DefaultDatabase {
+		return ""
+	}
+	return name
+}
+
+// tenantDatabaseEngineViews resolves the engines that keep a database's
+// content outside its key-value namespace. The server's service.Registry
+// implements it.
+type tenantDatabaseEngineViews interface {
+	IndexService(tenantID, db string) (IndexServicer, error)
+	TimeSeriesService(tenantID, db string) (TimeSeriesServicer, error)
+}
+
+// refuseEngineContent refuses the export of a database that holds
+// secondary-index definitions or time-series points: both live outside
+// the "<tenant>/<db>/" namespace a snapshot reads, so a bundle of it
+// would silently lose them. An engine the node does not serve holds
+// nothing.
+func (s *TenantTransferStore) refuseEngineContent(ctx context.Context, tenantID, name string) error {
+	box := s.views.Load()
+	if box == nil {
+		return &TenantTransferViewsNotInstalledError{}
+	}
+	engines, ok := box.views.(tenantDatabaseEngineViews)
+	if !ok {
+		return nil
+	}
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	refuse := func(content string) error {
+		return &TenantDatabaseEngineContentError{TenantID: tenantID, Database: name, Content: content}
+	}
+	idx, err := engines.IndexService(tenantID, viewDatabase(name))
+	switch {
+	case err != nil && !engineNotServed(err):
+		return err
+	case err == nil && idx != nil:
+		names, err := idx.ListIndexes(tctx)
+		if err != nil && !engineNotServed(err) {
+			return err
+		}
+		if len(names) > 0 {
+			return refuse("secondary indexes")
+		}
+	}
+	ts, err := engines.TimeSeriesService(tenantID, viewDatabase(name))
+	switch {
+	case err != nil && !engineNotServed(err):
+		return err
+	case err == nil && ts != nil:
+		metrics, err := ts.ListMetricsWithConsistency(tctx, "", 1, consistency.ReadOptions{})
+		if err != nil && !engineNotServed(err) {
+			return err
+		}
+		if len(metrics) > 0 {
+			return refuse("time-series points")
+		}
+	}
+	return nil
+}
+
+// engineNotServed reports an error that says the node serves no such
+// engine for the database.
+func engineNotServed(err error) bool {
+	var unsupported *CapabilityUnsupportedError
+	var unconfigured *SubsystemNotConfiguredError
+	var notMVCC *MVCCBackendRequiredError
+	var notCompiled *timeseries.NotCompiledError
+	return errors.As(err, &unsupported) || errors.As(err, &unconfigured) || errors.As(err, &notMVCC) || errors.As(err, &notCompiled)
+}
+
+// TenantDatabaseEngineContentError refuses the export of a tenant database
+// holding content a bundle does not carry (secondary indexes, time-series
+// points), before any bundle is made.
+type TenantDatabaseEngineContentError struct {
+	TenantID string
+	Database string
+	Content  string
+}
+
+func (e *TenantDatabaseEngineContentError) Error() string {
+	return "service: tenant " + e.TenantID + " database " + e.Database + " holds " + e.Content + ", which a tenant bundle does not carry; drop them or move them out before the export"
 }
 
 // CreateImportedTenant creates the tenant on the given rung through the
@@ -281,6 +402,12 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		return &TenantTransferViewsNotInstalledError{}
 	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
+	if cfg.ImplicitDefault {
+		if name != tenant.DefaultDatabase {
+			return &TenantDatabaseSnapshotError{Reason: "only the default database is implicit"}
+		}
+		return s.restorePairs(tctx, tenantID, name, cfg, pairs)
+	}
 	dbCfg := database.DatabaseConfig{
 		Name:         name,
 		Backend:      cfg.Backend,
@@ -296,6 +423,12 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	if err != nil {
 		return err
 	}
+	return s.restorePairs(tctx, tenantID, name, cfg, pairs)
+}
+
+// restorePairs writes a snapshot's pairs, with their leases, through
+// (tenantID, name)'s data-plane view.
+func (s *TenantTransferStore) restorePairs(tctx context.Context, tenantID, name string, cfg tenantDatabaseSnapshotConfig, pairs []tenantDatabasePair) error {
 	if len(pairs) == 0 {
 		return nil
 	}
@@ -471,7 +604,7 @@ func (s *TenantTransferStore) DeleteImportedTenant(ctx context.Context, tenantID
 
 // tenantDatabaseSnapshotVersion is the format version of a tenant
 // database snapshot.
-const tenantDatabaseSnapshotVersion = 2
+const tenantDatabaseSnapshotVersion = 3
 
 // tenantDatabaseSnapshotConfig is the part of a database's configuration
 // a snapshot carries. Node-local placement (data directory, owner node,
@@ -481,6 +614,9 @@ type tenantDatabaseSnapshotConfig struct {
 	Protocol     database.ProtocolConfig `json:"protocol"`
 	Mode         database.DatabaseMode   `json:"mode,omitempty"`
 	StorageCodec string                  `json:"storage_codec,omitempty"`
+	// ImplicitDefault marks the tenant's default database, which has no
+	// catalog record: an import writes its keys without creating it.
+	ImplicitDefault bool `json:"implicit_default,omitempty"`
 	// Leases maps each lease a key is attached to (by its source id) to
 	// the TTL in seconds it had left at the export.
 	Leases map[int64]int64 `json:"leases,omitempty"`

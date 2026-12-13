@@ -111,6 +111,15 @@ func TestNode_TenantExportImportRoundTrip(t *testing.T) {
 					t.Fatalf("Put(%s): %v", k, err)
 				}
 			}
+			// A tenant request that names no database is served from the
+			// tenant's default database, which has no catalog record.
+			srcDefault, err := src.Server().ServiceRegistry().KVService("acme", "")
+			if err != nil {
+				t.Fatalf("KVService(acme, default): %v", err)
+			}
+			if err := srcDefault.Put(tctx, "d/1", []byte("default")); err != nil {
+				t.Fatalf("Put(d/1) to the default database: %v", err)
+			}
 
 			exported, err := src.Services().Backup.(service.TenantTransferServicer).ExportTenantBundle(ctx, service.ExportTenantOptions{
 				TenantID: "acme", KeyRef: "backup.key",
@@ -140,6 +149,13 @@ func TestNode_TenantExportImportRoundTrip(t *testing.T) {
 				if !bytes.Equal(got, v) {
 					t.Fatalf("Get(%s) on the destination = %q, want %q", k, got, v)
 				}
+			}
+			dstDefault, err := dst.Server().ServiceRegistry().KVService("acme", "")
+			if err != nil {
+				t.Fatalf("KVService(acme, default) on the destination: %v", err)
+			}
+			if got, err := dstDefault.Get(tctx, "d/1"); err != nil || string(got) != "default" {
+				t.Fatalf("Get(d/1) from the destination's default database = %q, %v; want \"default\"", got, err)
 			}
 		})
 	}
