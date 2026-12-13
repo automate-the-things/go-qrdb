@@ -72,6 +72,83 @@ func TestTenantService_AuthDisabled_StrictCreateRefused(t *testing.T) {
 	}
 }
 
+// TestTenantServices_AuthDisabled_InheritedStrictFloorRefused pins that, on a
+// node with authentication disabled, a tenant that would INHERIT a strict
+// cluster floor is refused at create and at update, as an explicitly strict
+// one is: the effective policy decides, not the requested one.
+func TestTenantServices_AuthDisabled_InheritedStrictFloorRefused(t *testing.T) {
+	ctx := context.Background()
+	t.Run("TenantService", func(t *testing.T) {
+		svc, _ := newTestService(t)
+		if err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
+			t.Fatalf("SetClusterIsolationPolicy(strict): %v", err)
+		}
+		if _, err := svc.CreateTenant(ctx, "inheritor", "Inheritor", IsolationPrefix, testFirstAdmin()); err != nil {
+			t.Fatalf("CreateTenant with authentication enabled: %v", err)
+		}
+		svc.SetAuthenticationDisabled(true)
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+		requireStrictAuthRefusal(t, err, "create", "acme")
+		if _, err := svc.GetTenant(ctx, "acme"); !errors.Is(err, ErrTenantNotFound) {
+			t.Fatalf("GetTenant after refused create = %v; want ErrTenantNotFound", err)
+		}
+		desc := "changed"
+		_, err = svc.UpdateTenant(ctx, "inheritor", TenantPatch{Description: &desc})
+		requireStrictAuthRefusal(t, err, "update", "inheritor")
+	})
+	t.Run("kvTenantService", func(t *testing.T) {
+		svc, store := newAuthDisabledKVService(t)
+		if err := store.Put(ctx, clusterIsolationPolicyKey, []byte(ClusterIsolationPolicyStrict)); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+		requireStrictAuthRefusal(t, err, "create", "acme")
+		if _, err := svc.GetTenant(ctx, "acme"); !errors.Is(err, ErrTenantNotFound) {
+			t.Fatalf("GetTenant after refused create = %v; want ErrTenantNotFound", err)
+		}
+	})
+	t.Run("unreadable floor", func(t *testing.T) {
+		svc, store := newAuthDisabledKVService(t)
+		if err := store.Put(ctx, clusterIsolationPolicyKey, []byte("bogus")); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		_, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin())
+		var invalid *InvalidIsolationPolicyError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("CreateTenant(unreadable floor) = %v; want *InvalidIsolationPolicyError", err)
+		}
+	})
+	t.Run("operator-access floor admits", func(t *testing.T) {
+		svc, _ := newAuthDisabledKVService(t)
+		if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+			t.Fatalf("CreateTenant under an operator-access floor: %v", err)
+		}
+	})
+}
+
+// TestTenantService_AuthDisabled_StrictFloorWriteRefusedWithTenant pins that
+// every strict floor write on a node with authentication disabled -- the
+// configured floor and the FIPS-140 floor go straight to
+// SetClusterIsolationPolicy, not through the verb -- is refused while a
+// tenant other than the system tenant would inherit it, and is admitted when
+// none would.
+func TestTenantService_AuthDisabled_StrictFloorWriteRefusedWithTenant(t *testing.T) {
+	ctx := context.Background()
+	empty := newAuthDisabledService(t)
+	if err := empty.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
+		t.Fatalf("SetClusterIsolationPolicy(strict) with no tenant: %v", err)
+	}
+
+	svc := newAuthDisabledService(t)
+	if _, err := svc.CreateTenant(ctx, "acme", "Acme", IsolationPrefix, testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	requireStrictAuthRefusal(t, svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict), "floor", "acme")
+	if floor, err := svc.ClusterIsolationPolicy(ctx); err != nil || floor == ClusterIsolationPolicyStrict {
+		t.Fatalf("floor after a refused write = %q, %v; want not strict", floor, err)
+	}
+}
+
 func TestTenantService_AuthEnabled_StrictCreateAdmitted(t *testing.T) {
 	svc, _ := newTestService(t)
 	if svc.AuthenticationDisabled() {

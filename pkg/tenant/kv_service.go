@@ -127,7 +127,7 @@ func (s *kvTenantService) CreateTenant(ctx context.Context, id, name string, iso
 	if cfg.isolationPolicy != "" && !cfg.isolationPolicy.Valid() {
 		return nil, &InvalidIsolationPolicyError{Value: string(cfg.isolationPolicy)}
 	}
-	if err := s.refuseStrictPolicyWithoutAuth("create", id, cfg.isolationPolicy); err != nil {
+	if err := s.refuseStrictPolicyWithoutAuth(ctx, "create", id, cfg.isolationPolicy, s.ClusterIsolationPolicy); err != nil {
 		return nil, err
 	}
 	if err := requireFirstAdmin(ctx, id, cfg.firstAdmin); err != nil {
@@ -219,7 +219,7 @@ func (s *kvTenantService) UpdateTenant(ctx context.Context, tenantID string, pat
 	}
 	// Before any tightening probe: a node with authentication disabled holds
 	// no strict tenant (see StrictIsolationAuthDisabledError).
-	if err := s.refuseStrictPolicyWithoutAuth("update", tenantID, patch.IsolationPolicy); err != nil {
+	if err := s.refuseStrictPolicyWithoutAuth(ctx, "update", tenantID, patch.IsolationPolicy, s.ClusterIsolationPolicy); err != nil {
 		return nil, err
 	}
 	if err := validateRegistrationMode(tenantID, patch.RegistrationMode); err != nil {
