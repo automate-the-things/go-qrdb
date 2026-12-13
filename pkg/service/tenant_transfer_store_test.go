@@ -308,8 +308,8 @@ func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
 			srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tc.src})
 			exporter := newTenantExportService(t)
 			srcStore := NewTenantTransferStore(srcMgr, srcTenants)
-			srcStore.SetDatabaseViews(srcViews)
 			SetTenantTransferStore(exporter, srcStore, srcStore)
+			SetTenantTransferViews(exporter, srcViews)
 			exported, err := exporter.ExportTenantBundle(ctx, ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE3)})
 			if err != nil {
 				t.Fatalf("ExportTenantBundle: %v", err)
@@ -320,7 +320,9 @@ func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
 			dstMgr := newTransferManager(t)
 			dstTenants := newFakeTransferTenants()
 			importer := newTenantExportService(t)
-			dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants))
+			provisioned := &recordingProvisioner{mgr: dstMgr}
+			dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants),
+				WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
 			dstStore.SetDatabaseViews(dstViews)
 			SetTenantTransferStore(importer, dstStore, dstStore)
 			if _, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tc.dst, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}}); err != nil {
@@ -335,6 +337,10 @@ func TestTenantTransferStore_ExportImportThroughDatabaseViews(t *testing.T) {
 			}
 			if got := readTransferDatabase(t, dstMgr, "acme", "orders"); len(got) != 0 {
 				t.Fatalf("the import wrote the backend, not the view: %v", got)
+			}
+			sort.Strings(provisioned.created)
+			if got := provisioned.created; len(got) != 2 || got[0] != "orders" || got[1] != "users" {
+				t.Fatalf("databases created through the provisioner = %v, want [orders users]", got)
 			}
 		})
 	}
@@ -372,6 +378,60 @@ func readThroughView(t *testing.T, views *fakeDatabaseViews, tenantID, db string
 		got[k] = string(v)
 	}
 	return got
+}
+
+// recordingProvisioner is a TenantDatabaseProvisioner over a manager that
+// records what it created and dropped.
+type recordingProvisioner struct {
+	mgr     *database.Manager
+	created []string
+	dropped []string
+}
+
+func (p *recordingProvisioner) CreateForTenant(ctx context.Context, cfg database.DatabaseConfig) (*database.DatabaseInfo, error) {
+	if _, err := p.mgr.CreateForTenant(ctx, cfg); err != nil {
+		return nil, err
+	}
+	p.created = append(p.created, cfg.Name)
+	return &database.DatabaseInfo{}, nil
+}
+
+func (p *recordingProvisioner) DropForTenant(ctx context.Context, name string) error {
+	if err := p.mgr.DropForTenant(ctx, name); err != nil {
+		return err
+	}
+	p.dropped = append(p.dropped, name)
+	return nil
+}
+
+// TestTenantTransferStore_DeleteImportedTenantDropsThroughProvisioner drops
+// a failed import's databases through the provisioner that created them.
+func TestTenantTransferStore_DeleteImportedTenantDropsThroughProvisioner(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTransferManager(t)
+	tenants := newFakeTransferTenants()
+	provisioned := &recordingProvisioner{mgr: mgr}
+	store := NewTenantTransferStore(mgr, tenants, fakeTransferOnboarding(tenants),
+		WithTenantDatabaseProvisioner(func() TenantDatabaseProvisioner { return provisioned }))
+	if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
+		t.Fatalf("CreateImportedTenant: %v", err)
+	}
+	snapshot, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory}, nil)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if err := store.RestoreTenantDatabase(ctx, "acme", "orders", snapshot); err != nil {
+		t.Fatalf("RestoreTenantDatabase: %v", err)
+	}
+	if err := store.DeleteImportedTenant(ctx, "acme"); err != nil {
+		t.Fatalf("DeleteImportedTenant: %v", err)
+	}
+	if len(provisioned.dropped) != 1 || provisioned.dropped[0] != "orders" {
+		t.Fatalf("dropped through the provisioner = %v, want [orders]", provisioned.dropped)
+	}
+	if names, _ := mgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("databases of acme remain: %v", names)
+	}
 }
 
 // TestTenantTransferStore_DeleteImportedTenant drops the imported

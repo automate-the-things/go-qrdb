@@ -3337,10 +3337,8 @@ func runStart(f *startFlags) (err error) {
 			// Tenant export and import read and write each database through
 			// the view the data plane serves it from: its namespace of the
 			// shared or volume store, or its own raft shard.
-			if svcNode.TenantTransfer != nil {
-				if views := srv.ServiceRegistry(); views != nil {
-					svcNode.TenantTransfer.SetDatabaseViews(views)
-				}
+			if views := srv.ServiceRegistry(); views != nil {
+				service.SetTenantTransferViews(svcNode.Backup, views)
 			}
 			if err := srv.Start(); err != nil {
 				stopMoveWorker()

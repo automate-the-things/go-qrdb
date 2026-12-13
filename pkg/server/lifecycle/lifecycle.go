@@ -737,12 +737,6 @@ type Node struct {
 	// Both are nil exactly when CertProv is.
 	CertEnrollment   service.CertEnrollmentServicer
 	TenantOnboarding service.TenantOnboardingServicer
-
-	// TenantTransfer is the store tenant export and import read and write
-	// through; nil exactly when Tenant is. Its database views are the
-	// server's service registry, installed once the server is built
-	// (TenantTransferStore.SetDatabaseViews).
-	TenantTransfer *service.TenantTransferStore
 	// onboarding is TenantOnboarding's concrete service, which AttachSOPINs
 	// gives the SO PIN seam once the node's SO authenticator is built.
 	onboarding *service.TenantOnboardingService
@@ -1769,12 +1763,20 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// manager and tenant service; a node without a tenant service serves
 	// neither (TenantTransferNotConfiguredError). An import creates its
 	// tenant through the tenant-create service, read at each import, so the
-	// imported tenant gets its first admin as a created one does.
+	// imported tenant gets its first admin as a created one does, and its
+	// databases through the database service, as created ones are. Each
+	// database is read and written through its data-plane view, which
+	// qrdbd installs once the server is built (service.SetTenantTransferViews).
 	if n.Tenant != nil {
 		store := service.NewTenantTransferStore(dbManager, n.Tenant,
-			service.WithTenantImportOnboarding(func() service.TenantOnboardingServicer { return n.TenantOnboarding }))
+			service.WithTenantImportOnboarding(func() service.TenantOnboardingServicer { return n.TenantOnboarding }),
+			service.WithTenantDatabaseProvisioner(func() service.TenantDatabaseProvisioner {
+				if n.Database == nil {
+					return nil
+				}
+				return n.Database
+			}))
 		service.SetTenantTransferStore(n.Backup, store, store)
-		n.TenantTransfer = store
 	}
 
 	return n, nil

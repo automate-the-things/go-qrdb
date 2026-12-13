@@ -47,7 +47,55 @@ type TenantTransferStore struct {
 	dbs        TenantTransferDatabases
 	tenants    TenantTransferTenants
 	onboarding func() TenantOnboardingServicer
+	provision  func() TenantDatabaseProvisioner
 	views      atomic.Pointer[tenantDatabaseViewsBox]
+}
+
+// TenantDatabaseProvisioner creates and drops a tenant's databases the way
+// the database API does: for a raft-isolated tenant that includes the
+// database's dedicated shard and its placement entry, without which its
+// data-plane view does not resolve. service.DatabaseServicer implements it.
+type TenantDatabaseProvisioner interface {
+	CreateForTenant(ctx context.Context, cfg database.DatabaseConfig) (*database.DatabaseInfo, error)
+	DropForTenant(ctx context.Context, name string) error
+}
+
+// WithTenantDatabaseProvisioner names the database service an import
+// creates its databases through, and a failed import drops them through.
+// provision is read at each call: a node may wire its database service
+// after the store is built. Without one, or when it returns nil, the
+// store's TenantTransferDatabases creates and drops them.
+func WithTenantDatabaseProvisioner(provision func() TenantDatabaseProvisioner) TenantTransferStoreOption {
+	return func(s *TenantTransferStore) {
+		s.provision = provision
+	}
+}
+
+// provisioner returns the configured TenantDatabaseProvisioner, or nil.
+func (s *TenantTransferStore) provisioner() TenantDatabaseProvisioner {
+	if s.provision == nil {
+		return nil
+	}
+	return s.provision()
+}
+
+// SetTenantTransferViews installs views on the TenantTransferStore that
+// SetTenantTransferStore installed on svc (TenantTransferStore.
+// SetDatabaseViews). A svc with no such store, or a nil views, is left
+// unchanged.
+func SetTenantTransferViews(svc BackupServicer, views TenantDatabaseViews) {
+	bs, ok := svc.(*BackupService)
+	if !ok || bs == nil || views == nil {
+		return
+	}
+	bs.transfer.mu.RLock()
+	src, dst := bs.transfer.src, bs.transfer.dst
+	bs.transfer.mu.RUnlock()
+	for _, store := range []any{src, dst} {
+		if ts, ok := store.(*TenantTransferStore); ok && ts != nil {
+			ts.SetDatabaseViews(views)
+		}
+	}
 }
 
 // TenantDatabaseViews resolves the per-(tenant, database) key-value view
@@ -178,13 +226,20 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 	if err != nil {
 		return err
 	}
-	db, err := s.dbs.CreateForTenant(tenant.WithTenantID(ctx, tenantID), database.DatabaseConfig{
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	dbCfg := database.DatabaseConfig{
 		Name:         name,
 		Backend:      cfg.Backend,
 		Protocol:     cfg.Protocol,
 		Mode:         cfg.Mode,
 		StorageCodec: cfg.StorageCodec,
-	})
+	}
+	var db *database.Database
+	if p := s.provisioner(); p != nil {
+		_, err = p.CreateForTenant(tctx, dbCfg)
+	} else {
+		db, err = s.dbs.CreateForTenant(tctx, dbCfg)
+	}
 	if err != nil {
 		return err
 	}
@@ -196,13 +251,17 @@ func (s *TenantTransferStore) RestoreTenantDatabase(ctx context.Context, tenantI
 		return err
 	}
 	if view == nil {
+		if db == nil {
+			if db, err = s.dbs.GetOwned(name, tenantID); err != nil {
+				return err
+			}
+		}
 		ops := make([]database.BatchOp, len(kvs))
 		for i, kv := range kvs {
 			ops[i] = database.BatchOp{Op: database.BatchOpPut, Key: kv.Key, Value: kv.Value}
 		}
 		return db.Backend().Batch(ctx, ops)
 	}
-	tctx := tenant.WithTenantID(ctx, tenantID)
 	for _, kv := range kvs {
 		if err := view.Put(tctx, string(kv.Key), kv.Value); err != nil {
 			return err
@@ -254,9 +313,13 @@ func (s *TenantTransferStore) DeleteImportedTenant(ctx context.Context, tenantID
 		return err
 	}
 	tctx := tenant.WithTenantID(ctx, tenantID)
+	drop := s.dbs.DropForTenant
+	if p := s.provisioner(); p != nil {
+		drop = p.DropForTenant
+	}
 	var errs []error
 	for _, name := range names {
-		if err := s.dbs.DropForTenant(tctx, name); err != nil {
+		if err := drop(tctx, name); err != nil {
 			errs = append(errs, err)
 		}
 	}
