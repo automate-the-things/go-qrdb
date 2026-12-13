@@ -9743,6 +9743,8 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsEmbeddedOnly	func(op string) bo
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsHTTP	func(address string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsHTTPS	func(address string) bool
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsServerClosedIdle	func(err error) bool
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsolationPolicyChangeFromMetadata	func(md map[string]string) *github.com/jeremyhahn/go-qrdb/pkg/tenant.IsolationPolicyChangeError
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.IsolationPolicyChangeMetadata	func(e *github.com/jeremyhahn/go-qrdb/pkg/tenant.IsolationPolicyChangeError) map[string]string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IssueCertRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IssueCertRequest.CSRPEM	field string `json:"csrPEM"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.IssueCertRequest.TTL	field string `json:"ttl,omitempty"`
@@ -10284,6 +10286,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonBarrierUnsealFailed	const u
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonEmbeddedOnly	const untyped string = "EMBEDDED_ONLY"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonFeatureNotActive	const untyped string = "FEATURE_NOT_ACTIVE"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonInvalidIsolationPolicy	const untyped string = "INVALID_ISOLATION_POLICY"
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonIsolationPolicyChange	const untyped string = "ISOLATION_POLICY_CHANGE"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonUserConcurrentUpdate	const untyped string = "USER_CONCURRENT_UPDATE"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonVectorDimensionMismatch	const untyped string = "VECTOR_DIMENSION_MISMATCH"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.ReasonVectorNamespaceNotFound	const untyped string = "VECTOR_NAMESPACE_NOT_FOUND"
