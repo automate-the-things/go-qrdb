@@ -146,3 +146,22 @@ func TestGuarded_InnerEndPassesThrough(t *testing.T) {
 		t.Fatalf("Err = %v, want the inner watcher's %v", got, want)
 	}
 }
+
+
+// TestGuarded_CreatedRevisionUnknownPassesThrough: a guard over a watcher
+// that cannot report its created revision says so, rather than reporting a
+// known revision 0; over a hub watcher it reports the hub's revision.
+func TestGuarded_CreatedRevisionUnknownPassesThrough(t *testing.T) {
+	ended := make(chan struct{})
+	g := NewGuarded(&readyWatcher{events: make(chan WatchResponse)}, ended, func() error { return nil })
+	t.Cleanup(func() { _ = g.Close() })
+	if rev, ok := g.CreatedRevision(); ok {
+		t.Fatalf("CreatedRevision over an unreporting watcher = (%d, true), want unknown", rev)
+	}
+
+	_, _, overHub := guardedOverHub(t, make(chan struct{}), func() error { return nil })
+	t.Cleanup(func() { _ = overHub.Close() })
+	if _, ok := overHub.CreatedRevision(); !ok {
+		t.Fatal("CreatedRevision over a hub watcher is unknown, want known")
+	}
+}
