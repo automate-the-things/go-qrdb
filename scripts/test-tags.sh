@@ -16,11 +16,14 @@
 #
 # test-tags.sh: run go test over the command surface under every reduced-protocol tag set.
 #
-# usage: test-tags.sh <TAG_SETS> <PACKAGES> [<NARROW_SET> <NARROW_PACKAGES>]
+# usage: test-tags.sh <TAG_SETS> <PACKAGES> [<NARROW_AT> <NARROW_PACKAGES>]
 #
-# With NARROW_SET, the set of TAG_SETS equal to it runs over NARROW_PACKAGES
-# instead of PACKAGES: the Makefile names the full rung, whose other packages
-# the coverage legs already test under that same set.
+# With NARROW_AT, the set at that 1-based position in TAG_SETS runs over
+# NARROW_PACKAGES instead of PACKAGES: the Makefile names the full rung by its
+# position, whose other packages the coverage legs already test under that same
+# set. The position, not the tag string, picks it: a reduced rung whose tags
+# happen to equal the full rung's (etcd off under WITH_QRDB_ETCD=0) still runs
+# over PACKAGES.
 set -eu
 
 ROOT="${TEST_TAGS_ROOT:-.}"
@@ -48,16 +51,26 @@ packages_under() {
 	printf '%s\n' "$_out" | grep -c . || true
 }
 
-[ $# -eq 2 ] || [ $# -eq 4 ] || die "usage: test-tags.sh <TAG_SETS> <PACKAGES> [<NARROW_SET> <NARROW_PACKAGES>]"
+[ $# -eq 2 ] || [ $# -eq 4 ] || die "usage: test-tags.sh <TAG_SETS> <PACKAGES> [<NARROW_AT> <NARROW_PACKAGES>]"
 TAG_SETS="$1"
 PACKAGES="$2"
-NARROW_SET="${3:-}"
+NARROW_AT="${3:-}"
 NARROW_PACKAGES="${4:-}"
 [ -n "$TAG_SETS" ] || die "test-tags: TAG_SETS is empty; make must pass it"
 [ -n "$PACKAGES" ] || die "test-tags: PACKAGES is empty; make must pass it"
+NARROW_SET=
 if [ $# -eq 4 ]; then
-	[ -n "$NARROW_SET" ] || die "test-tags: NARROW_SET is empty; make must pass it"
+	[ -n "$NARROW_AT" ] || die "test-tags: NARROW_AT is empty; make must pass it"
 	[ -n "$NARROW_PACKAGES" ] || die "test-tags: NARROW_PACKAGES is empty; make must pass it"
+	case "$NARROW_AT" in
+	*[!0-9]*|0*) die "test-tags: NARROW_AT '$NARROW_AT' is not a position (1, 2, ...)" ;;
+	esac
+	i=0
+	for t in $TAG_SETS; do
+		i=$((i + 1))
+		[ "$i" -eq "$NARROW_AT" ] && NARROW_SET=$t
+	done
+	[ -n "$NARROW_SET" ] || die "test-tags: NARROW_AT $NARROW_AT is past the $i set(s) of TAG_SETS"
 fi
 
 echo "test-tags: declared combinations:"
@@ -69,7 +82,7 @@ for t in $TAG_SETS; do
 	n=$((n + 1))
 	over=$PACKAGES
 	min=$MIN_PACKAGES
-	if [ "$t" = "$NARROW_SET" ]; then
+	if [ "$n" = "$NARROW_AT" ]; then
 		over=$NARROW_PACKAGES
 		min=$NARROW_MIN_PACKAGES
 	fi
@@ -90,7 +103,7 @@ done
 
 [ $rc -eq 0 ] || die "test-tags: at least one tag combination failed its tests, or matched too few packages"
 if [ -n "$NARROW_SET" ]; then
-	echo "test-tags: clean — $n combinations run over $PACKAGES, [$NARROW_SET] over $NARROW_PACKAGES alone"
+	echo "test-tags: clean — $n combinations run over $PACKAGES, set $NARROW_AT [$NARROW_SET] over $NARROW_PACKAGES alone"
 else
 	echo "test-tags: clean — $n combinations run over $PACKAGES"
 fi

@@ -80,31 +80,55 @@ refuse() {
 expect "every set runs over PACKAGES" "full|./a ./b ./c
 noetcd|./a ./b ./c" -- "full noetcd" "$PKGS"
 
-expect "the narrowed set runs over NARROW_PACKAGES alone, the others over PACKAGES" "full|./a
-noetcd|./a ./b ./c" -- "full noetcd" "$PKGS" full ./a
+expect "the set at NARROW_AT runs over NARROW_PACKAGES alone, the others over PACKAGES" "full|./a
+noetcd|./a ./b ./c" -- "full noetcd" "$PKGS" 1 ./a
 
-expect "a leg without the narrowed set runs every set over PACKAGES" "nopgsql|./a ./b ./c
-nosql|./a ./b ./c" -- "nopgsql nosql" "$PKGS" full ./a
+# WITH_QRDB_ETCD=0 makes the etcd-off rung's tags equal the full rung's: only
+# the position picks, so the equal reduced rung still runs every package.
+expect "a reduced rung with the full rung's tags still runs over PACKAGES" "full|./a
+full|./a ./b ./c" -- "full full" "$PKGS" 1 ./a
 
-refuse "a failing set fails the run" "FAILED under [bad]" -- "full bad" "$PKGS" full ./a
-refuse "PACKAGES matching under 3 packages is refused" "want at least 3" -- "full noetcd" "./a ./b" full ./a
-refuse "an empty NARROW_PACKAGES is refused" "NARROW_PACKAGES is empty" -- "full noetcd" "$PKGS" full ""
-refuse "an empty NARROW_SET is refused" "NARROW_SET is empty" -- "full noetcd" "$PKGS" "" ./a
-refuse "three arguments are refused" "usage:" -- "full noetcd" "$PKGS" full
+expect "NARROW_AT picks a later position alone" "full|./a ./b ./c
+full|./a" -- "full full" "$PKGS" 2 ./a
+
+refuse "a failing set fails the run" "FAILED under [bad]" -- "full bad" "$PKGS" 1 ./a
+refuse "PACKAGES matching under 3 packages is refused" "want at least 3" -- "full noetcd" "./a ./b" 1 ./a
+refuse "an empty NARROW_PACKAGES is refused" "NARROW_PACKAGES is empty" -- "full noetcd" "$PKGS" 1 ""
+refuse "an empty NARROW_AT is refused" "NARROW_AT is empty" -- "full noetcd" "$PKGS" "" ./a
+refuse "a NARROW_AT that is a tag set, not a position, is refused" "is not a position" -- "full noetcd" "$PKGS" full ./a
+refuse "NARROW_AT 0 is refused" "is not a position" -- "full noetcd" "$PKGS" 0 ./a
+refuse "a NARROW_AT past the sets is refused" "is past the 2 set(s)" -- "nopgsql nosql" "$PKGS" 3 ./a
+refuse "three arguments are refused" "usage:" -- "full noetcd" "$PKGS" 1
 refuse "an empty TAG_SETS is refused" "TAG_SETS is empty" -- "" "$PKGS"
 
-# The make target passes the Makefile's full rung: under GO_BUILD_TAGS=x,y the
-# recipe hands test-tags.sh set x,y and TEST_TAGS_FULL_PKGS.
-recipe=$(make -s --no-print-directory -n -C "$SCRIPT_DIR/.." test-tags TEST_TAGS_LEG=1 GO_BUILD_TAGS="x y" 2>&1)
-full_pkgs=$(make -s --no-print-directory -C "$SCRIPT_DIR/.." print-test-tags-full 2>&1)
-case "$recipe" in
-*'test-tags.sh "x,y '*'" '*' "x,y" "./cmd/qrdbd/..."'*)
-	case "$full_pkgs" in
-	*"pkgs ./cmd/qrdbd/..."*) ok "make test-tags narrows the full rung to TEST_TAGS_FULL_PKGS" ;;
-	*) bad "make test-tags narrows the full rung to TEST_TAGS_FULL_PKGS" "print-test-tags-full: $full_pkgs" ;;
-	esac ;;
-*) bad "make test-tags narrows the full rung to TEST_TAGS_FULL_PKGS" "recipe: $recipe" ;;
-esac
+# recipe <args>: the test-tags.sh line `make -n test-tags <args>` runs.
+recipe() {
+	make -s --no-print-directory -n -C "$SCRIPT_DIR/.." test-tags "$@" 2>&1 | grep 'test-tags.sh'
+}
+
+# check <name> <glob> <args>: the recipe under <args> matches <glob>.
+check() {
+	_name=$1; _glob=$2; shift 2
+	got=$(recipe "$@")
+	got=${got% }	# make leaves the space before empty narrowing arguments
+	case "$got" in
+	$_glob) ok "$_name" ;;
+	*) bad "$_name" "recipe: $got" ;;
+	esac
+}
+
+# The make target narrows only under TEST_TAGS_NARROW=1 (ci.yml, off
+# pull_request), and only in the full rung's leg, by position.
+check "make test-tags narrows the full rung by position under TEST_TAGS_NARROW=1" \
+	'*test-tags.sh "x,y '*'" '*' "1" "./cmd/qrdbd/..."' TEST_TAGS_LEG=1 TEST_TAGS_NARROW=1 GO_BUILD_TAGS="x y"
+check "make test-tags narrows every-leg runs by position under TEST_TAGS_NARROW=1" \
+	'*test-tags.sh "x,y '*'" '*' "1" "./cmd/qrdbd/..."' TEST_TAGS_LEG= TEST_TAGS_NARROW=1 GO_BUILD_TAGS="x y"
+check "make test-tags runs every package under the full rung by default" \
+	'*test-tags.sh "x,y '*'" "./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service"' TEST_TAGS_LEG=1 GO_BUILD_TAGS="x y"
+check "make test-tags runs every package under the full rung with TEST_TAGS_NARROW=0" \
+	'*test-tags.sh "x,y '*'" "./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service"' TEST_TAGS_LEG=1 TEST_TAGS_NARROW=0 GO_BUILD_TAGS="x y"
+check "make test-tags does not narrow a leg without the full rung" \
+	'*test-tags.sh "'*'" "./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service"' TEST_TAGS_LEG=2 TEST_TAGS_NARROW=1
 
 printf '\ntest-tags_test: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

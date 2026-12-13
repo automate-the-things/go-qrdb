@@ -245,6 +245,48 @@ func TestTestTagsFullRung(t *testing.T) {
 	}
 }
 
+
+// TestTestTagsFullRungByPosition holds the position test-tags.sh narrows to the
+// full rung: the set at TEST_TAGS_FULL_AT, in every set and in leg
+// TEST_TAGS_FULL_LEG's sets, is the full rung (the coverage legs' tags), so the
+// position names it and a reduced rung equal to it in tag string is not picked.
+func TestTestTagsFullRungByPosition(t *testing.T) {
+	root := repoRoot(t)
+	keys := parseTestTagsFull(makeOutput(t, root, "print-test-tags-full"))
+	set := strings.Join(keys["set"], " ")
+	if len(keys["at"]) != 1 || len(keys["leg"]) != 1 {
+		t.Fatalf("print-test-tags-full: at %v leg %v, want one word each", keys["at"], keys["leg"])
+	}
+	at, err := strconv.Atoi(keys["at"][0])
+	if err != nil || at < 1 {
+		t.Fatalf("TEST_TAGS_FULL_AT %q is not a position", keys["at"][0])
+	}
+	for _, leg := range []string{"", keys["leg"][0]} {
+		sets := strings.Fields(makeOutput(t, root, "print-test-tags-sets", "TEST_TAGS_LEG="+leg))
+		if len(sets) < at || sets[at-1] != set {
+			t.Errorf("TEST_TAGS_LEG=%q: set %d of %v is not the full rung %q", leg, at, sets, set)
+		}
+	}
+}
+
+// TestTestTagsNarrowsOffPullRequestOnly holds ci.yml to narrowing the full
+// rung, if at all, only off pull_request: on a pull request a coverage leg can
+// run scoped (`make test` on its selection), so nothing else runs the full rung
+// over the packages narrowing drops. ci.yml that never sets TEST_TAGS_NARROW
+// leaves narrowing off everywhere.
+func TestTestTagsNarrowsOffPullRequestOnly(t *testing.T) {
+	body := string(workflowFiles(t)["ci.yml"])
+	const conditional = "TEST_TAGS_NARROW: ${{ github.event_name != 'pull_request' && '1' || '0' }}"
+	n := strings.Count(body, "TEST_TAGS_NARROW")
+	if n == 0 {
+		return // narrowing off: every run keeps the full rung over every package
+	}
+	if strings.Count(body, conditional) != 1 || n != 2 ||
+		!strings.Contains(body, "make -k test-tags TEST_TAGS_LEG='$TEST_TAGS_LEG' TEST_TAGS_NARROW='$TEST_TAGS_NARROW'") {
+		t.Errorf("ci.yml sets TEST_TAGS_NARROW other than as the test-tags step's %q, passed to make", conditional)
+	}
+}
+
 // TestFullRungProblemsFixtures proves each fullRungProblems check fails.
 func TestFullRungProblemsFixtures(t *testing.T) {
 	good := func() fullRung {

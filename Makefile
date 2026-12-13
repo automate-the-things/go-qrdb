@@ -2232,9 +2232,24 @@ TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
 # those legs do not run. ./cmd/qrdbd is one, coverage-merge-subprocess.sh
 # --list takes it out of the auth leg. test/buildgates' TestTestTagsFullRung
 # fails if a package left out of TEST_TAGS_FULL_PKGS is not in those legs.
+#
+# The narrowing is off unless TEST_TAGS_NARROW=1, which ci.yml may set only on
+# an event where the coverage legs run in full (`make coverage-leg`, never
+# the scoped `make test` of a pull request's affected packages), so a run
+# that drops a package from the full rung always has a run that tests it under
+# that rung. The full rung is picked by position, TEST_TAGS_FULL_AT in
+# TEST_TAGS_SETS and in leg TEST_TAGS_FULL_LEG's sets, not by its tag string:
+# a reduced rung equal to it (etcd off under WITH_QRDB_ETCD=0) runs every
+# TEST_TAGS_PKGS package.
 TEST_TAGS_FULL_SET  := $(LINT_TAGS)
 TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/...
 TEST_TAGS_FULL_LEGS := auth service
+TEST_TAGS_FULL_LEG  := 1
+TEST_TAGS_FULL_AT   := 1
+TEST_TAGS_NARROW    ?=
+# TEST_TAGS_NARROW_ARGS is test-tags.sh's NARROW_AT and NARROW_PACKAGES, or
+# nothing when narrowing is off or leg TEST_TAGS_LEG has no full rung.
+TEST_TAGS_NARROW_ARGS = $(if $(filter 1,$(TEST_TAGS_NARROW)),$(if $(filter-out $(TEST_TAGS_FULL_LEG),$(TEST_TAGS_LEG)),,"$(TEST_TAGS_FULL_AT)" "$(TEST_TAGS_FULL_PKGS)"))
 
 # The CBOR codec compiles only under codec_cbor, so test-tags runs its packages once more with it.
 CODEC_CBOR_TAGS := $(LINT_TAGS),codec_cbor
@@ -2252,7 +2267,7 @@ vet-tags:
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)" "$(TEST_TAGS_FULL_SET)" "$(TEST_TAGS_FULL_PKGS)"
+	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS)
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_CBOR_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
@@ -2270,6 +2285,8 @@ print-test-tags-full:
 	@printf 'pkgs %s\n' "$(TEST_TAGS_FULL_PKGS)"
 	@printf 'legs %s\n' "$(TEST_TAGS_FULL_LEGS)"
 	@printf 'all %s\n' "$(TEST_TAGS_PKGS)"
+	@printf 'at %s\n' "$(TEST_TAGS_FULL_AT)"
+	@printf 'leg %s\n' "$(TEST_TAGS_FULL_LEG)"
 
 # test-test-tags runs the tests of scripts/test-tags.sh.
 .PHONY: test-test-tags
