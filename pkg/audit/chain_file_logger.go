@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -205,6 +206,27 @@ type ChainFileLogger struct {
 	// guard admits exactly one caller, instead of hoping the scheduler lands
 	// every racer inside a scan's I/O window.
 	scan func(ctx context.Context, path string) (*ChainVerification, error)
+
+	// durableSize and durableDigest are l.size and l.prevDigest as they stood
+	// at the last fsync of the active file that succeeded (or at its open),
+	// and unsynced holds every byte appended since -- the bytes a failed
+	// fsync may have lost.
+	//
+	// AN FSYNC FAILURE POISONS THE DESCRIPTOR (go-qrdb#1972). Linux reports a
+	// writeback error to fsync once and may drop the dirty pages that failed,
+	// so a later fsync on the same descriptor can succeed while the bytes it
+	// was meant to cover are gone. Retrying the sync proves nothing; poisoned
+	// records that it must not be trusted, and the next write or sync first
+	// runs recoverPoisoned: a fresh descriptor, the file truncated back to
+	// durableSize, unsynced rewritten and fsynced. A recovery that fails
+	// leaves the logger poisoned and the caller refused -- fail closed.
+	//
+	// unsynced is kept only with syncPerWrite; without it nothing is synced
+	// per write, so nothing is poisoned. Read and written under l.mu.
+	durableSize   int64
+	durableDigest [sha256.Size]byte
+	unsynced      []byte
+	poisoned      bool
 }
 
 // NewFileLogger opens the audit log file at path and returns a ChainFileLogger.
@@ -288,7 +310,95 @@ func (l *ChainFileLogger) openFile() error {
 			slog.Error("audit: could not restore chain digest", "path", l.path, "error", err)
 		}
 	}
+	l.markDurable()
 
+	return nil
+}
+
+// markDurable records the active file as it stands as durable: the base a
+// recovery from a poisoned descriptor truncates back to. Must be called with
+// l.mu held.
+func (l *ChainFileLogger) markDurable() {
+	l.durableSize = l.size
+	l.durableDigest = l.prevDigest
+	l.unsynced = l.unsynced[:0]
+}
+
+// syncTracked fsyncs the active file. A success marks everything appended
+// so far durable; a failure poisons the descriptor (see durableSize). Must be
+// called with l.mu held.
+func (l *ChainFileLogger) syncTracked() error {
+	if err := l.sync(); err != nil {
+		l.poisoned = true
+		return err
+	}
+	l.markDurable()
+	return nil
+}
+
+// recoverPoisoned replaces a descriptor a failed fsync poisoned: it closes it,
+// reopens the active file, truncates it to the last durable offset, rewrites
+// the bytes appended since and fsyncs the new descriptor. Only then may the
+// caller append or answer from the file. A no-op when nothing is poisoned.
+//
+// Every failure leaves the logger poisoned with no descriptor, so the next
+// write or sync re-runs the whole recovery from the same durable base rather
+// than trusting a half-rewritten file. Must be called with l.mu held.
+func (l *ChainFileLogger) recoverPoisoned() error {
+	if !l.poisoned {
+		return nil
+	}
+	if l.closed {
+		return os.ErrClosed
+	}
+	if l.f != nil {
+		if err := l.f.Close(); err != nil {
+			slog.Warn("audit: closing the poisoned descriptor failed", "path", l.path, "error", err)
+		}
+		l.f = nil
+	}
+	// No O_CREATE: a missing active file lost bytes that were synced, and
+	// creating it would extend an empty file with zeros to the durable
+	// offset.
+	f, err := l.dir.openFile(l.path, os.O_APPEND|os.O_RDWR, 0o600)
+	if err != nil {
+		return &FileError{Path: l.path, Err: err}
+	}
+	fail := func(err error) error {
+		_ = f.Close()
+		l.f = nil
+		return &FileError{Path: l.path, Err: err}
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return fail(err)
+	}
+	if info.Size() < l.durableSize {
+		return fail(fmt.Errorf("active file is %d bytes, shorter than the %d synced before the failed fsync",
+			info.Size(), l.durableSize))
+	}
+	if err := f.Truncate(l.durableSize); err != nil {
+		return fail(err)
+	}
+	l.f = f
+	if len(l.unsynced) > 0 {
+		n, err := l.write(l.unsynced)
+		if err == nil && n != len(l.unsynced) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			return fail(err)
+		}
+	}
+	if err := l.sync(); err != nil {
+		return fail(err)
+	}
+	l.size = l.durableSize + int64(len(l.unsynced))
+	l.poisoned = false
+	slog.Warn("audit: rewrote the bytes a failed fsync may have lost on a fresh descriptor",
+		"path", l.path, "durable_offset", l.durableSize, "rewritten_bytes", len(l.unsynced),
+		"durable_prev_hash", expectedPrevHash(l.durableDigest))
+	l.markDurable()
 	return nil
 }
 
@@ -397,6 +507,12 @@ func (l *ChainFileLogger) Emit(_ context.Context, ev AuditEvent) error {
 
 // emitLocked is Emit's append. Must be called with l.mu held.
 func (l *ChainFileLogger) emitLocked(ev AuditEvent) error {
+	// Replace a descriptor a failed fsync poisoned before appending to it.
+	if err := l.recoverPoisoned(); err != nil {
+		slog.Error("audit: recovering from a failed fsync failed", "path", l.path, "error", err)
+		return &WriteError{Backend: l.path, Err: err}
+	}
+
 	// Restore a handle a failed rotation could not reopen, before anything
 	// else touches the file. Cheap: one nil check on every healthy write.
 	if err := l.ensureOpen(); err != nil {
@@ -490,9 +606,17 @@ func (l *ChainFileLogger) emitLocked(ev AuditEvent) error {
 	// if it did not, the fold lands on the pre-failure digest and the next
 	// write links after the last record that did survive. Both are consistent
 	// with the file as it exists, in both directions.
+	//
+	// What the bytes do NOT survive is a failed fsync on Linux, which may
+	// drop them from the page cache. They are kept in l.unsynced until a sync
+	// succeeds, and the next write or sync after a failed one rewrites them on
+	// a fresh descriptor first -- see recoverPoisoned.
 	l.size += int64(n)
 	if n == len(line) {
 		l.prevDigest = newDigest
+	}
+	if l.syncPerWrite && n > 0 {
+		l.unsynced = append(l.unsynced, line[:n]...)
 	}
 
 	if writeErr != nil {
@@ -501,7 +625,7 @@ func (l *ChainFileLogger) emitLocked(ev AuditEvent) error {
 	}
 
 	if l.syncPerWrite {
-		if err := l.sync(); err != nil {
+		if err := l.syncTracked(); err != nil {
 			slog.Error("audit: fsync failed", "path", l.path, "error", err)
 			return &WriteError{Backend: l.path, Err: err}
 		}

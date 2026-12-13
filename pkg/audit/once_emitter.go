@@ -52,8 +52,10 @@ func (r *RingBuffer) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bo
 // append run under the writer's lock, so no other Emit or EmitOnce of this
 // logger can interleave between them. A match in the active file is reported
 // only once the file is synced (with syncPerWrite): a line an earlier append
-// wrote but whose fsync failed is readable without being durable. A match in
-// an archive needs no sync, because rotate syncs the file before renaming it.
+// wrote but whose fsync failed is readable without being durable, and after
+// such a failure the sync is the recovery's fsync of a fresh descriptor (see
+// recoverPoisoned). A match in an archive needs no sync, because rotate syncs
+// the file before renaming it.
 func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string) (bool, error) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
@@ -75,10 +77,7 @@ func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string
 				continue
 			}
 			if p == l.path && l.syncPerWrite {
-				if err := l.ensureOpen(); err != nil {
-					return false, &WriteError{Backend: l.path, Err: err}
-				}
-				if err := l.sync(); err != nil {
+				if err := l.syncActive(); err != nil {
 					return false, &WriteError{Backend: l.path, Err: err}
 				}
 			}
@@ -89,4 +88,18 @@ func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string
 		return false, err
 	}
 	return true, nil
+}
+
+// syncActive makes the active file durable before EmitOnce answers from it.
+// On a descriptor a failed fsync poisoned, the recovery's own fsync of the
+// fresh descriptor is that sync: syncing the same descriptor again would
+// prove nothing more. Must be called with l.mu held.
+func (l *ChainFileLogger) syncActive() error {
+	if l.poisoned {
+		return l.recoverPoisoned()
+	}
+	if err := l.ensureOpen(); err != nil {
+		return err
+	}
+	return l.syncTracked()
 }
