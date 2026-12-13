@@ -1167,6 +1167,30 @@
               </button>
             </div>
           {/if}
+        {:else if sealStore.sealDisabled}
+          <!--
+            The node runs with seal.enabled: false. Its barrier answers
+            strategy "none", but there is no keyed barrier to migrate to: the
+            server refuses enable-encryption, and restarting with seal enabled
+            does not encrypt the plaintext files already written (it can wedge
+            the boot). docs/barrier-seal/user.md names the only supported
+            path, so no in-place control is offered.
+          -->
+          <div class="text-base-content/70 space-y-2 text-sm" data-testid="seal-disabled-note">
+            <p>
+              This server runs with sealing disabled (seal.enabled: false). Its
+              data is stored in plaintext, and there is no supported in-place
+              path to encryption: enabling encryption here does nothing, and
+              restarting this server with sealing enabled does not encrypt the
+              existing data.
+            </p>
+            <p data-testid="seal-disabled-migration">
+              To get encryption at rest, provision a new seal-enabled deployment
+              and move the data into it through a verified backup and restore,
+              or re-seed it from your application. Never copy the old data
+              directory.
+            </p>
+          </div>
         {:else}
           <!--
             Committed "none" barrier: enable at-rest encryption with an online

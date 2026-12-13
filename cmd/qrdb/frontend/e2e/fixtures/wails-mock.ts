@@ -186,6 +186,11 @@ export interface MockState {
      * clusterHeld: true} and nothing else.
      */
     clusterHeld?: boolean;
+    /**
+     * A node started with seal.enabled: false (SealStatus.sealDisabled): it
+     * answers strategy "none", initialized and unsealed, with no barrier.
+     */
+    sealDisabled?: boolean;
   };
   unsealProgress: {
     sealed: boolean;

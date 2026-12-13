@@ -22,7 +22,7 @@
  *      (/v1/rebalance/shards/{id}/stats, 404).
  */
 
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { startCluster, stopCluster, UI_BASE_URL, type DomCluster } from "./fixtures/dom-cluster.ts";
 
 const LOAD_TIMEOUT = 20_000;
@@ -45,6 +45,31 @@ async function expectToast(page: Page, text: string | RegExp): Promise<void> {
   });
 }
 
+/**
+ * Creates a raft database over REST. A freshly booted cluster refuses a raft
+ * create with 503 "... is not active yet" until every node's advertisement
+ * has activated cluster-shard-ids (the create claims its shard ID from the
+ * cluster-wide high-water mark), and the refusal comes before any side
+ * effect. Only that refusal is retried, as the Go integration tests do for a
+ * gated create; any other answer is the spec's verdict.
+ */
+async function createRaftDatabase(request: APIRequestContext, base: string, name: string): Promise<void> {
+  let status = 0;
+  let body = "";
+  await expect
+    .poll(
+      async () => {
+        const resp = await request.post(`${base}/v1/databases`, { ...OPTS, data: { name, backend: "raft" } });
+        status = resp.status();
+        body = await resp.text();
+        return status === 503 && body.includes("is not active yet");
+      },
+      { message: `POST /v1/databases ${name}: still refused as not active yet`, timeout: 60_000 },
+    )
+    .toBe(false);
+  expect(status, body).toBe(201);
+}
+
 async function openRebalance(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -56,10 +81,7 @@ test("multi-node cluster: rebalance panel shows the server's node load and plan"
   test.setTimeout(120_000);
   const base = cluster!.adminUrl;
 
-  for (const name of ["rb-alpha", "rb-beta"]) {
-    const resp = await request.post(`${base}/v1/databases`, { ...OPTS, data: { name, backend: "raft" } });
-    expect(resp.status()).toBe(201);
-  }
+  for (const name of ["rb-alpha", "rb-beta"]) await createRaftDatabase(request, base, name);
 
   const reportResp = await request.get(`${base}/v1/rebalance/report`, OPTS);
   expect(reportResp.ok()).toBeTruthy();

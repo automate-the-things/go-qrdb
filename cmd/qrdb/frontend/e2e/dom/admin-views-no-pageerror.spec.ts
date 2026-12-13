@@ -119,6 +119,11 @@ test("Databases view lists the built-in system database against a real backend w
 });
 
 test("a compaction policy saved in the admin detail shows in the database's workspace Settings", async ({ page }) => {
+  // A compaction policy needs a state machine that keeps MVCC history: on the
+  // default pebble one the server refuses the policy (422), so this test boots
+  // its daemon with the mvcc state machine.
+  await stopDaemon(daemon);
+  daemon = await startDaemon({ seal: "none", sm: "mvcc" });
   const pageErrors = attachPageErrorCollector(page);
   const DB = "system";
 

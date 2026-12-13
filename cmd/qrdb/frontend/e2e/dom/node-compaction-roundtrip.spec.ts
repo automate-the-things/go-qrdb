@@ -50,6 +50,35 @@ async function getJSON(path: string): Promise<Record<string, unknown>> {
   return (await resp.json()) as Record<string, unknown>;
 }
 
+/**
+ * Waits until the cluster accepts a node compaction policy. The policy is
+ * written through Raft as a compaction-state command, which a freshly booted
+ * cluster refuses with 503 `cluster feature "prefix-compaction" is not active
+ * yet` until every node advertises the feature; the refusal comes before
+ * any side effect. The probe writes the policy already in force (off, as the
+ * test has just read), so it changes nothing, and only that refusal is
+ * retried, as createRaftDatabase in rebalance-roundtrip.spec.ts does.
+ */
+async function waitForCompactionActive(): Promise<void> {
+  let status = 0;
+  let body = "";
+  await expect
+    .poll(
+      async () => {
+        const resp = await api!.put(`${daemon!.adminUrl}/admin/node-compaction`, {
+          headers: { "Content-Type": "application/json" },
+          data: {},
+        });
+        status = resp.status();
+        body = await resp.text();
+        return status === 503 && body.includes("is not active yet");
+      },
+      { message: "PUT /admin/node-compaction: still refused as not active yet", timeout: 60_000 },
+    )
+    .toBe(false);
+  expect(status, body).toBe(200);
+}
+
 async function openAdminView(page: Page, name: string): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
@@ -60,6 +89,8 @@ test("Cluster page reads and saves the node compaction policy on the server", as
   // The daemon boots with no node-wide policy: the editor shows "off".
   const before = await getJSON("/admin/node-compaction");
   expect(before.compaction ?? null).toBeNull();
+  await waitForCompactionActive();
+  expect((await getJSON("/admin/node-compaction")).compaction ?? null).toBeNull();
 
   await openAdminView(page, "Cluster");
   const card = page.getByTestId("node-compaction-card");
