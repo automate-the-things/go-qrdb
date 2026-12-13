@@ -8,15 +8,22 @@ import (
 )
 
 // bootRestoreFault, when set, fails a standalone boot restore once its audit
-// phase has imported the trail and the compliance trail is open: the point
-// at which a failed boot restore used to leave a trail that refused the
-// retry. Tests set it; production never does.
+// phase has imported the trail, before the system part: the point at which
+// a failed boot restore used to leave a trail that refused the retry. Tests
+// set it; production never does.
 var bootRestoreFault func() error
 
 // bootRestoreDone, when set, is called once a standalone boot restore has
-// imported every part (audit, system and tenants), before any listener
-// opens. Tests set it to prove that order; production never does.
+// imported every part (audit, system and tenants), before the compliance
+// trail opens and before any listener opens. Tests set it to prove that
+// order; production never does.
 var bootRestoreDone func()
+
+// clusterJoinStarted, when set, is called once the member-side CSR join
+// has started (its listener bound, with --cluster-join-enabled). Tests set
+// it to prove a boot restore starts it after the restore; production never
+// does.
+var clusterJoinStarted func()
 
 // bootRestoreTrail undoes the audit phase of a standalone boot restore that
 // does not complete. The audit phase imports the backup's trail into an

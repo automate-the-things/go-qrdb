@@ -10,10 +10,10 @@ import (
 )
 
 // A standalone boot restore imports every part before the node serves:
-// the compliance trail opens only once it holds the backup's records,
-// and no listener opens until the audit, system and tenant parts are all
-// in. A boot that opened its listeners (or its trail) earlier would
-// record the events below in another order.
+// the compliance trail opens only once the audit, system and tenant parts
+// are all in, on the backup's records, and no listener -- the member join
+// listener included -- opens before it. A boot that opened its trail or a
+// listener earlier would record the events below in another order.
 func TestBootRestore_ListenersOpenAfterTheFullRestore(t *testing.T) {
 	backupDir, keyDir, trail := seedBootRestoreBackup(t)
 	dataDir := t.TempDir()
@@ -27,17 +27,18 @@ func TestBootRestore_ListenersOpenAfterTheFullRestore(t *testing.T) {
 		events = append(events, e)
 	}
 
-	prevFault, prevDone := bootRestoreFault, bootRestoreDone
-	t.Cleanup(func() { bootRestoreFault, bootRestoreDone = prevFault, prevDone })
-	// bootRestoreFault runs once the compliance trail is open.
-	bootRestoreFault = func() error {
+	prevOpened, prevDone, prevJoin := bootRestoreTrailOpened, bootRestoreDone, clusterJoinStarted
+	t.Cleanup(func() {
+		bootRestoreTrailOpened, bootRestoreDone, clusterJoinStarted = prevOpened, prevDone, prevJoin
+	})
+	bootRestoreTrailOpened = func() {
 		if got, err := os.ReadFile(trailPath); err != nil || !bytes.HasPrefix(got, trail) {
 			t.Errorf("trail when it opened = %q, %v; want the backup's records first", got, err)
 		}
 		record("trail-open")
-		return nil
 	}
 	bootRestoreDone = func() { record("restore-complete") }
+	clusterJoinStarted = func() { record("join-listener") }
 	serving := servingHook(t)
 	inner := serverServing
 	serverServing = func() {
@@ -57,7 +58,7 @@ func TestBootRestore_ListenersOpenAfterTheFullRestore(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"trail-open", "restore-complete", "serving"}; !reflect.DeepEqual(events, want) {
+	if want := []string{"restore-complete", "trail-open", "join-listener", "serving"}; !reflect.DeepEqual(events, want) {
 		t.Fatalf("boot events = %v, want %v", events, want)
 	}
 }

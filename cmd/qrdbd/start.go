@@ -1855,9 +1855,21 @@ func runStart(f *startFlags) (err error) {
 			return err
 		}
 	}
-	complianceAudit, err := openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
-	if err != nil {
-		return err
+	// A boot restore opens the compliance trail only once every part has
+	// imported: until then the boot's records are held, in order, and
+	// appended after the backup's when the tenant phase ends (heldTrail).
+	var complianceAudit audit.AuditLogger
+	var restoreHeldTrail *heldTrail
+	if bootRestore {
+		restoreHeldTrail = newHeldTrail(func(ctx context.Context) (audit.AuditLogger, error) {
+			return openComplianceAudit(ctx, f.dataDir, f.processHardening)
+		})
+		complianceAudit = restoreHeldTrail
+	} else {
+		complianceAudit, err = openComplianceAudit(sigCtx, f.dataDir, f.processHardening)
+		if err != nil {
+			return err
+		}
 	}
 	defer func() { _ = complianceAudit.Close() }()
 	if bootRestore && bootRestoreFault != nil {
@@ -2460,20 +2472,35 @@ func runStart(f *startFlags) (err error) {
 			// whenever it holds a cluster CA key, and, with
 			// --cluster-join-enabled, the join listener and the join-token
 			// verb bound to one store. A BYO-TLS node starts no listener.
-			clusterJoin, err = lifecycle.StartClusterJoin(sigCtx, svcNode, lifecycle.ClusterJoinConfig{
-				Enabled:     f.clusterJoinEnabled,
-				ListenHost:  f.clusterJoinListenHost,
-				ListenPort:  f.clusterJoinListenPort,
-				AdminPort:   f.adminPort,
-				TrustDomain: f.clusterTrustDomain,
-				DataDir:     f.dataDir,
-				NodeCertPEM: bundle.CertPEM,
-				Logger:      slog.Default(),
-			})
-			if err != nil {
-				_ = svcNode.Stop(context.Background())
-				_ = shutdownNode(nodeCloser)
-				return err
+			// A standalone boot restore starts it only once its tenant part
+			// has imported, below: the listener waits for the restore like
+			// every other one (#1777).
+			startClusterJoin := func() error {
+				j, err := lifecycle.StartClusterJoin(sigCtx, svcNode, lifecycle.ClusterJoinConfig{
+					Enabled:     f.clusterJoinEnabled,
+					ListenHost:  f.clusterJoinListenHost,
+					ListenPort:  f.clusterJoinListenPort,
+					AdminPort:   f.adminPort,
+					TrustDomain: f.clusterTrustDomain,
+					DataDir:     f.dataDir,
+					NodeCertPEM: bundle.CertPEM,
+					Logger:      slog.Default(),
+				})
+				if err != nil {
+					return err
+				}
+				clusterJoin = j
+				if clusterJoinStarted != nil {
+					clusterJoinStarted()
+				}
+				return nil
+			}
+			if !bootRestore {
+				if err := startClusterJoin(); err != nil {
+					_ = svcNode.Stop(context.Background())
+					_ = shutdownNode(nodeCloser)
+					return err
+				}
 			}
 			// Guarded so the system-migration path (which closes svcNode early to
 			// release its vector-store Pebble lock for re-encryption, then nils it)
@@ -2918,12 +2945,24 @@ func runStart(f *startFlags) (err error) {
 				if err != nil {
 					return err
 				}
+				if bootRestoreDone != nil {
+					bootRestoreDone()
+				}
+				// Every part is in: the compliance trail opens on the
+				// backup's records and takes the records this boot held.
+				if err := restoreHeldTrail.openLive(sigCtx); err != nil {
+					return err
+				}
+				if bootRestoreTrailOpened != nil {
+					bootRestoreTrailOpened()
+				}
 				// The restore ran; an in-process recycle of this body does
 				// not repeat it, and the trail it imported stays.
 				bootRestore = false
 				restoreTrail.complete()
-				if bootRestoreDone != nil {
-					bootRestoreDone()
+				if err := startClusterJoin(); err != nil {
+					_ = shutdownNode(nodeCloser)
+					return err
 				}
 				if err := startAnchorAdvertisement(); err != nil {
 					_ = shutdownNode(nodeCloser)
