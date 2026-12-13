@@ -128,10 +128,12 @@ func enrolSealStatusClient(t *testing.T, n *Node, ca *qrdbdharness.CA) callerCre
 }
 
 // requireProtectionNone asserts the status of a seal-disabled node's barrier:
-// protection none, initialized, unsealed.
+// protection none, initialized, unsealed, and seal_disabled set: a client
+// offering encryption setup reads that flag, on every transport (go-qrdb#2331).
 func requireProtectionNone(t *testing.T, st *transport.BarrierStatusResponse) {
 	t.Helper()
 	require.NotNil(t, st)
+	require.True(t, st.SealDisabled, "a seal-disabled node did not report seal_disabled")
 	require.False(t, st.Sealed, "a seal-disabled node reported its barrier sealed")
 	require.True(t, st.Initialized, "barrier protection none is a configured barrier")
 	require.Equal(t, string(seal.StrategyNone), st.Strategy)

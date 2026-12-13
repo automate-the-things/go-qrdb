@@ -29,6 +29,13 @@ import type { SealStatus, OfficerStatus } from '@qrdb/sdk';
 
 /** Shape of the reactive seal state. */
 export interface SealState {
+    /**
+     * Whether the fields below describe the active server: false before its
+     * seal status is read, after a profile switch, and when the server
+     * refuses the read (a 403 for a role without seal:status). Unknown is
+     * shown as unknown, never as the previous server's state.
+     */
+    known: boolean;
     /** Whether the server's encryption barrier is currently sealed. */
     sealed: boolean;
     /** Whether the seal subsystem has been initialized (bootstrap complete). */
@@ -67,6 +74,7 @@ export interface SealState {
 
 /** Reactive seal state. */
 export const sealStore: SealState = $state({
+    known: false,
     sealed: true,
     initialized: false,
     strategy: "",
@@ -89,6 +97,7 @@ export const sealStore: SealState = $state({
  * @param status - The seal status returned by `SealClient.status()`.
  */
 export function updateSealStatus(status: SealStatus): void {
+    sealStore.known = true;
     sealStore.sealed = status.sealed;
     sealStore.strategy = status.strategy ?? "";
     sealStore.sealDisabled = status.sealDisabled === true;
@@ -101,6 +110,23 @@ export function updateSealStatus(status: SealStatus): void {
     // and none-mode barriers as "not initialized" because those modes have no
     // Shamir shares.
     sealStore.initialized = status.initialized;
+}
+
+/**
+ * Forgets the seal snapshot: the active server changed, or it refused the
+ * status read. The badge and the seal sheet then show the seal state as
+ * unknown until a status read of the active server succeeds.
+ */
+export function resetSealStatus(): void {
+    sealStore.known = false;
+    sealStore.sealed = true;
+    sealStore.initialized = false;
+    sealStore.strategy = "";
+    sealStore.sealDisabled = false;
+    sealStore.sharesProvided = 0;
+    sealStore.sharesRequired = 0;
+    sealStore.sharesTotal = 0;
+    sealStore.officers = [];
 }
 
 /**

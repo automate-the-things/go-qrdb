@@ -634,6 +634,33 @@ func TestHandleBarrierStatus_Success(t *testing.T) {
 // TestHandleBarrierStatus_SealedReportsInitialized: a sealed node's status is
 // "sealed" and "initialized", the latter present whether true or false, and no
 // strategy detail.
+// TestHandleBarrierStatus_SealDisabled: a node started with seal.enabled=false
+// says so over MCP as it does over REST and gRPC, and a node with a seal does
+// not carry the key (go-qrdb#2331).
+func TestHandleBarrierStatus_SealDisabled(t *testing.T) {
+	for _, disabled := range []bool{true, false} {
+		svc := newMockBarrierService()
+		svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {
+			return &service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: disabled}, nil
+		}
+		result, err := handleBarrierStatus(svc)(context.Background(), buildCallToolRequest(t, "qrdb_barrier_status", map[string]any{}))
+		if err != nil {
+			t.Fatalf("handleBarrierStatus: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal([]byte(resultText(t, result)), &wire); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got, ok := wire["seal_disabled"]
+		if disabled && got != true {
+			t.Errorf("seal_disabled = %v, want true", got)
+		}
+		if !disabled && ok {
+			t.Errorf("a node with a seal carries seal_disabled=%v", got)
+		}
+	}
+}
+
 func TestHandleBarrierStatus_SealedReportsInitialized(t *testing.T) {
 	for _, initialized := range []bool{false, true} {
 		svc := newMockBarrierService()

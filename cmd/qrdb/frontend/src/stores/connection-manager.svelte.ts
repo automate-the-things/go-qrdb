@@ -28,6 +28,7 @@
 import type { Client } from "@qrdb/sdk";
 import { isDesktop, TransportError } from "@qrdb/sdk";
 import { isEmbeddingServiceAbsent } from "../lib/embeddingService.ts";
+import { resetSealStatus } from "./seal.svelte.ts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -735,8 +736,12 @@ async function resolveWebConnectionState(
     } catch (err: unknown) {
         // A 403 is the server refusing an authenticated caller whose role
         // lacks the seal-status permission: the server is reachable and
-        // serves this caller, only the seal state is unknown to it.
+        // serves this caller, only the seal state is unknown to it. The
+        // shared seal snapshot belongs to whichever server answered before:
+        // forget it, so the badge and seal sheet say unknown, not that
+        // server's state.
         if (isForbidden(err)) {
+            resetSealStatus();
             return { profileId: profile.id, status: 'connected', isEmbedded: false };
         }
         return { profileId: profile.id, status: 'error', isEmbedded: false, error: 'Unreachable' };
@@ -1051,6 +1056,9 @@ export async function setActiveProfile(
  * the active id, its lastUsed timestamp and its server topology metadata.
  */
 function markProfileActive(profileId: string): void {
+    // The seal snapshot describes the previously active server; a switch
+    // leaves it unknown until the new server's status is read.
+    if (connManagerStore.activeProfileId !== profileId) resetSealStatus();
     connManagerStore.activeProfileId = profileId;
 
     // Refresh the lastUsed timestamp on the profile in local state.

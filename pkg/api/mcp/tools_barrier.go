@@ -404,7 +404,7 @@ func toolBarrierStatus() mcp.Tool {
 // handleBarrierStatus returns a tool handler that delegates to
 // svc.BarrierStatus. The result is rendered with the canonical snake_case
 // wire keys (sealed, strategy, hardware_backed, initialized_at,
-// shamir_threshold, shamir_total) so SDK clients can decode it into
+// shamir_threshold, shamir_total, seal_disabled) so SDK clients can decode it into
 // transport.BarrierStatusResponse, matching the REST representation.
 func handleBarrierStatus(svc service.BarrierServicer) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -427,6 +427,9 @@ func handleBarrierStatus(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 		}
 		if status.ShamirTotal > 0 {
 			resp["shamir_total"] = status.ShamirTotal
+		}
+		if status.SealDisabled {
+			resp["seal_disabled"] = true
 		}
 		resp["cluster_seal"] = clusterSealOrInactive(status.ClusterSeal)
 		if status.ClusterMigration != nil {
