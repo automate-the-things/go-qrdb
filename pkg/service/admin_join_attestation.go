@@ -127,6 +127,15 @@ func (s *AdminService) joinLeadership(shardID, replicaID uint64) (cluster.JoinLe
 	if first.LeaderReplicaID == 0 {
 		return cluster.JoinLeadership{}, &NotLeaderError{ShardID: shardID}
 	}
+	// Raft has no term 0 once a leader is elected: a host that reports a
+	// leader in term 0 reports no term at all, and a nonce bound to term 0
+	// would survive every re-election. Refuse rather than bind to nothing.
+	if first.Term == 0 {
+		return cluster.JoinLeadership{}, &cluster.JoinAttestationError{
+			ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationUnavailable,
+			Err: fmt.Errorf("leader %d is reported in term 0: the host reports no Raft term to bind the join to", first.LeaderReplicaID),
+		}
+	}
 	local, ok := s.localReplicaID(shardID)
 	if !ok || local != first.LeaderReplicaID {
 		return cluster.JoinLeadership{}, &NotLeaderError{ShardID: shardID, LeaderID: first.LeaderReplicaID}

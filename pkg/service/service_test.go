@@ -1192,6 +1192,8 @@ func TestAdminService_PromoteMember_GatedNeedsAttestation(t *testing.T) {
 			return newCompletedRequestState(quicraft.RequestResult{}), nil
 		},
 		getNodeHostInfoFn: localReplicaInfo(1, 1),
+		// A known leader is reported in a real Raft term: term 0 is refused.
+		getShardRaftStateFn: func(uint64) (uint64, uint64, error) { return 0, 1, nil },
 	}
 	gate := mustJoinGate(t, cluster.JoinAttestationConfig{
 		Verifier: cluster.JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att cluster.JoinAttestation) (auth.VerifiedAttestation, error) {
@@ -1271,6 +1273,8 @@ func newGatedPromoteFixture(t *testing.T) *gatedPromoteFixture {
 		},
 		// The mock's default leader is replica 1: this host's replica.
 		getNodeHostInfoFn: localReplicaInfo(1, 1),
+		// A known leader is reported in a real Raft term: term 0 is refused.
+		getShardRaftStateFn: func(uint64) (uint64, uint64, error) { return 0, 1, nil },
 	}
 	gate := mustJoinGate(t, cluster.JoinAttestationConfig{
 		Now: func() time.Time { return f.now },
@@ -1352,6 +1356,22 @@ func TestPromoteMemberAttested_DeadlinePassedDuringLeadershipReadIsStale(t *test
 	}
 	if f.proposed != 0 {
 		t.Fatalf("a promotion whose deadline passed during the leadership read proposed %d change(s)", f.proposed)
+	}
+}
+
+// TestAdminService_JoinLeadershipInTermZeroIsUnavailable proves a known
+// leader reported in term 0 (a host that exposes no term) is refused as
+// unavailable, for issuance and admission, and nothing is proposed.
+func TestAdminService_JoinLeadershipInTermZeroIsUnavailable(t *testing.T) {
+	f := newGatedPromoteFixture(t)
+	att := f.attest(t)
+	f.host.getShardRaftStateFn = func(uint64) (uint64, uint64, error) { return 0, 0, nil }
+
+	_, err := f.svc.IssueJoinNonce(1, 4)
+	requireJoinReason(t, err, cluster.JoinAttestationUnavailable)
+	requireJoinReason(t, f.svc.PromoteMemberAttested(context.Background(), 1, 3, att), cluster.JoinAttestationUnavailable)
+	if f.proposed != 0 {
+		t.Fatalf("a join under term 0 proposed %d change(s)", f.proposed)
 	}
 }
 
