@@ -3,8 +3,6 @@ package credentials
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -14,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -41,6 +40,10 @@ const (
 
 	// dataKeySize is the AES-256 data key length.
 	dataKeySize = 32
+	// gcmNonceSize and gcmTagSize frame a sealAEAD output: the nonce
+	// before the ciphertext, the tag after it.
+	gcmNonceSize = 12
+	gcmTagSize   = 16
 	// sealedMagic starts every sealed credential value.
 	sealedMagic = "QCK1"
 	// sealedAADPrefix binds a sealed value to the key it is stored under,
@@ -95,7 +98,7 @@ func WithKeyWrapper(w KeyWrapper) Option {
 // key-encryption key.
 type softwareKeyWrapper struct {
 	name string
-	aead cipher.AEAD
+	kek  []byte
 }
 
 // NewSoftwareKeyWrapper returns the software key-wrap strategy over a
@@ -108,46 +111,35 @@ func newSoftwareKeyWrapper(name string, kek []byte) (*softwareKeyWrapper, error)
 	if len(kek) != dataKeySize {
 		return nil, ErrInvalidKeyWrapKey
 	}
-	aead, err := newAEAD(kek)
-	if err != nil {
-		return nil, err
-	}
-	return &softwareKeyWrapper{name: name, aead: aead}, nil
+	return &softwareKeyWrapper{name: name, kek: bytes.Clone(kek)}, nil
 }
 
 func (w *softwareKeyWrapper) Name() string { return w.name }
 
 func (w *softwareKeyWrapper) WrapKey(_ context.Context, dataKey []byte) ([]byte, error) {
-	return sealAEAD(w.aead, dataKey, []byte("go-qrdb credential data key"))
+	return sealAEAD(w.kek, dataKey, []byte("go-qrdb credential data key"))
 }
 
 func (w *softwareKeyWrapper) UnwrapKey(_ context.Context, wrapped []byte) ([]byte, error) {
-	return openAEAD(w.aead, wrapped, []byte("go-qrdb credential data key"))
+	return openAEAD(w.kek, wrapped, []byte("go-qrdb credential data key"))
 }
 
-func newAEAD(key []byte) (cipher.AEAD, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
+// sealAEAD returns nonce || ciphertext of plaintext under the 32-byte key.
+// It is AES-256-GCM with the nonce drawn inside the FIPS 140-3 module
+// (cipher.NewGCMWithRandomNonce through aesgcm): GODEBUG=fips140=only
+// refuses GCM with a caller-chosen nonce. The layout is the 12-byte nonce,
+// the ciphertext and the 16-byte tag, as before, so values sealed earlier
+// still open.
+func sealAEAD(key, plaintext, aad []byte) ([]byte, error) {
+	return aesgcm.EncryptWithAAD(key, plaintext, aad)
 }
 
-// sealAEAD returns nonce || ciphertext.
-func sealAEAD(aead cipher.AEAD, plaintext, aad []byte) ([]byte, error) {
-	nonce := make([]byte, aead.NonceSize(), aead.NonceSize()+len(plaintext)+aead.Overhead())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return aead.Seal(nonce, nonce, plaintext, aad), nil
-}
-
-func openAEAD(aead cipher.AEAD, sealed, aad []byte) ([]byte, error) {
-	n := aead.NonceSize()
-	if len(sealed) < n+aead.Overhead() {
+// openAEAD returns the plaintext of a sealAEAD output.
+func openAEAD(key, sealed, aad []byte) ([]byte, error) {
+	if len(sealed) < gcmNonceSize+gcmTagSize {
 		return nil, ErrSealedValueCorrupt
 	}
-	out, err := aead.Open(nil, sealed[:n], sealed[n:], aad)
+	out, err := aesgcm.DecryptWithAAD(key, sealed, aad)
 	if err != nil {
 		return nil, ErrSealedValueCorrupt
 	}
@@ -188,8 +180,9 @@ type sealedStore struct {
 	// always. Until it reports true, values are written in plaintext.
 	active func() bool
 
-	mu   sync.Mutex
-	aead cipher.AEAD
+	mu sync.Mutex
+	// key is the unwrapped data key; nil until loaded.
+	key []byte
 	// legacy is the loaded format record's set of legacy magic keys; nil
 	// until loaded.
 	legacy map[string]bool
@@ -247,13 +240,13 @@ func unsealedStore(st Store) Store {
 // HasGuardedBatch reports the wrapped store's capability.
 func (ss *sealedStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(ss.inner) }
 
-// dataKey returns the data key AEAD, loading the wrapped key or, when
+// dataKey returns the data key, loading the wrapped key or, when
 // create is set and the store has none, creating it.
-func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, error) {
+func (ss *sealedStore) dataKey(ctx context.Context, create bool) ([]byte, error) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	if ss.aead != nil {
-		return ss.aead, nil
+	if ss.key != nil {
+		return ss.key, nil
 	}
 	wrapper, err := ss.keyWrapper(ctx, create)
 	if err != nil {
@@ -262,12 +255,12 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, e
 	for range rotationMetaRetries {
 		raw, err := ss.inner.Get(ctx, keyringDataKey)
 		if err == nil {
-			aead, err := openDataKey(ctx, wrapper, raw)
+			key, err := openDataKey(ctx, wrapper, raw)
 			if err != nil {
 				return nil, err
 			}
-			ss.aead = aead
-			return aead, nil
+			ss.key = key
+			return key, nil
 		}
 		if !errors.Is(err, seal.ErrSecretNotFound) {
 			return nil, &OperationError{Op: "read data key", Cause: err}
@@ -315,7 +308,7 @@ func (absentKEK) WrapKey(context.Context, []byte) ([]byte, error) { return nil, 
 
 func (absentKEK) UnwrapKey(context.Context, []byte) ([]byte, error) { return nil, ErrDataKeyMissing }
 
-func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) (cipher.AEAD, error) {
+func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) ([]byte, error) {
 	var rec keyringRecord
 	err := json.Unmarshal(raw, &rec)
 	secure.Wipe(raw)
@@ -330,12 +323,11 @@ func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) (cipher.AE
 	if err != nil {
 		return nil, &OperationError{Op: "unwrap data key", Cause: err}
 	}
-	aead, err := newAEAD(key)
-	secure.Wipe(key)
-	if err != nil {
-		return nil, &OperationError{Op: "unwrap data key", Cause: err}
+	if len(key) != dataKeySize {
+		secure.Wipe(key)
+		return nil, &OperationError{Op: "unwrap data key", Cause: fmt.Errorf("data key is %d bytes, want %d", len(key), dataKeySize)}
 	}
-	return aead, nil
+	return key, nil
 }
 
 // keyWrapper returns the configured strategy, or the default software
@@ -385,11 +377,11 @@ func (ss *sealedStore) seal(ctx context.Context, key string, value []byte) ([]by
 	if !sealedKey(key) || value == nil || (ss.active != nil && !ss.active()) {
 		return value, nil
 	}
-	aead, err := ss.dataKey(ctx, true)
+	dk, err := ss.dataKey(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	body, err := sealAEAD(aead, value, sealedAAD(key))
+	body, err := sealAEAD(dk, value, sealedAAD(key))
 	if err != nil {
 		return nil, &OperationError{Op: "seal credential value", Cause: err}
 	}
@@ -411,7 +403,7 @@ func (ss *sealedStore) open(ctx context.Context, key string, raw []byte) ([]byte
 	if !sealedKey(key) || !isSealed(raw) {
 		return raw, nil
 	}
-	aead, err := ss.dataKey(ctx, false)
+	dk, err := ss.dataKey(ctx, false)
 	if errors.Is(err, errNoDataKey) {
 		// The data key is created before the first value is sealed, so a
 		// store without one holds only plaintext, magic or not.
@@ -420,7 +412,7 @@ func (ss *sealedStore) open(ctx context.Context, key string, raw []byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	plain, err := openAEAD(aead, raw[len(sealedMagic):], sealedAAD(key))
+	plain, err := openAEAD(dk, raw[len(sealedMagic):], sealedAAD(key))
 	if errors.Is(err, ErrSealedValueCorrupt) {
 		legacy, lerr := ss.legacyMagic(ctx, key)
 		if lerr != nil {
