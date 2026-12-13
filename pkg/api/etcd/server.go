@@ -273,7 +273,6 @@ func (s *Server) Stop() {
 	s.logger.Info("etcd server stopped", "database", s.dbName)
 }
 
-
 // stopGRPCServer gracefully stops gs, and forcibly once grace has passed:
 // Stop closes every connection, which ends every stream GracefulStop waits
 // on, so the graceful stop returns too.

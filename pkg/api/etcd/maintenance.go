@@ -38,40 +38,80 @@ type maintenanceServer struct {
 	// reports that group, never the node as a whole.
 	shardID uint64
 
-	// sizeMu guards the database size Status last walked the keyspace for and
-	// the revision it walked at. A Status at an unchanged revision answers
-	// from them without walking again.
-	sizeMu  sync.Mutex
-	sizeRev int64
-	size    int64
+	// sizeMu guards the database size Status last walked the keyspace for,
+	// the revision it walked at, and the walk in flight. A Status at an
+	// unchanged revision answers from the cache without walking again, and
+	// one that arrives while a walk for its revision runs waits for that walk.
+	sizeMu   sync.Mutex
+	sizeRev  int64
+	size     int64
+	sizeWalk *sizeWalk
 }
 
-// databaseSize returns the database's size at its current revision and that
-// revision. It reads the revision with a one-key read and walks the keyspace,
-// pinned to that revision, only when the revision differs from the one the
-// cached size was walked at.
+// sizeWalk is one walk of the keyspace for the database size, shared by
+// every Status that probed the revision it started for (probe). done is
+// closed once size, rev and err are set.
+type sizeWalk struct {
+	probe int64
+	done  chan struct{}
+	size  int64
+	rev   int64
+	err   error
+}
+
+// databaseSize returns the database's size and the revision it was read at.
+// It probes the current revision without reading a key and answers from the
+// cache when that revision is the one the cached size was walked at. A store
+// at revision 0 holds nothing and is not walked. Otherwise one walk runs per
+// probed revision: a Status that probes the revision of a walk in flight
+// waits for it rather than walking again. The walk runs detached from any
+// one caller's context, so a caller that gives up fails no other caller
+// waiting on it.
 func (s *maintenanceServer) databaseSize(ctx context.Context) (int64, int64, error) {
-	rev, err := currentRevision(ctx, s.mvccSvc)
+	rev, err := s.mvccSvc.CurrentRevision(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
+	if rev == 0 {
+		return 0, 0, nil
+	}
 	s.sizeMu.Lock()
-	if s.sizeRev != 0 && s.sizeRev == rev {
+	if s.sizeRev == rev {
 		size := s.size
 		s.sizeMu.Unlock()
 		return size, rev, nil
 	}
-	s.sizeMu.Unlock()
-	size, err := databaseSize(ctx, s.mvccSvc, rev)
-	if err != nil {
-		return 0, 0, err
+	w := s.sizeWalk
+	if w == nil || w.probe != rev {
+		w = &sizeWalk{probe: rev, done: make(chan struct{})}
+		s.sizeWalk = w
+		go s.walkSize(context.WithoutCancel(ctx), w)
 	}
+	s.sizeMu.Unlock()
+	select {
+	case <-w.done:
+	case <-ctx.Done():
+		return 0, 0, ctx.Err()
+	}
+	if w.err != nil {
+		return 0, 0, w.err
+	}
+	return w.size, w.rev, nil
+}
+
+// walkSize runs w, caches its size when it is the newest walked, and wakes
+// every caller waiting on it.
+func (s *maintenanceServer) walkSize(ctx context.Context, w *sizeWalk) {
+	w.size, w.rev, w.err = databaseSize(ctx, s.mvccSvc)
 	s.sizeMu.Lock()
-	if rev >= s.sizeRev {
-		s.sizeRev, s.size = rev, size
+	if s.sizeWalk == w {
+		s.sizeWalk = nil
+	}
+	if w.err == nil && w.rev >= s.sizeRev {
+		s.sizeRev, s.size = w.rev, w.size
 	}
 	s.sizeMu.Unlock()
-	return size, rev, nil
+	close(w.done)
 }
 
 // Status returns the status of the server including the current MVCC

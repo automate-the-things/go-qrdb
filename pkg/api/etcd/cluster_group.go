@@ -57,12 +57,6 @@ var (
 	allKeysEnd   = bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength+1)
 )
 
-// revisionProbeEnd bounds the one-key read [allKeysStart, revisionProbeEnd)
-// that Status takes the current revision from. It is a bounded range rather
-// than a nil-end point read because a namespaced view widens a nil end to its
-// whole prefix.
-var revisionProbeEnd = []byte{0, 0}
-
 // servingShard returns this host's view of the Raft group that serves the
 // listener's database. It refuses, with Unavailable, a listener that names no
 // serving group and a group this host does not hold, so Status and
@@ -106,33 +100,71 @@ func groupMembers(si *quicraft.ShardInfo) []*pb.Member {
 	return members
 }
 
-// currentRevision returns the database's current revision from a one-key
-// read, without walking the keyspace.
-func currentRevision(ctx context.Context, mvcc service.MVCCKVServicer) (int64, error) {
-	_, _, rev, err := mvcc.Range(ctx, allKeysStart, revisionProbeEnd, service.WithLimit(1))
-	return rev, err
+// dbSizeLiveWalks is how many walks of the live store databaseSize tries
+// before it pins one to a revision.
+const dbSizeLiveWalks = 3
+
+// databaseSize returns the bytes of the database's live keys and values and
+// the revision they were read at.
+//
+// It walks the live store rather than one pinned to a revision it probed
+// first: a read pinned at or below the compaction floor is refused, and
+// compacting to the current revision puts the floor exactly there. Each page
+// reports the store's revision, so a walk whose pages all report one
+// revision read one consistent state, and that is the revision returned. A
+// walk that saw the store move is retried; after dbSizeLiveWalks of them the
+// last walk is pinned to the newest revision seen, which writes since put
+// above the floor of any compaction requested before them.
+func databaseSize(ctx context.Context, mvcc service.MVCCKVServicer) (int64, int64, error) {
+	var rev int64
+	for range dbSizeLiveWalks {
+		size, seen, moved, err := walkDatabaseSize(ctx, mvcc, 0)
+		if err != nil || !moved {
+			return size, seen, err
+		}
+		rev = seen
+	}
+	size, _, _, err := walkDatabaseSize(ctx, mvcc, rev)
+	return size, rev, err
 }
 
-// databaseSize returns the bytes of the database's live keys and values at
-// revision rev. It walks the keyspace in pages, each pinned to rev, so the
-// total is one consistent snapshot.
-func databaseSize(ctx context.Context, mvcc service.MVCCKVServicer, rev int64) (int64, error) {
+// walkDatabaseSize sums the bytes of the live keys and values page by page.
+// With pin 0 it reads the live store, and rev is the revision its first page
+// reported; it stops early, with moved set and rev the newer revision, at a
+// page that reports another. With pin > 0 every page reads at pin.
+//
+// The store returns a range in its own order -- by key length, then bytes --
+// which a cursor "just after the last key" cannot resume: it would read a
+// shorter key after the cursor again and skip a longer key before it. Each
+// page therefore asks for key order, which the store applies before the
+// limit, so the cursor resumes exactly after the page.
+func walkDatabaseSize(ctx context.Context, mvcc service.MVCCKVServicer, pin int64) (size, rev int64, moved bool, err error) {
 	start := allKeysStart
-	var size int64
 	for {
-		opts := []service.RangeOption{service.WithLimit(dbSizePage)}
-		if rev > 0 {
-			opts = append(opts, service.WithRevision(rev))
+		opts := []service.RangeOption{
+			service.WithLimit(dbSizePage),
+			service.WithSort(service.SortAscend, service.SortByKey),
 		}
-		kvs, _, _, err := mvcc.Range(ctx, start, allKeysEnd, opts...)
+		if pin > 0 {
+			opts = append(opts, service.WithRevision(pin))
+		}
+		kvs, _, pageRev, err := mvcc.Range(ctx, start, allKeysEnd, opts...)
 		if err != nil {
-			return 0, err
+			return 0, 0, false, err
+		}
+		switch {
+		case pin > 0:
+			rev = pin
+		case rev == 0:
+			rev = pageRev
+		case pageRev != rev:
+			return 0, pageRev, true, nil
 		}
 		for _, kv := range kvs {
 			size += int64(len(kv.Key) + len(kv.Value))
 		}
 		if len(kvs) < dbSizePage {
-			return size, nil
+			return size, rev, false, nil
 		}
 		last := kvs[len(kvs)-1].Key
 		start = append(append(make([]byte, 0, len(last)+1), last...), 0)
