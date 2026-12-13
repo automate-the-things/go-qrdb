@@ -527,7 +527,11 @@
 #   - the unit suites are code-tier jobs, not image steps (ruling 211); the
 #     coverage profile is measured in matrix legs and gated by coverage-merge
 #   - release-cross linux/arm64 runs on the full tier only (ruling 211)
-#   - integration is integration-standalone and integration-features (#674)
+#   - integration is integration-standalone and integration-features (#674);
+#     with integration-cluster they run on ubuntu-latest on every event, not
+#     on runner_docker (#2228): their merge_group shards had starved the
+#     shared self-hosted queue units. Each loads integration-image's it-image
+#     artifact and skips the LAN registry pull on a hosted runner
 #   - a fips job runs both unit suites under FIPS 140-3 mode, full tier
 #   - test-typescript is a job of its own
 #   - no revert-red-main.yml beside this file
@@ -4843,7 +4847,7 @@ jobs:
   # slowdown it fits the 120-minute limit with room to spare.
   integration-features:
     name: Integration (${{ matrix.group }})
-    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [integration-image, preflight]
     timeout-minutes: 120
@@ -4934,9 +4938,12 @@ jobs:
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
+      # #2228: a GitHub-hosted runner cannot reach the LAN registry, so it
+      # skips the pull (no timeout spent per shard) and loads the artifact
+      # integration-image uploads whenever it builds the image.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
         env:
           TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
           IMAGE: ${{ needs.integration-image.outputs.it_image }}
@@ -5004,7 +5011,7 @@ jobs:
   # pull request (clustering 7.0 of go test, cluster-verification 4.9).
   integration-cluster:
     name: Integration (cluster) [${{ matrix.group }}]
-    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
     if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != '') && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven
     needs: [integration-image, preflight]
     timeout-minutes: 120
@@ -5065,9 +5072,12 @@ jobs:
           df -h /
 
       # #1593: the LAN CI registry first, the artifact when the pull fails.
+      # #2228: a GitHub-hosted runner cannot reach the LAN registry, so it
+      # skips the pull (no timeout spent per shard) and loads the artifact
+      # integration-image uploads whenever it builds the image.
       - name: Pull the integration image from the LAN CI registry
         id: pull_it
-        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}
+        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
         env:
           TAG: ${{ needs.integration-image.outputs.registry_it_tag }}
           IMAGE: ${{ needs.integration-image.outputs.it_image }}
@@ -5132,7 +5142,7 @@ jobs:
   # teardown, and `make integration-down` removes the run's image.
   integration-standalone:
     name: Integration (standalone stack)
-    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}   # v1.48 (ruling 1024)
+    runs-on: ubuntu-latest   # #2228 (Tenant 23:12Z): GitHub-hosted on every event; the image comes by artifact from integration-image
     if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # ruling 214; v1.76 (item 412): a ci:full PR also needs a changed file matching INTEGRATION_PATTERN
     needs: [integration-image, preflight]
     timeout-minutes: 120
@@ -5287,7 +5297,10 @@ jobs:
   # build is the leg's own, and the repository's cache storage is bounded. On
   # a hosted runner the build step and the test step share one Go build cache
   # in the job's own RUNNER_TEMP, empty at the start and never saved, so the
-  # tests do not compile again what the build step compiled.
+  # tests do not compile again what the build step compiled. The build step
+  # runs in one shard only, the Makefile's FIPS_BUILD_LEG (#2314): it is the
+  # same build in every shard, and fips_legs_test.go fails unless exactly
+  # that shard runs it.
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
@@ -5313,12 +5326,6 @@ jobs:
           - leg: shard-4
             minutes: 120
           - leg: shard-5
-            minutes: 120
-          - leg: shard-6
-            minutes: 120
-          - leg: shard-7
-            minutes: 120
-          - leg: shard-8
             minutes: 120
     timeout-minutes: ${{ matrix.minutes }}
     env:
@@ -5391,8 +5398,10 @@ jobs:
 
       # GODEBUG is a runtime setting and cannot fail a compile, but building
       # against the module first keeps a genuine build break from being
-      # reported as a test failure.
+      # reported as a test failure. One shard builds (FIPS_BUILD_LEG): the
+      # build does not depend on the shard.
       - name: Build all packages against the FIPS module
+        if: ${{ matrix.leg == 'shard-1' }}
         env:
           CI_CACHE: ${{ runner.environment == 'github-hosted' && 'on' || 'off' }}
           CI_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/fips-cache', runner.temp) || '' }}

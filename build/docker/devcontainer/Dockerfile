@@ -130,6 +130,9 @@ USER dev:dev
 FROM base AS integration
 # The tag set the suites compile under, passed by `make docker-build-it`.
 ARG IT_TAGS
+# The tag set sdk/go/testutil/qrdbdharness builds qrdbd and qrdb under
+# (DefaultBuildTags), passed by `make docker-build-it` (IT_HARNESS_TAGS).
+ARG IT_HARNESS_TAGS
 # The Alpine package index checksum, passed by `make docker-build-it`.
 ARG APK_INDEX_SUM
 # The standalone stack (test/integration/api/docker-compose.yml) bootstraps
@@ -140,10 +143,22 @@ RUN set -eu; \
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
-# Compile the suites here, so a broken build fails the image.
+# Compile the suites here, so a broken build fails the image, and build
+# everything each feature run builds (#2314): the suite's test binary under
+# IT_TAGS (`go test -c` also fills the vet cache `go test` reads), and qrdbd and
+# qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
+# -tags <DefaultBuildTags>` from /src). The build cache they fill in /gocache
+# seeds each run's gocache volume (compose.yaml), so a feature run finds every
+# compile in the cache instead of rebuilding it.
 RUN set -eu; \
     test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
+    test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     go vet -tags "${IT_TAGS}" ./test/integration; \
+    out=$(mktemp -d); \
+    go test -c -tags "${IT_TAGS}" -o "$out/integration.test" ./test/integration; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdb" ./cmd/qrdb; \
+    rm -rf "$out"; \
     chmod -R a+rwX /gocache
 # HOME on /tmp because the root filesystem is read-only.
 ENV HOME=/tmp
