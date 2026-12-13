@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
@@ -65,11 +66,17 @@ func (f *fakeRejoinHost) clearApp(_ context.Context, shardID uint64) error {
 	return f.clearErr
 }
 
+// rejoinIdentity is a well-formed member identity (ValidateMemberIdentity)
+// distinct per seed.
+func rejoinIdentity(seed byte) string {
+	return "spki:" + strings.Repeat(fmt.Sprintf("%02x", seed), 32)
+}
+
 func rejoinConfig() quicraftconfig.Config {
 	return quicraftconfig.Config{
 		ShardID:          7,
 		ReplicaID:        12,
-		MemberIdentities: map[uint64]string{1: "node-a", 2: "node-b", 12: "node-c"},
+		MemberIdentities: map[uint64]string{1: rejoinIdentity(0xa1), 2: rejoinIdentity(0xb2), 12: rejoinIdentity(0xc3)},
 	}
 }
 
@@ -77,9 +84,13 @@ func TestRejoinFromGroupRefusesBeforeTouchingTheHost(t *testing.T) {
 	noIdentities := rejoinConfig()
 	noIdentities.MemberIdentities = nil
 	selfOnly := rejoinConfig()
-	selfOnly.MemberIdentities = map[uint64]string{12: "node-c"}
+	selfOnly.MemberIdentities = map[uint64]string{12: rejoinIdentity(0xc3)}
 	othersUnnamed := rejoinConfig()
-	othersUnnamed.MemberIdentities = map[uint64]string{1: "", 12: "node-c"}
+	othersUnnamed.MemberIdentities = map[uint64]string{1: "", 12: rejoinIdentity(0xc3)}
+	zeroAnchor := rejoinConfig()
+	zeroAnchor.MemberIdentities = map[uint64]string{0: rejoinIdentity(0xa1), 12: rejoinIdentity(0xc3)}
+	malformedAnchor := rejoinConfig()
+	malformedAnchor.MemberIdentities = map[uint64]string{1: "node-a", 2: "spki:abcd", 12: rejoinIdentity(0xc3)}
 
 	cases := []struct {
 		name    string
@@ -92,6 +103,8 @@ func TestRejoinFromGroupRefusesBeforeTouchingTheHost(t *testing.T) {
 		{name: "no member identities", discard: []uint64{3}, cfg: noIdentities, want: ErrRejoinNoMemberIdentities},
 		{name: "identities name only the rejoining replica", discard: []uint64{3}, cfg: selfOnly, want: ErrRejoinSelfOnlyIdentities},
 		{name: "identities name no other member's identity", discard: []uint64{3}, cfg: othersUnnamed, want: ErrRejoinSelfOnlyIdentities},
+		{name: "the only other member is replica ID 0", discard: []uint64{3}, cfg: zeroAnchor, want: ErrRejoinSelfOnlyIdentities},
+		{name: "the other members' identities are malformed", discard: []uint64{3}, cfg: malformedAnchor, want: ErrRejoinSelfOnlyIdentities},
 		{name: "discard names the new replica", discard: []uint64{3, 12}, cfg: rejoinConfig(), want: ErrRejoinSameReplicaID},
 	}
 	for _, tc := range cases {

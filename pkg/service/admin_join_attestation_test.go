@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -399,12 +400,16 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 // TestRejoin_RefusesTheDiscardedReplicaID: a rejoin under the ID it discards
 // is refused before the host is touched.
 func TestRejoin_RefusesTheDiscardedReplicaID(t *testing.T) {
-	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 4, MemberIdentities: map[uint64]string{1: "node-1"}}
+	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 4, MemberIdentities: map[uint64]string{1: rejoinAnchorIdentity}}
 	err := cluster.RejoinFromGroup(context.Background(), nil, []uint64{4}, noAppStore, nil, cfg)
 	if !errors.Is(err, cluster.ErrRejoinSameReplicaID) {
 		t.Fatalf("RejoinFromGroup(same id) = %v; want ErrRejoinSameReplicaID", err)
 	}
 }
+
+// rejoinAnchorIdentity is a well-formed member identity
+// (cluster.ValidateMemberIdentity) for the refusal tests' anchor member.
+var rejoinAnchorIdentity = "spki:" + strings.Repeat("ab", 32)
 
 // noAppStore is the RejoinClearAppStore of a state machine that keeps
 // nothing on disk.
@@ -414,7 +419,7 @@ func noAppStore(context.Context, uint64) error { return nil }
 // its snapshot from, is refused before it touches the host (nil here).
 func TestRejoin_RefusesEmptyDiscardAndNoMemberIdentities(t *testing.T) {
 	ctx := context.Background()
-	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 5, MemberIdentities: map[uint64]string{1: "node-1"}}
+	cfg := quicraftconfig.Config{ShardID: 1, ReplicaID: 5, MemberIdentities: map[uint64]string{1: rejoinAnchorIdentity}}
 	for _, discard := range [][]uint64{nil, {}} {
 		if err := cluster.RejoinFromGroup(ctx, nil, discard, noAppStore, nil, cfg); !errors.Is(err, cluster.ErrRejoinNothingDiscarded) {
 			t.Fatalf("RejoinFromGroup(discard %v) = %v; want ErrRejoinNothingDiscarded", discard, err)
@@ -428,7 +433,7 @@ func TestRejoin_RefusesEmptyDiscardAndNoMemberIdentities(t *testing.T) {
 		}
 	}
 	self := cfg
-	self.MemberIdentities = map[uint64]string{5: "node-5"}
+	self.MemberIdentities = map[uint64]string{5: rejoinAnchorIdentity}
 	if err := cluster.RejoinFromGroup(ctx, nil, []uint64{4}, noAppStore, nil, self); !errors.Is(err, cluster.ErrRejoinSelfOnlyIdentities) {
 		t.Fatalf("RejoinFromGroup(MemberIdentities naming only itself) = %v; want ErrRejoinSelfOnlyIdentities", err)
 	}

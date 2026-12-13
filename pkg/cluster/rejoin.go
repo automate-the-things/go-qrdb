@@ -125,10 +125,13 @@ func RejoinFromGroup(ctx context.Context, h RejoinHost, discard []uint64, clearA
 	return nil
 }
 
-// namesAnotherMember reports whether ids names a member other than self.
+// namesAnotherMember reports whether ids names a member other than self: a
+// nonzero replica ID that is not self, with a well-formed member identity
+// (ValidateMemberIdentity). A zero ID names no replica and a malformed
+// identity matches no peer, so neither anchors the rejoin.
 func namesAnotherMember(ids map[uint64]string, self uint64) bool {
 	for id, identity := range ids {
-		if id != self && identity != "" {
+		if id != 0 && id != self && ValidateMemberIdentity(identity) == nil {
 			return true
 		}
 	}
