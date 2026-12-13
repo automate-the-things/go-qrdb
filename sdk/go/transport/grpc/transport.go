@@ -615,6 +615,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		Index:       resp.GetIndex(),
 		Cluster:     resp.GetCluster(),
 		Backup:      resp.GetBackup(),
+		BackupScope: resp.GetBackupScope(),
 		Rebalance:   resp.GetRebalance(),
 		TimeSeries:  resp.GetTimeSeries(),
 		Vector:      resp.GetVector(),

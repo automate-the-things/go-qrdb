@@ -109,6 +109,7 @@ type capabilitiesResponse struct {
 	Index       bool   `json:"index"`
 	Cluster     bool   `json:"cluster"`
 	Backup      bool   `json:"backup"`
+	BackupScope bool   `json:"backupScope"`
 	Rebalance   bool   `json:"rebalance"`
 	TimeSeries  bool   `json:"timeSeries"`
 	Vector      bool   `json:"vector"`
@@ -329,6 +330,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		Index:       caps.Index,
 		Cluster:     caps.Cluster,
 		Backup:      caps.Backup,
+		BackupScope: caps.BackupScope,
 		Rebalance:   caps.Rebalance,
 		TimeSeries:  caps.TimeSeries,
 		Vector:      caps.Vector,

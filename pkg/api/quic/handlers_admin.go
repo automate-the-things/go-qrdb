@@ -246,6 +246,7 @@ func (s *Server) handleCapabilities(ctx context.Context, _ []byte) ([]byte, erro
 		Index:       caps.Index,
 		Cluster:     caps.Cluster,
 		Backup:      caps.Backup,
+		BackupScope: caps.BackupScope,
 		Rebalance:   caps.Rebalance,
 		TimeSeries:  caps.TimeSeries,
 		Vector:      caps.Vector,

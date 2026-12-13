@@ -1301,6 +1301,7 @@ func (t *Transport) Capabilities(ctx context.Context) (*transport.CapabilitiesRe
 		Index:       caps.Index,
 		Cluster:     caps.Cluster,
 		Backup:      caps.Backup,
+		BackupScope: caps.BackupScope,
 		Rebalance:   caps.Rebalance,
 		TimeSeries:  caps.TimeSeries,
 		Vector:      caps.Vector,

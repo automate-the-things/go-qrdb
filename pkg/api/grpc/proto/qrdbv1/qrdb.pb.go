@@ -7643,7 +7643,11 @@ type CapabilitiesResponse struct {
 	WireVersion uint32 `protobuf:"varint,21,opt,name=wire_version,json=wireVersion,proto3" json:"wire_version,omitempty"`
 	// rag reports the RAG pipeline (docs/rag/api.md): a build with vector
 	// support whose configuration names at least one embedding provider.
-	Rag           bool `protobuf:"varint,22,opt,name=rag,proto3" json:"rag,omitempty"`
+	Rag bool `protobuf:"varint,22,opt,name=rag,proto3" json:"rag,omitempty"`
+	// backup_scope reports that a backup create or restore honours its
+	// tenants and databases selection. A server without it drops the
+	// selection and works on the whole node.
+	BackupScope   bool `protobuf:"varint,23,opt,name=backup_scope,json=backupScope,proto3" json:"backup_scope,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7828,6 +7832,13 @@ func (x *CapabilitiesResponse) GetWireVersion() uint32 {
 func (x *CapabilitiesResponse) GetRag() bool {
 	if x != nil {
 		return x.Rag
+	}
+	return false
+}
+
+func (x *CapabilitiesResponse) GetBackupScope() bool {
+	if x != nil {
+		return x.BackupScope
 	}
 	return false
 }
@@ -37852,7 +37863,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x19RetireJoinIdentityRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"\x15\n" +
-	"\x13CapabilitiesRequest\"\xb8\x04\n" +
+	"\x13CapabilitiesRequest\"\xdb\x04\n" +
 	"\x14CapabilitiesResponse\x12\x0e\n" +
 	"\x02kv\x18\x01 \x01(\bR\x02kv\x12\x12\n" +
 	"\x04mvcc\x18\x02 \x01(\bR\x04mvcc\x12 \n" +
@@ -37879,7 +37890,8 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x03fts\x18\x13 \x01(\bR\x03fts\x12.\n" +
 	"\x13unencrypted_at_rest\x18\x14 \x03(\tR\x11unencryptedAtRest\x12!\n" +
 	"\fwire_version\x18\x15 \x01(\rR\vwireVersion\x12\x10\n" +
-	"\x03rag\x18\x16 \x01(\bR\x03rag\"\xe0\x01\n" +
+	"\x03rag\x18\x16 \x01(\bR\x03rag\x12!\n" +
+	"\fbackup_scope\x18\x17 \x01(\bR\vbackupScope\"\xe0\x01\n" +
 	"\x11StartShardRequest\x12\x19\n" +
 	"\bshard_id\x18\x01 \x01(\x04R\ashardId\x12\x1d\n" +
 	"\n" +

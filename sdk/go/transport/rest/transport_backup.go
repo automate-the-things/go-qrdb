@@ -92,6 +92,9 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "CreateBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 	var wire restBackupInfo
 	if err := t.postJSONDecode(ctx, "CreateBackup", "/v1/backups", req, &wire); err != nil {
 		return nil, err
@@ -139,6 +142,9 @@ func (t *Transport) DeleteBackup(ctx context.Context, id string) error {
 func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreRequest) (*transport.RestoreResult, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "RestoreBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
 	}
 	var wire restRestoreResult
 	if err := t.postJSONDecode(ctx, "RestoreBackup", "/v1/backups/restore", req, &wire); err != nil {

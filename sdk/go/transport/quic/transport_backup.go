@@ -32,6 +32,9 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
 	}
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "CreateBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 
 	payload, err := proto.Marshal(&pb.BackupCreateRequest{
 		Destination:   req.Destination,
@@ -126,6 +129,9 @@ func (t *Transport) DeleteBackup(ctx context.Context, id string) error {
 func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreRequest) (*transport.RestoreResult, error) {
 	if t.closed.Load() {
 		return nil, &transport.ClosedError{}
+	}
+	if err := transport.RequireBackupScope(ctx, t.Capabilities, "RestoreBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
 	}
 
 	payload, err := proto.Marshal(&pb.BackupRestoreRequest{

@@ -41,6 +41,9 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 	if err != nil {
 		return nil, err
 	}
+	if err := transport.RequireBackupScope(ctx, t.serviceCapabilities, "CreateBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 	if err := t.authorize(ctx, "CreateBackup"); err != nil {
 		return nil, err
 	}
@@ -139,6 +142,9 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 	if err != nil {
 		return nil, err
 	}
+	if err := transport.RequireBackupScope(ctx, t.serviceCapabilities, "RestoreBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
+	}
 	if err := t.authorize(ctx, "RestoreBackup"); err != nil {
 		return nil, err
 	}
@@ -160,6 +166,22 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 		return nil, translateBackupError(err)
 	}
 	return toTransportRestoreResult(result), nil
+}
+
+
+// serviceCapabilities reads the in-process node's backup capabilities for
+// RequireBackupScope. It is the transport's own probe, not the caller's
+// Capabilities verb, so a caller granted a backup is not also asked for
+// admin:capabilities.
+func (t *Transport) serviceCapabilities(ctx context.Context) (*transport.CapabilitiesResponse, error) {
+	if t.adminSvc == nil {
+		return nil, &transport.CapabilityUnsupportedError{Message: "the node has no admin service to report its capabilities"}
+	}
+	caps, err := t.adminSvc.Capabilities(ctx)
+	if err != nil {
+		return nil, translateError(err)
+	}
+	return &transport.CapabilitiesResponse{Backup: caps.Backup, BackupScope: caps.BackupScope}, nil
 }
 
 // VerifyBackup verifies the integrity of a backup by delegating to
