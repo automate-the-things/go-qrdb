@@ -123,6 +123,13 @@ func (s *EtcdSource) seen(rev int64) {
 	}
 }
 
+// RefreshRevision reads the source's current revision into the cache
+// CurrentRevision answers from: the Shipper's poll calls it, so lag is
+// measured against the source even while the stream delivers nothing.
+func (s *EtcdSource) RefreshRevision(ctx context.Context) error {
+	return s.refresh(ctx)
+}
+
 // refresh reads the source's current revision: a keys-only Get of at most
 // one key under Prefix, whose header carries the store revision.
 func (s *EtcdSource) refresh(ctx context.Context) error {

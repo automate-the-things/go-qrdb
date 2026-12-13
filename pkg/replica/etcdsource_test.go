@@ -22,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -559,5 +561,120 @@ func TestEtcdSourceBrokenStreamResumesMidRevision(t *testing.T) {
 		_, a := snap[srcPrefix+"range/a"]
 		_, b := snap[srcPrefix+"range/b"]
 		return !a && !b && sh.Status().AppliedRevision >= rev
+	})
+}
+
+// stallingEtcdSource is an EtcdSource whose streams stop delivering once
+// stalled, and whose revision samples fail once failing.
+type stallingEtcdSource struct {
+	*EtcdSource
+	stalled atomic.Bool
+	failing atomic.Bool
+}
+
+var errSampleRefused = errors.New("test: revision sample refused")
+
+func (s *stallingEtcdSource) RefreshRevision(ctx context.Context) error {
+	if s.failing.Load() {
+		return errSampleRefused
+	}
+	return s.EtcdSource.RefreshRevision(ctx)
+}
+
+func (s *stallingEtcdSource) WatchFrom(ctx context.Context, startRev int64) (watch.Watcher, error) {
+	inner, err := s.EtcdSource.WatchFrom(ctx, startRev)
+	if err != nil {
+		return nil, err
+	}
+	w := &stallingWatcher{Watcher: inner, out: make(chan watch.WatchResponse)}
+	go func() {
+		defer close(w.out)
+		for resp := range inner.Events() {
+			if s.stalled.Load() {
+				<-ctx.Done()
+				return
+			}
+			select {
+			case w.out <- resp:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return w, nil
+}
+
+type stallingWatcher struct {
+	watch.Watcher
+	out chan watch.WatchResponse
+}
+
+func (w *stallingWatcher) Events() <-chan watch.WatchResponse { return w.out }
+
+// TestEtcdSourceStalledStreamShowsLag: once the stream stops delivering, the
+// shipper still samples the source's revision, so a write at the source
+// shows as lag and WithinBound turns false past MaxLag; a failing sample is
+// reported in LastError and, past MaxLag, makes WithinBound false too.
+func TestEtcdSourceStalledStreamShowsLag(t *testing.T) {
+	cli := startEtcdSource(t)
+	st := kvstore.NewMemoryKVStore()
+	src := &stallingEtcdSource{EtcdSource: &EtcdSource{Client: cli, Prefix: srcPrefix}}
+	cfg := etcdShipCfg(cli, st)
+	cfg.Source = src
+	cfg.MaxLag = 300 * time.Millisecond
+	sh, stop := startShipper(t, cfg)
+	defer func() { _ = stop() }()
+
+	caught := etcdPut(t, cli, srcPrefix+"a", "1")
+	waitFor(t, 5*time.Second, "replica caught up", func() bool {
+		s := sh.Status()
+		return s.AppliedRevision >= caught && s.RevisionLag == 0 && s.WithinBound
+	})
+
+	src.stalled.Store(true)
+	written := etcdPut(t, cli, srcPrefix+"b", "2")
+	waitFor(t, 5*time.Second, "the stalled write shows as lag", func() bool {
+		s := sh.Status()
+		return s.SourceRevision >= written && s.RevisionLag > 0
+	})
+	waitFor(t, 5*time.Second, "WithinBound false past MaxLag", func() bool {
+		s := sh.Status()
+		return !s.WithinBound && s.OldestUnappliedAge > cfg.MaxLag
+	})
+	if _, ok := replicaSnapshot(t, st)[srcPrefix+"b"]; ok {
+		t.Fatal("the stalled write reached the replica")
+	}
+
+	src.failing.Store(true)
+	waitFor(t, 5*time.Second, "the failed sample in LastError", func() bool {
+		return strings.Contains(sh.Status().LastError, errSampleRefused.Error())
+	})
+	src.failing.Store(false)
+	waitFor(t, 5*time.Second, "LastError clears once a sample succeeds", func() bool {
+		return !strings.Contains(sh.Status().LastError, errSampleRefused.Error())
+	})
+}
+
+// TestEtcdSourceStaleSampleBreaksBound: a caught-up replica whose source
+// revision cannot be sampled for longer than MaxLag is not within bound.
+func TestEtcdSourceStaleSampleBreaksBound(t *testing.T) {
+	cli := startEtcdSource(t)
+	st := kvstore.NewMemoryKVStore()
+	src := &stallingEtcdSource{EtcdSource: &EtcdSource{Client: cli, Prefix: srcPrefix}}
+	cfg := etcdShipCfg(cli, st)
+	cfg.Source = src
+	cfg.MaxLag = 300 * time.Millisecond
+	sh, stop := startShipper(t, cfg)
+	defer func() { _ = stop() }()
+
+	caught := etcdPut(t, cli, srcPrefix+"a", "1")
+	waitFor(t, 5*time.Second, "replica caught up", func() bool {
+		s := sh.Status()
+		return s.AppliedRevision >= caught && s.RevisionLag == 0 && s.WithinBound
+	})
+	src.failing.Store(true)
+	waitFor(t, 5*time.Second, "WithinBound false once the sample is older than MaxLag", func() bool {
+		s := sh.Status()
+		return !s.WithinBound && s.RevisionLag == 0 && strings.Contains(s.LastError, errSampleRefused.Error())
 	})
 }
