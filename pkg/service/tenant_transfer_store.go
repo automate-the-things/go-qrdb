@@ -42,13 +42,31 @@ type tenantUndoer interface {
 // holds, and a restore creates the database for the tenant and writes
 // those pairs in one batch.
 type TenantTransferStore struct {
-	dbs     TenantTransferDatabases
-	tenants TenantTransferTenants
+	dbs        TenantTransferDatabases
+	tenants    TenantTransferTenants
+	onboarding func() TenantOnboardingServicer
+}
+
+// TenantTransferStoreOption configures a TenantTransferStore.
+type TenantTransferStoreOption func(*TenantTransferStore)
+
+// WithTenantImportOnboarding names the tenant-create service an import
+// creates its tenant through, so an imported tenant gets its first admin
+// exactly as a created one does. onboarding is read at each import: a
+// node wires its tenant-create service after the store is built.
+func WithTenantImportOnboarding(onboarding func() TenantOnboardingServicer) TenantTransferStoreOption {
+	return func(s *TenantTransferStore) {
+		s.onboarding = onboarding
+	}
 }
 
 // NewTenantTransferStore returns the store over dbs and tenants.
-func NewTenantTransferStore(dbs TenantTransferDatabases, tenants TenantTransferTenants) *TenantTransferStore {
-	return &TenantTransferStore{dbs: dbs, tenants: tenants}
+func NewTenantTransferStore(dbs TenantTransferDatabases, tenants TenantTransferTenants, opts ...TenantTransferStoreOption) *TenantTransferStore {
+	s := &TenantTransferStore{dbs: dbs, tenants: tenants}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 var (
@@ -92,10 +110,27 @@ func (s *TenantTransferStore) SnapshotTenantDatabase(ctx context.Context, tenant
 	}, kvs)
 }
 
-// CreateImportedTenant creates the tenant on the given rung.
-func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType) error {
-	_, err := s.tenants.CreateTenant(ctx, tenantID, name, isolation)
-	return err
+// CreateImportedTenant creates the tenant on the given rung through the
+// tenant-create service (WithTenantImportOnboarding), with the first admin
+// firstAdmin names: the same request, checks and tenant.WithFirstAdmin
+// binder a tenant create runs, so an admin that cannot be bound leaves no
+// tenant behind. The tenant's id, name and rung are the import's; nothing
+// about the admin comes from the bundle. An import that names no admin is
+// refused as a create that names none is.
+func (s *TenantTransferStore) CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest) (*OnboardTenantResult, error) {
+	if firstAdmin == nil || firstAdmin.AdminUsername == "" {
+		return nil, &TenantOnboardingFieldError{Field: "admin_username"}
+	}
+	var onboarding TenantOnboardingServicer
+	if s.onboarding != nil {
+		onboarding = s.onboarding()
+	}
+	if onboarding == nil {
+		return nil, &TenantOnboardingNotConfiguredError{}
+	}
+	req := *firstAdmin
+	req.ID, req.Name, req.IsolationType = tenantID, name, isolation
+	return onboarding.OnboardTenant(ctx, &req)
 }
 
 // RestoreTenantDatabase creates the database for tenantID and writes the

@@ -12,7 +12,10 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
+	"github.com/jeremyhahn/go-qrdb/pkg/user"
 )
 
 // fakeTransferTenants is an in-memory TenantTransferTenants that records
@@ -78,6 +81,28 @@ func newTransferManager(t *testing.T) *database.Manager {
 	mgr := databasetest.NewManager(slog.New(slog.NewTextHandler(io.Discard, nil)), t.TempDir())
 	t.Cleanup(func() { _ = mgr.Close() })
 	return mgr
+}
+
+// onboardingFunc adapts a function to a TenantOnboardingServicer.
+type onboardingFunc func(ctx context.Context, req *OnboardTenantRequest) (*OnboardTenantResult, error)
+
+func (f onboardingFunc) OnboardTenant(ctx context.Context, req *OnboardTenantRequest) (*OnboardTenantResult, error) {
+	return f(ctx, req)
+}
+
+// fakeTransferOnboarding creates an imported tenant on tenants with a
+// first-admin binder that binds nothing, for the tests that are not about
+// the first admin.
+func fakeTransferOnboarding(tenants TenantTransferTenants) TenantTransferStoreOption {
+	return WithTenantImportOnboarding(func() TenantOnboardingServicer {
+		return onboardingFunc(func(ctx context.Context, req *OnboardTenantRequest) (*OnboardTenantResult, error) {
+			info, err := tenants.CreateTenant(ctx, req.ID, req.Name, req.IsolationType, tenanttest.FirstAdmin())
+			if err != nil {
+				return nil, err
+			}
+			return &OnboardTenantResult{Tenant: info, Admin: TenantAdminCredential{Username: req.AdminUsername}}, nil
+		})
+	})
 }
 
 func seedTransferDatabase(t *testing.T, mgr *database.Manager, tenantID, name string, kvs map[string]string) {
@@ -152,9 +177,9 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	dstMgr := newTransferManager(t)
 	dstTenants := newFakeTransferTenants()
 	importer := newTenantExportService(t)
-	dstStore := NewTenantTransferStore(dstMgr, dstTenants)
+	dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants))
 	SetTenantTransferStore(importer, dstStore, dstStore)
-	imported, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationBarrier})
+	imported, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: exported.Bundle, Isolation: tenant.IsolationBarrier, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin"}})
 	if err != nil {
 		t.Fatalf("ImportTenantBundle: %v", err)
 	}
@@ -195,8 +220,8 @@ func TestTenantTransferStore_DeleteImportedTenant(t *testing.T) {
 		if undo {
 			tenants = undoingTransferTenants{fake}
 		}
-		store := NewTenantTransferStore(mgr, tenants)
-		if err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix); err != nil {
+		store := NewTenantTransferStore(mgr, tenants, fakeTransferOnboarding(tenants))
+		if _, err := store.CreateImportedTenant(ctx, "acme", "Acme", tenant.IsolationPrefix, &OnboardTenantRequest{AdminUsername: "admin"}); err != nil {
 			t.Fatalf("CreateImportedTenant: %v", err)
 		}
 		snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory},
@@ -222,6 +247,126 @@ func TestTenantTransferStore_DeleteImportedTenant(t *testing.T) {
 		if !undo && len(fake.deleted) != 1 {
 			t.Fatalf("undo=%t: deleted=%v, want the tenant deleted", undo, fake.deleted)
 		}
+	}
+}
+
+// errTransferAdminRefused is what refusingAdminUsers answers CreateUser with.
+var errTransferAdminRefused = errors.New("admin account refused")
+
+// refusingAdminUsers refuses every CreateUser: the first-admin binder of a
+// create over it fails.
+type refusingAdminUsers struct{ user.UserServicer }
+
+func (refusingAdminUsers) CreateUser(context.Context, *user.CreateUserRequest) (*user.User, error) {
+	return nil, errTransferAdminRefused
+}
+
+// importTransferFixture exports acme (two databases) from a source store
+// and returns the bundle and an importer whose store creates tenants
+// through a real tenant-create service over deps.
+func importTransferFixture(t *testing.T, deps TenantOnboardingDeps) ([]byte, *BackupService, *database.Manager) {
+	t.Helper()
+	srcMgr := newTransferManager(t)
+	seedTransferDatabase(t, srcMgr, "acme", "orders", map[string]string{"o/1": "widget"})
+	seedTransferDatabase(t, srcMgr, "acme", "users", map[string]string{"u/alice": "admin"})
+	srcTenants := newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix})
+	exporter := newTenantExportService(t)
+	srcStore := NewTenantTransferStore(srcMgr, srcTenants)
+	SetTenantTransferStore(exporter, srcStore, srcStore)
+	exported, err := exporter.ExportTenantBundle(context.Background(), ExportTenantOptions{TenantID: "acme", KeyRef: writeTestKeyFile(t, 0xE2)})
+	if err != nil {
+		t.Fatalf("ExportTenantBundle: %v", err)
+	}
+
+	onboarding := NewTenantOnboardingService(deps)
+	dstMgr := newTransferManager(t)
+	importer := newTenantExportService(t)
+	dstStore := NewTenantTransferStore(dstMgr, deps.Tenants,
+		WithTenantImportOnboarding(func() TenantOnboardingServicer { return onboarding }))
+	SetTenantTransferStore(importer, dstStore, dstStore)
+	return exported.Bundle, importer, dstMgr
+}
+
+// TestTenantTransferStore_ImportBindsFirstAdmin imports a tenant through
+// the tenant-create service: the import's first admin is bound, with the
+// certificate a create answers, and the tenant is active with its data.
+func TestTenantTransferStore_ImportBindsFirstAdmin(t *testing.T) {
+	ctx := context.Background()
+	deps := newOnboardingDeps(t)
+	bundle, importer, dstMgr := importTransferFixture(t, deps)
+	_, csrPEM, err := certtest.NewCSR("imported-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	imported, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{
+		Bundle:    bundle,
+		Isolation: tenant.IsolationPrefix,
+		// The request's id, name and rung are the import's, not these.
+		FirstAdmin: &OnboardTenantRequest{ID: "other", Name: "Other", IsolationType: tenant.IsolationRaft, AdminUsername: "admin", AdminCSRPEM: csrPEM},
+	})
+	if err != nil {
+		t.Fatalf("ImportTenantBundle: %v", err)
+	}
+	if imported.Admin == nil || imported.Admin.Username != "admin" || imported.Admin.UserID == 0 || len(imported.Admin.CertPEM) == 0 {
+		t.Fatalf("imported admin = %+v, want admin bound with a certificate", imported.Admin)
+	}
+	info, err := deps.Tenants.GetTenant(ctx, "acme")
+	if err != nil || info.Name != "Acme" || info.IsolationType != tenant.IsolationPrefix || info.Status != tenant.StatusActive {
+		t.Fatalf("imported tenant = %+v (%v), want Acme on prefix, active", info, err)
+	}
+	if _, err := deps.Tenants.GetTenant(ctx, "other"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("the request's own id was created (err=%v)", err)
+	}
+	if got := readTransferDatabase(t, dstMgr, "acme", "orders"); got["o/1"] != "widget" {
+		t.Fatalf("orders = %v, want the bundle's pair", got)
+	}
+}
+
+// TestTenantTransferStore_ImportRefusesNoFirstAdmin refuses an import that
+// names no first admin, as a create that names none is, and writes nothing.
+func TestTenantTransferStore_ImportRefusesNoFirstAdmin(t *testing.T) {
+	ctx := context.Background()
+	deps := newOnboardingDeps(t)
+	bundle, importer, dstMgr := importTransferFixture(t, deps)
+	for _, admin := range []*OnboardTenantRequest{nil, {}} {
+		_, err := importer.ImportTenantBundle(ctx, ImportTenantOptions{Bundle: bundle, Isolation: tenant.IsolationPrefix, FirstAdmin: admin})
+		var field *TenantOnboardingFieldError
+		if !errors.As(err, &field) || field.Field != "admin_username" {
+			t.Fatalf("import with first admin %+v: err = %v, want the create's admin_username refusal", admin, err)
+		}
+	}
+	if _, err := deps.Tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("tenant left behind (err=%v)", err)
+	}
+	if names, _ := dstMgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("databases left behind: %v", names)
+	}
+}
+
+// TestTenantTransferStore_ImportAdminBindFails imports through a create
+// whose first-admin binder fails: the import fails with the binder's cause
+// and leaves no tenant and no database behind.
+func TestTenantTransferStore_ImportAdminBindFails(t *testing.T) {
+	ctx := context.Background()
+	deps := newOnboardingDeps(t)
+	users := deps.Users
+	deps.Users = refusingAdminUsers{users}
+	bundle, importer, dstMgr := importTransferFixture(t, deps)
+	_, csrPEM, err := certtest.NewCSR("imported-admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := ImportTenantOptions{Bundle: bundle, Isolation: tenant.IsolationPrefix, FirstAdmin: &OnboardTenantRequest{AdminUsername: "admin", AdminCSRPEM: csrPEM}}
+
+	if _, err := importer.ImportTenantBundle(ctx, opts); !errors.Is(err, errTransferAdminRefused) {
+		t.Fatalf("ImportTenantBundle err = %v, want the binder's cause", err)
+	}
+	if _, err := deps.Tenants.GetTenant(ctx, "acme"); !errors.Is(err, tenant.ErrTenantNotFound) {
+		t.Fatalf("tenant left behind (err=%v)", err)
+	}
+	if names, _ := dstMgr.TenantDatabases(ctx, "acme"); len(names) != 0 {
+		t.Fatalf("databases left behind: %v", names)
 	}
 }
 

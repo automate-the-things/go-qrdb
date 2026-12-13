@@ -61,15 +61,15 @@ func newMemTenantTarget() *memTenantTarget {
 	}
 }
 
-func (m *memTenantTarget) CreateImportedTenant(_ context.Context, tenantID, name string, iso tenant.IsolationType) error {
+func (m *memTenantTarget) CreateImportedTenant(_ context.Context, tenantID, name string, iso tenant.IsolationType, _ *OnboardTenantRequest) (*OnboardTenantResult, error) {
 	m.writes++
 	if m.createErr != nil {
-		return m.createErr
+		return nil, m.createErr
 	}
 	m.created[tenantID] = iso
 	m.names[tenantID] = name
 	m.dbs[tenantID] = map[string][]byte{}
-	return nil
+	return &OnboardTenantResult{}, nil
 }
 
 func (m *memTenantTarget) RestoreTenantDatabase(_ context.Context, tenantID, database string, data []byte) error {

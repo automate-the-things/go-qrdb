@@ -1761,9 +1761,12 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 	// Tenant export and import (BackupService.ExportTenantBundle /
 	// ImportTenantBundle) read and write through the node's database
 	// manager and tenant service; a node without a tenant service serves
-	// neither (TenantTransferNotConfiguredError).
+	// neither (TenantTransferNotConfiguredError). An import creates its
+	// tenant through the tenant-create service, read at each import, so the
+	// imported tenant gets its first admin as a created one does.
 	if n.Tenant != nil {
-		store := service.NewTenantTransferStore(dbManager, n.Tenant)
+		store := service.NewTenantTransferStore(dbManager, n.Tenant,
+			service.WithTenantImportOnboarding(func() service.TenantOnboardingServicer { return n.TenantOnboarding }))
 		service.SetTenantTransferStore(n.Backup, store, store)
 	}
 

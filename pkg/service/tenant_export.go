@@ -53,8 +53,12 @@ type TenantDatabaseSource interface {
 
 // TenantImportTarget writes an imported tenant for ImportTenant.
 type TenantImportTarget interface {
-	// CreateImportedTenant creates the tenant on the given isolation rung.
-	CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType) error
+	// CreateImportedTenant creates the tenant on the given isolation rung
+	// with its first admin, named by firstAdmin exactly as a tenant create
+	// names it (OnboardTenantRequest; its ID, Name and IsolationType are
+	// the import's). It returns the create's answer; one whose Admin names
+	// no username reports no admin.
+	CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest) (*OnboardTenantResult, error)
 	// RestoreTenantDatabase writes one database's snapshot into the
 	// tenant CreateImportedTenant created.
 	RestoreTenantDatabase(ctx context.Context, tenantID, database string, data []byte) error
@@ -101,6 +105,13 @@ type ImportTenantOptions struct {
 	// has another name on the importing deployment). The provider is
 	// always the one the bundle names.
 	DecryptionKeyRef string
+	// FirstAdmin names the imported tenant's first admin, with the same
+	// input a tenant create takes (OnboardTenantRequest: AdminUsername,
+	// one of AdminCSRPEM and AdminCertPEM, AdminChainPEM, TrustAnchorsPEM,
+	// the optional SO, BarrierAutoUnseal and VolumePool). Its ID, Name and
+	// IsolationType are ignored: the bundle names the tenant and Isolation
+	// its rung. Nothing about the admin is read from the bundle.
+	FirstAdmin *OnboardTenantRequest
 }
 
 // TenantImportResult is what ImportTenant returns.
@@ -109,6 +120,11 @@ type TenantImportResult struct {
 	TenantID  string
 	Isolation tenant.IsolationType
 	Databases []string // sorted
+	// Admin is the imported tenant's first admin, as a tenant create
+	// answers it; nil when the target reports none.
+	Admin *TenantAdminCredential
+	// SO is the tenant's security officer when FirstAdmin named one.
+	SO *TenantAdminCredential
 }
 
 // tenantBundleDatabase is one manifest entry.
@@ -402,7 +418,8 @@ func (s *BackupService) ImportTenant(ctx context.Context, dst TenantImportTarget
 		return nil, err
 	}
 
-	if err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation); err != nil {
+	created, err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation, opts.FirstAdmin)
+	if err != nil {
 		return nil, &TenantImportError{TenantID: manifest.TenantID, Err: err}
 	}
 	// From here on every failure undoes the import: the tenant and the
@@ -424,12 +441,18 @@ func (s *BackupService) ImportTenant(ctx context.Context, dst TenantImportTarget
 		}
 		names = append(names, db.Name)
 	}
-	return &TenantImportResult{
+	result := &TenantImportResult{
 		BundleID:  bundle.BundleID,
 		TenantID:  manifest.TenantID,
 		Isolation: opts.Isolation,
 		Databases: names,
-	}, nil
+	}
+	if created != nil && created.Admin.Username != "" {
+		admin := created.Admin
+		result.Admin = &admin
+		result.SO = created.SO
+	}
+	return result, nil
 }
 
 // openTenantBundle unwraps the bundle DEK, authenticates the manifest
