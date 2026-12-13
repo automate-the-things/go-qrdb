@@ -126,11 +126,12 @@ func (u *undoBatch) revert(st storage.Storage) error {
 			continue
 		}
 		before := u.prior[k]
-		if before.held {
+		switch {
+		case before.held:
 			err = b.Set([]byte(k), before.val)
-		} else if left.held {
+		case left.held:
 			err = b.Delete([]byte(k))
-		} else {
+		default:
 			continue
 		}
 		if err != nil {
