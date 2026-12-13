@@ -331,6 +331,15 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 		if lease.IsTableKey(kv.Key) {
 			continue
 		}
+		// Every record's revision counts toward the counter, a compaction
+		// floor's included: a quiet compacted database can carry a floor
+		// above its last retained record, and the next write must land
+		// above that floor.
+		if p.watermark != nil && p.watermark.Of != nil {
+			if rev, ok := p.watermark.Of(kv.Key, kv.Value); ok && rev > highest {
+				highest = rev
+			}
+		}
 		if prefix, ok := floorPrefix(kv.Key); ok {
 			if !hasPrefix(prefix, own) || p.watermark == nil || p.watermark.StageFloor == nil {
 				_ = batch.Rollback()
@@ -346,11 +355,6 @@ func (p sharedStorePart) WriteKeys(ctx context.Context, kvs []service.ShardKeyVa
 		if !sel || !hasPrefix(key, own) {
 			_ = batch.Rollback()
 			return outside
-		}
-		if p.watermark != nil && p.watermark.Of != nil {
-			if rev, ok := p.watermark.Of(kv.Key, kv.Value); ok && rev > highest {
-				highest = rev
-			}
 		}
 		stored := kv.Key
 		renamed, owner, live, err := store.RenameStoredLeaseOwner(kv.Key, rebind)

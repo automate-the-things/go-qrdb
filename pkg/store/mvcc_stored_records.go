@@ -171,6 +171,13 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 			}
 			r.Key = renamed
 		}
+		// Every record's revision counts toward the counter, a compaction
+		// floor's included: a quiet compacted database can carry a floor
+		// above its last retained record, and the next write must land
+		// above that floor.
+		if rev, ok := mvcc.StoredRevision(r.Key, r.Value); ok && rev > highest {
+			highest = rev
+		}
 		// A compaction floor the records carry is staged never below the
 		// floor this store holds for that prefix, so an import cannot reopen
 		// history compacted here; ReloadRevision takes it up.
@@ -180,9 +187,6 @@ func (s *MVCCStateMachine) ImportStoredRecords(ctx context.Context, records []St
 		}
 		if handled {
 			continue
-		}
-		if rev, ok := mvcc.StoredRevision(r.Key, r.Value); ok && rev > highest {
-			highest = rev
 		}
 		val, err := mvcc.RebindStoredLease(r.Key, r.Value, rebind)
 		if err != nil {
