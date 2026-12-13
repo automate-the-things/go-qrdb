@@ -155,7 +155,6 @@ func TestSQLiteAdmitTxn_RangedDeleteOverMetaIsRefused(t *testing.T) {
 	}
 }
 
-
 // An SQLite-excluding ranged delete whose lower bound is a live meta key
 // removes an ordinary key (Deleted > 0) and leaves the database in place, so
 // the tenant's sqlite_databases usage stays as it was.

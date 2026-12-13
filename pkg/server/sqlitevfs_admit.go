@@ -211,7 +211,6 @@ func metaDatabase(key []byte) (string, bool) {
 	return db, true
 }
 
-
 // opMetaDatabase returns the database whose meta record a single-key put or
 // delete names. A ranged delete names no record: the ones reaching the SQLite
 // keyspace are refused (refuseUncountedSQLiteWrites) or exclude it
