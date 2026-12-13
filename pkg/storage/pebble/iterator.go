@@ -271,16 +271,19 @@ func (it *pebbleIterator) recordErr(err error) {
 
 // Error returns any accumulated error encountered during iteration, or the
 // error that prevented iterator creation. It reports the first error
-// recorded: a store Close that releases the iterator afterwards does not mask
-// it with *storage.ClosedError.
+// recorded: neither a store Close that releases the iterator afterwards
+// (*storage.ClosedError) nor a barrier that seals afterwards (*SealedError)
+// masks it. An iterator records at most one of a read error and a seal, since
+// either makes it unusable, so whichever it holds is the first; only an
+// iterator holding neither asks the barrier again.
 func (it *pebbleIterator) Error() error {
+	if it.err != nil {
+		return &storage.IteratorError{Err: it.err}
+	}
 	if !it.enter() {
 		// The store's Close released the iterator under it.
 		if it.sealed != nil {
 			return it.sealed
-		}
-		if it.err != nil {
-			return &storage.IteratorError{Err: it.err}
 		}
 		return &storage.ClosedError{}
 	}
@@ -292,9 +295,6 @@ func (it *pebbleIterator) Error() error {
 	}
 	if it.sealed != nil {
 		return it.sealed
-	}
-	if it.err != nil {
-		return &storage.IteratorError{Err: it.err}
 	}
 	if it.iter == nil {
 		return nil

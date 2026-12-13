@@ -15,27 +15,100 @@
 package pebble
 
 import (
+	"bytes"
 	"errors"
+	"sync/atomic"
 	"testing"
+
+	"github.com/cockroachdb/pebble/v2"
+	"github.com/cockroachdb/pebble/v2/vfs"
+	"github.com/cockroachdb/pebble/v2/vfs/errorfs"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 )
+
+// failingValueStore opens a store whose one value ("k", 4 KiB) is stored out
+// of line in a blob file, over an errorfs filesystem that fails every read
+// while armed is set, as TestPebbleIterator_ValueFetchErrorIsReported does.
+// A non-nil sealed gives the store a seal watch whose barrier it drives. The
+// caller owns the store's Close.
+func failingValueStore(t *testing.T, armed, sealed *atomic.Bool) *PebbleStorage {
+	t.Helper()
+	fs := errorfs.Wrap(vfs.NewMem(), errorfs.InjectorFunc(func(op errorfs.Op) error {
+		if armed.Load() && (op.Kind == errorfs.OpFileRead ||
+			op.Kind == errorfs.OpFileReadAt || op.Kind == errorfs.OpOpen) {
+			return errorfs.ErrInjected
+		}
+		return nil
+	}))
+	opts := &pebble.Options{
+		FS:                 fs,
+		Cache:              pebble.NewCache(1),
+		FormatMajorVersion: pebble.FormatNewest,
+	}
+	opts.Experimental.ValueSeparationPolicy = func() pebble.ValueSeparationPolicy {
+		return pebble.ValueSeparationPolicy{
+			Enabled:               true,
+			MinimumSize:           64,
+			MaxBlobReferenceDepth: 10,
+			TargetGarbageRatio:    1.0,
+		}
+	}
+	db, err := pebble.Open("db", opts)
+	if err != nil {
+		t.Fatalf("open pebble: %v", err)
+	}
+	if err := db.Set([]byte("k"), bytes.Repeat([]byte("v"), 4096), pebble.Sync); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if sealed == nil {
+		return NewFromDB(db, false)
+	}
+	w := NewSealWatch(&recordingLogger{}, nil)
+	w.barrierSealed = sealed.Load
+	return NewFromDB(db, false, WithSealWatch(w))
+}
+
+// failValueRead positions a fresh iterator of s on "k" and fails its value
+// fetch with an injected read error, which the iterator records.
+func failValueRead(t *testing.T, s *PebbleStorage, armed *atomic.Bool) storage.Iterator {
+	t.Helper()
+	it := s.NewIterator(nil)
+	if !it.SeekToFirst() || !it.Valid() {
+		t.Fatalf("iterator not positioned: %v", it.Error())
+	}
+	armed.Store(true)
+	if v := it.Value(); v != nil {
+		t.Fatalf("Value after a failed fetch = %d bytes, want nil", len(v))
+	}
+	armed.Store(false)
+	return it
+}
+
+// wantInjected fails the test unless err is the *storage.IteratorError
+// carrying the injected read error.
+func wantInjected(t *testing.T, when string, err error) {
+	t.Helper()
+	var iterErr *storage.IteratorError
+	if !errors.As(err, &iterErr) {
+		t.Fatalf("Error %s = %T %v, want *storage.IteratorError", when, err, err)
+	}
+	if !errors.Is(iterErr.Err, errorfs.ErrInjected) {
+		t.Fatalf("Error %s wraps %v, want the injected read error", when, iterErr.Err)
+	}
+}
 
 // TestIteratorError_KeepsFirstErrorAcrossStoreClose proves an iterator that
 // recorded a read error before its store closed still reports that error,
 // not *storage.ClosedError, after the store's Close released it (#2097).
 func TestIteratorError_KeepsFirstErrorAcrossStoreClose(t *testing.T) {
-	s, err := New(&Config{DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	it, ok := s.NewIterator(nil).(*pebbleIterator)
-	if !ok {
-		t.Fatal("NewIterator did not return a *pebbleIterator")
-	}
-	readErr := errors.New("value read failed")
-	// The error Value records when the Pebble iterator's ValueAndErr fails.
-	it.err = readErr
+	var armed atomic.Bool
+	s := failingValueStore(t, &armed, nil)
+	it := failValueRead(t, s, &armed)
+	wantInjected(t, "before store Close", it.Error())
 
 	if err := s.Close(); err != nil {
 		t.Fatalf("store Close: %v", err)
@@ -46,15 +119,39 @@ func TestIteratorError_KeepsFirstErrorAcrossStoreClose(t *testing.T) {
 	if errors.As(got, &closedErr) {
 		t.Fatalf("Error after store Close = %v, want the recorded read error", got)
 	}
-	var iterErr *storage.IteratorError
-	if !errors.As(got, &iterErr) {
-		t.Fatalf("Error after store Close = %T %v, want *storage.IteratorError", got, got)
-	}
-	if !errors.Is(iterErr.Err, readErr) {
-		t.Fatalf("IteratorError wraps %v, want %v", iterErr.Err, readErr)
-	}
+	wantInjected(t, "after store Close", got)
 	if err := it.Close(); err != nil {
 		t.Fatalf("iterator Close: %v", err)
+	}
+}
+
+// TestIteratorError_KeepsFirstErrorAcrossSeal proves Error reports the read
+// error an iterator recorded before its barrier sealed, not the barrier's
+// *SealedError: Error does not ask the barrier again once an error is
+// recorded (#2097).
+func TestIteratorError_KeepsFirstErrorAcrossSeal(t *testing.T) {
+	var armed, sealed atomic.Bool
+	s := failingValueStore(t, &armed, &sealed)
+	t.Cleanup(func() { _ = s.Close() })
+	it := failValueRead(t, s, &armed)
+	defer func() { _ = it.Close() }()
+
+	sealed.Store(true)
+	got := it.Error()
+	var sealedErr *SealedError
+	if errors.As(got, &sealedErr) {
+		t.Fatalf("Error after the seal = %v, want the recorded read error", got)
+	}
+	wantInjected(t, "after the seal", got)
+
+	// A fresh iterator, which recorded nothing, does report the seal.
+	fresh := s.NewIterator(nil)
+	defer func() { _ = fresh.Close() }()
+	if fresh.SeekToFirst() {
+		t.Fatal("a fresh iterator positioned under a sealed barrier")
+	}
+	if err := fresh.Error(); !errors.As(err, &sealedErr) {
+		t.Fatalf("fresh iterator Error under the seal = %v, want a *SealedError", err)
 	}
 }
 
