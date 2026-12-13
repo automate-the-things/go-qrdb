@@ -31,19 +31,33 @@ import (
 type routeResolver struct {
 	shared  kvstore.KVStore
 	tenants map[string]kvstore.KVStore
-	sealed  map[string]bool
+	// prefixed are shared (prefix) tenants: each resolves to a view of its
+	// own, as a namespaced view of the shared store is in production, but is
+	// not in its home, so its ids are claimed in the shared store.
+	prefixed map[string]kvstore.KVStore
+	sealed   map[string]bool
 }
 
-// InHome makes this resolver a tenant.HomeLocator, so the identity index
-// takes claims for the tenants it serves (go-qrdb#1787). Every claim is kept
-// in the shared store here, as these tests read it there.
-func (r *routeResolver) InHome(context.Context, string) (bool, error) { return false, nil }
+// InHome makes this resolver a tenant.HomeLocator and answers what Resolve
+// does: a tenant routed to a store of its own is in its home and takes no
+// identity claim; a prefixed tenant and every other tenant claims in the
+// shared store (go-qrdb#1787). A sealed tenant fails as Resolve fails.
+func (r *routeResolver) InHome(_ context.Context, tenantID string) (bool, error) {
+	if r.sealed[tenantID] {
+		return false, tenant.ErrTenantSealed
+	}
+	_, own := r.tenants[tenantID]
+	return own, nil
+}
 
 func (r *routeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
 	if r.sealed[tenantID] {
 		return nil, tenant.ErrTenantSealed
 	}
 	if kv, ok := r.tenants[tenantID]; ok {
+		return kv, nil
+	}
+	if kv, ok := r.prefixed[tenantID]; ok {
 		return kv, nil
 	}
 	return r.shared, nil
@@ -92,6 +106,11 @@ func TestRoutingGroupService_BarrierTenantUsesOwnStore(t *testing.T) {
 	var nf *GroupNotFoundError
 	if _, err := shared.GetGroup(ctx, g.ID); !errors.As(err, &nf) {
 		t.Fatalf("group leaked into the shared store: %v", err)
+	}
+	// A tenant routed to its own store takes no identity claim, so none of
+	// its ids reach the shared store (tenant.IdentityIndex Record).
+	if keys, err := resolver.shared.List(ctx, "__sys:identity_idx/"); err != nil || len(keys) != 0 {
+		t.Fatalf("shared store identity index keys = %v, %v; want none for an isolated tenant", keys, err)
 	}
 	if got, err := svc.GetGroup(ctx, g.ID); err != nil || got.Name != "keepers" {
 		t.Fatalf("GetGroup = %+v, %v", got, err)
@@ -155,7 +174,17 @@ func TestRoutingGroupService_SealedTenantFailsClosed(t *testing.T) {
 // releases it; a delete whose record is already gone (an interrupted delete,
 // or the tenant's store dropped) reconciles the stale claim and succeeds.
 func TestRoutingGroupService_DeletedGroupClaimIsReconciled(t *testing.T) {
-	resolver, svc := newRouted(t)
+	// vault is a shared (prefix) tenant here: a tenant in its home store
+	// takes no claim, so there would be nothing to reconcile.
+	resolver := &routeResolver{
+		shared:   kvstoretest.NewGuardedMemoryStore(),
+		prefixed: map[string]kvstore.KVStore{"vault": kvstore.NewMemoryKVStore()},
+		sealed:   map[string]bool{},
+	}
+	svc, err := NewRoutingService(resolver, WithMemberRevoker(&recordingRevoker{}))
+	if err != nil {
+		t.Fatalf("NewRoutingService: %v", err)
+	}
 	ctx := tenant.WithTenantID(context.Background(), "vault")
 	index, err := tenant.NewResolvedIdentityIndex(resolver)
 	if err != nil {
@@ -170,7 +199,7 @@ func TestRoutingGroupService_DeletedGroupClaimIsReconciled(t *testing.T) {
 		t.Fatalf("claim = %+v held=%v err=%v, want held by vault", claim, held, err)
 	}
 	// Remove the record behind the router's back: the claim survives.
-	bare, err := NewStore(resolver.tenants["vault"], WithMemberRevoker(&recordingRevoker{}))
+	bare, err := NewStore(resolver.prefixed["vault"], WithMemberRevoker(&recordingRevoker{}))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}

@@ -73,6 +73,10 @@ func (s *fakeKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, gu
 
 func newFakeKVStore() *fakeKVStore { return &fakeKVStore{m: make(map[string][]byte)} }
 
+// HasGuardedBatch reports the guarded batch PutAllIfAllUnchanged applies
+// under the store's lock, as a production store reports its own.
+func (s *fakeKVStore) HasGuardedBatch() bool { return true }
+
 func (s *fakeKVStore) Put(ctx context.Context, k string, v []byte) error {
 	// Honour cancellation, as any real store does. A fake that ignores it
 	// makes compensation-on-a-dead-context bugs invisible.
@@ -223,19 +227,33 @@ func (s *fakeKVStore) ScanCompoundIndex(_ context.Context, _ string, _ [][]byte,
 type fakeResolver struct {
 	shared  kvstore.KVStore
 	tenants map[string]kvstore.KVStore
-	sealed  map[string]bool
+	// prefixed are shared (prefix) tenants: each resolves to a view of its
+	// own, as a namespaced view of the shared store is in production, but is
+	// not in its home, so its ids are claimed in the shared store.
+	prefixed map[string]kvstore.KVStore
+	sealed   map[string]bool
 }
 
-// InHome makes this resolver a tenant.HomeLocator, so the identity index
-// takes claims for the tenants it serves (go-qrdb#1787). Every claim is kept
-// in the shared store here, as these tests read it there.
-func (r *fakeResolver) InHome(context.Context, string) (bool, error) { return false, nil }
+// InHome makes this resolver a tenant.HomeLocator and answers what Resolve
+// does: a tenant routed to its home store (tenants) takes no identity claim;
+// a prefixed tenant and every other tenant claims in the shared store
+// (go-qrdb#1787). A sealed tenant fails as Resolve fails.
+func (r *fakeResolver) InHome(_ context.Context, tenantID string) (bool, error) {
+	if r.sealed[tenantID] {
+		return false, tenant.ErrTenantSealed
+	}
+	_, own := r.tenants[tenantID]
+	return own, nil
+}
 
 func (r *fakeResolver) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
 	if r.sealed[tenantID] {
 		return nil, tenant.ErrTenantSealed
 	}
 	if kv, ok := r.tenants[tenantID]; ok {
+		return kv, nil
+	}
+	if kv, ok := r.prefixed[tenantID]; ok {
 		return kv, nil
 	}
 	return r.shared, nil
@@ -262,33 +280,17 @@ func TestRoutingUserService_BarrierTenantUsesOwnStore(t *testing.T) {
 	}
 
 	// The tenant store holds the record; the shared store holds NO part of
-	// it. The one key the shared store is allowed to hold is the identity
-	// index entry — id and tenant, by design, so a caller holding only the
-	// id can be routed here at all (tenant.IdentityIndex). Assert the split
-	// key by key rather than by count, so a genuine leak of a user record
-	// into the shared store still fails this test.
+	// it, not even an identity claim: a tenant routed to its own store takes
+	// none (tenant.IdentityIndex Record), so its ids never reach the shared
+	// store.
 	if n := len(tenantStore.m); n == 0 {
 		t.Fatal("tenant store has no records; user was not routed to it")
 	}
-	const identityIndexPrefix = "__sys:identity_idx/tenant/"
-	for k, v := range shared.m {
-		// The claim's per-tenant entry (by-tenant/, go-qrdb#1787) is an index
-		// key too, holding the same token.
-		if !strings.HasPrefix(k, "__sys:identity_idx/") {
-			t.Fatalf("shared store holds non-index key %q (leak)", k)
+	for k := range shared.m {
+		if strings.HasPrefix(k, "__sys:identity_idx/") {
+			t.Fatalf("shared store holds identity index key %q for an isolated tenant", k)
 		}
-		// The value is the tenant plus an opaque generation token — the token
-		// is what lets a release tell one claim of an id from the next. It
-		// still carries nothing about the RECORD.
-		if !strings.HasPrefix(string(v), "secure\x00") {
-			t.Fatalf("index entry %q = %q, want tenant \"secure\" and a token", k, v)
-		}
-		if strings.Contains(string(v), "alice") {
-			t.Fatalf("index entry %q carries the username; it must carry id and tenant only", k)
-		}
-	}
-	if want := identityIndexPrefix + "user/" + strconv.FormatUint(created.ID, 10); shared.m[want] == nil {
-		t.Fatalf("shared store has no identity index entry at %q; keys: %v", want, shared.m)
+		t.Fatalf("shared store holds key %q (leak)", k)
 	}
 
 	// GetUser within the tenant context resolves the record.
@@ -860,8 +862,8 @@ func TestRoutingUserService_ARefusedClaimWritesNothing(t *testing.T) {
 	acmeStore := newFakeKVStore()
 	globexStore := newFakeKVStore()
 	resolver := &fakeResolver{
-		shared:  newFakeKVStore(),
-		tenants: map[string]kvstore.KVStore{"acme": acmeStore, "globex": globexStore},
+		shared:   newFakeKVStore(),
+		prefixed: map[string]kvstore.KVStore{"acme": acmeStore, "globex": globexStore},
 	}
 	svc, err := NewRoutingService(resolver, &fixedIDGen{id: 4242})
 	if err != nil {
@@ -1044,8 +1046,8 @@ func TestRoutingUserService_AFailedCreateRollsBackCompletely(t *testing.T) {
 func TestRoutingUserService_AnInterruptedDeleteIsCompletedByRetry(t *testing.T) {
 	shared := newFaultStore()
 	resolver := &fakeResolver{
-		shared:  shared,
-		tenants: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
+		shared:   shared,
+		prefixed: map[string]kvstore.KVStore{"acme": newFakeKVStore()},
 	}
 	svc, err := NewRoutingService(resolver, newTestIDGen(t))
 	if err != nil {

@@ -36,9 +36,9 @@ func (faultingResolver) Resolve(context.Context, string) (kvstore.KVStore, error
 	return nil, errResolveFault
 }
 
-// InHome homes no tenant, which makes the resolver a HomeLocator: an index
-// over a resolver that is not one refuses every claim but the system tenant's
-// before it resolves anything (ErrIdentityIndexNoHomeLocator).
+// InHome homes no tenant, which makes the resolver a HomeLocator:
+// NewResolvedIdentityIndex refuses a resolver that is not one
+// (ErrIdentityIndexNoHomeLocator).
 func (faultingResolver) InHome(context.Context, string) (bool, error) { return false, nil }
 
 // plainKVStore hides every capability of the store it wraps but KVStore

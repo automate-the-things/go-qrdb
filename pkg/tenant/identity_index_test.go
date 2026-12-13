@@ -347,6 +347,78 @@ func TestIdentityIndex_ClaimUsesCompareAndSetWhenAvailable(t *testing.T) {
 	}
 }
 
+// unreportedBatchStore offers every write a claim needs, guarded batch
+// included, but no HasGuardedBatch: it cannot say whether its batch is
+// atomic.
+type unreportedBatchStore struct {
+	kvstore.KVStore
+	inner *kvstoretest.GuardedMemoryStore
+}
+
+func (s unreportedBatchStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.inner.PutIfAbsent(ctx, key, value)
+}
+
+func (s unreportedBatchStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.inner.CompareAndDelete(ctx, key, expected)
+}
+
+func (s unreportedBatchStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return s.inner.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s unreportedBatchStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.inner.PutAllIfUnchanged(ctx, guardKey, guardValue, writes)
+}
+
+func (s unreportedBatchStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return s.inner.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// deniedBatchStore reports that its guarded batch is not atomic, as a wrapper
+// over a store with no batch does.
+type deniedBatchStore struct{ unreportedBatchStore }
+
+func (deniedBatchStore) HasGuardedBatch() bool { return false }
+
+// Record fails closed on the guarded batch: a store that cannot report an
+// atomic batch, or reports it has none, is refused for a deletable tenant and
+// written nothing, since a claim without its entry would outlive the tenant
+// (go-qrdb#1787). The system tenant's single-key claim still lands.
+func TestIdentityIndex_ClaimRefusesAStoreThatDoesNotReportItsBatch(t *testing.T) {
+	cases := map[string]func(*kvstoretest.GuardedMemoryStore) kvstore.KVStore{
+		"no reporter": func(m *kvstoretest.GuardedMemoryStore) kvstore.KVStore {
+			return unreportedBatchStore{KVStore: m, inner: m}
+		},
+		"reports false": func(m *kvstoretest.GuardedMemoryStore) kvstore.KVStore {
+			return deniedBatchStore{unreportedBatchStore{KVStore: m, inner: m}}
+		},
+	}
+	for name, wrap := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			mem := kvstoretest.NewGuardedMemoryStore()
+			index, err := NewIdentityIndex(wrap(mem))
+			if err != nil {
+				t.Fatalf("NewIdentityIndex: %v", err)
+			}
+			if _, err := index.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, ErrIdentityStoreNotAtomic) {
+				t.Fatalf("Record = %v, want ErrIdentityStoreNotAtomic", err)
+			}
+			keys, err := mem.List(ctx, "")
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(keys) != 0 {
+				t.Fatalf("a refused claim wrote %v", keys)
+			}
+			if _, err := index.Record(ctx, IdentityUser, "u-2", tenantid.System); err != nil {
+				t.Fatalf("Record for the system tenant: %v", err)
+			}
+		})
+	}
+}
+
 // countingAtomicStore counts which write primitive the index reaches for.
 type countingAtomicStore struct {
 	kvstore.KVStore
@@ -355,6 +427,10 @@ type countingAtomicStore struct {
 	putIfAbsent int
 	batches     int
 }
+
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *countingAtomicStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.KVStore) }
 
 func (c *countingAtomicStore) Put(ctx context.Context, key string, value []byte) error {
 	c.put++
@@ -486,6 +562,10 @@ type interleavingStore struct {
 	kvstore.AtomicKVStore
 	beforeCompareAndDelete func()
 }
+
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *interleavingStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.AtomicKVStore) }
 
 func (s *interleavingStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if s.beforeCompareAndDelete != nil {
@@ -621,6 +701,10 @@ type guardFaultStore struct {
 	kvstore.AtomicKVStore
 	failGuard bool
 }
+
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *guardFaultStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.AtomicKVStore) }
 
 // PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
 // its per-tenant entry with (go-qrdb#1787).
