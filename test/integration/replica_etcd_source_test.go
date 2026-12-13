@@ -33,13 +33,15 @@ import (
 // running qrdbd node -- the source cluster, reached only through its etcd
 // listener with a client certificate -- into a local store, and checks that
 // the source's writes, overwrites and deletes arrive and the replica settles
-// within its lag bound. One source node: the shipper reads one listener, so a
+// within its lag bound, and that one live write is readable at the replica
+// within MaxLag of the source acknowledging it. One source node: the shipper reads one listener, so a
 // second node adds nothing this test can see.
 func TestReplicaShipsFromAnotherClusterOverEtcd(t *testing.T) {
 	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
 	ctx := context.Background()
 	const prefix = "/replicated/"
+	const maxLag = 5 * time.Second
 
 	put := func(key, val string) int64 {
 		t.Helper()
@@ -60,7 +62,7 @@ func TestReplicaShipsFromAnotherClusterOverEtcd(t *testing.T) {
 		Store:        local,
 		SourcePrefix: prefix,
 		TargetPrefix: prefix,
-		MaxLag:       5 * time.Second,
+		MaxLag:       maxLag,
 		PollInterval: 50 * time.Millisecond,
 	})
 	if err != nil {
@@ -115,5 +117,26 @@ func TestReplicaShipsFromAnotherClusterOverEtcd(t *testing.T) {
 	}
 	if v, err := local.Get(ctx, "/elsewhere/k"); err != nil || v != nil {
 		t.Fatalf("a key outside the shipped prefix: Get = %q, %v; want absent", v, err)
+	}
+
+	// The lag bound itself: one live write, timed from the source's
+	// acknowledgement to the value being readable at the replica.
+	put(prefix+"timed", "now")
+	acked := time.Now()
+	for {
+		v, err := local.Get(ctx, prefix+"timed")
+		if err != nil {
+			t.Fatalf("Get local: %v", err)
+		}
+		if string(v) == "now" {
+			break
+		}
+		if elapsed := time.Since(acked); elapsed >= maxLag {
+			t.Fatalf("a live write not at the replica %v after the source acknowledged it; MaxLag is %v", elapsed, maxLag)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if elapsed := time.Since(acked); elapsed >= maxLag {
+		t.Fatalf("a live write reached the replica %v after the source acknowledged it; MaxLag is %v", elapsed, maxLag)
 	}
 }
