@@ -155,6 +155,41 @@ func TestSQLiteAdmitTxn_RangedDeleteOverMetaIsRefused(t *testing.T) {
 	}
 }
 
+
+// An SQLite-excluding ranged delete whose lower bound is a live meta key
+// removes an ordinary key (Deleted > 0) and leaves the database in place, so
+// the tenant's sqlite_databases usage stays as it was.
+func TestSQLiteAdmitTxn_ExcludingDeleteFromLiveMetaKeepsUsage(t *testing.T) {
+	for name, build := range lockScenes {
+		t.Run(name, func(t *testing.T) {
+			fakes := &admitFakes{allowed: true, max: 4}
+			svcs := gatedServices(t, build(t).registry, lockTenantA, fakes)
+			w := gatedStore(t, svcs)
+			meta := extMetaKey(t, "a.db")
+			if _, err := svcs.Transaction.Execute(t.Context(), nil, []service.Op{
+				{Type: service.OpPut, Key: meta, Value: []byte("raw")},
+				{Type: service.OpPut, Key: []byte("t"), Value: []byte("v")},
+			}, nil); err != nil {
+				t.Fatalf("create a.db and t: %v", err)
+			}
+			if usage, _ := fakes.counts(); usage != 1 {
+				t.Fatalf("usage after creating a.db = %d, want 1", usage)
+			}
+			del := service.Op{Type: service.OpDelete, Key: meta, RangeEnd: []byte("z"), ExcludeSQLite: true}
+			resp, err := svcs.Transaction.Execute(t.Context(), nil, []service.Op{del}, nil)
+			if err != nil {
+				t.Fatalf("ranged delete from the live meta key excluding SQLite: %v", err)
+			}
+			if resp.Responses[0].Deleted == 0 {
+				t.Fatalf("ranged delete removed nothing: %+v", resp.Responses[0])
+			}
+			if usage, _ := fakes.counts(); usage != 1 || liveMetas(t, w, "a.db") != 1 {
+				t.Fatalf("after the delete: usage %d, live %d; want 1 and 1", usage, liveMetas(t, w, "a.db"))
+			}
+		})
+	}
+}
+
 // TestWritesSQLite pins the overlap test against the VFS's key layout.
 func TestWritesSQLite(t *testing.T) {
 	meta := extMetaKey(t, "app.db")
