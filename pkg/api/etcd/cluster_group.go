@@ -17,6 +17,7 @@
 package etcd
 
 import (
+	"bytes"
 	"context"
 	"sort"
 
@@ -25,6 +26,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -44,11 +46,22 @@ const ServerVersion = "3.5.13"
 const dbSizePage = 1000
 
 // allKeysStart and allKeysEnd bound the whole keyspace a client can address,
-// the interval an etcd all-keys range ("\x00", "\x00") reads.
+// the interval an etcd all-keys range ("\x00", "\x00") reads. The store has no
+// unbounded end (a nil end is a single-key read, and a namespaced view maps an
+// empty end to its prefix successor, which is nil for an empty prefix), so the
+// end is a key above every key a client can write: every client key is at most
+// protocol.MaxClientKeyLength bytes, and so sorts below MaxClientKeyLength+1
+// bytes of 0xff, including a key that starts with any run of 0xff bytes.
 var (
 	allKeysStart = []byte{0}
-	allKeysEnd   = []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	allKeysEnd   = bytes.Repeat([]byte{0xff}, protocol.MaxClientKeyLength+1)
 )
+
+// revisionProbeEnd bounds the one-key read [allKeysStart, revisionProbeEnd)
+// that Status takes the current revision from. It is a bounded range rather
+// than a nil-end point read because a namespaced view widens a nil end to its
+// whole prefix.
+var revisionProbeEnd = []byte{0, 0}
 
 // servingShard returns this host's view of the Raft group that serves the
 // listener's database. It refuses, with Unavailable, a listener that names no
@@ -93,29 +106,33 @@ func groupMembers(si *quicraft.ShardInfo) []*pb.Member {
 	return members
 }
 
-// databaseSize returns the bytes of the database's live keys and values and
-// the revision it read them at. It walks the keyspace in pages pinned to the
-// first page's revision, so the total is one consistent snapshot.
-func databaseSize(ctx context.Context, mvcc service.MVCCKVServicer) (int64, int64, error) {
+// currentRevision returns the database's current revision from a one-key
+// read, without walking the keyspace.
+func currentRevision(ctx context.Context, mvcc service.MVCCKVServicer) (int64, error) {
+	_, _, rev, err := mvcc.Range(ctx, allKeysStart, revisionProbeEnd, service.WithLimit(1))
+	return rev, err
+}
+
+// databaseSize returns the bytes of the database's live keys and values at
+// revision rev. It walks the keyspace in pages, each pinned to rev, so the
+// total is one consistent snapshot.
+func databaseSize(ctx context.Context, mvcc service.MVCCKVServicer, rev int64) (int64, error) {
 	start := allKeysStart
-	var size, rev int64
+	var size int64
 	for {
 		opts := []service.RangeOption{service.WithLimit(dbSizePage)}
 		if rev > 0 {
 			opts = append(opts, service.WithRevision(rev))
 		}
-		kvs, _, readRev, err := mvcc.Range(ctx, start, allKeysEnd, opts...)
+		kvs, _, _, err := mvcc.Range(ctx, start, allKeysEnd, opts...)
 		if err != nil {
-			return 0, 0, err
-		}
-		if rev == 0 {
-			rev = readRev
+			return 0, err
 		}
 		for _, kv := range kvs {
 			size += int64(len(kv.Key) + len(kv.Value))
 		}
 		if len(kvs) < dbSizePage {
-			return size, rev, nil
+			return size, nil
 		}
 		last := kvs[len(kvs)-1].Key
 		start = append(append(make([]byte, 0, len(last)+1), last...), 0)

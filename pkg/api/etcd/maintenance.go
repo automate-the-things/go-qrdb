@@ -18,6 +18,7 @@ package etcd
 
 import (
 	"context"
+	"sync"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
@@ -36,6 +37,41 @@ type maintenanceServer struct {
 	// shardID is the Raft group that serves the listener's database; Status
 	// reports that group, never the node as a whole.
 	shardID uint64
+
+	// sizeMu guards the database size Status last walked the keyspace for and
+	// the revision it walked at. A Status at an unchanged revision answers
+	// from them without walking again.
+	sizeMu  sync.Mutex
+	sizeRev int64
+	size    int64
+}
+
+// databaseSize returns the database's size at its current revision and that
+// revision. It reads the revision with a one-key read and walks the keyspace,
+// pinned to that revision, only when the revision differs from the one the
+// cached size was walked at.
+func (s *maintenanceServer) databaseSize(ctx context.Context) (int64, int64, error) {
+	rev, err := currentRevision(ctx, s.mvccSvc)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.sizeMu.Lock()
+	if s.sizeRev != 0 && s.sizeRev == rev {
+		size := s.size
+		s.sizeMu.Unlock()
+		return size, rev, nil
+	}
+	s.sizeMu.Unlock()
+	size, err := databaseSize(ctx, s.mvccSvc, rev)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.sizeMu.Lock()
+	if rev >= s.sizeRev {
+		s.sizeRev, s.size = rev, size
+	}
+	s.sizeMu.Unlock()
+	return size, rev, nil
 }
 
 // Status returns the status of the server including the current MVCC
@@ -55,7 +91,7 @@ func (s *maintenanceServer) Status(ctx context.Context, _ *pb.StatusRequest) (*p
 	if s.mvccSvc == nil {
 		return nil, status.Error(codes.Unavailable, "mvcc service not configured")
 	}
-	size, rev, err := databaseSize(ctx, s.mvccSvc)
+	size, rev, err := s.databaseSize(ctx)
 	if err != nil {
 		return nil, revisionStatus("status", err)
 	}
