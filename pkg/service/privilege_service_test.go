@@ -614,3 +614,36 @@ func TestPrivilegeService_MutatePropagatesRevisionReadErrors(t *testing.T) {
 	require.ErrorAs(t, err, &metadata)
 	assert.ErrorIs(t, err, sentinel)
 }
+
+func TestPrivilegeService_PinnedMutationStopsWhenGenerationMoved(t *testing.T) {
+	svc, _ := newTestPrivilegeService()
+	ctx := context.Background()
+
+	// The caller authorized its grant on an unarmed catalog (generation 0);
+	// another grant arms it first.
+	unarmed := uint64(0)
+	grantSelect(t, svc, "shop", "bob@%", "orders")
+
+	err := svc.Grant(ctx, &GrantPrivilegesRequest{
+		Database:     "shop",
+		Grantee:      "alice@%",
+		Grants:       []PrivilegeGrant{{Privileges: PrivilegeGrantOption}},
+		AtGeneration: &unarmed,
+	})
+	var moved *PrivilegeGenerationMovedError
+	require.ErrorAs(t, err, &moved)
+	assert.Equal(t, uint64(0), moved.Authorized)
+	assert.Equal(t, uint64(1), moved.Current)
+	set, err := svc.Privileges(ctx, "shop", "alice@%")
+	require.NoError(t, err)
+	assert.True(t, set.IsEmpty(), "a mutation pinned to a moved generation writes nothing")
+
+	// Pinned to the current generation, the same revoke-or-grant commits.
+	current := uint64(1)
+	require.NoError(t, svc.Revoke(ctx, &RevokePrivilegesRequest{
+		Database:     "shop",
+		Grantee:      "bob@%",
+		Revokes:      []PrivilegeGrant{{Table: "orders", Privileges: PrivilegeSelect}},
+		AtGeneration: &current,
+	}))
+}

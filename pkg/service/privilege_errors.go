@@ -104,3 +104,20 @@ func (e *PrivilegeConflictError) Error() string {
 
 // Unwrap returns the underlying conflict error.
 func (e *PrivilegeConflictError) Unwrap() error { return e.Err }
+
+// PrivilegeGenerationMovedError is returned by a mutation pinned with
+// AtGeneration when the database's catalog generation is no longer the one
+// the caller authorized the mutation at. Nothing was written: the caller
+// re-checks its authority against the current catalog and tries again.
+type PrivilegeGenerationMovedError struct {
+	Database   string
+	Authorized uint64
+	Current    uint64
+}
+
+// Error returns a human-readable description.
+func (e *PrivilegeGenerationMovedError) Error() string {
+	return "service: privilege catalog of " + e.Database + " moved from generation " +
+		strconv.FormatUint(e.Authorized, 10) + " to " + strconv.FormatUint(e.Current, 10) +
+		" after the mutation was authorized"
+}

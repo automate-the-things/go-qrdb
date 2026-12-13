@@ -115,7 +115,7 @@ func (s *PrivilegeService) Grant(ctx context.Context, req *GrantPrivilegesReques
 	if err := validatePrivilegeGrants(req.Database, req.Grantee, req.Grants); err != nil {
 		return err
 	}
-	return s.mutate(ctx, req.Database, req.Grantee, func(set *PrivilegeSet) {
+	return s.mutate(ctx, req.Database, req.Grantee, req.AtGeneration, func(set *PrivilegeSet) {
 		for _, g := range req.Grants {
 			set.grant(g)
 		}
@@ -131,7 +131,7 @@ func (s *PrivilegeService) Revoke(ctx context.Context, req *RevokePrivilegesRequ
 	if err := validatePrivilegeGrants(req.Database, req.Grantee, req.Revokes); err != nil {
 		return err
 	}
-	return s.mutate(ctx, req.Database, req.Grantee, func(set *PrivilegeSet) {
+	return s.mutate(ctx, req.Database, req.Grantee, req.AtGeneration, func(set *PrivilegeSet) {
 		for _, g := range req.Revokes {
 			set.revoke(g)
 		}
@@ -242,7 +242,13 @@ func (s *PrivilegeService) Resolve(ctx context.Context, req *ResolvePrivilegesRe
 // a retry after a lost race composes with the winner's change rather than
 // overwriting it. Retries use the same bounded jittered backoff the table
 // catalog uses, and only for a genuine server-observed conflict.
-func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string, apply func(*PrivilegeSet)) error {
+//
+// at, when set, is the generation the caller authorized the mutation at.
+// Every attempt checks it against the generation it read, and the
+// compare-and-swap pins that generation's revision, so a retry after another
+// mutation moved the catalog stops with *PrivilegeGenerationMovedError
+// instead of committing on an authorization the catalog no longer supports.
+func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string, at *uint64, apply func(*PrivilegeSet)) error {
 	latchKey := privilegeLatchKey(database)
 	recordKey := privilegeGranteeKey(database, grantee)
 	epochKey := privilegeEpochKey(database, grantee)
@@ -251,6 +257,9 @@ func (s *PrivilegeService) mutate(ctx context.Context, database, grantee string,
 		generation, latchRev, err := s.readCounterRevision(ctx, latchKey)
 		if err != nil {
 			return err
+		}
+		if at != nil && generation != *at {
+			return &PrivilegeGenerationMovedError{Database: database, Authorized: *at, Current: generation}
 		}
 		epoch, epochRev, err := s.readCounterRevision(ctx, epochKey)
 		if err != nil {

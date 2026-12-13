@@ -420,3 +420,90 @@ func TestSnapshot_NilAndUnlatchedPermitEverything(t *testing.T) {
 		assert.True(t, snap.permitsDatabase(service.PrivilegeAll))
 	}
 }
+
+// racingPrivileges commits a competing change the first time Grant is called,
+// which lands between the node's authorization and its own commit.
+type racingPrivileges struct {
+	service.PrivilegeServicer
+	race  func()
+	raced bool
+}
+
+func (r *racingPrivileges) Grant(ctx context.Context, req *service.GrantPrivilegesRequest) error {
+	if !r.raced {
+		r.raced = true
+		r.race()
+	}
+	return r.PrivilegeServicer.Grant(ctx, req)
+}
+
+// racingRegistry serves racingPrivileges for every database.
+type racingRegistry struct {
+	service.Registry
+	svc *racingPrivileges
+}
+
+func (r *racingRegistry) PrivilegeService(string, string) (service.PrivilegeServicer, error) {
+	return r.svc, nil
+}
+
+func TestMutationNode_ReauthorizesWhenTheCatalogMovesUnderIt(t *testing.T) {
+	h := sqltest.NewHarness()
+	bg := context.Background()
+	inner, err := h.Registry.PrivilegeService(testTenant, testDatabase)
+	require.NoError(t, err)
+	// alice is authorized on shop while it is unarmed; before her grant
+	// commits, a first grant to bob arms it, leaving alice nothing.
+	racing := &racingPrivileges{PrivilegeServicer: inner, race: func() {
+		require.NoError(t, inner.Grant(bg, &service.GrantPrivilegesRequest{
+			Database: testDatabase,
+			Grantee:  "bob@%",
+			Grants:   []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+		}))
+	}}
+	node := &mutationNode{
+		registry: &racingRegistry{Registry: h.Registry, svc: racing},
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"alice@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+		},
+	}
+	_, err = node.RowIter(nodeContext(testTenant, testSubject, testDatabase), nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Access denied for user",
+		"the grant is authorized again against the catalog that won the race")
+	set, err := inner.Privileges(bg, testDatabase, "alice@%")
+	require.NoError(t, err)
+	assert.True(t, set.IsEmpty(), "the losing first grant commits nothing")
+}
+
+func TestMutationNode_GateRefusesEvenTheFirstGrant(t *testing.T) {
+	h := sqltest.NewHarness()
+	errGate := errors.New("gate: databases:update required")
+	var gated int
+	ctx := nodeContext(testTenant, testSubject, testDatabase)
+	ctx = ctx.WithContext(WithMutationGate(ctx.Context, func(context.Context) error {
+		gated++
+		return errGate
+	}))
+	node := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"alice@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+		},
+	}
+	_, err := node.RowIter(ctx, nil)
+	require.ErrorIs(t, err, errGate)
+	assert.Equal(t, 1, gated)
+	res, err := h.PrivSvc.Resolve(context.Background(), &service.ResolvePrivilegesRequest{Database: testDatabase, Grantee: "alice@%"})
+	require.NoError(t, err)
+	assert.False(t, res.Latched, "a refused first grant does not arm the catalog")
+
+	// Without a gate the same first grant is the catalog's bootstrap.
+	require.Len(t, rows(t, nodeContext(testTenant, testSubject, testDatabase), node), 1)
+}
