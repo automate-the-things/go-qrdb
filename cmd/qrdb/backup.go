@@ -357,7 +357,10 @@ func newBackupExportTenantCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "export-tenant",
 		Short: "Export one tenant's databases to a signed, encrypted bundle file",
-		Args:  cobra.NoArgs,
+		Long: "Export one tenant's databases to a signed, encrypted bundle file.\n\n" +
+			"A bundle larger than 1 MiB is read from the server in 1 MiB chunks, so no\n" +
+			"single message nears a transport's message cap. A bundle may be up to 1 GiB.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			tc, err := tenantTransferClient(client)
 			if err != nil {
@@ -411,7 +414,11 @@ func newBackupImportTenantCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import-tenant",
 		Short: "Import a tenant from a signed bundle file onto an isolation rung",
-		Args:  cobra.NoArgs,
+		Long: "Import a tenant from a signed bundle file onto an isolation rung.\n\n" +
+			"A bundle larger than 1 MiB is sent to the server in 1 MiB chunks. The server\n" +
+			"verifies the whole bundle before it creates the tenant; a refused or abandoned\n" +
+			"transfer leaves nothing behind. A bundle may be up to 1 GiB.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rung, err := parseIsolationRung(isolation)
 			if err != nil {
