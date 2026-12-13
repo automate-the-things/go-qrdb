@@ -1970,7 +1970,7 @@ func TestTenantShardReconciler_ObserverReadyPromotedToActiveByLeader(t *testing.
 func TestTenantShardReconciler_JoinAttestationGateRefusesPromotion(t *testing.T) {
 	factory := newFakeShardLifecycle()
 	p := &placement.Placement{
-		TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
+		TenantID: "acme", DatabaseID: "orders", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 			{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
@@ -2031,7 +2031,7 @@ func TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion(t *te
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &placement.Placement{
-				TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
+				TenantID: "acme", DatabaseID: "orders", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
 				Replicas: []placement.Replica{
 					{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 					{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
@@ -2084,7 +2084,7 @@ func TestTenantShardReconciler_JoinAttestationGateRecordsAttestedPromotion(t *te
 // attestation, and the replica stays ObserverReady.
 func TestTenantShardReconciler_JoinAttestationGateMembershipReadError(t *testing.T) {
 	p := &placement.Placement{
-		TenantID: "acme", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
+		TenantID: "acme", DatabaseID: "orders", Database: "orders", ShardID: 1001, RF: 2, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{
 			{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 			{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1", State: placement.ReplicaStateObserverReady},
@@ -2145,7 +2145,7 @@ func (f *recordingShardLifecycle) HasReplicaRecord(shardID, replicaID uint64) bo
 func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(t *testing.T) {
 	founding := func() *placement.Placement {
 		return &placement.Placement{
-			TenantID: "acme", Database: "orders", ShardID: 1001, RF: 3, LeaderReplicaID: 1,
+			TenantID: "acme", DatabaseID: "orders", Database: "orders", ShardID: 1001, RF: 3, LeaderReplicaID: 1,
 			Replicas: []placement.Replica{
 				{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"},
 				{ReplicaID: 2, NodeID: "remote:1", RaftAddr: "remote:1"},
@@ -2154,7 +2154,7 @@ func TestTenantShardReconciler_JoinAttestationGateHoldsPendingFoundingPlacement(
 		}
 	}
 	single := &placement.Placement{
-		TenantID: "acme", Database: "orders", ShardID: 1001, RF: 1, LeaderReplicaID: 1,
+		TenantID: "acme", DatabaseID: "orders", Database: "orders", ShardID: 1001, RF: 1, LeaderReplicaID: 1,
 		Replicas: []placement.Replica{{ReplicaID: 1, NodeID: "local:1", RaftAddr: "local:1"}},
 	}
 	key := raftShardKey{tenantID: "acme", database: "orders"}
