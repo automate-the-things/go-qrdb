@@ -2688,7 +2688,11 @@ func (h txnKeyHeap) Less(i, j int) bool { return h[i] > h[j] }
 func (h txnKeyHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 
 // Push implements heap.Interface.
-func (h *txnKeyHeap) Push(x any) { *h = append(*h, x.(string)) }
+func (h *txnKeyHeap) Push(x any) {
+	if k, ok := x.(string); ok {
+		*h = append(*h, k)
+	}
+}
 
 // Pop implements heap.Interface.
 func (h *txnKeyHeap) Pop() any {

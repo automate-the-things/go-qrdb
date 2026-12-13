@@ -596,11 +596,12 @@ func TestTxn_DeleteRangeIsOneExtendedTransaction(t *testing.T) {
 	if d := absent.Responses[0].GetResponseDeleteRange(); d == nil || d.Deleted != 0 {
 		t.Fatalf("delete of an absent key = %+v, want Deleted 0", d)
 	}
-	// A single-key delete is the key itself with prev_kv, in the extended
-	// format: counted, and priced by the quota wrapper's get of its key.
+	// A single-key delete is the key itself in the extended format, which
+	// answers its count; with no prev_kv asked it carries none, so the
+	// previous value is neither read nor charged to the reply.
 	if txn := rec.lastTxn(t); txn.Flags&protocol.CmdFlagTxnExtended == 0 || len(txn.SuccessOps) != 1 ||
-		string(txn.SuccessOps[0].Key) != "b/1" || len(txn.SuccessOps[0].RangeEnd) != 0 || txn.SuccessOps[0].Flags&protocol.OpFlagPrevKV == 0 {
-		t.Fatalf("single-key delete proposed %+v (flags %#x), want an extended delete of b/1 alone with prev_kv", txn.SuccessOps, txn.Flags)
+		string(txn.SuccessOps[0].Key) != "b/1" || len(txn.SuccessOps[0].RangeEnd) != 0 || txn.SuccessOps[0].Flags&protocol.OpFlagPrevKV != 0 {
+		t.Fatalf("single-key delete proposed %+v (flags %#x), want an extended delete of b/1 alone without prev_kv", txn.SuccessOps, txn.Flags)
 	}
 	if after := s.get(t, "a").Header.Revision; absent.Header.Revision != before || after != before {
 		t.Fatalf("delete of an absent key wrote revision %d (store %d -> %d), want no write", absent.Header.Revision, before, after)
