@@ -187,6 +187,56 @@ func TestKeyWrap_WrapFailure(t *testing.T) {
 	require.ErrorIs(t, err, errWrapFailed)
 }
 
+// readOnlyStore refuses every write and counts the attempts.
+type readOnlyStore struct {
+	Store
+	writes int
+}
+
+var errReadOnly = errors.New("store is read-only")
+
+func (r *readOnlyStore) Put(context.Context, string, []byte) error {
+	r.writes++
+	return errReadOnly
+}
+
+func (r *readOnlyStore) PutIfAbsent(context.Context, string, []byte) (bool, error) {
+	r.writes++
+	return false, errReadOnly
+}
+
+func (r *readOnlyStore) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	r.writes++
+	return false, errReadOnly
+}
+
+func (r *readOnlyStore) Delete(context.Context, string) error {
+	r.writes++
+	return errReadOnly
+}
+
+// A cold read of an existing sealed value loads the key-wrap key and the
+// data key with Get alone: it reads under a store that refuses writes and
+// attempts none.
+func TestKeyWrap_ColdReadWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	mem := seal.NewMemoryBackend()
+	svc, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, mem, testLogger())
+	require.NoError(t, err)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("sealed-secret")))
+
+	ro := &readOnlyStore{Store: mem}
+	got, err := sealedView(ro).Get(ctx, credentialPrefix+"db")
+	require.NoError(t, err)
+	assert.Equal(t, "sealed-secret", string(got))
+	assert.Zero(t, ro.writes, "a read attempts no write")
+
+	empty := &readOnlyStore{Store: seal.NewMemoryBackend()}
+	_, err = sealedView(empty).Get(ctx, credentialPrefix+"db")
+	require.ErrorIs(t, err, seal.ErrSecretNotFound)
+	assert.Zero(t, empty.writes, "a miss creates no key-wrap key")
+}
+
 var errWrapFailed = errors.New("hsm offline")
 
 type failingWrapper struct{}
