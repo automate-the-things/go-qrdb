@@ -202,7 +202,6 @@ func nodeAddCtx() context.Context {
 	return tenant.WithTenantID(context.Background(), "nodeadd-tenant")
 }
 
-
 // TestInviteReplicas_RefusedWithJoinAttestationGate: with a join-attestation
 // gate set, the leader adds none of a multi-replica create's followers to
 // the group (an invite carries no attestation) and logs each refusal; the

@@ -369,7 +369,6 @@ func TestJoinAttestation_LeadershipChangeForcesFreshNonce(t *testing.T) {
 	}
 }
 
-
 // TestJoinAttestation_NonceBoundToLeadership proves a nonce issued under one
 // leader and term is refused once either has changed, before the verifier runs.
 func TestJoinAttestation_NonceBoundToLeadership(t *testing.T) {
