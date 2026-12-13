@@ -719,7 +719,6 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 	}
 }
 
-
 // leaderTransferTimedOut reports whether a transfer-leadership run answered
 // the typed transfer timeout (service.LeaderTransferTimeoutError, which the
 // CLI prints on every transport).

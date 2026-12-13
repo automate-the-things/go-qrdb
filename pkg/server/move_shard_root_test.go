@@ -126,7 +126,6 @@ func TestMoveStoreCloser_ReopenFollowsRootMove(t *testing.T) {
 			if kept {
 				t.Fatal("the move's roots outlive the finished reopen")
 			}
-
 		})
 	}
 }
