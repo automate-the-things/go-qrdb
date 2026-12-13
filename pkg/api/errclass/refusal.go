@@ -54,6 +54,7 @@ var refusals = []refusalEncoder{
 	vectorRefusal,
 	featureNotActiveRefusal,
 	invalidIsolationPolicyRefusal,
+	isolationPolicyChangeRefusal,
 }
 
 // vectorRefusal names a missing vector namespace and a dimension that differs
@@ -247,6 +248,19 @@ func invalidIsolationPolicyRefusal(err error) (string, map[string]string, bool) 
 	}
 	if e, ok := errors.AsType[*tenant.InvalidIsolationPolicyError](err); ok {
 		return transport.ReasonInvalidIsolationPolicy, transport.InvalidIsolationPolicyMetadata(e), true
+	}
+	return "", nil, false
+}
+
+
+// isolationPolicyChangeRefusal carries a *tenant.IsolationPolicyChangeError
+// to the client typed, with the policy it was refused from and to.
+func isolationPolicyChangeRefusal(err error) (string, map[string]string, bool) {
+	if Classify(err) != FailedPrecondition {
+		return "", nil, false
+	}
+	if e, ok := errors.AsType[*tenant.IsolationPolicyChangeError](err); ok {
+		return transport.ReasonIsolationPolicyChange, transport.IsolationPolicyChangeMetadata(e), true
 	}
 	return "", nil, false
 }
