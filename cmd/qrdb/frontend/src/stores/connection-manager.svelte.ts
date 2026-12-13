@@ -587,6 +587,20 @@ export function hasAdminViews(profileId: string): boolean {
 }
 
 /**
+ * Whether a settled probe proved the caller this view's read route, for a
+ * caller that administers nothing (see {@link hasAdminViews}). Tenant keys is
+ * the one such view: a role holding only dek:status (and dek:rotate) runs
+ * its own tenant's keyring without being an administrator, so the rail keeps
+ * that page for it outside the admin section. A pending probe, a refusal, an
+ * absent service or a failed read proves nothing.
+ */
+export function selfServiceViewGranted(profileId: string, view: 'tenant-keys'): boolean {
+    const refused = connManagerStore.refusedAdminViews[profileId] ?? [];
+    if (refused.includes(VIEW_PROBES_PENDING)) return false;
+    return !viewNotGranted(refused, view);
+}
+
+/**
  * A refusal (403), from a TransportError or from an SDK module that
  * reports the status in its error message ("... failed: 403 ...").
  */
