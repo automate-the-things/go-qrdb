@@ -12,6 +12,7 @@ import (
 	"github.com/cockroachdb/pebble/v2/vfs"
 	sm "github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal/quiesce"
 	pebbleStorage "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
@@ -81,5 +82,50 @@ func TestPebbleStateMachine_SealedBarrierGatesIndexDirectly(t *testing.T) {
 	all, err := idx.GetAll()
 	if err != nil || len(all) != 1 || string(all[0]) != "member/1" {
 		t.Errorf("index after the refused writes = %q, %v; want only member/1", all, err)
+	}
+}
+
+// TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission
+// checks an index create whose Update was admitted before the barrier sealed
+// refuses at its own seal admission, before it closes, clears or backfills
+// anything: a fresh index is not installed, and a re-create of an existing
+// index at another value type leaves the existing index open and intact.
+// Update itself refuses a barrier sealed before admission, so the seal lands
+// after it (#1821).
+func TestPebbleStateMachine_IndexCreateRefusesBarrierSealedAfterAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts protocol.IndexCreateOptions
+	}{
+		{"fresh", protocol.IndexCreateOptions{}},
+		{"by_team", protocol.IndexCreateOptions{Numeric: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fs := openIndexedSealable(t)
+			existing := s.indexes["by_team"]
+			create, err := protocol.EncodeIndexCreateOpts(tc.name, "team", tc.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updateAdmittedHook = func() { fs.sealed.Store(true) }
+			defer func() { updateAdmittedHook = nil }()
+			err = s.Update(context.Background(), []sm.Entry{{Index: 2, Cmd: create}}, make([]sm.Result, 1))
+			wantSealedErr(t, "Update index create admitted before the seal", err)
+
+			updateAdmittedHook = nil
+			fs.sealed.Store(false)
+			if tc.name == "fresh" {
+				if _, ok := s.indexes[tc.name]; ok {
+					t.Errorf("refused create installed index %q", tc.name)
+				}
+				return
+			}
+			if s.indexes["by_team"] != existing || s.indexValueTypes["by_team"] == index.IndexValueTypeNumeric {
+				t.Errorf("refused re-create replaced index by_team")
+			}
+			if keys, err := existing.Get([]byte("red")); err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+				t.Errorf("existing index after the refused re-create: Get = %q, %v; want member/1", keys, err)
+			}
+		})
 	}
 }
