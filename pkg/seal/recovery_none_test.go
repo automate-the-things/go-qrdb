@@ -52,7 +52,6 @@ func TestGenerateRecoveryKeys_NoEncryptionBarrierRecovers(t *testing.T) {
 	}
 }
 
-
 // TestAdoptMigratedRootKey_DeletesRecoveryKeys pins what an encryption
 // migration does to recovery keys generated while the barrier was
 // unencrypted: they wrap a key the migrated barrier never holds, so the
