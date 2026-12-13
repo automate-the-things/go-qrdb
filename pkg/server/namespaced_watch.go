@@ -240,6 +240,10 @@ func (w *namespacedWatcher) Err() error { return w.inner.Err() }
 // RequestProgress forwards a progress request to the underlying watcher.
 func (w *namespacedWatcher) RequestProgress() { watch.RequestProgress(w.inner) }
 
+// AnswersProgress reports whether the watcher it wraps answers a progress
+// request.
+func (w *namespacedWatcher) AnswersProgress() bool { return watch.AnswersProgress(w.inner) }
+
 // CreatedRevision forwards to the watcher it wraps; 0 when that one cannot say.
 func (w *namespacedWatcher) CreatedRevision() int64 {
 	rev, _ := watch.CreatedRevision(w.inner)

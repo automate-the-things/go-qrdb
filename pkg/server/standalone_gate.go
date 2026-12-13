@@ -15,8 +15,6 @@
 package server
 
 import (
-	"time"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -63,12 +61,4 @@ func notImplemented(svc, hint string) error {
 // families standalone was brought to parity on.
 func WithStandaloneMode() ServerOption {
 	return func(o *serverOptions) { o.standaloneMode = true }
-}
-
-// WithEtcdWatchProgressNotifyInterval sets how often a database's etcd
-// listener sends a watch created with progress_notify its unsolicited
-// progress notification (etcd's --experimental-watch-progress-notify-interval).
-// Zero or less keeps etcd's default of ten minutes.
-func WithEtcdWatchProgressNotifyInterval(d time.Duration) ServerOption {
-	return func(o *serverOptions) { o.etcdWatchProgressNotifyInterval = d }
 }

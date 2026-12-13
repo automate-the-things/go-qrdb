@@ -33,21 +33,13 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
 // failingRevisionMVCC fails every read of the database's current revision.
 func failingRevisionMVCC(err error) *mockMVCCKVServicer {
 	return &mockMVCCKVServicer{currentRevisionFn: func(context.Context) (int64, error) { return 0, err }}
-}
-
-// TestWithProgressNotifyInterval proves the option reaches the server's
-// options, which hand it to every watch stream.
-func TestWithProgressNotifyInterval(t *testing.T) {
-	s := NewServer("db", ":0", WithProgressNotifyInterval(3*time.Second))
-	if got := s.opts.progressNotifyInterval; got != 3*time.Second {
-		t.Fatalf("progressNotifyInterval = %v, want 3s", got)
-	}
 }
 
 // closeFailListener is a listener whose Close fails with a reason other
@@ -72,16 +64,15 @@ func TestStopLogsListenerCloseFailure(t *testing.T) {
 	}
 }
 
-// TestWatch_ReusedWatchIDEndsTheOldWatch proves a create that reuses a live
-// watch's ID ends the old watch.
-func TestWatch_ReusedWatchIDEndsTheOldWatch(t *testing.T) {
-	first, second := newMockWatcher(1, 0), newMockWatcher(2, 0)
+// TestWatch_DuplicateWatchIDIsRefused proves a create that names a live
+// watch's ID is refused as etcd refuses it, before a watch is opened, and the
+// live watch keeps its subscription.
+func TestWatch_DuplicateWatchIDIsRefused(t *testing.T) {
+	first := newMockWatcher(1, 1)
 	var opened atomic.Int32
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
-		if opened.Add(1) == 1 {
-			return first, nil
-		}
-		return second, nil
+		opened.Add(1)
+		return first, nil
 	}
 	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(5), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
@@ -91,18 +82,119 @@ func TestWatch_ReusedWatchIDEndsTheOldWatch(t *testing.T) {
 	stream.recvCh <- createReq("/a", 4, false)
 	stream.recvCh <- createReq("/b", 4, false)
 	waitFor(t, "both creates answered", func() bool { return len(stream.getSent()) >= 2 })
-	first.mu.Lock()
-	firstClosed := first.closed
-	first.mu.Unlock()
-	second.mu.Lock()
-	secondClosed := second.closed
-	second.mu.Unlock()
-	if !firstClosed || secondClosed {
-		t.Fatalf("first closed = %v, second closed = %v; want only the replaced watch closed", firstClosed, secondClosed)
+	refused := stream.getSent()[1]
+	if !refused.Created || !refused.Canceled || refused.WatchId != invalidWatchID || refused.CancelReason != errDuplicateWatchID {
+		t.Fatalf("second create = %+v, want a failed create with %q", refused, errDuplicateWatchID)
+	}
+	if n := opened.Load(); n != 1 {
+		t.Fatalf("watches opened = %d, want 1: a refused create opens none", n)
+	}
+
+	first.events <- watch.WatchResponse{Revision: 6, Events: []*watch.Event{{Type: watch.EventPut, Kv: &kv.KeyValue{Key: []byte("/a"), ModRevision: 6}}}}
+	waitFor(t, "the live watch's event", func() bool { return len(stream.getSent()) >= 3 })
+	if resp := stream.getSent()[2]; resp.WatchId != 4 || len(resp.Events) != 1 || resp.Canceled {
+		t.Fatalf("event response = %+v, want watch 4's event", resp)
 	}
 	close(stream.recvCh)
 	if err := <-done; !errors.Is(err, io.EOF) {
 		t.Fatalf("Watch err = %v, want io.EOF", err)
+	}
+}
+
+// TestWatch_AutomaticIDSkipsExplicitIDs proves an automatic watch ID is one
+// no live watch of the stream holds, though explicit IDs do not advance the
+// counter, so a create without an ID never ends a watch that named one.
+func TestWatch_AutomaticIDSkipsExplicitIDs(t *testing.T) {
+	ws := []*mockWatcher{newMockWatcher(1, 0), newMockWatcher(2, 0), newMockWatcher(3, 0)}
+	var opened atomic.Int32
+	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
+		return ws[opened.Add(1)-1], nil
+	}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(5), clusterID: 1, memberID: 2}
+	stream := newMockWatchStream(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Watch(stream) }()
+
+	stream.recvCh <- createReq("/a", 1, false)
+	stream.recvCh <- createReq("/b", 0, false)
+	stream.recvCh <- createReq("/c", 0, false)
+	waitFor(t, "three creates answered", func() bool { return len(stream.getSent()) >= 3 })
+	for i, want := range []int64{1, 2, 3} {
+		if resp := stream.getSent()[i]; !resp.Created || resp.Canceled || resp.WatchId != want {
+			t.Fatalf("create %d = %+v, want watch %d created", i, resp, want)
+		}
+	}
+	for i, w := range ws {
+		w.mu.Lock()
+		closed := w.closed
+		w.mu.Unlock()
+		if closed {
+			t.Fatalf("watch %d closed by a later create", i+1)
+		}
+	}
+	close(stream.recvCh)
+	if err := <-done; !errors.Is(err, io.EOF) {
+		t.Fatalf("Watch err = %v, want io.EOF", err)
+	}
+}
+
+// TestWatch_EndedWatchFreesItsID proves a watch the server cancels frees its
+// ID before the client reads the Canceled response, so the client can watch
+// again under the same ID.
+func TestWatch_EndedWatchFreesItsID(t *testing.T) {
+	ws := []*mockWatcher{newMockWatcher(1, 0), newMockWatcher(2, 0)}
+	var opened atomic.Int32
+	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
+		return ws[opened.Add(1)-1], nil
+	}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(5), clusterID: 1, memberID: 2}
+	stream := newMockWatchStream(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Watch(stream) }()
+
+	stream.recvCh <- createReq("/a", 4, false)
+	waitFor(t, "created", func() bool { return len(stream.getSent()) >= 1 })
+	ws[0].end(errors.New("overflow"))
+	waitFor(t, "cancelled", func() bool { return len(stream.getSent()) >= 2 })
+	stream.recvCh <- createReq("/a", 4, false)
+	waitFor(t, "created again", func() bool { return len(stream.getSent()) >= 3 })
+	if resp := stream.getSent()[2]; !resp.Created || resp.Canceled || resp.WatchId != 4 {
+		t.Fatalf("second create = %+v, want watch 4 created", resp)
+	}
+	close(stream.recvCh)
+	if err := <-done; !errors.Is(err, io.EOF) {
+		t.Fatalf("Watch err = %v, want io.EOF", err)
+	}
+}
+
+// silentStreamWatcher is a watch that cannot answer a progress request: the
+// listener sees only the watch.Watcher methods of the mock it hides.
+type silentStreamWatcher struct{ watch.Watcher }
+
+// TestWatch_RefusesWatchThatCannotAnswerProgress proves a create whose watch
+// cannot answer a progress request is refused with a failed create, and the
+// watch is closed, instead of leaving a later ProgressRequest unanswered.
+func TestWatch_RefusesWatchThatCannotAnswerProgress(t *testing.T) {
+	inner := newMockWatcher(1, 0)
+	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
+		return silentStreamWatcher{inner}, nil
+	}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(5), clusterID: 1, memberID: 2}
+	stream := newMockWatchStream(context.Background())
+	stream.recvCh <- createReq("/a", 4, false)
+	close(stream.recvCh)
+	if err := srv.Watch(stream); !errors.Is(err, io.EOF) {
+		t.Fatalf("Watch err = %v, want io.EOF", err)
+	}
+	sent := stream.getSent()
+	if len(sent) != 1 || !sent[0].Created || !sent[0].Canceled || sent[0].CancelReason != errNoProgress {
+		t.Fatalf("sent %+v, want one failed create with %q", sent, errNoProgress)
+	}
+	inner.mu.Lock()
+	closed := inner.closed
+	inner.mu.Unlock()
+	if !closed {
+		t.Fatal("refused watch left open")
 	}
 }
 
@@ -158,13 +250,14 @@ func TestWatch_RevisionReadFailsEndsStream(t *testing.T) {
 	}
 }
 
-// TestWatch_EndedWatchFallsBackToItsLastRevision proves a watch that ends
-// with an error while the revision cannot be read is cancelled at the last
-// revision it reported, never 0.
-func TestWatch_EndedWatchFallsBackToItsLastRevision(t *testing.T) {
+// TestWatch_EndedWatchRevisionReadFailsEndsStream proves a watch that ends
+// with an error while the current revision cannot be read sends no Canceled
+// response with a guessed revision: the stream ends with the read error.
+func TestWatch_EndedWatchRevisionReadFailsEndsStream(t *testing.T) {
+	readErr := errors.New("read failed")
 	w := &createdAtWatcher{mockWatcher: newMockWatcher(1, 0), created: 7}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: failingRevisionMVCC(errors.New("read failed")), clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: failingRevisionMVCC(readErr), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()
@@ -172,14 +265,13 @@ func TestWatch_EndedWatchFallsBackToItsLastRevision(t *testing.T) {
 	stream.recvCh <- createReq("/k", 3, false)
 	waitFor(t, "created", func() bool { return len(stream.getSent()) >= 1 })
 	w.end(errors.New("overflow"))
-	waitFor(t, "cancelled", func() bool { return len(stream.getSent()) >= 2 })
-	close(stream.recvCh)
-	if err := <-done; !errors.Is(err, io.EOF) {
-		t.Fatalf("Watch err = %v, want io.EOF", err)
+	if err := <-done; !errors.Is(err, readErr) {
+		t.Fatalf("Watch err = %v, want %v", err, readErr)
 	}
-	resp := stream.getSent()[1]
-	if !resp.Canceled || resp.Header.Revision != 7 {
-		t.Fatalf("response = %+v, want a cancel at revision 7", resp)
+	for _, resp := range stream.getSent() {
+		if resp.Canceled {
+			t.Fatalf("sent %+v, want no Canceled response", resp)
+		}
 	}
 }
 

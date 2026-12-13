@@ -262,11 +262,6 @@ type startFlags struct {
 	// clusterenroll.DefaultJoinApprovalPollInterval.
 	bootstrapJoinApprovalPollInterval time.Duration
 
-	// etcdWatchProgressNotifyInterval is how often a database's etcd
-	// listener sends a progress_notify watch its progress notification;
-	// zero is etcd's default of ten minutes.
-	etcdWatchProgressNotifyInterval time.Duration
-
 	// clusterJoin* configure this node's MEMBER side of member-side CSR
 	// join: whether it signs CSRs for other nodes at all, and if so, the
 	// Noise_NK listener's bind address. The SPKI/Direct transport needs no
@@ -754,8 +749,6 @@ func newStartCmdWithFlags() (*cobra.Command, *startFlags) {
 	cmd.Flags().StringVar(&f.bootstrapJoinTokenEnv, "bootstrap-join-token-env", "", "Name of an environment variable holding the member-side join admission secret")
 	cmd.Flags().DurationVar(&f.bootstrapJoinApprovalPollInterval, "bootstrap-join-approval-poll-interval", 0,
 		"How often to re-present a tokenless CSR while it awaits operator approval (default: clusterenroll.DefaultJoinApprovalPollInterval)")
-	cmd.Flags().DurationVar(&f.etcdWatchProgressNotifyInterval, "etcd-watch-progress-notify-interval", 0,
-		"How often a database's etcd listener sends a watch created with progress_notify its progress notification (default: 10m, etcd's)")
 	cmd.Flags().BoolVar(&f.clusterJoinEnabled, "cluster-join-enabled", false, "Sign CSRs for joining nodes (Noise_NK listener + SPKI/Direct HTTPS route), as an admitted member")
 	cmd.Flags().StringVar(&f.clusterJoinListenHost, "cluster-join-listen-host", "", "Bind host for the Noise_NK join listener; defaults to --host")
 	cmd.Flags().IntVar(&f.clusterJoinListenPort, "cluster-join-listen-port", clusterenroll.DefaultJoinPort, "TCP port for the Noise_NK join listener")
@@ -3024,7 +3017,6 @@ func runStart(f *startFlags) (err error) {
 				// the node that sweeps it and to its store, through the
 				// same registry the transports resolve requests with.
 				server.WithReclaimSweeper(svcNode.ReclaimSweeper),
-				server.WithEtcdWatchProgressNotifyInterval(f.etcdWatchProgressNotifyInterval),
 			)
 			// The data-plane families -- transactions, MVCC, lease, lock and
 			// watch -- are served in BOTH modes, over the same engine, lessor

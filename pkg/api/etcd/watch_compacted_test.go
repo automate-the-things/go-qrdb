@@ -130,7 +130,7 @@ func TestForwardEvents_WatchEndedByCompactionSendsCompactRevision(t *testing.T) 
 	mw := newMockWatcher(1, 0)
 	mw.end(&watch.CompactedError{CompactRevision: 9})
 
-	srv.forwardEvents(stream, 4, mw, 0, func() {})
+	srv.forwardEvents(stream, 4, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 || sent[0].WatchId != 4 || sent[0].CompactRevision != 9 || !sent[0].Canceled {
@@ -146,7 +146,7 @@ func TestForwardEvents_WatchEndedForAReasonIsCanceledWithIt(t *testing.T) {
 	mw := newMockWatcher(1, 0)
 	mw.end(watch.ErrWatcherOverflow)
 
-	srv.forwardEvents(stream, 4, mw, 0, func() {})
+	srv.forwardEvents(stream, 4, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 || sent[0].WatchId != 4 || !sent[0].Canceled || sent[0].CompactRevision != 0 ||

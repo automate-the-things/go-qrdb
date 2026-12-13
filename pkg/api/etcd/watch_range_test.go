@@ -142,7 +142,7 @@ func TestForwardEvents_SkipsHubCreatedAndKeepsFragment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv.forwardEvents(stream, 1, mw, 0, func() {})
+	srv.forwardEvents(stream, 1, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 2 {

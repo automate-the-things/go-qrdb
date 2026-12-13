@@ -195,6 +195,23 @@ func RequestProgress(w Watcher) bool {
 	return ok
 }
 
+// ProgressAnswerer is a Watcher that says whether it answers a progress
+// request. A wrapping watcher is one: it is a ProgressRequester whatever it
+// wraps, and answers only when the watcher it wraps does.
+type ProgressAnswerer interface {
+	AnswersProgress() bool
+}
+
+// AnswersProgress reports whether w answers a progress request: what a
+// ProgressAnswerer says, else whether w is a ProgressRequester.
+func AnswersProgress(w Watcher) bool {
+	if a, ok := w.(ProgressAnswerer); ok {
+		return a.AnswersProgress()
+	}
+	_, ok := w.(ProgressRequester)
+	return ok
+}
+
 // CreatedRevisionReporter is a Watcher that knows the revision it was
 // created at: the hub's notified revision when it registered, so every change
 // at or below it reached the watchers before this one existed and every later

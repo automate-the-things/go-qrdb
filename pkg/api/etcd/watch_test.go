@@ -90,6 +90,11 @@ func (w *mockWatcher) Close() error {
 	}
 	return nil
 }
+
+// RequestProgress is a no-op: the mock answers progress requests, as every
+// watch the listener serves must, without queuing a response.
+func (w *mockWatcher) RequestProgress() {}
+
 func (w *mockWatcher) Err() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -292,8 +297,13 @@ func TestWatch_CreateWithStartRevision(t *testing.T) {
 
 	_ = srv.Watch(stream)
 
-	if len(gotOpts) != 1 {
-		t.Fatalf("expected 1 watch option, got %d", len(gotOpts))
+	// The start revision, and the cancel on recovery every etcd watch asks.
+	if len(gotOpts) != 2 {
+		t.Fatalf("expected 2 watch options, got %d", len(gotOpts))
+	}
+	got := watch.ApplyWatchOptions(gotOpts)
+	if got.StartRevision != 100 || !got.CancelOnRecovery {
+		t.Fatalf("options = %+v, want start revision 100 and cancel on recovery", got)
 	}
 }
 
@@ -570,7 +580,7 @@ func TestForwardEvents_PutEvent(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 7, mw, 0, func() {})
+	srv.forwardEvents(stream, 7, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -614,7 +624,7 @@ func TestForwardEvents_DeleteEvent(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 3, mw, 0, func() {})
+	srv.forwardEvents(stream, 3, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -652,7 +662,7 @@ func TestForwardEvents_WithPrevKv(t *testing.T) {
 		t.Errorf("mw.Close: %v", err)
 	}
 
-	srv.forwardEvents(stream, 1, mw, 0, func() {})
+	srv.forwardEvents(stream, 1, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -677,7 +687,7 @@ func TestForwardEvents_NilEvent(t *testing.T) {
 	}
 	_ = mw.Close()
 
-	srv.forwardEvents(stream, 1, mw, 0, func() {})
+	srv.forwardEvents(stream, 1, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 {
@@ -704,7 +714,7 @@ func TestForwardEvents_SendError(t *testing.T) {
 	// forwardEvents should exit on send error without blocking.
 	done := make(chan struct{})
 	go func() {
-		srv.forwardEvents(stream, 1, mw, 0, func() {})
+		srv.forwardEvents(stream, 1, mw, func() {}, func(error) {})
 		close(done)
 	}()
 
@@ -725,7 +735,7 @@ func TestForwardEvents_EmptyChannel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		srv.forwardEvents(stream, 1, mw, 0, func() {})
+		srv.forwardEvents(stream, 1, mw, func() {}, func(error) {})
 		close(done)
 	}()
 

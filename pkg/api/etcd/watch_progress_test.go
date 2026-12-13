@@ -73,7 +73,7 @@ func TestForwardEvents_ProgressIsEventless(t *testing.T) {
 	mw := newMockWatcher(1, 1)
 	mw.events <- watch.WatchResponse{Revision: 12, Progress: true}
 	_ = mw.Close()
-	srv.forwardEvents(stream, 4, mw, 0, func() {})
+	srv.forwardEvents(stream, 4, mw, func() {}, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 || len(sent[0].Events) != 0 || sent[0].Header.Revision != 12 ||

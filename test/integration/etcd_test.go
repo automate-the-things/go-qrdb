@@ -832,12 +832,11 @@ func TestEtcd_WatchCompacted(t *testing.T) {
 }
 
 // TestEtcd_WatchCreatedAndProgress: Created carries the current revision,
-// a ProgressRequest is answered with an eventless progress notification at
-// the current revision, never ahead of the events delivered before it, and
-// an idle progress_notify watch is sent progress notifications unasked at
-// the listener's interval.
+// and a ProgressRequest is answered with an eventless progress notification
+// at the current revision, never ahead of the events delivered before it.
+// The watch asks no progress_notify, so only the request can answer.
 func TestEtcd_WatchCreatedAndProgress(t *testing.T) {
-	_, etcdPort, ca := startSingleNodeWithEtcd(t, "--etcd-watch-progress-notify-interval", "500ms")
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
 	cli := newEtcdClient(t, ca, etcdPort)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -846,7 +845,7 @@ func TestEtcd_WatchCreatedAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	watchCh := cli.Watch(ctx, "/progress/", clientv3.WithPrefix(), clientv3.WithCreatedNotify(), clientv3.WithProgressNotify())
+	watchCh := cli.Watch(ctx, "/progress/", clientv3.WithPrefix(), clientv3.WithCreatedNotify())
 	created := nextWatchResponse(t, watchCh)
 	if !created.Created || created.Header.Revision != put.Header.Revision {
 		t.Fatalf("created response = created %v at revision %d, want created at the current revision %d", created.Created, created.Header.Revision, put.Header.Revision)
@@ -859,34 +858,19 @@ func TestEtcd_WatchCreatedAndProgress(t *testing.T) {
 	if err := cli.RequestProgress(ctx); err != nil {
 		t.Fatalf("RequestProgress: %v", err)
 	}
-	// The watch has seen everything up to its created revision; an interval
-	// notification may come before the put's event, never ahead of it.
+	// The put's event first, then the answer at the put's revision.
 	delivered := created.Header.Revision
 	for {
 		resp := nextWatchResponse(t, watchCh)
 		if resp.IsProgressNotify() {
-			if resp.Header.Revision > delivered {
-				t.Fatalf("progress notification at revision %d before the event at revision %d was delivered", resp.Header.Revision, put.Header.Revision)
-			}
-			if resp.Header.Revision < put.Header.Revision {
-				// An interval notification from before the put.
-				continue
+			if resp.Header.Revision > delivered || resp.Header.Revision != put.Header.Revision {
+				t.Fatalf("progress notification at revision %d, want %d after its event was delivered (delivered %d)", resp.Header.Revision, put.Header.Revision, delivered)
 			}
 			break
 		}
 		for _, ev := range resp.Events {
 			delivered = ev.Kv.ModRevision
 		}
-	}
-
-	// An idle progress_notify watch hears from the server unasked.
-	idleCh := cli.Watch(ctx, "/idle/", clientv3.WithPrefix(), clientv3.WithCreatedNotify(), clientv3.WithProgressNotify())
-	idleCreated := nextWatchResponse(t, idleCh)
-	if !idleCreated.Created {
-		t.Fatalf("first idle response not created: %+v", idleCreated)
-	}
-	if resp := nextWatchResponse(t, idleCh); !resp.IsProgressNotify() || resp.Header.Revision < idleCreated.Header.Revision {
-		t.Fatalf("idle watch response = %+v, want an unsolicited progress notification at or above %d", resp, idleCreated.Header.Revision)
 	}
 }
 

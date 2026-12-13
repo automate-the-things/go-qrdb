@@ -104,7 +104,6 @@ func startEtcdOn(s *Server, tenantID, dbName string, db *database.Database, cfg 
 	opts = append(opts,
 		etcd.WithTLS(s.opts.tlsConfig),
 		etcd.WithClientLimiter(s.clientLimit),
-		etcd.WithProgressNotifyInterval(s.opts.etcdWatchProgressNotifyInterval),
 		etcd.WithRequestAuthorizer(&etcdRequestAuthorizer{mw: s.opts.authMW, reg: reg, mgr: s.opts.dbManager, owner: owner, db: dbName, logger: s.logger, streams: s.clusterSealStreams(), nodeRefusal: s.nodeRefusal, streamRefusal: etcdStreamRefusal(reg, owner, dbName)}),
 	)
 	if s.adminSvc != nil {
