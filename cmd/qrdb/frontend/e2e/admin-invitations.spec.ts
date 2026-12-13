@@ -231,6 +231,122 @@ test.describe("Admin - Invitations", () => {
       await expect(page.getByTestId("invitations-empty")).toBeVisible();
     });
 
+    // A SubjectPublicKeyInfo SHA-256 in base64url: 43 characters, no padding.
+    const KEY_PIN = "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg";
+
+    test("a pinned reissue sends the key pin and shows it beside the token", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      const oldToken = await issueInvitation(page, "pia");
+      await page.locator("aside").getByText("Invitations").click();
+      await page.getByRole("button", { name: "Reissue invitation for pia" }).click();
+      await page.getByTestId("invitation-reissue-key-pin").fill(`  ${KEY_PIN} `);
+      await page.getByTestId("invitation-reissue").click();
+      await expect(page.getByTestId("invitation-reissue-confirm")).toContainText(
+        `pinned to the key ${KEY_PIN}`,
+      );
+      await page.getByTestId("invitation-reissue-confirm-confirm").click();
+      await expect(page.getByTestId("invitation-reissued-token")).toHaveText(/inv-token-\d+-pia/);
+      // The mock echoes the pin only when the request carried it.
+      await expect(page.getByTestId("invitation-reissued-key-pin")).toHaveText(KEY_PIN);
+      expect(await redeemDirect(page, oldToken)).toContain("invalid or expired");
+    });
+
+    test("a malformed key pin is refused before any call", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      const oldToken = await issueInvitation(page, "quin");
+      await page.locator("aside").getByText("Invitations").click();
+      await page.getByRole("button", { name: "Reissue invitation for quin" }).click();
+      const pin = page.getByTestId("invitation-reissue-key-pin");
+      await pin.fill("not-a-pin");
+      await page.getByTestId("invitation-reissue").click();
+      await expect(page.getByTestId("invitation-reissue-sheet")).toContainText(
+        "43 characters of A-Z, a-z, 0-9, - and _",
+      );
+      await expect(pin).toHaveAttribute("aria-invalid", "true");
+      await expect(page.getByTestId("invitation-reissue-confirm-confirm")).toBeHidden();
+      await expect(page.getByTestId("invitation-reissued")).toHaveCount(0);
+      // No Invite reached the node: the earlier token still redeems.
+      expect(await redeemDirect(page, oldToken)).toBe("ok");
+    });
+
+    test("a blank key pin warns that the token is unpinned", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      await issueInvitation(page, "rory");
+      await page.locator("aside").getByText("Invitations").click();
+      await page.getByRole("button", { name: "Reissue invitation for rory" }).click();
+      await page.getByTestId("invitation-reissue").click();
+      const confirm = page.getByTestId("invitation-reissue-confirm");
+      await expect(confirm).toContainText("the new token is unpinned, and any key can redeem it");
+      await expect(confirm).toContainText("An earlier pin is not carried over");
+      await page.getByTestId("invitation-reissue-confirm-confirm").click();
+      await expect(page.getByTestId("invitation-reissued-token")).toHaveText(/inv-token-\d+-rory/);
+      await expect(page.getByTestId("invitation-reissued-key-pin")).toHaveCount(0);
+    });
+
+    test("a node that requires a key pin is refused in plain text", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      await issueInvitation(page, "sid");
+      await injectError(
+        page,
+        "InvitationBinding.Invite",
+        "service: invitation request field key_pin_fingerprint is required: this node requires every invitation to be pinned to the invited user's key (auth.invitation_require_key_pin)",
+      );
+      await page.locator("aside").getByText("Invitations").click();
+      await page.getByRole("button", { name: "Reissue invitation for sid" }).click();
+      await page.getByTestId("invitation-reissue").click();
+      await page.getByTestId("invitation-reissue-confirm-confirm").click();
+      await expect(page.getByTestId("invitation-reissue-error")).toContainText(
+        "This node requires every invitation to be pinned",
+      );
+    });
+
+    test("a pending account created through UserBinding is reissued in place", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      const userId = await createUser(page, "tess", "pending");
+      const oldToken = await issueInvitation(page, "tess");
+      await page.locator("aside").getByText("Invitations").click();
+      const table = page.getByTestId("invitations-table");
+      await expect(table.getByText("tess")).toHaveCount(1, { timeout: LOAD_TIMEOUT });
+      await page.getByRole("button", { name: "Reissue invitation for tess" }).click();
+      await expect(page).toHaveURL(new RegExp(`sheet=reissue-${userId}`));
+      await page.getByTestId("invitation-reissue").click();
+      await page.getByTestId("invitation-reissue-confirm-confirm").click();
+      // Same account (created false, same userID): no warning, old token gone.
+      await expect(page.getByTestId("invitation-reissued-token")).toHaveText(/inv-token-\d+-tess/);
+      await expect(page.getByTestId("invitation-reissue-warning")).toHaveCount(0);
+      expect(await redeemDirect(page, oldToken)).toContain("invalid or expired");
+      await page.getByTestId("invitation-reissued-done").click();
+      await expect(table.getByText("tess")).toHaveCount(1);
+    });
+
+    test("an invited account is listed in its tenant on Users", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
+        timeout: LOAD_TIMEOUT,
+      });
+      await issueInvitation(page, "uma");
+      await page.goto("/#/access/users");
+      await page.locator("#user-filter-tenant").selectOption("default");
+      await expect(page.getByTestId("users-table-row").filter({ hasText: "uma" })).toHaveCount(1, {
+        timeout: LOAD_TIMEOUT,
+      });
+    });
+
     test("an account that is no longer pending is refused in plain text", async ({ page }) => {
       await page.goto("/");
       await expect(page.locator(".breadcrumbs").getByText("Home")).toBeVisible({
@@ -316,16 +432,18 @@ async function redeemDirect(page: Page, token: string): Promise<string> {
   );
 }
 
-/** Creates an account through the mocked UserBinding. */
-async function createUser(page: Page, username: string, lifecycle: string): Promise<void> {
-  await page.evaluate(
+/** Creates an account through the mocked UserBinding and returns its ID. */
+async function createUser(page: Page, username: string, lifecycle: string): Promise<string> {
+  return page.evaluate(
     async ({ u, l }: { u: string; l: string }) => {
       const w = window as unknown as {
         go: {
-          main: { UserBinding: { Create: (req: Record<string, string>) => Promise<unknown> } };
+          main: {
+            UserBinding: { Create: (req: Record<string, string>) => Promise<{ id: string }> };
+          };
         };
       };
-      await w.go.main.UserBinding.Create({ username: u, lifecycle: l });
+      return (await w.go.main.UserBinding.Create({ username: u, lifecycle: l })).id;
     },
     { u: username, l: lifecycle },
   );
