@@ -79,7 +79,7 @@ with `make format-fixtures`; an existing fixture is never edited.
 | `sdk/go` exported API | the module's semantic version | `TestExportedAPI_MatchesGolden` (`sdk/go/internal/apisurface`, golden `exported_api.golden`) |
 | Protobuf services | the package version, `qrdb.v1` | `scripts/check-proto-breaking.sh` |
 | REST routes | the release's semantic version (paths carry no version prefix) | `TestRouteTable_MatchesGolden` (`pkg/api/rest`, golden `route_table.golden`) |
-| Node-to-node wire protocol | `capabilities.WireVersion` | `capabilities.v1.json` |
+| Node-to-node wire protocol | `capabilities.WireVersion`; per channel: the ALPN identifiers `clusterenroll.ProtocolV1` (`qrdb-enroll/1`) and `keydelivery.ProtocolV1` (`qrdb-keydelivery/1`), the signed forward assertion's `forward.WireVersion` (`qrdb-forward/1`), and the Raft wire version of go-quicraft (see [rolling-upgrades](../rolling-upgrades/engineering.md)) | `capabilities.v1.json` |
 | etcd-compatible surface | the etcd v3 API it serves | the upstream etcd client (`go.etcd.io/etcd/client/v3`) in the integration suite; the upstream etcd client suites arrive with [etcd-kubernetes-conformance](../etcd-kubernetes-conformance/README.md) |
 | Seed document | none yet: the seed document arrives with the firstboot-seed row | none yet |
 
