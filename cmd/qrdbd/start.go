@@ -70,6 +70,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -2003,7 +2004,7 @@ func runStart(f *startFlags) (err error) {
 					return err
 				}
 				host = h
-				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV)
+				gate, gerr := raftbackend.NewFeatureGate(host, f.replicaID, shard.ShardKV, f.dataDir)
 				if gerr != nil {
 					_ = shutdownNode(host)
 					return gerr
@@ -2378,23 +2379,6 @@ func runStart(f *startFlags) (err error) {
 				defer func() { _ = gateCloser.Close() }()
 			}
 
-			// Provision the configured databases now that BuildServices has
-			// attached the keyspace reclaimer and the gate has started (see
-			// provisionDatabases). It is idempotent, so the in-process
-			// migration recycle that re-runs this body finds every database
-			// already present.
-			if err := provisionDatabases(bootCtx, f, dbManager, rnode); err != nil {
-				_ = gateCloser.Close()
-				_ = shutdownNode(nodeCloser)
-				// A shutdown signal during the leader wait is a clean
-				// shutdown, as it is during the auth bootstrap below.
-				if sigCtx.Err() != nil {
-					slog.Info("database provisioning canceled by shutdown signal")
-					return nil
-				}
-				return err
-			}
-
 			// The cluster isolation floor is settled before any listener is
 			// bound: under FIPS 140-3 the node refuses to start unless the
 			// floor is confirmed strict. See preBootOrder.
@@ -2416,6 +2400,23 @@ func runStart(f *startFlags) (err error) {
 			}
 			if preBootOrderDone != nil {
 				preBootOrderDone(svcNode)
+			}
+
+			// Provision the configured databases now that BuildServices has
+			// attached the keyspace reclaimer and the gate has started (see
+			// provisionDatabases). It is idempotent, so the in-process
+			// migration recycle that re-runs this body finds every database
+			// already present.
+			if err := provisionDatabases(bootCtx, f, dbManager, rnode); err != nil {
+				_ = gateCloser.Close()
+				_ = shutdownNode(nodeCloser)
+				// A shutdown signal during the leader wait is a clean
+				// shutdown, as it is during the auth bootstrap below.
+				if sigCtx.Err() != nil {
+					slog.Info("database provisioning canceled by shutdown signal")
+					return nil
+				}
+				return err
 			}
 
 			// Unpack the services that the rest of this function references by name.
@@ -2608,7 +2609,7 @@ func runStart(f *startFlags) (err error) {
 			// already initialized above and reused here.
 			var authResult *authBootstrapResult
 			if f.authEnabled {
-				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
+				authResult, err = bootstrapAuthEnforcement(sigCtx, mgmtResult, f.dataDir, rnode, complianceAudit, strictSoD, f.clusterTrustDomain, qrdbconfig.AuthABACConfig{Enabled: f.abacEnabled, PolicyDir: f.abacPolicyDir}, svcNode.CertProv, bundle.TrustPool(), svcNode.PendingAdmins, pendingAdminCompleter(svcNode), firstAdminPins(svcNode.BarrierInit), svcNode.CertTargets, f.revocationCacheTTL, f.auditFailurePolicy, f.mtlsBindingPolicy, awaitingAdminCredentialProbe, svcNode.Watch, f.unixPeerCredentials)
 				if err != nil {
 					_ = shutdownNode(nodeCloser)
 					// Context cancellation from signal is a clean shutdown, not an error.
@@ -3342,7 +3343,7 @@ func runStart(f *startFlags) (err error) {
 				return err
 			}
 			serverOpts = append(serverOpts, handover...)
-			serverOpts = append(serverOpts, server.WithVersion(version))
+			serverOpts = append(serverOpts, server.WithVersion(release.Version()))
 
 			srv := server.New(serverCfg, kvSvc, adminSvc, serverOpts...)
 			if err := srv.Start(); err != nil {
@@ -3788,6 +3789,16 @@ func initializeNode(ctx context.Context, f *startFlags, bundle *TLSBundle, compl
 		"discovery", f.discoveryMethod,
 	)
 
+	// A binary that lacks a feature this node has seen activated refuses
+	// here, before any shard starts: its state machine would refuse that
+	// feature's log entries as an absent capability and advance past them,
+	// and the replica would diverge (featuregate.LedgerFile). A standalone
+	// node then records every feature it supports as activated, so an older
+	// binary refuses its data directory the same way (checkFeatureLedger).
+	if err := checkFeatureLedger(f.dataDir, isSingleNode(f)); err != nil {
+		return nil, err
+	}
+
 	// Resolve the state machine factory. Use the pre-built factory if
 	// one was injected (e.g. with subsystem options), otherwise look
 	// up the default factory from the registry — anchoring the registry's
@@ -3983,7 +3994,7 @@ func startDynamicMembership(
 		// Features: a node that registers here before it is a member is admitted
 		// only if it advertises what the cluster's groups use (see
 		// featuregate.Gate.AdmitReplica).
-		cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames()},
+		cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
 		f.shardID,
 		cluster.MembershipConfig{MinQuorum: cluster.QuorumSize(minPeers)},
 		cluster.WithMembershipSealProbe(nodeSeal),
@@ -4059,7 +4070,7 @@ func startNodeAdvertiser(
 	if err != nil {
 		return nil, err
 	}
-	self := cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames()}
+	self := cluster.Member{NodeID: f.replicaID, Address: f.raftAddress, APIEndpoints: endpoints, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()}
 	pctx, cancel := context.WithCancel(ctx)
 	p := &memberRecordPublisher{cancel: cancel, done: make(chan struct{})}
 	go func() {
@@ -4974,7 +4985,7 @@ func daemonPendingTTLGate(host service.Host) (func() error, user.Option) {
 // sdk/go/node.Node calls when wiring an embedded unified server — so a
 // daemon-run node and an embedded node (go-xkms xkmsd, go-quicbaas
 // quicbaasd) enforce authn/authz identically.
-func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, dataDir string, node raftNode, complianceAudit audit.AuditLogger, strictSoD bool, clusterTrustDomain string, abacCfg qrdbconfig.AuthABACConfig, certProv cert.CertProvider, issuerVerifier auth.IssuerVerifier, pendingAdmins middleware.PendingTenantAdmins, pins middleware.FirstAdminPins, certTargets middleware.CertTargetGuard, revocationCacheTTL string, auditFailurePolicy string, mtlsBindingPolicy string, awaitingAdminCredentialProbe *firstboot.AwaitingAdminCredentialProbe, watchSvc firstboot.AdminRecordWatcher, peerCreds []auth.PeerCredentialMapping) (*authBootstrapResult, error) {
+func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, dataDir string, node raftNode, complianceAudit audit.AuditLogger, strictSoD bool, clusterTrustDomain string, abacCfg qrdbconfig.AuthABACConfig, certProv cert.CertProvider, issuerVerifier auth.IssuerVerifier, pendingAdmins middleware.PendingTenantAdmins, pendingCompleter middleware.PendingAdminCompleter, pins middleware.FirstAdminPins, certTargets middleware.CertTargetGuard, revocationCacheTTL string, auditFailurePolicy string, mtlsBindingPolicy string, awaitingAdminCredentialProbe *firstboot.AwaitingAdminCredentialProbe, watchSvc firstboot.AdminRecordWatcher, peerCreds []auth.PeerCredentialMapping) (*authBootstrapResult, error) {
 	_ = node
 	var adminWatchWG sync.WaitGroup
 	// watchCtx is a child of ctx (sigCtx) with its OWN cancel
@@ -5171,6 +5182,9 @@ func bootstrapAuthEnforcement(ctx context.Context, mgmt *mgmtBootstrapResult, da
 		// init window of a dedicated tenant's barrier admits only the admin
 		// that tenant was onboarded with.
 		PendingTenantAdmins: pendingAdmins,
+		// A pending first admin presenting its onboarded certificate
+		// completes its account on that request (go-qrdb#1851).
+		PendingAdminCompleter: pendingCompleter,
 		// The first admin pinned for each barrier at onboarding: what that
 		// window admits on a node initializing after the record is consumed.
 		FirstAdminPins: pins,
@@ -5219,6 +5233,16 @@ func firstAdminPins(init *lifecycle.BarrierInit) middleware.FirstAdminPins {
 		return nil
 	}
 	return init
+}
+
+// pendingAdminCompleter is the node as the auth middleware's completer of a
+// pending first admin (go-qrdb#1851), nil when the node keeps no pending
+// admins to complete (a nil interface, never a typed nil).
+func pendingAdminCompleter(svcNode *lifecycle.Node) middleware.PendingAdminCompleter {
+	if svcNode == nil || svcNode.PendingAdmins == nil {
+		return nil
+	}
+	return svcNode
 }
 
 // soTrustSeams carries the node's trust-anchor registry and client-trust
