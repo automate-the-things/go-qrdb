@@ -119,6 +119,29 @@ func TestAdminService_TransferLeadership_AsksAgainAfterARefusedTransfer(t *testi
 	}
 }
 
+func TestAdminService_TransferLeadership_AsksAgainOnlyOnceForAStoppedTarget(t *testing.T) {
+	// A stopped target never takes over. Each pending transfer makes the
+	// leader refuse the shard's reads and proposals, so the wait asks again
+	// once, not for as long as it waits, and then times out.
+	var requests atomic.Int32
+	host := &mockHost{
+		getLeaderIDFn: func(uint64) (uint64, bool, error) { return 1, true, nil },
+		requestLeaderTransferFn: func(context.Context, uint64, uint64) error {
+			requests.Add(1)
+			return nil
+		},
+	}
+
+	err := transferLeadership(t, NewAdminService(host), 1, 2)
+	var timeout *LeaderTransferTimeoutError
+	if !errors.As(err, &timeout) {
+		t.Fatalf("TransferLeadership = %v, want *LeaderTransferTimeoutError", err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("RequestLeaderTransfer called %d times, want 2: the first request and one retry", got)
+	}
+}
+
 func TestAdminService_TransferLeadership_ToCurrentLeader(t *testing.T) {
 	// The host treats a transfer to itself as done; the first poll agrees.
 	host := newTransferHost(func(uint64) (uint64, bool, error) { return 1, true, nil })
