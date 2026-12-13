@@ -204,7 +204,13 @@ function privilegeTarget(database: string, req: SQLGrantRequest): { privs: strin
     for (const c of columns) {
         if (c.trim() === '') throw new SQLGrantRequestError('column names must not be blank');
     }
-    if (columns.length > 0 && !req.table) {
+    // Only an omitted table means database scope: an empty name, or the
+    // wildcard the server reads as database scope, is refused so it can never
+    // widen a table request to every table.
+    if (req.table !== undefined && (req.table.trim() === '' || req.table.trim() === '*')) {
+        throw new SQLGrantRequestError('table must name a table; omit it for the whole database');
+    }
+    if (columns.length > 0 && req.table === undefined) {
         throw new SQLGrantRequestError('column privileges need a table');
     }
     if (columns.length > 0 && req.privileges.some((p) => p === 'GRANT OPTION' || p === 'USAGE')) {
@@ -224,7 +230,7 @@ function privilegeTarget(database: string, req: SQLGrantRequest): { privs: strin
     }
     const colList = columns.length > 0 ? ` (${columns.map(quoteIdent).join(', ')})` : '';
     const privs = req.privileges.map((p) => p + colList);
-    const on = req.table ? `${quoteIdent(database)}.${quoteIdent(req.table)}` : `${quoteIdent(database)}.*`;
+    const on = req.table !== undefined ? `${quoteIdent(database)}.${quoteIdent(req.table)}` : `${quoteIdent(database)}.*`;
     return { privs, on };
 }
 
@@ -264,17 +270,22 @@ export function revokeStatements(database: string, req: SQLGrantRequest): string
     return splitRevoke(data, option, on, quoteAccount(req.grantee));
 }
 
+/** The data privileges ALL PRIVILEGES stands for. */
+const DATA_PRIVILEGES = SQL_PRIVILEGES.filter((p) => p !== 'ALL PRIVILEGES' && p !== 'GRANT OPTION' && p !== 'USAGE');
+
 /**
- * The REVOKE statements for data privileges plus, when option is set,
- * GRANT OPTION: ALL PRIVILEGES and GRANT OPTION go in two statements, any
- * other list takes GRANT OPTION as one more entry.
+ * The REVOKE statement for data privileges plus, when option is set, GRANT
+ * OPTION, always one statement. The parser refuses GRANT OPTION beside ALL,
+ * so ALL PRIVILEGES with GRANT OPTION is sent as the nine data privileges
+ * and GRANT OPTION in one REVOKE: the catalog applies it in one
+ * compare-and-swap, and a failure part way can never leave the account
+ * holding GRANT OPTION without its data privileges.
  */
 function splitRevoke(data: string[], option: boolean, on: string, account: string): string[] {
     const tail = ` ON ${on} FROM ${account}`;
     if (data.length === 0) return [`REVOKE GRANT OPTION${tail}`];
     if (data.includes('ALL PRIVILEGES')) {
-        // ALL covers every other data privilege in the list.
-        return option ? [`REVOKE ALL${tail}`, `REVOKE GRANT OPTION${tail}`] : [`REVOKE ALL${tail}`];
+        return option ? [`REVOKE ${[...DATA_PRIVILEGES, 'GRANT OPTION'].join(', ')}${tail}`] : [`REVOKE ALL${tail}`];
     }
     if (!option) return [`REVOKE ${data.join(', ')}${tail}`];
     return [`REVOKE ${[...data, 'GRANT OPTION'].join(', ')}${tail}`];
@@ -291,21 +302,26 @@ export function revokeStatementForGrant(line: string): string | null {
 
 /** The REVOKE statements that remove one SHOW GRANTS line, in send order; null when the line names nothing to revoke. */
 export function revokeStatementsForGrant(line: string): string[] | null {
+    const g = parseGrantLine(line);
+    if (g === null) return null;
+    const data = g.privs === 'USAGE' ? [] : [g.privs];
+    if ((data.length === 0 && !g.option) || g.on === '*.*') return null;
+    return splitRevoke(data, g.option, g.on, g.account);
+}
+
+/** One SHOW GRANTS line split into its privilege list, target, account and grant option; null when it is not that shape. */
+function parseGrantLine(line: string): { privs: string; on: string; account: string; option: boolean } | null {
     const text = line.trim();
     if (!text.startsWith('GRANT ')) return null;
     // The privilege list ends at the first ON outside a quoted identifier: a
     // column named `a ON b` must not move the split.
     const at = indexOutsideBackticks(text, ' ON ', 'GRANT '.length);
     if (at < 0) return null;
-    const privsRaw = text.slice('GRANT '.length, at);
     // The account must be exactly one quoted name at host %: a line whose
     // account text would name several accounts is refused, never replayed.
     const m = GRANT_TAIL.exec(text.slice(at + ' ON '.length));
     if (!m) return null;
-    const [, on, account, option] = m;
-    const data = privsRaw === 'USAGE' ? [] : [privsRaw];
-    if ((data.length === 0 && !option) || on === '*.*') return null;
-    return splitRevoke(data, Boolean(option), on, account);
+    return { privs: text.slice('GRANT '.length, at), on: m[1], account: m[2], option: Boolean(m[3]) };
 }
 
 
@@ -351,6 +367,12 @@ export function sqlSchemaMethods(
         revokeGrant: async (database, grantLine) => {
             const stmts = revokeStatementsForGrant(grantLine);
             if (stmts === null) throw new SQLGrantRequestError(`nothing to revoke in "${grantLine}"`);
+            // The line names its own target; it must be in database, so the
+            // REVOKE runs (and is authorized) in the database it changes.
+            const target = parseGrantLine(grantLine)?.on ?? '';
+            if (!target.startsWith(`${quoteIdent(database)}.`)) {
+                throw new SQLGrantRequestError(`"${grantLine}" names another database than ${quoteIdent(database)}`);
+            }
             for (const stmt of stmts) await query(stmt, database);
         },
     };

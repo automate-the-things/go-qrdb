@@ -103,16 +103,15 @@ func revokeSQLs(database, table, grantee string, privileges, columns []string, w
 }
 
 // splitRevoke mirrors the SDK's splitRevoke: the parser refuses
-// "REVOKE ALL PRIVILEGES, GRANT OPTION ON ...", so ALL PRIVILEGES and
-// GRANT OPTION are revoked in two statements; any other list takes
-// GRANT OPTION as one more entry.
+// "REVOKE ALL PRIVILEGES, GRANT OPTION ON ...", so ALL PRIVILEGES with
+// GRANT OPTION is revoked as the nine data privileges and GRANT OPTION in
+// one statement (one compare-and-swap); any other list takes GRANT OPTION
+// as one more entry.
 func splitRevoke(privs string, withGrantOption bool, on, account string) []string {
 	tail := " ON " + on + " FROM " + account
 	if privs == "ALL PRIVILEGES" {
-		// The parser refuses "REVOKE ALL PRIVILEGES ON ..." and any list
-		// beside ALL: the SDK sends ALL alone, then GRANT OPTION alone.
 		if withGrantOption {
-			return []string{"REVOKE ALL" + tail, "REVOKE GRANT OPTION" + tail}
+			return []string{"REVOKE ALTER, CREATE, DELETE, DROP, INDEX, INSERT, REFERENCES, SELECT, UPDATE, GRANT OPTION" + tail}
 		}
 		return []string{"REVOKE ALL" + tail}
 	}

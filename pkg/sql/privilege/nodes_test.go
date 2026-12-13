@@ -137,6 +137,57 @@ func TestMutationNode_AppliesToEveryGrantee(t *testing.T) {
 	}
 }
 
+func TestMutationNode_AuthorizesTheTargetDatabase(t *testing.T) {
+	h := sqltest.NewHarness()
+	bg := context.Background()
+	// shop is latched: bob holds SELECT there, alice nothing.
+	require.NoError(t, h.PrivSvc.Grant(bg, &service.GrantPrivilegesRequest{
+		Database: testDatabase,
+		Grantee:  "bob@%",
+		Grants:   []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+	}))
+
+	// alice's session sits in an unlatched database, so the session-database
+	// check passes; the statement names shop and must be checked there.
+	ctx := nodeContext(testTenant, testSubject, "elsewhere")
+	escalate := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"alice@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+		},
+	}
+	_, err := escalate.RowIter(ctx, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Access denied for user")
+	set, err := h.PrivSvc.Privileges(bg, testDatabase, "alice@%")
+	require.NoError(t, err)
+	assert.True(t, set.IsEmpty(), "a refused mutation changes nothing")
+
+	// Holding GRANT OPTION on shop's database tier, the same session may
+	// administer shop from elsewhere.
+	require.NoError(t, h.PrivSvc.Grant(bg, &service.GrantPrivilegesRequest{
+		Database: testDatabase,
+		Grantee:  "alice@%",
+		Grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+	}))
+	allowed := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"carol@%"},
+			grants:   []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+		},
+	}
+	require.Len(t, rows(t, ctx, allowed), 1)
+	carol, err := h.PrivSvc.Privileges(bg, testDatabase, "carol@%")
+	require.NoError(t, err)
+	assert.Equal(t, service.PrivilegeSelect, carol.Table("orders"))
+}
+
 func TestMutationNode_RevokeUndoesGrant(t *testing.T) {
 	h := sqltest.NewHarness()
 	ctx := nodeContext(tenantid.System, "operator", testDatabase)
