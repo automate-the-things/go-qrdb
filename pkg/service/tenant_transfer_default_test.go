@@ -45,7 +45,7 @@ func TestTenantTransferStore_DefaultDatabaseRoundTrip(t *testing.T) {
 
 	dstViews := newFakeDatabaseViews()
 	dstMgr := newTransferManager(t)
-	dstTenants := newFakeTransferTenants()
+	dstTenants := undoingTransferTenants{newFakeTransferTenants()}
 	importer := newTenantExportService(t)
 	provisioned := &recordingProvisioner{mgr: dstMgr}
 	dstStore := NewTenantTransferStore(dstMgr, dstTenants, fakeTransferOnboarding(dstTenants),

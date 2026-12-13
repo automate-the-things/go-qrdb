@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -49,8 +50,9 @@ type memTenantTarget struct {
 	failOnRestore int
 	restoreErr    error
 	restores      int
-	deleteErr     error
-	deletes       int
+	dropErr       error
+	drops         int
+	dropped       []string
 }
 
 func newMemTenantTarget() *memTenantTarget {
@@ -61,7 +63,10 @@ func newMemTenantTarget() *memTenantTarget {
 	}
 }
 
-func (m *memTenantTarget) CreateImportedTenant(_ context.Context, tenantID, name string, iso tenant.IsolationType, _ *OnboardTenantRequest) (*OnboardTenantResult, error) {
+// CreateImportedTenant creates the tenant, runs restore before it is
+// published and, like the tenant service's undo, removes the tenant again
+// when restore fails.
+func (m *memTenantTarget) CreateImportedTenant(ctx context.Context, tenantID, name string, iso tenant.IsolationType, _ *OnboardTenantRequest, restore func(context.Context) error) (*OnboardTenantResult, error) {
 	m.writes++
 	if m.createErr != nil {
 		return nil, m.createErr
@@ -69,6 +74,12 @@ func (m *memTenantTarget) CreateImportedTenant(_ context.Context, tenantID, name
 	m.created[tenantID] = iso
 	m.names[tenantID] = name
 	m.dbs[tenantID] = map[string][]byte{}
+	if err := restore(ctx); err != nil {
+		delete(m.created, tenantID)
+		delete(m.names, tenantID)
+		delete(m.dbs, tenantID)
+		return nil, err
+	}
 	return &OnboardTenantResult{}, nil
 }
 
@@ -82,14 +93,15 @@ func (m *memTenantTarget) RestoreTenantDatabase(_ context.Context, tenantID, dat
 	return nil
 }
 
-func (m *memTenantTarget) DeleteImportedTenant(_ context.Context, tenantID string) error {
-	m.deletes++
-	if m.deleteErr != nil {
-		return m.deleteErr
+func (m *memTenantTarget) DropImportedDatabases(_ context.Context, tenantID string, databases []string) error {
+	m.drops++
+	m.dropped = append(m.dropped, databases...)
+	if m.dropErr != nil {
+		return m.dropErr
 	}
-	delete(m.created, tenantID)
-	delete(m.names, tenantID)
-	delete(m.dbs, tenantID)
+	for _, name := range databases {
+		delete(m.dbs[tenantID], name)
+	}
 	return nil
 }
 
@@ -403,8 +415,8 @@ func TestTenantImport_FailedImportLeavesNothingBehind(t *testing.T) {
 	if !errors.As(err, &importErr) || !errors.Is(err, boom) || importErr.Database != res.Databases[1] {
 		t.Fatalf("err = %v, want *TenantImportError for database %q wrapping the target error", err, res.Databases[1])
 	}
-	if dst.deletes != 1 {
-		t.Fatalf("DeleteImportedTenant called %d times, want 1", dst.deletes)
+	if dst.drops != 1 || !slices.Equal(dst.dropped, res.Databases[:1]) {
+		t.Fatalf("DropImportedDatabases called %d times with %v, want once with %v", dst.drops, dst.dropped, res.Databases[:1])
 	}
 	if _, ok := dst.created["acme"]; ok {
 		t.Fatal("tenant acme remains after the failed import")
@@ -439,7 +451,7 @@ func TestTenantImport_RollbackFailureIsReported(t *testing.T) {
 	dst := newMemTenantTarget()
 	dst.failOnRestore = 1
 	dst.restoreErr = boom
-	dst.deleteErr = stuck
+	dst.dropErr = stuck
 
 	_, err := newTenantExportService(t).ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: res.Bundle, Isolation: tenant.IsolationRaft})
 	var rbErr *TenantImportRollbackError
@@ -593,8 +605,8 @@ func TestTenantImport_CancelledImportRollsBack(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
-	if dst.deletes != 1 || len(dst.created) != 0 || len(dst.dbs) != 0 {
-		t.Fatalf("after cancel: deletes=%d created=%v dbs=%d, want the import undone", dst.deletes, dst.created, len(dst.dbs))
+	if dst.drops != 1 || len(dst.dropped) != 1 || len(dst.created) != 0 || len(dst.dbs) != 0 {
+		t.Fatalf("after cancel: drops=%d dropped=%v created=%v dbs=%d, want the import undone", dst.drops, dst.dropped, dst.created, len(dst.dbs))
 	}
 }
 

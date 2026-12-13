@@ -413,7 +413,10 @@ type tenantBundleRecorder struct {
 	dbs map[string][]byte
 }
 
-func (r *tenantBundleRecorder) CreateImportedTenant(context.Context, string, string, tenant.IsolationType, *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
+func (r *tenantBundleRecorder) CreateImportedTenant(ctx context.Context, _, _ string, _ tenant.IsolationType, _ *service.OnboardTenantRequest, restore func(context.Context) error) (*service.OnboardTenantResult, error) {
+	if err := restore(ctx); err != nil {
+		return nil, err
+	}
 	return &service.OnboardTenantResult{}, nil
 }
 
@@ -422,7 +425,7 @@ func (r *tenantBundleRecorder) RestoreTenantDatabase(_ context.Context, _, datab
 	return nil
 }
 
-func (r *tenantBundleRecorder) DeleteImportedTenant(context.Context, string) error { return nil }
+func (r *tenantBundleRecorder) DropImportedDatabases(context.Context, string, []string) error { return nil }
 
 type tenantSnapshotPair struct {
 	key, value []byte

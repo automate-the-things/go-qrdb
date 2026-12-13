@@ -56,18 +56,20 @@ type TenantImportTarget interface {
 	// CreateImportedTenant creates the tenant on the given isolation rung
 	// with its first admin, named by firstAdmin exactly as a tenant create
 	// names it (OnboardTenantRequest; its ID, Name and IsolationType are
-	// the import's). It returns the create's answer; one whose Admin names
-	// no username reports no admin.
-	CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest) (*OnboardTenantResult, error)
+	// the import's), and runs restore while the tenant is still
+	// provisioning: the tenant becomes active only once restore returns
+	// nil. When restore fails, the create is undone (never deleted, which
+	// would retire the tenant ID) and its error returned. It refuses,
+	// before creating anything, a deployment that cannot undo a create.
+	// It returns the create's answer; one whose Admin names no username
+	// reports no admin.
+	CreateImportedTenant(ctx context.Context, tenantID, name string, isolation tenant.IsolationType, firstAdmin *OnboardTenantRequest, restore func(ctx context.Context) error) (*OnboardTenantResult, error)
 	// RestoreTenantDatabase writes one database's snapshot into the
-	// tenant CreateImportedTenant created.
+	// tenant being created. A restore that fails undoes what it wrote.
 	RestoreTenantDatabase(ctx context.Context, tenantID, database string, data []byte) error
-	// DeleteImportedTenant removes a tenant CreateImportedTenant created,
-	// with every database RestoreTenantDatabase wrote into it. ImportTenant
-	// calls it when the import fails after the tenant was created, so a
-	// failed import leaves nothing behind and the same bundle can be
-	// imported again.
-	DeleteImportedTenant(ctx context.Context, tenantID string) error
+	// DropImportedDatabases drops the named databases, the ones this
+	// import's restores created, and no other database of the tenant.
+	DropImportedDatabases(ctx context.Context, tenantID string, databases []string) error
 }
 
 // ExportTenantOptions selects the tenant and the key a bundle is sealed under.
@@ -276,6 +278,37 @@ func (e *TenantImportRollbackError) Error() string {
 
 func (e *TenantImportRollbackError) Unwrap() error { return e.Err }
 
+// TenantImportUndoUnavailableError refuses an import onto a target whose
+// tenant service cannot undo a create. A failed import is rolled back by
+// that undo, which leaves the tenant ID free for a retry; deleting the
+// tenant instead would retire the ID, so nothing is created at all.
+type TenantImportUndoUnavailableError struct {
+	TenantID string
+	// Err is why the undo is unavailable, when the service said.
+	Err error
+}
+
+func (e *TenantImportUndoUnavailableError) Error() string {
+	msg := "service: import of tenant " + e.TenantID + " refused: the target's tenant service cannot undo a create, so a failed import could not be rolled back"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *TenantImportUndoUnavailableError) Unwrap() error { return e.Err }
+
+// TenantImportRestoreSkippedError reports that the target's onboarding
+// activated the tenant without running the import's restore. The create
+// was undone.
+type TenantImportRestoreSkippedError struct {
+	TenantID string
+}
+
+func (e *TenantImportRestoreSkippedError) Error() string {
+	return "service: import of tenant " + e.TenantID + " refused: the onboarding activated the tenant without restoring its databases"
+}
+
 // validImportIsolation reports whether iso is a rung of the tenant model.
 func validImportIsolation(iso tenant.IsolationType) bool {
 	switch iso {
@@ -422,29 +455,52 @@ func (s *BackupService) ImportTenant(ctx context.Context, dst TenantImportTarget
 		return nil, err
 	}
 
-	created, err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation, opts.FirstAdmin)
+	// The tenant's default database is restored last: it has no catalog
+	// record to drop, so no restore may fail after it wrote its keys.
+	order := make([]string, 0, len(manifest.Databases))
+	implicit := false
+	for _, db := range manifest.Databases {
+		if db.Name == tenant.DefaultDatabase {
+			implicit = true
+			continue
+		}
+		order = append(order, db.Name)
+	}
+	if implicit {
+		order = append(order, tenant.DefaultDatabase)
+	}
+	var restored []string
+	restore := func(rctx context.Context) error {
+		created := make([]string, 0, len(order))
+		undo := func(database string, cause error) error {
+			// The rollback runs even when ctx is what failed.
+			if rbErr := dst.DropImportedDatabases(context.WithoutCancel(rctx), manifest.TenantID, created); rbErr != nil {
+				cause = errors.Join(cause, &TenantImportRollbackError{TenantID: manifest.TenantID, Err: rbErr})
+			}
+			return &TenantImportError{TenantID: manifest.TenantID, Database: database, Err: cause}
+		}
+		for _, name := range order {
+			if err := rctx.Err(); err != nil {
+				return undo("", err)
+			}
+			if err := dst.RestoreTenantDatabase(rctx, manifest.TenantID, name, plaintexts[name]); err != nil {
+				return undo(name, err)
+			}
+			created = append(created, name)
+		}
+		restored = created
+		return nil
+	}
+	created, err := dst.CreateImportedTenant(ctx, manifest.TenantID, manifest.TenantName, opts.Isolation, opts.FirstAdmin, restore)
 	if err != nil {
+		var restoreErr *TenantImportError
+		if errors.As(err, &restoreErr) {
+			return nil, &TenantImportError{TenantID: manifest.TenantID, Database: restoreErr.Database, Err: err}
+		}
 		return nil, &TenantImportError{TenantID: manifest.TenantID, Err: err}
 	}
-	// From here on every failure undoes the import: the tenant and the
-	// databases already written are deleted before the error returns.
-	fail := func(database string, cause error) (*TenantImportResult, error) {
-		// The rollback runs even when ctx is what failed.
-		if rbErr := dst.DeleteImportedTenant(context.WithoutCancel(ctx), manifest.TenantID); rbErr != nil {
-			cause = errors.Join(cause, &TenantImportRollbackError{TenantID: manifest.TenantID, Err: rbErr})
-		}
-		return nil, &TenantImportError{TenantID: manifest.TenantID, Database: database, Err: cause}
-	}
-	names := make([]string, 0, len(manifest.Databases))
-	for _, db := range manifest.Databases {
-		if err := ctx.Err(); err != nil {
-			return fail("", err)
-		}
-		if err := dst.RestoreTenantDatabase(ctx, manifest.TenantID, db.Name, plaintexts[db.Name]); err != nil {
-			return fail(db.Name, err)
-		}
-		names = append(names, db.Name)
-	}
+	names := append([]string(nil), restored...)
+	sort.Strings(names)
 	result := &TenantImportResult{
 		BundleID:  bundle.BundleID,
 		TenantID:  manifest.TenantID,
