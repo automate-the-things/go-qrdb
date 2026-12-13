@@ -189,7 +189,7 @@ func (s *DatabaseService) growHome(ctx context.Context, home *placement.Placemen
 		if r.ReplicaID <= base {
 			continue
 		}
-		updated, _, aerr := addObserverReplica(ctx, host, s.placementStore, current, r)
+		updated, _, aerr := addObserverReplica(ctx, host, s.placementStore, current, r, s.joinAttestation)
 		current = updated
 		if aerr != nil {
 			return current, aerr

@@ -282,7 +282,10 @@ test("tenant delete removes it from the server and the list (UI ↔ live daemon)
   await openTenantsView(page);
   await createTenant(page);
 
-  const row = page.getByRole("row").filter({ hasText: TENANT_ID });
+  // The live tenant list only: once deleted, the tenant is listed again
+  // under "Deleted tenants", a table of its own on the same page.
+  const tenantList = page.getByRole("grid", { name: "Data table" });
+  const row = tenantList.getByRole("row").filter({ hasText: TENANT_ID });
   await expect(row).toHaveCount(1, { timeout: LOAD_TIMEOUT });
   await row.getByRole("checkbox").check();
   await page.getByRole("button", { name: /Delete Selected/ }).click();
@@ -292,9 +295,7 @@ test("tenant delete removes it from the server and the list (UI ↔ live daemon)
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
   await expectToast(page, "success", "Deleted 1 tenant.");
 
-  await expect(
-    page.getByRole("row").filter({ hasText: TENANT_ID }),
-  ).toHaveCount(0);
+  await expect(row).toHaveCount(0);
 
   const { status } = await serverTenant(request, adminUrl);
   expect(status).toBe(404);

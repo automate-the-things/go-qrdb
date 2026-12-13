@@ -373,6 +373,19 @@ func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database,
 	return db, err
 }
 
+// RefuseEtcdWithoutRaft refuses a database config that enables the etcd
+// wire protocol on a backend other than raft: the etcd revision counter
+// needs a replicated log. Manager.create applies it once the node's
+// defaults have filled the backend; qrdbd applies it to every configured
+// database before it provisions any of them, so a refused entry leaves
+// none written.
+func RefuseEtcdWithoutRaft(cfg DatabaseConfig) error {
+	if cfg.Protocol.Etcd != nil && cfg.Protocol.Etcd.Enabled && cfg.Backend != BackendRaft {
+		return &EtcdRequiresRaftBackendError{Name: cfg.Name, Backend: cfg.Backend}
+	}
+	return nil
+}
+
 // create is CreateWithCredentials and Provision. shared selects the empty,
 // node-shared incarnation (see Provision), except for an object-storage
 // database, which always gets its own.
@@ -382,6 +395,12 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// Boot provisioning (shared) never synthesizes a raft block: see fillFor.
 	m.defaults.fillFor(&cfg, !shared)
 	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	// The etcd revision counter needs a replicated log: enabling etcd on a
+	// non-raft database is refused here exactly as UpdateEtcd refuses it,
+	// before the catalog or a directory is written.
+	if err := RefuseEtcdWithoutRaft(cfg); err != nil {
 		return nil, err
 	}
 	// Whatever the backend, an Objstore block is recorded in the catalog,

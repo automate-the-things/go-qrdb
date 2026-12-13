@@ -3,11 +3,11 @@
   SPDX-License-Identifier: Apache-2.0
 
   Audit (#/ops/audit-log): the compliance-grade audit events with filters
-  and cursor paging, an event's detail (?sheet=audit-<n>), and the audit
+  and cursor paging, an event's detail (?sheet=audit-<key>), and the audit
   chain and replicated-chain verifies.
 -->
 <script lang="ts">
-  import type { AuditEvent, AuditFilter, AuditVerifyResult, ChainContinuityResult, Client } from "@qrdb/sdk";
+  import type { AuditFilter, AuditVerifyResult, ChainContinuityResult, Client } from "@qrdb/sdk";
   import { TransportError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { RefreshCw, ShieldCheck } from "@lucide/svelte";
@@ -15,8 +15,10 @@
   import { Button, Field, Select, Sheet, Table, TextInput } from "../../components/ui/index.ts";
   import type { Column } from "../../components/ui/index.ts";
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
-  import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
+  import { closeSheet, closeSheetReplace, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText } from "../cluster/cluster-form.ts";
+  import { auditRows, clientIpOf, isCurrentRequest, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
+  import type { AuditRow as Row, WireAuditEvent } from "./audit-rows.ts";
 
   let { client }: { client: Client } = $props();
 
@@ -26,7 +28,7 @@
    */
   const AUDIT_PAGE_SIZE = 100;
 
-  let events = $state<AuditEvent[]>([]);
+  let events = $state<WireAuditEvent[]>([]);
   let loading = $state(true);
   let total = $state(0);
   let nextCursor = $state("");
@@ -47,18 +49,32 @@
   let replicatedResult = $state<ChainContinuityResult | null>(null);
 
   let sheet = $derived(routerStore.sheet ?? "");
-  let selected = $derived.by((): AuditEvent | null => {
-    if (!sheet.startsWith("audit-")) return null;
-    const index = Number(sheet.slice("audit-".length));
-    return Number.isSafeInteger(index) ? (events[index] ?? null) : null;
-  });
 
-  type Row = AuditEvent & { readonly index: number };
-  let rows = $derived<Row[]>(events.map((e, index) => ({ ...e, index })));
+  /**
+   * The keyed rows of events, computed once per response (setEvents): the
+   * table and the sheet share them, so no event is fingerprinted twice.
+   */
+  let rows = $state.raw<Row[]>([]);
+  /**
+   * The rows of the last load that succeeded, null before one has. Only a
+   * successful load decides whether an open sheet's event is gone: a failed
+   * refresh keeps the sheet and the event it shows.
+   */
+  let okRows = $state.raw<Row[] | null>(null);
+  let selected = $derived(selectedRow(sheet, okRows ?? rows));
+
+  // An open event that a filter or refetch dropped from the list closes, so
+  // the URL drops its sheet instead of naming an event the page cannot show.
+  // The close replaces the sheet's history entry rather than pushing a new
+  // one: Back then leaves the list instead of reopening a sheet that closes
+  // again at once.
+  $effect(() => {
+    if (isStaleSheet(sheet, okRows, loading)) closeSheetReplace();
+  });
 
   const columns: Column<Row>[] = [
     { id: "timestamp", label: "Time", mono: true, sortable: true },
-    { id: "tenantID", label: "Tenant", sortable: true, value: (r) => r.tenantID ?? "" },
+    { id: "tenantId", label: "Tenant", sortable: true, value: (r) => tenantIdOf(r) },
     { id: "actor", label: "Actor", sortable: true },
     { id: "action", label: "Action", sortable: true },
     { id: "resource", label: "Resource", sortable: true },
@@ -95,39 +111,62 @@
     return message.includes("not implemented") || message.includes("no audit client available");
   }
 
+  /**
+   * The generation of the latest query. Each query takes the next one, and
+   * only the latest may apply its response (isCurrentRequest): an older
+   * query that answers late changes nothing.
+   */
+  let requestGen = 0;
+
+  /** Replaces the loaded events and their keyed rows in one step. */
+  function setEvents(next: WireAuditEvent[]): void {
+    events = next;
+    rows = auditRows(next);
+  }
+
   async function fetchEvents(): Promise<void> {
+    const gen = ++requestGen;
     loading = true;
     unavailable = false;
     try {
       const page = await client.audit.query(buildFilter());
-      events = [...page.events];
+      if (!isCurrentRequest(gen, requestGen)) return;
+      setEvents([...page.events]);
       total = page.total;
       nextCursor = page.next ?? "";
+      okRows = rows;
     } catch (err: unknown) {
-      events = [];
+      if (!isCurrentRequest(gen, requestGen)) return;
+      setEvents([]);
       total = 0;
       nextCursor = "";
       if (isUnavailable(err)) unavailable = true;
       else showToast("error", `${errorText(err)}.`);
     } finally {
-      loading = false;
+      if (isCurrentRequest(gen, requestGen)) loading = false;
     }
   }
 
   async function loadMore(): Promise<void> {
-    if (nextCursor === "") return;
+    // A page of the cursor belongs to the list it came with: none while a
+    // query for a new list is in flight.
+    if (nextCursor === "" || loading) return;
+    const gen = ++requestGen;
     loading = true;
     try {
       const page = await client.audit.query(buildFilter(nextCursor));
+      if (!isCurrentRequest(gen, requestGen)) return;
       // A cursor page's total counts the events from the cursor onward
       // (-1 means the server does not know it).
       total = page.total >= 0 ? events.length + page.total : page.total;
-      events = [...events, ...page.events];
+      setEvents([...events, ...page.events]);
       nextCursor = page.next ?? "";
+      okRows = rows;
     } catch (err: unknown) {
+      if (!isCurrentRequest(gen, requestGen)) return;
       showToast("error", `${errorText(err)}.`);
     } finally {
-      loading = false;
+      if (isCurrentRequest(gen, requestGen)) loading = false;
     }
   }
 
@@ -271,11 +310,11 @@
     <Table
       {columns}
       {rows}
-      rowkey={(r) => String(r.index)}
+      rowkey={(r) => r.key}
       caption="Audit events"
       filterable
       pageSize={20}
-      onrowclick={(r) => openSheet(`audit-${r.index}`)}
+      onrowclick={(r) => openSheet(`audit-${r.key}`)}
       data-testid="audit-table"
     >
       {#snippet empty()}No audit events match these filters.{/snippet}
@@ -304,13 +343,13 @@
     <dl class="flex flex-col gap-3 text-sm" data-testid="audit-event">
       <div><dt class="text-lichen">Time</dt><dd class="font-mono">{selected.timestamp}</dd></div>
       <div><dt class="text-lichen">Actor</dt><dd>{selected.actor}</dd></div>
-      {#if selected.tenantID}<div><dt class="text-lichen">Tenant</dt><dd>{selected.tenantID}</dd></div>{/if}
+      {#if tenantIdOf(selected)}<div><dt class="text-lichen">Tenant</dt><dd>{tenantIdOf(selected)}</dd></div>{/if}
       {#if selected.role}<div><dt class="text-lichen">Role</dt><dd>{selected.role}</dd></div>{/if}
       <div><dt class="text-lichen">Resource</dt><dd class="break-all">{selected.resource}</dd></div>
       <div><dt class="text-lichen">Action</dt><dd>{selected.action}</dd></div>
       <div><dt class="text-lichen">Outcome</dt><dd>{selected.outcome}</dd></div>
-      {#if selected.clientIP}<div><dt class="text-lichen">Client IP</dt><dd class="font-mono">{selected.clientIP}</dd></div>{/if}
-      {#if selected.requestID}<div><dt class="text-lichen">Request ID</dt><dd class="break-all font-mono">{selected.requestID}</dd></div>{/if}
+      {#if clientIpOf(selected)}<div><dt class="text-lichen">Client IP</dt><dd class="font-mono">{clientIpOf(selected)}</dd></div>{/if}
+      {#if requestIdOf(selected)}<div><dt class="text-lichen">Request ID</dt><dd class="break-all font-mono">{requestIdOf(selected)}</dd></div>{/if}
       {#if selected.prevHash}<div><dt class="text-lichen">Previous hash</dt><dd class="break-all font-mono">{selected.prevHash}</dd></div>{/if}
       {#if selected.attributes && Object.keys(selected.attributes).length > 0}
         <div>

@@ -21,6 +21,7 @@
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
+import { initSystem, DEFAULT_SO_PIN } from "./fixtures/officer-bootstrap.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 
 function kvKey(label: string): string {
@@ -37,14 +38,7 @@ test.describe("Seal + restart persistence", () => {
     const value = "barrier-encrypted-value";
 
     // 1) Initialize.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: secret });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
 
     // 2) Write KV entry.
@@ -67,6 +61,8 @@ test.describe("Seal + restart persistence", () => {
     // 3) Seal.
     const sealResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/barrier/seal`,
+      // `qrdb init` set the SO PIN; seal requires it (pin.RequireSOPIN).
+      { data: { so_pin: DEFAULT_SO_PIN } },
     );
     expect(sealResp.status()).toBe(204);
 
@@ -109,18 +105,14 @@ test.describe("Seal + restart persistence", () => {
     const secret = "restart-sealed-verify-secret";
 
     // Initialize and wait for full health.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
+    await initSystem(sealedDaemon, { strategy: "passphrase", passphrase: secret });
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
 
     // Seal.
-    await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`);
+    const sealResp = await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`, {
+      data: { so_pin: DEFAULT_SO_PIN },
+    });
+    expect(sealResp.status()).toBe(204);
 
     // Restart.
     await sealedDaemon.restart();
@@ -138,7 +130,10 @@ test.describe("Seal + restart persistence", () => {
     expect(statusResp.status()).toBe(200);
     const status = await statusResp.json() as Record<string, unknown>;
     expect(status["sealed"]).toBe(true);
-    // After restart the strategy field reflects the stored configuration.
-    expect(typeof status["initialized_at"]).toBe("string");
+    // The restarted node knows it is initialized from its stored barrier; a
+    // sealed node reports Sealed and Initialized and nothing else
+    // (pkg/service/barrier_service.go sealedStatus).
+    expect(status["initialized"]).toBe(true);
+    expect(status["initialized_at"]).toBeUndefined();
   });
 });

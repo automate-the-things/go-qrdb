@@ -1043,6 +1043,59 @@ func TestRebalanceService_ExecuteRebalance_RefusalsAreTypedAndLogged(t *testing.
 	}
 }
 
+// TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate: with
+// a join-attestation gate set, a generic MOVE's destination carries no
+// attestation, so the move is refused as missing one and nothing is proposed.
+func TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate(t *testing.T) {
+	host := genericMoveHost()
+	svc := NewRebalanceService(host, WithRebalanceJoinAttestation(mustJoinGate(t, cluster.JoinAttestationConfig{}))).(*RebalanceService)
+	err := svc.moveGenericShard(context.Background(), host.NodeHostInfo(quicraft.NodeHostInfoOption{}),
+		RebalanceMovePlan{ShardID: testGenericShard, FromNode: "node1:9100", ToNode: "node2:9100"})
+	requireJoinReason(t, err, cluster.JoinAttestationMissing)
+	if len(host.addedIdentities) != 0 || len(host.addedReplicaIDs) != 0 {
+		t.Fatalf("a refused move must propose nothing, proposed %v %v", host.addedIdentities, host.addedReplicaIDs)
+	}
+}
+
+// TestMoveTenantGroupShard_JoinGateRefusesBeforeLeaderTransfer checks that a
+// gated MOVE whose source is the local leader is refused before Step 0
+// transfers leadership away: the destination would be refused anyway, so a
+// transfer would only move leadership for a MOVE that never runs.
+func TestMoveTenantGroupShard_JoinGateRefusesBeforeLeaderTransfer(t *testing.T) {
+	gate, err := cluster.NewJoinAttestationGate(cluster.JoinAttestationConfig{})
+	if err != nil {
+		t.Fatalf("NewJoinAttestationGate: %v", err)
+	}
+	p := newTestPlacement("acme", "db1", 10)
+	store := newTestPlacementStore(t, p)
+	host := &fakeRaftHost{leaderID: 1, leaderOK: true}
+	svc := &RebalanceService{
+		host:            hostForMove(t),
+		placementStore:  store,
+		selfNodeID:      "node-a:9100",
+		raftHost:        host,
+		joinAttestation: gate,
+		logger:          testLogger(),
+	}
+
+	move := RebalanceMovePlan{ShardID: 10, FromNode: "node-a:9100", ToNode: "node-c:9100"}
+	err = svc.moveTenantGroupShard(context.Background(), move, p)
+	var jerr *cluster.JoinAttestationError
+	if !errors.As(err, &jerr) || jerr.Reason != cluster.JoinAttestationMissing {
+		t.Fatalf("gated MOVE = %v, want *cluster.JoinAttestationError (missing)", err)
+	}
+	var nle *NotLeaderError
+	if errors.As(err, &nle) {
+		t.Fatalf("gated MOVE routed to a leader (%v); want the gate's refusal first", err)
+	}
+	if len(host.transferCalls) != 0 {
+		t.Errorf("RequestLeaderTransfer called %d times on a gated MOVE, want 0", len(host.transferCalls))
+	}
+	if len(host.observerCalls) != 0 || len(host.removeCalls) != 0 {
+		t.Error("a gated MOVE made a membership change")
+	}
+}
+
 // TestRebalanceService_MoveGenericShard_UnreadableMembership pins that a
 // membership that cannot be read refuses the move instead of guessing which
 // replica IDs are free.

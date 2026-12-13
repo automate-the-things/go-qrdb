@@ -287,7 +287,10 @@ type RebalanceService struct {
 	moveFence      MoveFence
 	selfNodeID     string
 	raftHost       RaftHost
-	logger         *slog.Logger
+	// joinAttestation, when set, refuses a MOVE's destination replica
+	// (see addObserverReplica); nil admits as before.
+	joinAttestation *cluster.JoinAttestationGate
+	logger          *slog.Logger
 }
 
 // NewRebalanceService creates a new RebalanceServicer backed by the given host.
@@ -704,6 +707,13 @@ func (s *RebalanceService) moveGenericShard(ctx context.Context, info *quicraft.
 	}
 	newReplicaID := maxID + 1
 
+	// With a join-attestation gate set, the destination joins as a voter
+	// only with an attestation, and a MOVE carries none: refuse before the
+	// proposal, as a tenant-group MOVE's destination is refused.
+	if s.joinAttestation != nil {
+		return s.joinAttestation.Admit(ctx, move.ShardID, newReplicaID, move.ToNode, "", nil)
+	}
+
 	identity, err := ResolveMemberIdentity(ctx, s.host, move.ShardID, newReplicaID, move.ToNode, "")
 	if err != nil {
 		return err
@@ -819,6 +829,15 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "volume-move", Err: err}
 	}
 
+	// Step -0.25: with a join-attestation gate set, the destination is
+	// refused (addObserverReplica's refusal), so refuse before Step 0 can
+	// transfer leadership away from a local source for a MOVE that would
+	// never run.
+	if s.joinAttestation != nil {
+		err := s.joinAttestation.Admit(ctx, p.ShardID, placementMaxReplicaID(p)+1, move.ToNode, "", nil)
+		return &RebalanceMoveError{ShardID: move.ShardID, TenantID: p.TenantID, Step: "add-observer", Err: err}
+	}
+
 	// Step 0: route to the dedicated group's current Raft leader. When the
 	// source is ALSO the local node, resolveMoveLeader additionally
 	// transfers leadership away before reporting itself as not-the-leader
@@ -880,7 +899,7 @@ func (s *RebalanceService) moveTenantGroupShard(ctx context.Context, move Rebala
 	}
 
 	// Step 4: admit the destination, observer-first.
-	updated, placementFailed, err := addObserverReplica(ctx, s.raftHost, s.placementStore, p, dstReplica)
+	updated, placementFailed, err := addObserverReplica(ctx, s.raftHost, s.placementStore, p, dstReplica, s.joinAttestation)
 	if err != nil {
 		step := "add-observer"
 		if placementFailed {

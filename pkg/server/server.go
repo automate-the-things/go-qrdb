@@ -349,6 +349,7 @@ type serverOptions struct {
 	raftBackend           *RaftBackendFactory
 	quotaAccountant       *quota.Accountant
 	webUI                 http.Handler
+	webUIPublic           bool
 	auditLogger           audit.AuditLogger
 	replicatedAudit       *service.OptInAuditLogger
 	authFactorSvc         service.AuthFactorServicer
@@ -1269,9 +1270,27 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 }
 
 // WithWebUI attaches an http.Handler that serves an embedded web UI from the
-// REST server. Non-API requests are forwarded to this handler.
+// REST server. Non-API requests are forwarded to this handler, behind
+// authentication like any other request. Options apply in order: WithWebUI
+// after WithBundledWebUI replaces the bundled handler and takes its public
+// bootstrap away, so the replacement stays behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(o *serverOptions) { o.webUI = h }
+	return func(o *serverOptions) {
+		o.webUI = h
+		o.webUIPublic = false
+	}
+}
+
+// WithBundledWebUI attaches the bundled web UI (qrdbd's embedded build) as
+// WithWebUI does and makes its page and assets public for GET and HEAD
+// (rest.WithPublicWebUIBootstrap), so a browser without a credential loads
+// the app. Use it only for a handler that serves static files identical for
+// every caller; any other handler goes through WithWebUI.
+func WithBundledWebUI(h http.Handler) ServerOption {
+	return func(o *serverOptions) {
+		o.webUI = h
+		o.webUIPublic = true
+	}
 }
 
 // WithAuditLogger configures a compliance-grade AuditLogger for all protocol
@@ -2507,6 +2526,9 @@ func (s *Server) startREST() error {
 	}
 	if s.opts.webUI != nil {
 		restOpts = append(restOpts, rest.WithWebUI(s.opts.webUI))
+		if s.opts.webUIPublic {
+			restOpts = append(restOpts, rest.WithPublicWebUIBootstrap())
+		}
 	}
 	if s.opts.auditLogger != nil {
 		restOpts = append(restOpts, rest.WithAuditLogger(s.opts.auditLogger))
