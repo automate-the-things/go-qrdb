@@ -46,7 +46,9 @@ const (
 // teardownTargets are the Makefile targets whose recipes tear an
 // integration stack down or pre-clean one: integration-down (which
 // integration-down-% and every integration-test-* stage call), the stages'
-// pre-clean `down -v`, and the targets ci.yml's "Tear down" steps reach.
+// pre-clean `down -v`, the targets ci.yml's "Tear down" steps reach, and
+// _integration-server-logs, which a failed stage runs before its
+// integration-down.
 var teardownTargets = []string{
 	"integration-down",
 	"integration-test",
@@ -56,14 +58,17 @@ var teardownTargets = []string{
 	"integration-test-embedding",
 	"integration-test-rag-ollama",
 	"docker-down-it",
+	"_integration-server-logs",
 }
 
 var (
 	teardownTimeoutDef = regexp.MustCompile(`(?m)^INT_TEARDOWN_TIMEOUT\s*[:?]?=\s*(\S*)\s*$`)
 	teardownHelperDef  = regexp.MustCompile(`(?m)^int-teardown-run\s*[:?]?=(.*)$`)
 	// teardownDockerCall matches a docker call that removes a stack or an
-	// image, within one shell command.
-	teardownDockerCall = regexp.MustCompile(`docker compose\b[^;&|]*\sdown\b|docker image rm\b`)
+	// image or dumps a stack's logs, within one shell command, and the
+	// volume sweep (scripts/ci-sweep-volumes.sh), whose docker volume calls
+	// hang on the same daemon.
+	teardownDockerCall = regexp.MustCompile(`docker compose\b[^;&|]*\s(?:down|logs)\b|docker image rm\b|ci-sweep-volumes\.sh\b`)
 )
 
 // logicalLines joins a recipe's backslash-continued lines into the shell
@@ -174,6 +179,14 @@ func TestTeardownTimeout_CanFail(t *testing.T) {
 			"integration-test:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true\n\t@docker image rm x || true", 1),
 		"continued down": strings.Replace(clean, "docker-down-it:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v",
 			"docker-down-it:\n\t@out=$$(docker compose -p x \\\n\t\tdown --volumes 2>&1) || true; $(int-teardown-run) docker compose -p y down -v", 1),
+		"bare sweep": strings.Replace(clean, "docker-down-it:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true",
+			"docker-down-it:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true\n\t@IT_PROJECT=x scripts/ci-sweep-volumes.sh --own || true", 1),
+		"bare sweep in loop": strings.Replace(clean, "docker-down-it:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true",
+			"docker-down-it:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true\n\t@for f in a; do \\\n\t\tIT_PROJECT=x-$$f scripts/ci-sweep-volumes.sh --own || true; \\\n\tdone", 1),
+		"sweep can fail": strings.Replace(clean, "docker-down-it:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true",
+			"docker-down-it:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true\n\t@$(int-teardown-run) env IT_PROJECT=x scripts/ci-sweep-volumes.sh --own", 1),
+		"bare logs": strings.Replace(clean, "_integration-server-logs:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true",
+			"_integration-server-logs:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true\n\t@for s in a; do \\\n\t\tdocker compose -p x logs --tail=200 \"$$s\" || true; \\\n\tdone", 1),
 		"failure kept": strings.Replace(clean, "integration-down:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v || true",
 			"integration-down:\n\t@cd x && $(int-teardown-run) docker compose -p x down -v", 1),
 		"two definitions": clean + "INT_TEARDOWN_TIMEOUT := 60\n",
@@ -193,8 +206,9 @@ func TestTeardownTimeout_CanFail(t *testing.T) {
 }
 
 // TestTeardownTimeout_MakeRuns proves the behaviour: `make -n` shows the
-// bound, and against a docker that never answers integration-down reports
-// each timeout and still exits 0.
+// bound, and against a docker that never answers integration-down,
+// docker-down-it and _integration-server-logs report each timeout and still
+// exit 0.
 func TestTeardownTimeout_MakeRuns(t *testing.T) {
 	if _, err := exec.LookPath("timeout"); err != nil {
 		t.Fatalf("coreutils timeout not on PATH: %v", err)
@@ -214,20 +228,42 @@ func TestTeardownTimeout_MakeRuns(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	run := exec.Command("make", "-s", "integration-down", "INT_PROJECT=gi2155a-probe", "INT_TEARDOWN_TIMEOUT=1")
-	run.Dir = root
-	run.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	start := time.Now()
-	out, err = run.CombinedOutput()
-	if err != nil {
-		t.Fatalf("integration-down against a hung docker failed: %v\n%s", err, out)
+	runs := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"integration-down", "INT_PROJECT=gi2155a-probe"},
+			[]string{"teardown: docker compose -p gi2155a-probe down", "teardown: docker image rm"}},
+		{[]string{"docker-down-it", "IT_PROJECT=cr2316a-probe", "IT_FEATURES=x"},
+			[]string{"-p cr2316a-probe down", "teardown: env IT_PROJECT=cr2316a-probe scripts/ci-sweep-volumes.sh --own",
+				"-p cr2316a-probe-x down", "teardown: env IT_PROJECT=cr2316a-probe-x scripts/ci-sweep-volumes.sh --own"}},
+		{[]string{"_integration-server-logs", "INT_PROJECT=cr2316a-probe"},
+			[]string{"teardown: docker compose -p cr2316a-probe logs --no-color --tail=200 qrdbd ", "teardown: docker compose -p cr2316a-probe logs --no-color --tail=200 qrdbd-shamir "}},
 	}
-	if d := time.Since(start); d > 30*time.Second {
-		t.Errorf("integration-down took %s with INT_TEARDOWN_TIMEOUT=1", d)
-	}
-	for _, want := range []string{"teardown: docker compose -p gi2155a-probe down", "teardown: docker image rm"} {
-		if !strings.Contains(string(out), want) || !strings.Contains(string(out), "timed out after 1s") {
-			t.Errorf("integration-down output lacks %q ... timed out after 1s:\n%s", want, out)
+	for _, r := range runs {
+		target := r.args[0]
+		run := exec.Command("make", append(append([]string{"-s"}, r.args...), "INT_TEARDOWN_TIMEOUT=1")...)
+		run.Dir = root
+		run.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		start := time.Now()
+		out, err := run.CombinedOutput()
+		if err != nil {
+			t.Errorf("%s against a hung docker failed: %v\n%s", target, err, out)
+			continue
+		}
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("%s took %s with INT_TEARDOWN_TIMEOUT=1", target, d)
+		}
+		for _, want := range r.want {
+			ok := false
+			for _, l := range strings.Split(string(out), "\n") {
+				if strings.Contains(l, want) && strings.HasSuffix(l, "timed out after 1s") {
+					ok = true
+				}
+			}
+			if !ok {
+				t.Errorf("%s output has no line with %q ... timed out after 1s:\n%s", target, want, out)
+			}
 		}
 	}
 }

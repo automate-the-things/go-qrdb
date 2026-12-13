@@ -1215,7 +1215,7 @@ integration-test-standalone: integration-image
 _integration-server-logs:
 	@cd test/integration/api && for svc in qrdbd qrdbd-shamir; do \
 		echo "==> $$svc log (last 200 lines)"; \
-		docker compose -p $(INT_PROJECT) logs --no-color --tail=200 "$$svc" || true; \
+		$(int-teardown-run) docker compose -p $(INT_PROJECT) logs --no-color --tail=200 "$$svc" || true; \
 	done
 
 # integration-down removes the run's stack and its per-run images.
@@ -2700,13 +2700,13 @@ docker-down-it:
 	@out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
-	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
+	@$(int-teardown-run) env IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own || true
 	@for f in $(IT_FEATURES); do \
 		p='$(IT_PROJECT)'-$$f; \
 		out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
 			down --volumes --remove-orphans 2>&1) \
 			|| { echo "docker-down-it: compose down of $$p failed:"; echo "$$out"; } || true; \
-		IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own; \
+		$(int-teardown-run) env IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own || true; \
 	done
 
 toolchain-image:
