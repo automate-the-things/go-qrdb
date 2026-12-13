@@ -83,8 +83,6 @@ func (s *Service) SetSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secure.S
 }
 
 // SetUserPIN sets the user PIN and propagates the FIDO2 hash to the
-// authenticator.
-// SetUserPIN sets the user PIN and propagates the FIDO2 hash to the
 // authenticator. The hash is computed before the backend commits, so a PIN
 // that cannot be opened fails the call with the backend unchanged, and it is
 // delivered only after the backend has committed.
@@ -114,8 +112,6 @@ func (s *Service) ChangeSOPIN(ctx context.Context, currentSOPIN, newSOPIN *secur
 }
 
 // ChangeUserPIN changes the user PIN and propagates the new FIDO2 hash
-// to the authenticator.
-// ChangeUserPIN changes the user PIN and propagates the new FIDO2 hash
 // to the authenticator. As in SetUserPIN the hash is computed before the
 // backend commits and delivered only after it has, so the authenticator is
 // never left on the old PIN by a rotation that went through.
@@ -140,9 +136,6 @@ func (s *Service) VerifySOPIN(ctx context.Context, pin *secure.Secret) error {
 	return s.backend.VerifySOPIN(ctx, pin)
 }
 
-// VerifyUserPIN verifies the user PIN against the backend's native
-// mechanism and propagates the FIDO2 hash on success so the authenticator
-// can answer CTAP2 PIN verifications without a separate PIN change.
 // VerifyUserPIN verifies the user PIN against the backend's native
 // mechanism and propagates the FIDO2 hash on success so the authenticator
 // can answer CTAP2 PIN verifications without a separate PIN change.
