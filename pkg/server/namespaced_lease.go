@@ -127,9 +127,15 @@ func (s *namespacedLeaseService) owned(ctx context.Context, id int64) (*lease.Le
 	return l, stale, nil
 }
 
-// requireOwned implements leaseOwnership.
+// requireOwned implements leaseOwnership. A lease the lessor no longer has --
+// revoked or expired -- is answered as *service.LeaseNotFoundError, as the
+// apply answers a put naming it, not as the lessor's read failure.
 func (s *namespacedLeaseService) requireOwned(ctx context.Context, leaseID int64) error {
 	_, _, err := s.owned(ctx, leaseID)
+	var gone *lease.NotFoundError
+	if errors.As(err, &gone) {
+		return &service.LeaseNotFoundError{LeaseID: leaseID}
+	}
 	return err
 }
 

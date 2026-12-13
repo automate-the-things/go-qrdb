@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -89,5 +90,51 @@ func TestNamespacedTransaction_RefusesAForeignLease(t *testing.T) {
 	acme.leases = acmeLeases
 	if _, err := acme.Execute(ctx, nil, []service.Op{put(granted.ID), nested(granted.ID)}, []service.Op{put(0)}); err != nil || inner.calls != 1 {
 		t.Fatalf("owner: Execute = %v after %d forwards, want it forwarded", err, inner.calls)
+	}
+}
+
+// readingLessor answers TimeToLive for a lease it does not have as the
+// replicated LeaseService does: the lessor's not-found inside a read failure.
+type readingLessor struct{ *sharedLessor }
+
+func (l readingLessor) TimeToLive(ctx context.Context, id int64) (*lease.Lease, error) {
+	got, err := l.sharedLessor.TimeToLive(ctx, id)
+	var notFound *service.LeaseNotFoundError
+	if errors.As(err, &notFound) {
+		return nil, &service.ReadError{Err: &lease.NotFoundError{ID: id}}
+	}
+	return got, err
+}
+
+// TestNamespacedTransaction_RevokedLeaseIsNotFound proves that a put naming
+// a lease its database owned but has since revoked is refused with
+// *service.LeaseNotFoundError -- the error every transport answers as the
+// lease not found -- not the lessor's read failure, and nothing is forwarded.
+// A plain leased put is refused the same way.
+func TestNamespacedTransaction_RevokedLeaseIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	shared := newSharedLessor()
+	lessor := readingLessor{shared}
+	leases := newNamespacedLeaseService(lessor, shared, "acme/app/")
+	granted, err := leases.Grant(ctx, 30)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if err := leases.Revoke(ctx, granted.ID); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	inner := &leaseCountingTxn{}
+	txn := newNamespacedTransactionService(inner, "acme/app/")
+	txn.leases = leases
+	put := []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: granted.ID}}
+	var notFound *service.LeaseNotFoundError
+	if _, err := txn.Execute(ctx, nil, put, nil); !errors.As(err, &notFound) || notFound.LeaseID != granted.ID {
+		t.Fatalf("Execute = %v, want *service.LeaseNotFoundError for lease %d", err, granted.ID)
+	}
+	if inner.calls != 0 {
+		t.Fatalf("a refused transaction was forwarded %d times", inner.calls)
+	}
+	if err := leases.requireOwned(ctx, granted.ID); !errors.As(err, &notFound) {
+		t.Fatalf("requireOwned = %v, want *service.LeaseNotFoundError", err)
 	}
 }
