@@ -388,6 +388,43 @@ func TestIndex_UnbatchedViewWriteRefusedAfterGateShut(t *testing.T) {
 	}
 }
 
+// refusingPass is a pass whose reads are admitted and whose writes are
+// refused with err.
+type refusingPass struct{ err error }
+
+func (p refusingPass) Readable() error { return nil }
+func (p refusingPass) Writable() error { return p.err }
+func (p refusingPass) Done()           {}
+
+// TestIndex_UngatedUnbatchedViewWriteUsesPass checks an index without a
+// gate: an unbatched mutation of a view runs under the view's pass, so a
+// pass whose Writable refuses refuses Put, Delete and Clear and nothing
+// reaches the database.
+func TestIndex_UngatedUnbatchedViewWriteUsesPass(t *testing.T) {
+	db := openPebble(t)
+	ungated, err := New(db, "by_team", false, index.IndexValueTypeString)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := ungated.Put([]byte("member/1"), []byte("red")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	view := ungated.Admitted(refusingPass{err: errEpisode}, nil)
+
+	for name, call := range map[string]func() error{
+		"Put":    func() error { return view.Put([]byte("member/2"), []byte("blue")) },
+		"Delete": func() error { return view.Delete([]byte("member/1"), []byte("red")) },
+		"Clear":  view.Clear,
+	} {
+		if err := call(); !errors.Is(err, errEpisode) {
+			t.Errorf("unbatched view %s under a pass refusing writes = %v; want the pass's refusal", name, err)
+		}
+	}
+	if keys, err := ungated.GetAll(); err != nil || len(keys) != 1 || string(keys[0]) != "member/1" {
+		t.Errorf("GetAll after the refused writes = %q, %v; want member/1 alone", keys, err)
+	}
+}
+
 // TestIndex_GateFixedAtConstruction checks no exported API changes an
 // index's gate once New has returned it: an Option configures only New's
 // private construction config, no exported method takes a Gate or an

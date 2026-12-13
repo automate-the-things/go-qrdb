@@ -1004,13 +1004,19 @@ func (a *admittedIndex) enter() (call, func(), error) {
 // into the caller's batch, which commits under the caller's admission, so
 // it runs as enter admits it. An unbatched mutation is durable on its own:
 // it never rides the view's pass, which may outlive a gate that has since
-// shut, and takes a fresh admission through p's gate instead.
+// shut, and takes a fresh admission through p's gate instead. An index
+// without a gate has no admission of its own to take, so its unbatched
+// mutation runs under the view's pass: one whose Writable refuses refuses
+// the mutation before it writes, as it refuses the view's reads.
 func (a *admittedIndex) enterWrite() (call, func(), error) {
 	if a.batch != nil {
 		return a.enter()
 	}
 	if a.p.closed.Load() {
 		return call{}, nil, &index.ClosedError{Name: a.p.name}
+	}
+	if a.p.gate == nil && a.pass != nil {
+		return call{readable: a.pass.Readable, writable: a.pass.Writable}, func() {}, nil
 	}
 	return a.p.enter()
 }
