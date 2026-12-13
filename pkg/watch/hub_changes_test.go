@@ -16,6 +16,8 @@ package watch
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +98,61 @@ func TestHub_NotifyChanges_OneResponsePerRevision(t *testing.T) {
 			t.Fatalf("%s got an extra response %+v", name, r)
 		case <-time.After(50 * time.Millisecond):
 		}
+	}
+}
+
+// A live revision too large for a watcher's fragment size is split as the
+// replay splits one: every part but the last marked Fragment, all at the
+// revision, the events in order. A watcher without the option gets it whole.
+func TestHub_NotifyChanges_FragmentsLiveRevision(t *testing.T) {
+	h := NewHub()
+	ctx := context.Background()
+	frag, err := h.WatchPrefix(ctx, "f/", WithFragment(fragmentResponseOverhead+200))
+	if err != nil {
+		t.Fatalf("WatchPrefix: %v", err)
+	}
+	whole, err := h.WatchPrefix(ctx, "f/")
+	if err != nil {
+		t.Fatalf("WatchPrefix: %v", err)
+	}
+	var changes []Change
+	for i := range 6 {
+		key := fmt.Sprintf("f/%d", i)
+		changes = append(changes, Change{Type: EventPut, Key: []byte(key), Kv: &kv.KeyValue{Key: []byte(key), Value: make([]byte, 80), ModRevision: 9}})
+	}
+	h.NotifyChanges(changes)
+
+	recv := func(w Watcher) WatchResponse {
+		t.Helper()
+		select {
+		case resp := <-w.Events():
+			return resp
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for a response")
+		}
+		return WatchResponse{}
+	}
+	var got []string
+	for parts := 0; ; parts++ {
+		r := recv(frag)
+		if r.Revision != 9 {
+			t.Fatalf("part %d at revision %d, want 9", parts, r.Revision)
+		}
+		for _, ev := range r.Events {
+			got = append(got, string(ev.Kv.Key))
+		}
+		if !r.Fragment {
+			if parts == 0 {
+				t.Fatal("the revision came whole, want it split")
+			}
+			break
+		}
+	}
+	if strings.Join(got, ",") != "f/0,f/1,f/2,f/3,f/4,f/5" {
+		t.Fatalf("fragmented events = %v, want f/0..f/5 in order", got)
+	}
+	if r := recv(whole); r.Fragment || len(r.Events) != 6 {
+		t.Fatalf("watcher without fragmentation got %d events, Fragment %v; want all 6 in one response", len(r.Events), r.Fragment)
 	}
 }
 
