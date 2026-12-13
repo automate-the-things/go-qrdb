@@ -134,6 +134,11 @@ var hardConfinedMaterialPrefixes = []string{
 // credential back. credentials.LayoutSourcePrefix holds a source store's
 // identity, which the marker keys name: a forged or replaced identity
 // would let a move pass claim another source's markers.
+// credentials.KeyringKeyPrefix holds the credential store's wrapped data
+// key and, without a configured key wrapper, the software key-encryption
+// key: a read through the embedded KV would hand out key material, and a
+// replaced or deleted record would leave every sealed credential in the
+// store unreadable.
 //
 // The two first-boot handoff records are confined the same way, as exact
 // keys (no other "system/" key is): the pending system SO record
@@ -151,6 +156,7 @@ var hardConfinedWholePrefixes = []string{
 	credentials.StagedKeyPrefix,
 	credentials.LayoutMovedPrefix,
 	credentials.LayoutSourcePrefix,
+	credentials.KeyringKeyPrefix,
 	delegationPolicyConfinedPrefix,
 	pendingSystemSOConfinedKey,
 	pendingAdminCertConfinedKey,
