@@ -32,7 +32,7 @@
   import { showToast } from "../stores/toast.svelte.ts";
   import { clearDatabases, databaseStore, setDatabases, setLoading } from "../stores/database.svelte.ts";
   import { dbWizardStore, resetDatabaseWizard } from "../stores/database-wizard.svelte.ts";
-  import { sealStore, updateSealStatus } from "../stores/seal.svelte.ts";
+  import { clearSealStatus, sealStore, updateSealStatus } from "../stores/seal.svelte.ts";
   import { withRetry } from "../lib/retry.ts";
   import {
     navStore,
@@ -110,7 +110,6 @@
   // State
   // ---------------------------------------------------------------------------
 
-  let sealStatus: SealStatus | null = $state(null);
   let transportInfo: string = $state("");
 
   /**
@@ -303,7 +302,7 @@
         run: () => toggleTheme(),
       },
     );
-    if (sealStatus !== null && (sealStore.strategy === 'passphrase' || sealStore.strategy === 'shamir')) {
+    if (sealStore.known && (sealStore.strategy === 'passphrase' || sealStore.strategy === 'shamir')) {
       out.push({ id: 'cmd:seal', label: 'Seal status', group: 'Keys and seal', run: () => openSheet('seal') });
     }
     return out;
@@ -464,9 +463,17 @@
   }
 
   async function loadMetadata(): Promise<void> {
+    let seal: SealStatus;
     try {
-      const seal = await withRetry(() => client.seal.status());
-      sealStatus = seal;
+      seal = await withRetry(() => client.seal.status());
+    } catch {
+      // A refused (403) or failed status leaves the seal state unknown: the
+      // previous server's snapshot must not be shown for this one (#2331).
+      clearSealStatus();
+      transportInfo = 'disconnected';
+      return;
+    }
+    try {
       // Publish to the shared seal store so the footer badge stays consistent
       // with the Seal Manager, which polls and mutates the same store after
       // seal/unseal actions. Without this the badge would reflect only the
@@ -518,7 +525,7 @@
   <!-- The context bar: scope switcher, mode, palette, theme and the signet. -->
   <ContextBar
     {connected}
-    sealKnown={sealStatus !== null}
+    sealKnown={sealStore.known}
     {narrow}
     {drawerOpen}
     transport={transportInfo}

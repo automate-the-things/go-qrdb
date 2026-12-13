@@ -325,6 +325,25 @@ func TestBarrierStatus_Success(t *testing.T) {
 	}
 }
 
+
+// TestBarrierStatus_SealDisabled: a node started with seal.enabled=false
+// reports SealDisabled through the MCP transport, as it does over REST,
+// gRPC, QUIC and Unix (#2331).
+func TestBarrierStatus_SealDisabled(t *testing.T) {
+	svc := newMockBarrierSvc()
+	svc.statusResp = &service.BarrierStatusInfo{SealDisabled: true}
+	tr, cleanup := connectBarrierInProcess(t, svc)
+	defer cleanup()
+
+	resp, err := tr.BarrierStatus(context.Background())
+	if err != nil {
+		t.Fatalf("BarrierStatus: %v", err)
+	}
+	if !resp.SealDisabled || resp.Sealed {
+		t.Fatalf("BarrierStatus = %+v, want SealDisabled and not Sealed", resp)
+	}
+}
+
 func TestBarrierStatus_ServiceError(t *testing.T) {
 	svc := newMockBarrierSvc()
 	svc.statusErr = errors.New("unavailable")

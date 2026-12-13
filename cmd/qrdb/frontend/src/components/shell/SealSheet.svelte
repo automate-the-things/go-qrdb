@@ -24,6 +24,7 @@
   } = $props();
 
   const strategy = $derived.by((): string => {
+    if (!sealStore.known) return "Unknown";
     switch (sealStore.strategy) {
       case "passphrase":
         return "Passphrase";
@@ -37,6 +38,9 @@
   });
 
   const state = $derived.by((): string => {
+    // A server that refuses this account its seal status (403), or one not
+    // read yet, has no known state: never show another server's (#2331).
+    if (!sealStore.known) return "Seal state unknown: this account cannot read it.";
     if (!sealStore.sealed) return "Unsealed: the data is readable.";
     if (sealStore.strategy === "shamir" && sealStore.sharesProvided > 0) {
       return `Unseal in progress: ${sealStore.sharesProvided} of ${sealStore.sharesRequired} shares received.`;
@@ -49,7 +53,7 @@
   <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
     <dt class="text-lichen">Strategy</dt>
     <dd class="text-bone">{strategy}</dd>
-    {#if sealStore.strategy === "shamir"}
+    {#if sealStore.known && sealStore.strategy === "shamir"}
       <dt class="text-lichen">Shares</dt>
       <dd class="tabular text-bone">
         {sealStore.sharesRequired} of {sealStore.sharesTotal} needed to unseal

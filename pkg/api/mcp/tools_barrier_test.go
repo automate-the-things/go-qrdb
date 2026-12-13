@@ -741,6 +741,33 @@ func TestHandleBarrierStatus_ClusterMigration(t *testing.T) {
 	}
 }
 
+
+// TestHandleBarrierStatus_SealDisabled: the MCP status carries seal_disabled
+// like REST and gRPC, and omits it on a node with a seal (#2331).
+func TestHandleBarrierStatus_SealDisabled(t *testing.T) {
+	for _, disabled := range []bool{true, false} {
+		svc := newMockBarrierService()
+		svc.statusFn = func(context.Context) (*service.BarrierStatusInfo, error) {
+			return &service.BarrierStatusInfo{SealDisabled: disabled}, nil
+		}
+		result, err := handleBarrierStatus(svc)(context.Background(), buildCallToolRequest(t, "qrdb_barrier_status", map[string]any{}))
+		if err != nil {
+			t.Fatalf("handleBarrierStatus: %v", err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(resultText(t, result)), &raw); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got, ok := raw["seal_disabled"]
+		if disabled && string(got) != "true" {
+			t.Errorf("seal_disabled = %s (present %v), want true", got, ok)
+		}
+		if !disabled && ok {
+			t.Errorf("seal_disabled = %s, want it absent on a sealed-capable node", got)
+		}
+	}
+}
+
 func TestHandleBarrierStatus_ServiceError(t *testing.T) {
 	svc := newMockBarrierService()
 	svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {

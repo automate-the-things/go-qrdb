@@ -330,4 +330,36 @@ test.describe("Web Mode connection profiles", () => {
       .poll(() => page.evaluate(() => localStorage.getItem("qrdb:active-profile:v1")))
       .toBe("self");
   });
+
+  // #2331: a switch from a server whose seal status this account can read to
+  // one that refuses it (403) shows the seal state as unknown, never the
+  // previous server's state.
+  test("a profile that refuses seal status shows the seal state as unknown", async ({ page }) => {
+    await page.goto("/");
+    await waitForAppReady(page);
+    const seal = page.getByTestId("context-seal");
+    // This Server's status is readable: protection none, not encrypted.
+    await expect(seal).toContainText("Not encrypted", { timeout: LOAD_TIMEOUT });
+
+    // Every later status read is refused, as for a role without seal-status.
+    await page.route("**/v1/barrier/status", (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "permission denied", code: "FORBIDDEN" }),
+      }),
+    );
+    await addRemoteServer(page);
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem("qrdb:active-profile:v1")))
+      .not.toBe("self");
+
+    await expect(seal).not.toContainText("Not encrypted", { timeout: LOAD_TIMEOUT });
+    const signet = page.getByTestId("context-signet");
+    await expect(signet).toBeVisible();
+    await signet.click();
+    const sheet = page.getByTestId("seal-sheet");
+    await expect(sheet).toContainText("Seal state unknown", { timeout: LOAD_TIMEOUT });
+    await expect(sheet).toContainText("Unknown");
+  });
 });

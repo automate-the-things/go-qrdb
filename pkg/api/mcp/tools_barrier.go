@@ -432,6 +432,12 @@ func handleBarrierStatus(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 		if status.ClusterMigration != nil {
 			resp["cluster_migration"] = status.ClusterMigration
 		}
+		// seal_disabled mirrors REST and gRPC: a node started with
+		// seal.enabled=false refuses encryption setup, and a client that
+		// cannot see the flag would offer it anyway (#2331).
+		if status.SealDisabled {
+			resp["seal_disabled"] = true
+		}
 
 		data, jsonErr := json.Marshal(resp)
 		if jsonErr != nil {
