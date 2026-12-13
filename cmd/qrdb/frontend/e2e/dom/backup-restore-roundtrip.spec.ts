@@ -14,6 +14,14 @@
  *     changed.
  *   - a restore the server refuses (the backup was deleted) shows the
  *     server's own error in the UI.
+ *
+ * No positive round trip runs here: no shard this fixture can create
+ * restores online. Shard 1 is refused ("online restore of shard 1 refused:
+ * it hosts the system tenant"). A barrier tenant's databases are served from
+ * that same system shard (docs/databases/architecture.md). A volume tenant's
+ * shard runs on its own per-tenant host, outside the node's backup and its
+ * shard restarter. Only a raft-isolated tenant's dedicated group runs on the
+ * system host under the restarter, and the fixture creates no such tenant.
  */
 
 import { test, expect, request as playwrightRequest, type Page } from "@playwright/test";
