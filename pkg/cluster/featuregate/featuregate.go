@@ -2301,8 +2301,11 @@ func decidedUnsupported(ctx context.Context, kv ActivationKV) error {
 		return &StoreError{Op: "list decisions", Err: err}
 	}
 	for _, key := range keys {
-		f := feature.Feature(strings.TrimPrefix(key, DecisionPrefix))
-		if f == "" || slices.Contains(supported, f) {
+		// A key outside DecisionPrefix is no decision record, whatever a
+		// store lists for the prefix.
+		name, ok := strings.CutPrefix(key, DecisionPrefix)
+		f := feature.Feature(name)
+		if !ok || f == "" || slices.Contains(supported, f) {
 			continue
 		}
 		rec, _, err := readDecisionValue(ctx, kv, f)
