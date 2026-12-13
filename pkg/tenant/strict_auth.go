@@ -17,6 +17,8 @@ package tenant
 import (
 	"context"
 	"fmt"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // Strict isolation on a node with authentication disabled.
@@ -151,7 +153,15 @@ func RefuseStrictTenantsWithoutAuth(ctx context.Context, svc any) error {
 		}
 	}
 	for i := range tenants {
-		if EffectiveIsolationPolicy(floor, tenants[i].IsolationPolicy) == ClusterIsolationPolicyStrict {
+		// The system tenant is the platform's own: on a node with
+		// authentication disabled every caller already acts as the
+		// operator, so it is not a tenant whose records the floor keeps
+		// from that caller. An explicit strict policy on it still refuses.
+		policy := EffectiveIsolationPolicy(floor, tenants[i].IsolationPolicy)
+		if tenantid.IsSystem(tenants[i].ID) {
+			policy = EffectiveIsolationPolicy(ClusterIsolationPolicyOperatorAccess, tenants[i].IsolationPolicy)
+		}
+		if policy == ClusterIsolationPolicyStrict {
 			return &StrictIsolationAuthDisabledError{TenantID: tenants[i].ID, Op: "boot"}
 		}
 	}
