@@ -143,6 +143,41 @@ func TestAdminService_TransferLeadership_Timeout(t *testing.T) {
 	}
 }
 
+func TestAdminService_TransferLeadership_NoRequestOutlivesATimedOutWait(t *testing.T) {
+	// The target never takes over. Each request holds the leader in a
+	// transfer, without a lease, for one window; a request made later than
+	// one window before the wait ends would leave it there after the call
+	// returns. With a 1.5 s wait and a 1 s window the retry due at 1 s is
+	// past that point, so the first request is the only one.
+	var requests atomic.Int32
+	var late atomic.Int64
+	start := time.Now()
+	const timeout, window = 1500 * time.Millisecond, time.Second
+	host := &mockHost{
+		getLeaderIDFn: func(uint64) (uint64, bool, error) { return 1, true, nil },
+		requestLeaderTransferFn: func(context.Context, uint64, uint64) error {
+			requests.Add(1)
+			if since := time.Since(start); since > timeout-window {
+				late.Store(int64(since))
+			}
+			return nil
+		},
+	}
+	svc := &AdminService{host: host, leaderTransferTimeout: timeout, leaderTransferWindow: window}
+
+	err := svc.TransferLeadership(context.Background(), 1, 3)
+	var lte *LeaderTransferTimeoutError
+	if !errors.As(err, &lte) {
+		t.Fatalf("got %T (%v), want *LeaderTransferTimeoutError", err, err)
+	}
+	if d := time.Duration(late.Load()); d != 0 {
+		t.Fatalf("a transfer was requested %v into a %v wait, later than one %v window before it ends", d, timeout, window)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("RequestLeaderTransfer called %d times, want 1", got)
+	}
+}
+
 func TestAdminService_TransferLeadership_DefaultTimeout(t *testing.T) {
 	// The bound is the shared default when none is set; a ctx that ends
 	// first returns its own error rather than waiting it out.
