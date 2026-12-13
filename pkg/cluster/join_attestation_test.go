@@ -107,6 +107,31 @@ func mustJoinGate(t *testing.T, cfg JoinAttestationConfig) *JoinAttestationGate 
 	return g
 }
 
+// TestLevelAtLeast carries every case of the former public
+// auth.AttestationLevel.AtLeast test: the ordering is now private to
+// admission.
+func TestLevelAtLeast(t *testing.T) {
+	cases := []struct {
+		level, minimum auth.AttestationLevel
+		want           bool
+	}{
+		{auth.AttestationLevelHardware, auth.AttestationLevelSoftware, true},
+		{auth.AttestationLevelHardware, auth.AttestationLevelHardware, true},
+		{auth.AttestationLevelSoftware, auth.AttestationLevelSoftware, true},
+		{auth.AttestationLevelSoftware, auth.AttestationLevelHardware, false},
+		{auth.AttestationLevelNone, auth.AttestationLevelSoftware, false},
+		{auth.AttestationLevelNone, auth.AttestationLevelNone, true},
+		{"bogus", auth.AttestationLevelNone, false},
+		{auth.AttestationLevelHardware, "bogus", false},
+		{auth.AttestationLevelHardware, "", false},
+	}
+	for _, c := range cases {
+		if got := levelAtLeast(c.level, c.minimum); got != c.want {
+			t.Errorf("levelAtLeast(%q, %q) = %v, want %v", c.level, c.minimum, got, c.want)
+		}
+	}
+}
+
 func TestJoinAttestation_UnknownMinLevelIsRefused(t *testing.T) {
 	for _, level := range []auth.AttestationLevel{"bogus", "Hardware", auth.AttestationLevelNone} {
 		if g, err := NewJoinAttestationGate(JoinAttestationConfig{MinLevel: level}); err == nil || g != nil {
@@ -450,6 +475,44 @@ func TestJoinAttestation_NonceBoundToLeadership(t *testing.T) {
 		// The refusal consumed the nonce: the issuing leader cannot redeem it either.
 		_, err = f.gate.AdmitFor(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), issued, att)
 		requireJoinRefused(t, err, JoinAttestationUnknownNonce)
+	}
+}
+
+// A nonce issued under a superseded leadership of the group (the same leader
+// re-elected in a later term) cannot be redeemed, so it neither blocks a
+// replacement for the same replica nor counts toward the group's quota. A
+// live nonce of the current leadership still blocks a re-issue.
+func TestJoinAttestation_PriorTermNonceDoesNotBlockIssue(t *testing.T) {
+	f := newJoinGateFixture(t)
+	term3 := JoinLeadership{LeaderReplicaID: 1, Term: 3}
+	term4 := JoinLeadership{LeaderReplicaID: 1, Term: 4}
+	if _, err := f.gate.IssueNonceFor(7, 4, term3); err != nil {
+		t.Fatalf("IssueNonceFor(term 3): %v", err)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 4, term4); err != nil {
+		t.Fatalf("IssueNonceFor(term 4) after a term 3 nonce = %v; want a fresh nonce", err)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 4, term4); !errors.Is(err, ErrJoinNonceOutstanding) {
+		t.Fatalf("IssueNonceFor(term 4) again = %v; want ErrJoinNonceOutstanding", err)
+	}
+
+	// Fill the group's quota under term 5; under term 6 the whole quota is
+	// free again, because every term 5 entry is superseded.
+	g := newJoinGateFixture(t)
+	term5 := JoinLeadership{LeaderReplicaID: 1, Term: 5}
+	term6 := JoinLeadership{LeaderReplicaID: 1, Term: 6}
+	for i := range maxOutstandingJoinNoncesPerShard {
+		if _, err := g.gate.IssueNonceFor(9, uint64(i+1), term5); err != nil {
+			t.Fatalf("IssueNonceFor(9, %d, term 5): %v", i+1, err)
+		}
+	}
+	if _, err := g.gate.IssueNonceFor(9, maxOutstandingJoinNoncesPerShard+1, term5); !errors.Is(err, ErrJoinNonceLimit) {
+		t.Fatalf("IssueNonceFor past the group's bound = %v; want ErrJoinNonceLimit", err)
+	}
+	for i := range maxOutstandingJoinNoncesPerShard {
+		if _, err := g.gate.IssueNonceFor(9, uint64(i+100), term6); err != nil {
+			t.Fatalf("IssueNonceFor(9, %d, term 6) with only term 5 entries = %v", i+100, err)
+		}
 	}
 }
 

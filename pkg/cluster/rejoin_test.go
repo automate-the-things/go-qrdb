@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
@@ -214,9 +215,12 @@ func TestRejoinFromGroupRetryAfterSuccessIsNoOp(t *testing.T) {
 	cases := []struct {
 		name    string
 		prepare func(h *fakeRejoinHost)
+		want    error
 	}{
 		{name: "the new replica runs", prepare: func(*fakeRejoinHost) {}},
-		{name: "the new replica is stopped but its record is durable", prepare: func(h *fakeRejoinHost) { delete(h.running, 7) }},
+		// After a restart the record alone is not a finished rejoin: the
+		// caller is told to request a fresh admission.
+		{name: "the new replica is stopped but its record is durable", prepare: func(h *fakeRejoinHost) { delete(h.running, 7) }, want: ErrRejoinNeedsAdmission},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,8 +231,8 @@ func TestRejoinFromGroupRetryAfterSuccessIsNoOp(t *testing.T) {
 			}
 			tc.prepare(h)
 			h.calls = nil
-			if err := RejoinFromGroup(context.Background(), h, []uint64{3, 4}, h.clearApp, nil, cfg); err != nil {
-				t.Fatalf("retried RejoinFromGroup: %v", err)
+			if err := RejoinFromGroup(context.Background(), h, []uint64{3, 4}, h.clearApp, nil, cfg); !errors.Is(err, tc.want) {
+				t.Fatalf("retried RejoinFromGroup = %v, want %v", err, tc.want)
 			}
 			if len(h.calls) != 0 {
 				t.Fatalf("a retried rejoin touched the host: %v", h.calls)
@@ -253,6 +257,81 @@ func TestRejoinFromGroupRetryAfterSuccessIsNoOp(t *testing.T) {
 	}
 	if len(h.calls) != 0 {
 		t.Fatalf("a failed read touched the host: %v", h.calls)
+	}
+}
+
+// A host running the group as a replica that is neither the rejoining one
+// nor named in discard (a newer replacement a delayed retry reaches) is
+// refused before anything is stopped, discarded or cleared.
+func TestRejoinFromGroupRefusesARunningReplicaNotDiscarded(t *testing.T) {
+	h := &fakeRejoinHost{running: map[uint64]uint64{7: 9}, durable: map[[2]uint64]bool{{7, 9}: true}}
+	err := RejoinFromGroup(context.Background(), h, []uint64{4}, h.clearApp, nil, rejoinConfig())
+	if !errors.Is(err, ErrRejoinRunningNotDiscarded) {
+		t.Fatalf("RejoinFromGroup error = %v, want ErrRejoinRunningNotDiscarded", err)
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("a refused rejoin touched the host: %v", h.calls)
+	}
+	if h.running[7] != 9 || !h.durable[[2]uint64{7, 9}] {
+		t.Fatal("the running replica was changed")
+	}
+}
+
+// Concurrent rejoins of one group on one host run the stop, discard and
+// start sequence once; the others find the new replica running.
+func TestRejoinFromGroupConcurrentCallsRunOnce(t *testing.T) {
+	h := &fakeRejoinHost{running: map[uint64]uint64{7: 3}, durable: map[[2]uint64]bool{{7, 3}: true}}
+	const callers = 8
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- RejoinFromGroup(context.Background(), h, []uint64{3}, h.clearApp, nil, rejoinConfig())
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("RejoinFromGroup: %v", err)
+		}
+	}
+	if want := []string{"stop 7", "remove 7/3", "clear-app 7", "start 7/12"}; !reflect.DeepEqual(h.calls, want) {
+		t.Fatalf("host calls = %v, want exactly one sequence %v", h.calls, want)
+	}
+}
+
+// A discarded replica named in the identities beside a valid surviving peer
+// is not handed to StartShard as a bootstrap anchor.
+func TestRejoinFromGroupDropsDiscardedAnchors(t *testing.T) {
+	h := &fakeRejoinHost{}
+	cfg := rejoinConfig()
+	cfg.MemberIdentities = map[uint64]string{4: rejoinIdentity(0xd4), 2: rejoinIdentity(0xb2), 12: rejoinIdentity(0xc3)}
+	if err := RejoinFromGroup(context.Background(), h, []uint64{4}, h.clearApp, nil, cfg); err != nil {
+		t.Fatalf("RejoinFromGroup: %v", err)
+	}
+	want := map[uint64]string{2: rejoinIdentity(0xb2), 12: rejoinIdentity(0xc3)}
+	if !reflect.DeepEqual(h.startCfg.MemberIdentities, want) {
+		t.Fatalf("StartShard identities = %v, want %v", h.startCfg.MemberIdentities, want)
+	}
+	if _, ok := cfg.MemberIdentities[4]; !ok {
+		t.Fatal("RejoinFromGroup changed the caller's identities map")
+	}
+}
+
+// A startup configuration quicraft refuses is refused before the local
+// state is discarded.
+func TestRejoinFromGroupValidatesConfigBeforeDiscarding(t *testing.T) {
+	h := &fakeRejoinHost{running: map[uint64]uint64{7: 3}, durable: map[[2]uint64]bool{{7, 3}: true}}
+	cfg := rejoinConfig()
+	cfg.DataDir = "relative/dir"
+	if err := RejoinFromGroup(context.Background(), h, []uint64{3}, h.clearApp, nil, cfg); err == nil {
+		t.Fatal("RejoinFromGroup accepted a relative DataDir")
+	}
+	if len(h.calls) != 0 {
+		t.Fatalf("an invalid config touched the host: %v", h.calls)
 	}
 }
 
