@@ -24,8 +24,6 @@ import (
 	"sync"
 	"time"
 
-	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
-
 	"github.com/jeremyhahn/go-qrdb/pkg/capabilities"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
@@ -702,23 +700,6 @@ const (
 	// transferLeadershipAwayFromRemoved uses between LeaderReplicaID calls
 	// while waiting for a requested transfer to complete.
 	defaultLeaderTransferWaitInterval = 100 * time.Millisecond
-
-	// defaultLeaderTransferRetryInterval is how often awaitLeaderTransfer
-	// asks for the transfer again while it has not settled. go-quicraft
-	// sends a single TimeoutNow per request, and a target inside its
-	// post-restart vote hold-down ignores it; the transfer then times out
-	// on the leader and is the caller's to retry.
-	defaultLeaderTransferRetryInterval = time.Second
-
-	// defaultLeaderTransferWindow is how long a leader keeps one transfer
-	// request open: go-quicraft aborts it after an election timeout, and a
-	// repeated request restarts that clock. While a request is open the
-	// leader takes no proposals, the renewals of the lease that keeps its
-	// member record listed among them. TransferLeadership therefore asks
-	// again only once the previous request lapsed and only while the new one
-	// lapses before its own wait ends. It is the election timeout
-	// of go-quicraft's defaults, which a cluster's shards run at.
-	defaultLeaderTransferWindow = time.Duration(quicraftconfig.DefaultElectionRTT*quicraftconfig.DefaultRTTMillisecond) * time.Millisecond
 )
 
 // transferLeadershipAwayFromRemoved requests a leadership transfer away from
@@ -782,7 +763,6 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return raftHost.LeaderReplicaID(ctx, shardID) },
 		func(id uint64) bool { return id != replicaID },
-		nil,
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: replicaID, Timeout: defaultLeaderTransferWaitTimeout})
 }
 
@@ -793,29 +773,14 @@ func transferLeadershipAwayFromRemoved(ctx context.Context, raftHost RaftHost, h
 // reading, not an answer, so it is polled again. It returns timeoutErr once
 // timeoutErr.Timeout has passed without that, and ctx.Err() if ctx ends
 // first.
-//
-// While unsettled it calls retry every defaultLeaderTransferRetryInterval to
-// ask for the transfer again: the leader sends the target one TimeoutNow per
-// request, and a target that has just restarted refuses it during its vote
-// hold-down, so a single request can lapse without a transfer. retry's
-// errors are not reported (a transfer still in progress, or a leader that
-// already changed, refuses the repeat); the poll decides the outcome. A nil
-// retry never asks again.
-func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, error), settled func(leaderID uint64) bool, retry func(), timeoutErr *LeaderTransferTimeoutError) error {
-	start := time.Now()
-	deadline := start.Add(timeoutErr.Timeout)
-	nextRetry := start.Add(defaultLeaderTransferRetryInterval)
+func awaitLeaderTransfer(ctx context.Context, leaderOf func() (uint64, bool, error), settled func(leaderID uint64) bool, timeoutErr *LeaderTransferTimeoutError) error {
+	deadline := time.Now().Add(timeoutErr.Timeout)
 	for {
 		if id, ok, err := leaderOf(); err == nil && ok && settled(id) {
 			return nil
 		}
-		now := time.Now()
-		if now.After(deadline) {
+		if time.Now().After(deadline) {
 			return timeoutErr
-		}
-		if retry != nil && !now.Before(nextRetry) {
-			retry()
-			nextRetry = now.Add(defaultLeaderTransferRetryInterval)
 		}
 		select {
 		case <-ctx.Done():

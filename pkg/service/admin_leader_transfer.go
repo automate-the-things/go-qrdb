@@ -17,7 +17,6 @@ package service
 import (
 	"context"
 	"errors"
-	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 )
@@ -88,31 +87,9 @@ func (s *AdminService) TransferLeadership(ctx context.Context, shardID, targetRe
 	if timeout == 0 {
 		timeout = defaultLeaderTransferWaitTimeout
 	}
-	window := s.leaderTransferWindow
-	if window == 0 {
-		window = defaultLeaderTransferWindow
-	}
-	// A request holds the leader in a transfer for one window, in which it
-	// takes no proposals (its lease renewals, and so the member record a
-	// follower forwards by, among them), and a repeat restarts that window.
-	// Ask again only once the previous request has lapsed, and only while
-	// the new one lapses before the wait ends, so the leader is never held
-	// longer than one window at a stretch and a timed-out call leaves no
-	// transfer behind.
-	start := time.Now()
-	lastRetry := start.Add(timeout - window)
-	nextRetry := start.Add(window)
 	return awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return s.host.LeaderID(shardID) },
 		func(id uint64) bool { return id == targetReplicaID },
-		func() {
-			now := time.Now()
-			if now.Before(nextRetry) || now.After(lastRetry) {
-				return
-			}
-			nextRetry = now.Add(window)
-			_ = s.host.RequestLeaderTransfer(ctx, shardID, targetReplicaID)
-		},
 		&LeaderTransferTimeoutError{ShardID: shardID, FromReplicaID: from, ToReplicaID: targetReplicaID, Timeout: timeout})
 }
 

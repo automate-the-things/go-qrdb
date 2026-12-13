@@ -94,31 +94,6 @@ func TestAdminService_TransferLeadership_WaitsThroughElection(t *testing.T) {
 	}
 }
 
-func TestAdminService_TransferLeadership_AsksAgainAfterARefusedTransfer(t *testing.T) {
-	// The first request lapses, as when the target is in its post-restart
-	// vote hold-down and ignores the leader's one TimeoutNow; only a later
-	// request moves leadership. The wait must ask again rather than time out.
-	var requests atomic.Int32
-	var leader atomic.Uint64
-	leader.Store(1)
-	host := &mockHost{
-		getLeaderIDFn: func(uint64) (uint64, bool, error) { return leader.Load(), true, nil },
-		requestLeaderTransferFn: func(_ context.Context, _, to uint64) error {
-			if requests.Add(1) > 1 {
-				leader.Store(to)
-			}
-			return nil
-		},
-	}
-
-	if err := transferLeadership(t, NewAdminService(host), 1, 2); err != nil {
-		t.Fatalf("TransferLeadership: %v", err)
-	}
-	if got := requests.Load(); got != 2 {
-		t.Fatalf("RequestLeaderTransfer called %d times, want 2", got)
-	}
-}
-
 func TestAdminService_TransferLeadership_ToCurrentLeader(t *testing.T) {
 	// The host treats a transfer to itself as done; the first poll agrees.
 	host := newTransferHost(func(uint64) (uint64, bool, error) { return 1, true, nil })
@@ -140,41 +115,6 @@ func TestAdminService_TransferLeadership_Timeout(t *testing.T) {
 	want := LeaderTransferTimeoutError{ShardID: 1, FromReplicaID: 1, ToReplicaID: 3, Timeout: 50 * time.Millisecond}
 	if *lte != want {
 		t.Fatalf("got %+v, want %+v", *lte, want)
-	}
-}
-
-func TestAdminService_TransferLeadership_NoRequestOutlivesATimedOutWait(t *testing.T) {
-	// The target never takes over. Each request holds the leader in a
-	// transfer, without a lease, for one window; a request made later than
-	// one window before the wait ends would leave it there after the call
-	// returns. With a 1.5 s wait and a 1 s window the retry due at 1 s is
-	// past that point, so the first request is the only one.
-	var requests atomic.Int32
-	var late atomic.Int64
-	start := time.Now()
-	const timeout, window = 1500 * time.Millisecond, time.Second
-	host := &mockHost{
-		getLeaderIDFn: func(uint64) (uint64, bool, error) { return 1, true, nil },
-		requestLeaderTransferFn: func(context.Context, uint64, uint64) error {
-			requests.Add(1)
-			if since := time.Since(start); since > timeout-window {
-				late.Store(int64(since))
-			}
-			return nil
-		},
-	}
-	svc := &AdminService{host: host, leaderTransferTimeout: timeout, leaderTransferWindow: window}
-
-	err := svc.TransferLeadership(context.Background(), 1, 3)
-	var lte *LeaderTransferTimeoutError
-	if !errors.As(err, &lte) {
-		t.Fatalf("got %T (%v), want *LeaderTransferTimeoutError", err, err)
-	}
-	if d := time.Duration(late.Load()); d != 0 {
-		t.Fatalf("a transfer was requested %v into a %v wait, later than one %v window before it ends", d, timeout, window)
-	}
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("RequestLeaderTransfer called %d times, want 1", got)
 	}
 }
 
@@ -322,7 +262,6 @@ func TestAwaitLeaderTransfer_SettlesOnFirstPoll(t *testing.T) {
 	err := awaitLeaderTransfer(context.Background(),
 		func() (uint64, bool, error) { return 2, true, nil },
 		func(id uint64) bool { return id == 2 },
-		nil,
 		timeoutErr)
 	if err != nil {
 		t.Fatalf("awaitLeaderTransfer: %v", err)
@@ -334,7 +273,6 @@ func TestAwaitLeaderTransfer_ReturnsTheGivenTimeoutError(t *testing.T) {
 	err := awaitLeaderTransfer(context.Background(),
 		func() (uint64, bool, error) { return 1, true, nil },
 		func(id uint64) bool { return id != 1 },
-		nil,
 		timeoutErr)
 	if err != timeoutErr {
 		t.Fatalf("got %v, want the timeout error it was given", err)
@@ -347,7 +285,6 @@ func TestAwaitLeaderTransfer_ContextCanceled(t *testing.T) {
 	err := awaitLeaderTransfer(ctx,
 		func() (uint64, bool, error) { return 0, false, errors.New("no leader") },
 		func(uint64) bool { return true },
-		nil,
 		&LeaderTransferTimeoutError{Timeout: time.Hour})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context.Canceled", err)
