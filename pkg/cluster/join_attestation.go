@@ -364,7 +364,15 @@ func (g *JoinAttestationGate) AdmitFor(ctx context.Context, shardID, replicaID u
 	if d := att.IssuedAt.Add(g.cfg.MaxAge); d.Before(deadline) {
 		deadline = d
 	}
-	return JoinAdmission{Deadline: deadline}, nil
+	// The verifier may take long enough (a slow evidence fetch, a remote
+	// check) for the deadline to pass under it: sample the clock again and
+	// refuse an admission that is already expired, the exact deadline
+	// included, as Expired would.
+	adm := JoinAdmission{Deadline: deadline}
+	if g.Expired(adm) {
+		return refuse(JoinAttestationStale, fmt.Errorf("the admission's deadline %s passed during verification", deadline.UTC().Format(time.RFC3339Nano)))
+	}
+	return adm, nil
 }
 
 // Expired reports whether a's deadline has passed on the gate's clock.

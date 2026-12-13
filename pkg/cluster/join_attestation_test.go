@@ -34,6 +34,8 @@ type joinGateFixture struct {
 	err   error
 	// seen is the nonce the verifier was handed last.
 	seen []byte
+	// during, when set, runs inside the verifier (e.g. to advance now).
+	during func()
 }
 
 func newJoinGateFixture(t *testing.T) *joinGateFixture {
@@ -42,6 +44,9 @@ func newJoinGateFixture(t *testing.T) *joinGateFixture {
 	f.gate = mustJoinGate(t, JoinAttestationConfig{
 		Verifier: JoinAttestationVerifierFunc(func(_ context.Context, _ uint64, att JoinAttestation) (auth.VerifiedAttestation, error) {
 			f.seen = att.Nonce
+			if f.during != nil {
+				f.during()
+			}
 			if f.err != nil {
 				return auth.VerifiedAttestation{}, f.err
 			}
@@ -123,6 +128,43 @@ func TestJoinAttestation_FreshAttestationIsAdmitted(t *testing.T) {
 	}
 	if !bytes.Equal(f.seen, att.Nonce) {
 		t.Fatal("verifier was not handed the issued nonce")
+	}
+}
+
+// TestJoinAttestation_DeadlinePassedDuringVerifyIsStale checks that the gate
+// samples the clock again after the verifier: an admission whose deadline the
+// verifier reached, or passed, is refused as stale rather than returned
+// already expired.
+func TestJoinAttestation_DeadlinePassedDuringVerifyIsStale(t *testing.T) {
+	f := newJoinGateFixture(t)
+	start := f.now
+	adm, err := f.gate.AdmitFor(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), JoinLeadership{}, f.attest(t, 7, 4))
+	if err != nil {
+		t.Fatalf("AdmitFor(fresh) = %v", err)
+	}
+	if !adm.Deadline.After(start) {
+		t.Fatalf("deadline %v is not after the admission time %v", adm.Deadline, start)
+	}
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+	}{
+		{"at the deadline", adm.Deadline},
+		{"past the deadline", adm.Deadline.Add(time.Nanosecond)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.now = start
+			att := f.attest(t, 7, 4)
+			f.during = func() { f.now = tc.at }
+			defer func() { f.during = nil }()
+			requireJoinRefused(t, f.admit(7, 4, att), JoinAttestationStale)
+		})
+	}
+	f.now = start
+	att := f.attest(t, 7, 4)
+	f.during = func() { f.now = adm.Deadline.Add(-time.Nanosecond) }
+	if err := f.admit(7, 4, att); err != nil {
+		t.Fatalf("Admit with the clock just short of the deadline after verify = %v", err)
 	}
 }
 

@@ -898,7 +898,6 @@ func TestRebalanceService_MoveGenericShard_RefusedWithJoinAttestationGate(t *tes
 	}
 }
 
-
 // TestMoveTenantGroupShard_JoinGateRefusesBeforeLeaderTransfer checks that a
 // gated MOVE whose source is the local leader is refused before Step 0
 // transfers leadership away: the destination would be refused anyway, so a
