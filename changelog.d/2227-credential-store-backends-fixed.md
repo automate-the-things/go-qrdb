@@ -1,0 +1,5 @@
+Fixed:
+
+- **A remote credential backend keeps each tenant's records apart (#2227).** `Backend.Open` now receives the tenant id, `ForTenant` takes it and refuses the system tenant (`ErrForTenantSystem`), and `credentials.NamespacedStore` gives a remote backend one namespace per tenant. The `credtest` conformance suite fails a backend whose tenants share records.
+- **The Go SDK no longer panics on a transport without the credential lifecycle verbs (#2227).** Soft delete, undelete, version destroy, metadata and describe move to `transport.CredentialLifecycleClient`, served by `Client.CredentialLifecycle`, which returns `*transport.CapabilityUnsupportedError` when the transport lacks them; `Credentials()` keeps working on such a transport.
+- **A rolling upgrade keeps credential values readable on old members (#2227).** A clustered node writes the sealed credential value format only once the `credential-sealed-values` feature gate is active; until then it writes plaintext, and it reads both formats at all times.
