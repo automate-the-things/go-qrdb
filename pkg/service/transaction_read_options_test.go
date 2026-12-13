@@ -90,15 +90,15 @@ func TestTransaction_ReadOptions(t *testing.T) {
 		}
 	})
 	t.Run("open end", func(t *testing.T) {
-		got := read(t, service.Op{Type: service.OpRange, Key: []byte("r/c"), RangeEnd: []byte{0}})
+		got := read(t, service.Op{Type: service.OpRange, Key: []byte("r/c"), RangeEnd: []byte{0}, OpenEnd: true})
 		if k := keysOf(got.Kvs); len(k) != 2 || got.Count != 2 || (k[0] != high && k[1] != high) {
 			t.Fatalf("open end from r/c = %q count %d, want r/c and the key past every finite bound", k, got.Count)
 		}
-		got = read(t, service.Op{Type: service.OpGet, Key: []byte("r/c"), RangeEnd: []byte{0}, Limit: 1})
+		got = read(t, service.Op{Type: service.OpGet, Key: []byte("r/c"), RangeEnd: []byte{0}, OpenEnd: true, Limit: 1})
 		if k := keysOf(got.Kvs); len(k) != 1 || k[0] != "r/c" || got.Count != 2 {
 			t.Fatalf("open get limit 1 = %q count %d, want [r/c] count 2", k, got.Count)
 		}
-		del := mustTxn(t, svc, nil, []service.Op{{Type: service.OpDelete, Key: []byte("r/c"), RangeEnd: []byte{0}}}, nil)
+		del := mustTxn(t, svc, nil, []service.Op{{Type: service.OpDelete, Key: []byte("r/c"), RangeEnd: []byte{0}, OpenEnd: true}}, nil)
 		if d := del.Responses[0].Deleted; d != 2 {
 			t.Fatalf("open delete from r/c removed %d keys, want 2", d)
 		}

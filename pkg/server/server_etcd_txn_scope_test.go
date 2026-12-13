@@ -55,6 +55,15 @@ func (s *sharedTxn) Execute(_ context.Context, compares []service.Compare, succe
 	for _, c := range compares {
 		s.note(c.Key, c.RangeEnd)
 	}
+	// The store holds no lease: like the engine, it refuses a put of the
+	// branch that runs naming one (the namespaced wrapper's sentinel for a
+	// lease the database does not own) before applying anything.
+	for _, op := range success {
+		if op.Type == service.OpPut && op.LeaseID != 0 {
+			s.note(op.Key)
+			return nil, &service.LeaseNotFoundError{LeaseID: op.LeaseID}
+		}
+	}
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	out := &service.TransactionResponse{Succeeded: true}
@@ -165,11 +174,12 @@ func TestEtcdListener_TxnScopedToItsDatabase(t *testing.T) {
 
 	// A put may attach only a lease acme/app owns: this database has no
 	// lease service, so it owns none, and a lease another database holds on
-	// the shared shard is refused before anything reaches the store.
+	// the shared shard never reaches the store: the put runs, so the store's
+	// refusal of the sentinel in its place answers as that lease's.
 	_, err = kv.Txn(ctx, &pb.TxnRequest{Success: []*pb.RequestOp{
 		{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("leased"), Value: []byte("x"), Lease: 7}}},
 	}})
-	if err == nil || !strings.Contains(err.Error(), "lease not found") {
+	if err == nil || !strings.Contains(err.Error(), "lease not found") || strings.Contains(err.Error(), "-1") {
 		t.Errorf("Txn put with a foreign lease: err = %v, want lease not found", err)
 	}
 	shared.mu.Lock()

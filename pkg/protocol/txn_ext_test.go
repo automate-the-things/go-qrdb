@@ -353,7 +353,7 @@ func TestTxnExt_ReadOptions(t *testing.T) {
 		want string
 	}{
 		{"short payload", OpMVCCRange, []byte{1}, "read options length"},
-		{"unknown option", OpMVCCRange, binary.LittleEndian.AppendUint64([]byte{0x08}, 0), "unknown read options"},
+		{"unknown option", OpMVCCRange, binary.LittleEndian.AppendUint64([]byte{0x10}, 0), "unknown read options"},
 		{"negative limit", OpMVCCRange, negative, "negative read limit"},
 		{"limit on a delete", OpMVCCDelete, EncodeReadOptions(ReadOptions{Limit: 1}), "read options on a delete"},
 		{"keys only on a delete", OpMVCCDelete, EncodeReadOptions(ReadOptions{KeysOnly: true}), "read options on a delete"},

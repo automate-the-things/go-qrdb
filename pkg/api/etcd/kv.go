@@ -243,6 +243,11 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		// a put naming a lease it does not hold.
 		return nil, rpctypes.ErrGRPCLeaseNotFound
 	}
+	if st, ok := status.FromError(err); ok && st.Code() == codes.Unavailable {
+		// The unshaped plan cannot express an op without the read options
+		// (readOptionsUnavailable): retryable, as it stands.
+		return nil, err
+	}
 	if err != nil {
 		return nil, revisionStatus("txn", err)
 	}
