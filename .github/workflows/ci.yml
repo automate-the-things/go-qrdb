@@ -2875,13 +2875,13 @@ jobs:
       # never one a running container uses.
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown: drop the dangling CI
       # volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   integration-image:
     # mf2192a (#2192): the integration image, built once per run, beside the
@@ -3117,11 +3117,11 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   publish:
     # mf2192a (#2192): the GHCR push, on a push to main alone. It is the only
@@ -3347,7 +3347,7 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
   # Every stage below runs its `make` target in the toolchain image as its own
   # step, through scripts/in-toolchain-image.sh, which copies the checkout
@@ -3639,13 +3639,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # v1.27.0 (ruling 211): `make lint-gates` beside `make lint`, on the PR tier.
   lint-gates:
@@ -3837,13 +3837,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   image:
     name: Devcontainer image [build]
@@ -4077,13 +4077,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb, ruling 211, DS-7377): `make coverage` is ONE
   # repo-wide gate, measured in legs. Each leg is
@@ -4351,13 +4351,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb, DS-7377): the one coverage gate over every leg's
   # profile. It needs coverage, so a failed leg skips it and CI Gate fails on
@@ -4826,13 +4826,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb, #674): the self-spawned integration suites, a
   # feature group per job (#2180; one feature per job from the Tenant 15:39Z
@@ -4998,7 +4998,7 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
   # #1749 (Tenant order (d)): the multi-node suites, three self-spawned
   # nodes that form a Raft cluster (clustering) and prove it holds
@@ -5132,7 +5132,7 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
   # CUSTOMIZE (go-qrdb): the multi-protocol CLI suites against two real qrdbd
   # servers in the Docker stack under test/integration/api, which builds its
@@ -5254,7 +5254,7 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
   # CUSTOMIZE (go-qrdb, #2155): the standalone suite of integration-standalone
   # on GitHub's free hosted arm64 runner, the one arm64 job of this workflow.
@@ -5540,13 +5540,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb): the TypeScript SDK and the desktop frontend, which
   # rotted unseen while they had no CI. `make test-typescript` runs the SDK's
@@ -5759,7 +5759,7 @@ jobs:
 
       - name: Sweep stale CI volumes
         if: runner.environment != 'github-hosted'
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
       - name: Soak (integration suite, looped)
         run: |
@@ -5792,13 +5792,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # #1619 (rulings 819, 841): the cluster proof itself, nightly. The per-PR
   # test-clusterproof job tests only the harness; this job builds the release
