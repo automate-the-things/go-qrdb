@@ -243,6 +243,7 @@ var expectedMethodPerms = map[string]permission.Permission{
 	"admin.GetNodeCompaction":             permission.AdminNodeCompaction,
 	"admin.SetNodeCompaction":             permission.AdminNodeCompaction,
 	"admin.GetStateHashes":                permission.AdminStateHash,
+	"admin.WithdrawFeature":               permission.AdminFeatureWithdraw,
 	"admin.MintJoinToken":                 permission.ClusterJoinToken,
 	"admin.AddObserverMember":             permission.AdminAddMember,
 	"admin.ListPendingJoinRequests":       permission.ClusterJoinToken,

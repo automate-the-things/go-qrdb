@@ -180,6 +180,7 @@ func (s *Server) buildHandlers() {
 	s.handleIf(adminOn, "admin.GetNodeCompaction", permission.AdminNodeCompaction, s.handleGetNodeCompaction)
 	s.handleIf(adminOn, "admin.SetNodeCompaction", permission.AdminNodeCompaction, s.handleSetNodeCompaction)
 	s.handleIf(adminOn, "admin.GetStateHashes", permission.AdminStateHash, s.handleGetStateHashes)
+	s.handleIf(adminOn, "admin.WithdrawFeature", permission.AdminFeatureWithdraw, s.handleWithdrawFeature)
 	s.handleIf(adminOn, "admin.MintJoinToken", permission.ClusterJoinToken, s.handleMintJoinToken)
 	s.handleIf(adminOn, "admin.AddObserverMember", permission.AdminAddMember, s.handleAddObserverMember)
 	s.handleIf(adminOn, "admin.ListPendingJoinRequests", permission.ClusterJoinToken, s.handleListPendingJoinRequests)

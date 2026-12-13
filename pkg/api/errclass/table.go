@@ -718,6 +718,11 @@ var placementRules = []rule{
 	as(&featuregate.UnsupportedReplicaError{}, FailedPrecondition),
 	// A system-shard candidate with no live advertisement: the operator enrols the node first.
 	as(&featuregate.UnannouncedCandidateError{}, FailedPrecondition),
+	// A withdrawal of a feature whose activation committed: the decision is
+	// the point past which rollback is refused, not a request to retry.
+	as(&featuregate.WithdrawActivatedError{}, FailedPrecondition),
+	// A withdrawal naming a feature this node's binary does not gate.
+	as(&featuregate.UnknownFeatureError{}, InvalidArgument),
 	// A peer runs a release that is not adjacent to this node's (SPEC row
 	// rolling-upgrades): the request is well formed and the operator
 	// resolves it by running an adjacent release.
@@ -913,6 +918,7 @@ var clusterJoinTokenRules = []rule{
 	as(&service.ClusterJoinTokenNotConfiguredError{}, Unimplemented),
 	as(&service.MemberPromotionUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateHashesUnsupportedError{}, Unimplemented),
+	as(&service.FeatureWithdrawUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateUnsupportedError{}, Unimplemented),
 	as(&service.ReplicaStateReadUnsupportedError{}, Unimplemented),
 	as(&service.StateMachineHashUnsupportedError{}, Unimplemented),

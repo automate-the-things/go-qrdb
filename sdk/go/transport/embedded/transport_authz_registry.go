@@ -335,6 +335,7 @@ var operationPermissions = map[string]permission.Permission{
 	"NodeCompaction":          permission.AdminNodeCompaction,
 	"SetNodeCompaction":       permission.AdminNodeCompaction,
 	"StateHashes":             permission.AdminStateHash,
+	"WithdrawFeature":         permission.AdminFeatureWithdraw,
 	"MintJoinToken":           permission.ClusterJoinToken,
 	"AddObserverMember":       permission.AdminAddMember,
 	"ListPendingJoinRequests": permission.ClusterJoinToken,

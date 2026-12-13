@@ -2493,6 +2493,21 @@ func (g *Gate) Withdraw(ctx context.Context, f feature.Feature) error {
 	return g.dropPrepared(ctx, kv, f)
 }
 
+// WithdrawDecision withdraws f as Withdraw does and returns the decision
+// record that stands after it: withdrawn, naming this member among the
+// replicas that withdrew it.
+func (g *Gate) WithdrawDecision(ctx context.Context, f feature.Feature) (DecisionRecord, error) {
+	if err := g.Withdraw(ctx, f); err != nil {
+		return DecisionRecord{}, err
+	}
+	stores := g.stores.Load()
+	if stores == nil {
+		return DecisionRecord{}, &StoreError{Op: "read decision of feature " + string(f), Err: errNoAdmissionStore}
+	}
+	rec, _, err := readDecisionValue(ctx, stores.kv, f)
+	return rec, err
+}
+
 // dropPrepared undoes this member's prepare of a withdrawn f: it deletes
 // its RecordedPrefix key, then removes f from its ledger's prepared list,
 // so an older binary starts on the data directory. The key goes first: a

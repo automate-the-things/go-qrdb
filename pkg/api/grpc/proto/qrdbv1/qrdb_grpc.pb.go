@@ -132,6 +132,7 @@ const (
 	QRDBService_GetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/GetNodeCompaction"
 	QRDBService_SetNodeCompaction_FullMethodName                  = "/qrdb.v1.QRDBService/SetNodeCompaction"
 	QRDBService_GetStateHashes_FullMethodName                     = "/qrdb.v1.QRDBService/GetStateHashes"
+	QRDBService_WithdrawFeature_FullMethodName                    = "/qrdb.v1.QRDBService/WithdrawFeature"
 	QRDBService_MintJoinToken_FullMethodName                      = "/qrdb.v1.QRDBService/MintJoinToken"
 	QRDBService_AddObserverMember_FullMethodName                  = "/qrdb.v1.QRDBService/AddObserverMember"
 	QRDBService_ListPendingJoinRequests_FullMethodName            = "/qrdb.v1.QRDBService/ListPendingJoinRequests"
@@ -567,6 +568,14 @@ type QRDBServiceClient interface {
 	// that index, read locally with no proposal. admin:state_hash is
 	// ScopeCross: system tenant only.
 	GetStateHashes(ctx context.Context, in *GetStateHashesRequest, opts ...grpc.CallOption) (*GetStateHashesResponse, error)
+	// WithdrawFeature withdraws a cluster feature's activation that has not
+	// committed, on behalf of the answering node's system-shard replica, so
+	// the cluster can roll back to a release without it. A committed
+	// activation is refused with FAILED_PRECONDITION, a feature the node's
+	// binary does not gate with INVALID_ARGUMENT, each carrying its
+	// structured-refusal reason. admin:feature_withdraw is ScopeCross:
+	// system tenant only.
+	WithdrawFeature(ctx context.Context, in *WithdrawFeatureRequest, opts ...grpc.CallOption) (*WithdrawFeatureResponse, error)
 	// MintJoinToken mints a single-use, identity-bound member-side CSR join
 	// token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
 	// no built-in role carries cluster:join_token by default.
@@ -2077,6 +2086,16 @@ func (c *qRDBServiceClient) GetStateHashes(ctx context.Context, in *GetStateHash
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetStateHashesResponse)
 	err := c.cc.Invoke(ctx, QRDBService_GetStateHashes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *qRDBServiceClient) WithdrawFeature(ctx context.Context, in *WithdrawFeatureRequest, opts ...grpc.CallOption) (*WithdrawFeatureResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(WithdrawFeatureResponse)
+	err := c.cc.Invoke(ctx, QRDBService_WithdrawFeature_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -4154,6 +4173,14 @@ type QRDBServiceServer interface {
 	// that index, read locally with no proposal. admin:state_hash is
 	// ScopeCross: system tenant only.
 	GetStateHashes(context.Context, *GetStateHashesRequest) (*GetStateHashesResponse, error)
+	// WithdrawFeature withdraws a cluster feature's activation that has not
+	// committed, on behalf of the answering node's system-shard replica, so
+	// the cluster can roll back to a release without it. A committed
+	// activation is refused with FAILED_PRECONDITION, a feature the node's
+	// binary does not gate with INVALID_ARGUMENT, each carrying its
+	// structured-refusal reason. admin:feature_withdraw is ScopeCross:
+	// system tenant only.
+	WithdrawFeature(context.Context, *WithdrawFeatureRequest) (*WithdrawFeatureResponse, error)
 	// MintJoinToken mints a single-use, identity-bound member-side CSR join
 	// token (see pkg/clusterenroll.MintJoinToken). ScopeCross, platform-only:
 	// no built-in role carries cluster:join_token by default.
@@ -4974,6 +5001,9 @@ func (UnimplementedQRDBServiceServer) SetNodeCompaction(context.Context, *SetNod
 }
 func (UnimplementedQRDBServiceServer) GetStateHashes(context.Context, *GetStateHashesRequest) (*GetStateHashesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStateHashes not implemented")
+}
+func (UnimplementedQRDBServiceServer) WithdrawFeature(context.Context, *WithdrawFeatureRequest) (*WithdrawFeatureResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WithdrawFeature not implemented")
 }
 func (UnimplementedQRDBServiceServer) MintJoinToken(context.Context, *MintJoinTokenRequest) (*MintJoinTokenResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method MintJoinToken not implemented")
@@ -7295,6 +7325,24 @@ func _QRDBService_GetStateHashes_Handler(srv interface{}, ctx context.Context, d
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(QRDBServiceServer).GetStateHashes(ctx, req.(*GetStateHashesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _QRDBService_WithdrawFeature_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WithdrawFeatureRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QRDBServiceServer).WithdrawFeature(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: QRDBService_WithdrawFeature_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QRDBServiceServer).WithdrawFeature(ctx, req.(*WithdrawFeatureRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -10969,6 +11017,10 @@ var QRDBService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetStateHashes",
 			Handler:    _QRDBService_GetStateHashes_Handler,
+		},
+		{
+			MethodName: "WithdrawFeature",
+			Handler:    _QRDBService_WithdrawFeature_Handler,
 		},
 		{
 			MethodName: "MintJoinToken",

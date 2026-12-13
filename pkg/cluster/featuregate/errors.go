@@ -56,6 +56,16 @@ func (e *UnknownFeatureError) Error() string {
 	return "featuregate: feature " + string(e.Feature) + " is not gated by this binary"
 }
 
+// UngatedError refuses a feature-gate operation on a host with no gate: one
+// with no transport, whose every replica is this process and so runs one
+// binary, which has no activation to decide or withdraw.
+type UngatedError struct{}
+
+// Error implements error.
+func (e *UngatedError) Error() string {
+	return "featuregate: this node runs no feature gate; a host with no transport runs one binary and gates no feature"
+}
+
 // ConfigError reports a Gate built or started without a required field.
 type ConfigError struct {
 	Field string

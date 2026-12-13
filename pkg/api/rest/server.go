@@ -2155,6 +2155,7 @@ func (s *Server) registerRoutes() {
 	s.routeIf(adminOn, http.MethodGet, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleGetNodeCompaction)
 	s.routeIf(adminOn, http.MethodPut, "/admin/node-compaction", permission.AdminNodeCompaction, s.handleSetNodeCompaction)
 	s.routeIf(adminOn, http.MethodGet, "/admin/state-hashes", permission.AdminStateHash, s.handleGetStateHashes)
+	s.routeIf(adminOn, http.MethodPost, "/admin/features/withdraw", permission.AdminFeatureWithdraw, s.handleWithdrawFeature)
 
 	// Admin per-shard path-param routes (always attached; the handler
 	// nil-checks the admin service).

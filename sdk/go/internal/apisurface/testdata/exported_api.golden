@@ -157,6 +157,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.StateHashes	method (*T)(ctx co
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.Status	method (*T)(_ context.Context) (*github.com/jeremyhahn/go-qrdb/pkg/service.StatusInfo, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.StopShard	method (*T)(_ context.Context, shardID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, targetReplicaID uint64) error
+github.com/jeremyhahn/go-qrdb/sdk/go.AdminService.WithdrawFeature	method (*T)(ctx context.Context, f github.com/jeremyhahn/go-qrdb/pkg/feature.Feature) (*github.com/jeremyhahn/go-qrdb/pkg/service.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminServiceOption	type = github.com/jeremyhahn/go-qrdb/pkg/service.AdminServiceOption
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminServicer	type = github.com/jeremyhahn/go-qrdb/pkg/service.AdminServicer
 github.com/jeremyhahn/go-qrdb/sdk/go.AdminServicer.AddMember	method(ctx context.Context, shardID uint64, replicaID uint64, raftAddr string, identity string) error
@@ -997,6 +998,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ClusterClient.RemoveReplica	method (*T)(ctx
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterClient.TransferLeadership	method (*T)(ctx context.Context, shardID uint64, replicaID uint64) error
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterClient.WatchMembership	method (*T)(ctx context.Context, shardID uint64) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go.MembershipEvent, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterClient.WithPollInterval	method (*T)(d time.Duration) *github.com/jeremyhahn/go-qrdb/sdk/go.ClusterClient
+github.com/jeremyhahn/go-qrdb/sdk/go.ClusterClient.WithdrawFeature	method (*T)(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterMigrationNodeReport	type = github.com/jeremyhahn/go-qrdb/pkg/clustermig.NodeReport
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterMigrationNodeReport.Attempts	field int `json:"attempts,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.ClusterMigrationNodeReport.Detail	field string `json:"detail,omitempty"`
@@ -4059,6 +4061,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.PermissionACMEOrdersRead	const github.com/j
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionAction	var func(p github.com/jeremyhahn/go-qrdb/pkg/permission.Permission) string
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionAdminAddMember	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "admin:add_member"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionAdminDrain	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "admin:drain"
+github.com/jeremyhahn/go-qrdb/sdk/go.PermissionAdminFeatureWithdraw	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "admin:feature_withdraw"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionAdminNodeCompaction	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "admin:node_compaction"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionAdminPeers	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "admin:peers"
 github.com/jeremyhahn/go-qrdb/sdk/go.PermissionAdminRemoveMember	const github.com/jeremyhahn/go-qrdb/pkg/permission.Permission = "admin:remove_member"
@@ -9435,6 +9438,15 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorVerifyResult.FactorID	field
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorVerifyResult.Type	field github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorType `json:"type"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorVerifyResult.UserID	field uint64 `json:"userID"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FactorVerifyResult.VerifiedAt	field time.Time `json:"verifiedAt"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawRequest	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawRequest.Feature	field string `json:"feature"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal.Decision	field string `json:"decision" yaml:"decision"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal.Feature	field string `json:"feature" yaml:"feature"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal.NodeID	field string `json:"node_id" yaml:"node_id"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal.WithdrawnBy	field []uint64 `json:"withdrawn_by" yaml:"withdrawn_by"`
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawer	type interface
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawer.WithdrawFeature	method(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginRequest.AltLookupKeys	field [][]byte `json:"altLookupKeys,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.FinishLoginRequest.LookupKey	field []byte `json:"lookupKey"`
@@ -11930,6 +11942,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.VlogSignHead	m
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.Watch	method (*T)(ctx context.Context, key string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.WatchPrefix	method (*T)(ctx context.Context, prefix string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.WithDatabase	method (*T)(database string) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.Transport.WithdrawFeature	method (*T)(ctx context.Context, name string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.UnknownMethodError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.UnknownMethodError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded.UnknownMethodError.Method	field string
@@ -12319,6 +12332,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.VlogSignHead	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.Watch	method (*T)(ctx context.Context, key string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.WatchPrefix	method (*T)(ctx context.Context, prefix string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.WithDatabase	method (*T)(database string) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc.Transport.WithdrawFeature	method (*T)(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.New	func(opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.Option) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.NewInProcess	func(srv *github.com/mark3labs/mcp-go/server.MCPServer) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport	type struct
@@ -12648,6 +12662,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.VlogSignHead	method
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.Watch	method (*T)(ctx context.Context, key string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.WatchPrefix	method (*T)(ctx context.Context, prefix string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.WithDatabase	method (*T)(database string) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp.Transport.WithdrawFeature	method (*T)(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp.HeaderProtocolVersion	const untyped string = "Mcp-Protocol-Version"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp.HeaderSessionID	const untyped string = "Mcp-Session-Id"
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp.New	func(url string, client *net/http.Client) *github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp/mcphttp.Transport
@@ -13021,6 +13036,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.VlogSignHead	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.Watch	method (*T)(ctx context.Context, key string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.WatchPrefix	method (*T)(ctx context.Context, prefix string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.WithDatabase	method (*T)(database string) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.Transport.WithdrawFeature	method (*T)(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.UnmarshalError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.UnmarshalError.Err	field error
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/quic.UnmarshalError.Error	method (*T)() string
@@ -13357,6 +13373,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.VlogSignHead	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.Watch	method (*T)(ctx context.Context, key string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.WatchPrefix	method (*T)(ctx context.Context, prefix string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.WithDatabase	method (*T)(database string) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest.Transport.WithdrawFeature	method (*T)(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.New	func(opts ...github.com/jeremyhahn/go-qrdb/sdk/go/transport.Option) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.ActivatePending	method (*T)(ctx context.Context, userID uint64) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.User, error)
@@ -13686,6 +13703,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.VlogSignHead	metho
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.Watch	method (*T)(ctx context.Context, key string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.WatchPrefix	method (*T)(ctx context.Context, prefix string, opts github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchOptions) (<-chan github.com/jeremyhahn/go-qrdb/sdk/go/transport.WatchResponse, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.WithDatabase	method (*T)(database string) (github.com/jeremyhahn/go-qrdb/sdk/go/transport.Transport, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix.Transport.WithdrawFeature	method (*T)(ctx context.Context, feature string) (*github.com/jeremyhahn/go-qrdb/sdk/go/transport.FeatureWithdrawal, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest.Entries	field [][]byte `json:"entries"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire.AppendRequest.Log	field string `json:"log"`

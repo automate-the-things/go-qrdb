@@ -139,6 +139,7 @@ PATCH /v1/databases/{name}/raft
 PATCH /v1/databases/{name}/scale
 PATCH /v1/databases/{name}/sql
 PATCH /v1/tenants/{id}/entitlements
+POST /admin/features/withdraw
 POST /admin/shards
 POST /batch
 POST /batch/import/begin

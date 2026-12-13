@@ -24,7 +24,7 @@ func TestClusterAdminPermissions_AreCrossScope(t *testing.T) {
 	for _, p := range []Permission{
 		AdminAddMember, AdminRemoveMember, AdminDrain, AdminSnapshot,
 		AdminStartShard, AdminStopShard, AdminShardState, AdminTopology,
-		AdminReplicaState, AdminNodeCompaction, AdminStateHash,
+		AdminReplicaState, AdminNodeCompaction, AdminStateHash, AdminFeatureWithdraw,
 		RebalanceExecute, RebalancePlan, RebalanceReport, RebalanceStats,
 		BackupCreate, BackupDelete, BackupList, BackupRead, BackupRestore, BackupVerify,
 	} {
