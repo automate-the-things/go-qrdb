@@ -107,6 +107,11 @@ type Database struct {
 	// served: its placement is written after the database opens, so the
 	// nodes cannot be fixed with binding. Nil for every other binding.
 	bindingNodes func() []string
+	// openRefusal is the refusal the database was registered with instead
+	// of an open store (Manager.registerRefused). Set once, like
+	// incarnation, before the database is published; nil for every
+	// database whose store was opened. See OpenRefusal.
+	openRefusal error
 }
 
 // NewDatabase creates a Database from the given config and backend.
@@ -117,6 +122,7 @@ func NewDatabase(config DatabaseConfig, backend Backend, dataDir string) *Databa
 		dataDir:    dataDir,
 	}
 	db.activeBackend.Store(&backendHolder{backend: backend})
+	config.Objstore = config.Objstore.Clone()
 	db.config.Store(&config)
 	db.status.Store(StatusOpen)
 	open := make(chan struct{})
@@ -151,7 +157,9 @@ func (d *Database) BackendType() BackendType {
 
 // Config returns a copy of the database configuration.
 func (d *Database) Config() DatabaseConfig {
-	return *d.config.Load()
+	config := *d.config.Load()
+	config.Objstore = config.Objstore.Clone()
+	return config
 }
 
 // Backend returns the database backend actually used for data operations.
@@ -264,6 +272,17 @@ func (d *Database) Unserved() <-chan struct{} {
 // live while the marker is absent.
 func (d *Database) Incarnation() string {
 	return d.incarnation
+}
+
+// OpenRefusal returns the refusal this node registered the database with
+// instead of opening its store: a catalog record whose backend this node does
+// not serve, such as an object-storage database with no owning node on a
+// clustered node (*SingleWriterBackendError). Such a database is listed, with
+// status error, and droppable, and every request to it is refused with this
+// error before any store is resolved or opened (the server's request
+// resolver). It returns nil for every database whose store was opened.
+func (d *Database) OpenRefusal() error {
+	return d.openRefusal
 }
 
 // Dropping reports whether Manager.Drop has fenced this database ahead of
