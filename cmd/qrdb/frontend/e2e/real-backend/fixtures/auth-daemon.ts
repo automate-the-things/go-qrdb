@@ -7,15 +7,21 @@
  * Daemon fixture variant with auth-enabled=true.
  *
  * This fixture spawns an ephemeral qrdbd process with authentication and
- * TLS client certificate verification enabled. It is used by specs that need
- * to verify bootstrap artifacts (admin-cert.pem, admin-key.pem) and
- * auth-gated endpoints.
+ * TLS client certificate verification enabled. An auth-enabled node requires
+ * the seal subsystem and boots into the sealed window waiting for `qrdb init`
+ * (docs/firstboot/user.md), so the fixture waits for that window, runs the
+ * first-boot ceremony with an admin CSR (fixtures/firstboot.ts), and only
+ * then waits for /health 200.
  *
  * The fixture exposes:
  *   - adminUrl: the HTTPS base URL
  *   - dataDir: the temporary data directory
- *   - adminCertPath / adminKeyPath: paths to the generated admin mTLS cert
- *   - caCertPath: path to the auto-generated CA cert (for trust anchoring)
+ *   - adminCertPath / adminKeyPath: the ceremony-issued admin mTLS
+ *     credential, kept OUTSIDE the data directory (the daemon never writes
+ *     an admin certificate file)
+ *   - caCertPath / nodeCertPath / nodeKeyPath: the TLS material qrdbd
+ *     writes into the data directory on first boot
+ *   - firstBoot: the ceremony's answer and the pre-ceremony barrier status
  */
 
 import { test as base } from "@playwright/test";
@@ -24,7 +30,8 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { findFreePort, supervise, waitForHealthExported } from "./daemon-helpers.ts";
+import { findFreePort, supervise, waitForHealthExported, waitForSealedWindow } from "./daemon-helpers.ts";
+import { runFirstBoot, type ClientCredential, type FirstBoot } from "./firstboot.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -46,10 +53,14 @@ export interface AuthDaemonInfo {
   raftPort: number;
   grpcPort: number;
   dataDir: string;
-  /** Path to admin-cert.pem (written only when auth-enabled=true). */
+  /** The ceremony-issued admin certificate (outside the data directory). */
   adminCertPath: string;
-  /** Path to admin-key.pem (written only when auth-enabled=true). */
+  /** The admin's private key (outside the data directory). */
   adminKeyPath: string;
+  /** The ceremony-issued admin credential, as PEM. */
+  admin: ClientCredential;
+  /** The first-boot ceremony's answer and the barrier status before it. */
+  firstBoot: FirstBoot;
   /** Path to ca.pem used to verify the daemon's TLS cert. */
   caCertPath: string;
   /** Path to node-cert.pem written on first boot. */
@@ -88,7 +99,8 @@ export const test = base.extend<AuthDaemonFixtures>({
       String(adminPort),
       "--grpc-port",
       String(grpcPort),
-      // Auth enabled — this triggers admin cert generation. No explicit
+      // Auth enabled: the node needs the seal and waits for the ceremony
+      // before it serves (see the file comment). No explicit
       // --tls-client-auth: the auth-derived default is
       // VerifyClientCertIfGiven, so public endpoints work without a
       // client cert while the cert is validated when provided.
@@ -117,30 +129,39 @@ export const test = base.extend<AuthDaemonFixtures>({
     const sup = supervise(proc);
 
     const adminUrl = `https://127.0.0.1:${adminPort}`;
+
+    let firstBoot: FirstBoot | undefined;
+    try {
+      await waitForSealedWindow(adminUrl, undefined, sup.exitStatus);
+      firstBoot = await runFirstBoot(adminUrl);
+      // The ceremony unseals and swaps the sealed-window listener for the
+      // full server; wait out the swap.
+      await waitForHealthExported(adminUrl, 60_000, sup.exitStatus);
+    } catch (err) {
+      const exit = sup.exitStatus() ?? "still running (stopped by fixture)";
+      await sup.stop();
+      rmSync(dataDir, { recursive: true, force: true });
+      if (firstBoot) rmSync(firstBoot.credentialDir, { recursive: true, force: true });
+      throw new Error(
+        `[auth-daemon] first boot failed.\nArgs: ${args.join(" ")}\nExit: ${exit}\nOutput tail:\n${sup.outputTail()}\nOriginal: ${err}`,
+        { cause: err },
+      );
+    }
+
     const info: AuthDaemonInfo = {
       adminUrl,
       adminPort,
       raftPort,
       grpcPort,
       dataDir,
-      adminCertPath: join(dataDir, "admin-cert.pem"),
-      adminKeyPath: join(dataDir, "admin-key.pem"),
+      adminCertPath: firstBoot.adminCertPath,
+      adminKeyPath: firstBoot.adminKeyPath,
+      admin: firstBoot.admin,
+      firstBoot,
       caCertPath: join(dataDir, "ca.pem"),
       nodeCertPath: join(dataDir, "node-cert.pem"),
       nodeKeyPath: join(dataDir, "node-key.pem"),
     };
-
-    try {
-      await waitForHealthExported(adminUrl, undefined, sup.exitStatus);
-    } catch (err) {
-      const exit = sup.exitStatus() ?? "still running (stopped by fixture)";
-      await sup.stop();
-      rmSync(dataDir, { recursive: true, force: true });
-      throw new Error(
-        `[auth-daemon] health check failed.\nArgs: ${args.join(" ")}\nExit: ${exit}\nOutput tail:\n${sup.outputTail()}\nOriginal: ${err}`,
-        { cause: err },
-      );
-    }
 
     await use(info);
 
@@ -149,6 +170,7 @@ export const test = base.extend<AuthDaemonFixtures>({
     await sup.stop();
     try {
       rmSync(dataDir, { recursive: true, force: true });
+      rmSync(firstBoot.credentialDir, { recursive: true, force: true });
     } catch {
       // best effort
     }
