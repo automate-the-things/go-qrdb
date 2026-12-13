@@ -468,6 +468,14 @@ func TestLoadUnit_RefusalsAndFaults(t *testing.T) {
 	if !errors.Is(err, errCaptureFault) || !reverted {
 		t.Fatalf("loadUnit = %v (reverted %v), want the catalog fault and a revert", err, reverted)
 	}
+
+	// A database selection from a whole-unit backup leaves the unit's
+	// vector namespaces out: they belong to no database, so a target with
+	// no vector destination still takes the selected database.
+	if err := loadUnit(ctx, StandaloneUnitSource{Unit: dbUnit, Store: memory.NewStorage(), DatabasePrefix: dbPrefix},
+		encodeUnitParts(storePart, nil, nil, []byte("vectors")), openFence()); err != nil {
+		t.Fatalf("loadUnit of a selected database from a backup holding vectors = %v, want nil", err)
+	}
 }
 
 func TestImportShard_RefusesAndSelects(t *testing.T) {
