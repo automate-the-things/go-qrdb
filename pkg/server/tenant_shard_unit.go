@@ -28,6 +28,10 @@ var ErrTenantShardRestoreUnsupported = errors.New("tenant host shard cannot be r
 type TenantShardUnit struct {
 	reg      *TenantHostRegistry
 	tenantID string
+
+	// beforeSnapshot, when set (tests), runs in a pinned export before
+	// its snapshot is requested.
+	beforeSnapshot func()
 }
 
 var (
@@ -132,11 +136,13 @@ func (u *TenantShardUnit) FloorPrefix(stored []byte) ([]byte, bool) {
 }
 
 // PinExport pins the tenant shard's state for a capture: its stored
-// records are pinned and, when snapshot is set, a shard snapshot is
-// requested and PinExport returns once that snapshot has fixed its state.
-// Both are taken inside the capture's write fence, so they hold the same
-// state; the pin's ExportSnapshot and ReadPrefixes stream it after the
-// fence is released.
+// records are pinned and, when snapshot is set, the shard snapshot is
+// taken and PinExport returns once that snapshot is exported. Both are
+// taken inside the capture's write fence, so they hold the same state; the
+// pin's ExportSnapshot and ReadPrefixes return it after the fence is
+// released. The wait is on this export's own snapshot: another snapshot
+// the shard prepares meanwhile (an automatic one) does not end it, so the
+// fence never admits a write the export could still take.
 func (u *TenantShardUnit) PinExport(ctx context.Context, snapshot bool) (service.StandaloneShardPin, error) {
 	th, err := u.reg.host(ctx, u.tenantID)
 	if err != nil {
@@ -154,15 +160,16 @@ func (u *TenantShardUnit) PinExport(ctx context.Context, snapshot bool) (service
 	if !snapshot {
 		return pin, nil
 	}
-	prepared := m.SnapshotPrepared()
 	exportCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	pin.cancel, pin.done = cancel, make(chan struct{})
 	go func() {
 		defer close(pin.done)
+		if u.beforeSnapshot != nil {
+			u.beforeSnapshot()
+		}
 		pin.snapshot, pin.err = service.NewHostShardSnapshotProvider(th.adapter, service.WithFencedSnapshot()).SnapshotShard(exportCtx, tenantHostShardID)
 	}()
 	select {
-	case <-prepared:
 	case <-pin.done:
 	case <-ctx.Done():
 		_ = pin.Close()
