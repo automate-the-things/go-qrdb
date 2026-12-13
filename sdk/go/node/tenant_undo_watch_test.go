@@ -53,6 +53,11 @@ func awaitFeatureActive(t *testing.T, nodes []*Node, feature feature.Feature) {
 // and no reconcile is requested, so the id is released only when both
 // followers' undone-tenant watches have acknowledged it.
 func TestClusteredNode_FollowersAcknowledgeAnUndoWhileServing(t *testing.T) {
+	// An auth-disabled node serves no tenant but the system tenant under a
+	// strict cluster floor, and a FIPS-140 build sets that floor at boot
+	// (tenant.StrictIsolationAuthDisabledError): this test of tenant data on
+	// an auth-disabled node runs as a non-FIPS build would.
+	withoutFIPSFloor(t)
 	ca, replicas := newFormationReplicas(t, 3)
 	nodes, err := bootFormationCluster(t, ca, replicas, func(self uint64) string {
 		return peerIdentitySpecs(t, self, replicas)

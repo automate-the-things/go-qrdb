@@ -69,6 +69,11 @@ type certSource interface {
 // operation or a future reclamation step would use, never through the
 // confined ordinary client.
 func TestClusteredNode_KeyBCacheEvictionPropagatesToEveryNode(t *testing.T) {
+	// An auth-disabled node serves no tenant but the system tenant under a
+	// strict cluster floor, and a FIPS-140 build sets that floor at boot
+	// (tenant.StrictIsolationAuthDisabledError): this test of tenant data on
+	// an auth-disabled node runs as a non-FIPS build would.
+	withoutFIPSFloor(t)
 	ca, replicas := newFormationReplicas(t, 3)
 	// formationConfig itself leaves Seal disabled (it is tuned for pure
 	// leader-election/replication-identity tests); this test needs
