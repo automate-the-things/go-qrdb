@@ -25,7 +25,6 @@ import (
 	"bytes"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
-	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -259,12 +258,21 @@ func RoundTo(r *seal.QuorumRoundInfo) *transport.QuorumRound {
 //
 // req.Secret, when non-empty, is consumed into a *secure.Buffer (secure
 // analyzer rule 3: service.CeremonyInitializeOptions.Secret is protected
-// memory, not a wire []byte) -- secure.NewBufferFromBytes wipes req.Secret's
-// backing array as a side effect, so a caller no longer needs its own
-// defer secure.Wipe(req.Secret). The returned Buffer is BORROWED by
+// memory, not a wire []byte). req.SOPin, req.UserPin and req.Secret are
+// wiped before CeremonyInitFrom returns, on every path, so a caller needs no
+// wipe of its own; they may alias one another. The returned Buffer is BORROWED by
 // CeremonyInitialize exactly as the field it populates documents; the caller
 // of CeremonyInitFrom owns it and must Destroy it once the ceremony call
 // returns.
+// sealOptionalPIN seals a decoded PIN into protected memory, wiping p. An
+// empty PIN is no PIN and yields nil; the caller destroys a non-nil Secret.
+func sealOptionalPIN(ctx context.Context, p []byte) (*secure.Secret, error) {
+	if len(p) == 0 {
+		return nil, nil
+	}
+	return secure.NewSecret(ctx, p)
+}
+
 func CeremonyInitFrom(ctx context.Context, req *transport.CeremonyInitializeRequest) (*service.CeremonyInitializeOptions, error) {
 	var holders []service.CeremonyOfficerConfig
 	if len(req.Officers) > 0 {
@@ -281,24 +289,32 @@ func CeremonyInitFrom(ctx context.Context, req *transport.CeremonyInitializeRequ
 			}
 		}
 	}
-	// The PINs are sealed straight from the decoded bytes: pin.Seal wipes
-	// req.SOPin and req.UserPin on every path, so no string copy is made.
-	// The caller owns the returned options and defers their Destroy.
-	soPIN, err := pin.Seal(ctx, req.SOPin)
-	if err != nil {
+	// SOPin, UserPin and Secret may share one backing array, so each is
+	// copied out before any of them is wiped: sealing one must never zero
+	// another before it is read. Every copy is sealed or wiped, and the
+	// request fields are wiped on return. The caller owns the returned options
+	// and defers their Destroy.
+	soCopy, userCopy, secretCopy := bytes.Clone(req.SOPin), bytes.Clone(req.UserPin), bytes.Clone(req.Secret)
+	defer func() {
+		secure.Wipe(req.SOPin)
 		secure.Wipe(req.UserPin)
 		secure.Wipe(req.Secret)
+	}()
+	soPIN, err := sealOptionalPIN(ctx, soCopy)
+	if err != nil {
+		secure.Wipe(userCopy)
+		secure.Wipe(secretCopy)
 		return nil, err
 	}
-	userPIN, err := pin.Seal(ctx, req.UserPin)
+	userPIN, err := sealOptionalPIN(ctx, userCopy)
 	if err != nil {
 		soPIN.Destroy()
-		secure.Wipe(req.Secret)
+		secure.Wipe(secretCopy)
 		return nil, err
 	}
 	var secretBuf *secure.Buffer
-	if len(req.Secret) > 0 {
-		secretBuf, err = secure.NewBufferFromBytes(req.Secret)
+	if len(secretCopy) > 0 {
+		secretBuf, err = secure.NewBufferFromBytes(secretCopy)
 		if err != nil {
 			soPIN.Destroy()
 			userPIN.Destroy()

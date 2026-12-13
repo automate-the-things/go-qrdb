@@ -103,7 +103,7 @@ func (t *Transport) BarrierChangePassphrase(ctx context.Context, req *transport.
 		return err
 	}
 	defer soPIN.Wipe()
-	sealed, err := pin.Seal(ctx, soPIN)
+	sealed, err := sealOptionalPIN(ctx, soPIN)
 	if err != nil {
 		return delayed("BarrierChangePassphrase", err)
 	}
@@ -375,7 +375,7 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *transp
 	if t.barrierSvc == nil {
 		return nil, &NilServiceError{Service: "BarrierServicer"}
 	}
-	sealed, err := pin.Seal(ctx, req.SOPin)
+	sealed, err := sealOptionalPIN(ctx, req.SOPin)
 	if err != nil {
 		return nil, delayed("BarrierGenerateRecoveryKeys", err)
 	}
@@ -766,7 +766,7 @@ func (t *Transport) BarrierRekeyStart(ctx context.Context, req *transport.RekeyS
 	if err != nil {
 		return nil, delayed("BarrierRekeyStart", err)
 	}
-	soPIN, err := pin.Seal(ctx, req.SOPin)
+	soPIN, err := sealOptionalPIN(ctx, req.SOPin)
 	if err != nil {
 		return nil, delayed("BarrierRekeyStart", err)
 	}
@@ -796,7 +796,7 @@ func (t *Transport) BarrierOfficerRevoke(ctx context.Context, req *transport.Off
 	if err != nil {
 		return nil, delayed("BarrierOfficerRevoke", err)
 	}
-	soPIN, err := pin.Seal(ctx, req.SOPin)
+	soPIN, err := sealOptionalPIN(ctx, req.SOPin)
 	if err != nil {
 		return nil, delayed("BarrierOfficerRevoke", err)
 	}

@@ -18,7 +18,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -35,12 +34,15 @@ import (
 var wipePIN = func(p transport.Secret) { p.Wipe() }
 
 // sealPIN seals a PIN the handler decoded from a request body into the
-// *secure.Secret the services take (QR-3a (c), ruling 1888). pin.Seal wipes
+// *secure.Secret the services take (QR-3a (c), ruling 1888). secure.NewSecret wipes
 // the decoded bytes on every path, so no string copy of the PIN is ever
 // made; an empty PIN is nil. The handler destroys the Secret when it
 // returns.
 func sealPIN(ctx context.Context, p transport.Secret) (*secure.Secret, error) {
-	return pin.Seal(ctx, p)
+	if len(p) == 0 {
+		return nil, nil
+	}
+	return secure.NewSecret(ctx, p)
 }
 
 // provisionInitializePINs seals the SO and User PINs of a barrier

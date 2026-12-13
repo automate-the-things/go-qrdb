@@ -139,6 +139,32 @@ func TestEmbedded_BarrierInitialize_PersistsPINs(t *testing.T) {
 // TestEmbedded_RequestPINs_ZeroedOnRefusal: a call refused before it reaches
 // the service (no barrier service, no ceremony service) still zeroes every
 // PIN its request carries.
+// TestEmbedded_BarrierInitialize_OverlappingPINsBothProvisioned: SOPin and
+// UserPin may share one buffer. Sealing the SO PIN must not zero the user
+// PIN before it is read: both are provisioned with the shared value, and the
+// shared buffer is zero once the call returns.
+func TestEmbedded_BarrierInitialize_OverlappingPINsBothProvisioned(t *testing.T) {
+	svc := &mockBarrierService{barrierInitializeFn: func(context.Context, []byte) error { return nil }}
+	backend := newStubPINBackend()
+	tr, err := New(newMockKVService(), &mockAdminService{}, WithBarrierService(svc), WithPINBackend(backend))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	shared := transport.Secret("shared-pin-1234")
+	if err := tr.BarrierInitialize(context.Background(), &transport.BarrierInitializeRequest{
+		Secret: []byte("s"), SOPin: shared, UserPin: shared,
+	}); err != nil {
+		t.Fatalf("BarrierInitialize: %v", err)
+	}
+	if !backend.SOPINSet() || backend.storedSOPIN != "shared-pin-1234" {
+		t.Errorf("SO PIN not provisioned from the shared buffer (set=%v)", backend.SOPINSet())
+	}
+	if !backend.UserPINSet() || backend.storedUserPIN != "shared-pin-1234" {
+		t.Errorf("user PIN not provisioned from the shared buffer (set=%v)", backend.UserPINSet())
+	}
+	sotest.RequireZero(t, "shared request PIN buffer", shared)
+}
+
 func TestEmbedded_RequestPINs_ZeroedOnRefusal(t *testing.T) {
 	tr, err := New(newMockKVService(), &mockAdminService{})
 	if err != nil {

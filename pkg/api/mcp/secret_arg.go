@@ -20,7 +20,6 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/pin"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 )
 
@@ -119,7 +118,7 @@ func stringArg(req mcp.CallToolRequest, name string) (value string, present bool
 
 // pinArg reads a PIN argument through secretArg, so a PIN travels in the
 // same two forms a barrier secret does, and seals it into the
-// *secure.Secret the services take (QR-3a (c), ruling 1888). pin.Seal wipes
+// *secure.Secret the services take (QR-3a (c), ruling 1888). secure.NewSecret wipes
 // the decoded bytes on every path and wipePIN runs on them again on return,
 // so no Go string copy of the PIN is made here; an absent or empty PIN is
 // nil. The caller destroys the Secret.
@@ -129,7 +128,10 @@ func pinArg(ctx context.Context, req mcp.CallToolRequest, name string) (*secure.
 		return nil, err
 	}
 	defer wipePIN(b)
-	return pin.Seal(ctx, b)
+	if len(b) == 0 {
+		return nil, nil
+	}
+	return secure.NewSecret(ctx, b)
 }
 
 // initializePINArgs reads the optional so_pin and user_pin arguments the

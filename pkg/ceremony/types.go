@@ -128,7 +128,7 @@ type InitializeOptions struct {
 	// barrier initialization already established it, verified) through the
 	// PINBackend and never retained by the ceremony. BORROWED like Secret:
 	// the ceremony reads it through WithBytes and never destroys it; the
-	// caller that sealed it (pin.Seal at the transport's decode point)
+	// caller that sealed it (secure.NewSecret at the transport's decode point)
 	// destroys it when the call returns. nil is "no PIN".
 	SOPin *secure.Secret
 

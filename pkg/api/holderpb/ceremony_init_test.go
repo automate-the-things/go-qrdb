@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	"github.com/jeremyhahn/go-qrdb/internal/ceremonyopts"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin/pintest"
 )
 
@@ -41,7 +42,7 @@ func TestCeremonyInit_SecretIsSealedAndTheRequestWiped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CeremonyInitFromPB: %v", err)
 	}
-	defer opts.Destroy()
+	defer ceremonyopts.Release(opts)
 	requireWiped(t, "Secret", req.GetSecret())
 	if pintest.String(ctx, opts.SOPin) != "so-pin-1234" || pintest.String(ctx, opts.UserPin) != "user-pin-1234" {
 		t.Errorf("PINs did not survive sealing")
@@ -63,14 +64,14 @@ func TestCeremonyInit_SealFailureWipesTheSecret(t *testing.T) {
 
 	soFails := &pb.CeremonyInitializeRequest{SoPin: "so-pin-1234", UserPin: "user-pin-1234", Secret: []byte("barrier-secret")}
 	if opts, err := CeremonyInitFromPB(ctx, soFails); err == nil {
-		opts.Destroy()
+		ceremonyopts.Release(opts)
 		t.Fatal("SO PIN seal on a cancelled context must fail")
 	}
 	requireWiped(t, "Secret", soFails.GetSecret())
 
 	userFails := &pb.CeremonyInitializeRequest{UserPin: "user-pin-1234", Secret: []byte("barrier-secret")}
 	if opts, err := CeremonyInitFromPB(ctx, userFails); err == nil {
-		opts.Destroy()
+		ceremonyopts.Release(opts)
 		t.Fatal("user PIN seal on a cancelled context must fail")
 	}
 	requireWiped(t, "Secret", userFails.GetSecret())
