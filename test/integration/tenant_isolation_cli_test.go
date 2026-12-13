@@ -355,6 +355,10 @@ func tenantCLIArgsForProto(node *multiProtoNode, proto multiProtocol, certPath, 
 // dataPlanePermissions is the permission set every tenant identity below
 // needs to create a database and do KV I/O, PLUS admin:health.
 //
+// batch:execute (ScopeSelf, like the KV verbs) lets an identity load a
+// database through "batch import", which tenant_export_cli_test.go uses to
+// fill a bulk database whose bundle exceeds one transport message.
+//
 // admin:health is required for a non-obvious reason discovered empirically
 // by this file: the SDK's gRPC/QUIC/Unix Transport.Connect implementations
 // perform an authenticated Health RPC before any other call succeeds
@@ -376,6 +380,7 @@ func tenantCLIArgsForProto(node *multiProtoNode, proto multiProtocol, certPath, 
 var dataPlanePermissions = []string{
 	"databases:create", "databases:create_raft", "databases:create_volume", "databases:read", "databases:list",
 	"kv:put", "kv:get",
+	"batch:execute",
 	"admin:health",
 }
 

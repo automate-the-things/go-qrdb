@@ -24,9 +24,17 @@ service: gRPC, Unix and QUIC answer `Unimplemented`; REST answers 501
 | Verify | `POST /v1/backups/{id}/verify` | `BackupVerify` | `backup.Verify` | `qrdb_backup_verify` | `VerifyBackup` | `qrdb backup verify` | `backup:verify` |
 | Export tenant | `POST /v1/backups/tenant-export` | `BackupExportTenant` | `backup.ExportTenant` | `qrdb_backup_export_tenant` | `TenantTransferClient.ExportTenant` | `qrdb backup export-tenant` | `backup:create` |
 | Import tenant | `POST /v1/backups/tenant-import` | `BackupImportTenant` | `backup.ImportTenant` | `qrdb_backup_import_tenant` | `TenantTransferClient.ImportTenant` | `qrdb backup import-tenant` | `backup:restore` |
+| Read export transfer | `POST /v1/backups/tenant-export/read` | `BackupExportTenantRead` | `backup.ExportTenantRead` | `qrdb_backup_export_tenant_read` | inside `ExportTenant` | inside `export-tenant` | `backup:create` |
+| Begin import transfer | `POST /v1/backups/tenant-import/begin` | `BackupImportTenantBegin` | `backup.ImportTenantBegin` | `qrdb_backup_import_tenant_begin` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
+| Append import chunk | `POST /v1/backups/tenant-import/append` | `BackupImportTenantAppend` | `backup.ImportTenantAppend` | `qrdb_backup_import_tenant_append` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
+| Commit import transfer | `POST /v1/backups/tenant-import/commit` | `BackupImportTenantCommit` | `backup.ImportTenantCommit` | `qrdb_backup_import_tenant_commit` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
+| Abort import transfer | `POST /v1/backups/tenant-import/abort` | `BackupImportTenantAbort` | `backup.ImportTenantAbort` | `qrdb_backup_import_tenant_abort` | inside `ImportTenant` | inside `import-tenant` | `backup:restore` |
 
-All eight are present on all six transports. The SDK reaches the two tenant
-operations through `Client.TenantTransfer()`.
+The first eight are present on all six transports. The SDK reaches the two
+tenant operations through `Client.TenantTransfer()`. The five transfer
+operations are on the five remote transports. The SDK and the CLI drive them
+from inside `ExportTenant` and `ImportTenant`; the embedded transport calls
+the service directly and needs none of them.
 
 Tenant export seals every database of one tenant into a bundle encrypted
 under the key `key_ref` names (a tenant bundle is never plaintext) and signed
@@ -36,6 +44,53 @@ a bundle whose content does not match what was signed, and creates the
 tenant on the requested isolation rung (`prefix`, `barrier`, `volume` or
 `raft`). A refused or failed import leaves nothing behind. The whole bundle
 is held in memory on both sides.
+
+### Chunked transfers
+
+Every transport caps one message at 4 MiB, and a tenant bundle is usually
+larger. A bundle larger than one 1 MiB chunk therefore moves as a
+*transfer*: an in-memory session on the node that serves it.
+
+- **Export.** `tenant-export` answers with `transfer_id` and `bundle_size`
+  and no inline `bundle`. The caller reads from `offset` 0 with
+  `tenant-export/read`, which returns up to 1 MiB of `data` and `eof`, and
+  reads again from the next offset until `eof`. The read that reaches
+  `eof` releases the transfer. A bundle of one chunk or less comes back
+  inline, `bundle_size` set and no transfer opened.
+- **Import.** `tenant-import/begin` takes the import request without
+  `bundle` (a `bundle` there is refused) and returns `transfer_id`.
+  `tenant-import/append` stages chunk `seq` of at most 1 MiB; `seq` starts
+  at 0 and counts up by one. Resending the last chunk with the same bytes is
+  a no-op, so a retried append is safe. `tenant-import/commit` runs the
+  whole-bundle import above on the staged bytes: the signature and every
+  database are verified in full before the tenant exists, so a tampered
+  chunk creates nothing. `tenant-import/abort` releases a transfer of
+  either kind.
+
+A transfer belongs to the identity that began it; any other caller gets
+`NOT_FOUND` for it, as for an unknown transfer. A node holds at most 8 open
+transfers, drops one idle for 15 minutes and refuses a bundle over 1 GiB.
+Transfers do not survive a restart and are not shared between nodes, so
+every call of one transfer must reach the same node.
+
+```json
+{ "bundle_id": "…", "databases": ["orders", "users"], "transfer_id": "9c1e…", "bundle_size": 6291456 }
+```
+
+```json
+{ "transfer_id": "9c1e…", "offset": 1048576 }
+```
+
+```json
+{ "data": "…", "eof": false }
+```
+
+```json
+{ "transfer_id": "4b07…", "seq": 0, "data": "…" }
+```
+
+`append` and `abort` answer `204 No Content` over REST. `commit` answers as
+`tenant-import` does.
 
 Restore is `POST /v1/backups/restore` rather than a method on the backup's own
 path, because the request selects target shards and carries a decryption key —
@@ -146,8 +201,11 @@ base64 in JSON):
 ```
 
 ```json
-{ "bundle_id": "…", "databases": ["orders", "users"], "bundle": "…" }
+{ "bundle_id": "…", "databases": ["orders", "users"], "bundle": "…", "bundle_size": 734 }
 ```
+
+A bundle larger than one chunk comes back as a transfer instead; see
+[Chunked transfers](#chunked-transfers).
 
 `POST /v1/backups/tenant-import` — request and response.
 `decryption_key_ref` is optional and overrides the key reference the bundle
@@ -241,6 +299,12 @@ The checksum provides **integrity**; authenticated encryption provides
 | Plaintext backup restored without `allow_plaintext` | 400 | `INVALID_ARGUMENT` — `BackupPlaintextRestoreNotAllowedError`, **fail closed** |
 | Tenant export without `key_ref` | 400 | `INVALID_ARGUMENT`, **fail closed** |
 | Tenant import of a tampered bundle, or of a bundle whose signer is not in the trust set | 400 | `INVALID_ARGUMENT`, **fail closed**: nothing is created |
+| Tenant transfer unknown, expired or begun by another identity | 404 | `NOT_FOUND` — `TenantTransferNotFoundError` |
+| Import chunk out of sequence | 409 | `FAILED_PRECONDITION` — `TenantTransferSequenceError` |
+| Import chunk over 1 MiB, or `begin` carrying a `bundle` | 400 | `INVALID_ARGUMENT` — `TenantTransferChunkError`, `TenantTransferInlineBundleError` |
+| Export read past the end of the bundle | 416 | `OUT_OF_RANGE` — `TenantTransferOffsetError` |
+| Transfer bundle over 1 GiB | 413 | `RESOURCE_EXHAUSTED` — `TenantTransferTooLargeError`; the transfer is released |
+| 8 transfers already open on the node | 429 | `RESOURCE_EXHAUSTED` — `TenantTransferLimitError`; retry later |
 | Backup not found | 404 | `NOT_FOUND` |
 | Checksum mismatch under `validate_first` | 409 | `FAILED_PRECONDITION` — restore aborts before touching shards |
 | Snapshot capture failed | 500 | `INTERNAL` — recorded as `status: failed` |
