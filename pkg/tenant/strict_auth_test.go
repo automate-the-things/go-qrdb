@@ -169,6 +169,46 @@ func TestRefuseStrictTenantsWithoutAuth_KVService(t *testing.T) {
 	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "strictco")
 }
 
+
+// TestRefuseStrictTenantsWithoutAuth_InheritedStrictFloor pins that the boot
+// check compares each tenant's EFFECTIVE policy: a tenant with no policy of
+// its own that inherits a strict cluster floor refuses the start of a node
+// with authentication disabled, as an explicitly strict tenant does.
+func TestRefuseStrictTenantsWithoutAuth_InheritedStrictFloor(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+	if err := svc.SetClusterIsolationPolicy(ctx, ClusterIsolationPolicyStrict); err != nil {
+		t.Fatalf("SetClusterIsolationPolicy(strict): %v", err)
+	}
+	if _, err := svc.CreateTenant(ctx, "inheritor", "Inheritor", IsolationPrefix, testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := RefuseStrictTenantsWithoutAuth(ctx, svc); err != nil {
+		t.Fatalf("RefuseStrictTenantsWithoutAuth with authentication enabled: %v", err)
+	}
+	svc.SetAuthenticationDisabled(true)
+	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "inheritor")
+}
+
+// TestRefuseStrictTenantsWithoutAuth_UnreadableFloor pins that a cluster
+// floor the boot check cannot read refuses the start rather than being read
+// as operator-access.
+func TestRefuseStrictTenantsWithoutAuth_UnreadableFloor(t *testing.T) {
+	ctx := context.Background()
+	svc, store := newAuthDisabledKVService(t)
+	if _, err := svc.CreateTenant(ctx, "plain", "Plain", IsolationPrefix, testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if err := store.Put(ctx, clusterIsolationPolicyKey, []byte("bogus")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	err := RefuseStrictTenantsWithoutAuth(ctx, svc)
+	var invalid *InvalidIsolationPolicyError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("RefuseStrictTenantsWithoutAuth(unreadable floor) = %v; want *InvalidIsolationPolicyError", err)
+	}
+}
+
 func TestRefuseStrictTenantsWithoutAuth_NoRegistry(t *testing.T) {
 	if err := RefuseStrictTenantsWithoutAuth(context.Background(), struct{}{}); err != nil {
 		t.Fatalf("RefuseStrictTenantsWithoutAuth(no registry) = %v; want nil", err)
