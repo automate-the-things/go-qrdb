@@ -10,6 +10,7 @@ package credentials
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -84,4 +85,51 @@ func TestMoveLayoutInto_RefusedNamesReported(t *testing.T) {
 	held, err := holdsKey(ctx, dest, credentialPrefix+"guarded")
 	require.NoError(t, err)
 	assert.True(t, held)
+}
+
+// TestLayoutCustody_UnreadableAndAlreadyStamped: metadata that does not
+// decode is refused for a provider's custody, naming the credential and
+// keeping the decode error, and metadata already stamped with the
+// destination's class is returned as it is.
+func TestLayoutCustody_UnreadableAndAlreadyStamped(t *testing.T) {
+	t.Run("unreadable", func(t *testing.T) {
+		out, err := layoutCustody("broken", []byte("not json"), plaintextDescriptor)
+		require.Error(t, err)
+		assert.Nil(t, out)
+		var unreadable *layoutMetaUnreadableError
+		require.ErrorAs(t, err, &unreadable)
+		assert.Contains(t, err.Error(), "metadata of credential broken does not decode")
+		var syntax *json.SyntaxError
+		assert.ErrorAs(t, err, &syntax, "the decode error is kept")
+	})
+
+	t.Run("already stamped", func(t *testing.T) {
+		raw, err := json.Marshal(&credentialMeta{
+			Custody: CustodyProviderPlaintext,
+			History: []credentialMetaEntry{{Custody: CustodyProviderPlaintext}},
+		})
+		require.NoError(t, err)
+		want := append([]byte(nil), raw...)
+		out, err := layoutCustody("stamped", raw, plaintextDescriptor)
+		require.NoError(t, err)
+		assert.Equal(t, want, out)
+	})
+}
+
+// TestReadCredential_RefusesAnInvalidName: a barrier read of a name that
+// fails validation is refused before any store read.
+func TestReadCredential_RefusesAnInvalidName(t *testing.T) {
+	svc := newMoveService(t, memStore(t), nil, &fakeAuditLogger{})
+	require.Equal(t, StrategyBarrier, svc.strategy)
+	got, err := svc.ReadCredential(context.Background(), "", 0)
+	require.Error(t, err)
+	assert.Nil(t, got)
+}
+
+// TestLifecycleInactiveError_NamesTheOperation: the refusal names the
+// operation and matches ErrLifecycleInactive.
+func TestLifecycleInactiveError_NamesTheOperation(t *testing.T) {
+	err := error(&LifecycleInactiveError{Op: "destroy credential"})
+	assert.Equal(t, "credentials: destroy credential: credential lifecycle not active on every cluster member", err.Error())
+	assert.ErrorIs(t, err, ErrLifecycleInactive)
 }
