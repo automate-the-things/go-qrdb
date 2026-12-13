@@ -149,6 +149,8 @@ test.describe("Admin - Audit Log", () => {
     await expect(page.getByText("create on tenant:acme")).toHaveCount(0);
     await expect(page.getByText("req-2")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Audit event", exact: true })).toBeHidden();
+    // Closing it drops sheet from the URL, so a reload cannot reopen it.
+    await expect(page).not.toHaveURL(/[?&]sheet=/);
   });
 
   test("refresh button reloads events", async ({ page }) => {

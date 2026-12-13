@@ -7,7 +7,7 @@
   chain and replicated-chain verifies.
 -->
 <script lang="ts">
-  import type { AuditEvent, AuditFilter, AuditVerifyResult, ChainContinuityResult, Client } from "@qrdb/sdk";
+  import type { AuditFilter, AuditVerifyResult, ChainContinuityResult, Client } from "@qrdb/sdk";
   import { TransportError } from "@qrdb/sdk";
   import { onMount } from "svelte";
   import { RefreshCw, ShieldCheck } from "@lucide/svelte";
@@ -17,6 +17,8 @@
   import TenantSelect from "../../components/admin/TenantSelect.svelte";
   import { closeSheet, openSheet, routerStore } from "../../lib/router/index.ts";
   import { errorText } from "../cluster/cluster-form.ts";
+  import { auditRows, isStaleSheet, requestIdOf, selectedRow, tenantIdOf } from "./audit-rows.ts";
+  import type { AuditRow as Row, WireAuditEvent } from "./audit-rows.ts";
 
   let { client }: { client: Client } = $props();
 
@@ -26,7 +28,7 @@
    */
   const AUDIT_PAGE_SIZE = 100;
 
-  let events = $state<AuditEvent[]>([]);
+  let events = $state<WireAuditEvent[]>([]);
   let loading = $state(true);
   let total = $state(0);
   let nextCursor = $state("");
@@ -48,45 +50,18 @@
 
   let sheet = $derived(routerStore.sheet ?? "");
 
-  /**
-   * An event's key, built from the event's own fields and URL-encoded, so an
-   * open sheet names the event and not its position in the list: after a
-   * refetch the sheet shows the same event or closes, never another one.
-   */
-  function eventKey(e: AuditEvent): string {
-    return encodeURIComponent(
-      JSON.stringify([
-        e.timestamp,
-        e.actor,
-        e.action,
-        e.resource,
-        e.requestID ?? "",
-        e.prevHash ?? "",
-        e.tenantID ?? "",
-      ]),
-    );
-  }
+  let rows = $derived(auditRows(events));
+  let selected = $derived(selectedRow(sheet, rows));
 
-  type Row = AuditEvent & { readonly key: string };
-  /** The events with their keys; a repeat of an identical event gets its occurrence number (~2, ~3, ...). */
-  let rows = $derived.by((): Row[] => {
-    const seen = new Map<string, number>();
-    return events.map((e) => {
-      const base = eventKey(e);
-      const n = (seen.get(base) ?? 0) + 1;
-      seen.set(base, n);
-      return { ...e, key: n === 1 ? base : `${base}~${n}` };
-    });
-  });
-  let selected = $derived.by((): AuditEvent | null => {
-    if (!sheet.startsWith("audit-")) return null;
-    const key = sheet.slice("audit-".length);
-    return rows.find((r) => r.key === key) ?? null;
+  // An open event that a filter or refetch dropped from the list closes, so
+  // the URL drops its sheet instead of naming an event the page cannot show.
+  $effect(() => {
+    if (isStaleSheet(sheet, rows, loading)) closeSheet();
   });
 
   const columns: Column<Row>[] = [
     { id: "timestamp", label: "Time", mono: true, sortable: true },
-    { id: "tenantID", label: "Tenant", sortable: true, value: (r) => r.tenantID ?? "" },
+    { id: "tenantId", label: "Tenant", sortable: true, value: (r) => tenantIdOf(r) },
     { id: "actor", label: "Actor", sortable: true },
     { id: "action", label: "Action", sortable: true },
     { id: "resource", label: "Resource", sortable: true },
@@ -332,13 +307,13 @@
     <dl class="flex flex-col gap-3 text-sm" data-testid="audit-event">
       <div><dt class="text-lichen">Time</dt><dd class="font-mono">{selected.timestamp}</dd></div>
       <div><dt class="text-lichen">Actor</dt><dd>{selected.actor}</dd></div>
-      {#if selected.tenantID}<div><dt class="text-lichen">Tenant</dt><dd>{selected.tenantID}</dd></div>{/if}
+      {#if tenantIdOf(selected)}<div><dt class="text-lichen">Tenant</dt><dd>{tenantIdOf(selected)}</dd></div>{/if}
       {#if selected.role}<div><dt class="text-lichen">Role</dt><dd>{selected.role}</dd></div>{/if}
       <div><dt class="text-lichen">Resource</dt><dd class="break-all">{selected.resource}</dd></div>
       <div><dt class="text-lichen">Action</dt><dd>{selected.action}</dd></div>
       <div><dt class="text-lichen">Outcome</dt><dd>{selected.outcome}</dd></div>
       {#if selected.clientIP}<div><dt class="text-lichen">Client IP</dt><dd class="font-mono">{selected.clientIP}</dd></div>{/if}
-      {#if selected.requestID}<div><dt class="text-lichen">Request ID</dt><dd class="break-all font-mono">{selected.requestID}</dd></div>{/if}
+      {#if requestIdOf(selected)}<div><dt class="text-lichen">Request ID</dt><dd class="break-all font-mono">{requestIdOf(selected)}</dd></div>{/if}
       {#if selected.prevHash}<div><dt class="text-lichen">Previous hash</dt><dd class="break-all font-mono">{selected.prevHash}</dd></div>{/if}
       {#if selected.attributes && Object.keys(selected.attributes).length > 0}
         <div>
