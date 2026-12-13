@@ -844,6 +844,7 @@ var backupRules = []rule{
 	// A full standalone restore reaching a running node: it runs only at
 	// boot, so the request must select what it restores.
 	as(&service.BackupFullRestoreOnlineError{}, FailedPrecondition),
+	as(&service.BackupNotWholeNodeError{}, FailedPrecondition),
 	as(&service.BackupUnitNotFoundError{}, NotFound),
 	// A shard snapshot export found no exportable snapshot within its poll
 	// bound behind a concurrent request: retryable, nothing was exported.

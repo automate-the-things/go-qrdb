@@ -228,6 +228,12 @@ type backupManifest struct {
 	Tenants []RaftTenantKeyring `json:"tenants,omitempty"`
 	// AuditOffset is the audit trail byte offset at the fence point.
 	AuditOffset int64 `json:"audit_offset,omitempty"`
+	// WholeNode marks a standalone backup that captured the whole node
+	// (no tenant or database selected). Only such a backup serves a full
+	// restore: a selected capture holds part of the node, and a full
+	// restore of it would report a node recovered that it is not. It is
+	// authenticated with the rest of the manifest.
+	WholeNode bool `json:"whole_node,omitempty"`
 }
 
 // backupManifestUnit is one unit of a standalone backup. Artifact is the
