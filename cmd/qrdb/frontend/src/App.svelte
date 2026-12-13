@@ -109,7 +109,7 @@
           // state and route to the bootstrap (uninitialized) or unseal
           // (initialized) flow before attempting to load the full app shell,
           // which would otherwise fail against a sealed backend.
-          let status: SealStatus;
+          let status: SealStatus | null;
           try {
             status = await sdk.seal.status();
           } catch (err: unknown) {
@@ -128,14 +128,20 @@
               appState = "unauthenticated";
               return;
             }
-            throw err;
+            // An authenticated caller whose role lacks the seal-status
+            // permission is refused 403. It is signed in: the server
+            // answered past authentication, so it serves the app. Load the
+            // shell with the seal state unknown.
+            if (!isStatusForbidden(err)) throw err;
+            console.debug("[App] initialize: status refused to this role; seal state unknown");
+            status = null;
           }
           sealStatus = status;
-          if (status.clusterHeld === true) {
+          if (status?.clusterHeld === true) {
             enterClusterHeld();
             return;
           }
-          if (status.sealed) {
+          if (status?.sealed) {
             appState = status.initialized ? "unseal" : "init";
             console.debug("[App] initialize: server sealed, state =", appState);
             return;
@@ -167,11 +173,18 @@
   }
 
   /**
-   * Whether a request was refused for want of authentication or permission:
-   * the SDK's TransportError carrying HTTP 401 or 403.
+   * Whether a request was refused for want of authentication: the SDK's
+   * TransportError carrying HTTP 401, which the server answers a caller with
+   * no credential (errclass.Unauthenticated). A 403 is an authenticated
+   * caller refused one permission, not a sign-in prompt.
    */
   function isAuthRefusal(err: unknown): boolean {
-    return err instanceof TransportError && (err.statusCode === 401 || err.statusCode === 403);
+    return err instanceof TransportError && err.statusCode === 401;
+  }
+
+  /** Whether a request was refused to an authenticated caller (HTTP 403). */
+  function isStatusForbidden(err: unknown): boolean {
+    return err instanceof TransportError && err.statusCode === 403;
   }
 
   /**

@@ -35,6 +35,9 @@ func TestSealDisabledBarrierService_StatusIsProtectionNoneUnsealed(t *testing.T)
 	if st.ClusterMigration != nil {
 		t.Fatalf("ClusterMigration = %+v, want nil", st.ClusterMigration)
 	}
+	if !st.SealDisabled {
+		t.Fatal("SealDisabled = false, want true: a client must tell this barrier from a committed none one it can migrate")
+	}
 }
 
 func TestSealDisabledBarrierService_ReadVerbsAnswer(t *testing.T) {
