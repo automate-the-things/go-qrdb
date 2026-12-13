@@ -396,10 +396,14 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	}
 	bundle.Signature = sig
 
+	encoded, err := EncodeTenantBundle(bundle)
+	if err != nil {
+		return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
+	}
 	return &TenantExportResult{
 		BundleID:  bundle.BundleID,
 		Databases: names,
-		Bundle:    EncodeTenantBundle(bundle),
+		Bundle:    encoded,
 	}, nil
 }
 
@@ -515,7 +519,10 @@ func (s *BackupService) openTenantBundle(ctx context.Context, b *TenantBundle, k
 // stored bytes. The framing is canonical: DecodeTenantBundle refuses
 // trailing bytes, so every byte of the encoding is either framing it
 // checks or a field the manifest authenticates.
-func EncodeTenantBundle(b *TenantBundle) []byte {
+func EncodeTenantBundle(b *TenantBundle) ([]byte, error) {
+	if err := checkTenantBundleFields(b); err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	buf.WriteString(tenantBundleMagic)
 	var u32 [4]byte
@@ -535,7 +542,42 @@ func EncodeTenantBundle(b *TenantBundle) []byte {
 		writeLenPrefixed(&buf, []byte(db.Name))
 		writeLenPrefixed(&buf, db.Stored)
 	}
-	return buf.Bytes()
+	return buf.Bytes(), nil
+}
+
+// checkTenantBundleFields refuses a bundle with a field, or a database
+// count, a 4-byte length prefix cannot frame.
+func checkTenantBundleFields(b *TenantBundle) error {
+	if uint64(len(b.Databases)) > maxLenPrefixedField {
+		return &LenPrefixedFieldTooLargeError{Field: "database count", Size: uint64(len(b.Databases))}
+	}
+	fields := []struct {
+		name string
+		data []byte
+	}{
+		{"bundle id", []byte(b.BundleID)},
+		{"tenant id", []byte(b.TenantID)},
+		{"provider id", []byte(b.ProviderID)},
+		{"key ref", []byte(b.KeyRef)},
+		{"wrapped key", b.WrappedDEK},
+		{"manifest", b.SealedManifest},
+		{"signer public key", b.SignerPublicKey},
+		{"signature", b.Signature},
+	}
+	for _, f := range fields {
+		if err := lenPrefixedFits(f.name, f.data); err != nil {
+			return err
+		}
+	}
+	for _, db := range b.Databases {
+		if err := lenPrefixedFits("database name", []byte(db.Name)); err != nil {
+			return err
+		}
+		if err := lenPrefixedFits("database "+db.Name, db.Stored); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tenantBundleReader reads EncodeTenantBundle's framing.
@@ -552,13 +594,15 @@ func (r *tenantBundleReader) field(what string) []byte {
 		r.err = &TenantBundleMalformedError{Reason: "truncated before " + what}
 		return nil
 	}
-	n := binary.BigEndian.Uint32(r.data[:4])
-	if uint64(n) > uint64(len(r.data)-4) {
+	n := uint64(binary.BigEndian.Uint32(r.data[:4]))
+	if n > uint64(len(r.data)-4) {
 		r.err = &TenantBundleMalformedError{Reason: "truncated in " + what}
 		return nil
 	}
-	out := r.data[4 : 4+n]
-	r.data = r.data[4+n:]
+	// n fits the remaining length, so the end is an int without overflow.
+	end := 4 + int(n)
+	out := r.data[4:end]
+	r.data = r.data[end:]
 	return out
 }
 

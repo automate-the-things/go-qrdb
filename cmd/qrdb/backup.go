@@ -371,7 +371,7 @@ func newBackupExportTenantCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := os.WriteFile(outputFile, result.Bundle, 0o600); err != nil {
+			if err := writeFileAtomic(outputFile, result.Bundle); err != nil {
 				return fmt.Errorf("write tenant bundle %s: %w", outputFile, err)
 			}
 			return printTenantExportResult(result, outputFile)

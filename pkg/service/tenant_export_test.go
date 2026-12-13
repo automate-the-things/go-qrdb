@@ -279,7 +279,7 @@ func TestTenantImport_RefusesTamperedManifestSignatureAndDatabase(t *testing.T) 
 			}
 			mutate(b)
 			dst := newMemTenantTarget()
-			_, err = svc.ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: EncodeTenantBundle(b), Isolation: tenant.IsolationVolume})
+			_, err = svc.ImportTenant(context.Background(), dst, ImportTenantOptions{Bundle: mustEncodeTenantBundle(t, b), Isolation: tenant.IsolationVolume})
 			// A change to a signed field fails the signature first; a
 			// change to a database payload fails its digest.
 			var tampered *TenantBundleTamperedError
@@ -301,7 +301,7 @@ func TestTenantImport_RefusesUnknownFormatVersion(t *testing.T) {
 		t.Fatalf("DecodeTenantBundle: %v", err)
 	}
 	b.FormatVersion = 99
-	_, err = newTenantExportService(t).ImportTenant(context.Background(), newMemTenantTarget(), ImportTenantOptions{Bundle: EncodeTenantBundle(b), Isolation: tenant.IsolationPrefix})
+	_, err = newTenantExportService(t).ImportTenant(context.Background(), newMemTenantTarget(), ImportTenantOptions{Bundle: mustEncodeTenantBundle(t, b), Isolation: tenant.IsolationPrefix})
 	var version *TenantBundleVersionError
 	if !errors.As(err, &version) || version.FormatVersion != 99 {
 		t.Fatalf("err = %v, want *TenantBundleVersionError(99)", err)
@@ -485,7 +485,7 @@ func TestTenantBundleSignature_Refusals(t *testing.T) {
 			t.Fatalf("DecodeTenantBundle: %v", err)
 		}
 		f(b)
-		return EncodeTenantBundle(b)
+		return mustEncodeTenantBundle(t, b)
 	}
 	importer := newTenantExportService(t)
 	cases := []struct {
