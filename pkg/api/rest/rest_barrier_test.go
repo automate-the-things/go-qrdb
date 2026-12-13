@@ -1025,6 +1025,19 @@ func TestBarrierStatusToResponse_CarriesInitialized(t *testing.T) {
 	}
 }
 
+// TestBarrierStatusToResponse_SealDisabled checks seal_disabled is true on a
+// seal-disabled node's status and absent otherwise, so a client offers
+// enable-encryption only where the node runs it.
+func TestBarrierStatusToResponse_SealDisabled(t *testing.T) {
+	if _, ok := barrierStatusToResponse(&service.BarrierStatusInfo{Initialized: true, Strategy: "none"})["seal_disabled"]; ok {
+		t.Error("a seal-enabled node's status carries seal_disabled, want it absent")
+	}
+	resp := barrierStatusToResponse(&service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: true})
+	if got, ok := resp["seal_disabled"]; !ok || got != true {
+		t.Errorf("seal_disabled = %v (present %v), want true", got, ok)
+	}
+}
+
 func TestBarrierStatusToResponse_ClusterMigration(t *testing.T) {
 	if _, ok := barrierStatusToResponse(&service.BarrierStatusInfo{})["cluster_migration"]; ok {
 		t.Error("no migration in progress carries cluster_migration, want it absent")

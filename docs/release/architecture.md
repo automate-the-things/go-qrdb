@@ -319,7 +319,7 @@ review of #1902). It is a full-tier job.
 
 `fips` is a matrix of eight parallel shards, each under a 120-minute limit.
 Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
-`FIPS_LEGS` (`shard-1` to `shard-8`) is the one list of them, and
+`FIPS_LEGS` (`make -s print-fips-legs`; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests) is the one list of them, and
 `make -s print-fips-leg-packages` deals every package of `make test` and
 `make test-sdk` over them by measured time (docs/seal/fips140-mode.md,
 "Scope").
