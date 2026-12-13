@@ -38,6 +38,14 @@ type spaHandler struct {
 }
 
 func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The web UI is read-only: only GET and HEAD load a file or the app.
+	// Any other method on a path no route owns answers 404, as it does
+	// with no web UI, never the SPA page.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	if path == "" {
 		path = "index.html"
