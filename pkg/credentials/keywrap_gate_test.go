@@ -18,10 +18,13 @@ import (
 func TestKeyWrap_SealedFormatWaitsForTheGate(t *testing.T) {
 	ctx := context.Background()
 	mem := seal.NewMemoryBackend()
+	legacy := sealedMagic + " legacy plaintext an older member wrote"
+	require.NoError(t, mem.Put(ctx, credentialPrefix+"legacy", []byte(legacy)))
 	svc, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, mem, testLogger())
 	require.NoError(t, err)
 	var active atomic.Bool
 	svc.SetSealedFormatGate(active.Load)
+	assert.Equal(t, legacy, retrieveString(t, svc, "legacy"), "a magic-prefixed legacy value reads before activation")
 
 	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("first-secret")))
 	_, err = svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("second-secret"), GracePeriod: time.Hour})
@@ -51,6 +54,7 @@ func TestKeyWrap_SealedFormatWaitsForTheGate(t *testing.T) {
 		assert.True(t, isSealed(raw), "%s is sealed after activation", key)
 	}
 	assert.Equal(t, "third-secret", retrieveString(t, svc, "db"))
+	assert.Equal(t, legacy, retrieveString(t, svc, "legacy"), "a magic-prefixed legacy value reads after activation")
 	for v, want := range map[uint64]string{1: "first-secret", 2: "second-secret"} {
 		got, err := bufferString(svc.RetrieveCredentialVersionBuffer(ctx, "db", v))
 		require.NoError(t, err)

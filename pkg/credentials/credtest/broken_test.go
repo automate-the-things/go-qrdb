@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -143,12 +144,32 @@ func hideFrom(name string, from int) func(string) bool {
 
 // faultyLocal is a local-backend target whose two services share one
 // store that misbehaves as fs says.
+// warmSealedStore gives st its data key and value-format record through a
+// service with no fault, so a fault aimed at a credential operation meets
+// that operation, not the store's one-time sealing setup.
+func warmSealedStore(t *testing.T, tenant string, st credentials.Store) {
+	t.Helper()
+	ctx := context.Background()
+	svc, err := credentials.NewCredentialService(&credentials.Config{Strategy: credentials.StrategyBarrier}, st,
+		slog.New(slog.DiscardHandler), credentials.WithTenant(tenant))
+	if err != nil {
+		t.Fatalf("new credential service: %v", err)
+	}
+	if err := svc.StoreCredential(ctx, "credtest-warmup", []byte("w")); err != nil {
+		t.Fatalf("warm store: %v", err)
+	}
+	if err := svc.DeleteCredential(ctx, "credtest-warmup"); err != nil {
+		t.Fatalf("warm delete: %v", err)
+	}
+}
+
 func faultyLocal(fs faultStore) credtest.Target {
 	return credtest.Target{
 		Backend: localDescriptor,
 		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			shared := fs
 			shared.Store = newMemoryStore(t)
+			warmSealedStore(t, tenant, shared.Store)
 			return openNodes(t, tenant, credentials.Config{Strategy: credentials.StrategyBarrier},
 				func() credentials.Store { return &shared }, source)
 		},

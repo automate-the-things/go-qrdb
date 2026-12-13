@@ -168,13 +168,67 @@ func TestKeyWrap_SealedValueBoundToItsKey(t *testing.T) {
 	require.ErrorIs(t, err, ErrSealedValueCorrupt)
 }
 
-// A sealed value in a store with no data key is reported, not returned.
-func TestKeyWrap_SealedValueWithoutDataKey(t *testing.T) {
+// A store with no data key holds no sealed value: the data key is created
+// before the first value is sealed, so a value beginning with the magic is
+// the plaintext it is.
+func TestKeyWrap_MagicValueWithoutDataKeyIsPlaintext(t *testing.T) {
 	ctx := context.Background()
 	mem := seal.NewMemoryBackend()
 	require.NoError(t, mem.Put(ctx, credentialPrefix+"db", []byte(sealedMagic+"garbage")))
-	_, err := sealedView(mem).Get(ctx, credentialPrefix+"db")
+	got, err := sealedView(mem).Get(ctx, credentialPrefix+"db")
+	require.NoError(t, err)
+	assert.Equal(t, sealedMagic+"garbage", string(got))
+}
+
+// A sealed value whose key-wrap key is gone is reported, not returned.
+func TestKeyWrap_SealedValueWithoutKeyWrapKey(t *testing.T) {
+	ctx := context.Background()
+	mem := seal.NewMemoryBackend()
+	svc, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, mem, testLogger())
+	require.NoError(t, err)
+	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v")))
+	require.NoError(t, mem.Delete(ctx, keyringKEKKey))
+	_, err = sealedView(mem).Get(ctx, credentialPrefix+"db")
 	require.ErrorIs(t, err, ErrDataKeyMissing)
+}
+
+// A plaintext value written before sealing that begins with the sealed
+// magic still reads verbatim once the store has a data key, as current
+// value and as a retained version; a value sealed after is not mistaken
+// for one, and a legacy value resealed by its next write opens.
+func TestKeyWrap_LegacyMagicValueReadVerbatim(t *testing.T) {
+	ctx := context.Background()
+	mem := seal.NewMemoryBackend()
+	legacy := sealedMagic + "-looking legacy plaintext of enough length to pass the nonce"
+	require.NoError(t, mem.Put(ctx, credentialPrefix+"db", []byte(legacy)))
+	require.NoError(t, mem.Put(ctx, versionKey("old", 1), []byte(legacy)))
+	svc, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, mem, testLogger())
+	require.NoError(t, err)
+
+	require.NoError(t, svc.StoreCredential(ctx, "fresh", []byte("sealed-secret")))
+	_, err = mem.Get(ctx, keyringDataKey)
+	require.NoError(t, err, "the first sealed write creates the data key")
+
+	assert.Equal(t, legacy, retrieveString(t, svc, "db"))
+	got, err := sealedView(mem).Get(ctx, versionKey("old", 1))
+	require.NoError(t, err)
+	assert.Equal(t, legacy, string(got))
+	assert.Equal(t, "sealed-secret", retrieveString(t, svc, "fresh"))
+
+	// A value under another key that does not open is corrupt, not legacy.
+	raw, err := mem.Get(ctx, credentialPrefix+"fresh")
+	require.NoError(t, err)
+	raw[len(raw)-1] ^= 1
+	require.NoError(t, mem.Put(ctx, credentialPrefix+"fresh", raw))
+	_, err = svc.retrieveBytes(ctx, "fresh")
+	require.ErrorIs(t, err, ErrSealedValueCorrupt)
+
+	_, err = svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("next"), GracePeriod: time.Hour})
+	require.NoError(t, err)
+	assert.Equal(t, "next", retrieveString(t, svc, "db"))
+	old, err := bufferString(svc.RetrieveCredentialVersionBuffer(ctx, "db", 1))
+	require.NoError(t, err)
+	assert.Equal(t, legacy, old, "the retained legacy value reads verbatim")
 }
 
 // A wrapper failure surfaces as an error of the write.

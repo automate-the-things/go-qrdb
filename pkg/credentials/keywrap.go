@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,9 @@ const (
 	// keyringKEKKey is the default software strategy's key-encryption
 	// key, used only when no KeyWrapper was configured.
 	keyringKEKKey = KeyringKeyPrefix + "software-kek"
+	// keyringFormatKey holds the store's value-format record, written once
+	// before its data key is created.
+	keyringFormatKey = KeyringKeyPrefix + "format"
 
 	// dataKeySize is the AES-256 data key length.
 	dataKeySize = 32
@@ -186,6 +190,9 @@ type sealedStore struct {
 
 	mu   sync.Mutex
 	aead cipher.AEAD
+	// legacy is the loaded format record's set of legacy magic keys; nil
+	// until loaded.
+	legacy map[string]bool
 }
 
 // sealStore wraps st with the service's key-wrap strategy; nil stays nil.
@@ -266,7 +273,10 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, e
 			return nil, &OperationError{Op: "read data key", Cause: err}
 		}
 		if !create {
-			return nil, ErrDataKeyMissing
+			return nil, errNoDataKey
+		}
+		if err := ss.recordFormat(ctx); err != nil {
+			return nil, err
 		}
 		key := make([]byte, dataKeySize)
 		if _, err := rand.Read(key); err != nil {
@@ -291,6 +301,9 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, e
 
 // openDataKey decodes a stored keyring record and unwraps its data key with
 // wrapper. raw and the record's wrapped key are wiped on every return.
+// errNoDataKey reports a store that has no data key yet.
+var errNoDataKey = fmt.Errorf("%w: the store has none", ErrDataKeyMissing)
+
 // absentKEK stands for the default software strategy when a read finds no
 // key-wrap key in the store: a data key of another strategy is still
 // reported as a mismatch, and one of this strategy cannot be opened.
@@ -399,10 +412,111 @@ func (ss *sealedStore) open(ctx context.Context, key string, raw []byte) ([]byte
 		return raw, nil
 	}
 	aead, err := ss.dataKey(ctx, false)
+	if errors.Is(err, errNoDataKey) {
+		// The data key is created before the first value is sealed, so a
+		// store without one holds only plaintext, magic or not.
+		return bytes.Clone(raw), nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	return openAEAD(aead, raw[len(sealedMagic):], sealedAAD(key))
+	plain, err := openAEAD(aead, raw[len(sealedMagic):], sealedAAD(key))
+	if errors.Is(err, ErrSealedValueCorrupt) {
+		legacy, lerr := ss.legacyMagic(ctx, key)
+		if lerr != nil {
+			return nil, lerr
+		}
+		if legacy {
+			return bytes.Clone(raw), nil
+		}
+	}
+	return plain, err
+}
+
+// formatRecord is the store's value-format record. The sealed format is
+// told from plaintext by its magic prefix, which a value written before
+// sealing may begin with too; the record names those values, so they are
+// still read as the plaintext they are.
+type formatRecord struct {
+	// LegacyMagicKeys names the credential values that held plaintext
+	// beginning with sealedMagic when the record was written.
+	LegacyMagicKeys []string `json:"legacy_magic_keys"`
+}
+
+// recordFormat writes the store's format record unless it has one. It runs
+// before the data key is created, when no value is sealed yet, so every
+// value it finds beginning with the magic is plaintext. The first record
+// written stands: one written later could name a value sealed meanwhile.
+func (ss *sealedStore) recordFormat(ctx context.Context) error {
+	_, err := ss.inner.Get(ctx, keyringFormatKey)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, seal.ErrSecretNotFound) {
+		return &OperationError{Op: "read value format", Cause: err}
+	}
+	rec := formatRecord{LegacyMagicKeys: []string{}}
+	seen := make(map[string]bool)
+	for _, prefix := range []string{credentialPrefix, VersionKeyPrefix, StagedKeyPrefix} {
+		keys, err := ss.inner.List(ctx, prefix)
+		if err != nil {
+			return &OperationError{Op: "scan value format", Cause: err}
+		}
+		for _, key := range keys {
+			if seen[key] || !sealedKey(key) {
+				continue
+			}
+			seen[key] = true
+			raw, err := ss.inner.Get(ctx, key)
+			if errors.Is(err, seal.ErrSecretNotFound) {
+				continue
+			}
+			if err != nil {
+				return &OperationError{Op: "scan value format", Cause: err}
+			}
+			if isSealed(raw) {
+				rec.LegacyMagicKeys = append(rec.LegacyMagicKeys, key)
+			}
+			secure.Wipe(raw)
+		}
+	}
+	slices.Sort(rec.LegacyMagicKeys)
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return &OperationError{Op: "encode value format", Cause: err}
+	}
+	if _, err := ss.inner.PutIfAbsent(ctx, keyringFormatKey, b); err != nil {
+		return &OperationError{Op: "write value format", Cause: err}
+	}
+	return nil
+}
+
+// legacyMagic reports whether the format record names key as a value that
+// held plaintext beginning with the magic before sealing. Such a value is
+// opened as sealed first, since it is sealed once rewritten; when it does
+// not open it is the plaintext it was. A store without a record names none.
+func (ss *sealedStore) legacyMagic(ctx context.Context, key string) (bool, error) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.legacy == nil {
+		raw, err := ss.inner.Get(ctx, keyringFormatKey)
+		switch {
+		case errors.Is(err, seal.ErrSecretNotFound):
+			ss.legacy = map[string]bool{}
+		case err != nil:
+			return false, &OperationError{Op: "read value format", Cause: err}
+		default:
+			var rec formatRecord
+			if err := json.Unmarshal(raw, &rec); err != nil {
+				return false, &OperationError{Op: "decode value format", Cause: err}
+			}
+			ss.legacy = make(map[string]bool, len(rec.LegacyMagicKeys))
+			for _, k := range rec.LegacyMagicKeys {
+				ss.legacy[k] = true
+			}
+		}
+	}
+	return ss.legacy[key], nil
 }
 
 // guard maps a guard's expected plaintext to the stored bytes it holds on.
