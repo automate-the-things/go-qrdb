@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	// go-quicraft/test/performance: the newest tag, in lockstep with the root
-	// module's go-quicraft (#944).
+	// module's go-quicraft (owner ruling 1978, #2299).
 	github.com/jeremyhahn/go-quicraft/test/performance v1.0.0-rc.2
 	github.com/tikv/client-go/v2 v2.0.7
 )
