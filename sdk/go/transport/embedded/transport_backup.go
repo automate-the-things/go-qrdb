@@ -41,14 +41,14 @@ func (t *Transport) CreateBackup(ctx context.Context, req *transport.BackupReque
 	if err != nil {
 		return nil, err
 	}
-	if err := transport.RequireBackupScope(ctx, t.serviceCapabilities, "CreateBackup", req.Tenants, req.Databases); err != nil {
-		return nil, err
-	}
 	if err := t.authorize(ctx, "CreateBackup"); err != nil {
 		return nil, err
 	}
 	if t.backupSvc == nil {
 		return nil, &NilServiceError{Service: "BackupServicer"}
+	}
+	if err := transport.RequireBackupScope(ctx, t.serviceCapabilities, "CreateBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
 	}
 	opts := service.BackupOptions{
 		Destination:   req.Destination,
@@ -142,14 +142,14 @@ func (t *Transport) RestoreBackup(ctx context.Context, req *transport.RestoreReq
 	if err != nil {
 		return nil, err
 	}
-	if err := transport.RequireBackupScope(ctx, t.serviceCapabilities, "RestoreBackup", req.Tenants, req.Databases); err != nil {
-		return nil, err
-	}
 	if err := t.authorize(ctx, "RestoreBackup"); err != nil {
 		return nil, err
 	}
 	if t.backupSvc == nil {
 		return nil, &NilServiceError{Service: "BackupServicer"}
+	}
+	if err := transport.RequireBackupScope(ctx, t.serviceCapabilities, "RestoreBackup", req.Tenants, req.Databases); err != nil {
+		return nil, err
 	}
 	opts := service.RestoreOptions{
 		BackupID:         req.BackupID,
