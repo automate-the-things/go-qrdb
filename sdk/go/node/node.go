@@ -2009,7 +2009,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 
 	svcNode, err := n.buildServices(ctx, lifecycle.Infra{
 		Host:            localHost,
-		StandaloneUnits: n.standaloneUnits.Provider(""),
+		StandaloneUnits: n.standaloneUnits.Provider(standaloneAuditPath(pending.dataDir)),
 		WatchHub:        watchHub,
 		DataDir:         pending.dataDir,
 		Backend:         pending.backendType,
@@ -2145,7 +2145,7 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	// Every unit lists its databases from the rebuilt catalog, and every
 	// tenant home is a unit once the tenant hosts exist.
 	n.standaloneUnits.AttachDatabases(server.SystemDatabaseLister(svcNode.Database))
-	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
+	n.standaloneUnits.AttachDedicated(n.dedicatedDatabaseLister(svcNode.Database))
 	if svcNode.Vector != nil {
 		n.standaloneUnits.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
 		if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
@@ -2155,7 +2155,12 @@ func (n *Node) completeStandaloneBoot(ctx context.Context, pending *pendingStand
 	if n.dbManager != nil {
 		n.standaloneUnits.AttachOpener(server.ManagerDatabaseOpener(n.dbManager))
 	}
-	if n.tenantHosts != nil {
+	// Every tenant the barrier registry or the durable catalog holds is a
+	// unit, as on qrdbd: a node without tenant hosts (no
+	// WithTenantIsolation) still has prefix and barrier tenants, whose
+	// records sit in the system store. The hosts, when built, add the
+	// volume-isolated tenants' home stores.
+	if barrierRegistry != nil {
 		n.standaloneUnits.AttachTenants(barrierRegistry, n.tenantHosts)
 		if records, ok := svcNode.Tenant.(server.TenantCatalogRecords); ok {
 			n.standaloneUnits.AttachCatalog(records)
@@ -2232,6 +2237,31 @@ func (n *Node) atRestEncryptor() *atrest.Encryptor {
 		return atrest.New(barrier)
 	}
 	return nil
+}
+
+// standaloneAuditPath is the compliance trail file a standalone node's
+// backup units capture and a full restore writes back: audit.DefaultTrailFile
+// under the node's data directory, where qrdbd keeps its trail
+// (complianceAuditPath) and where an embedder opens its own
+// (audit.OpenTrailIn(dataDir, audit.DefaultTrailFile)). A node with no data
+// directory keeps no trail file.
+func standaloneAuditPath(dataDir string) string {
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, audit.DefaultTrailFile)
+}
+
+// dedicatedDatabaseLister lists the databases on a dedicated local store
+// from the durable catalog, as qrdbd does (server.CatalogDedicatedDatabaseLister):
+// a database recorded there that did not open is still listed, so a backup
+// covering it is refused by name rather than taken without it. Without a
+// database manager it falls back to the database service's listing.
+func (n *Node) dedicatedDatabaseLister(dbs service.DatabaseServicer) func(ctx context.Context, tenantID string) ([]string, error) {
+	if n.dbManager != nil {
+		return server.CatalogDedicatedDatabaseLister(n.dbManager)
+	}
+	return server.DedicatedDatabaseLister(dbs)
 }
 
 // closeDatabaseManager closes the node's database catalog, if open.
@@ -3616,7 +3646,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 
 	infra, err := withCryptoInfra(lifecycle.Infra{
 		Host:            localHost,
-		StandaloneUnits: n.standaloneUnits.Provider(""),
+		StandaloneUnits: n.standaloneUnits.Provider(standaloneAuditPath(dataDir)),
 		WatchHub:        watchHub,
 		DataDir:         dataDir,
 		Backend:         backendType,
@@ -3666,7 +3696,7 @@ func NewStandaloneNode(ctx context.Context, cfg *qrdbconfig.Config, serverOpts [
 	}
 	n.svcNode.Store(svcNode)
 	n.standaloneUnits.AttachDatabases(server.SystemDatabaseLister(svcNode.Database))
-	n.standaloneUnits.AttachDedicated(server.DedicatedDatabaseLister(svcNode.Database))
+	n.standaloneUnits.AttachDedicated(n.dedicatedDatabaseLister(svcNode.Database))
 	if svcNode.Vector != nil {
 		n.standaloneUnits.AttachVectors(server.VectorNamespaceLister(svcNode.Vector))
 		if porter, ok := svcNode.Vector.(service.TenantVectorPorter); ok {
