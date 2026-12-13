@@ -19,9 +19,16 @@
  *   2. Unknown-key 404: a GET for a key that was never written returns 404
  *      regardless of what X-QRDB-Tenant value is sent.
  *
- *   3. Tenant admin CRUD is unaffected: isolation_type change on an empty
- *      tenant succeeds, and on a tenant with data it returns 409. These
- *      operations use explicit tenantID URL path params, not the header.
+ *   3. Tenant admin CRUD is unaffected by the header: it uses explicit
+ *      tenantID URL path params. On the seal-less shared daemon an
+ *      isolation_type change to barrier fails closed with 422 and leaves the
+ *      tenant unchanged. The "tenant with data → 409" path is a TODO below.
+ *
+ * A tenant is created only with its first admin (SPEC row
+ * tenant-first-admin), which needs tenant onboarding — the seal subsystem's
+ * cluster CA. The shared daemon has no seal, so it answers tenant create with
+ * 501 (go-qrdb#2108); the test that registers a tenant runs on
+ * `onboardingDaemon`, which is likewise --auth-enabled=false.
  *
  * TODO — multi-identity isolation (requires per-tenant mTLS certs):
  *   The original spec intent was: identity A (OU=tenantA) sees only tenantA
@@ -39,7 +46,7 @@
  *   Track as: e2e/real-backend/TODO: per-tenant-identity-isolation.spec.ts
  */
 
-import { test, expect } from "./fixtures/daemon.ts";
+import { test, expect, firstAdmin } from "./fixtures/onboarding-daemon.ts";
 import { ApiClient } from "./fixtures/api.ts";
 import type { TenantInfo } from "./fixtures/api.ts";
 
@@ -98,15 +105,17 @@ test.describe("Per-tenant isolation (real backend)", () => {
    */
   test(
     "sending X-QRDB-Tenant with a registered tenant ID does not change the effective tenant",
-    async ({ request, daemon }) => {
+    async ({ request, onboardingDaemon }) => {
+      const daemon = onboardingDaemon;
       const api = new ApiClient(request, daemon.adminUrl);
       const tenantId = uid("real");
 
-      // Register a tenant so the ID is valid.
+      // Register a tenant (with its first admin) so the ID is valid.
       await api.post<TenantInfo>("/v1/tenants", {
         id: tenantId,
         name: "Real Tenant",
         isolation_type: "prefix",
+        ...firstAdmin(`${tenantId}-admin`),
       });
 
       const k = `iso-real-tenant-${Date.now()}`;
@@ -181,45 +190,34 @@ test.describe("Per-tenant isolation (real backend)", () => {
    * runs without mTLS there is no way to write into an isolated tenant's
    * keyspace from a test.
    *
-   * This test is therefore restructured to verify the 409 path using a
-   * prefix-isolated tenant where the system-tenant write does contribute
-   * to the shared prefix keyspace, or alternatively it now asserts only
-   * the "empty tenant → isolation change succeeds" path which remains
-   * fully testable. The "has-data → 409" path is left as a TODO pending
-   * per-identity mTLS harness support.
+   * This test therefore asserts only the fail-closed path a seal-less node
+ * has: an isolation_type change to barrier answers 422 and changes nothing.
+ * The "has-data → 409" path is left as a TODO pending per-identity mTLS
+ * harness support.
    *
    * TODO: Once the per-tenant mTLS fixture is available, add a sub-test
    * that authenticates as the tenant identity, writes a key, then attempts
    * the isolation_type change and expects 409.
    */
   test(
-    "PUT isolation_type to barrier on empty tenant fails closed (422) without seal",
+    "PUT isolation_type to barrier fails closed (422) without seal and leaves the tenant unchanged",
     async ({ request, daemon }) => {
       const api = new ApiClient(request, daemon.adminUrl);
-      const id = uid("empty");
 
-      await api.post<TenantInfo>("/v1/tenants", {
-        id,
-        name: "Empty Tenant",
-        isolation_type: "prefix",
-      });
-
-      // Barrier isolation requires the seal subsystem. The shared
-      // real-backend daemon runs without it, and barrier isolation is
-      // fail-closed: the change is rejected with 422
-      // (ErrBarrierIsolationUnavailable) even on an empty tenant.
-      const resp = await request.put(`${daemon.adminUrl}/v1/tenants/${id}`, {
+      // The seal-less shared daemon cannot create tenants (501), so the
+      // change is made on the tenant it does have: the system tenant, which
+      // is prefix-isolated. Barrier isolation requires the seal subsystem
+      // and is fail-closed: the change is rejected with 422
+      // (ErrBarrierIsolationUnavailable).
+      const resp = await request.put(`${daemon.adminUrl}/v1/tenants/system`, {
         data: { isolation_type: "barrier" },
         headers: { "Content-Type": "application/json" },
       });
       expect(resp.status()).toBe(422);
 
       // The tenant must be unchanged.
-      const fetched = await api.get<TenantInfo>(`/v1/tenants/${id}`);
+      const fetched = await api.get<TenantInfo>("/v1/tenants/system");
       expect(fetched.isolation_type).toBe("prefix");
-
-      // Cleanup
-      await api.delete(`/v1/tenants/${id}`);
     },
   );
 

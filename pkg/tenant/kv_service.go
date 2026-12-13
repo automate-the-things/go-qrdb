@@ -39,6 +39,10 @@ var ErrBarrierNotEnabled = errors.New("tenant: barrier not enabled (seal subsyst
 // persist a barrier-isolated tenant whose barrier never exists, causing the
 // store resolver to fail later when it tries to resolve the (absent) barrier.
 // This fails closed instead: barrier isolation requires the seal subsystem.
+//
+// On a seal-off node it is reached by UpdateTenant isolation changes. No
+// transport create reaches CreateTenant there: such a node has no tenant
+// onboarding, so create answers 501 first (docs/multi-tenancy/api.md).
 var ErrBarrierIsolationUnavailable = errors.New("tenant: barrier isolation requires the seal subsystem (disabled)")
 
 // kvTenantService implements TenantServicer using a kvstore.KVStore backend.

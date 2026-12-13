@@ -505,6 +505,7 @@ leaks to a caller with no access to the tier.
 |---|---|---|
 | Success | 200 (201 for create) | `OK` |
 | Isolation change with data present | 409 | `FAILED_PRECONDITION` — `ErrTenantHasData` |
+| Isolation change to `barrier` or `raft` on a node with the seal subsystem off | 422 | `FAILED_PRECONDITION` — `tenant.ErrBarrierIsolationUnavailable`; nothing changed, the tenant keeps its isolation |
 | Mode or feature not entitled | 403 | `PERMISSION_DENIED` — `*EntitlementError` |
 | Seal strategy not in `allowed_barrier_modes` | 403 | `PERMISSION_DENIED` — hardware fail-closed by default |
 | Quota exceeded | 429 | `RESOURCE_EXHAUSTED` |
@@ -520,7 +521,7 @@ leaks to a caller with no access to the tier.
 | Create with `admin_cert_pem` and no `trust_anchors_pem` | 409 | `FAILED_PRECONDITION` — `trustanchor.NoAnchorsError`; nothing written |
 | Create a self-managed `barrier`, `volume` or `raft` tenant with `admin_csr_pem` on a node with no cluster CA | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`; nothing written, so the id stays free |
 | Create failed after a write and was undone | as the cause | `*bootstrap.ProvisioningUndoneError`; the id is retired; `UndoFailures` lists any undo step that failed |
-| Tenant onboarding not configured on this node | 501 | `UNIMPLEMENTED` |
+| Tenant onboarding not configured on this node — including every node with the seal subsystem off, which has no cluster CA to enrol a first admin | 501 | `UNIMPLEMENTED` — on every transport, before any field or isolation check; nothing written. Such a node serves only the tenants it already has, such as `system` |
 | Barrier init by any certificate other than the onboarded admin's | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitCertificateMismatchError` |
 | Barrier init, `auth.mtls_binding_policy: required`, tenant has no onboarded admin | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitNotOnboardedError` |
 | Create with an id that is not a SPIFFE trust domain (anything but lowercase letters, digits, `.`, `-`, `_`), or that equals `auth.cluster_trust_domain` | 400 | `INVALID_ARGUMENT` — `*tenant.TenantTrustDomainError`; nothing written |
