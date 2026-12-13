@@ -165,6 +165,11 @@ endif
 ifeq ($(WITH_QRDB_EMBEDDED),1)
   BUILD_TAGS += qrdb_embedded
 endif
+# WITH_QRDBD_WEBUI joins the composed set only: an explicit GO_BUILD_TAGS
+# replaces it, so a headless GO_BUILD_TAGS stays headless.
+ifeq ($(WITH_QRDBD_WEBUI),1)
+  BUILD_TAGS += qrdbd_webui
+endif
 # Object-storage (go-objstore) cloud backends.
 ifeq ($(WITH_AWS_S3),1)
   BUILD_TAGS += awss3
@@ -198,9 +203,6 @@ endif
 # A WITH_ flag named by print-optional-test-tags is added on top of GO_BUILD_TAGS.
 ifeq ($(WITH_QRDB_FTS),1)
   BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAG_LIST)) qrdb_fts)
-endif
-ifeq ($(WITH_QRDBD_WEBUI),1)
-  BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAG_LIST)) qrdbd_webui)
 endif
 # WEBUI_BUILD_TAGS are qrdbd's tags in `make build`: the tag set above, GO_BUILD_TAGS included, plus qrdbd_webui.
 WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAG_LIST)) qrdbd_webui)

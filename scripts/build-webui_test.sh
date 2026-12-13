@@ -212,8 +212,11 @@ if dry_as headless-default build-headless WITH_QRDB_SQL=1 GO_BUILD_TAGS=; then
         ok "make build-headless does not build the e2e fixture CLI"
     fi
 fi
+# WITH_QRDB_FTS is re-added on top of GO_BUILD_TAGS, so each dry run below
+# pins it off: `make test-build-webui WITH_QRDB_FTS=1` passes it to this make
+# through MAKEFLAGS, and the exact tag sets asserted here are its absence.
 for args in "GO_BUILD_TAGS=codec_json qrdbd_webui" "GO_BUILD_TAGS=codec_json,raft,qrdbd_webui" "WITH_QRDBD_WEBUI=1"; do
-    dry_as headless-tags build-headless "$args" || continue
+    dry_as headless-tags build-headless WITH_QRDB_FTS=0 "$args" || continue
     if grep -q 'qrdbd_webui' "$D/headless-tags"; then
         bad "make build-headless $args keeps qrdbd_webui"
     elif [ -z "$(qrdbd_build "$D/headless-tags")" ] || [ -z "$(cli_build "$D/headless-tags")" ]; then
@@ -243,7 +246,28 @@ for args in "GO_BUILD_TAGS=codec_json qrdbd_webui" "GO_BUILD_TAGS=codec_json,raf
 done
 
 # ---------------------------------------------------------------------------
-# 3. lint and test gain no frontend dependency.
+# 2c. An explicit GO_BUILD_TAGS replaces WITH_QRDBD_WEBUI: build-server with
+#     a headless tag set stays headless (no bundle is staged for it), and
+#     build-server-webui still adds qrdbd_webui to that tag set.
+# ---------------------------------------------------------------------------
+if dry_as server-explicit build-server WITH_QRDB_FTS=0 WITH_QRDBD_WEBUI=1 "GO_BUILD_TAGS=codec_json raft"; then
+    if qrdbd_build "$D/server-explicit" | grep -q -- '-tags "codec_json raft"'; then
+        ok "make build-server WITH_QRDBD_WEBUI=1 GO_BUILD_TAGS='codec_json raft' builds qrdbd headless"
+    else
+        bad "make build-server WITH_QRDBD_WEBUI=1 GO_BUILD_TAGS='codec_json raft': $(qrdbd_build "$D/server-explicit")"
+    fi
+fi
+if dry_as server-webui-explicit build-server-webui WITH_QRDB_FTS=0 "GO_BUILD_TAGS=codec_json raft"; then
+    if qrdbd_build "$D/server-webui-explicit" | grep -q -- '-tags "codec_json raft qrdbd_webui"'; then
+        ok "make build-server-webui GO_BUILD_TAGS='codec_json raft' adds qrdbd_webui"
+    else
+        bad "make build-server-webui GO_BUILD_TAGS='codec_json raft': $(qrdbd_build "$D/server-webui-explicit")"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# 3. lint and test gain no frontend dependency: no host frontend build, no
+#    devcontainer frontend build, no staged bundle and no qrdbd_webui tag.
 # ---------------------------------------------------------------------------
 for target in lint test; do
     dry "$target" || continue
@@ -251,6 +275,16 @@ for target in lint test; do
         bad "make $target builds the frontend"
     else
         ok "make $target does not build the frontend"
+    fi
+    if grep -qE 'client-build make build-frontend|build-frontend-devcontainer|docker compose' "$D/$target"; then
+        bad "make $target builds the frontend in the devcontainer"
+    else
+        ok "make $target does not build the frontend in the devcontainer"
+    fi
+    if grep -q 'qrdbd_webui' "$D/$target"; then
+        bad "make $target uses the qrdbd_webui tag"
+    else
+        ok "make $target does not use the qrdbd_webui tag"
     fi
     if grep -q 'webui_dist' "$D/$target"; then
         bad "make $target touches webui_dist"
