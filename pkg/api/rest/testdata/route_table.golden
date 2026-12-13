@@ -90,6 +90,7 @@ GET /v1/config/initialized
 GET /v1/credentials
 GET /v1/credentials/migration-conflicts
 GET /v1/credentials/strategy
+GET /v1/credentials/{name}/describe
 GET /v1/credentials/{name}/rotation-policy
 GET /v1/credentials/{name}/value
 GET /v1/credentials/{name}/versions
@@ -236,9 +237,12 @@ POST /v1/collections/*
 POST /v1/collections/{database}/{name}/documents
 POST /v1/credentials/store
 POST /v1/credentials/submit
+POST /v1/credentials/{name}/destroy
 POST /v1/credentials/{name}/gc
 POST /v1/credentials/{name}/migration-resolve
 POST /v1/credentials/{name}/rotate
+POST /v1/credentials/{name}/soft-delete
+POST /v1/credentials/{name}/undelete
 POST /v1/databases
 POST /v1/databases/{name}/barrier/officers
 POST /v1/databases/{name}/barrier/officers/revoke
@@ -317,6 +321,7 @@ PUT /users/{id}
 PUT /v1/abac/policies/{name}
 PUT /v1/collections/*
 PUT /v1/collections/{database}/{name}/documents/{id}
+PUT /v1/credentials/{name}/metadata
 PUT /v1/credentials/{name}/rotation-policy
 PUT /v1/tenants/{id}
 PUT /v1/tenants/{id}/registration
