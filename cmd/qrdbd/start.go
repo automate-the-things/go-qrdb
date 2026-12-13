@@ -1826,6 +1826,19 @@ func runStart(f *startFlags) (err error) {
 	// trail file must hold the backup's records before this process opens
 	// it and appends its own (#1777). The data units follow after unseal.
 	bootRestore := f.mode == capabilities.ModeStandalone && f.restoreBackupID != ""
+	if f.mode == capabilities.ModeStandalone {
+		// A standalone node holds its data directory exclusively for the
+		// life of the process: a boot restore's trail preflight, import
+		// and cleanup run under the lock, so the cleanup of a restore that
+		// failed only ever takes back a trail this process wrote, never one
+		// a second start on the same directory imported. Deferred before
+		// the trail's undo, so it is released after it.
+		release, err := lockDataDir(f.dataDir)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	units := server.NewStandaloneUnits(nil)
 	var restoreTrail *bootRestoreTrail
 	if bootRestore {
