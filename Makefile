@@ -165,6 +165,8 @@ endif
 ifeq ($(WITH_QRDB_EMBEDDED),1)
   BUILD_TAGS += qrdb_embedded
 endif
+# WITH_QRDBD_WEBUI joins the composed set only: an explicit GO_BUILD_TAGS
+# replaces it, so a headless GO_BUILD_TAGS stays headless.
 ifeq ($(WITH_QRDBD_WEBUI),1)
   BUILD_TAGS += qrdbd_webui
 endif
@@ -184,19 +186,33 @@ endif
 ifeq ($(WITH_AZURE_ARCHIVE),1)
   BUILD_TAGS += azurearchive
 endif
+# Go accepts a comma-separated -tags list as well as a space-separated one, so
+# a GO_BUILD_TAGS or BUILD_TAGS given as codec_json,raft,qrdbd_webui is split
+# into words before any filter-out below: a filter-out of qrdbd_webui must see
+# qrdbd_webui as a word of its own. tag_comma/tag_space are defined here,
+# before their first use, because a := expands at once.
+tag_comma := ,
+tag_empty :=
+tag_space := $(tag_empty) $(tag_empty)
+# BUILD_TAG_LIST is BUILD_TAGS as space-separated words, whichever separator it was given with.
+BUILD_TAG_LIST = $(strip $(subst $(tag_comma),$(tag_space),$(BUILD_TAGS)))
 # GO_BUILD_TAGS, when set, replaces the composed tag set, except for the optional WITH_ flags re-added below.
 ifneq ($(strip $(GO_BUILD_TAGS)),)
-  BUILD_TAGS := $(strip $(GO_BUILD_TAGS))
+  BUILD_TAGS := $(strip $(subst $(tag_comma),$(tag_space),$(GO_BUILD_TAGS)))
 endif
 # A WITH_ flag named by print-optional-test-tags is added on top of GO_BUILD_TAGS.
 ifeq ($(WITH_QRDB_FTS),1)
-  BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAGS)) qrdb_fts)
+  BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAG_LIST)) qrdb_fts)
 endif
-DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)
+# WEBUI_BUILD_TAGS are qrdbd's tags in `make build`: the tag set above, GO_BUILD_TAGS included, plus qrdbd_webui.
+WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui,$(BUILD_TAG_LIST)) qrdbd_webui)
+# HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
+HEADLESS_TAGS := $(strip $(filter-out qrdbd_webui desktop production webkit2_41,$(BUILD_TAG_LIST)))
+DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAG_LIST)
 # The desktop e2e tier's `wails dev` tags: the desktop build without
 # `production` (wails dev adds its own `dev` tag) and always with the embedded
 # server the tier connects to.
-DESKTOP_DEV_TAGS := desktop webkit2_41 $(filter-out qrdb_embedded,$(BUILD_TAGS)) qrdb_embedded
+DESKTOP_DEV_TAGS := desktop webkit2_41 $(filter-out qrdb_embedded,$(BUILD_TAG_LIST)) qrdb_embedded
 
 # Build tag flags for go commands
 TAG_FLAG         := $(if $(strip $(BUILD_TAGS)),-tags "$(strip $(BUILD_TAGS))",)
@@ -277,31 +293,61 @@ include test/integration/features.mk
 all: build test lint
 
 .PHONY: build
-build: build-server build-client
+build: build-server-webui build-client
+
+# Headless build: qrdbd and the qrdb CLI with every feature tag of the build but no UI tag; no frontend, no
+# desktop client.
+.PHONY: build-headless
+build-headless: build-server-headless build-cli
 
 .PHONY: build-server
 build-server:
 	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
-# Build server with embedded web UI. Requires frontend to be built first.
-.PHONY: build-server-webui
-build-server-webui: build-frontend _stage-webui
-	WITH_QRDBD_WEBUI=1 $(MAKE) build-server
+# build-server-headless builds qrdbd with HEADLESS_TAGS: never the embedded web UI, whatever the tags ask.
+.PHONY: build-server-headless
+build-server-headless:
+	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
-# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed.
+# build-cli builds the headless qrdb CLI with HEADLESS_TAGS (build-cli-headless is the e2e tier's fixture build).
+.PHONY: build-cli
+build-cli:
+	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(CLIENT_BINARY) ./cmd/qrdb
+
+# Build server with embedded web UI. _stage-webui waits for the frontend build (safe under make -j).
+.PHONY: build-server-webui
+build-server-webui: _stage-webui
+	$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
+
+# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed, once build-frontend-devcontainer has finished.
 .PHONY: _stage-webui
-_stage-webui:
+_stage-webui: build-frontend-devcontainer
 	@rm -rf cmd/qrdbd/webui_dist
 	@cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist
 
+# build-frontend-devcontainer builds the frontend bundle in the devcontainer's client-build service, so the
+# host needs no Node toolchain. It is the one frontend build of `make build`: build-client and _stage-webui
+# both wait for it, so `make -j build` builds the bundle once and nothing reads it early.
+.PHONY: build-frontend-devcontainer
+build-frontend-devcontainer:
+	@echo "==> Building the frontend bundle in devcontainer..."
+	@$(stage-gomodauth) \
+	docker compose -f $(COMPOSE_FILE) run --rm --build client-build make build-frontend
+
+# build-client embeds the frontend bundle build-frontend-devcontainer built; it runs no host npm.
 .PHONY: build-client
-build-client:
+build-client: build-frontend-devcontainer
 	@echo "==> Building client binary in devcontainer..."
 	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) run --rm --build client-build
+	docker compose -f $(COMPOSE_FILE) run --rm client-build make _build-client-binary
 
 .PHONY: _build-client
 _build-client: build-frontend
+	$(MAKE) --no-print-directory _build-client-binary
+
+# _build-client-binary compiles the desktop client around the frontend bundle build-frontend left in frontend/dist.
+.PHONY: _build-client-binary
+_build-client-binary:
 	CGO_ENABLED=1 $(GOBUILD) $(DESKTOP_TAG_FLAG) -o bin/$(CLIENT_BINARY) ./cmd/qrdb
 
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
@@ -410,7 +456,8 @@ build-sdk: install-sdk
 build-frontend: build-sdk install-frontend
 	cd cmd/qrdb/frontend && npm run build
 
-# test-typescript installs, typechecks, tests and builds the TypeScript SDK, then runs svelte-check and the mocked Playwright tier.
+# test-typescript installs, typechecks, tests and builds the TypeScript SDK, then runs svelte-check, the frontend's
+# unit tests (Playwright's unit tier, playwright.unit.config.ts) and the mocked Playwright tier.
 # PLAYWRIGHT_SHARD (k/N, CI's test-typescript matrix) runs Playwright's shard k of N alone; the SDK's tsc and
 # vitest and svelte-check run in shard 1 only, every shard building the SDK and the bundle the tier serves.
 # Unset, the target runs all of it.
@@ -420,7 +467,7 @@ ts-checks = $(if $(PLAYWRIGHT_SHARD),$(filter 1/%,$(PLAYWRIGHT_SHARD)),all)
 .PHONY: test-typescript
 test-typescript: ## TypeScript SDK typecheck, tests and build; desktop frontend svelte-check and mocked Playwright
 	cd sdk/typescript && npm ci && $(if $(ts-checks),npx tsc --noEmit -p . && npm test && )npm run build
-	cd cmd/qrdb/frontend && npm ci && $(if $(ts-checks),npm run check && )npm run build
+	cd cmd/qrdb/frontend && npm ci && $(if $(ts-checks),npm run check && npm run test:unit && )npm run build
 	cd cmd/qrdb/frontend && npx playwright install $(PLAYWRIGHT_INSTALL_FLAGS) chromium
 	cd cmd/qrdb/frontend && CI=true npx playwright test --workers=2$(if $(PLAYWRIGHT_SHARD), --shard=$(PLAYWRIGHT_SHARD))
 
@@ -1895,7 +1942,7 @@ ci:
 
 .PHONY: _ci
 # _ci runs the gates, tests and the full security suite.
-_ci: check-tool-versions test-tool-versions test-deps-check check-bundled-gosec test-bundled-gosec test-trivy-db check-compose-targets test-compose-targets test-cluster-cpus test-ci-image test-in-toolchain-image check-action-pins check-no-deprecated-credential-retrieve test-nightly-signal fmt vet vet-sdk vet-tags lint lint-sdk check-publication-bound test-publication-bound check-public-releasable test-public-releasable secure-analyzer test-secure-analyzer security build-server test
+_ci: check-tool-versions test-tool-versions test-deps-check check-bundled-gosec test-bundled-gosec test-trivy-db check-compose-targets test-compose-targets test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image check-action-pins check-no-deprecated-credential-retrieve test-nightly-signal fmt vet vet-sdk vet-tags lint lint-sdk check-publication-bound test-publication-bound check-public-releasable test-public-releasable secure-analyzer test-secure-analyzer security build-server test
 	@echo "CI pipeline passed"
 
 # Linting and static analysis
@@ -1908,10 +1955,10 @@ LINT_TAGS  := $(subst $(space),$(comma),$(strip $(BUILD_TAGS)))
 MIN_TAGS   := $(subst $(space),$(comma),$(strip $(REQUIRED_TAGS)))
 
 # Reduced tag rungs, filtered from BUILD_TAGS.
-NOMYSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql,$(BUILD_TAGS))))
-NOPGSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_pgsql,$(BUILD_TAGS))))
-NOSQLFAMILY_TAGS  := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql qrdb_pgsql qrdb_sql,$(BUILD_TAGS))))
-NOETCD_TAGS       := $(subst $(space),$(comma),$(strip $(filter-out qrdb_etcd,$(BUILD_TAGS))))
+NOMYSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql,$(BUILD_TAG_LIST))))
+NOPGSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_pgsql,$(BUILD_TAG_LIST))))
+NOSQLFAMILY_TAGS  := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql qrdb_pgsql qrdb_sql,$(BUILD_TAG_LIST))))
+NOETCD_TAGS       := $(subst $(space),$(comma),$(strip $(filter-out qrdb_etcd,$(BUILD_TAG_LIST))))
 
 # ACTIONLINT_VERSION comes from scripts/tool-pins.sh.
 export ACTIONLINT_VERSION
@@ -1956,7 +2003,7 @@ LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
 LINT_GATES_analyzer   := test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
-	test-cluster-cpus test-ci-image test-in-toolchain-image \
+	test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
@@ -2098,6 +2145,11 @@ test-compose-targets: ## Test the compose-target guard
 .PHONY: test-cluster-cpus
 test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 	@./scripts/cluster-cpus_test.sh
+
+# Tests that the default build embeds the web UI and the headless targets stay headless.
+.PHONY: test-build-webui
+test-build-webui: ## Test that make build embeds the web UI in qrdbd
+	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" ./scripts/build-webui_test.sh
 
 # Tests for scripts/ci-image.sh against a stub docker.
 .PHONY: test-ci-image
@@ -3113,8 +3165,10 @@ help:
 	@echo ""
 	@echo "Primary:"
 	@echo "  all                    Build, test, and lint (default)"
-	@echo "  build                  Compile server and client binaries"
-	@echo "  build-server           Compile daemon binary to bin/qrdbd"
+	@echo "  build                  Compile server (web UI embedded) and client binaries"
+	@echo "  build-headless         Compile headless server and client binaries (no frontend)"
+	@echo "  build-server           Compile headless daemon binary to bin/qrdbd"
+	@echo "  build-server-webui     Build the frontend and compile bin/qrdbd with the web UI"
 	@echo "  build-client           Compile client binary in devcontainer (CLI + GUI)"
 	@echo "  clean                  Remove build artifacts, coverage, and frontend"
 	@echo "  proto                  Regenerate protobuf code"
