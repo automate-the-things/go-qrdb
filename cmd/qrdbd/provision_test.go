@@ -264,7 +264,7 @@ func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
 	f := &startFlags{
 		databases: []qrdbconfig.DatabaseConfig{
 			{Name: "orders", Backend: "memory"},
-			{Name: "locks", Backend: "memory", Etcd: &qrdbconfig.DatabaseEtcdConfig{
+			{Name: "locks", Backend: "raft", Etcd: &qrdbconfig.DatabaseEtcdConfig{
 				Enabled: true, ListenAddr: "127.0.0.1:2379",
 			}},
 		},
@@ -277,6 +277,42 @@ func TestValidateConfiguredDatabases_RefusesEtcdNotCompiled(t *testing.T) {
 		return
 	}
 	require.NoError(t, err)
+}
+
+
+// A databases[] entry enabling etcd on a non-raft backend is refused by
+// validateConfiguredDatabases, through the same database.RefuseEtcdWithoutRaft
+// Manager.create applies, so start.go refuses the list before
+// provisionDatabases writes its first, valid entry. The etcd entry is listed
+// second.
+func TestValidateConfiguredDatabases_RefusesEtcdWithoutRaftBeforeProvisioning(t *testing.T) {
+	mgr := databasetest.NewManager(nil, t.TempDir())
+	t.Cleanup(func() { _ = mgr.Close() })
+	f := &startFlags{
+		databases: []qrdbconfig.DatabaseConfig{
+			{Name: "orders", Backend: "memory"},
+			{Name: "locks", Backend: "memory", Etcd: &qrdbconfig.DatabaseEtcdConfig{
+				Enabled: true, ListenAddr: "127.0.0.1:2379",
+			}},
+		},
+		smType: "memory",
+	}
+	// start.go's order: validate every entry, then provision.
+	err := validateConfiguredDatabases(f)
+	if err == nil {
+		err = provisionDatabases(context.Background(), f, mgr, electedLeader{})
+	}
+	require.Error(t, err)
+	if capabilities.Has("etcd") {
+		var raftErr *database.EtcdRequiresRaftBackendError
+		require.ErrorAs(t, err, &raftErr, "want *database.EtcdRequiresRaftBackendError, got %T: %v", err, err)
+		assert.Equal(t, "locks", raftErr.Name)
+	} else {
+		var capErr *service.CapabilityUnsupportedError
+		require.ErrorAs(t, err, &capErr, "want *service.CapabilityUnsupportedError, got %T: %v", err, err)
+	}
+	_, getErr := mgr.Get("orders")
+	require.Error(t, getErr, "the first entry was provisioned before the etcd entry was refused")
 }
 
 // A configured database's etcd block carries through to provisioning.
