@@ -4,14 +4,12 @@
 /**
  * mtls-auth.spec.ts
  *
- * End-to-end mTLS *authentication* flow. The existing bootstrap-artifacts spec
- * only verifies that the admin client certificate exists on disk and is a valid
- * X.509 chained to the CA — it explicitly does NOT attach the cert for an
- * authenticated request. This spec closes that gap: it performs real mTLS
- * requests with Playwright's per-origin clientCertificates and asserts the
- * identity/authorization outcome.
+ * End-to-end mTLS *authentication* flow: real mTLS requests with Playwright's
+ * per-origin clientCertificates, asserting the identity/authorization outcome.
  *
  * Daemon: auth-enabled=true (TLS listener defaults to verify-the-cert-if-given).
+ * The admin credential is the one the `qrdb init` ceremony issued (the
+ * authDaemon fixture runs it; the daemon writes no admin credential itself).
  * Management endpoints require an authenticated identity, so:
  *   - no client cert        -> 401 (unauthenticated)
  *   - admin client cert     -> 200, resolved as the bootstrapped admin (CN=admin)
@@ -33,8 +31,8 @@ test.describe("mTLS authentication", () => {
     playwright,
     authDaemon,
   }) => {
-    // A dedicated request context that presents the bootstrapped admin mTLS
-    // client certificate for the daemon's origin.
+    // A dedicated request context that presents the ceremony-issued admin
+    // mTLS client certificate for the daemon's origin.
     const ctx = await playwright.request.newContext({
       ignoreHTTPSErrors: true,
       clientCertificates: [
@@ -69,7 +67,7 @@ test.describe("mTLS authentication", () => {
     authDaemon,
   }) => {
     // Sanity-check the material actually used for the authenticated request
-    // above: it must be the admin identity, signed by the auto-generated CA.
+    // above: it must be the admin identity, signed by the daemon CA.
     const crypto = await import("crypto");
     const [adminPem, caPem] = await Promise.all([
       fsp.readFile(authDaemon.adminCertPath, "utf8"),
