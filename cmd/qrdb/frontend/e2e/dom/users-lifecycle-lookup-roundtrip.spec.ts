@@ -102,7 +102,7 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI â
     data: {
       username: USERNAME,
       email: EMAIL,
-      tenant_id: "default",
+      tenant_id: "system",
       role_ids: [],
       lifecycle: "pending",
     },
@@ -181,7 +181,7 @@ test("lookup of an email-shaped username finds that account, not the one whose e
   const other = { username: "carol-other", email: "carol@example.com" };
   for (const u of [shaped, other]) {
     const resp = await request.post(`${adminUrl}/users`, {
-      data: { ...u, tenant_id: "default", role_ids: [], lifecycle: "active" },
+      data: { ...u, tenant_id: "system", role_ids: [], lifecycle: "active" },
       headers: { "Content-Type": "application/json" },
     });
     expect(
