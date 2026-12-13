@@ -242,9 +242,13 @@ func TestPebbleStateMachine_FailedCommitUnwindsIndexChanges(t *testing.T) {
 	commit := commitPebbleBatch
 	commitPebbleBatch = func(*pebble.Batch) error { return errors.New("injected commit failure") }
 	defer func() { commitPebbleBatch = commit }()
+	// The replacement of by_team is a BatchBackfill create: it builds its
+	// own generation and leaves generation 0 to the update, so the unwind
+	// finds the original entries. A create without the flag writes its
+	// generation-0 rebuild to storage incrementally, as dev/main does.
 	_, err := applyAll(t, s, 10,
 		createCmd("by_new", "team", protocol.IndexCreateOptions{}),
-		createCmd("by_team", "team", protocol.IndexCreateOptions{Numeric: true}),
+		createCmd("by_team", "team", protocol.IndexCreateOptions{Numeric: true, BatchBackfill: true}),
 		mustEncode(protocol.EncodeIndexDrop("by_team")),
 		mustEncode(protocol.EncodeIndexDrop("by_badge")),
 	)
