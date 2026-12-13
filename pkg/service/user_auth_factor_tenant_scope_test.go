@@ -327,6 +327,12 @@ func (sealedResolver) Resolve(context.Context, string) (kvstore.KVStore, error) 
 	return nil, tenant.ErrTenantSealed
 }
 
+// InHome makes sealedResolver a tenant.HomeLocator, which the identity index
+// requires (go-qrdb#1787), and refuses as Resolve does.
+func (sealedResolver) InHome(context.Context, string) (bool, error) {
+	return false, tenant.ErrTenantSealed
+}
+
 // TestRoutedFactorServiceFailsClosedOnSealedTenant asserts a resolver refusal
 // reaches the caller on every verb rather than being folded into a not-found
 // or, worse, a "no active factor" a security gate would read as permission to

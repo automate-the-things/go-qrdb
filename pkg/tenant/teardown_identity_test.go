@@ -33,6 +33,10 @@ type faultingAtomicStore struct {
 	allow int
 }
 
+// HasGuardedBatch reports the wrapped store's answer: Record refuses a
+// deletable tenant's claim on a store that does not report an atomic batch.
+func (s *faultingAtomicStore) HasGuardedBatch() bool { return kvstore.HasGuardedBatch(s.AtomicKVStore) }
+
 // PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
 // its per-tenant entry with (go-qrdb#1787).
 func (s *faultingAtomicStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {

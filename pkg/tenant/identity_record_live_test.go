@@ -196,7 +196,6 @@ func TestRecord_LivenessReadFailureFailsClosed(t *testing.T) {
 	}
 }
 
-
 // cancelOnCleanupStore cancels the request context as soon as a refused
 // Record's first cleanup write lands, and refuses every call made on a
 // cancelled context: a caller that cancels (or a stop) between two cleanup

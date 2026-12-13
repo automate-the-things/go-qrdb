@@ -437,35 +437,26 @@ func (r resolveOnlyResolver) Resolve(context.Context, string) (kvstore.KVStore, 
 	return r.store, nil
 }
 
-// An index over a resolver that is not a HomeLocator cannot write the
-// per-tenant entry a deletable tenant's claim needs, so it refuses the claim
-// instead of taking one the tenant's teardown could never remove
-// (go-qrdb#1787). The system tenant, which is never torn down, still claims.
-func TestRecord_NoHomeLocatorRefusesADeletableTenant(t *testing.T) {
+// An index over a resolver that is not a HomeLocator could not write the
+// per-tenant entry a deletable tenant's claim needs, so NewResolvedIdentityIndex
+// refuses the resolver at construction: the wiring fails, never a create
+// (go-qrdb#1787). Nothing is resolved or written.
+func TestNewResolvedIdentityIndex_RefusesAResolverThatIsNotAHomeLocator(t *testing.T) {
 	ctx := context.Background()
 	store := kvstoretest.NewGuardedMemoryStore()
 	index, err := NewResolvedIdentityIndex(resolveOnlyResolver{store: store})
-	if err != nil {
-		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+	if !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
+		t.Fatalf("NewResolvedIdentityIndex = (%v, %v), want ErrIdentityIndexNoHomeLocator", index, err)
 	}
-	if _, err := index.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
-		t.Fatalf("Record = %v, want ErrIdentityIndexNoHomeLocator", err)
-	}
-	if _, _, err := index.PrepareClaim(IdentityUser, "u-1", "acme"); !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
-		t.Fatalf("PrepareClaim = %v, want ErrIdentityIndexNoHomeLocator", err)
+	if index != nil {
+		t.Fatalf("a refused resolver still built an index: %v", index)
 	}
 	keys, err := store.List(ctx, "")
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
 	if len(keys) != 0 {
-		t.Fatalf("a refused claim wrote %v", keys)
-	}
-	if _, err := index.Record(ctx, IdentityUser, "u-2", tenantid.System); err != nil {
-		t.Fatalf("Record for the system tenant: %v", err)
-	}
-	if _, held, err := index.Lookup(ctx, IdentityUser, "u-2"); err != nil || !held {
-		t.Fatalf("system claim = (%v, %v), want held", held, err)
+		t.Fatalf("a refused construction wrote %v", keys)
 	}
 }
 
