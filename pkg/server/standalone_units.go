@@ -538,12 +538,26 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 		if err != nil {
 			return nil, nil
 		}
+		if tb.Status().Strategy == seal.StrategyNone {
+			// The none strategy holds no key material of the tenant's
+			// own: the unit keeps the operator's key, as a system-managed
+			// one does. Only a strict tenant requires its own key, and
+			// that is refused below.
+			return nil, nil
+		}
 		if tb.Status().Strategy == seal.StrategySystemBarrier {
 			// A system-managed tenant whose holders hold recovery keys has
 			// key material of its own: its unit is held under its barrier
 			// and carries the root key sealed under the recovery domain
 			// (plan 1777 F18, option (b)).
-			if has, herr := tb.Barrier().HasRecoveryKeys(ctx); herr != nil || !has {
+			// Only a lookup that succeeds and finds none takes the
+			// operator's key: a failed one never silently drops the
+			// tenant's own key material from its unit.
+			has, herr := tb.Barrier().HasRecoveryKeys(ctx)
+			if herr != nil {
+				return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: herr}
+			}
+			if !has {
 				return nil, nil
 			}
 		}
@@ -557,6 +571,12 @@ func (u *StandaloneUnits) TenantKey(ctx context.Context, tenantID string) (*serv
 	}
 	if tb.IsSealed() {
 		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("the tenant's barrier is sealed")}
+	}
+	if tb.Status().Strategy == seal.StrategyNone {
+		// The none strategy's Encrypt keeps its input readable after the
+		// epoch header: a unit key wrapped by it would sit in the clear in
+		// the operator-decrypted manifest.
+		return nil, &service.BackupTenantKeyUnavailableError{TenantID: tenantID, Err: errors.New("the tenant's barrier uses the none strategy, which holds no key of the tenant's own")}
 	}
 	b := tb.Barrier()
 	key := &service.TenantUnitKey{
