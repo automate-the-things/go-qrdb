@@ -22,7 +22,12 @@ package buildgates
 // CI Gate does not need it.
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -31,20 +36,41 @@ import (
 
 // arm64Workflow is the part of ci.yml the arm64 job's placement reads.
 type arm64Workflow struct {
+	Env  map[string]any `yaml:"env"`
 	Jobs map[string]struct {
-		RunsOn any    `yaml:"runs-on"`
-		If     string `yaml:"if"`
-		Needs  any    `yaml:"needs"`
+		RunsOn any            `yaml:"runs-on"`
+		If     string         `yaml:"if"`
+		Needs  any            `yaml:"needs"`
+		Env    map[string]any `yaml:"env"`
 		Steps  []struct {
-			Name string `yaml:"name"`
-			If   string `yaml:"if"`
-			Run  string `yaml:"run"`
-			Uses string `yaml:"uses"`
+			Name string         `yaml:"name"`
+			If   string         `yaml:"if"`
+			Run  string         `yaml:"run"`
+			Uses string         `yaml:"uses"`
+			Env  map[string]any `yaml:"env"`
 			With struct {
 				Name string `yaml:"name"`
 			} `yaml:"with"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
+}
+
+// arm64SuiteCall is the command the arm64 job's suite step runs.
+const arm64SuiteCall = "make integration-test-standalone"
+
+// runsSuite reports whether a step's run script calls the suite on a line
+// the shell runs: a commented-out call does not count.
+func runsSuite(run string) bool {
+	for _, l := range strings.Split(run, "\n") {
+		l = strings.TrimSpace(l)
+		if i := strings.Index(l, "#"); i >= 0 && (i == 0 || l[i-1] == ' ' || l[i-1] == '\t') {
+			l = l[:i]
+		}
+		if strings.Contains(l, arm64SuiteCall) {
+			return true
+		}
+	}
+	return false
 }
 
 // arm64JobProblems returns every way ci.yml misplaces the arm64 job.
@@ -85,15 +111,25 @@ func arm64JobProblems(body []byte) []string {
 			problems = append(problems, arm64IntegrationJob+" needs "+n+", which integration-standalone does not: it would not run exactly when that job does")
 		}
 	}
+	const prebuilt = "IT_PREBUILT"
+	if _, ok := wf.Env[prebuilt]; ok {
+		problems = append(problems, "ci.yml sets "+prebuilt+" in the workflow env: "+arm64IntegrationJob+" would run on the amd64 prebuilt integration image; it builds its own")
+	}
+	if _, ok := job.Env[prebuilt]; ok {
+		problems = append(problems, arm64IntegrationJob+" sets "+prebuilt+" in its env: the prebuilt integration image is amd64; the job builds its own")
+	}
 	runs := 0
 	for _, s := range job.Steps {
-		if strings.Contains(s.Run, "make integration-test-standalone") {
+		if runsSuite(s.Run) {
 			runs++
 			if strings.TrimSpace(s.If) != "" {
 				problems = append(problems, arm64IntegrationJob+"'s step "+s.Name+" runs integration-test-standalone under if: "+s.If+": the suite step runs whenever the job does")
 			}
-			if strings.Contains(s.Run, "IT_PREBUILT") {
-				problems = append(problems, arm64IntegrationJob+" runs integration-test-standalone with IT_PREBUILT: the prebuilt integration image is amd64; the job builds its own")
+			if strings.Contains(s.Run, prebuilt) {
+				problems = append(problems, arm64IntegrationJob+" runs integration-test-standalone with "+prebuilt+": the prebuilt integration image is amd64; the job builds its own")
+			}
+			if _, ok := s.Env[prebuilt]; ok {
+				problems = append(problems, arm64IntegrationJob+"'s step "+s.Name+" sets "+prebuilt+" in its env: the prebuilt integration image is amd64; the job builds its own")
 			}
 		}
 		if s.With.Name == "it-image" || strings.Contains(s.Run, "ci-image.sh load") || strings.Contains(s.Run, "it-image:") {
@@ -101,7 +137,7 @@ func arm64JobProblems(body []byte) []string {
 		}
 	}
 	if runs != 1 {
-		problems = append(problems, arm64IntegrationJob+" has no step running make integration-test-standalone")
+		problems = append(problems, arm64IntegrationJob+" has "+strconv.Itoa(runs)+" steps running "+arm64SuiteCall+" on a line the shell runs, want 1")
 	}
 	if gate, ok := wf.Jobs["ci-gate"]; !ok {
 		problems = append(problems, "ci.yml has no job ci-gate")
@@ -146,6 +182,10 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 		"suite disabled":   {"      - name: Integration tests (standalone stack, arm64)\n        run: |\n", "      - name: Integration tests (standalone stack, arm64)\n        if: ${{ false }}\n        run: |\n"},
 		"no suite":         {"make integration-test-standalone INT_PROJECT=\"$INT_PROJECT\"\n", "make integration-test-cluster INT_PROJECT=\"$INT_PROJECT\"\n"},
 		"job gone":         {jobHead, "  " + arm64IntegrationJob + "-old:\n"},
+		"suite commented":  {"          make integration-test-standalone INT_PROJECT=", "          # make integration-test-standalone INT_PROJECT="},
+		"prebuilt job env": {"    timeout-minutes: 180\n", "    timeout-minutes: 180\n    env:\n      IT_PREBUILT: \"1\"\n"},
+		"prebuilt step env": {"      - name: Integration tests (standalone stack, arm64)\n        run: |\n",
+			"      - name: Integration tests (standalone stack, arm64)\n        env:\n          IT_PREBUILT: \"1\"\n        run: |\n"},
 	}
 	// The need cases edit the job's own needs line, found from its head
 	// whatever the order of its entries.
@@ -195,7 +235,8 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 			// The edit must reach the arm64 job's if:, not integration-standalone's.
 			mutated = body[:i] + strings.Replace(body[i:], c.old, c.new, 1)
 		}
-		if name == "prebuilt image" || name == "no suite" || name == "suite disabled" {
+		switch name {
+		case "prebuilt image", "no suite", "suite disabled", "suite commented", "prebuilt job env", "prebuilt step env":
 			mutated = body[:i] + strings.Replace(body[i:], c.old, c.new, 1)
 		}
 		if mutated == body {
@@ -203,6 +244,83 @@ func TestArm64IntegrationJob_CanFail(t *testing.T) {
 		}
 		if len(arm64JobProblems([]byte(mutated))) == 0 {
 			t.Errorf("%s: no problem reported", name)
+		}
+	}
+}
+
+// TestArm64IntegrationJob_SuiteRuns runs the arm64 job's suite step as the
+// runner does, `bash -e` on its run script with the workflow, job and step
+// env and GITHUB_RUN_ID set, against a make that records its arguments: the
+// step runs the suite exactly once, and fails when the suite fails.
+func TestArm64IntegrationJob_SuiteRuns(t *testing.T) {
+	var wf arm64Workflow
+	if err := gocodecyaml.New[arm64Workflow]().Unmarshal(workflowFiles(t)[ciFile], &wf); err != nil {
+		t.Fatalf("ci.yml: %v", err)
+	}
+	job, ok := wf.Jobs[arm64IntegrationJob]
+	if !ok {
+		t.Fatalf("ci.yml has no job %s", arm64IntegrationJob)
+	}
+	idx := -1
+	for k, st := range job.Steps {
+		if strings.Contains(st.Run, "integration-test-standalone") {
+			if idx >= 0 {
+				t.Fatalf("%s has two steps naming integration-test-standalone", arm64IntegrationJob)
+			}
+			idx = k
+		}
+	}
+	if idx < 0 {
+		t.Fatalf("%s has no step naming integration-test-standalone", arm64IntegrationJob)
+	}
+	step := job.Steps[idx]
+	dir := t.TempDir()
+	script := filepath.Join(dir, "step.sh")
+	if err := os.WriteFile(script, []byte(step.Run), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ARM64_MAKE_LOG\"\nexit \"${ARM64_MAKE_RC:-0}\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "make"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := os.Environ()
+	for _, m := range []map[string]any{wf.Env, job.Env, step.Env} {
+		for k, v := range m {
+			env = append(env, k+"="+fmt.Sprint(v))
+		}
+	}
+	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "GITHUB_RUN_ID=4242")
+	for _, rc := range []string{"0", "1"} {
+		log := filepath.Join(dir, "make-"+rc+".log")
+		run := exec.Command("bash", "-e", script)
+		run.Dir = dir
+		run.Env = append(slices.Clone(env), "ARM64_MAKE_LOG="+log, "ARM64_MAKE_RC="+rc)
+		out, err := run.CombinedOutput()
+		if rc == "1" {
+			if err == nil {
+				t.Errorf("the suite step exits 0 when make integration-test-standalone fails:\n%s", out)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("the suite step fails against a passing make: %v\n%s", err, out)
+		}
+		calls, _ := os.ReadFile(log)
+		suite := 0
+		for _, c := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+			if f := strings.Fields(c); len(f) > 0 && f[0] == "integration-test-standalone" {
+				suite++
+				if !slices.Contains(f, "INT_PROJECT=qrdb-int-arm64-4242") {
+					t.Errorf("the suite runs as %q, not under INT_PROJECT=qrdb-int-arm64-4242", c)
+				}
+			}
+		}
+		if suite != 1 {
+			t.Errorf("the suite step ran make integration-test-standalone %d times, want 1; make calls:\n%s", suite, calls)
 		}
 	}
 }
