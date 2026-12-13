@@ -355,6 +355,9 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 	}
 
 	h = joiner.open(t)
+	if !h.HasNodeInfo(shard.ShardKV, 4) {
+		t.Fatal("the rolled-back disk holds no bootstrap record of replica 4; the discard below proves nothing")
+	}
 	cfg := quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 5, MemberIdentities: f.identities}
 	var cleared []uint64
 	clearApp := func(_ context.Context, shardID uint64) error {
@@ -391,6 +394,15 @@ func TestRejoin_RolledBackDataDirTakesTheGroupsState(t *testing.T) {
 		t.Fatalf("removed after the rejoin = %v; want exactly [4]", m.Removed)
 	}
 
+	// The discarded replica's Raft data is gone from this host's LogDB,
+	// checked on its own rather than through a start that the running
+	// replica 5 would refuse anyway, and the rejoined replica's is there.
+	if h.HasNodeInfo(shard.ShardKV, 4) {
+		t.Fatal("replica 4's bootstrap record survived the rejoin's discard")
+	}
+	if !h.HasNodeInfo(shard.ShardKV, 5) {
+		t.Fatal("the rejoined replica 5 has no bootstrap record")
+	}
 	// The discarded replica ID cannot be started again on this host.
 	if err := h.StartShard(current, false, f.createFn, quicraftconfig.Config{ShardID: shard.ShardKV, ReplicaID: 4, MemberIdentities: f.identities}); err == nil {
 		t.Fatal("the discarded replica ID 4 started again")
