@@ -973,18 +973,6 @@ func TestCompact_ZeroRevision(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// evaluateCompare tests
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// compareInt64 tests
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// executeOp tests (exercised through Txn, plus direct edge cases)
-// ---------------------------------------------------------------------------
-
 // RestoreToRevision satisfies service.MVCCKVServicer.
 func (m *mockMVCCKVServicer) RestoreToRevision(context.Context, *service.RestoreRevisionRequest) (*service.RestoreRevisionResult, error) {
 	return nil, nil
