@@ -429,3 +429,16 @@ func TestIsolationFloorRequired_NilErrorWhenAllActive(t *testing.T) {
 	}
 	require.NoError(t, isolationFloorRequired(gatedHost{enabled: enabled})())
 }
+
+
+// A mixed-version cluster that has activated guarded writes but not strict
+// isolation keeps the floor gate closed: the first floor write waits for
+// both features.
+func TestIsolationFloorRequired_GuardedWritesAloneIsNotEnough(t *testing.T) {
+	require.Contains(t, IsolationFloorFeatures(), featuregate.StrictIsolation)
+	host := gatedHost{enabled: map[feature.Feature]bool{featuregate.GuardedWrites: true}}
+	var notActive *feature.NotActiveError
+	err := isolationFloorRequired(host)()
+	require.ErrorAs(t, err, &notActive)
+	require.Equal(t, featuregate.StrictIsolation, notActive.Feature)
+}

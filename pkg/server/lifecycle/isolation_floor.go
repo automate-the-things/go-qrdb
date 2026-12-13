@@ -70,9 +70,11 @@ func (e *IsolationFloorUnconfirmedError) Unwrap() error { return e.Cause }
 
 // IsolationFloorFeatures returns the cluster features that must be active
 // before the isolation floor changes. It is the one list the start-up wait
-// reads.
+// reads, for a configured floor and a FIPS floor alike: guarded writes, so a
+// tightening is fenced, and strict isolation, so no member that cannot
+// enforce a strict floor is serving when one is first written.
 func IsolationFloorFeatures() []feature.Feature {
-	return []feature.Feature{featuregate.GuardedWrites}
+	return []feature.Feature{featuregate.GuardedWrites, featuregate.StrictIsolation}
 }
 
 // isolationFloorRequired returns the activation check

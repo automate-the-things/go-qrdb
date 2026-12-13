@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 func requireStrictAuthRefusal(t *testing.T, err error, op, tenantID string) {
@@ -187,6 +188,36 @@ func TestRefuseStrictTenantsWithoutAuth_InheritedStrictFloor(t *testing.T) {
 		t.Fatalf("RefuseStrictTenantsWithoutAuth with authentication enabled: %v", err)
 	}
 	svc.SetAuthenticationDisabled(true)
+	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "inheritor")
+}
+
+
+// TestRefuseStrictTenantsWithoutAuth_SystemTenantUnderStrictFloor pins that
+// the platform's own tenant, inheriting a strict floor (a FIPS start), does
+// not refuse the start of a node with authentication disabled, while any
+// other inheriting tenant does.
+func TestRefuseStrictTenantsWithoutAuth_SystemTenantUnderStrictFloor(t *testing.T) {
+	ctx := context.Background()
+	svc, store := newAuthDisabledKVService(t)
+	put := func(key string, v []byte) {
+		t.Helper()
+		if err := store.Put(ctx, key, v); err != nil {
+			t.Fatalf("Put(%s): %v", key, err)
+		}
+	}
+	put(clusterIsolationPolicyKey, []byte(ClusterIsolationPolicyStrict))
+	for _, id := range []string{tenantid.System, "inheritor"} {
+		rec, err := json.Marshal(TenantInfo{ID: id, Name: id, IsolationType: IsolationPrefix})
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(metadataPrefix+id, rec)
+		if id == tenantid.System {
+			if err := RefuseStrictTenantsWithoutAuth(ctx, svc); err != nil {
+				t.Fatalf("RefuseStrictTenantsWithoutAuth(system tenant only, strict floor) = %v; want nil", err)
+			}
+		}
+	}
 	requireStrictAuthRefusal(t, RefuseStrictTenantsWithoutAuth(ctx, svc), "boot", "inheritor")
 }
 
