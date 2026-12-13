@@ -191,6 +191,7 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		AllowPlaintext:   req.AllowPlaintext,
 		Tenants:          req.Tenants,
 		Databases:        req.Databases,
+		Online:           true,
 	})
 	if err != nil {
 		writeErrorJSON(w, mapHTTPError(err), err)

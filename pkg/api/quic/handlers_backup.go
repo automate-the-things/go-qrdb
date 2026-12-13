@@ -165,6 +165,7 @@ func (s *Server) handleBackupRestore(ctx context.Context, payload []byte) ([]byt
 		AllowPlaintext:   req.GetAllowPlaintext(),
 		Tenants:          req.GetTenants(),
 		Databases:        req.GetDatabases(),
+		Online:           true,
 	})
 	if err != nil {
 		return nil, err
