@@ -79,13 +79,15 @@ func (t *readOnlyTable) IndexedAccess(ctx *sqle.Context, lookup sqle.IndexLookup
 	return newReadOnlyIndexedTable(ia.IndexedAccess(ctx, lookup))
 }
 
-// PreciseMatch passes through the wrapped table's answer: the indexed
-// access is the wrapped table's, so whether it can substitute for the
-// filter is too. A wrapped table that is not index-addressable reports
-// false.
+// PreciseMatch reports false: the analyzer keeps the WHERE filter above
+// every indexed access through the read-only surface. A wrapped table can
+// advertise an index it cannot execute -- an entity or KV table built
+// without an index service lists its registered fields as indexes and then
+// answers a lookup on one with every partition -- and a filter the analyzer
+// had dropped would let those unrelated rows through. Re-checking rows the
+// index already narrowed costs a comparison per row, never a wrong answer.
 func (t *readOnlyTable) PreciseMatch() bool {
-	ia, ok := t.Table.(sqle.IndexAddressable)
-	return ok && ia.PreciseMatch()
+	return false
 }
 
 // readOnlyIndexedTable is the indexed table readOnlyTable.IndexedAccess
