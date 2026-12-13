@@ -665,13 +665,42 @@ func TestTxn_UnsupportedRequestsAreUnimplemented(t *testing.T) {
 	reqs := map[string]*pb.TxnRequest{
 		"nested txn": {Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestTxn{
 			RequestTxn: &pb.TxnRequest{}}}}},
-		"range_end compare": {Compare: []*pb.Compare{{Key: []byte("a"), RangeEnd: []byte("b"),
-			Result: pb.Compare_EQUAL, Target: pb.Compare_VERSION,
-			TargetUnion: &pb.Compare_Version{Version: 0}}}},
 	}
 	for name, req := range reqs {
 		if _, err := s.kv.Txn(context.Background(), req); status.Code(err) != codes.Unimplemented {
 			t.Errorf("%s: err = %v, want Unimplemented", name, err)
+		}
+	}
+}
+
+// A range compare holds when every key of its range satisfies it, an empty
+// range comparing as one absent key, and fails when one key does not.
+func TestTxn_RangeCompare(t *testing.T) {
+	s := newTxnStack(t)
+	s.put(t, "r/a", "x")
+	s.put(t, "r/b", "x")
+	s.put(t, "s", "y")
+	rangeCmp := func(c *pb.Compare, end string) *pb.Compare {
+		c.RangeEnd = []byte(end)
+		return c
+	}
+	cases := []struct {
+		name string
+		cmp  *pb.Compare
+		want bool
+	}{
+		{"every value matches", rangeCmp(valueCmp("r/", pb.Compare_EQUAL, "x"), "r0"), true},
+		{"one value mismatches", rangeCmp(valueCmp("r/", pb.Compare_EQUAL, "x"), "t"), false},
+		{"every version is 1", rangeCmp(versionCmp("r/", pb.Compare_EQUAL, 1), "r0"), true},
+		{"empty range reads version 0", rangeCmp(versionCmp("q/", pb.Compare_EQUAL, 0), "q0"), true},
+		{"empty range fails a value compare", rangeCmp(valueCmp("q/", pb.Compare_EQUAL, ""), "q0"), false},
+		{"open end includes s", rangeCmp(valueCmp("r/", pb.Compare_EQUAL, "x"), "\x00"), false},
+		{"open end past s is empty", rangeCmp(versionCmp("t", pb.Compare_EQUAL, 0), "\x00"), true},
+	}
+	for _, tc := range cases {
+		resp := s.txn(t, &pb.TxnRequest{Compare: []*pb.Compare{tc.cmp}, Success: []*pb.RequestOp{putOp("done/"+tc.name, "1")}})
+		if resp.Succeeded != tc.want {
+			t.Errorf("%s: Succeeded = %v, want %v", tc.name, resp.Succeeded, tc.want)
 		}
 	}
 }
