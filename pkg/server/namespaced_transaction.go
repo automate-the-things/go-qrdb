@@ -16,7 +16,9 @@ package server
 
 import (
 	"context"
+	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -99,7 +101,7 @@ func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, o
 					err = s.leases.requireOwned(ctx, op.LeaseID)
 				}
 				if err != nil {
-					return leaseRefusalError{err: err}
+					return leaseRefusalError{err: leaseLookupRefusal(op.LeaseID, err)}
 				}
 			}
 		}
@@ -118,6 +120,20 @@ func (e leaseRefusalError) Unwrap() error { return e.err }
 
 // Is reports the refusal as proven not stored.
 func (e leaseRefusalError) Is(target error) bool { return target == service.ErrNotStored }
+
+// leaseLookupRefusal answers a lease the lookup found absent (never granted,
+// expired or revoked), in the service's or the lessor's form and whatever
+// read error wraps it, as *service.LeaseNotFoundError for id, the refusal
+// namespacedMVCCService.PutWithLease answers and every transport maps to
+// etcd's ErrGRPCLeaseNotFound. Any other lookup failure passes unchanged.
+func leaseLookupRefusal(id int64, err error) error {
+	var svcNotFound *service.LeaseNotFoundError
+	var notFound *lease.NotFoundError
+	if errors.As(err, &svcNotFound) || errors.As(err, &notFound) {
+		return &service.LeaseNotFoundError{LeaseID: id}
+	}
+	return err
+}
 
 // prefixCompares returns a copy of compares with each key namespaced. A
 // compare targets a single existing key's metadata, and an absent (nil or

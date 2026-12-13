@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -81,5 +82,44 @@ func TestNamespacedTransaction_PutLeaseMustBeOwned(t *testing.T) {
 		if err != nil || inner.calls != 1 {
 			t.Errorf("%s: err = %v, calls %d; want the transaction proposed", name, err, inner.calls)
 		}
+	}
+}
+
+// revokedLeases answers every lease as the raft lease service answers a
+// revoked one: the lessor's *lease.NotFoundError inside a read error.
+type revokedLeases struct{}
+
+func (revokedLeases) requireOwned(_ context.Context, id int64) error {
+	return &service.ReadError{Err: &lease.NotFoundError{ID: id}}
+}
+
+// failingLeases answers every lookup with a fault that says nothing of the
+// lease.
+type failingLeases struct{ err error }
+
+func (f failingLeases) requireOwned(context.Context, int64) error { return f.err }
+
+// TestNamespacedTransaction_RevokedLeaseIsNotFound: a Txn put of a revoked
+// lease is refused as *service.LeaseNotFoundError for that lease, marked not
+// stored, not as the read error the lookup wrapped it in (which every
+// transport answers Internal); a lookup fault passes through unchanged.
+func TestNamespacedTransaction_RevokedLeaseIsNotFound(t *testing.T) {
+	put := []service.Op{{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: 2}}
+	inner := &leaseCountingTxn{}
+	w := newNamespacedTransactionService(inner, "t/db/")
+	w.leases = revokedLeases{}
+	_, err := w.Execute(context.Background(), nil, put, nil)
+	var notFound *service.LeaseNotFoundError
+	var readErr *service.ReadError
+	if !errors.As(err, &notFound) || notFound.LeaseID != 2 || errors.As(err, &readErr) ||
+		!errors.Is(err, service.ErrNotStored) || inner.calls != 0 {
+		t.Fatalf("revoked lease: err = %v (%T), calls %d; want LeaseNotFoundError{2} marked not stored, no read error", err, err, inner.calls)
+	}
+
+	boom := errors.New("lease table unreachable")
+	w.leases = failingLeases{err: boom}
+	_, err = w.Execute(context.Background(), nil, put, nil)
+	if !errors.Is(err, boom) || errors.As(err, &notFound) || !errors.Is(err, service.ErrNotStored) || inner.calls != 0 {
+		t.Fatalf("lookup fault: err = %v; want the fault itself, marked not stored", err)
 	}
 }
