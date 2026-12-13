@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -316,7 +317,7 @@ func TestIdentityIndex_ClaimUsesCompareAndSetWhenAvailable(t *testing.T) {
 	// system store does (cmd/qrdbd's kvServiceAdapter and lifecycle's
 	// kvStoreAdapter both resolve PutIfAbsent inside the state machine).
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
@@ -333,9 +334,13 @@ func TestIdentityIndex_ClaimUsesCompareAndSetWhenAvailable(t *testing.T) {
 	if _, err := index.Record(ctx, IdentityUser, "cas", "acme"); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-	if counting.putIfAbsent == 0 {
-		t.Fatal("Record did not use PutIfAbsent on a store that offers it; the " +
-			"claim is a read-then-write two nodes could both win")
+	if counting.batches != 1 {
+		t.Fatalf("Record used %d guarded batches, want 1: the claim and its "+
+			"per-tenant entry are one PutAllIfAllUnchanged guarded on the claim "+
+			"being absent, or a racing Record can win the claim without its entry", counting.batches)
+	}
+	if counting.putIfAbsent != 0 {
+		t.Fatalf("Record used PutIfAbsent %d times; the claim is written by the guarded batch only", counting.putIfAbsent)
 	}
 	if counting.put != 0 {
 		t.Fatalf("Record used an unconditional Put %d times on an atomic store", counting.put)
@@ -348,11 +353,33 @@ type countingAtomicStore struct {
 	atomic      kvstore.AtomicKVStore
 	put         int
 	putIfAbsent int
+	batches     int
 }
 
 func (c *countingAtomicStore) Put(ctx context.Context, key string, value []byte) error {
 	c.put++
 	return c.KVStore.Put(ctx, key, value)
+}
+
+// forwardGuardedBatch applies a guarded batch on the store a test wrapper
+// wraps, which must offer one: Record refuses a store without it.
+func forwardGuardedBatch(ctx context.Context, inner kvstore.KVStore, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	batch, ok := inner.(kvstore.MultiGuardedBatchKVStore)
+	if !ok {
+		return false, ErrIdentityStoreNotAtomic
+	}
+	return batch.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// PutAllIfAllUnchanged counts the guarded batch Record claims with.
+func (c *countingAtomicStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	c.batches++
+	return forwardGuardedBatch(ctx, c.KVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (c *countingAtomicStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return c.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 func (c *countingAtomicStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
@@ -378,7 +405,7 @@ func (c *countingAtomicStore) CompareAndSwap(ctx context.Context, key string, ex
 func TestIdentityIndex_ClaimRefusesAForeignHolderOnAnAtomicStore(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
@@ -416,7 +443,7 @@ func TestIdentityIndex_ClaimRefusesAForeignHolderOnAnAtomicStore(t *testing.T) {
 func TestIdentityIndex_ForgetRefusesANonHolderOnAnAtomicStore(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
@@ -469,6 +496,17 @@ func (s *interleavingStore) CompareAndDelete(ctx context.Context, key string, ex
 	return s.AtomicKVStore.CompareAndDelete(ctx, key, expected)
 }
 
+// PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
+// its per-tenant entry with (go-qrdb#1787).
+func (s *interleavingStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *interleavingStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
 func (s *interleavingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	return false, nil
 }
@@ -485,7 +523,7 @@ func (s *interleavingStore) CompareAndSwap(ctx context.Context, key string, expe
 func TestIdentityIndex_AStaleReleaseCannotDeleteARecreatedClaim(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
@@ -548,7 +586,7 @@ func TestIdentityIndex_AStaleReleaseCannotDeleteARecreatedClaim(t *testing.T) {
 func TestIdentityIndex_AFailedGuardReadDoesNotRelease(t *testing.T) {
 	ctx := context.Background()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}
@@ -582,6 +620,17 @@ var errGuardFault = errors.New("injected guard read fault")
 type guardFaultStore struct {
 	kvstore.AtomicKVStore
 	failGuard bool
+}
+
+// PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
+// its per-tenant entry with (go-qrdb#1787).
+func (s *guardFaultStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *guardFaultStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 func (s *guardFaultStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
@@ -714,7 +763,7 @@ func TestIdentityIndex_PrepareClaimRefusesEmptyID(t *testing.T) {
 func newSystemIdentityIndex(t *testing.T) IdentityIndex {
 	t.Helper()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -16,7 +17,7 @@ import (
 // every prefix a Scan or List reads, so a test can tell which identity keys a
 // teardown looked at.
 type scanRecordingStore struct {
-	*kvstore.MemoryKVStore
+	*kvstoretest.GuardedMemoryStore
 	mu       sync.Mutex
 	prefixes []string
 }
@@ -79,7 +80,7 @@ type tenantIndexFixture struct {
 // an isolated tenant.
 func newTenantIndexFixture(t *testing.T, ctx context.Context, svc identityTeardownService) *tenantIndexFixture {
 	t.Helper()
-	shared := &scanRecordingStore{MemoryKVStore: kvstore.NewMemoryKVStore()}
+	shared := &scanRecordingStore{GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore()}
 	resolver, err := NewStoreResolver(shared, nil, svc)
 	if err != nil {
 		t.Fatalf("NewStoreResolver: %v", err)
@@ -278,6 +279,22 @@ func TestRecord_WritesClaimAndTenantEntryTogether(t *testing.T) {
 	if got := getString(t, ctx, store, identityTenantEntryKey("acme", IdentityUser, "u-1")); got != token {
 		t.Fatalf("acme's entry after a refused Record = %q, want %q", got, token)
 	}
+	// The refused tenant has no entry either: the claim and the entry are one
+	// guarded batch, so a refused claim writes nothing (go-qrdb#1787).
+	if got := getString(t, ctx, store, identityTenantEntryKey("beta", IdentityUser, "u-1")); got != "" {
+		t.Fatalf("beta's entry after its refused Record = %q, want none", got)
+	}
+	// The holder's own re-Record is refused too, and leaves the entry naming
+	// the claim it holds, not the token the refused call minted.
+	if _, err := index.Record(ctx, IdentityUser, "u-1", "acme"); !errors.As(err, &conflict) {
+		t.Fatalf("re-Record by the holder = %v, want a conflict", err)
+	}
+	if got := getString(t, ctx, store, identityIndexKey(IdentityUser, "u-1")); got != token {
+		t.Fatalf("claim after the holder's refused re-Record = %q, want %q", got, token)
+	}
+	if got := getString(t, ctx, store, identityTenantEntryKey("acme", IdentityUser, "u-1")); got != token {
+		t.Fatalf("acme's entry after its refused re-Record = %q, want the winner's token %q", got, token)
+	}
 
 	// The system tenant's claim has no entry.
 	if _, err := index.Record(ctx, IdentityRole, "r-1", tenantid.System); err != nil {
@@ -293,6 +310,163 @@ func TestRecord_WritesClaimAndTenantEntryTogether(t *testing.T) {
 	}
 	if got := getString(t, ctx, store, identityTenantEntryKey("acme", IdentityUser, "u-1")); got != "" {
 		t.Fatalf("entry after Forget = %q, want none", got)
+	}
+}
+
+
+// claimGateStore holds every write of claimKey at a gate until the test
+// releases it, in arrival order, so two Records of one id can be interleaved
+// exactly.
+type claimGateStore struct {
+	*kvstoretest.GuardedMemoryStore
+	claimKey string
+	mu       sync.Mutex
+	n        int
+	arrived  chan int
+	release  []chan struct{}
+}
+
+func (s *claimGateStore) gate(key string) {
+	if key != s.claimKey {
+		return
+	}
+	s.mu.Lock()
+	i := s.n
+	s.n++
+	s.mu.Unlock()
+	if i >= len(s.release) {
+		return
+	}
+	s.arrived <- i
+	<-s.release[i]
+}
+
+func (s *claimGateStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	s.gate(key)
+	return s.GuardedMemoryStore.PutIfAbsent(ctx, key, value)
+}
+
+func (s *claimGateStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	for _, w := range writes {
+		if w.Key == s.claimKey {
+			s.gate(w.Key)
+			break
+		}
+	}
+	return s.GuardedMemoryStore.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// Two Records of one id in one tenant, interleaved with the winner's Forget:
+// every Record that succeeds has its per-tenant entry, naming its own token.
+// Written as an entry and then a claim, the loser's entry write lands between
+// the winner's two writes and overwrites the winner's entry, so the winner
+// holds a claim no teardown can find (go-qrdb#1787).
+func TestRecord_RacingRecordsEachKeepTheirEntry(t *testing.T) {
+	ctx := context.Background()
+	const id = "u-race"
+	store := &claimGateStore{
+		GuardedMemoryStore: kvstoretest.NewGuardedMemoryStore(),
+		claimKey:           identityIndexKey(IdentityUser, id),
+		arrived:            make(chan int, 2),
+		release:            []chan struct{}{make(chan struct{}), make(chan struct{})},
+	}
+	index, err := NewIdentityIndex(store)
+	if err != nil {
+		t.Fatalf("NewIdentityIndex: %v", err)
+	}
+	type result struct {
+		token string
+		err   error
+	}
+	record := func(out chan<- result) {
+		token, err := index.Record(ctx, IdentityUser, id, "acme")
+		out <- result{token: token, err: err}
+	}
+	first, second := make(chan result, 1), make(chan result, 1)
+	go record(first)
+	if i := <-store.arrived; i != 0 {
+		t.Fatalf("first Record arrived at gate %d", i)
+	}
+	go record(second)
+	if i := <-store.arrived; i != 1 {
+		t.Fatalf("second Record arrived at gate %d", i)
+	}
+	entry := identityTenantEntryKey("acme", IdentityUser, id)
+
+	close(store.release[0])
+	won := <-first
+	if won.err != nil {
+		close(store.release[1])
+		<-second
+		t.Fatalf("first Record: %v", won.err)
+	}
+	if got := getString(t, ctx, store, store.claimKey); got != won.token {
+		t.Fatalf("claim = %q, want the first Record's token %q", got, won.token)
+	}
+	if got := getString(t, ctx, store, entry); got != won.token {
+		close(store.release[1])
+		<-second
+		t.Fatalf("the first Record won its claim but its entry is %q, want %q", got, won.token)
+	}
+
+	// The winner's release, while the second Record waits at the gate.
+	if err := index.Forget(ctx, IdentityUser, id, won.token); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if got := getString(t, ctx, store, entry); got != "" {
+		t.Fatalf("entry after Forget = %q, want none", got)
+	}
+
+	close(store.release[1])
+	late := <-second
+	if late.err != nil {
+		t.Fatalf("second Record after the release: %v", late.err)
+	}
+	if got := getString(t, ctx, store, store.claimKey); got != late.token {
+		t.Fatalf("claim = %q, want the second Record's token %q", got, late.token)
+	}
+	if got := getString(t, ctx, store, entry); got != late.token {
+		t.Fatalf("the second Record won its claim but its entry is %q, want %q", got, late.token)
+	}
+}
+
+// resolveOnlyResolver resolves every tenant to one store and is not a
+// HomeLocator.
+type resolveOnlyResolver struct{ store kvstore.KVStore }
+
+func (r resolveOnlyResolver) Resolve(context.Context, string) (kvstore.KVStore, error) {
+	return r.store, nil
+}
+
+// An index over a resolver that is not a HomeLocator cannot write the
+// per-tenant entry a deletable tenant's claim needs, so it refuses the claim
+// instead of taking one the tenant's teardown could never remove
+// (go-qrdb#1787). The system tenant, which is never torn down, still claims.
+func TestRecord_NoHomeLocatorRefusesADeletableTenant(t *testing.T) {
+	ctx := context.Background()
+	store := kvstoretest.NewGuardedMemoryStore()
+	index, err := NewResolvedIdentityIndex(resolveOnlyResolver{store: store})
+	if err != nil {
+		t.Fatalf("NewResolvedIdentityIndex: %v", err)
+	}
+	if _, err := index.Record(ctx, IdentityUser, "u-1", "acme"); !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
+		t.Fatalf("Record = %v, want ErrIdentityIndexNoHomeLocator", err)
+	}
+	if _, _, err := index.PrepareClaim(IdentityUser, "u-1", "acme"); !errors.Is(err, ErrIdentityIndexNoHomeLocator) {
+		t.Fatalf("PrepareClaim = %v, want ErrIdentityIndexNoHomeLocator", err)
+	}
+	keys, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("a refused claim wrote %v", keys)
+	}
+	if _, err := index.Record(ctx, IdentityUser, "u-2", tenantid.System); err != nil {
+		t.Fatalf("Record for the system tenant: %v", err)
+	}
+	if _, held, err := index.Lookup(ctx, IdentityUser, "u-2"); err != nil || !held {
+		t.Fatalf("system claim = (%v, %v), want held", held, err)
 	}
 }
 

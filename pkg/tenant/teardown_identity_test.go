@@ -15,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore/kvstoretest"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
@@ -30,6 +31,17 @@ type faultingAtomicStore struct {
 	kvstore.AtomicKVStore
 	fail  bool
 	allow int
+}
+
+// PutAllIfAllUnchanged forwards the guarded batch Record writes the claim and
+// its per-tenant entry with (go-qrdb#1787).
+func (s *faultingAtomicStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, guards, writes)
+}
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (s *faultingAtomicStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return forwardGuardedBatch(ctx, s.AtomicKVStore, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
 }
 
 func (f *faultingAtomicStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
@@ -120,7 +132,7 @@ func identityTeardownModes(t *testing.T) map[string]func(t *testing.T) identityT
 func newFaultableIdentityIndex(t *testing.T) (IdentityIndex, *faultingAtomicStore) {
 	t.Helper()
 	backing, err := kvstore.NewNamespacedKVStore(
-		kvstore.NewMemoryKVStore(), IdentityNamespace(tenantid.System))
+		kvstoretest.NewGuardedMemoryStore(), IdentityNamespace(tenantid.System))
 	if err != nil {
 		t.Fatalf("NewNamespacedKVStore: %v", err)
 	}

@@ -85,6 +85,45 @@ func (m *memKVStore) PutIfAllAbsent(_ context.Context, key string, value []byte,
 	return true, nil
 }
 
+// HasGuardedBatch reports the guarded batch below as atomic, so a wrapper
+// over this store (a namespace, a barrier) reports it too.
+func (m *memKVStore) HasGuardedBatch() bool { return true }
+
+// PutAllIfUnchanged is PutAllIfAllUnchanged with one guard.
+func (m *memKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return m.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+// PutAllIfAllUnchanged applies every write only while every guard holds: a
+// nil guard Value means the key is absent, a non-nil one that it holds
+// exactly that value. The identity index REFUSES a store without it
+// (ErrIdentityStoreNotAtomic): a claim and its per-tenant entry are one
+// batch (go-qrdb#1787), so the fake carries it for the same reason it carries
+// PutIfAbsent.
+func (m *memKVStore) PutAllIfAllUnchanged(_ context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	if m.err != nil {
+		return false, m.err
+	}
+	for _, g := range guards {
+		current, ok := m.data[g.Key]
+		if g.Value == nil {
+			if ok {
+				return false, nil
+			}
+			continue
+		}
+		if !ok || !bytes.Equal(current, g.Value) {
+			return false, nil
+		}
+	}
+	for _, w := range writes {
+		cp := make([]byte, len(w.Value))
+		copy(cp, w.Value)
+		m.data[w.Key] = cp
+	}
+	return true, nil
+}
+
 // CompareAndDelete mirrors PutIfAbsent's guard on the release side:
 // it removes the key only when the stored value still equals expected.
 func (m *memKVStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
