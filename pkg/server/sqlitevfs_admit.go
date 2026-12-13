@@ -211,6 +211,19 @@ func metaDatabase(key []byte) (string, bool) {
 	return db, true
 }
 
+
+// opMetaDatabase returns the database whose meta record a single-key put or
+// delete names. A ranged delete names no record: the ones reaching the SQLite
+// keyspace are refused (refuseUncountedSQLiteWrites) or exclude it
+// (Op.ExcludeSQLite), leaving every database's keys in place even when the
+// range starts at a live meta key, so none drops a database.
+func opMetaDatabase(op service.Op) (string, bool) {
+	if op.Type == service.OpDelete && (len(op.RangeEnd) != 0 || op.OpenEnd) {
+		return "", false
+	}
+	return metaDatabase(op.Key)
+}
+
 // admit admits every meta put of opSets and returns, for each database whose
 // meta record any op of opSets names, whether it was live before.
 func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (map[string]bool, []service.Compare, error) {
@@ -228,7 +241,7 @@ func (g *sqliteAdmitGate) admit(ctx context.Context, opSets ...[]service.Op) (ma
 			if op.Type != service.OpPut && op.Type != service.OpDelete {
 				continue
 			}
-			db, ok := metaDatabase(op.Key)
+			db, ok := opMetaDatabase(op)
 			if !ok {
 				continue
 			}
@@ -340,7 +353,7 @@ func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, rese
 	live = g.liveBefore(ctx, live, applied, rev)
 	var created, dropped int64
 	for _, op := range applied {
-		db, ok := metaDatabase(op.Key)
+		db, ok := opMetaDatabase(op)
 		if !ok {
 			continue
 		}
@@ -350,8 +363,9 @@ func (g *sqliteAdmitGate) record(ctx context.Context, live map[string]bool, rese
 			created++
 		case op.Type == service.OpDelete && live[db]:
 			// run refused every ranged delete reaching the SQLite
-			// keyspace (refuseUncountedSQLiteWrites), so a delete naming
-			// a meta key here removes that one record alone.
+			// keyspace (refuseUncountedSQLiteWrites) and opMetaDatabase
+			// skips the SQLite-excluding ones, so a delete naming a meta
+			// key here removes that one record alone.
 			live[db] = false
 			dropped++
 		}
@@ -390,7 +404,7 @@ func (g *sqliteAdmitGate) liveBefore(ctx context.Context, live map[string]bool, 
 	}
 	read := make(map[string]struct{})
 	for _, op := range applied {
-		db, ok := metaDatabase(op.Key)
+		db, ok := opMetaDatabase(op)
 		if !ok {
 			continue
 		}
