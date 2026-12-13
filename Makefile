@@ -1186,8 +1186,8 @@ integration-test:
 	status=0; \
 	QRDB_IT_IMAGE='$(IT_IMAGE)' QRDB_IT_GOMAXPROCS='$(IT_GOMAXPROCS)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		run --rm integration $(IT_CMD) || status=$$?; \
-	QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
-		down --volumes >/dev/null 2>&1 || true; \
+	$(int-teardown-run) -q env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
+		down --volumes || true; \
 	exit $$status
 
 # integration-test-docker runs the standalone and cluster stages one after another so they never share CPU.
@@ -1199,7 +1199,7 @@ integration-test-docker: integration-test-standalone integration-test-cluster
 .PHONY: integration-test-standalone
 integration-test-standalone: integration-image
 	@echo "==> Running STANDALONE integration tests (multi-protocol CLI vs single-node servers)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-teardown-run) docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cd test/integration/api && \
 		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
@@ -1219,10 +1219,21 @@ _integration-server-logs:
 	done
 
 # integration-down removes the run's stack and its per-run images.
+#
+# INT_TEARDOWN_TIMEOUT (#2149) bounds every integration teardown and pre-clean
+# docker call, in seconds: a docker daemon that stops answering held a CI job
+# until its job limit. int-teardown-run prefixes such a command: it runs it
+# under `timeout -k 5 $(INT_TEARDOWN_TIMEOUT)`, prints `teardown: <command>
+# timed out after <n>s` when the timeout fired (exit 124, or 137 after the
+# KILL), and returns the command's status, which every caller still ignores,
+# so a teardown never fails its target. A first argument -q discards the
+# command's own output, never that line.
+INT_TEARDOWN_TIMEOUT ?= 300
+int-teardown-run = int_td() { td_q=; if [ "$$1" = -q ]; then td_q=1; shift; fi; if [ -n "$$td_q" ]; then timeout -k 5 $(INT_TEARDOWN_TIMEOUT) "$$@" >/dev/null 2>&1; else timeout -k 5 $(INT_TEARDOWN_TIMEOUT) "$$@"; fi; td_rc=$$?; if [ $$td_rc -eq 124 ] || [ $$td_rc -eq 137 ]; then echo "teardown: $$* timed out after $(INT_TEARDOWN_TIMEOUT)s"; fi; return $$td_rc; }; int_td
 .PHONY: integration-down
 integration-down:
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v --remove-orphans || true
-	@docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) >/dev/null 2>&1 || true
+	@cd test/integration/api && $(int-teardown-run) docker compose -p $(INT_PROJECT) down -v --remove-orphans || true
+	@$(int-teardown-run) -q docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) || true
 
 # integration-down-<feature> is integration-down for the names integration-test-<feature> derives.
 .PHONY: integration-down-%
@@ -1240,7 +1251,7 @@ INTEGRATION_GO_TIMEOUT ?= 100m
 .PHONY: integration-test-cluster
 integration-test-cluster: integration-image
 	@echo "==> Running CLUSTER integration tests (self-spawned single-node + 3-node clusters)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-teardown-run) docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@cpus=$$(./scripts/cluster-cpus.sh '$(CLUSTER_CPUS)') || exit 1; \
 		cd test/integration/api && \
 		$(int-build-bins) && \
@@ -1275,7 +1286,7 @@ HAS_GPU := $(shell command -v nvidia-smi >/dev/null 2>&1 && echo 1 || echo 0)
 # Builds the gpu stage, so it needs the same credential prelude as every image build.
 integration-test-gpu: integration-image
 	@echo "==> Running GPU integration tests (qrdbd + all protocols + NVIDIA GPU, build/docker/devcontainer/Dockerfile stage gpu)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-teardown-run) docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2686,13 +2697,13 @@ docker-build-it:
 # that project, not $(IT_PROJECT), on the runner.
 .PHONY: docker-down-it
 docker-down-it:
-	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
+	@out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
 	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
 	@for f in $(IT_FEATURES); do \
 		p='$(IT_PROJECT)'-$$f; \
-		out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
+		out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
 			down --volumes --remove-orphans 2>&1) \
 			|| { echo "docker-down-it: compose down of $$p failed:"; echo "$$out"; } || true; \
 		IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own; \
@@ -2878,7 +2889,7 @@ EMBEDDING_COMPOSE := -f docker-compose.yml -f docker-compose.embedding.yml
 .PHONY: integration-test-embedding
 integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in Ollama overlay)
 	@echo "==> Running embedding integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-teardown-run) docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2894,7 +2905,7 @@ integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in
 .PHONY: integration-test-rag-ollama
 integration-test-rag-ollama: integration-image ## Run RAG e2e tests (opt-in Ollama overlay)
 	@echo "==> Running RAG integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-teardown-run) docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
