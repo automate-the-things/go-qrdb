@@ -124,6 +124,10 @@ func (t *Transport) watchSSE(ctx context.Context, key string, isPrefix bool, opt
 	return ch, nil
 }
 
+// maxSSEWatchLine bounds one SSE line of a watch stream: one revision's
+// events, which a transaction of many keys can make megabytes long.
+const maxSSEWatchLine = 256 << 20
+
 // readSSEWatchResponses reads SSE data frames from the HTTP response
 // body in a loop, decodes them as JSON watchWireResponse, and sends
 // the converted transport.WatchResponse to the channel. The loop
@@ -134,6 +138,9 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 	defer func() { _ = resp.Body.Close() }()
 
 	scanner := bufio.NewScanner(resp.Body)
+	// One SSE line is one server response: every event of one revision, a
+	// transaction's included, so a line may be far past bufio's 64 KiB.
+	scanner.Buffer(make([]byte, 0, 64*1024), maxSSEWatchLine)
 
 	for {
 		select {
@@ -143,6 +150,11 @@ func readSSEWatchResponses(ctx context.Context, resp *http.Response, ch chan<- t
 		}
 
 		if !scanner.Scan() {
+			if err := scanner.Err(); err != nil && ctx.Err() == nil {
+				// A line past the limit, or a broken read: the watch ends
+				// with the reason, never silently mid-revision.
+				ch <- transport.WatchResponse{Canceled: true, CancelReason: "watch stream read: " + err.Error()}
+			}
 			return
 		}
 
