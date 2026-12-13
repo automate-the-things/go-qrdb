@@ -42,8 +42,11 @@ const entityKeyLenSize = 4
 //	"idx:" + name + ":" + fieldValue + ":" + entityKey + uint32BE(len(entityKey))
 //
 // The trailing 4-byte length suffix allows the parser to read backward and
-// extract the variable-length entity key. Index does not own the PebbleDB
-// instance and will not close it.
+// extract the variable-length entity key. That is generation 0, the layout
+// every index has used since before generations; an index of a generation
+// g >= 1 (WithGeneration) replaces the "idx:" + name + ":" part with
+// "idxg:" + uint32BE(len(name)) + name + uint64BE(g) + ":". Index does not
+// own the PebbleDB instance and will not close it.
 //
 // When valueType is index.IndexValueTypeNumeric, field values are encoded as
 // order-preserving numeric terms (index.EncodeNumericValue) so that byte
@@ -67,6 +70,12 @@ type Index struct {
 	// writes here as well as at its own entry points. It is set once, by
 	// New or NewWithConfig, and never changed.
 	gate Gate
+	// generation selects the key range the index lives in
+	// (buildIndexPrefix): 0, the original "idx:" layout every index written
+	// before generations existed uses, or a generation g >= 1 under
+	// indexkey.GenerationPrefix, which a rebuild fills before it is
+	// published. It is set once, by New or NewWithConfig, and never changed.
+	generation uint64
 }
 
 // Pass is one call a Gate admitted. Readable is re-run while the call
@@ -100,7 +109,8 @@ type Gate interface {
 // and NewWithConfig, which copy it into the Index they return: an Option
 // never reaches a live Index.
 type options struct {
-	gate Gate
+	gate       Gate
+	generation uint64
 }
 
 // Option configures an Index at construction.
@@ -110,6 +120,60 @@ type Option func(*options)
 // and before any database access (see Gate).
 func WithGate(g Gate) Option {
 	return func(o *options) { o.gate = g }
+}
+
+// WithGeneration places the index's keys in generation gen
+// (GenerationRange). Without it the index is generation 0, the original
+// layout.
+func WithGeneration(gen uint64) Option {
+	return func(o *options) { o.generation = gen }
+}
+
+// GenerationRange returns the half-open key range [start, end) holding
+// every key of generation gen of the index named name: the original
+// "idx:" + name + ":" range for generation 0, the generation's own range
+// under "idxg:" otherwise. A range never holds another generation's keys or
+// another index's keys of a generation >= 1.
+func GenerationRange(name string, gen uint64) (start, end []byte) {
+	if gen == 0 {
+		start = []byte(indexkey.Prefix + name + indexkey.Separator)
+	} else {
+		start = indexkey.GenerationIndexPrefix(name, gen)
+	}
+	return start, indexkey.Successor(start)
+}
+
+// GenerationsRange returns the half-open key range [start, end) holding the
+// keys of every generation >= 1 of the index named name, and of no other
+// index.
+func GenerationsRange(name string) (start, end []byte) {
+	start = indexkey.GenerationNamePrefix(name)
+	return start, indexkey.Successor(start)
+}
+
+// LatestGeneration returns the highest generation >= 1 of the index named
+// name that r holds a key of, or 0 when it holds none.
+func LatestGeneration(r pebble.Reader, name string) (uint64, error) {
+	start, end := GenerationsRange(name)
+	iter, err := r.NewIter(&pebble.IterOptions{LowerBound: start, UpperBound: end})
+	if err != nil {
+		return 0, err
+	}
+	var gen uint64
+	if iter.Last() {
+		gen, _ = indexkey.ParseGeneration(name, iter.Key())
+	}
+	if err := iter.Error(); err != nil {
+		_ = iter.Close()
+		return 0, err
+	}
+	return gen, iter.Close()
+}
+
+// Generation returns the generation the index's keys live in
+// (WithGeneration).
+func (p *Index) Generation() uint64 {
+	return p.generation
 }
 
 // gateStride is how many keys a traversal reads between two re-checks of
@@ -246,6 +310,7 @@ func NewWithConfig(db *pebble.DB, name string, config index.IndexConfig, opts ..
 		valueType:       config.ValueType,
 		caseInsensitive: !config.CaseSensitive && config.ValueType != index.IndexValueTypeNumeric,
 		gate:            o.gate,
+		generation:      o.generation,
 	}, nil
 }
 
@@ -776,9 +841,15 @@ func (p *Index) buildScanBound(fieldValue []byte) []byte {
 	return bound
 }
 
-// buildIndexPrefix constructs the prefix for the entire index:
-// "idx:" + name + ":".
+// buildIndexPrefix constructs the prefix for the entire index: for
+// generation 0, "idx:" + name + ":"; for a generation g >= 1,
+// indexkey.GenerationIndexPrefix(name, g). Every read, write, clear, GetAll
+// and Scan builds its keys from it, so each resolves to the index's own
+// generation.
 func (p *Index) buildIndexPrefix() []byte {
+	if p.generation != 0 {
+		return indexkey.GenerationIndexPrefix(p.name, p.generation)
+	}
 	prefix := make([]byte, len(indexkey.Prefix)+len(p.name)+len(indexkey.Separator))
 	n := copy(prefix, indexkey.Prefix)
 	n += copy(prefix[n:], p.name)
