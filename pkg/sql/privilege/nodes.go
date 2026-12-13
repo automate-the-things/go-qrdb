@@ -165,6 +165,9 @@ func (n *mutationNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, err
 	if err != nil {
 		return nil, err
 	}
+	if err := n.authorizeTarget(ctx, database); err != nil {
+		return nil, err
+	}
 	apply := mutationAppliers[n.kind]
 	for _, grantee := range n.spec.grantees {
 		if err := apply(ctx, svc, database, grantee, n.spec.grants); err != nil {
@@ -172,6 +175,29 @@ func (n *mutationNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, err
 		}
 	}
 	return sqle.RowsToRowIter(sqle.NewRow(types.NewOkResult(0))), nil
+}
+
+// authorizeTarget requires GRANT OPTION at the database tier of the database
+// the statement mutates. HandleAuth checks the session's current database,
+// because the parser attaches no target to GRANT and REVOKE; a statement
+// qualified with another database (GRANT ... ON other.* while USE shop) would
+// otherwise be authorized against one catalog and applied to another. The
+// resolved target is checked here, after the plan names it, so the catalog
+// changed is always the catalog authorized. An exempt session (the system
+// tenant, or no identity) is not checked, as everywhere else.
+func (n *mutationNode) authorizeTarget(ctx *sqle.Context, database string) error {
+	p := principalOf(ctx.Session)
+	if p.exempt {
+		return nil
+	}
+	snap, err := (&handler{registry: n.registry}).resolve(ctx, p, database)
+	if err != nil {
+		return err
+	}
+	if snap.permitsDatabase(service.PrivilegeGrantOption) {
+		return nil
+	}
+	return errDatabaseAccessDenied(p.grantee, database)
 }
 
 // ---------------------------------------------------------------------------

@@ -199,22 +199,21 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         ]);
     });
 
-    it('revoke sends ALL alone, then GRANT OPTION alone', async () => {
-        // The parser refuses "REVOKE ALL PRIVILEGES ON ..." and any list beside ALL.
+    it('revoke sends ALL with GRANT OPTION as one REVOKE of every data privilege', async () => {
+        // The parser refuses "REVOKE ALL PRIVILEGES ON ..." and any list beside
+        // ALL; two statements would leave GRANT OPTION held if the second failed.
         const sent: Sent[] = [];
         const sql = await make(sent);
         await sql.revoke('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES'], withGrantOption: true });
         await sql.revoke('shop', { grantee: 'alice', privileges: ['ALL PRIVILEGES'], table: 'orders' });
         await sql.revokeGrant('shop', 'GRANT ALL PRIVILEGES ON `shop`.* TO `carol`@`%` WITH GRANT OPTION');
         expect(sent.map((s) => s.query)).toEqual([
-            "REVOKE ALL ON `shop`.* FROM 'alice'@'%'",
-            "REVOKE GRANT OPTION ON `shop`.* FROM 'alice'@'%'",
+            "REVOKE ALTER, CREATE, DELETE, DROP, INDEX, INSERT, REFERENCES, SELECT, UPDATE, GRANT OPTION ON `shop`.* FROM 'alice'@'%'",
             "REVOKE ALL ON `shop`.`orders` FROM 'alice'@'%'",
-            'REVOKE ALL ON `shop`.* FROM `carol`@`%`',
-            'REVOKE GRANT OPTION ON `shop`.* FROM `carol`@`%`',
+            'REVOKE ALTER, CREATE, DELETE, DROP, INDEX, INSERT, REFERENCES, SELECT, UPDATE, GRANT OPTION ON `shop`.* FROM `carol`@`%`',
         ]);
         expect(revokeStatementForGrant('GRANT ALL PRIVILEGES ON `shop`.* TO `carol`@`%` WITH GRANT OPTION')).toBe(
-            'REVOKE ALL ON `shop`.* FROM `carol`@`%`; REVOKE GRANT OPTION ON `shop`.* FROM `carol`@`%`',
+            'REVOKE ALTER, CREATE, DELETE, DROP, INDEX, INSERT, REFERENCES, SELECT, UPDATE, GRANT OPTION ON `shop`.* FROM `carol`@`%`',
         );
     });
 
@@ -270,6 +269,28 @@ describe.each(clients)('%s sql schema and privileges', (_name, make) => {
         await expect(sql.revoke('shop', {
             grantee: 'alice', privileges: ['USAGE', 'ALL PRIVILEGES'], table: 'orders',
         })).rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
+    it('grant and revoke refuse an empty or wildcard table instead of widening to the database', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await expect(sql.grant('shop', { grantee: 'alice', privileges: ['SELECT'], table: '' }))
+            .rejects.toThrow('omit it for the whole database');
+        await expect(sql.revoke('shop', { grantee: 'alice', privileges: ['SELECT'], table: ' ' }))
+            .rejects.toThrow(SQLGrantRequestError);
+        await expect(sql.grant('shop', { grantee: 'alice', privileges: ['SELECT'], table: '*' }))
+            .rejects.toThrow(SQLGrantRequestError);
+        expect(sent).toEqual([]);
+    });
+
+    it('revokeGrant refuses a line that targets another database', async () => {
+        const sent: Sent[] = [];
+        const sql = await make(sent);
+        await expect(sql.revokeGrant('shop', 'GRANT SELECT ON `billing`.* TO `bob`@`%`'))
+            .rejects.toThrow('names another database');
+        await expect(sql.revokeGrant('shop', 'GRANT SELECT ON `shopping`.`orders` TO `bob`@`%`'))
+            .rejects.toThrow(SQLGrantRequestError);
         expect(sent).toEqual([]);
     });
 
