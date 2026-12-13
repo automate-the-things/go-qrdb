@@ -1,0 +1,3 @@
+Fixed:
+
+- **A gated feature is enabled only after every member has committed it (#2123).** Once a feature's decision reads `activated`, each system-shard member writes `committed` to its activation ledger and then acknowledges under `__sys:cluster/features/committed/<feature>/<replica>`; the activation key every gate enables the feature from is written only once every committed member, witnesses included, has acknowledged. A member that was down while the decision committed holds the feature only `prepared`: until it acknowledges no member enables the feature, and its restart on a release without the feature is refused at startup from the `activated` decision (`featuregate.CheckActivated`, `UnsupportedFeatureError`), so it never replays an entry that needs the feature.

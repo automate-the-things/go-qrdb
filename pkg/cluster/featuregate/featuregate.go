@@ -372,6 +372,9 @@ const (
 
 	// ActivationPrefix is where activated features are recorded, one
 	// permanent key per feature: "__sys:cluster/features/activated/{feature}".
+	// It is written once the feature's committed-acknowledgement round is
+	// complete (CommittedPrefix): every gate enables a feature from this
+	// key, never from its decision alone.
 	ActivationPrefix = "__sys:cluster/features/activated/"
 	// RecordedPrefix is where each member announces that its activation
 	// ledger holds a feature as prepared, before the cluster may decide
@@ -382,6 +385,20 @@ const (
 	// an older binary: rollback from N+1 to N stays possible until the
 	// decision commits (rolling-upgrades clause (4)).
 	RecordedPrefix = "__sys:cluster/features/recorded/"
+	// CommittedPrefix is where each member acknowledges that its
+	// activation ledger holds a decided feature as committed:
+	// "__sys:cluster/features/committed/{feature}/{replicaID}". A gate
+	// that reads an activated decision writes the committed entry to its
+	// ledger (synced) first and the key second, and enables the feature
+	// -- by the key under ActivationPrefix -- only once every committed
+	// system-shard member's key exists, witnesses included. A member that
+	// was down while the decision committed holds the feature prepared
+	// only; until it restarts on a binary with the feature and
+	// acknowledges, no member enables it, so no entry that needs the
+	// feature reaches a log that member may replay, and its restart on a
+	// binary without the feature is refused from the decision
+	// (CheckActivated).
+	CommittedPrefix = "__sys:cluster/features/committed/"
 	// DecisionPrefix holds the cluster's one decision record per gated
 	// feature: "__sys:cluster/features/decision/{feature}", a
 	// decisionRecord whose State is DecisionActivated or
@@ -393,8 +410,12 @@ const (
 	// next Epoch, once every member that withdrew has left the committed
 	// system-shard membership. An activated record is never rewritten. An
 	// activated decision is the commit point of the feature's activation:
-	// the gate writes the key under ActivationPrefix, and moves its ledger
-	// entry to committed, only after it reads it. A withdrawn decision
+	// a gate moves its ledger entry to committed, and acknowledges so
+	// under CommittedPrefix, only after it reads it, and the key under
+	// ActivationPrefix is written only once every committed system-shard
+	// member has acknowledged. A binary that lacks a feature whose
+	// decision reads activated is refused at startup (CheckActivated)
+	// whether or not that round has completed. A withdrawn decision
 	// makes every member drop its prepared ledger entry and its
 	// RecordedPrefix key; an open one lets the activation run again.
 	DecisionPrefix = "__sys:cluster/features/decision/"
@@ -690,7 +711,12 @@ func New(cfg Config) (*Gate, error) {
 }
 
 // Enabled reports whether feature may be used in shardID's group: one atomic
-// load of the cluster-wide activation flag, nothing else.
+// load of the cluster-wide activation flag, nothing else. The flag is set
+// only from the key under ActivationPrefix, which is written once every
+// committed system-shard member has acknowledged the activated decision
+// (CommittedPrefix): an activated decision alone leaves Enabled false, so a
+// member that was down while the decision committed, and could restart on
+// a binary without the feature, never replays an entry that needs it.
 //
 // It used to also answer true, ahead of cluster-wide activation, for a group
 // whose CURRENT members all happened to advertise the feature (decide,
@@ -1949,9 +1975,24 @@ func (g *Gate) signalChange() {
 // The recorded activated_by is kept for audit, not re-verified: whether it
 // was a member when it wrote the record is not knowable from state that
 // survives the membership change.
+//
+// It also refuses a feature this binary lacks whose decision record reads
+// activated (DecisionPrefix) while no activation key exists yet: the
+// committed-acknowledgement round (CommittedPrefix) waits for this member,
+// and an older binary must not join it. A supported feature with such a
+// decision is committed and acknowledged by the gate's activation pass and
+// enabled once the round completes.
 func (g *Gate) CheckActivated(ctx context.Context, kv ActivationKV) error {
 	features, err := ActivatedFeatures(ctx, kv)
 	if err != nil {
+		return err
+	}
+	if err := decidedUnsupported(ctx, kv); err != nil {
+		var refusal *UnsupportedFeatureError
+		if errors.As(err, &refusal) {
+			g.refusal.Store(refusal)
+			g.signalChange()
+		}
 		return err
 	}
 	if err := g.adopt(features); err != nil {
@@ -2108,6 +2149,12 @@ func recordedKey(f feature.Feature, id uint64) string {
 	return RecordedPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
 }
 
+// committedKey is member id's acknowledgement that its ledger holds f as
+// committed.
+func committedKey(f feature.Feature, id uint64) string {
+	return CommittedPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
+}
+
 // toldKey is the key RecordTold writes for the joiner with replica id.
 func toldKey(f feature.Feature, id uint64) string {
 	return ToldPrefix + string(f) + "/" + strconv.FormatUint(id, 10)
@@ -2225,7 +2272,11 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 // CheckActivated refuses with *UnsupportedFeatureError when the cluster
 // has activated a feature this binary does not implement. It is the check
 // a node that runs no Gate -- one whose groups cannot hold another binary --
-// still makes at startup.
+// still makes at startup. A feature whose decision record reads activated
+// counts as activated here even before its committed-acknowledgement round
+// completes (CommittedPrefix): the round waits for every member, so a
+// member restarting on a binary without the feature is refused before it
+// could rejoin.
 func CheckActivated(ctx context.Context, kv ActivationKV) error {
 	features, err := ActivatedFeatures(ctx, kv)
 	if err != nil {
@@ -2233,6 +2284,32 @@ func CheckActivated(ctx context.Context, kv ActivationKV) error {
 	}
 	for _, f := range features {
 		if !slices.Contains(supported, f) {
+			return &UnsupportedFeatureError{Feature: f}
+		}
+	}
+	return decidedUnsupported(ctx, kv)
+}
+
+// decidedUnsupported returns *UnsupportedFeatureError for the first
+// feature, in key order, that this binary does not implement and whose
+// decision record reads activated, a *StoreError or
+// *DecisionUnreadableError when such a record cannot be read, and nil
+// otherwise. A withdrawn or open decision refuses nothing.
+func decidedUnsupported(ctx context.Context, kv ActivationKV) error {
+	keys, err := kv.ListAll(ctx, DecisionPrefix)
+	if err != nil {
+		return &StoreError{Op: "list decisions", Err: err}
+	}
+	for _, key := range keys {
+		f := feature.Feature(strings.TrimPrefix(key, DecisionPrefix))
+		if f == "" || slices.Contains(supported, f) {
+			continue
+		}
+		rec, _, err := readDecisionValue(ctx, kv, f)
+		if err != nil {
+			return err
+		}
+		if rec.State == DecisionActivated {
 			return &UnsupportedFeatureError{Feature: f}
 		}
 	}
@@ -2881,8 +2958,10 @@ func sameView(a, b map[viewKey]cluster.Member) bool {
 // every system-shard member -- witnesses included -- now supports. The
 // decision record (DecisionPrefix) is the commit point and an activated one
 // is permanent; withdrawn decisions are settled first (settleWithdrawals),
-// and a withdrawn feature stays off and unprepared. A failure is retried on
-// the next refresh.
+// and a withdrawn feature stays off and unprepared. While an activated
+// decision's committed-acknowledgement round is incomplete the feature is
+// not enabled, so each pass runs commit again until every member has
+// acknowledged. A failure is retried on the next refresh.
 func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 	g.settleWithdrawals(ctx, kv)
 	for _, f := range supported {
@@ -2954,15 +3033,31 @@ func (g *Gate) prepareAndDecide(ctx context.Context, kv ActivationKV, f feature.
 }
 
 // commit moves f to committed on this node once its decision reads
-// activated: the ledger first (synced), then the activation key every
-// gate adopts from (written by create-if-absent, so a node that commits
-// after a decider crashed between its decision and its activation key
-// writes it), then the feature is enabled here.
+// activated, and enables it once every member has: the ledger first
+// (synced), then this member's acknowledgement under CommittedPrefix,
+// then -- only once every committed system-shard member, replica or
+// witness, has acknowledged (allCommitted) -- the activation key every
+// gate adopts from, then the feature is enabled here. The activation key
+// is written by create-if-absent, so whichever member completes the round
+// writes it, as does a node that commits after another crashed between
+// its acknowledgement and its activation key. Until the round completes
+// Enabled and Activated stay false, no entry that needs f is proposed,
+// and activate runs commit again on each refresh.
 func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord, won bool) {
 	if err := g.recordLedger(f); err != nil {
 		g.logger.Error("feature gate: decided feature not committed in the ledger; "+
 			"this node does not enable it until it commits it",
 			"feature", string(f), "error", err)
+		return
+	}
+	if _, err := kv.PutIfAbsent(ctx, committedKey(f, g.self.ReplicaID), nil); err != nil {
+		g.logger.Warn("feature gate: committed feature not acknowledged; retrying on refresh",
+			"feature", string(f), "error", err)
+		return
+	}
+	if !g.allCommitted(ctx, kv, f) {
+		g.logger.Debug("feature gate: activation waits for every member to commit",
+			"feature", string(f))
 		return
 	}
 	value, err := json.Marshal(activationRecord{Feature: f, ReplicaID: rec.ReplicaID})
@@ -3009,6 +3104,33 @@ func (g *Gate) allRecorded(ctx context.Context, kv ActivationKV, f feature.Featu
 		}
 	}
 	return g.candidatesTold(ctx, kv, f, members, keys)
+}
+
+// allCommitted reports whether every committed system-shard member,
+// replica or witness, has acknowledged under CommittedPrefix that its
+// ledger holds f as committed. A membership or store read that fails
+// reports false: the feature stays disabled until a later pass.
+func (g *Gate) allCommitted(ctx context.Context, kv ActivationKV, f feature.Feature) bool {
+	system, err := g.members.GroupMembership(g.systemShard)
+	if err != nil {
+		return false
+	}
+	members := committedMembers(system)
+	if len(members) == 0 {
+		return false
+	}
+	keys, err := kv.ListAll(ctx, CommittedPrefix+string(f)+"/")
+	if err != nil {
+		g.logger.Debug("feature gate: commit acknowledgements unreadable; retrying on refresh",
+			"feature", string(f), "error", err)
+		return false
+	}
+	for _, m := range members {
+		if !slices.Contains(keys, committedKey(f, m.id)) {
+			return false
+		}
+	}
+	return true
 }
 
 // candidatesTold reports whether every enrolled candidate -- a node with a

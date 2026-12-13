@@ -115,7 +115,10 @@ func TestRealStore_CommittedActivationRefusesN(t *testing.T) {
 			dirs[i] = t.TempDir()
 			gates[i] = featuregate.StartThreeNodeTestGate(t, uint64(i+1), dirs[i], kvs[i])
 		}
-		for i, g := range gates { // the refresh of the members that started first
+		for i, g := range gates { // every member acknowledges the decision
+			g.ActivateOnce(context.Background(), kvs[i])
+		}
+		for i, g := range gates { // the refresh after the round completed
 			g.ActivateOnce(context.Background(), kvs[i])
 			if !g.Activated(f) {
 				t.Fatalf("member %d did not enable %s", i+1, f)
@@ -188,11 +191,69 @@ func TestRealStore_RestartedMemberCommitsFromTheDecision(t *testing.T) {
 			t.Fatalf("decide: won=%v err=%v", won, err)
 		}
 		g := featuregate.StartThreeNodeTestGate(t, 1, dir, kvs[0])
+		if g.Activated(f) {
+			t.Fatalf("restarted member enabled %s before every member committed", f)
+		}
+		if p, c := ledgerHolds(t, dir, f); p || !c {
+			t.Fatalf("prepared=%v committed=%v, want committed", p, c)
+		}
+		for i := 1; i < 3; i++ { // the other members acknowledge the decision
+			featuregate.StartThreeNodeTestGate(t, uint64(i+1), t.TempDir(), kvs[i])
+		}
+		g.ActivateOnce(context.Background(), kvs[0])
 		if !g.Activated(f) {
 			t.Fatalf("restarted member did not enable %s", f)
 		}
 		if p, c := ledgerHolds(t, dir, f); p || !c {
 			t.Fatalf("prepared=%v committed=%v, want committed", p, c)
+		}
+	})
+}
+
+// #2123: a member down while the activation commits holds the feature
+// prepared only. No member enables the feature until every committed
+// member has acknowledged committed, so the down member's restart on N is
+// refused from the decision before any entry that needs the feature exists.
+func TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable(t *testing.T) {
+	forEachRealStore(t, func(t *testing.T, kvs [3]featuregate.ActivationKV) {
+		ctx := context.Background()
+		f := featuregate.GuardedWrites
+		gates := make([]*featuregate.Gate, 2)
+		for i := range gates {
+			gates[i] = featuregate.StartThreeNodeTestGate(t, uint64(i+1), t.TempDir(), kvs[i])
+		}
+		dir3 := t.TempDir() // member 3 prepared, then went down
+		if err := featuregate.RecordPrepared(dir3, f); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := kvs[2].PutIfAbsent(ctx, featuregate.RecordedKey(f, 3), nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := gates[0].DecideActivated(ctx, kvs[0], f); err != nil {
+			t.Fatalf("decide: %v", err)
+		}
+		for i, g := range gates {
+			g.ActivateOnce(ctx, kvs[i])
+		}
+		for i, g := range gates {
+			if g.Activated(f) {
+				t.Fatalf("member %d enabled %s before member 3 committed", i+1, f)
+			}
+		}
+		keys, err := kvs[0].ListAll(ctx, featuregate.ActivationPrefix)
+		if err != nil || len(keys) != 0 {
+			t.Fatalf("activation keys = %v (%v), want none", keys, err)
+		}
+		featuregate.AsBinaryWithout(t, f)
+		// cmd/qrdbd checks the ledger before any shard opens, then the
+		// cluster's activations.
+		if err := featuregate.CheckLedger(dir3); err != nil {
+			t.Fatalf("member 3: CheckLedger refused a prepared ledger: %v", err)
+		}
+		var unsupported *featuregate.UnsupportedFeatureError
+		err = featuregate.CheckActivated(ctx, kvs[2])
+		if !errors.As(err, &unsupported) || unsupported.Feature != f {
+			t.Fatalf("member 3: CheckActivated = %v, want *UnsupportedFeatureError naming %s", err, f)
 		}
 	})
 }

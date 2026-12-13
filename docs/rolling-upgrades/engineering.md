@@ -180,13 +180,30 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
      `__sys:cluster/features/recorded/` and before any decision. The N
      binary starts normally on a prepared entry.
    - `committed` (the ledger's `activated` list): written only after the
-     member reads an `activated` decision, and before it enables the
-     feature. The N binary refuses to start on a committed entry, naming
-     the feature.
+     member reads an `activated` decision, and before it acknowledges it.
+     The N binary refuses to start on a committed entry, naming the
+     feature.
+
+   No member enables a decided feature until every member has committed
+   it: each member, after its ledger holds the feature `committed`,
+   writes its acknowledgement at
+   `__sys:cluster/features/committed/<feature>/<replica>`, and the
+   activation key at `__sys:cluster/features/activated/<feature>`, which
+   every gate enables the feature from, is written only once every
+   committed system-shard member, replicas and witnesses, has
+   acknowledged. Until that round completes no member proposes an entry
+   that needs the feature.
 
    An activation that loses or aborts before the decision leaves members
    at `prepared`, so rollback stays open. A member down while the cluster
-   decided commits from the record when it restarts. The decision record
+   decided holds the feature `prepared` only, and the round waits for it:
+   restarted on a binary with the feature it commits from the record and
+   acknowledges, completing the round; restarted on N it is refused at
+   startup (`featuregate.CheckActivated` reads the `activated` decision,
+   not only the activation key), so it never replays an entry that needs
+   the feature. Tested by
+   `TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable`, standalone
+   and Raft. The decision record
    can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`),
    a Go API of the gate with no command or wire API over it (owner item
    476). With no decision, `Withdraw` creates a withdrawn record naming

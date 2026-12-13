@@ -160,8 +160,23 @@ func TestCommit_EnablesOnlyAfterLedgerAndActivationRecord(t *testing.T) {
 		g.commit(ctx, kv, f, rec, true)
 		assert.False(t, g.Activated(f))
 	})
+	t.Run("an unacknowledged round leaves the feature off", func(t *testing.T) {
+		kv := newMemKV()
+		markCommitted(t, kv, f, 2) // member 3 has not read the decision
+		g := decisionGate(t)
+		g.commit(ctx, kv, f, rec, true)
+		assert.True(t, kv.has(committedKey(f, 1)))
+		assert.False(t, g.Activated(f))
+		assert.False(t, kv.has(ActivationPrefix+string(f)))
+		markCommitted(t, kv, f, 3)
+		g.commit(ctx, kv, f, rec, true)
+		assert.True(t, g.Activated(f))
+		assert.True(t, kv.has(ActivationPrefix+string(f)))
+	})
 	t.Run("a second commit is a no-op", func(t *testing.T) {
 		kv := newMemKV()
+		markCommitted(t, kv, f, 2) // the peers' gates read the decision
+		markCommitted(t, kv, f, 3)
 		g := decisionGate(t)
 		g.commit(ctx, kv, f, rec, false)
 		require.True(t, g.Activated(f))

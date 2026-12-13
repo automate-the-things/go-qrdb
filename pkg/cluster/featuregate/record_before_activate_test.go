@@ -86,6 +86,15 @@ func TestActivate_EveryMemberRecordsBeforeTheClusterActivates(t *testing.T) {
 
 	markRecorded(t, kv, f, 3)
 	g.activate(ctx, kv)
+	if kv.has(ActivationPrefix+string(f)) || g.Activated(f) {
+		t.Fatalf("%s activated before nodes 2 and 3 acknowledged the decision", f)
+	}
+	if !kv.has(committedKey(f, 1)) {
+		t.Fatalf("node 1 did not acknowledge the decision of %s", f)
+	}
+	markCommitted(t, kv, f, 2) // the peers' gates read the decision
+	markCommitted(t, kv, f, 3)
+	g.activate(ctx, kv)
 	if !kv.has(ActivationPrefix + string(f)) {
 		t.Fatalf("%s not activated once every member recorded it", f)
 	}
@@ -134,6 +143,9 @@ func TestActivate_WaitsForAnEnrolledCandidateToBeTold(t *testing.T) {
 			}
 
 			tc.mark(t, kv, f)
+			g.activate(ctx, kv)        // decides, and node 1 acknowledges
+			markCommitted(t, kv, f, 2) // the peers' gates read the decision
+			markCommitted(t, kv, f, 3)
 			g.activate(ctx, kv)
 			if !kv.has(ActivationPrefix + string(f)) {
 				t.Fatalf("%s not activated once candidate 5 %s", f, tc.name)
@@ -187,16 +199,29 @@ func markRecorded(t *testing.T, kv *memKV, f feature.Feature, id uint64) {
 	}
 }
 
+// markCommitted writes member id's acknowledgement that its ledger holds f
+// as committed, as its gate does once it reads the activated decision.
+func markCommitted(t *testing.T, kv ActivationKV, f feature.Feature, id uint64) {
+	t.Helper()
+	if _, err := kv.PutIfAbsent(context.Background(), committedKey(f, id), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // peersRecordedKV is a store in which nodes 2, 3 and 4 (threeNodes' peers
 // and a test witness) have announced a ledger record of every supported
-// feature, as their own gates would once every member supports it: a test
-// of one gate with advertised peers activates on the peers' records.
+// feature, as their own gates would once every member supports it, and
+// acknowledged it committed, as their gates would once they read the
+// activated decision: a test of one gate with advertised peers activates
+// on the peers' records and completes the committed round on its own
+// acknowledgement.
 func peersRecordedKV(t *testing.T) *memKV {
 	t.Helper()
 	kv := newMemKV()
 	for _, f := range supported {
 		for _, id := range []uint64{2, 3, 4} {
 			markRecorded(t, kv, f, id)
+			markCommitted(t, kv, f, id)
 		}
 	}
 	return kv
