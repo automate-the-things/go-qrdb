@@ -270,8 +270,8 @@ export function revokeStatements(database: string, req: SQLGrantRequest): string
     return splitRevoke(data, option, on, quoteAccount(req.grantee));
 }
 
-/** The data privileges ALL PRIVILEGES stands for. */
-const DATA_PRIVILEGES = SQL_PRIVILEGES.filter((p) => p !== 'ALL PRIVILEGES' && p !== 'GRANT OPTION' && p !== 'USAGE');
+/** The data privileges ALL PRIVILEGES stands for, in alphabetical order. */
+const DATA_PRIVILEGES = SQL_PRIVILEGES.filter((p) => p !== 'ALL PRIVILEGES' && p !== 'GRANT OPTION' && p !== 'USAGE').sort();
 
 /**
  * The REVOKE statement for data privileges plus, when option is set, GRANT
