@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	connectrpc.com/connect/v2 v2.0.2
-	connectrpc.com/vanguard v0.5.0
+	connectrpc.com/vanguard v0.6.0
 	google.golang.org/grpc v1.85.0
 )
 
