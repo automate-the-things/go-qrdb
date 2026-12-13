@@ -292,6 +292,48 @@ func (e *HeadSignatureError) Error() string {
 	return "vlog: signed head: " + e.Reason
 }
 
+// CosignatureError is returned when a checkpoint carries a line from a
+// configured cosigner that is not a valid C2SP Ed25519 cosignature: one
+// that does not decode or does not verify fails the checkpoint, as a log
+// signature that does not verify does (HeadSignatureError). Cosigner.Sign
+// also refuses with it a note that already carries its own line.
+type CosignatureError struct {
+	Cosigner string
+	Reason   string
+}
+
+func (e *CosignatureError) Error() string {
+	return "vlog: cosignature by " + e.Cosigner + ": " + e.Reason
+}
+
+// InvalidCosignerError is returned when NewCosigner is given a cosigner it
+// cannot run: a name a signature line cannot carry, or a key that is not an
+// Ed25519 private key; or a recorded last checkpoint it cannot start from.
+type InvalidCosignerError struct {
+	Reason string
+}
+
+func (e *InvalidCosignerError) Error() string {
+	return "vlog: invalid cosigner: " + e.Reason
+}
+
+// CheckpointNotExtendingError is returned when a Cosigner is asked to sign a
+// checkpoint that is not consistent with the last one it signed: a smaller
+// tree, the same size with another root, or a larger tree whose consistency
+// proof from the last one is missing or does not verify. The cosigner's
+// state does not move.
+type CheckpointNotExtendingError struct {
+	// LastSize is the size of the last checkpoint the cosigner signed, and
+	// Size the size of the one it refused.
+	LastSize uint64
+	Size     uint64
+	Reason   string
+}
+
+func (e *CheckpointNotExtendingError) Error() string {
+	return "vlog: checkpoint of size " + strconv.FormatUint(e.Size, 10) + " does not extend the cosigned checkpoint of size " + strconv.FormatUint(e.LastSize, 10) + ": " + e.Reason
+}
+
 // NotCompiledError reports that head signing was not built into this binary:
 // the software HeadSigner a build without qrdb_vlog stubs out refuses with it.
 // Its Capability method makes it a protocol.CapabilityError, an absent
