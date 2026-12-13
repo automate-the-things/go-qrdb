@@ -313,6 +313,28 @@ func toolBackupImportTenant() mcp.Tool {
 		mcp.WithString("decryption_key_ref",
 			mcp.Description("Overrides the key reference the bundle records (the key has another name on this deployment)."),
 		),
+		mcp.WithBoolean("barrier_auto_unseal",
+			mcp.Description("Opt a dedicated-isolation tenant (barrier/volume/raft) into the system-managed auto-unseal key-management mode (entitlement-gated), as qrdb_tenant_create does. Default false = self-managed."),
+		),
+		mcp.WithString("volume_pool",
+			mcp.Description("The named volume pool a volume or raft tenant is placed on. Empty (default) uses the tenant's default pool."),
+		),
+		mcp.WithString("admin_username",
+			mcp.Required(),
+			mcp.Description("The imported tenant's first admin, given exactly as to qrdb_tenant_create. Nothing about the admin is read from the bundle; an import without one is refused."),
+		),
+		mcp.WithString("admin_csr_pem",
+			mcp.Description("The admin's PEM certificate signing request, signed by the tenant's own CA; the admin keeps its key. Exactly one of this and admin_cert_pem."),
+		),
+		mcp.WithString("admin_cert_pem",
+			mcp.Description("The admin's own PEM certificate, leaf first; it must chain to one of trust_anchors_pem."),
+		),
+		mcp.WithString("admin_chain_pem",
+			mcp.Description("Optional PEM intermediates for admin_cert_pem."),
+		),
+		mcp.WithString("trust_anchors_pem",
+			mcp.Description("A PEM bundle of CA certificates to register as the tenant's trust anchors."),
+		),
 	)
 }
 
@@ -322,6 +344,9 @@ type tenantImportToolResult struct {
 	TenantID  string   `json:"tenant_id"`
 	Isolation string   `json:"isolation"`
 	Databases []string `json:"databases"`
+	// Admin is the imported tenant's first admin, enrolled from the
+	// operator's input.
+	Admin *tenantAdminCredentialJSON `json:"admin,omitempty"`
 }
 
 // handleBackupImportTenant returns a tool handler that imports a tenant.
@@ -343,16 +368,30 @@ func handleBackupImportTenant(svc service.BackupServicer) mcpserver.ToolHandlerF
 			Bundle:           bundle,
 			Isolation:        tenant.IsolationType(mcp.ParseString(req, "isolation", "")),
 			DecryptionKeyRef: mcp.ParseString(req, "decryption_key_ref", ""),
+			FirstAdmin: &service.OnboardTenantRequest{
+				BarrierAutoUnseal: mcp.ParseBoolean(req, "barrier_auto_unseal", false),
+				VolumePool:        mcp.ParseString(req, "volume_pool", ""),
+				AdminUsername:     mcp.ParseString(req, "admin_username", ""),
+				AdminCSRPEM:       []byte(mcp.ParseString(req, "admin_csr_pem", "")),
+				AdminCertPEM:      []byte(mcp.ParseString(req, "admin_cert_pem", "")),
+				AdminChainPEM:     []byte(mcp.ParseString(req, "admin_chain_pem", "")),
+				TrustAnchorsPEM:   []byte(mcp.ParseString(req, "trust_anchors_pem", "")),
+			},
 		})
 		if err != nil {
 			return nil, &ToolError{Tool: "qrdb_backup_import_tenant", Err: err}
 		}
-		return marshalToolResult("qrdb_backup_import_tenant", tenantImportToolResult{
+		out := tenantImportToolResult{
 			BundleID:  result.BundleID,
 			TenantID:  result.TenantID,
 			Isolation: string(result.Isolation),
 			Databases: result.Databases,
-		})
+		}
+		if result.Admin != nil {
+			admin := credentialJSON(*result.Admin)
+			out.Admin = &admin
+		}
+		return marshalToolResult("qrdb_backup_import_tenant", out)
 	}
 }
 

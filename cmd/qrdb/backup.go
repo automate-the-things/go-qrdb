@@ -391,12 +391,21 @@ func newBackupExportTenantCmd() *cobra.Command {
 
 // newBackupImportTenantCmd creates "backup import-tenant": the bundle read
 // from --input is verified against the server's trust set and its tenant is
-// created on the --isolation rung. A refused import leaves nothing behind.
+// created on the --isolation rung with its first admin, given by the same
+// flags "tenant create" takes. A refused import leaves nothing behind.
 func newBackupImportTenantCmd() *cobra.Command {
 	var (
-		inputFile        string
-		isolation        string
-		decryptionKeyRef string
+		inputFile         string
+		isolation         string
+		decryptionKeyRef  string
+		barrierAutoUnseal bool
+		volumePool        string
+		adminUsername     string
+		adminCSRFile      string
+		adminCertFile     string
+		adminChainFile    string
+		trustAnchorsFile  string
+		outDir            string
 	)
 
 	cmd := &cobra.Command{
@@ -416,13 +425,41 @@ func newBackupImportTenantCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := tc.ImportTenant(cmd.Context(), &transport.TenantImportRequest{
-				Bundle:           bundle,
-				Isolation:        rung,
-				DecryptionKeyRef: decryptionKeyRef,
-			})
+			req := &transport.TenantImportRequest{
+				Bundle:            bundle,
+				Isolation:         rung,
+				DecryptionKeyRef:  decryptionKeyRef,
+				BarrierAutoUnseal: barrierAutoUnseal,
+				VolumePool:        volumePool,
+				AdminUsername:     adminUsername,
+			}
+			files := []struct {
+				path string
+				dest *string
+			}{
+				{adminCSRFile, &req.AdminCSRPEM},
+				{adminCertFile, &req.AdminCertPEM},
+				{adminChainFile, &req.AdminChainPEM},
+				{trustAnchorsFile, &req.TrustAnchorsPEM},
+			}
+			for _, f := range files {
+				if f.path == "" {
+					continue
+				}
+				data, err := os.ReadFile(f.path)
+				if err != nil {
+					return &FileReadError{Path: f.path, Err: err}
+				}
+				*f.dest = string(data)
+			}
+			result, err := tc.ImportTenant(cmd.Context(), req)
 			if err != nil {
 				return err
+			}
+			if outDir != "" && result.Admin != nil {
+				if err := writePEMFiles(outDir, map[string][]byte{"admin-cert.pem": []byte(result.Admin.CertPEM)}); err != nil {
+					return err
+				}
 			}
 			return printTenantImportResult(result)
 		},
@@ -433,6 +470,19 @@ func newBackupImportTenantCmd() *cobra.Command {
 	cmd.Flags().StringVar(&isolation, "isolation", "", "Isolation rung the tenant is created on: "+strings.Join(validIsolationRungs, ", "))
 	_ = cmd.MarkFlagRequired("isolation")
 	cmd.Flags().StringVar(&decryptionKeyRef, "decryption-key-file", "", "Name of a key file, inside the server's configured key directory, that overrides the key reference the bundle records; left unset, the recorded reference is used. A bare file name, never a path.")
+	cmd.Flags().BoolVar(&barrierAutoUnseal, "barrier-auto-unseal", false,
+		"For a dedicated-isolation tenant (barrier/volume/raft), use system-managed auto-unseal instead of the secure self-managed default (entitlement-gated)")
+	cmd.Flags().StringVar(&volumePool, "pool", "",
+		"For a volume/raft isolation tenant, place it on this volume pool instead of its default; the tenant must be entitled to the pool")
+	cmd.Flags().StringVar(&adminUsername, "admin-username", "", "The imported tenant's first admin; nothing about the admin is read from the bundle")
+	_ = cmd.MarkFlagRequired("admin-username")
+	cmd.Flags().StringVar(&adminCSRFile, "admin-csr", "", "The first admin's PEM certificate signing request")
+	cmd.Flags().StringVar(&adminCertFile, "admin-cert", "", "The first admin's own PEM certificate (must chain to --trust-anchors)")
+	cmd.Flags().StringVar(&adminChainFile, "admin-chain", "", "Optional PEM intermediates for --admin-cert")
+	cmd.Flags().StringVar(&trustAnchorsFile, "trust-anchors", "", "A PEM bundle of CA certificates to register as the tenant's trust anchors")
+	cmd.Flags().StringVar(&outDir, "out", "", "Also write the admin's certificate to this directory as admin-cert.pem")
+	cmd.MarkFlagsMutuallyExclusive("admin-csr", "admin-cert")
+	cmd.MarkFlagsOneRequired("admin-csr", "admin-cert")
 
 	return cmd
 }
@@ -473,6 +523,9 @@ func printTenantImportResult(result *transport.TenantImportResult) error {
 		_, _ = fmt.Fprintf(outputWriter, "TenantID:   %s\n", result.TenantID)
 		_, _ = fmt.Fprintf(outputWriter, "Isolation:  %s\n", result.Isolation)
 		_, _ = fmt.Fprintf(outputWriter, "Databases:  %s\n", strings.Join(result.Databases, ", "))
+		if result.Admin != nil {
+			printTenantAccount("Admin", "admin", *result.Admin)
+		}
 		return nil
 	}
 }

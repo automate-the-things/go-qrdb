@@ -209,6 +209,7 @@ func (s *qrdbServiceServer) BackupImportTenant(ctx context.Context, req *pb.Back
 		Bundle:           req.GetBundle(),
 		Isolation:        tenant.IsolationType(req.GetIsolation()),
 		DecryptionKeyRef: req.GetDecryptionKeyRef(),
+		FirstAdmin:       importFirstAdmin(req),
 	})
 	if err != nil {
 		return nil, mapServiceError(err)
@@ -218,5 +219,20 @@ func (s *qrdbServiceServer) BackupImportTenant(ctx context.Context, req *pb.Back
 		TenantId:  result.TenantID,
 		Isolation: string(result.Isolation),
 		Databases: result.Databases,
+		Admin:     tenantAdminCredentialToProto(result.Admin),
 	}, nil
+}
+
+// importFirstAdmin carries the tenant import's first-admin input, the same
+// input tenant create takes, into the service request.
+func importFirstAdmin(req *pb.BackupImportTenantRequest) *service.OnboardTenantRequest {
+	return &service.OnboardTenantRequest{
+		BarrierAutoUnseal: req.GetBarrierAutoUnseal(),
+		VolumePool:        req.GetVolumePool(),
+		AdminUsername:     req.GetAdminUsername(),
+		AdminCSRPEM:       []byte(req.GetAdminCsrPem()),
+		AdminCertPEM:      []byte(req.GetAdminCertPem()),
+		AdminChainPEM:     []byte(req.GetAdminChainPem()),
+		TrustAnchorsPEM:   []byte(req.GetTrustAnchorsPem()),
+	}
 }

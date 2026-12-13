@@ -221,9 +221,16 @@ func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiPr
 		TenantID  string   `json:"tenant_id"`
 		Isolation string   `json:"isolation"`
 		Databases []string `json:"databases"`
+		Admin     *struct {
+			Username string `json:"username"`
+			CertPEM  string `json:"cert_pem"`
+		} `json:"admin"`
 	}
 	if err := json.Unmarshal([]byte(out), &imported); err != nil {
 		t.Fatalf("[%s] import-tenant JSON: %v\noutput: %s", proto.name, err, out)
+	}
+	if imported.Admin == nil || imported.Admin.Username != "import-admin" || imported.Admin.CertPEM == "" {
+		t.Fatalf("[%s] import-tenant did not enroll the first admin import-admin with a certificate\noutput: %s", proto.name, out)
 	}
 	if imported.TenantID != tenantID || !strings.EqualFold(imported.Isolation, rung) || !slices.Equal(imported.Databases, wantDBs) {
 		t.Fatalf("[%s] import-tenant = tenant %q isolation %q databases %v; want %q %q %v",
@@ -263,7 +270,7 @@ func (x *tenantTransfer) testRung(t *testing.T, b *multiProtoNode, proto multiPr
 		// The comparison is not vacuous: A's bundle carries every pair put.
 		for k, v := range pairs[db] {
 			if !snapshotHolds(aPairs[db], k, v) {
-				t.Fatalf("A's bundle database %s does not carry the pair put under %q", db, k)
+				t.Fatalf("A's bundle database %s does not carry the pair put under %q; it holds %s", db, k, describePairs(aPairs[db]))
 			}
 		}
 		if len(aPairs[db]) != len(bPairs[db]) {
@@ -295,14 +302,21 @@ func (x *tenantTransfer) openBundle(t *testing.T, bundle []byte) map[string][]te
 	return out
 }
 
-// importTenantCLI runs backup import-tenant on node over proto. A raft
-// rung starts the tenant's shard, so the request gets the tenant create's
-// response bound rather than the harness's default timeout.
+// importTenantCLI runs backup import-tenant on node over proto, naming
+// the imported tenant's first admin with the flags tenant create takes: a
+// CSR-enrolled admin, and on a dedicated rung the system-managed
+// auto-unseal mode the entitlement node grants. A raft rung starts the
+// tenant's shard, so the request gets the tenant create's response bound
+// rather than the harness's default timeout.
 func importTenantCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, bundlePath, rung string, extra ...string) (string, error) {
 	t.Helper()
 	args := append(append([]string{}, node.cliArgsFor(proto)...), extra...)
 	args = append(args, "backup", "import-tenant", "--input", bundlePath, "--isolation", rung,
 		"--timeout", tenantCreateResponseBound.String())
+	args = append(args, adminCSRArgsForTenant(t, node, proto, "import-admin")...)
+	if rung != string(tenant.IsolationPrefix) {
+		args = append(args, "--barrier-auto-unseal")
+	}
 	return runCLIWithin(t, tenantCreateResponseBound+cliWaitDelay, node.cli, args...)
 }
 
@@ -399,8 +413,8 @@ type tenantBundleRecorder struct {
 	dbs map[string][]byte
 }
 
-func (r *tenantBundleRecorder) CreateImportedTenant(context.Context, string, string, tenant.IsolationType) error {
-	return nil
+func (r *tenantBundleRecorder) CreateImportedTenant(context.Context, string, string, tenant.IsolationType, *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
+	return &service.OnboardTenantResult{}, nil
 }
 
 func (r *tenantBundleRecorder) RestoreTenantDatabase(_ context.Context, _, database string, data []byte) error {
@@ -469,6 +483,16 @@ func snapshotHolds(pairs []tenantSnapshotPair, key, value string) bool {
 		}
 	}
 	return false
+}
+
+// describePairs names a snapshot's stored keys and value sizes for a
+// failure message; the values themselves are not printed.
+func describePairs(pairs []tenantSnapshotPair) string {
+	parts := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		parts = append(parts, fmt.Sprintf("%q (%d-byte value)", p.key, len(p.value)))
+	}
+	return fmt.Sprintf("%d pair(s): %s", len(pairs), strings.Join(parts, ", "))
 }
 
 func sortedKeys[V any](m map[string]V) []string {

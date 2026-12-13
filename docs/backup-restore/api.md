@@ -151,23 +151,39 @@ base64 in JSON):
 
 `POST /v1/backups/tenant-import` — request and response.
 `decryption_key_ref` is optional and overrides the key reference the bundle
-records:
+records.
+
+An imported tenant is created with its first admin, exactly as
+`POST /v1/tenants` creates one: the request carries the same first-admin
+fields (`admin_username` and exactly one of `admin_csr_pem` and
+`admin_cert_pem`, with `admin_chain_pem`, `trust_anchors_pem`,
+`barrier_auto_unseal` and `volume_pool` as tenant create takes them). Nothing
+about the admin is read from the bundle. An import without `admin_username`
+is refused with the error tenant create gives, and an import whose admin
+cannot be enrolled leaves no tenant behind. The response carries the admin's
+credential; there is never a private key.
 
 ```json
-{ "bundle": "…", "isolation": "barrier", "decryption_key_ref": "tenant-bundle.key" }
+{ "bundle": "…", "isolation": "barrier", "decryption_key_ref": "tenant-bundle.key",
+  "barrier_auto_unseal": true, "admin_username": "acme-admin", "admin_csr_pem": "-----BEGIN CERTIFICATE REQUEST-----…" }
 ```
 
 ```json
 { "bundle_id": "…", "tenant_id": "acme", "isolation": "barrier",
-  "databases": ["orders", "users"] }
+  "databases": ["orders", "users"],
+  "admin": { "user_id": "7", "username": "acme-admin", "cert_pem": "…", "thumbprint": "…" } }
 ```
 
 The CLI writes the exported bundle to a local file and reads it back for
-import:
+import. `import-tenant` takes tenant create's first-admin flags
+(`--admin-username`, `--admin-csr` or `--admin-cert`, `--admin-chain`,
+`--trust-anchors`, `--barrier-auto-unseal`, `--pool`, `--out`):
 
 ```sh
 qrdb backup export-tenant --tenant acme --encryption-key-file tenant-bundle.key --output acme.bundle
-qrdb backup import-tenant --input acme.bundle --isolation barrier
+qrdb ca csr --username acme-admin --out ./acme-admin
+qrdb backup import-tenant --input acme.bundle --isolation barrier --barrier-auto-unseal \
+  --admin-username acme-admin --admin-csr ./acme-admin/csr.pem
 ```
 
 ## Compression and encryption

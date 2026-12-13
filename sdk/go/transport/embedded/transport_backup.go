@@ -230,12 +230,22 @@ func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImpor
 	}
 	result, err := transfer.ImportTenantBundle(ctx, service.ImportTenantOptions{
 		Bundle: req.Bundle, Isolation: tenant.IsolationType(req.Isolation), DecryptionKeyRef: req.DecryptionKeyRef,
+		FirstAdmin: &service.OnboardTenantRequest{
+			BarrierAutoUnseal: req.BarrierAutoUnseal,
+			VolumePool:        req.VolumePool,
+			AdminUsername:     req.AdminUsername,
+			AdminCSRPEM:       []byte(req.AdminCSRPEM),
+			AdminCertPEM:      []byte(req.AdminCertPEM),
+			AdminChainPEM:     []byte(req.AdminChainPEM),
+			TrustAnchorsPEM:   []byte(req.TrustAnchorsPEM),
+		},
 	})
 	if err != nil {
 		return nil, translateBackupError(err)
 	}
 	return &transport.TenantImportResult{
 		BundleID: result.BundleID, TenantID: result.TenantID, Isolation: string(result.Isolation), Databases: result.Databases,
+		Admin: tenantSOCredential(result.Admin),
 	}, nil
 }
 

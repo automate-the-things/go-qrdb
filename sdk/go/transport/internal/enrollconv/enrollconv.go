@@ -109,6 +109,38 @@ func SOCredential(c *pb.TenantAdminCredential) *transport.TenantAdminCredential 
 	return &so
 }
 
+// TenantImportRequest converts a tenant import request, the first admin
+// given as to tenant create included. A nil request is the empty one.
+func TenantImportRequest(req *transport.TenantImportRequest) *pb.BackupImportTenantRequest {
+	if req == nil {
+		return &pb.BackupImportTenantRequest{}
+	}
+	return &pb.BackupImportTenantRequest{
+		Bundle:            req.Bundle,
+		Isolation:         req.Isolation,
+		DecryptionKeyRef:  req.DecryptionKeyRef,
+		BarrierAutoUnseal: req.BarrierAutoUnseal,
+		VolumePool:        req.VolumePool,
+		AdminUsername:     req.AdminUsername,
+		AdminCsrPem:       req.AdminCSRPEM,
+		AdminCertPem:      req.AdminCertPEM,
+		AdminChainPem:     req.AdminChainPEM,
+		TrustAnchorsPem:   req.TrustAnchorsPEM,
+	}
+}
+
+// TenantImportResult converts a BackupImportTenantResponse, the imported
+// tenant's first admin included.
+func TenantImportResult(resp *pb.BackupImportTenantResponse) *transport.TenantImportResult {
+	return &transport.TenantImportResult{
+		BundleID:  resp.GetBundleId(),
+		TenantID:  resp.GetTenantId(),
+		Isolation: resp.GetIsolation(),
+		Databases: resp.GetDatabases(),
+		Admin:     SOCredential(resp.GetAdmin()),
+	}
+}
+
 // TrustAnchors converts a TrustAnchorListResponse. It is never nil.
 func TrustAnchors(r *pb.TrustAnchorListResponse) *transport.TrustAnchorList {
 	out := &transport.TrustAnchorList{Anchors: make([]transport.TrustAnchor, 0, len(r.GetAnchors()))}

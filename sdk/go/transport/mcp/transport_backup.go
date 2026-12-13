@@ -233,6 +233,21 @@ func (t *Transport) ImportTenant(ctx context.Context, req *transport.TenantImpor
 	if req.DecryptionKeyRef != "" {
 		args["decryption_key_ref"] = req.DecryptionKeyRef
 	}
+	if req.BarrierAutoUnseal {
+		args["barrier_auto_unseal"] = true
+	}
+	for name, v := range map[string]string{
+		"volume_pool":       req.VolumePool,
+		"admin_username":    req.AdminUsername,
+		"admin_csr_pem":     req.AdminCSRPEM,
+		"admin_cert_pem":    req.AdminCertPEM,
+		"admin_chain_pem":   req.AdminChainPEM,
+		"trust_anchors_pem": req.TrustAnchorsPEM,
+	} {
+		if v != "" {
+			args[name] = v
+		}
+	}
 	text, err := t.callTool(ctx, "qrdb_backup_import_tenant", args)
 	if err != nil {
 		return nil, &transport.RequestError{Method: "ImportTenant", Err: err}
