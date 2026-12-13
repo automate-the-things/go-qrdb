@@ -125,6 +125,49 @@ func TestIteratorError_KeepsFirstErrorAcrossStoreClose(t *testing.T) {
 	}
 }
 
+
+// TestIteratorError_RaceWithStoreCloseRecordingPebbleError: the read error is
+// held only by the Pebble iterator -- the positioning step does not record
+// it -- so the store's Close records it into the iterator under the gate's
+// write lock while another goroutine calls Error. Error reads the recorded
+// error only inside the gate, so under -race the two do not race, and once
+// Close is done Error wraps the injected cause.
+func TestIteratorError_RaceWithStoreCloseRecordingPebbleError(t *testing.T) {
+	var armed atomic.Bool
+	s := failingValueStore(t, &armed, nil)
+	it := s.NewIterator(nil)
+	armed.Store(true)
+	_ = it.SeekToFirst()
+	armed.Store(false)
+	pit, ok := it.(*pebbleIterator)
+	if !ok {
+		t.Fatalf("iterator is %T, want *pebbleIterator", it)
+	}
+	if pit.err != nil {
+		t.Fatalf("the step recorded %v; the error must be held only by the Pebble iterator", pit.err)
+	}
+
+	done := make(chan error)
+	go func() { done <- s.Close() }()
+	var closeErr error
+loop:
+	for {
+		select {
+		case closeErr = <-done:
+			break loop
+		default:
+			_ = it.Error()
+		}
+	}
+	if closeErr != nil {
+		t.Fatalf("store Close: %v", closeErr)
+	}
+	wantInjected(t, "after store Close", it.Error())
+	if err := it.Close(); err != nil {
+		t.Fatalf("iterator Close: %v", err)
+	}
+}
+
 // TestIteratorError_KeepsFirstErrorAcrossSeal proves Error reports the read
 // error an iterator recorded before its barrier sealed, not the barrier's
 // *SealedError: Error does not ask the barrier again once an error is
