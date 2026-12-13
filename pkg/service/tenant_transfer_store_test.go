@@ -7,12 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cert/certtest"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
@@ -209,21 +211,37 @@ func TestTenantTransferStore_ExportImportRoundTrip(t *testing.T) {
 	}
 }
 
-// fakeDatabaseViews is a TenantDatabaseViews over in-memory stores shaped
-// as the server's registry shapes them: every prefix-isolated database is
-// a "<tenant>/<db>/" namespace of one shared store, and every
-// raft-isolated database is its own store with no prefix.
+// fakeDatabaseViews is a TenantDatabaseViews over in-memory revisioned
+// stores shaped as the server's registry shapes them: every
+// prefix-isolated database is a "<tenant>/<db>/" namespace of one shared
+// store, and every raft-isolated database is its own store with no
+// prefix. Every write takes the next store-global revision, so a read at
+// a revision sees the store as it was then; leases expire on expire().
 type fakeDatabaseViews struct {
-	mu     sync.Mutex
-	raft   map[string]bool // tenant -> served from per-database shards
-	stores map[string]map[string][]byte
+	mu        sync.Mutex
+	raft      map[string]bool // tenant -> served from per-database shards
+	stores    map[string]map[string][]fakeVersion
+	rev       int64
+	compacted int64
+	leases    map[int64]int64 // lease id -> remaining TTL
+	nextLease int64
+	// onRevision runs once, unlocked, after CurrentRevision answers: a
+	// write a concurrent client makes while a snapshot is being read.
+	onRevision func()
+}
+
+type fakeVersion struct {
+	rev     int64
+	value   []byte
+	deleted bool
+	lease   int64
 }
 
 func newFakeDatabaseViews() *fakeDatabaseViews {
-	return &fakeDatabaseViews{raft: map[string]bool{}, stores: map[string]map[string][]byte{}}
+	return &fakeDatabaseViews{raft: map[string]bool{}, stores: map[string]map[string][]fakeVersion{}, leases: map[int64]int64{}, nextLease: 100}
 }
 
-func (v *fakeDatabaseViews) MVCCService(tenantID, db string) (MVCCKVServicer, error) {
+func (v *fakeDatabaseViews) view(tenantID, db string) *fakeDatabaseView {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	store, prefix := "shared", tenant.ComposeNamespace(tenantID, db)
@@ -231,9 +249,61 @@ func (v *fakeDatabaseViews) MVCCService(tenantID, db string) (MVCCKVServicer, er
 		store, prefix = "shard:"+tenantID+"/"+db, ""
 	}
 	if v.stores[store] == nil {
-		v.stores[store] = map[string][]byte{}
+		v.stores[store] = map[string][]fakeVersion{}
 	}
-	return &fakeDatabaseView{views: v, store: store, prefix: prefix}, nil
+	return &fakeDatabaseView{views: v, store: store, prefix: prefix}
+}
+
+func (v *fakeDatabaseViews) MVCCService(tenantID, db string) (MVCCKVServicer, error) {
+	return v.view(tenantID, db), nil
+}
+
+func (v *fakeDatabaseViews) KVService(tenantID, db string) (KVServicer, error) {
+	return v.view(tenantID, db), nil
+}
+
+func (v *fakeDatabaseViews) LeaseService(string, string) (LeaseServicer, error) {
+	return fakeLeases{views: v}, nil
+}
+
+// expire ends lease id as its TTL running out would: every key attached
+// to it is deleted.
+func (v *fakeDatabaseViews) expire(id int64) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.leases, id)
+	for _, keys := range v.stores {
+		for k, versions := range keys {
+			last := versions[len(versions)-1]
+			if !last.deleted && last.lease == id {
+				v.rev++
+				keys[k] = append(versions, fakeVersion{rev: v.rev, deleted: true})
+			}
+		}
+	}
+}
+
+type fakeLeases struct {
+	LeaseServicer
+	views *fakeDatabaseViews
+}
+
+func (l fakeLeases) Grant(_ context.Context, ttl int64) (*lease.Lease, error) {
+	l.views.mu.Lock()
+	defer l.views.mu.Unlock()
+	l.views.nextLease++
+	l.views.leases[l.views.nextLease] = ttl
+	return &lease.Lease{ID: l.views.nextLease, TTL: ttl, GrantedTTL: ttl, RemainingTTL: ttl}, nil
+}
+
+func (l fakeLeases) TimeToLive(_ context.Context, id int64) (*lease.Lease, error) {
+	l.views.mu.Lock()
+	defer l.views.mu.Unlock()
+	ttl, ok := l.views.leases[id]
+	if !ok {
+		return nil, &lease.NotFoundError{ID: id}
+	}
+	return &lease.Lease{ID: id, TTL: ttl, RemainingTTL: ttl}, nil
 }
 
 // fakeDatabaseView is one database's view. Only the calls the transfer
@@ -246,21 +316,43 @@ type fakeDatabaseView struct {
 	prefix string
 }
 
-func (f *fakeDatabaseView) Put(_ context.Context, key string, value []byte) error {
+func (f *fakeDatabaseView) Put(ctx context.Context, key string, value []byte) error {
+	_, err := f.PutWithLease(ctx, key, value, 0)
+	return err
+}
+
+func (f *fakeDatabaseView) PutWithLease(_ context.Context, key string, value []byte, leaseID int64) (*KeyValue, error) {
 	f.views.mu.Lock()
 	defer f.views.mu.Unlock()
-	f.views.stores[f.store][f.prefix+key] = append([]byte(nil), value...)
-	return nil
+	if _, ok := f.views.leases[leaseID]; leaseID != 0 && !ok {
+		return nil, &lease.NotFoundError{ID: leaseID}
+	}
+	f.views.rev++
+	k := f.prefix + key
+	f.views.stores[f.store][k] = append(f.views.stores[f.store][k], fakeVersion{rev: f.views.rev, value: append([]byte(nil), value...), lease: leaseID})
+	return &KeyValue{Key: []byte(key), Value: value, ModRevision: f.views.rev, LeaseID: leaseID}, nil
+}
+
+// at returns key's version as of rev; ok is false when it did not exist.
+func (f *fakeDatabaseView) at(k string, rev int64) (fakeVersion, bool) {
+	var found fakeVersion
+	ok := false
+	for _, ver := range f.views.stores[f.store][k] {
+		if ver.rev <= rev {
+			found, ok = ver, !ver.deleted
+		}
+	}
+	return found, ok
 }
 
 func (f *fakeDatabaseView) Get(_ context.Context, key string) ([]byte, error) {
 	f.views.mu.Lock()
 	defer f.views.mu.Unlock()
-	value, ok := f.views.stores[f.store][f.prefix+key]
+	ver, ok := f.at(f.prefix+key, f.views.rev)
 	if !ok {
 		return nil, &KeyNotFoundError{Key: key}
 	}
-	return append([]byte(nil), value...), nil
+	return append([]byte(nil), ver.value...), nil
 }
 
 func (f *fakeDatabaseView) ListAll(_ context.Context, prefix string) ([]string, error) {
@@ -268,12 +360,51 @@ func (f *fakeDatabaseView) ListAll(_ context.Context, prefix string) ([]string, 
 	defer f.views.mu.Unlock()
 	var keys []string
 	for k := range f.views.stores[f.store] {
-		if len(k) >= len(f.prefix+prefix) && k[:len(f.prefix+prefix)] == f.prefix+prefix {
+		if _, ok := f.at(k, f.views.rev); ok && strings.HasPrefix(k, f.prefix+prefix) {
 			keys = append(keys, k[len(f.prefix):])
 		}
 	}
 	sort.Strings(keys)
 	return keys, nil
+}
+
+func (f *fakeDatabaseView) CurrentRevision(context.Context) (int64, error) {
+	f.views.mu.Lock()
+	rev, hook := f.views.rev, f.views.onRevision
+	f.views.onRevision = nil
+	f.views.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return rev, nil
+}
+
+func (f *fakeDatabaseView) Range(_ context.Context, start, end []byte, opts ...RangeOption) ([]*KeyValue, int64, int64, error) {
+	ro := ApplyRangeOptions(opts)
+	f.views.mu.Lock()
+	defer f.views.mu.Unlock()
+	rev := f.views.rev
+	if ro.Revision != 0 {
+		rev = ro.Revision
+	}
+	if rev < f.views.compacted {
+		return nil, 0, 0, &RevisionCompactedError{Requested: rev, Compacted: f.views.compacted}
+	}
+	var out []*KeyValue
+	for k := range f.views.stores[f.store] {
+		if !strings.HasPrefix(k, f.prefix) {
+			continue
+		}
+		rel := k[len(f.prefix):]
+		if rel < string(start) || (end == nil && rel != string(start)) || (end != nil && rel >= string(end)) {
+			continue
+		}
+		if ver, ok := f.at(k, rev); ok {
+			out = append(out, &KeyValue{Key: []byte(rel), Value: append([]byte(nil), ver.value...), ModRevision: ver.rev, LeaseID: ver.lease})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return string(out[i].Key) < string(out[j].Key) })
+	return out, int64(len(out)), rev, nil
 }
 
 // TestTenantTransferStore_ExportImportThroughDatabaseViews puts pairs
@@ -450,7 +581,7 @@ func TestTenantTransferStore_DeleteImportedTenant(t *testing.T) {
 			t.Fatalf("CreateImportedTenant: %v", err)
 		}
 		snap, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{Backend: database.BackendMemory},
-			[]database.KeyValue{{Key: []byte("k"), Value: []byte("v")}})
+			[]tenantDatabasePair{{Key: []byte("k"), Value: []byte("v")}})
 		if err != nil {
 			t.Fatalf("encode: %v", err)
 		}
@@ -620,8 +751,8 @@ func TestTenantTransfer_NotConfigured(t *testing.T) {
 // TestTenantDatabaseSnapshot_Codec round-trips a snapshot and refuses a
 // malformed one.
 func TestTenantDatabaseSnapshot_Codec(t *testing.T) {
-	cfg := tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Mode: database.DatabaseMode("kv"), StorageCodec: "raw"}
-	kvs := []database.KeyValue{{Key: []byte("a"), Value: []byte("1")}, {Key: []byte("b"), Value: nil}}
+	cfg := tenantDatabaseSnapshotConfig{Backend: database.BackendMemory, Mode: database.DatabaseMode("kv"), StorageCodec: "raw", Leases: map[int64]int64{7: 30}}
+	kvs := []tenantDatabasePair{{Key: []byte("a"), Value: []byte("1"), Lease: 7}, {Key: []byte("b"), Value: nil}}
 	data, err := encodeTenantDatabaseSnapshot(cfg, kvs)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
@@ -630,14 +761,23 @@ func TestTenantDatabaseSnapshot_Codec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if gotCfg != cfg || len(gotKVs) != 2 || !bytes.Equal(gotKVs[0].Key, []byte("a")) || !bytes.Equal(gotKVs[0].Value, []byte("1")) || len(gotKVs[1].Value) != 0 {
+	if gotCfg.Backend != cfg.Backend || gotCfg.StorageCodec != cfg.StorageCodec || gotCfg.Leases[7] != 30 || len(gotKVs) != 2 ||
+		!bytes.Equal(gotKVs[0].Key, []byte("a")) || !bytes.Equal(gotKVs[0].Value, []byte("1")) || gotKVs[0].Lease != 7 || gotKVs[1].Lease != 0 || len(gotKVs[1].Value) != 0 {
 		t.Fatalf("decode = %+v %+v, want %+v %+v", gotCfg, gotKVs, cfg, kvs)
 	}
 	bad := map[string][]byte{
 		"empty":         nil,
 		"wrong version": append([]byte{9}, data[1:]...),
-		"truncated":     data[:len(data)-1],
-		"trailing":      append(append([]byte(nil), data...), 0),
+		"version 1":     append([]byte{1}, data[1:]...),
+		"lease not carried": func() []byte {
+			b, err := encodeTenantDatabaseSnapshot(tenantDatabaseSnapshotConfig{}, []tenantDatabasePair{{Key: []byte("a"), Lease: 7}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}(),
+		"truncated": data[:len(data)-1],
+		"trailing":  append(append([]byte(nil), data...), 0),
 	}
 	for name, b := range bad {
 		var snapErr *TenantDatabaseSnapshotError
