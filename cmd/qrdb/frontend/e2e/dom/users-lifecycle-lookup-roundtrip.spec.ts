@@ -9,7 +9,7 @@
  * system-admin context) and checks every change on the server:
  *
  *   1. A pending user seeded over REST is found by username and by email
- *      through the UserManager lookup; an unknown name says nobody matched.
+ *      through the Users page lookup, which opens their sheet; an unknown name says nobody matched.
  *   2. Activate moves it pending → active.
  *   3. Suspend asks first (Cancel changes nothing), then moves it
  *      active → suspended; Unsuspend moves it back to active.
@@ -62,12 +62,10 @@ async function openUsersView(page: Page): Promise<void> {
   await page.goto(UI_BASE_URL);
   await expect(page.getByText("Seal Manager")).toBeVisible({ timeout: LOAD_TIMEOUT });
   await page.getByRole("button", { name: "Users", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
+  await expect(page.getByTestId("users-create")).toBeVisible({ timeout: LOAD_TIMEOUT });
 }
 
-/** Looks a user up through the UserManager username/email form. */
+/** Looks a user up through the Users page's username/email form. */
 async function lookUp(page: Page, query: string, by: "username" | "email" = "username"): Promise<void> {
   await page.getByTestId("user-lookup-by").selectOption(by);
   await page.getByTestId("user-lookup-input").fill(query);
@@ -111,14 +109,14 @@ test("lookup by username/email, activate, suspend and unsuspend round-trip (UI �
 
   // By email: opens the user.
   await lookUp(page, EMAIL, "email");
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("user-lifecycle-badge")).toContainText(/pending/i);
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("user-cancel").click();
+  await expect(page.getByTestId("user-sheet")).toBeHidden({ timeout: LOAD_TIMEOUT });
 
   // By username: opens the same user.
   await lookUp(page, USERNAME);
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   const badge = page.getByTestId("user-lifecycle-badge");
   await expect(badge).toContainText(/pending/i);
 
@@ -175,17 +173,17 @@ test("lookup of an email-shaped username finds that account, not the one whose e
 
   // By username: the email-shaped username opens its own account.
   await lookUp(page, shaped.username, "username");
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("user-email")).toHaveValue(shaped.email);
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("user-cancel").click();
+  await expect(page.getByTestId("user-sheet")).toBeHidden({ timeout: LOAD_TIMEOUT });
 
   // By email: the same text opens the account whose email it is.
   await lookUp(page, other.email, "email");
-  await expect(page.getByRole("heading", { name: "Edit User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(page.getByRole("dialog", { name: "Edit user" })).toBeVisible({ timeout: LOAD_TIMEOUT });
   await expect(page.getByTestId("user-email")).toHaveValue(other.email);
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Create User" })).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await page.getByTestId("user-cancel").click();
+  await expect(page.getByTestId("user-sheet")).toBeHidden({ timeout: LOAD_TIMEOUT });
 
   // By email, a username that is not an email on file: not found, and the
   // message names the index searched.
