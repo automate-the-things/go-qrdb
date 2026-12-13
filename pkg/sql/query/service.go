@@ -88,10 +88,11 @@ type sqlService struct {
 	privilegeAuthz provider.DatabaseLifecycleAuthorizer
 }
 
-// PrivilegeAdministrationPermission is the RBAC permission a caller of a
-// read-only service needs to run GRANT or REVOKE: administering who may use
-// a database is a change to the database, and the read-only surface is
-// itself authorized only for reads (kv:range).
+// PrivilegeAdministrationPermission is the RBAC permission a caller needs for
+// the GRANT or REVOKE the privilege catalog cannot authorize: the first one
+// on a database with no catalog yet, which arms default-deny, and every one
+// by a session the catalog exempts. On a database with a catalog, a caller's
+// database-wide SQL GRANT OPTION authorizes it, as on every other transport.
 const PrivilegeAdministrationPermission = permission.DatabasesUpdate
 
 // PrivilegeAdministrationUnavailableError refuses GRANT and REVOKE on a
@@ -109,8 +110,8 @@ func (e *PrivilegeAdministrationUnavailableError) Error() string {
 
 // WithPrivilegeAuthorizer has the service, read-only or writable, require
 // PrivilegeAdministrationPermission, checked by authz against the request's
-// tenant, before every GRANT and REVOKE -- the first one on a database with
-// no privilege catalog included, which the catalog itself cannot refuse.
+// tenant, before each GRANT and REVOKE the privilege catalog cannot
+// authorize (see PrivilegeAdministrationPermission).
 func WithPrivilegeAuthorizer(authz provider.DatabaseLifecycleAuthorizer) Option {
 	return func(s *sqlService) {
 		s.privilegeAuthz = authz

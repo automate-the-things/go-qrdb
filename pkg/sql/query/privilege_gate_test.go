@@ -60,7 +60,7 @@ const firstGrant = "GRANT GRANT OPTION ON testdb.* TO 'alice'@'%'"
 // TestExecute_ReadOnly_PrivilegeMutationNeedsDatabasesUpdate: the read-only
 // query path is authorized for kv:range. A caller holding only that may not
 // make the first grant on a database with no catalog -- which would arm
-// default-deny and hand itself GRANT OPTION -- nor any later one.
+// default-deny and hand itself GRANT OPTION.
 func TestExecute_ReadOnly_PrivilegeMutationNeedsDatabasesUpdate(t *testing.T) {
 	h := sqltest.NewHarness()
 	reader := &rbacAuthorizer{held: map[permission.Permission]bool{permission.KVRange: true}}
@@ -91,6 +91,58 @@ func TestExecute_ReadOnly_PrivilegeMutationNeedsDatabasesUpdate(t *testing.T) {
 	}
 	if !latched(t, h) {
 		t.Fatal("the authorized first GRANT arms the catalog")
+	}
+}
+
+// TestExecute_ReadOnly_ArmedDatabaseKeepsTheGrantOptionContract: once a
+// database has a privilege catalog, a caller administers it with its SQL
+// GRANT OPTION alone, as before the gate existed: a kv:range caller holding
+// database-wide GRANT OPTION grants without being asked for databases:update,
+// and one without it is refused by the catalog.
+func TestExecute_ReadOnly_ArmedDatabaseKeepsTheGrantOptionContract(t *testing.T) {
+	h := sqltest.NewHarness()
+	bg := context.Background()
+	if err := h.PrivSvc.Grant(bg, &service.GrantPrivilegesRequest{
+		Database: "testdb", Grantee: "alice@%",
+		Grants: []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+	}); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+
+	reader := &rbacAuthorizer{held: map[permission.Permission]bool{permission.KVRange: true}}
+	svc := NewService(newMockKV(), &mockDB{getFn: ownedKV("acme")},
+		WithRegistry(h.Registry), WithReadOnly(), WithPrivilegeAuthorizer(reader))
+	if _, err := svc.Execute(authedContext("acme"), "testdb", "GRANT SELECT ON testdb.* TO 'bob'@'%'"); err != nil {
+		t.Fatalf("GRANT by a kv:range caller holding GRANT OPTION: %v", err)
+	}
+	if len(reader.asked) != 0 {
+		t.Fatalf("asked RBAC for %v on an armed database, want nothing", reader.asked)
+	}
+	set, err := h.PrivSvc.Privileges(bg, "testdb", "bob@%")
+	if err != nil {
+		t.Fatalf("privileges: %v", err)
+	}
+	if !set.OnDatabase.Has(service.PrivilegeSelect) {
+		t.Fatal("the grant must land for bob")
+	}
+
+	if _, err := svc.Execute(authedContext("acme"), "testdb", "REVOKE SELECT ON testdb.* FROM 'bob'@'%'"); err != nil {
+		t.Fatalf("REVOKE by a kv:range caller holding GRANT OPTION: %v", err)
+	}
+
+	// Without GRANT OPTION the catalog refuses, and RBAC is still not asked.
+	if err := h.PrivSvc.Revoke(bg, &service.RevokePrivilegesRequest{
+		Database: "testdb", Grantee: "alice@%",
+		Revokes: []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+	}); err != nil {
+		t.Fatalf("revoke alice: %v", err)
+	}
+	_, err = svc.Execute(authedContext("acme"), "testdb", "GRANT SELECT ON testdb.* TO 'bob'@'%'")
+	if err == nil || !strings.Contains(err.Error(), "Access denied") {
+		t.Fatalf("GRANT without GRANT OPTION: got %v, want the catalog's access denial", err)
+	}
+	if len(reader.asked) != 0 {
+		t.Fatalf("asked RBAC for %v on an armed database, want nothing", reader.asked)
 	}
 }
 

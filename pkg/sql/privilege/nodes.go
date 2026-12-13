@@ -72,9 +72,10 @@ const maxReauthorizations = 8
 type mutationGateKey struct{}
 
 // MutationGate decides whether the caller behind ctx may administer
-// privileges at all. It is asked before every GRANT and REVOKE, the first
-// mutation of a database with no catalog yet included, and before the
-// catalog's own GRANT OPTION check, which an unarmed database cannot make.
+// privileges where the catalog cannot decide it: the first GRANT or REVOKE of
+// a database with no catalog yet, and every one by an exempt session. On a
+// database that has a catalog, a non-exempt caller is authorized by its
+// database-wide GRANT OPTION alone, gate or no gate.
 type MutationGate func(ctx context.Context) error
 
 // WithMutationGate returns ctx carrying gate. A transport whose callers are
@@ -194,11 +195,6 @@ func (n *mutationNode) RowIter(ctx *sqle.Context, _ sqle.Row) (sqle.RowIter, err
 	if err != nil {
 		return nil, err
 	}
-	if gate := mutationGateOf(ctx); gate != nil {
-		if err := gate(ctx); err != nil {
-			return nil, err
-		}
-	}
 	if err := n.applyAuthorized(ctx, svc, database); err != nil {
 		return nil, err
 	}
@@ -260,19 +256,41 @@ func (n *mutationNode) applyAuthorized(ctx *sqle.Context, svc service.PrivilegeS
 // otherwise be authorized against one catalog and applied to another. The
 // resolved target is checked here, after the plan names it, so the catalog
 // changed is always the catalog authorized. An exempt session (the system
-// tenant, or no identity) is not checked, as everywhere else.
+// tenant, or no identity) is not checked by the catalog, as everywhere else;
+// the transport's MutationGate, when it installs one, decides for it and for
+// the first mutation of a database with no catalog.
 //
 // It returns the catalog generation the decision was made at, which the
 // mutation is pinned to; pinned is false for an exempt session, whose
 // mutation needs no authorization to stay current.
 func (n *mutationNode) authorizeTarget(ctx *sqle.Context, database string) (generation uint64, pinned bool, err error) {
 	p := principalOf(ctx.Session)
+	gate := mutationGateOf(ctx)
 	if p.exempt {
+		// No catalog check applies to an exempt session, so a transport's
+		// gate is its only check.
+		if gate != nil {
+			if err := gate(ctx); err != nil {
+				return 0, false, err
+			}
+		}
 		return 0, false, nil
 	}
 	snap, err := (&handler{registry: n.registry}).resolve(ctx, p, database)
 	if err != nil {
 		return 0, false, err
+	}
+	if !snap.latched {
+		// The first mutation of a database with no catalog: the catalog
+		// cannot decide it, so the transport's gate does. It is pinned to
+		// the unarmed generation, so a caller that loses the race to arm
+		// the database is authorized again by the catalog that won.
+		if gate != nil {
+			if err := gate(ctx); err != nil {
+				return 0, false, err
+			}
+		}
+		return snap.generation, true, nil
 	}
 	if snap.permitsDatabase(service.PrivilegeGrantOption) {
 		return snap.generation, true, nil
