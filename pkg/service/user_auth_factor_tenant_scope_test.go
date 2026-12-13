@@ -46,7 +46,7 @@ import (
 // resolver, plus the shared store beneath it so a test can assert on physical
 // keys.
 type factorTenantHarness struct {
-	shared  *kvstore.MemoryKVStore
+	shared  *kvstoretest.GuardedMemoryStore
 	tenants tenant.TenantServicer
 	res     tenant.StoreResolver
 	svc     UserAuthFactorServicer
@@ -56,7 +56,7 @@ type factorTenantHarness struct {
 // tenants.
 func newFactorTenantHarness(t *testing.T, tenantIDs ...string) *factorTenantHarness {
 	t.Helper()
-	shared := kvstore.NewMemoryKVStore()
+	shared := kvstoretest.NewGuardedMemoryStore()
 	tenants, err := tenant.NewKVTenantService(shared, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewKVTenantService: %v", err)
