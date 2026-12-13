@@ -16,7 +16,11 @@
  * (400) unless it declares without_email_login_key.
  *
  * User management requires auth-enabled=false (set in the daemon fixture)
- * so calls are unauthenticated. Specs check for 501 Not Implemented and
+ * so calls are unauthenticated and run as the system tenant. Strict
+ * tenant isolation (docs/multi-tenancy/architecture.md, "No system-tenant
+ * lift") refuses a create or list naming any other tenant with 403
+ * CrossTenantDeniedError, so these specs omit tenant_id and tenantID and
+ * act on the caller's own tenant, "system". Specs check for 501 Not Implemented and
  * skip gracefully if the user service is unavailable.
  */
 
@@ -53,7 +57,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("create");
 
     const resp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -66,11 +70,11 @@ test.describe("User CRUD (real backend)", () => {
     const user = await resp.json() as UserResponse;
     expect(user.username).toBe(uname);
     expect(typeof user.id).toBe("string");
-    expect(user.tenant_id).toBe("default");
+    expect(user.tenant_id).toBe("system");
 
-    // Verify in list (tenant-scoped query).
+    // Verify in list: no tenantID, so the caller's own tenant is listed.
     const listResp = await request.get(
-      `${daemon.adminUrl}/users/list?tenantID=default`,
+      `${daemon.adminUrl}/users/list`,
     );
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListUsersResponse;
@@ -85,7 +89,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -101,6 +105,7 @@ test.describe("User CRUD (real backend)", () => {
     const fetched = await getResp.json() as UserResponse;
     expect(fetched.id).toBe(user.id);
     expect(fetched.username).toBe(uname);
+    expect(fetched.tenant_id).toBe("system");
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/users/${user.id}`);
@@ -110,7 +115,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -135,7 +140,7 @@ test.describe("User CRUD (real backend)", () => {
     const newName = username("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -157,5 +162,24 @@ test.describe("User CRUD (real backend)", () => {
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/users/${user.id}`);
+  });
+
+  test("POST /users naming another tenant is refused (403)", async ({
+    request,
+    daemon,
+  }) => {
+    const uname = username("cross");
+
+    const resp = await request.post(`${daemon.adminUrl}/users`, {
+      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      headers: { "Content-Type": "application/json" },
+    });
+
+    if (resp.status() === 501) {
+      console.info("[user-crud-real] User service not available (501). Skipping.");
+      return;
+    }
+
+    expect(resp.status()).toBe(403);
   });
 });

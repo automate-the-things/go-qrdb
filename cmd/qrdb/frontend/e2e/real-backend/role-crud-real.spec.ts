@@ -13,6 +13,12 @@
  * update body is {name, permissions}; list query parameters are
  * camelCase (tenantID, page, pageSize). POST returns 201, DELETE 204,
  * unknown role 404.
+ *
+ * Auth is off in the daemon fixture, so every call runs as the system
+ * tenant. Strict tenant isolation (docs/multi-tenancy/architecture.md,
+ * "No system-tenant lift") refuses a create or list naming any other
+ * tenant with 403 CrossTenantDeniedError, so these specs omit tenant_id
+ * and tenantID and act on the caller's own tenant, "system".
  */
 
 import { test, expect } from "./fixtures/daemon.ts";
@@ -45,7 +51,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("create");
 
     const resp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -58,12 +64,12 @@ test.describe("Role CRUD (real backend)", () => {
     const role = await resp.json() as RoleResponse;
     expect(role.name).toBe(name);
     expect(typeof role.id).toBe("string");
-    expect(role.tenant_id).toBe("default");
+    expect(role.tenant_id).toBe("system");
     expect(role.system).toBe(false);
 
-    // Verify in list (tenant-scoped query).
+    // Verify in list: no tenantID, so the caller's own tenant is listed.
     const listResp = await request.get(
-      `${daemon.adminUrl}/roles/list?tenantID=default`,
+      `${daemon.adminUrl}/roles/list`,
     );
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListRolesResponse;
@@ -78,7 +84,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -94,7 +100,7 @@ test.describe("Role CRUD (real backend)", () => {
     const fetched = await getResp.json() as RoleResponse;
     expect(fetched.id).toBe(role.id);
     expect(fetched.name).toBe(name);
-    expect(fetched.tenant_id).toBe("default");
+    expect(fetched.tenant_id).toBe("system");
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/roles/${role.id}`);
@@ -104,7 +110,7 @@ test.describe("Role CRUD (real backend)", () => {
     const name = roleName("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -129,7 +135,7 @@ test.describe("Role CRUD (real backend)", () => {
     const newName = roleName("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/roles`, {
-      data: { name, tenant_id: "default", permissions: [] },
+      data: { name, permissions: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -151,5 +157,22 @@ test.describe("Role CRUD (real backend)", () => {
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/roles/${role.id}`);
+  });
+
+  test("POST /roles naming another tenant is refused (403)", async ({
+    request,
+    daemon,
+  }) => {
+    const resp = await request.post(`${daemon.adminUrl}/roles`, {
+      data: { name: roleName("cross"), tenant_id: "default", permissions: [] },
+      headers: { "Content-Type": "application/json" },
+    });
+
+    if (resp.status() === 501) {
+      console.info("[role-crud-real] Role service not available (501). Skipping.");
+      return;
+    }
+
+    expect(resp.status()).toBe(403);
   });
 });
