@@ -552,11 +552,53 @@ implemented on all six transports (REST, gRPC, QUIC, Unix, MCP and
 embedded); the CLI above reaches it through whichever transport `qrdb` is
 connected with.
 
+## Withdrawing a cluster feature: `qrdb cluster features withdraw`
+
+Nodes advertise their features and the cluster activates each gated feature
+on its own, once every system-shard member's binary supports it. While one
+member will not upgrade, that round waits; the operator rolls it back with:
+
+```bash
+qrdb cluster features withdraw upgrade-probe
+```
+
+```
+NODE_ID  FEATURE        DECISION   WITHDRAWN_BY
+node3    upgrade-probe  withdrawn  3
+```
+
+The connected node's system-shard replica withdraws the feature through its
+feature gate: the feature's decision record becomes `withdrawn`, the feature
+never turns on, and every member drops the feature from its data directory's
+ledger, so the cluster can roll back to a release without it. `WITHDRAWN_BY`
+lists the system-shard replicas that withdrew the feature; a repeat through
+the same node changes nothing, and one through another member adds its
+replica. `--output json` and `--output yaml` print the same record
+(`node_id`, `feature`, `decision`, `withdrawn_by`). The withdrawal clears
+itself once every member that withdrew has left the system shard; see
+[rolling-upgrades/engineering.md](../rolling-upgrades/engineering.md).
+
+Connect to a node whose binary gates the feature -- an N+1 member. It is
+refused with:
+
+- `featuregate: feature <f> is activated cluster-wide; an activated feature
+  cannot be withdrawn` (`FEATURE_WITHDRAW_ACTIVATED`) once the activation has
+  committed: an activation is permanent.
+- `featuregate: feature <f> is not gated by this binary` (`FEATURE_UNKNOWN`)
+  when the connected node's binary does not gate the feature, for example an N
+  member asked for an N+1 feature.
+- a capability-unsupported error on a node that runs no feature gate (a
+  standalone `qrdbd`, whose one binary gates nothing).
+
+Withdrawing requires permission `admin:feature_withdraw` (`ScopeCross`: only
+the `system` tenant's Admin, or Owner, holds it); see
+[api.md](api.md#cluster-feature-withdrawal). The verb is implemented on all
+six transports (REST, gRPC, QUIC, Unix, MCP and embedded).
+
 ## Startup refusal under an activated feature
 
-No command manages the cluster feature gate: nodes advertise their features and
-the cluster activates them on its own. A `qrdbd start` whose release lacks a
-feature the cluster has activated exits with an error naming the feature; see
+A `qrdbd start` whose release lacks a feature the cluster has activated exits
+with an error naming the feature; see
 [user.md](user.md#upgrading-a-cluster).
 
 ## Parity

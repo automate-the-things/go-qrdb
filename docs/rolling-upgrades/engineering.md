@@ -204,13 +204,21 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    the feature. Tested by
    `TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable`, standalone
    and Raft. The decision record
-   can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`),
-   a Go API of the gate with no command or wire API over it (owner item
-   476). With no decision, `Withdraw` creates a withdrawn record naming
+   can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`,
+   owner item 476). The operator reaches it with
+   `qrdb cluster features withdraw <feature>` over every transport (REST
+   `POST /admin/features/withdraw`, gRPC and Unix `WithdrawFeature`, QUIC
+   `admin.WithdrawFeature`, MCP `qrdb_feature_withdraw`, embedded
+   `WithdrawFeature`), which needs the cross-scope `admin:feature_withdraw`
+   and withdraws on behalf of the answering node's system-shard replica; see
+   [the clustering API](../clustering/api.md#cluster-feature-withdrawal).
+   A feature the answering node's binary does not gate is refused with
+   `*UnknownFeatureError` (`FEATURE_UNKNOWN`). With no decision, `Withdraw` creates a withdrawn record naming
    this member; an `open` record turns withdrawn at its epoch; a withdrawn
    record gains this member. Each rewrite is a compare-and-swap, so a
    withdrawal racing the activation resolves on the decision key, and an
-   `activated` record refuses with `*WithdrawActivatedError`. Once the
+   `activated` record refuses with `*WithdrawActivatedError`
+   (`FEATURE_WITHDRAW_ACTIVATED`). Once the
    withdrawal stands, every member drops its `prepared` ledger entry and
    its `recorded/` key (`ClearPrepared`), so N starts on its data
    directory. The withdrawal clears itself: when the committed system-shard
@@ -222,7 +230,12 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    `TestWithdraw_FromOpenKeepsEpoch`, `TestWithdraw_RestartClearsPrepared`,
    `TestWithdraw_AutoClearAfterRemovalThenActivates`,
    `TestWithdraw_NoAutoClearWhileOneWithdrawerRemains` and
-   `TestClearPrepared`, all in `pkg/cluster/featuregate`.
+   `TestClearPrepared`, all in `pkg/cluster/featuregate`; the operator
+   command end to end by `TestFeatureWithdraw_MixedCluster_CLI` (an N member
+   refuses, the N+1 member withdraws on every transport, and the feature
+   never activates once every member runs N+1) and
+   `TestFeatureWithdraw_Activated_CLI` (an activated feature is refused), in
+   `test/integration/feature_withdraw_cli_test.go`.
 3. **The go-quicraft seam.** Open; go-quicraft decides, with the owner. The
    Raft wire version is pinned at 1 for pre-release. Recommendation: a seam
    issue in go-quicraft lifts the pin and bumps `WireVersion` per release that
@@ -329,7 +342,8 @@ PR #2076 delivers, on the row branch:
    current first, and the replica forwarder maps alert 120 to
    `*clusterkeys.WireVersionError` at once.
 3. The cluster-wide feature gate with permanent activation and the Go SDK
-   node quarantine; the decision record's withdrawal (`Gate.Withdraw`) and
+   node quarantine; the decision record's withdrawal (`Gate.Withdraw`, the
+   operator's `qrdb cluster features withdraw`) and
    its automatic clear once every withdrawing member is removed.
 4. The standalone ledger (Q6 (a), ruling 1888): a standalone `qrdbd`
    commits every feature of its build to the data directory's ledger
