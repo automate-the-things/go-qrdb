@@ -1609,10 +1609,12 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 		return &BackupRestoreError{Err: fmt.Errorf("unit %s: the backup holds no shard part", src.Unit.Name())}
 	}
 	var batch storage.Batch
+	var undo *undoBatch
 	if src.Store != nil {
 		batch = src.Store.Batch()
 		defer batch.Close()
-		if err := stageStorePart(src, batch, storePart); err != nil {
+		undo = newUndoBatch(batch)
+		if err := stageStorePart(src, undo, storePart); err != nil {
 			_ = batch.Rollback()
 			return err
 		}
@@ -1641,6 +1643,23 @@ func loadUnit(ctx context.Context, src StandaloneUnitSource, data []byte, fence 
 		if err := batch.Commit(); err != nil {
 			return err
 		}
+		// The home store may hold the tenant's other databases: a restore
+		// that fails from here on takes back the records it committed and
+		// puts back what it overwrote, so it leaves the store as it was.
+		defer func() {
+			if err == nil {
+				return
+			}
+			if rerr := undo.revert(src.Store); rerr != nil {
+				err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: revert restored records: %w", src.Unit.Name(), rerr)})
+				return
+			}
+			if src.Watermark != nil && src.Watermark.Reload != nil {
+				if rerr := src.Watermark.Reload(); rerr != nil {
+					err = errors.Join(err, &BackupRestoreError{Err: fmt.Errorf("unit %s: revision watermark after revert: %w", src.Unit.Name(), rerr)})
+				}
+			}
+		}()
 		// The running engine takes the restored counter up before any
 		// write the fence holds back is applied, so none of them is issued
 		// a revision a restored record already carries.
