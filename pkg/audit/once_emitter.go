@@ -87,6 +87,16 @@ func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string
 		return false, nil
 	}
 
+	// Rewrite what a failed fsync may have lost BEFORE looking for the
+	// event: an event whose fsync failed can be missing from the file until
+	// recovery puts it back, and a scan that misses it would append it a
+	// second time behind the rewrite. A recovery that succeeds has just
+	// fsynced the file, so a match below needs no second sync.
+	recovered := l.poisoned
+	if err := l.recoverPoisoned(); err != nil {
+		return false, &WriteError{Backend: l.path, Err: err}
+	}
+
 	have, err := l.scanPath(l.path, f)
 	if err != nil {
 		return false, &WriteError{Backend: l.path, Err: err}
@@ -95,7 +105,7 @@ func (l *ChainFileLogger) EmitOnce(_ context.Context, ev AuditEvent, attr string
 		if !sameKeyedEvent(h, ev, attr) {
 			continue
 		}
-		if l.syncPerWrite {
+		if l.syncPerWrite && !recovered {
 			if err := l.syncActive(); err != nil {
 				return false, &WriteError{Backend: l.path, Err: err}
 			}

@@ -27,6 +27,18 @@ func TestEmitOnce_ArchiveScanDoesNotBlockEmit(t *testing.T) {
 			t.Fatalf("Emit %d: %v", i, err)
 		}
 	}
+	// Rotate x into an archive for certain, so the scan below is the
+	// cross-file one and not a pass over the active file alone.
+	l.mu.Lock()
+	rotErr := l.rotate()
+	l.mu.Unlock()
+	if rotErr != nil {
+		t.Fatalf("rotate: %v", rotErr)
+	}
+	keyed := Filter{TenantID: "acme", Action: "tenant_deleted"}
+	if active, err := scanFile(l.dir, l.path, keyed); err != nil || len(active) != 0 {
+		t.Fatalf("active file tenant_deleted = %v, %v; want x rotated into an archive", active, err)
+	}
 
 	entered, release := make(chan struct{}), make(chan struct{})
 	var enter sync.Once
@@ -74,5 +86,12 @@ func TestEmitOnce_ArchiveScanDoesNotBlockEmit(t *testing.T) {
 	}
 	if n := countKeyed(t, l, "y"); n != 1 {
 		t.Fatalf("events with deletion_id y = %d, want one", n)
+	}
+	// x lives only in an archive; the cross-file scan still finds it.
+	if got, err := l.EmitOnce(ctx, keyedDeletion("x"), "deletion_id"); err != nil || got {
+		t.Fatalf("EmitOnce of the archived x = %v, %v; want false, nil", got, err)
+	}
+	if n := countKeyed(t, l, "x"); n != 1 {
+		t.Fatalf("events with deletion_id x = %d, want one", n)
 	}
 }
