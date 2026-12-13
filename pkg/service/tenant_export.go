@@ -414,6 +414,11 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 	if opts.KeyRef == "" {
 		return nil, &TenantExportKeyRequiredError{}
 	}
+	// A node without a signing key cannot export at all; this reads no
+	// data and uses no key, so it runs before the tenant lookup.
+	if s.bundleSigner == nil {
+		return nil, &TenantExportSigningKeyRequiredError{}
+	}
 	// A strict tenant's bundle is sealed under the tenant's own key or not
 	// at all, decided before any key is used or any data read.
 	if policy, ok := src.(tenantExportPolicySource); ok {
@@ -424,9 +429,6 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 		if strict && opts.KeyRef != tenantOwnKeyRef(opts.TenantID) {
 			return nil, &TenantExportStrictKeyError{TenantID: opts.TenantID}
 		}
-	}
-	if s.bundleSigner == nil {
-		return nil, &TenantExportSigningKeyRequiredError{}
 	}
 	env, err := s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
 	if err != nil {
