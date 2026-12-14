@@ -16,15 +16,15 @@ Its public barrel is `sdk/typescript/src/index.ts`, with service contracts in
 `interfaces.ts`, DTOs in `types.ts`, REST/Wails transports in `rest.ts` and
 `wails.ts`, and transport selection in `factory.ts`.
 
-The desktop GUI consumes the package through `cmd/qrdb/frontend/package.json` as
-`file:../../../sdk/typescript`. Browser mode uses `RestClient` over `fetch()`.
+The desktop GUI, in the qrdb-console repository (https://github.com/automate-the-things/qrdb-console),
+consumes the package as an application dependency. Browser mode uses `RestClient` over `fetch()`.
 Desktop mode uses `WailsClient`, which wraps Wails-generated IPC bindings and
 keeps the GUI from importing Go packages directly.
 
 ## Component Boundaries
 
 `sdk/typescript` owns the TypeScript public API, wire-shape transforms, typed
-errors, and contract tests. `cmd/qrdb/frontend` owns the Svelte app and imports
+errors, and contract tests. The qrdb-console repository (https://github.com/automate-the-things/qrdb-console) owns the Svelte app and imports
 the SDK as an application dependency. The Go command and server packages own the
 actual Wails bindings and REST endpoints.
 
