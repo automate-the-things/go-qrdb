@@ -530,18 +530,47 @@ func (p *Pool) Settle(ctx context.Context) error {
 //
 // It reports whether ca is in the published snapshot when it returns.
 func (p *Pool) Admit(ca *x509.Certificate) bool {
-	if ca == nil || !ca.IsCA {
+	return p.admit([]*x509.Certificate{ca}, true)
+}
+
+// AdmitAnchors is Admit for trust anchors a tenant create (or an anchor
+// add) has just committed to this node's trust-anchor registry, so a
+// bring-your-own-CA admin authenticates on this node the moment the create
+// answers. The anchors join the widened pool only, exactly as build puts
+// them there: they never count as a Key B tenant CA, so they never reach
+// the cluster-CA exemption (isRegisteredKeyBCA). Every rule of Admit
+// applies: nothing is read, nothing is granted without widening, and the
+// next rebuild replaces this snapshot with the same trust read back from
+// storage. It reports whether every anchor is in the published snapshot
+// when it returns.
+func (p *Pool) AdmitAnchors(anchors []*x509.Certificate) bool {
+	return p.admit(anchors, false)
+}
+
+// admit adds cas to the published snapshot's widened pool, and to its Key B
+// CA set when keyB is true. See Admit.
+func (p *Pool) admit(cas []*x509.Certificate, keyB bool) bool {
+	if len(cas) == 0 {
 		return false
+	}
+	for _, ca := range cas {
+		if ca == nil || !ca.IsCA {
+			return false
+		}
 	}
 	for {
 		prev := p.snapshot.Load()
 		if prev == nil || prev.err != nil || prev.widened == nil || time.Since(prev.built) >= snapshotMaxAge {
 			return false
 		}
-		for _, c := range prev.extra {
-			if c.Equal(ca) {
-				return true
+		var add []*x509.Certificate
+		for _, ca := range cas {
+			if !containsCert(prev.extra, ca) && !containsCert(add, ca) {
+				add = append(add, ca)
 			}
+		}
+		if len(add) == 0 {
+			return true
 		}
 		next := &trustSnapshot{
 			built:      prev.built,
@@ -549,18 +578,32 @@ func (p *Pool) Admit(ca *x509.Certificate) bool {
 			keptAcross: prev.keptAcross,
 			base:       prev.base,
 			clusterCA:  prev.clusterCA,
-			extra:      append(append(make([]*x509.Certificate, 0, len(prev.extra)+1), prev.extra...), ca),
+			keyBOnly:   prev.keyBOnly,
+			extra:      append(append(make([]*x509.Certificate, 0, len(prev.extra)+len(add)), prev.extra...), add...),
 		}
 		next.widened = widen(next.base, next.extra)
-		next.keyBOnly = x509.NewCertPool()
-		if prev.keyBOnly != nil {
-			next.keyBOnly = prev.keyBOnly.Clone()
+		if keyB {
+			next.keyBOnly = x509.NewCertPool()
+			if prev.keyBOnly != nil {
+				next.keyBOnly = prev.keyBOnly.Clone()
+			}
+			for _, ca := range add {
+				next.keyBOnly.AddCert(ca)
+			}
 		}
-		next.keyBOnly.AddCert(ca)
 		if p.snapshot.CompareAndSwap(prev, next) {
 			return true
 		}
 	}
+}
+
+func containsCert(set []*x509.Certificate, c *x509.Certificate) bool {
+	for _, s := range set {
+		if s.Equal(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // build reads one snapshot. The static pool, the cluster CA, every tenant's

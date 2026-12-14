@@ -16,6 +16,7 @@ package clienttrust
 
 import (
 	"context"
+	"crypto/x509"
 	"testing"
 )
 
@@ -43,6 +44,39 @@ func TestPool_Admit_TrustsTheCommittedCABeforeAnyRebuild(t *testing.T) {
 	}
 	if !pool.Admit(committed) {
 		t.Error("a second Admit of the same CA reported it absent")
+	}
+}
+
+// TestPool_AdmitAnchors_WidensButNeverAsKeyB is the bring-your-own-CA
+// tenant create: the anchors it committed are trusted by the next handshake
+// with no read, but only as widening -- they never count as a Key B tenant
+// CA, so they never reach the cluster-CA exemption -- while an anchor nobody
+// committed stays refused.
+func TestPool_AdmitAnchors_WidensButNeverAsKeyB(t *testing.T) {
+	firstPEM, _ := genCAPEM(t)
+	calls := 0
+	pool, cfg := settlePool(t, &fakeCertProvider{pems: [][]byte{firstPEM}, callCounts: &calls}, true)
+	before := calls
+
+	_, anchorA := genCAPEM(t)
+	_, anchorB := genCAPEM(t)
+	_, unknown := genCAPEM(t)
+	assertNotTrustedByConnection(t, getConfigForClient(t, cfg), anchorA)
+
+	if !pool.AdmitAnchors([]*x509.Certificate{anchorA, anchorB}) {
+		t.Fatal("AdmitAnchors refused anchors over a snapshot that grants widening")
+	}
+	assertTrustedByConnection(t, getConfigForClient(t, cfg), anchorA)
+	assertTrustedByConnection(t, getConfigForClient(t, cfg), anchorB)
+	assertNotTrustedByConnection(t, getConfigForClient(t, cfg), unknown)
+	if pool.isRegisteredKeyBCA(anchorA) || pool.isRegisteredKeyBCA(anchorB) {
+		t.Error("an admitted trust anchor counts as a Key B tenant CA")
+	}
+	if calls != before {
+		t.Errorf("AdmitAnchors read Key B %d times, want 0", calls-before)
+	}
+	if pool.AdmitAnchors(nil) {
+		t.Error("AdmitAnchors accepted no anchors")
 	}
 }
 

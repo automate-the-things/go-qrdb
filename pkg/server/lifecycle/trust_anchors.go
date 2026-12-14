@@ -16,9 +16,12 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
+	"github.com/jeremyhahn/go-qrdb/pkg/trustanchor"
 )
 
 // WireTrustAnchors installs every tenant's registered trust anchors on a
@@ -47,6 +50,70 @@ func (n *Node) RefreshClientTrust(ctx context.Context) error {
 		return nil
 	}
 	return pool.Refresh(ctx)
+}
+
+// admitClientTrustCA hands a login CA the certificate provider holds --
+// committed before anything is signed under it (cert.WithHeldCAObserver) --
+// to the pool WireTrustAnchors wired, so the handshake right after a tenant
+// create admits the first admin's certificate even when the pool's rebuild
+// cannot read the store in time (clienttrust.Pool.Admit). Before a pool is
+// wired there is nothing to admit to.
+func (n *Node) admitClientTrustCA(ca *x509.Certificate) {
+	if pool := n.clientTrust.Load(); pool != nil {
+		pool.Admit(ca)
+	}
+}
+
+// admitClientTrustAnchors hands the anchors a trust-anchor Add has just
+// committed on this node -- the stored certificates Add returns, read from
+// the registry's committed record -- to the pool WireTrustAnchors wired, as
+// widening only (clienttrust.Pool.AdmitAnchors). A tenant create registers
+// its bring-your-own-CA admin's anchors before it answers, so that admin's
+// first handshake here succeeds without waiting on a rebuild.
+func (n *Node) admitClientTrustAnchors(added []trustanchor.Anchor) {
+	pool := n.clientTrust.Load()
+	if pool == nil {
+		return
+	}
+	certs := make([]*x509.Certificate, 0, len(added))
+	for _, a := range added {
+		block, _ := pem.Decode(a.CertPEM)
+		if block == nil || block.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		certs = append(certs, c)
+	}
+	if len(certs) > 0 {
+		pool.AdmitAnchors(certs)
+	}
+}
+
+// admitAddedAnchors wraps r so every successful Add hands the anchors it
+// committed to admit before Add returns. Remove, List and the rest pass
+// through: a withdrawn anchor leaves trust through the rebuild that
+// ClientTrustChanges triggers, never through a snapshot edit.
+func admitAddedAnchors(r trustanchor.Registry, admit func([]trustanchor.Anchor)) trustanchor.Registry {
+	if r == nil || admit == nil {
+		return r
+	}
+	return &admittingAnchors{Registry: r, admit: admit}
+}
+
+type admittingAnchors struct {
+	trustanchor.Registry
+	admit func([]trustanchor.Anchor)
+}
+
+func (a *admittingAnchors) Add(ctx context.Context, tenantID string, bundlePEM []byte) ([]trustanchor.Anchor, error) {
+	out, err := a.Registry.Add(ctx, tenantID, bundlePEM)
+	if err == nil {
+		a.admit(out)
+	}
+	return out, err
 }
 
 // settleClientTrust is RefreshClientTrust when a change to the trusted CAs
