@@ -128,14 +128,23 @@ func TestRaftSMOverFileStorage_SealedLeavesNoPlaintextOnDisk(t *testing.T) {
 		key   = "sealed-sm-file-sentinel-key"
 		value = "sealed-sm-file-sentinel-value"
 	)
-	adminPorts, dataDirs, ca := startThreeNodeCluster(t, "disk", "--sm-storage", "file")
+	adminPorts, dataDirs, ca, logs := startThreeNodeClusterLogged(t, "disk", "--sm-storage", "file")
 	leader := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 	httpPut(t, ca, leader, key, []byte(value))
 
 	client := mtlsHTTPClient(t, ca, 10*time.Second)
-	for i, port := range adminPorts {
+	for _, port := range adminPorts {
 		awaitLocalValue(t, client, port, key, value, 60*time.Second)
+	}
+	// The check is about data at rest: a live node creates and renames
+	// .tmp-journal-* files under its sm directory, so a walk of a running
+	// node can list a file that is gone by the time it is opened. Every
+	// replica has applied the write; stop all three before walking.
+	for _, l := range logs {
+		stopNode(t, l.cmd, 15*time.Second)
+	}
 
+	for i := range adminPorts {
 		smDir := filepath.Join(dataDirs[i], "sm")
 		files := 0
 		err := filepath.WalkDir(smDir, func(p string, d fs.DirEntry, walkErr error) error {
