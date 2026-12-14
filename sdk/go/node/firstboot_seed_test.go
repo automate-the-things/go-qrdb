@@ -250,7 +250,6 @@ func TestNode_ApplyFirstBootSeed_RefusedOnClusterInitialisedWithoutOne(t *testin
 	}
 }
 
-
 // A sealed node refuses a seed with *SeedNotReadyError before any write.
 func TestNode_ApplyFirstBootSeed_RefusedOnASealedNode(t *testing.T) {
 	ctx := context.Background()

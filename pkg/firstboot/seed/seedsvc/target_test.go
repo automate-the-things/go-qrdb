@@ -83,7 +83,7 @@ type fakeRoles struct {
 	// race runs before a failed create returns: another writer's create.
 	race    func()
 	created []*role.CreateRoleRequest
-	deleted   []string
+	deleted []string
 }
 
 func newRoles(t *testing.T) *fakeRoles { return &fakeRoles{t: t, roles: map[string]*role.Role{}} }
@@ -172,7 +172,7 @@ type fakeDatabases struct {
 	// race runs before a failed create returns: another writer's create.
 	race    func()
 	created []database.DatabaseConfig
-	dropped   []string
+	dropped []string
 }
 
 func newDatabases() *fakeDatabases { return &fakeDatabases{dbs: map[string]bool{}} }
@@ -355,7 +355,6 @@ func TestEnsureRolePassesOnServiceFailures(t *testing.T) {
 		t.Fatalf("role create failure: created %v, err = %v", created, err)
 	}
 }
-
 
 func TestEnsureReportsAnItemAnotherWriterCreatedFirstAsExisted(t *testing.T) {
 	ctx := context.Background()

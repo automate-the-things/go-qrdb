@@ -217,7 +217,6 @@ func TestOpenRefusesAPrivateKey(t *testing.T) {
 	}
 }
 
-
 func TestOpenRefusesAPrivateKeyAJSONEscapeHides(t *testing.T) {
 	s := newSigner(t)
 	keyDER, err := x509.MarshalECPrivateKey(testKey(t))
@@ -261,10 +260,12 @@ func TestOpenRefusesTextBeforeAPEMBlock(t *testing.T) {
 	}
 	rawKey := base64.StdEncoding.EncodeToString(keyDER) + "\n"
 	cases := map[string]func(*Document){
-		"certificate":   func(d *Document) { d.Tenants[0].FirstAdmin.CertPEM = rawKey + d.Tenants[0].FirstAdmin.CertPEM },
-		"trust anchors": func(d *Document) { d.Tenants[0].FirstAdmin.TrustAnchorsPEM = rawKey + d.Tenants[0].FirstAdmin.TrustAnchorsPEM },
-		"chain":         func(d *Document) { d.Tenants[0].FirstAdmin.ChainPEM = rawKey + d.Tenants[0].FirstAdmin.CertPEM },
-		"csr":           func(d *Document) { d.Tenants[1].FirstAdmin.CSRPEM = rawKey + d.Tenants[1].FirstAdmin.CSRPEM },
+		"certificate": func(d *Document) { d.Tenants[0].FirstAdmin.CertPEM = rawKey + d.Tenants[0].FirstAdmin.CertPEM },
+		"trust anchors": func(d *Document) {
+			d.Tenants[0].FirstAdmin.TrustAnchorsPEM = rawKey + d.Tenants[0].FirstAdmin.TrustAnchorsPEM
+		},
+		"chain": func(d *Document) { d.Tenants[0].FirstAdmin.ChainPEM = rawKey + d.Tenants[0].FirstAdmin.CertPEM },
+		"csr":   func(d *Document) { d.Tenants[1].FirstAdmin.CSRPEM = rawKey + d.Tenants[1].FirstAdmin.CSRPEM },
 	}
 	for name, edit := range cases {
 		doc := testDoc(t)

@@ -386,7 +386,6 @@ func TestApplyNeverRemovesAnItemItDidNotCreate(t *testing.T) {
 	}
 }
 
-
 func TestApplyNeverRemovesAnItemWhoseEnsureFailsBecauseItExisted(t *testing.T) {
 	ctx := context.Background()
 	ledger, target := newLedger(), newTarget()
