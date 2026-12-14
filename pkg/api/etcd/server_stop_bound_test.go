@@ -34,10 +34,6 @@ import (
 // or disable of the database's etcd listener. Stop ends it once stopGrace
 // has passed.
 func TestStop_EndsAnOpenWatchStream(t *testing.T) {
-	restore := stopGrace
-	stopGrace = 50 * time.Millisecond
-	t.Cleanup(func() { stopGrace = restore })
-
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	pb.RegisterWatchServer(gs, &watchServer{watchSvc: servingWatchServicer(newMockWatcher(1, 0)), clusterID: 1, memberID: 2})
@@ -58,6 +54,10 @@ func TestStop_EndsAnOpenWatchStream(t *testing.T) {
 	}
 
 	s := NewServer("db", "127.0.0.1:0")
+	if s.stopGrace != defaultStopGrace {
+		t.Errorf("NewServer stop grace = %v, want %v", s.stopGrace, defaultStopGrace)
+	}
+	s.stopGrace = 50 * time.Millisecond
 	s.grpcServer = gs
 	stopped := make(chan struct{})
 	go func() {
