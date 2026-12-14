@@ -319,7 +319,7 @@ review of #1902). It is a full-tier job.
 
 `fips` is a matrix of eight parallel shards, each under a 120-minute limit.
 Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
-`FIPS_LEGS` (`shard-1` to `shard-8`) is the one list of them, and
+`FIPS_LEGS` (`make -s print-fips-legs`; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests) is the one list of them, and
 `make -s print-fips-leg-packages` deals every package of `make test` and
 `make test-sdk` over them by measured time (docs/seal/fips140-mode.md,
 "Scope").
@@ -374,20 +374,19 @@ request runs every one of them in the `lint-gates` job. `preflight` decides noth
 or under `ci:full`: those runs are never docs-only.
 
 A pull request that is not docs-only and whose every changed file is
-markdown, under `docs/`, under `cmd/qrdb/frontend/` or under
-`sdk/typescript/` (`WEB_ONLY_PATTERN`) is web-only, unless a changed file
-matches `WEB_GO_PATTERN`: the TypeScript files a Go test reads (the Wails and
-REST clients `sdk/typescript/src/wails.ts` and `rest.ts`, the wire fixtures
-under `sdk/typescript/test/fixtures/` and the Wails mock
-`cmd/qrdb/frontend/e2e/fixtures/wails-mock.ts`;
+markdown, under `docs/` or under `sdk/typescript/` (`WEB_ONLY_PATTERN`) is
+web-only, unless a changed file matches `WEB_GO_PATTERN`: the TypeScript
+files a Go test reads (the Wails and REST clients `sdk/typescript/src/wails.ts`
+and `rest.ts` and the wire fixtures under `sdk/typescript/test/fixtures/`;
 `test/buildgates/ci_web_only_test.go` fails when a Go test reads another).
 An empty pattern, a failed diff, an empty list, a run off a pull request and
 `ci:full` all leave web-only false. A web-only run is the docs-only run plus
-`test-typescript`, which builds and tests the SDK and the frontend:
+`test-typescript`, which builds and tests the SDK:
 `docker-build` builds the toolchain image alone and outputs an empty
 `it_image`, `lint` skips its gosec step, and the code and full jobs skip. No
-CI Go job embeds a frontend build (`GO_BUILD_TAGS` holds neither `desktop`
-nor `qrdbd_webui`), so a frontend change cannot break one.
+CI Go job embeds a front end build (`GO_BUILD_TAGS` holds neither `desktop`
+nor `qrdbd_webui`; the console front end lives in the qrdb-console
+repository).
 
 The `ci:full` label selects no tier (ci-template v1.41): every non-draft pull
 request already runs the full tier. ci.yml reads it into `CI_FULL_LABEL`, and

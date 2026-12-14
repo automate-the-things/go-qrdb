@@ -155,6 +155,7 @@ func BarrierStatusToProto(info *service.BarrierStatusInfo) *pb.BarrierStatusResp
 		ShamirTotal:      int32(info.ShamirTotal),
 		ClusterSeal:      ClusterSealToProto(info.ClusterSeal),
 		ClusterMigration: ClusterMigrationToProto(info.ClusterMigration),
+		SealDisabled:     info.SealDisabled,
 	}
 	if !info.InitializedAt.IsZero() {
 		out.InitializedAt = info.InitializedAt.Format(time.RFC3339Nano)

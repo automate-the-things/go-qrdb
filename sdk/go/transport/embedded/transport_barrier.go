@@ -176,6 +176,7 @@ func (t *Transport) BarrierStatus(ctx context.Context) (*transport.BarrierStatus
 		ShamirTotal:      info.ShamirTotal,
 		ClusterSeal:      sealconv.FromReport(info.ClusterSeal),
 		ClusterMigration: sealconv.MigrationFromReport(info.ClusterMigration),
+		SealDisabled:     info.SealDisabled,
 	}
 	if !info.InitializedAt.IsZero() {
 		resp.InitializedAt = info.InitializedAt.Format(time.RFC3339)

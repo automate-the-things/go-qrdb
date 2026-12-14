@@ -176,6 +176,61 @@ type Watcher interface {
 	Err() error
 }
 
+// ProgressRequester is a Watcher that answers a progress request: it queues
+// a response with Progress set and no events behind every event it has
+// already been handed, whose Revision runs ahead of none it has yet to
+// deliver. A hub's watchers are ProgressRequesters, and a wrapping watcher
+// forwards the request to the watcher it wraps.
+type ProgressRequester interface {
+	RequestProgress()
+}
+
+// RequestProgress asks w for a progress response and reports whether w
+// answers one (it is a ProgressRequester).
+func RequestProgress(w Watcher) bool {
+	p, ok := w.(ProgressRequester)
+	if ok {
+		p.RequestProgress()
+	}
+	return ok
+}
+
+// ProgressAnswerer is a Watcher that says whether it answers a progress
+// request. A wrapping watcher is one: it is a ProgressRequester whatever it
+// wraps, and answers only when the watcher it wraps does.
+type ProgressAnswerer interface {
+	AnswersProgress() bool
+}
+
+// AnswersProgress reports whether w answers a progress request: what a
+// ProgressAnswerer says, else whether w is a ProgressRequester.
+func AnswersProgress(w Watcher) bool {
+	if a, ok := w.(ProgressAnswerer); ok {
+		return a.AnswersProgress()
+	}
+	_, ok := w.(ProgressRequester)
+	return ok
+}
+
+// CreatedRevisionReporter is a Watcher that knows the revision it was
+// created at: the hub's notified revision when it registered, so every change
+// at or below it reached the watchers before this one existed and every later
+// change reaches it. A hub's watchers report it, and a wrapping watcher
+// forwards the question to the watcher it wraps.
+type CreatedRevisionReporter interface {
+	CreatedRevision() int64
+}
+
+// CreatedRevision returns the revision w was created at and reports whether
+// w knows it (it is a CreatedRevisionReporter).
+func CreatedRevision(w Watcher) (int64, bool) {
+	r, ok := w.(CreatedRevisionReporter)
+	if !ok {
+		return 0, false
+	}
+	return r.CreatedRevision(), true
+}
+
 // ---------------------------------------------------------------------------
 // Watch options
 // ---------------------------------------------------------------------------
@@ -197,6 +252,10 @@ type WatchOptions struct {
 	// FragmentBytes, when positive, splits a multi-event response whose
 	// encoded size exceeds it into several responses (see WithFragment).
 	FragmentBytes int
+
+	// CancelOnRecovery ends the watch when a snapshot recovery replaces the
+	// store under it (see WithCancelOnRecovery).
+	CancelOnRecovery bool
 }
 
 // WatchOption configures a watch request.
@@ -245,6 +304,18 @@ func WithRange(start, end []byte) WatchOption {
 		o.RangeStart = append([]byte(nil), start...)
 		o.RangeEnd = append([]byte(nil), end...)
 		o.HasRange = true
+	}
+}
+
+// WithCancelOnRecovery ends the watch when a snapshot recovery replaces the
+// store under it, as Hub.AttachHistory describes: with the compaction floor
+// of its keys as a CompactedError, or ErrWatchRecovered when none of them was
+// compacted. A watch that reports revisions to its client (an etcd watch,
+// whose progress responses vouch for every revision below them) asks for it,
+// since it may have missed changes across the recovery.
+func WithCancelOnRecovery() WatchOption {
+	return func(o *WatchOptions) {
+		o.CancelOnRecovery = true
 	}
 }
 

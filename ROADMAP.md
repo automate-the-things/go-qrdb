@@ -14,8 +14,8 @@ The cluster engine and database system for every project in the stack: embedded,
 ## Complete
 
 - **key-value** — KV, MVCC revisions, consistency levels, compaction — [docs/key-value/](docs/key-value/) — done
-- **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
-- **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-kv-options** — the data tab sets consistency level and write mode, put-if-absent and CAS — [#1880](../../issues/1880), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
+- **webui-data-workspace** — the data workspace and databases pages run on the shared design system, in the browser and on the desktop — [#1792](../../issues/1792), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **transactions** — CAS transactions, atomic batches, file import — [docs/transactions/](docs/transactions/) — done
 - **guarded-swap** — `sdk.GuardedSwap` — [docs/guarded-swap/](docs/guarded-swap/) — done
 - **storage-compare-and-swap** — `CompareAndSwap` on the `Storage` interface; atomic file-engine guarded writes — [#649](../../issues/649), [#632](../../issues/632), [docs/guarded-swap/](docs/guarded-swap/) — done
@@ -25,7 +25,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **distributed-locks** — locks with fencing tokens — [docs/distributed-locks/](docs/distributed-locks/) — done
 - **coordination** — the SDK coordination surface — [docs/coordination/](docs/coordination/) — done
 - **secondary-indexes** — indexes, query planner, DAO aggregations — [docs/secondary-indexes/](docs/secondary-indexes/) — done
-- **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-index-case-insensitive** — the index manager creates case-insensitive indexes — [#1882](../../issues/1882), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **numeric-index-ranges** — numeric RANGE plans order numerically — [#35](../../issues/35), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **full-text-search** — inverted index under `qrdb_fts` — [docs/full-text-search/](docs/full-text-search/) — done
 - **collections** — document collections and ID strategies — [docs/collections/](docs/collections/) — done
@@ -34,11 +34,11 @@ The cluster engine and database system for every project in the stack: embedded,
 - **vectors** — vector namespaces, k-NN and hybrid search — [docs/vectors/](docs/vectors/) — done
 - **time-series** — metrics, aggregation, retention — [docs/time-series/](docs/time-series/) — done
 - **embeddings** — text-to-vector provider proxy — [docs/embeddings/](docs/embeddings/) — done
-- **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-embeddings** — the embeddings page embeds text and lists models — [#1884](../../issues/1884), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **rag** — chunking, ingestion, semantic retrieval — [docs/rag/](docs/rag/) — done
-- **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-etcd-endpoint** — the database wizard enables etcd and the detail page shows its endpoint — [#1886](../../issues/1886), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **databases** — multi-database lifecycle — [docs/databases/](docs/databases/) — done
-- **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-database-seal** — database detail seals and unseals a database — [#1887](../../issues/1887), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **storage-engines** — file, memory, pebble, namespace and go-objstore backends, selected by configuration — [docs/storage-engines/](docs/storage-engines/) — done
 - **volume-pools** — named volume pools — [docs/volume-pools/](docs/volume-pools/) — done
 - **volume-pool-tenant-moves** — tenant moves between volume pools, in phase 2 — [docs/volume-pools/](docs/volume-pools/) — done
@@ -62,7 +62,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **sealed-mode-serving** — adopt the go-quicraft release candidate, with sealed-mode serving — [#659](../../issues/659), PR [#695](../../pulls/695), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **seal-pause-resume** — seal pauses every shard the node hosts; unseal resumes them — PR [#695](../../pulls/695), [docs/barrier-seal/](docs/barrier-seal/) — done
 - **shamir-custody** — Security Officers, M-of-N shares, rekey — [docs/shamir-custody/](docs/shamir-custody/) — done
-- **webui-recovery-keys** — the seal manager generates and deletes recovery keys — [#1898](../../issues/1898), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-recovery-keys** — the seal manager generates and deletes recovery keys — [#1898](../../issues/1898), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **ceremony** — the initialization ceremony and share lifecycle — [docs/ceremony/](docs/ceremony/) — done
 - **firstboot** — system tenant, built-in roles, platform admin — [docs/firstboot/](docs/firstboot/) — done
 - **trust-bootstrap** — the client-side CA trust command shape — [docs/trust-bootstrap/](docs/trust-bootstrap/) — done
@@ -73,25 +73,25 @@ The cluster engine and database system for every project in the stack: embedded,
 - **hardware-crypto-seams** — every key, signing and encryption need is a composer-supplied seam with a software default — [#912](../../issues/912), [docs/barrier-seal/](docs/barrier-seal/), [docs/key-wrapping/](docs/key-wrapping/), [docs/tenant-dek/](docs/tenant-dek/), [docs/certificate-authority/](docs/certificate-authority/), [docs/clustering/](docs/clustering/), [docs/volume-pools/](docs/volume-pools/), [docs/auth-factors/](docs/auth-factors/), [docs/release/extension-seams.md](docs/release/extension-seams.md) — done
 - **identity-rbac** — users, roles, the RBAC PDP — [docs/identity-rbac/](docs/identity-rbac/) — done
 - **registration-policy** — account registration mode (invite_only by default, or open) as a node default with a per-tenant override, enforced in RegistrationService — [docs/identity-rbac/registration.md](docs/identity-rbac/registration.md) — done
-- **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
-- **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
-- **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-user-lifecycle** — the users page activates, suspends and looks up accounts — [#1892](../../issues/1892), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
+- **webui-own-permissions** — a my-permissions page lists the caller's effective permissions — [#1894](../../issues/1894), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
+- **webui-abac-policies** — the policies page manages ABAC policies — [#1895](../../issues/1895), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **identity-hydrator** — `WithIdentityHydrator`; the login Subject is the immutable user id — [#670](../../issues/670), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **embedded-explicit-identity** — `Node.ServiceContext` and `Node.DelegatedContext`: an embedded call carries an explicitly presented identity, a tenant delegation verified on every call — [#873](../../issues/873), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **user-password-self-scope** — the User role holds self-scoped `passwords:write` and `passwords:delete` — [docs/auth/](docs/auth/) — done
 - **role-delete-cascade** — deleting a role removes it from every holder — [#697](../../issues/697), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **sdk-abac-condition-parser** — sdk/go type and constructor aliases for the ABAC condition parser, so consumers validate conditions with the server's own parser — [docs/auth/](docs/auth/) — done
-- **webui-auth-factors** — the auth factors page enrols and manages factors — [#1897](../../issues/1897), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-auth-factors** — the auth factors page enrols and manages factors — [#1897](../../issues/1897), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **audit** — compliance audit logging and query — [docs/audit/](docs/audit/) — done
-- **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
-- **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-desktop-audit-verify** — the audit page verifies the chain on the desktop — [#1889](../../issues/1889), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
+- **webui-desktop-metrics** — the metrics page charts on the desktop — [#1888](../../issues/1888), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **rate-limit** — per-permission throttling on every transport — [docs/rate-limit/](docs/rate-limit/) — done
 - **attested-caller** — the attested-caller gate — [docs/attested-caller/](docs/attested-caller/) — done
 - **multi-tenancy** — isolation ladder, quotas, per-tenant barriers — [docs/multi-tenancy/](docs/multi-tenancy/) — done
-- **webui-tenant-metadata** — tenant detail shows and edits description and metadata — [#1890](../../issues/1890), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
-- **webui-tenant-barrier-status** — the tenants page seals tenant barriers, shows status and lists deleted tenants — [#1891](../../issues/1891), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-tenant-metadata** — tenant detail shows and edits description and metadata — [#1890](../../issues/1890), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
+- **webui-tenant-barrier-status** — the tenants page seals tenant barriers, shows status and lists deleted tenants — [#1891](../../issues/1891), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **typescript-sdk** — the `@qrdb/sdk` TypeScript client — [docs/typescript-sdk/](docs/typescript-sdk/) — done
-- **desktop-gui** — the Wails desktop application — [docs/desktop-gui/](docs/desktop-gui/) — done
+- **desktop-gui** — the Wails desktop application — [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **protected-memory** — `RetrieveCredential` and secret DTOs; key material across the `EncryptionBarrier`; unseal shares; zeroizable entity field — [#22](../../issues/22), [#145](../../issues/145), [#79](../../issues/79), [#633](../../issues/633), PR [#681](../../pulls/681), [docs/barrier-seal/](docs/barrier-seal/), [docs/credentials/](docs/credentials/) — done
 - **credentials** — named credentials, versioned rotation; scheduled rotation policies, their transport and CLI verbs, whole-store moves; consumer go-quicbaas — [#1201](../../issues/1201), [#1185](../../issues/1185), [docs/credentials/](docs/credentials/) — done
 - **tenant-undo-id-reuse** — an undone tenant create leaves an undone tombstone; the ID is reusable once every serving node has acknowledged its cleanup — [#774](../../issues/774), [docs/multi-tenancy/](docs/multi-tenancy/) — done
@@ -118,7 +118,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **lease-keepalive-latency** — no heavy keepalive tail — [#275](../../issues/275), PR [#681](../../pulls/681), [docs/leases/](docs/leases/) — done
 - **tenant-metadata-description** — `UpdateTenantRequest` and `TenantInfo` carry `Metadata` and `Description`, persisted in the tenant record, on every transport and the Go SDK; consumer go-quicbaas #1518 — [docs/multi-tenancy/api.md](docs/multi-tenancy/api.md) — done
 - **batch-revision** — `transport.BatchResponse.Revision` is the one MVCC revision a batch committed at, on every transport — [#797](../../issues/797), [docs/transactions/](docs/transactions/) — done
-- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-batch-revision** — the batch tab shows the committed revision — [#1881](../../issues/1881), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **sdk-embedded-index-service** — sdk/go type and constructor aliases for the index service — [#928](../../issues/928), [docs/secondary-indexes/](docs/secondary-indexes/) — done
 - **sdk-compaction-policy-reexport** — sdk/go type, constant and value aliases for the compaction policy — [#927](../../issues/927), [docs/key-value/](docs/key-value/) — done
 - **sdk-user-error-reexport** — sdk/go aliases for the user lifecycle and activation errors — [#1822](../../issues/1822), [docs/identity-rbac/](docs/identity-rbac/) — done
@@ -129,10 +129,10 @@ The cluster engine and database system for every project in the stack: embedded,
 - **cluster-verification** — the qrdb-3-node-proven gate passes on the three-node cluster; cluster suites green on main — [#668](../../issues/668), [#671](../../issues/671), [#679](../../issues/679), [docs/cluster-verification/](docs/cluster-verification/) — done
 - **fips-140-3** — the FIPS 140-3 job (ci.yml `fips`) green and measured; clusterenroll on the P-256 handshake — [#618](../../issues/618), [#608](../../issues/608), [#20](../../issues/20), [#118](../../issues/118), [docs/seal/fips140-mode.md](docs/seal/fips140-mode.md), [docs/clustering/architecture.md](docs/clustering/architecture.md#member-side-csr-join-key-a-cluster-ca) — done
 - **tenant-delegation** — a tenant-controlled, revocable, audited delegation for an embedder's server-owned work in that tenant: a standing delegation policy, `Node.MintDelegation` and `Node.DelegatedContext`; consumer go-quicbaas #1814 — [#1187](../../issues/1187), [docs/identity-rbac/](docs/identity-rbac/), [docs/certificate-authority/](docs/certificate-authority/) — done
-- **webui-delegation-policies** — tenant detail manages delegation policies — [#1896](../../issues/1896), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-delegation-policies** — tenant detail manages delegation policies — [#1896](../../issues/1896), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **invitation-reissue-supersedes** — re-inviting a pending account supersedes every earlier token in one guarded write (`invite.Store.Reissue`); activation recorded apart from redemption — [#1196](../../issues/1196), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **role-grant-rule** — a grantor may grant only permissions it holds (`*role.GrantExceedsHolderError`) — [#1279](../../issues/1279), [docs/identity-rbac/architecture.md](docs/identity-rbac/architecture.md#the-grant-rule) — done
-- **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — done
+- **webui-role-reconcile** — the roles page reconciles built-in roles — [#1893](../../issues/1893), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — done
 - **tenant-agent-role** — a built-in, tenant-scoped `tenant-agent` role for a Tenant Agent principal with least-privilege grants within its one tenant (go-quicbaas #2462) — [#1877](../../issues/1877), [docs/identity-rbac/](docs/identity-rbac/) — done
 - **tenant-barrier-signed-init** — a two-phase signed tenant barrier init for a first admin's key that signs away from the node; consumer go-quicbaas #1814 — [#1213](../../issues/1213), PR [#1402](../../pulls/1402), [docs/multi-tenancy/api.md](docs/multi-tenancy/api.md#signed-barrier-init-a-first-admins-key-that-signs-elsewhere) — done
 - **seal-quiesce** — sealing an at-rest barrier quiesces the encrypted stores under it, then refuses new work with `ErrBarrierSealed` — PR [#1403](../../pulls/1403), [docs/barrier-seal/](docs/barrier-seal/) — done
@@ -141,6 +141,8 @@ The cluster engine and database system for every project in the stack: embedded,
 - **verifiable-log** — an append-only Merkle-tree database type per tenant with proofs and owner-signed tree heads — [#1613](../../issues/1613), PR [#1655](../../pulls/1655), [docs/databases/](docs/databases/), [docs/plans/1613-verifiable-log.md](docs/plans/1613-verifiable-log.md) — done
 - **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own — [docs/storage-engines/](docs/storage-engines/) — done
 - **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — done
+- **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [#2207](../../issues/2207), [docs/etcd-watch/](docs/etcd-watch/) — done
+- **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [#2208](../../issues/2208), [docs/etcd-status/](docs/etcd-status/) — done
 
 ## Now
 
@@ -150,10 +152,10 @@ The cluster engine and database system for every project in the stack: embedded,
 - **tenant-isolated-by-default** — every tenant, the system tenant included, in its own isolated store; the prefix type removed — [#1729](../../issues/1729), [docs/multi-tenancy/](docs/multi-tenancy/), [docs/plans/1729.md](docs/plans/1729.md) — open
 - **arm64-release** — linux-arm64 and arm64-fips release artifacts; the integration suite once on arm64 before the RC — [#702](../../issues/702), [docs/release/](docs/release/) — in progress
 - **separation-of-duties** — SO separation of duties is enforced in compliance mode only; the optional SO holds in both postures — [#1128](../../issues/1128), [#1042](../../issues/1042), [docs/identity-rbac/](docs/identity-rbac/) — in progress
-- **webui-access** — the Access pages run on the shared design system — [#1793](../../issues/1793), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
-- **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [docs/gui/coverage-matrix.md](docs/gui/coverage-matrix.md) — in progress
+- **webui-access** — the Access pages run on the shared design system — [#1793](../../issues/1793), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
+- **webui-sql-schema-privileges** — the SQL tab browses the schema and manages privileges — [#1883](../../issues/1883), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
+- **webui-rag** — the RAG page ingests documents and runs semantic queries — [#1885](../../issues/1885), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
+- **webui-tenant-dek** — the tenant keys page shows and rotates the DEK — [#1899](../../issues/1899), [qrdb-console](https://github.com/automate-the-things/qrdb-console) — in progress
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, worked on `row/1708-maintenance`; it never gates a release — [#1708](../../issues/1708) — in progress
 - **auth-factors** — the `Factor` framework, PIN custody — [#1809](../../issues/1809), [docs/auth-factors/](docs/auth-factors/) — in progress
 
@@ -169,9 +171,15 @@ The cluster engine and database system for every project in the stack: embedded,
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [docs/firstboot-seed/](docs/firstboot-seed/) — open
 - **public-surface-stability** — every public surface listed with its version; free to change until the version 1 release-candidate freeze, additive only after it; guards that fail the build on an incompatible change — open
 - **etcd-range-delete** — etcd `Range` with `count` and `more` from one read at one revision, compacted and future-revision errors, `RangeStream` unimplemented; `DeleteRange` at one revision; `Put` returns `prev_kv` — [docs/etcd-range-delete/](docs/etcd-range-delete/) — open
-- **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [docs/etcd-watch/](docs/etcd-watch/) — open
-- **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [docs/etcd-status/](docs/etcd-status/) — open
 - **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — open
+- **module-single-descriptor** — a module registers one protobuf service descriptor; the host derives REST, gRPC, unix, QUIC and MCP from it and reads permissions only from the proto option — [#2353](../../issues/2353) — open
+- **module-transport-coverage-assert** — at start-up every method of every module is exposed on each enabled transport or explicitly excluded — [#2354](../../issues/2354) — open
+- **module-rest-derivation** — REST routes for module methods come from HTTP annotations or a default route, with JSON transcoding — [#2355](../../issues/2355) — open
+- **module-mcp-derivation** — MCP tools are generated from the method descriptor: schema from the request message, permission from the proto option — [#2356](../../issues/2356) — open
+- **module-shared-request-policy** — authentication, authorization, rate limiting and audit run through one transport-neutral pipeline keyed by method name — [#2357](../../issues/2357) — open
+- **module-four-transport-e2e** — an end-to-end test registers one module once and calls it on every transport with one identity — [#2358](../../issues/2358) — open
+- **module-quic-streaming** — QUIC carries a module's server-streaming methods — [#2359](../../issues/2359) — open
+- **builtin-services-as-modules** — the built-in services, starting with time series, are registered as modules; their per-transport handlers are removed — [#2360](../../issues/2360) — open
 - **etcd-kubernetes-conformance** — a scheduled job runs the upstream API server storage and integration tests, etcd's robustness tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open
 - **log-cosigning** — the verifiable log accepts C2SP co-signatures on its checkpoints from a configured co-signer set and reports a checkpoint co-signed at the threshold — [#2231](../../issues/2231) — open
 - **dispersed-storage-backend** — the storage API offers the object store's dispersal engine as a backend option with the caller's key provider — [#2233](../../issues/2233) — open
