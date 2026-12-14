@@ -22,6 +22,7 @@ package unix
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,6 +200,24 @@ func TestUnixRT_BarrierStatus(t *testing.T) {
 	}
 }
 
+// TestUnixRT_BarrierStatus_SealDisabled: a node built without a seal says so
+// through the unix transport (#2054).
+func TestUnixRT_BarrierStatus_SealDisabled(t *testing.T) {
+	svc := &mockBarrierSvc{statusFn: func(context.Context) (*service.BarrierStatusInfo, error) {
+		return &service.BarrierStatusInfo{SealDisabled: true}, nil
+	}}
+	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc))
+	defer cleanup()
+
+	resp, err := tr.BarrierStatus(context.Background())
+	if err != nil {
+		t.Fatalf("BarrierStatus: %v", err)
+	}
+	if !resp.SealDisabled || resp.Sealed {
+		t.Fatalf("BarrierStatus = %+v, want SealDisabled and not Sealed", resp)
+	}
+}
+
 func TestUnixRT_BarrierInitializeShamir(t *testing.T) {
 	svc := &mockBarrierSvc{}
 	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc))
@@ -258,6 +277,10 @@ func TestUnixRT_BarrierInitialize_ServiceError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 type mockTimeSeriesSvc struct {
+	// lastReadOpts is the read options the last QueryWithConsistency saw.
+	lastReadOptsMu sync.Mutex
+	lastReadOpts   *consistency.ReadOptions
+
 	writeFn       func(ctx context.Context, metric string, value float64, ts time.Time, tags map[string]string) error
 	writeBatchFn  func(ctx context.Context, points []timeseries.DataPoint) error
 	queryFn       func(ctx context.Context, metric string, start, end time.Time, opts ...timeseries.TSQueryOption) ([]timeseries.DataPoint, error)
@@ -358,7 +381,10 @@ func (m *mockTimeSeriesSvc) ListMetrics(prefix string, limit int) ([]string, err
 	return []string{"cpu.usage", "mem.usage"}, nil
 }
 
-func (m *mockTimeSeriesSvc) QueryWithConsistency(ctx context.Context, metric string, start, end time.Time, _ consistency.ReadOptions, opts ...timeseries.TSQueryOption) ([]timeseries.DataPoint, error) {
+func (m *mockTimeSeriesSvc) QueryWithConsistency(ctx context.Context, metric string, start, end time.Time, ropts consistency.ReadOptions, opts ...timeseries.TSQueryOption) ([]timeseries.DataPoint, error) {
+	m.lastReadOptsMu.Lock()
+	m.lastReadOpts = &ropts
+	m.lastReadOptsMu.Unlock()
 	return m.Query(ctx, metric, start, end, opts...)
 }
 

@@ -63,6 +63,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/database/objstoredb"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
@@ -517,6 +518,9 @@ func resolveStartFlags(cmd *cobra.Command, f *startFlags) error {
 			return err
 		}
 		if err := cfg.ValidateCapabilities(); err != nil {
+			return err
+		}
+		if err := rejectInlineObjstoreCredentials(cfg); err != nil {
 			return err
 		}
 		applyConfigToFlags(cmd, f, cfg)
@@ -1373,6 +1377,18 @@ func checkObjstoreSections(f *startFlags) error {
 			Err:    err,
 		}
 	}
+	// A database's own objstore block is checked here too, so a credential
+	// reference its provider ignores is refused before any data dir or
+	// store is created, not when the store opens.
+	for i, db := range f.databases {
+		if db.Objstore == nil {
+			continue
+		}
+		field := "databases[" + strconv.Itoa(i) + "].objstore"
+		if err := lifecycle.CheckObjstoreConfig(field, *db.Objstore, ""); err != nil {
+			return err
+		}
+	}
 	if d := f.backupDestination; d != nil {
 		return lifecycle.CheckObjstoreConfig(lifecycle.ObjstoreBackupDestinationField, *d, "")
 	}
@@ -1690,6 +1706,7 @@ func runStart(f *startFlags) (err error) {
 	var dbObjstoreNode atomic.Pointer[lifecycle.Node]
 	var dbObjstoreBarriers atomic.Pointer[seal.BarrierRegistry]
 	dbManager := database.NewManager(slog.Default(), f.dataDir, database.WithDefaults(dbDefaults),
+		database.WithSealedNode(f.sealConfig.Enabled), database.WithBackendFactory(objstoredb.NewBackendFactory()),
 		database.WithObjstoreOpener(lifecycle.NewDatabaseObjstoreOpener(f.dataDir, f.storageConfig, dbObjstoreEnc.Load,
 			lifecycle.WithObjstoreTenantEncryptor(lifecycle.NewNodeObjstoreTenantEncryptor(f.dataDir,
 				dbObjstoreNode.Load, dbObjstoreBarriers.Load)))))
@@ -2355,6 +2372,13 @@ func runStart(f *startFlags) (err error) {
 					return nil
 				}
 				return err
+			}
+			// Follow the database catalog only now that boot has opened
+			// the databases it provisions: the watch's first pass opens
+			// every recorded database, and node2's boot must not find its
+			// own system database mid-open by that pass (go-qrdb#2311).
+			if err := lifecycle.StartCatalogWatch(sigCtx, svcNode); err != nil {
+				slog.Warn("database catalog watch failed to start", slog.Any("error", err))
 			}
 
 			// Refuse to run under a cluster that has activated a feature this
@@ -3309,7 +3333,7 @@ func runStart(f *startFlags) (err error) {
 				serverOpts = append(serverOpts, server.WithRAG(svcNode.RAG))
 			}
 			if h := webUIHandler(); h != nil {
-				serverOpts = append(serverOpts, server.WithWebUI(h))
+				serverOpts = append(serverOpts, server.WithBundledWebUI(h))
 			}
 
 			// Build per-database service registry for multi-database routing.
