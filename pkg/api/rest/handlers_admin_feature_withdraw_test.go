@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/audit"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
@@ -143,5 +144,45 @@ func TestHandler_WithdrawFeature_RequiresItsPermission(t *testing.T) {
 	admin, rec = serve(grantOnly(permission.AdminFeatureWithdraw))
 	if rec.Code != http.StatusOK || !admin.called {
 		t.Fatalf("with admin:feature_withdraw: status = %d body=%q called=%v, want 200 and a service call", rec.Code, rec.Body.String(), admin.called)
+	}
+}
+
+
+// TestHandler_WithdrawFeature_IsAudited pins the audit record of a withdrawal:
+// the authorization of admin:feature_withdraw lands in the audit log for a
+// caller who is refused and for one who withdraws.
+func TestHandler_WithdrawFeature_IsAudited(t *testing.T) {
+	serve := func(authz *permAuthorizer) (*featureWithdrawAdmin, []audit.AuditEvent) {
+		admin := &featureWithdrawAdmin{resp: &service.FeatureWithdrawal{Decision: "withdrawn"}}
+		caller := &certScopeAuthenticator{}
+		caller.as("acme", "mallory")
+		ring := audit.NewRingBuffer(16)
+		mw := authmw.New(authz, authmw.WithRoleResolver(authtest.BuiltInRoles(t)), authmw.WithAuthenticator(caller),
+			authmw.WithAuditLogger(audit.NewDecisionLogger(ring)))
+		srv := NewServer(&mockKVService{}, admin, "127.0.0.1:0", WithAuthMiddleware(mw))
+		serveWithdrawFeature(t, srv, `{"feature":"upgrade-probe"}`)
+		return admin, ring.Snapshot()
+	}
+	recorded := func(events []audit.AuditEvent, outcome string) bool {
+		return slices.ContainsFunc(events, func(ev audit.AuditEvent) bool {
+			return ev.Action == "auth.authorize" && ev.Resource == permission.AdminFeatureWithdraw.String() &&
+				ev.Actor == "mallory" && strings.HasPrefix(ev.Outcome, outcome)
+		})
+	}
+
+	admin, events := serve(grantOnly(permission.AdminFeatureWithdraw))
+	if !admin.called {
+		t.Fatal("a caller with admin:feature_withdraw did not reach the service")
+	}
+	if !recorded(events, audit.ResultSuccess) {
+		t.Fatalf("withdrawal left no allowed admin:feature_withdraw audit record: %+v", events)
+	}
+
+	admin, events = serve(grantOnly(permission.AdminStatus))
+	if admin.called {
+		t.Fatal("a caller without admin:feature_withdraw reached the service")
+	}
+	if !recorded(events, audit.ResultDenied) {
+		t.Fatalf("refused withdrawal left no denied admin:feature_withdraw audit record: %+v", events)
 	}
 }

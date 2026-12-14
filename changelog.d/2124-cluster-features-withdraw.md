@@ -12,7 +12,9 @@ Added:
   feature the connected node's binary does not gate with `FEATURE_UNKNOWN`.
   A withdrawal is sticky and has no undo: the feature stays off until every
   member that withdrew it has left the system shard. The CLI asks for
-  confirmation unless `--assume-yes` (`-y`) is given.
+  confirmation unless `--assume-yes` (`-y`) is given. Every call, allowed or
+  refused, leaves an `auth.authorize` audit record on `admin:feature_withdraw`,
+  and the decision record names the members that withdrew (`withdrawn_by`).
 
 Changed:
 
