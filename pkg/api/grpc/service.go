@@ -29,6 +29,7 @@ import (
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/cert"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
@@ -785,6 +786,32 @@ func (s *qrdbServiceServer) GetStateHashes(ctx context.Context, req *pb.GetState
 		return nil, mapServiceError(err)
 	}
 	return statehashpb.ToProto(resp), nil
+}
+
+// WithdrawFeature has this node's system-shard replica withdraw the named
+// cluster feature's activation and returns the feature's decision record. A
+// committed activation is refused as FailedPrecondition and a feature this
+// node does not gate as InvalidArgument, each with its structured-refusal
+// reason. The RPC requires admin:feature_withdraw (ScopeCross: system tenant
+// only).
+func (s *qrdbServiceServer) WithdrawFeature(ctx context.Context, req *pb.WithdrawFeatureRequest) (*pb.WithdrawFeatureResponse, error) {
+	if s.adminSvc == nil {
+		return nil, mapServiceError(&ServiceNotConfiguredError{Service: "admin"})
+	}
+	withdrawer, ok := s.adminSvc.(service.FeatureWithdrawer)
+	if !ok {
+		return nil, mapServiceError(&service.FeatureWithdrawUnsupportedError{})
+	}
+	resp, err := withdrawer.WithdrawFeature(ctx, feature.Feature(req.GetFeature()))
+	if err != nil {
+		return nil, mapServiceError(err)
+	}
+	return &pb.WithdrawFeatureResponse{
+		NodeId:      resp.NodeID,
+		Feature:     resp.Feature,
+		Decision:    resp.Decision,
+		WithdrawnBy: resp.WithdrawnBy,
+	}, nil
 }
 
 // GetTopology returns the full cluster topology.
