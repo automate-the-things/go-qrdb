@@ -21,19 +21,16 @@ import (
 	"testing/fstest"
 )
 
-// frontendAPIPrefixes is the API_PREFIXES list of the console's
-// api-routes.ts: the paths the web UI sends to the server (the Vite proxy
-// forwards them). The console front end left this repository (ruling 2008,
-// #2361) and lives in qrdb-console, so the list is held here: a prefix the
-// console adds is added here and to apiRootSegments together.
-var frontendAPIPrefixes = []string{
-	"/admin", "/api", "/audit", "/authfactor", "/backup", "/barrier", "/batch",
-	"/capabilities", "/ceremony", "/certs", "/cluster", "/collection",
-	"/databases", "/debug", "/drain", "/groups", "/grpc-web", "/index",
-	"/invitations", "/kv", "/lease", "/lock", "/mcp", "/membership", "/metrics",
-	"/peers", "/permissions", "/rebalance", "/roles", "/seal", "/snapshot",
-	"/sql", "/status", "/tenants", "/ts", "/tx", "/users", "/vector", "/vlog",
-	"/watch",
+// consoleAPIPrefixes are root path segments the web console sends to the
+// server for API requests. The console's own list (API_PREFIXES in
+// api-routes.ts) moved to https://github.com/automate-the-things/qrdb-console
+// with the front end (#2351); these include the roots review 6319760232 found
+// the SPA answering with index.html (#2329).
+var consoleAPIPrefixes = []string{
+	"/admin", "/audit", "/authfactor", "/backup", "/barrier", "/ceremony",
+	"/certs", "/cluster", "/collection", "/databases", "/groups", "/invitations",
+	"/kv", "/permissions", "/rebalance", "/roles", "/seal", "/status",
+	"/tenants", "/users",
 }
 
 // TestAPIRootSegments_CoverFrontendAPIPrefixes: every prefix the frontend
@@ -45,12 +42,19 @@ func TestAPIRootSegments_CoverFrontendAPIPrefixes(t *testing.T) {
 	handler := NewSPAHandler(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html/>")},
 	})
-	for _, prefix := range frontendAPIPrefixes {
+	prefixes := append([]string(nil), consoleAPIPrefixes...)
+	for segment := range apiRootSegments {
+		prefixes = append(prefixes, "/"+segment)
+	}
+	for _, prefix := range prefixes {
+		if _, ok := apiRootSegments[prefix[1:]]; !ok {
+			t.Errorf("apiRootSegments lacks %s, a root the console reserves for API requests", prefix)
+		}
 		for _, path := range []string{prefix, prefix + "/", prefix + "/unregistered-path"} {
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 			if rec.Code != http.StatusNotFound {
-				t.Errorf("GET %s = %d, want 404 (the frontend reserves %s for API requests)", path, rec.Code, prefix)
+				t.Errorf("GET %s = %d, want 404 (%s is reserved for API requests)", path, rec.Code, prefix)
 			}
 		}
 	}
