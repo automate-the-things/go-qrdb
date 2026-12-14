@@ -121,7 +121,12 @@ type imageFamily struct {
 	// lanOut is the output of the producer's push step (id registry) that
 	// carries that tag.
 	lanOut string
-	stage  *regexp.Regexp
+	// lanOnly (#2375): the producer pushes the image to the LAN CI registry
+	// before it uploads the artifact, and uploads it only when that push
+	// recorded no tag, so a stalled artifact upload cannot fail the run
+	// whose consumers pull the image from the registry.
+	lanOnly bool
+	stage   *regexp.Regexp
 }
 
 var imageFamilies = map[string]imageFamily{
@@ -134,7 +139,7 @@ var imageFamilies = map[string]imageFamily{
 	"it": {
 		producer: "integration-image", env: "IT_IMAGE",
 		artifact: "it-image", image: "it_image", id: "it_id", ref: "it_ref",
-		lan: "registry_it_tag", lanOut: "it_tag",
+		lan: "registry_it_tag", lanOut: "it_tag", lanOnly: true,
 		stage: regexp.MustCompile(`make integration-test(-features)?\s`),
 	},
 }
@@ -288,6 +293,9 @@ func producerProblems(name string, job digestJob, family string) []string {
 		}
 	}
 	problems = append(problems, digestRecordProblems(name, job, family)...)
+	if f.lanOnly {
+		problems = append(problems, lanOnlyProblems(name, job, f)...)
+	}
 	if !slices.ContainsFunc(job.Steps, func(s digestStep) bool { return s.ID == lanPushID }) {
 		problems = append(problems, name+" has no step with id "+lanPushID+
 			": nothing pushes to the LAN CI registry, or its tag outputs read a step that does not exist")
@@ -308,6 +316,31 @@ func producerProblems(name string, job digestJob, family string) []string {
 	if !uploaded {
 		problems = append(problems, name+" does not upload the artifact "+strconv.Quote(f.artifact)+
 			": no consumer could load the "+family+" image")
+	}
+	return problems
+}
+
+// lanOnlyProblems (#2375) checks a lanOnly family's producer: its LAN push
+// step comes before every upload of the family's artifact, and each such
+// upload runs only when the push recorded no tag. An upload ahead of the
+// push, or one that runs beside a successful push, puts a multi-GB artifact
+// transfer on the run's path that can stall and evict the merge group.
+func lanOnlyProblems(name string, job digestJob, f imageFamily) []string {
+	var problems []string
+	want := "${{ steps." + lanPushID + ".outputs." + f.lanOut + " == '' }}"
+	push := slices.IndexFunc(job.Steps, func(s digestStep) bool { return s.ID == lanPushID })
+	for i, s := range job.Steps {
+		if !strings.HasPrefix(s.Uses, uploadArtifactAction) || s.With["name"] != f.artifact {
+			continue
+		}
+		if push < 0 || i < push {
+			problems = append(problems, name+"'s upload "+strconv.Quote(f.artifact)+
+				" runs before its LAN CI registry push: a stalled upload fails the run the registry would have served")
+		}
+		if strings.TrimSpace(s.If) != want {
+			problems = append(problems, name+"'s upload "+strconv.Quote(f.artifact)+" runs under if: "+
+				strconv.Quote(s.If)+"; want "+want+": the artifact only when the LAN push recorded no tag")
+		}
 	}
 	return problems
 }
@@ -1276,12 +1309,6 @@ jobs:
         id: save
         run: |
           id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
-      - name: Upload the integration image
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: it-image
-          path: ${{ runner.temp }}/it-image/image.tar
-          if-no-files-found: error
       - name: Push the integration image to the LAN CI registry
         id: registry
         if: ${{ env.CI_REGISTRY != '' && runner.environment != 'github-hosted' }}
@@ -1290,6 +1317,13 @@ jobs:
           IT_IMAGE: ${{ steps.build.outputs.it_image }}
         run: |
 ` + indentRun(lanPushRunFor(imageFamilies["it"])) + `
+      - name: Upload the integration image
+        if: ${{ steps.registry.outputs.it_tag == '' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: it-image
+          path: ${{ runner.temp }}/it-image/image.tar
+          if-no-files-found: error
   lint:
     runs-on: ubuntu-latest
     needs: [preflight, toolchain]
@@ -1577,6 +1611,13 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 			new: "          path: ${{ runner.temp }}/it-image/image.tar\n"},
 		{name: "an upload of the wrong path", old: "path: ${{ runner.temp }}/it-image/image.tar",
 			new: "path: ${{ runner.temp }}/it-image"},
+		// #2375: the integration image reaches its consumers through the LAN
+		// CI registry; the artifact is the fallback for a push that failed.
+		{name: "an integration upload before the LAN push", old: "      - name: Push the integration image to the LAN CI registry\n        id: registry\n",
+			new: "      - name: Upload early\n        if: ${{ steps.registry.outputs.it_tag == '' }}\n        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0\n        with:\n          name: it-image\n          path: ${{ runner.temp }}/it-image/image.tar\n          if-no-files-found: error\n      - name: Push the integration image to the LAN CI registry\n        id: registry\n"},
+		{name: "an integration upload beside a successful LAN push", old: "        if: ${{ steps.registry.outputs.it_tag == '' }}\n", new: ""},
+		{name: "an integration upload under a widened condition", old: "if: ${{ steps.registry.outputs.it_tag == '' }}",
+			new: "if: ${{ steps.registry.outputs.it_tag == '' || always() }}"},
 		{name: "no upload", old: "          name: it-image\n          path: ${{ runner.temp }}/it-image/image.tar\n",
 			new: "          name: integration\n          path: ${{ runner.temp }}/integration/image.tar\n"},
 		{name: "an unconditional push", old: "        if: ${{ env.CI_PUBLISH == 'true' }}\n        env:\n          CI_REGISTRY_USER",
