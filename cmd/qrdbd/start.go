@@ -2373,6 +2373,13 @@ func runStart(f *startFlags) (err error) {
 				}
 				return err
 			}
+			// Follow the database catalog only now that boot has opened
+			// the databases it provisions: the watch's first pass opens
+			// every recorded database, and node2's boot must not find its
+			// own system database mid-open by that pass (go-qrdb#2311).
+			if err := lifecycle.StartCatalogWatch(sigCtx, svcNode); err != nil {
+				slog.Warn("database catalog watch failed to start", slog.Any("error", err))
+			}
 
 			// Refuse to run under a cluster that has activated a feature this
 			// binary lacks, then advertise this binary's features and start

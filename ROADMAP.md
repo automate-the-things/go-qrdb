@@ -142,6 +142,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **object-storage-provider-seam** — the provider side of the object-storage seam: go-quicbaas configures the provider per go-objstore backend; go-qrdb designs no backend of its own — [docs/storage-engines/](docs/storage-engines/) — done
 - **object-storage-credential-handle** — the object-storage credential crosses the seam as the go-enclave protected-memory credential handle; adopts go-objstore#16 — [#1143](../../issues/1143), [docs/storage-engines/](docs/storage-engines/) — done
 - **etcd-watch** — etcd watch with ranges, `prev_kv`, filters, fragments and progress that never runs ahead of delivered events; lease expiry emits deletes — [#2207](../../issues/2207), [docs/etcd-watch/](docs/etcd-watch/) — done
+- **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [#2208](../../issues/2208), [docs/etcd-status/](docs/etcd-status/) — done
 
 ## Now
 
@@ -170,8 +171,15 @@ The cluster engine and database system for every project in the stack: embedded,
 - **firstboot-seed** — first boot applies a signed seed exactly once, all or nothing, verified through an injected seam — [docs/firstboot-seed/](docs/firstboot-seed/) — open
 - **public-surface-stability** — every public surface listed with its version; free to change until the version 1 release-candidate freeze, additive only after it; guards that fail the build on an incompatible change — open
 - **etcd-range-delete** — etcd `Range` with `count` and `more` from one read at one revision, compacted and future-revision errors, `RangeStream` unimplemented; `DeleteRange` at one revision; `Put` returns `prev_kv` — [docs/etcd-range-delete/](docs/etcd-range-delete/) — open
-- **etcd-status** — etcd `Status` reports an accepted server version, database size, Raft term, applied index and the actual leader — [docs/etcd-status/](docs/etcd-status/) — open
 - **serving-set-placement** — every Raft group of a tenant has replicas only on the nodes its signed placement policy admits — [docs/serving-set-placement/](docs/serving-set-placement/) — open
+- **module-single-descriptor** — a module registers one protobuf service descriptor; the host derives REST, gRPC, unix, QUIC and MCP from it and reads permissions only from the proto option — [#2353](../../issues/2353) — open
+- **module-transport-coverage-assert** — at start-up every method of every module is exposed on each enabled transport or explicitly excluded — [#2354](../../issues/2354) — open
+- **module-rest-derivation** — REST routes for module methods come from HTTP annotations or a default route, with JSON transcoding — [#2355](../../issues/2355) — open
+- **module-mcp-derivation** — MCP tools are generated from the method descriptor: schema from the request message, permission from the proto option — [#2356](../../issues/2356) — open
+- **module-shared-request-policy** — authentication, authorization, rate limiting and audit run through one transport-neutral pipeline keyed by method name — [#2357](../../issues/2357) — open
+- **module-four-transport-e2e** — an end-to-end test registers one module once and calls it on every transport with one identity — [#2358](../../issues/2358) — open
+- **module-quic-streaming** — QUIC carries a module's server-streaming methods — [#2359](../../issues/2359) — open
+- **builtin-services-as-modules** — the built-in services, starting with time series, are registered as modules; their per-transport handlers are removed — [#2360](../../issues/2360) — open
 - **etcd-kubernetes-conformance** — a scheduled job runs the upstream API server storage and integration tests, etcd's robustness tests and a linearizability check against a three-node go-qrdb through the etcd listener — [docs/etcd-kubernetes-conformance/](docs/etcd-kubernetes-conformance/) — open
 - **log-cosigning** — the verifiable log accepts C2SP co-signatures on its checkpoints from a configured co-signer set and reports a checkpoint co-signed at the threshold — [#2231](../../issues/2231) — open
 - **dispersed-storage-backend** — the storage API offers the object store's dispersal engine as a backend option with the caller's key provider — [#2233](../../issues/2233) — open
