@@ -14,7 +14,20 @@
 
 package watch
 
-import "github.com/jeremyhahn/go-qrdb/pkg/kv"
+import (
+	"github.com/jeremyhahn/go-qrdb/internal/watchrev"
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+)
+
+// init hands the revision-stream option to the etcd listener through
+// internal/watchrev, so it is no part of this package's public surface.
+func init() {
+	watchrev.Stream = WatchOption(func(o *WatchOptions) { o.revisionStream = true })
+	watchrev.Asked = func(opts any) bool {
+		o, ok := opts.(WatchOptions)
+		return ok && o.revisionStream
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Event types
@@ -218,7 +231,9 @@ func AnswersProgress(w Watcher) bool {
 // change reaches it. A hub's watchers report it, and a wrapping watcher
 // forwards the question to the watcher it wraps.
 type CreatedRevisionReporter interface {
-	CreatedRevision() int64
+	// CreatedRevision returns the revision and whether it is known: a
+	// wrapper whose inner watcher cannot say reports false, never zero.
+	CreatedRevision() (int64, bool)
 }
 
 // CreatedRevision returns the revision w was created at and reports whether
@@ -228,7 +243,7 @@ func CreatedRevision(w Watcher) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	return r.CreatedRevision(), true
+	return r.CreatedRevision()
 }
 
 // ---------------------------------------------------------------------------
@@ -253,9 +268,10 @@ type WatchOptions struct {
 	// encoded size exceeds it into several responses (see WithFragment).
 	FragmentBytes int
 
-	// CancelOnRecovery ends the watch when a snapshot recovery replaces the
-	// store under it (see WithCancelOnRecovery).
-	CancelOnRecovery bool
+	// revisionStream makes the watch a revision stream (watchrev.Stream):
+	// each revision's live events travel in one response, and a snapshot
+	// recovery cancels the watch. Only qrdb's own listeners set it.
+	revisionStream bool
 }
 
 // WatchOption configures a watch request.
@@ -304,18 +320,6 @@ func WithRange(start, end []byte) WatchOption {
 		o.RangeStart = append([]byte(nil), start...)
 		o.RangeEnd = append([]byte(nil), end...)
 		o.HasRange = true
-	}
-}
-
-// WithCancelOnRecovery ends the watch when a snapshot recovery replaces the
-// store under it, as Hub.AttachHistory describes: with the compaction floor
-// of its keys as a CompactedError, or ErrWatchRecovered when none of them was
-// compacted. A watch that reports revisions to its client (an etcd watch,
-// whose progress responses vouch for every revision below them) asks for it,
-// since it may have missed changes across the recovery.
-func WithCancelOnRecovery() WatchOption {
-	return func(o *WatchOptions) {
-		o.CancelOnRecovery = true
 	}
 }
 
