@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//go:build !integration && qrdbd_webui
+//go:build !integration && qrdbd_webui && qrdb_console
 
 package main
 
