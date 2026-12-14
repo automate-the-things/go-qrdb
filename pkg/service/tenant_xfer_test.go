@@ -37,6 +37,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/database/databasetest"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -685,10 +687,41 @@ func writeTenantKeyFile(t *testing.T, tenantID string) string {
 	return tenantID
 }
 
+// tenantDEKDirKEK writes the tenant's own key-encryption key into a DEK
+// key directory of its own, under the tenant ID as the backup-directory
+// key writeTenantKeyFile writes is, but with different bytes, and returns
+// that directory's provider and the store binding that resolves it
+// through a keyring whose current version wraps under it.
+func tenantDEKDirKEK(t *testing.T, tenantID string) (*keywrap.SoftwareProvider, func(ctx context.Context, tenantID string) (keywrap.Provider, string, error)) {
+	t.Helper()
+	dir := t.TempDir()
+	data := make([]byte, 32)
+	for i := range data {
+		data[i] = 0x31 + byte(i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, tenantID), data, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	provider, err := keywrap.NewSoftwareProvider(dir)
+	if err != nil {
+		t.Fatalf("NewSoftwareProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = provider.Close() })
+	registry := keywrap.NewRegistry()
+	if err := registry.Register(keywrap.SoftwareProviderID, func() (keywrap.Provider, error) { return provider, nil }); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	status := func(_ context.Context, id string) (*dek.Status, error) {
+		return &dek.Status{TenantID: id, Current: 1, Versions: []dek.VersionInfo{{Version: 1, ProviderID: keywrap.SoftwareProviderID, KeyRef: id}}}, nil
+	}
+	return provider, tenantKeyringKEK(status, registry)
+}
+
 // strictExport exports tenant acme, on isolation under the given cluster
-// floor and tenant policy, sealed under keyRef. It returns the export's
-// answer and how many data-plane views the store resolved.
-func strictExport(t *testing.T, isolation tenant.IsolationType, floor tenant.ClusterIsolationPolicy, policy tenant.TenantIsolationPolicy, keyRef string) (*TenantExportResult, int32, error) {
+// floor and tenant policy, sealed under keyRef, by a store whose DEK
+// keyring binding is kek (nil: none). It returns the export's answer and
+// how many data-plane views the store resolved.
+func strictExport(t *testing.T, isolation tenant.IsolationType, floor tenant.ClusterIsolationPolicy, policy tenant.TenantIsolationPolicy, keyRef string, kek func(ctx context.Context, tenantID string) (keywrap.Provider, string, error)) (*TenantExportResult, int32, error) {
 	t.Helper()
 	views := &countingDatabaseViews{fakeDatabaseViews: newFakeDatabaseViews()}
 	views.raft["acme"] = isolation == tenant.IsolationRaft
@@ -699,6 +732,7 @@ func strictExport(t *testing.T, isolation tenant.IsolationType, floor tenant.Clu
 	tenants.floor = floor
 	exporter := newTenantExportService(t)
 	store := NewTenantTransferStore(mgr, tenants)
+	store.kek = kek
 	SetTenantTransferStore(exporter, store, store)
 	SetTenantTransferViews(exporter, views)
 	res, err := exporter.ExportTenantBundle(context.Background(), ExportTenantOptions{TenantID: "acme", KeyRef: keyRef})
@@ -722,7 +756,8 @@ func TestTenantTransferStore_StrictTenantExportRefusesOperatorKey(t *testing.T) 
 		{name: "cluster floor strict", isolation: tenant.IsolationRaft, floor: tenant.ClusterIsolationPolicyStrict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, resolved, err := strictExport(t, tc.isolation, tc.floor, tc.policy, operatorKey)
+			_, kek := tenantDEKDirKEK(t, "acme")
+			_, resolved, err := strictExport(t, tc.isolation, tc.floor, tc.policy, operatorKey, kek)
 			var refused *TenantExportStrictKeyError
 			if !errors.As(err, &refused) {
 				t.Fatalf("export err = %v, want *TenantExportStrictKeyError", err)
@@ -741,10 +776,13 @@ func TestTenantTransferStore_StrictTenantExportRefusesOperatorKey(t *testing.T) 
 }
 
 // TestTenantTransferStore_StrictTenantExportUnderTenantKey proves a
-// strict tenant's export sealed under the tenant's own key succeeds and
-// carries its data.
+// strict tenant's export is sealed under the key its DEK keyring wraps
+// under (the DEK key directory's), never under the backup key directory's
+// key file of the same name, and carries its data.
 func TestTenantTransferStore_StrictTenantExportUnderTenantKey(t *testing.T) {
-	res, _, err := strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, writeTenantKeyFile(t, "acme"))
+	keyRef := writeTenantKeyFile(t, "acme")
+	dekDir, kek := tenantDEKDirKEK(t, "acme")
+	res, _, err := strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, keyRef, kek)
 	if err != nil {
 		t.Fatalf("export under the tenant's key: %v", err)
 	}
@@ -757,6 +795,34 @@ func TestTenantTransferStore_StrictTenantExportUnderTenantKey(t *testing.T) {
 	}
 	if bundle.KeyRef != "acme" {
 		t.Fatalf("bundle sealed under %q, want the tenant's key acme", bundle.KeyRef)
+	}
+	if _, err := dekDir.Unwrap(context.Background(), "acme", bundle.WrappedDEK); err != nil {
+		t.Fatalf("the bundle does not open under the tenant's DEK-directory key: %v", err)
+	}
+	backupDir, err := keywrap.NewSoftwareProvider(sharedKeyDir)
+	if err != nil {
+		t.Fatalf("NewSoftwareProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = backupDir.Close() })
+	if _, err := backupDir.Unwrap(context.Background(), "acme", bundle.WrappedDEK); err == nil {
+		t.Fatal("the bundle opens under the backup-directory key of the tenant's name; it must be sealed only under the tenant's DEK-keyring key")
+	}
+}
+
+// TestTenantTransferStore_StrictExportWithoutKeyringRefused proves a
+// strict tenant's export under the tenant's key reference is refused,
+// before any data is read, when the store cannot resolve the tenant's
+// DEK-keyring key: a backup-directory key file of the tenant's name never
+// stands in for it.
+func TestTenantTransferStore_StrictExportWithoutKeyringRefused(t *testing.T) {
+	keyRef := writeTenantKeyFile(t, "acme")
+	_, resolved, err := strictExport(t, tenant.IsolationBarrier, tenant.ClusterIsolationPolicyStrict, tenant.TenantIsolationPolicyInherit, keyRef, nil)
+	var refused *TenantExportStrictKeyError
+	if !errors.As(err, &refused) {
+		t.Fatalf("export err = %v, want *TenantExportStrictKeyError", err)
+	}
+	if resolved != 0 {
+		t.Fatalf("the refused export resolved %d data-plane views; it must read nothing", resolved)
 	}
 }
 
@@ -777,7 +843,7 @@ func TestTenantTransferStore_NonStrictExportTakesOperatorKey(t *testing.T) {
 		{name: "strict prefix", isolation: tenant.IsolationPrefix, floor: tenant.ClusterIsolationPolicyStrict, policy: tenant.TenantIsolationPolicyStrict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, err := strictExport(t, tc.isolation, tc.floor, tc.policy, operatorKey); err != nil {
+			if _, _, err := strictExport(t, tc.isolation, tc.floor, tc.policy, operatorKey, nil); err != nil {
 				t.Fatalf("export under an operator key: %v", err)
 			}
 		})
