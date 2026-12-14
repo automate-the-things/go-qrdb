@@ -141,7 +141,7 @@ func TestNode_ApplyFirstBootSeed(t *testing.T) {
 			s := newSeedSigner(t)
 			doc := nodeSeedDoc(t)
 			raw := s.seal(t, doc)
-			opts := SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy}
+			opts := SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy, Holder: "seed-test-" + mode.name}
 
 			// Refusals before anything is written.
 			_, err := n.ApplyFirstBootSeed(ctx, raw, SeedOptions{Policy: seedTestPolicy})
@@ -156,6 +156,14 @@ func TestNode_ApplyFirstBootSeed(t *testing.T) {
 			var refused *seed.SchemeRefusedError
 			require.ErrorAs(t, err, &refused)
 			requireNoSeedWrite(ctx, t, n, "acme", "globex")
+
+			// A raft node has no default holder: every replica would claim
+			// under the same name, so the caller must name a unique one.
+			if mode.name == "raft" {
+				_, err = n.ApplyFirstBootSeed(ctx, raw, SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy})
+				require.ErrorIs(t, err, errSeedHolderRequired)
+				requireNoSeedWrite(ctx, t, n, "acme", "globex")
+			}
 
 			// All or nothing: a seed whose last database the node refuses
 			// leaves neither tenant nor the claim behind.
@@ -233,11 +241,31 @@ func TestNode_ApplyFirstBootSeed_RefusedOnClusterInitialisedWithoutOne(t *testin
 			require.NoError(t, err)
 
 			s := newSeedSigner(t)
-			_, err = n.ApplyFirstBootSeed(ctx, s.seal(t, nodeSeedDoc(t)), SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy})
+			_, err = n.ApplyFirstBootSeed(ctx, s.seal(t, nodeSeedDoc(t)), SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy, Holder: "seed-test-" + mode.name})
 			var initialised *seed.ClusterInitialisedError
 			require.ErrorAs(t, err, &initialised)
 			require.Equal(t, []string{"initech"}, initialised.Tenants)
 			requireNoSeedWrite(ctx, t, n, "acme", "globex")
 		})
 	}
+}
+
+
+// A sealed node refuses a seed with *SeedNotReadyError before any write.
+func TestNode_ApplyFirstBootSeed_RefusedOnASealedNode(t *testing.T) {
+	ctx := context.Background()
+	cfg := sealedStandaloneConfig(t, t.TempDir())
+	first, err := NewStandaloneNode(ctx, cfg, nil, WithSealPassphrase([]byte("seed-sealed")))
+	require.NoError(t, err)
+	require.NoError(t, first.Close())
+	n, err := NewStandaloneNode(ctx, cfg, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = n.Close() })
+	require.True(t, n.IsSealed(), "second boot must return a sealed node")
+
+	s := newSeedSigner(t)
+	_, err = n.ApplyFirstBootSeed(ctx, s.seal(t, nodeSeedDoc(t)), SeedOptions{Verifier: s.verifier(), Policy: seedTestPolicy})
+	var notReady *SeedNotReadyError
+	require.ErrorAs(t, err, &notReady)
+	require.Contains(t, notReady.Reason, "sealed")
 }
