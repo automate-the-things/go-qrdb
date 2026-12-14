@@ -28,6 +28,7 @@
 import type { Client } from "@qrdb/sdk";
 import { isDesktop, TransportError } from "@qrdb/sdk";
 import { isEmbeddingServiceAbsent } from "../lib/embeddingService.ts";
+import { resetSealStatus } from "./seal.svelte.ts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1051,6 +1052,10 @@ export async function setActiveProfile(
  * the active id, its lastUsed timestamp and its server topology metadata.
  */
 function markProfileActive(profileId: string): void {
+    // A switch forgets the previous server's seal snapshot (#2331): until
+    // the new server's status is read, its seal state is unknown, and a
+    // server that refuses the read (403) leaves it unknown.
+    if (connManagerStore.activeProfileId !== profileId) resetSealStatus();
     connManagerStore.activeProfileId = profileId;
 
     // Refresh the lastUsed timestamp on the profile in local state.

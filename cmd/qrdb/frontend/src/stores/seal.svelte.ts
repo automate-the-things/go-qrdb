@@ -29,6 +29,13 @@ import type { SealStatus, OfficerStatus } from '@qrdb/sdk';
 
 /** Shape of the reactive seal state. */
 export interface SealState {
+    /**
+     * Whether the fields below describe the active server: false until a
+     * seal status is read from it, after a profile switch and after a status
+     * read the server refused (a 403 for a role without seal-status) or that
+     * failed. While false the seal state is unknown, never the defaults.
+     */
+    known: boolean;
     /** Whether the server's encryption barrier is currently sealed. */
     sealed: boolean;
     /** Whether the seal subsystem has been initialized (bootstrap complete). */
@@ -67,6 +74,7 @@ export interface SealState {
 
 /** Reactive seal state. */
 export const sealStore: SealState = $state({
+    known: false,
     sealed: true,
     initialized: false,
     strategy: "",
@@ -89,6 +97,7 @@ export const sealStore: SealState = $state({
  * @param status - The seal status returned by `SealClient.status()`.
  */
 export function updateSealStatus(status: SealStatus): void {
+    sealStore.known = true;
     sealStore.sealed = status.sealed;
     sealStore.strategy = status.strategy ?? "";
     sealStore.sealDisabled = status.sealDisabled === true;
@@ -101,6 +110,24 @@ export function updateSealStatus(status: SealStatus): void {
     // and none-mode barriers as "not initialized" because those modes have no
     // Shamir shares.
     sealStore.initialized = status.initialized;
+}
+
+/**
+ * Forgets the seal snapshot: the state becomes unknown and every field its
+ * default. Called on a profile switch, so one server's encryption state is
+ * never shown as another's, and when the active server refuses or fails a
+ * seal status read.
+ */
+export function resetSealStatus(): void {
+    sealStore.known = false;
+    sealStore.sealed = true;
+    sealStore.initialized = false;
+    sealStore.strategy = "";
+    sealStore.sealDisabled = false;
+    sealStore.sharesProvided = 0;
+    sealStore.sharesRequired = 0;
+    sealStore.sharesTotal = 0;
+    sealStore.officers = [];
 }
 
 /**

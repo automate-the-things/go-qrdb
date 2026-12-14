@@ -32,7 +32,7 @@
   import { showToast } from "../stores/toast.svelte.ts";
   import { clearDatabases, databaseStore, setDatabases, setLoading } from "../stores/database.svelte.ts";
   import { dbWizardStore, resetDatabaseWizard } from "../stores/database-wizard.svelte.ts";
-  import { sealStore, updateSealStatus } from "../stores/seal.svelte.ts";
+  import { resetSealStatus, sealStore, updateSealStatus } from "../stores/seal.svelte.ts";
   import { withRetry } from "../lib/retry.ts";
   import {
     navStore,
@@ -303,7 +303,7 @@
         run: () => toggleTheme(),
       },
     );
-    if (sealStatus !== null && (sealStore.strategy === 'passphrase' || sealStore.strategy === 'shamir')) {
+    if (sealStatus !== null && sealStore.known && (sealStore.strategy === 'passphrase' || sealStore.strategy === 'shamir')) {
       out.push({ id: 'cmd:seal', label: 'Seal status', group: 'Keys and seal', run: () => openSheet('seal') });
     }
     return out;
@@ -477,6 +477,10 @@
         .map(([k, v]) => `${k}: ${v}`)
         .join(' | ');
     } catch {
+      // A refused (403) or failed status read leaves the seal state unknown:
+      // never the previous profile's snapshot (#2331).
+      sealStatus = null;
+      resetSealStatus();
       transportInfo = 'disconnected';
     }
   }
@@ -518,7 +522,7 @@
   <!-- The context bar: scope switcher, mode, palette, theme and the signet. -->
   <ContextBar
     {connected}
-    sealKnown={sealStatus !== null}
+    sealKnown={sealStatus !== null && sealStore.known}
     {narrow}
     {drawerOpen}
     transport={transportInfo}
