@@ -106,11 +106,11 @@ type memTarget struct {
 	removed  []Item
 }
 
-// existedErr is an Ensure error about an item that existed before the call.
-type existedErr struct{}
+// existedError is an Ensure error about an item that existed before the call.
+type existedError struct{}
 
-func (existedErr) Error() string     { return "exists and differs from the seed" }
-func (existedErr) ItemExisted() bool { return true }
+func (existedError) Error() string     { return "exists and differs from the seed" }
+func (existedError) ItemExisted() bool { return true }
 
 // probingTarget is a memTarget that implements Prober.
 type probingTarget struct{ *memTarget }
@@ -128,7 +128,7 @@ func (m *memTarget) ensure(it Item) (bool, error) {
 	}
 	if it == m.failOn {
 		if m.failExisted {
-			return false, fmt.Errorf("ensure %s: %w", it, existedErr{})
+			return false, fmt.Errorf("ensure %s: %w", it, existedError{})
 		}
 		return false, errors.New("injected failure")
 	}
