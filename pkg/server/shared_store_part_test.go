@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/backend"
+	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/mvcc"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
 // sharedTenantKey returns a logical key under the tenant's first own prefix.
@@ -319,5 +324,405 @@ func TestSharedStorePart_FloorRecordsGoThroughStageFloor(t *testing.T) {
 	reader.watermark.Floors = func(storage.Reader, [][]byte, func(key, value []byte)) error { return floorErr }
 	if _, err := reader.ReadPrefixes(ctx, [][]byte{own}); !errors.Is(err, floorErr) {
 		t.Fatalf("ReadPrefixes with a failing Floors = %v; want %v", err, floorErr)
+	}
+}
+
+// ownedNode is a node's shared store under an MVCC engine with a lessor,
+// and the namespaced lease view of one database over it.
+type ownedNode struct {
+	stg  storage.Storage
+	kv   service.MVCCKVServicer
+	host *backend.LocalBackend
+	ns   *namespacedLeaseService
+}
+
+func newOwnedNode(t *testing.T, ns string) *ownedNode {
+	t.Helper()
+	stg := memory.NewStorage()
+	eng, err := engine.NewMVCCEngine(stg, engine.WithMVCCLessor(lease.NewLessor()))
+	if err != nil {
+		t.Fatalf("NewMVCCEngine: %v", err)
+	}
+	host := backend.NewLocalBackend(eng)
+	t.Cleanup(func() { _ = host.Close() })
+	kv := service.NewMVCCKVService(host, 1)
+	return &ownedNode{stg: stg, kv: kv, host: host, ns: newNamespacedLeaseService(service.NewLeaseService(host, 1), kv, ns)}
+}
+
+// part is the node's shared store part of tenant t1; its import reloads the
+// engine's revision counter and lessor, as a running node's does.
+func (n *ownedNode) part() sharedStorePart {
+	w := systemWatermark(nil, nil)
+	w.Reload = func() error {
+		if err := n.host.ReloadRevision(); err != nil {
+			return err
+		}
+		return n.host.ReloadLeases()
+	}
+	return sharedStorePart{store: n.stg, tenantID: "t1", watermark: w}
+}
+
+// ownedLease returns the one lease the database's view owns whose keys
+// include key.
+func ownedLease(ctx context.Context, t *testing.T, n *ownedNode, key string) *lease.Lease {
+	t.Helper()
+	ls, err := n.ns.Leases(ctx)
+	if err != nil {
+		t.Fatalf("Leases: %v", err)
+	}
+	for _, l := range ls {
+		if slices.ContainsFunc(l.Keys, func(k []byte) bool { return string(k) == key }) {
+			return l
+		}
+	}
+	return nil
+}
+
+// restoreOwned grants a lease through the database's view on a source,
+// attaches key a to it, and imports the records read -- under prefixes,
+// or the whole tenant when prefixes is nil -- into a target whose own
+// leases of that database take the source's lease ids. It returns the
+// target.
+func restoreOwned(ctx context.Context, t *testing.T, prefixes [][]byte) *ownedNode {
+	t.Helper()
+	own := tenant.ComposeNamespace("t1", "sales")
+	src := newOwnedNode(t, own)
+	l, err := src.ns.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := src.kv.PutWithLease(ctx, own+"a", []byte("v"), l.ID); err != nil {
+		t.Fatalf("PutWithLease: %v", err)
+	}
+	var kvs []service.ShardKeyValue
+	if prefixes == nil {
+		data, err := src.part().ExportSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("ExportSnapshot: %v", err)
+		}
+		dst := newOwnedNode(t, own)
+		seedTarget(ctx, t, dst, own)
+		if err := dst.part().ImportSnapshot(ctx, data); err != nil {
+			t.Fatalf("ImportSnapshot: %v", err)
+		}
+		return dst
+	}
+	if kvs, err = src.part().ReadPrefixes(ctx, prefixes); err != nil {
+		t.Fatalf("ReadPrefixes: %v", err)
+	}
+	dst := newOwnedNode(t, own)
+	seedTarget(ctx, t, dst, own)
+	if err := dst.part().WriteKeys(ctx, kvs); err != nil {
+		t.Fatalf("WriteKeys: %v", err)
+	}
+	return dst
+}
+
+// seedTarget grants the target's own lease of the database, with the id
+// the source's lease has, attached to key b.
+func seedTarget(ctx context.Context, t *testing.T, dst *ownedNode, own string) {
+	t.Helper()
+	l, err := dst.ns.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant on the target: %v", err)
+	}
+	if _, err := dst.kv.PutWithLease(ctx, own+"b", []byte("t"), l.ID); err != nil {
+		t.Fatalf("PutWithLease on the target: %v", err)
+	}
+}
+
+// checkOwned: the restored lease belongs to its database under its new id,
+// the target's own lease of the source's id still does, and the database
+// revoking the restored lease deletes its key.
+func checkOwned(ctx context.Context, t *testing.T, dst *ownedNode) {
+	t.Helper()
+	own := tenant.ComposeNamespace("t1", "sales")
+	restored := ownedLease(ctx, t, dst, "a")
+	if restored == nil {
+		t.Fatal("after the restore the database owns no lease of its restored key: the lease lost its ownership record")
+	}
+	if target := ownedLease(ctx, t, dst, "b"); target == nil || target.ID == restored.ID {
+		t.Fatalf("the target's own lease of the database = %+v, want it owned beside the restored lease %d", target, restored.ID)
+	}
+	if err := dst.ns.Revoke(ctx, restored.ID); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if _, err := dst.kv.GetRevision(ctx, own+"a"); err == nil {
+		t.Fatal("the database revoked its restored lease and the key it holds is still there")
+	}
+	if _, err := dst.kv.GetRevision(ctx, own+"b"); err != nil {
+		t.Fatalf("the target's own leased key after the revoke: %v", err)
+	}
+}
+
+// TestSharedStorePart_RestoredLeaseKeepsItsOwner: a tenant restore carries
+// each lease's ownership record and renames it to the id the lease takes on
+// the target, so the lease still belongs to its database there (#1777).
+func TestSharedStorePart_RestoredLeaseKeepsItsOwner(t *testing.T) {
+	ctx := context.Background()
+	checkOwned(ctx, t, restoreOwned(ctx, t, nil))
+}
+
+// TestSharedStorePart_SelectedLeaseKeepsItsOwner is the database selection:
+// the selection's prefixes with the database's ownership-record prefix, as
+// the backup provider reads a renaming shard's selection.
+func TestSharedStorePart_SelectedLeaseKeepsItsOwner(t *testing.T) {
+	ctx := context.Background()
+	own := tenant.ComposeNamespace("t1", "sales")
+	prefixes := DatabaseSelectionPrefixes(own)
+	prefixes = append(prefixes, []byte(service.LeaseOwnerKeyPrefix+own))
+	checkOwned(ctx, t, restoreOwned(ctx, t, prefixes))
+}
+
+// TestSharedStorePart_LeaseOwnerPrefixIsTheViews: the backup provider
+// selects ownership records by the prefix the namespaced lease view writes.
+func TestSharedStorePart_LeaseOwnerPrefixIsTheViews(t *testing.T) {
+	if service.LeaseOwnerKeyPrefix != leaseOwnerKeyPrefix {
+		t.Fatalf("service.LeaseOwnerKeyPrefix = %q, the view writes %q", service.LeaseOwnerKeyPrefix, leaseOwnerKeyPrefix)
+	}
+	var shard any = sharedStorePart{}
+	if lo, ok := shard.(service.StandaloneShardLeaseOwners); !ok || !lo.RenamesLeaseOwners() {
+		t.Fatal("the shared store part does not declare that it renames lease ownership records")
+	}
+}
+
+// nodeRecords returns the node's lease table and compaction floor records
+// in stg: the records a tenant import stages but does not own.
+func nodeRecords(t *testing.T, stg storage.Storage) map[string]string {
+	t.Helper()
+	it := stg.NewIterator(&storage.IteratorOptions{})
+	defer func() { _ = it.Close() }()
+	out := make(map[string]string)
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		if _, floor := floorPrefix(it.Key()); floor || lease.IsTableKey(it.Key()) {
+			out[string(it.Key())] = string(bytes.Clone(it.Value()))
+		}
+	}
+	if err := it.Error(); err != nil {
+		t.Fatalf("iterate: %v", err)
+	}
+	return out
+}
+
+// TestSharedStorePart_RevertRestoresLeaseTableAndFloors: a barrier tenant's
+// import changes the node's lease table (bindings, leases, the id sequence)
+// and raises a floor; when a later tenant of the same restore fails, the
+// revert puts every one of those records back at the value it held before,
+// as it deletes the tenant's own records.
+func TestSharedStorePart_RevertRestoresLeaseTableAndFloors(t *testing.T) {
+	ctx := context.Background()
+	own := tenant.ComposeNamespace("t1", "sales")
+	key := own + "a"
+
+	// The source: a leased key and a floor over the tenant's prefix above
+	// the target's.
+	src := memory.NewStorage()
+	srcKV, srcLeases, _ := leasedOver(t, src)
+	for i := 0; i < 8; i++ {
+		if _, err := srcKV.PutWithLease(ctx, own+"pad", []byte("p"), 0); err != nil {
+			t.Fatalf("Put pad: %v", err)
+		}
+	}
+	writeAndCompact(ctx, t, srcKV, own, own+"b")
+	l, err := srcLeases.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := srcKV.PutWithLease(ctx, key, []byte("v"), l.ID); err != nil {
+		t.Fatalf("PutWithLease: %v", err)
+	}
+	data, err := sharedStorePart{store: src, tenantID: "t1", watermark: systemWatermark(nil, nil)}.ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+
+	// The target: the same key bound to a lease of its own, and a lower
+	// floor over the prefix.
+	dst := memory.NewStorage()
+	dstKV, dstLeases, _ := leasedOver(t, dst)
+	writeAndCompact(ctx, t, dstKV, own, own+"c")
+	dl, err := dstLeases.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant on the target: %v", err)
+	}
+	if _, err := dstKV.PutWithLease(ctx, key, []byte("target"), dl.ID); err != nil {
+		t.Fatalf("PutWithLease on the target: %v", err)
+	}
+	before := nodeRecords(t, dst)
+
+	written := new([][]byte)
+	part := sharedStorePart{store: dst, tenantID: "t1", watermark: systemWatermark(nil, nil), written: written}
+	if err := part.ImportSnapshot(ctx, data); err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	if imported := nodeRecords(t, dst); mapsEqual(imported, before) {
+		t.Fatal("the import changed no lease table or floor record; the test proves nothing")
+	}
+	if err := part.RevertImport(ctx); err != nil {
+		t.Fatalf("RevertImport: %v", err)
+	}
+	after := nodeRecords(t, dst)
+	for k, v := range before {
+		if got, ok := after[k]; !ok || got != v {
+			t.Errorf("record %q after the revert = %q (held %v), want its prior %q", k, got, ok, v)
+		}
+	}
+	for k := range after {
+		if _, ok := before[k]; !ok {
+			t.Errorf("record %q the import staged is left after the revert", k)
+		}
+	}
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
+// allRecords returns every record in stg but the revision counter, which
+// an import only ever raises.
+func allRecords(t *testing.T, stg storage.Storage) map[string]string {
+	t.Helper()
+	it := stg.NewIterator(&storage.IteratorOptions{})
+	defer func() { _ = it.Close() }()
+	out := make(map[string]string)
+	for ok := it.SeekToFirst(); ok && it.Valid(); ok = it.Next() {
+		if bytes.Equal(it.Key(), mvcc.RevisionKey()) {
+			continue
+		}
+		out[string(bytes.Clone(it.Key()))] = string(bytes.Clone(it.Value()))
+	}
+	if err := it.Error(); err != nil {
+		t.Fatalf("iterate: %v", err)
+	}
+	return out
+}
+
+// undoFixture exports a tenant's leased, compacted records from one store
+// and returns them with a target store that holds leases and a floor of
+// its own, so an import into it stages node records as well as the
+// tenant's.
+func undoFixture(t *testing.T) (data []byte, dst storage.Storage) {
+	t.Helper()
+	ctx := context.Background()
+	own := tenant.ComposeNamespace("t1", "sales")
+	src := memory.NewStorage()
+	srcKV, srcLeases, _ := leasedOver(t, src)
+	writeAndCompact(ctx, t, srcKV, own, own+"b")
+	l, err := srcLeases.Grant(ctx, 600)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if _, err := srcKV.PutWithLease(ctx, own+"a", []byte("v"), l.ID); err != nil {
+		t.Fatalf("PutWithLease: %v", err)
+	}
+	data, err = sharedStorePart{store: src, tenantID: "t1", watermark: systemWatermark(nil, nil)}.ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("ExportSnapshot: %v", err)
+	}
+	dst = memory.NewStorage()
+	dstKV, dstLeases, _ := leasedOver(t, dst)
+	other := tenant.ComposeNamespace("t2", "app")
+	writeAndCompact(ctx, t, dstKV, other, other+"c")
+	if _, err := dstLeases.Grant(ctx, 600); err != nil {
+		t.Fatalf("Grant on the target: %v", err)
+	}
+	return data, dst
+}
+
+// TestSharedStorePart_ReloadFailureTakesTheCommitBack: the engine cannot
+// take up the imported counter. The caller never arms RevertImport for an
+// import that returned an error, so the import takes its own commit back:
+// the store holds what it held before, and a later restore of the tenant
+// does not find its target occupied.
+func TestSharedStorePart_ReloadFailureTakesTheCommitBack(t *testing.T) {
+	ctx := context.Background()
+	data, dst := undoFixture(t)
+	before := allRecords(t, dst)
+	errReload := errors.New("reload refused")
+	w := *systemWatermark(nil, nil)
+	fail := true
+	w.Reload = func() error {
+		if fail {
+			fail = false
+			return errReload
+		}
+		return nil
+	}
+	written := new([][]byte)
+	err := sharedStorePart{store: dst, tenantID: "t1", watermark: &w, written: written}.ImportSnapshot(ctx, data)
+	if !errors.Is(err, errReload) {
+		t.Fatalf("ImportSnapshot = %v, want the reload error", err)
+	}
+	if len(*written) != 0 {
+		t.Errorf("undo entries left after the import took itself back = %d, want none", len(*written))
+	}
+	after := allRecords(t, dst)
+	for k, v := range before {
+		if got, ok := after[k]; !ok || got != v {
+			t.Errorf("record %q after the failed import = %q (held %v), want %q", k, got, ok, v)
+		}
+	}
+	for k := range after {
+		if _, ok := before[k]; !ok {
+			t.Errorf("record %q of the failed import is left in the store", k)
+		}
+	}
+}
+
+// TestSharedStorePart_RevertKeepsAConcurrentChange: the fence is released
+// before the restore's last fallible steps, so a writer can change a node
+// record the import staged (a lease granted from the restored sequence)
+// before the restore fails. The revert puts back every record still at its
+// imported value and leaves the changed one as that writer left it.
+func TestSharedStorePart_RevertKeepsAConcurrentChange(t *testing.T) {
+	ctx := context.Background()
+	data, dst := undoFixture(t)
+	before := nodeRecords(t, dst)
+	written := new([][]byte)
+	part := sharedStorePart{store: dst, tenantID: "t1", watermark: systemWatermark(nil, nil), written: written}
+	if err := part.ImportSnapshot(ctx, data); err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	var changed string
+	for k, v := range nodeRecords(t, dst) {
+		if prior, ok := before[k]; ok && prior != v {
+			changed = k
+			break
+		}
+	}
+	if changed == "" {
+		t.Fatal("the import changed no node record the target already held; the test proves nothing")
+	}
+	const concurrent = "written after the fence released"
+	if err := dst.Set([]byte(changed), []byte(concurrent)); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := part.RevertImport(ctx); err != nil {
+		t.Fatalf("RevertImport: %v", err)
+	}
+	after := nodeRecords(t, dst)
+	if got := after[changed]; got != concurrent {
+		t.Errorf("record %q after the revert = %q, want the concurrent writer's %q", changed, got, concurrent)
+	}
+	for k, v := range before {
+		if k == changed {
+			continue
+		}
+		if got, ok := after[k]; !ok || got != v {
+			t.Errorf("record %q after the revert = %q (held %v), want its prior %q", k, got, ok, v)
+		}
+	}
+	for k := range after {
+		if _, ok := before[k]; !ok {
+			t.Errorf("record %q the import staged is left after the revert", k)
+		}
 	}
 }
