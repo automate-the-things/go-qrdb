@@ -1,4 +1,15 @@
-# ci-template: v1.86.1 — canonical CI for all first-party Go repos.
+# ci-template: v1.86.3 — canonical CI for all first-party Go repos.
+# v1.86.3 (owner ruling 12-14): a download-artifact step that fails or times
+# out is retried once, ten minutes each try; only when the retry fails too
+# does the job go on to the registry pull it already has (IMAGE_TAR is set
+# only for a download that succeeded). Any other download (no handover into
+# runner.temp, so no registry pull) fails the job when its retry fails. The
+# job summary says which path the job took.
+# testdata/ci-download-timeout-tests.py.
+# v1.86.2: every actions/download-artifact step carries timeout-minutes: 10,
+# so a stalled artifact download fails its step in ten minutes instead of
+# holding the job to its ceiling. Only the timeout: no continue-on-error and
+# no fall-through to the registry pull.
 # v1.86.1 (owner order 12-11, ruling 1959): one repository variable,
 # CI_RUNNER_POOL, chooses where every movable job runs, with no workflow
 # change: `hosted`, `self-hosted` or `balanced` (overflow both ways; a
@@ -3227,6 +3238,7 @@ jobs:
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -3234,9 +3246,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         env:
@@ -3272,6 +3298,7 @@ jobs:
         if: ${{ needs.integration-image.outputs.it_image != '' && steps.pull_it.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
@@ -3279,9 +3306,23 @@ jobs:
       - name: Download the integration image (retry)
         if: ${{ needs.integration-image.outputs.it_image != '' && steps.pull_it.outputs.pulled != 'true' && steps.download_it.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.integration-image.outputs.it_image != '' && steps.pull_it.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the integration image
         if: ${{ needs.integration-image.outputs.it_image != '' }}
@@ -3466,6 +3507,7 @@ jobs:
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -3473,9 +3515,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         env:
@@ -3762,6 +3818,7 @@ jobs:
         if: ${{ steps.probe.outputs.has_target == 'true' && steps.pull_toolchain.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -3769,9 +3826,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ steps.probe.outputs.has_target == 'true' && steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.probe.outputs.has_target == 'true' && steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         if: ${{ steps.probe.outputs.has_target == 'true' }}
@@ -3935,6 +4006,7 @@ jobs:
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -3942,9 +4014,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         env:
@@ -3984,6 +4070,7 @@ jobs:
         if: ${{ env.CI_FULL_TIER == 'true' && steps.pull_it.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
@@ -3991,9 +4078,23 @@ jobs:
       - name: Download the integration image (retry)
         if: ${{ env.CI_FULL_TIER == 'true' && steps.pull_it.outputs.pulled != 'true' && steps.download_it.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ env.CI_FULL_TIER == 'true' && steps.pull_it.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the integration image
         if: ${{ env.CI_FULL_TIER == 'true' }}
@@ -4183,6 +4284,7 @@ jobs:
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -4190,9 +4292,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         env:
@@ -4417,6 +4533,7 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -4424,9 +4541,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ runner.environment == 'github-hosted' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         if: runner.environment == 'github-hosted'
@@ -4446,12 +4577,38 @@ jobs:
         run: echo "::notice title=coverage::the unit legs tested an affected-package selection; the merge queue run measures coverage on every package"
 
       - name: Download the legs' profiles
+        id: dl_coverage
         if: ${{ needs.coverage.outputs.scope != 'scoped' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
           pattern: coverage-leg-*
           merge-multiple: true
           path: coverage
+      - name: Download the legs' profiles, retried once (v1.86.3)
+        id: dl_coverage_retry
+        if: ${{ (needs.coverage.outputs.scope != 'scoped') && steps.dl_coverage.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        with:
+          pattern: coverage-leg-*
+          merge-multiple: true
+          path: coverage
+      - name: Record the download path (v1.86.3)
+        if: ${{ needs.coverage.outputs.scope != 'scoped' }}
+        env:
+          WHAT: "Download the legs' profiles"
+          FIRST: ${{ steps.dl_coverage.outcome }}
+          RETRY: ${{ steps.dl_coverage_retry.outcome }}
+        run: |
+          case "$FIRST/$RETRY" in
+            success/*) took='the artifact, on the first try' ;;
+            */success) took='the artifact, on the retry' ;;
+            *) took="the registry pull: both downloads failed ($FIRST, $RETRY)"
+               echo "::warning title=download::$WHAT failed twice; the job goes on to the registry pull" ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: make coverage-merge (the threshold and the baseline)
         if: ${{ runner.environment == 'github-hosted' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.coverage.outputs.scope != 'scoped' }}
@@ -4516,6 +4673,7 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -4523,9 +4681,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ runner.environment == 'github-hosted' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         if: runner.environment == 'github-hosted'
@@ -4599,6 +4771,7 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -4606,9 +4779,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ runner.environment == 'github-hosted' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         if: runner.environment == 'github-hosted'
@@ -4717,6 +4904,7 @@ jobs:
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -4724,9 +4912,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         env:
@@ -4989,6 +5191,7 @@ jobs:
         if: ${{ steps.pull_it.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
@@ -4996,9 +5199,23 @@ jobs:
       - name: Download the integration image (retry)
         if: ${{ steps.pull_it.outputs.pulled != 'true' && steps.download_it.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_it.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the integration image
         env:
@@ -5135,6 +5352,7 @@ jobs:
         if: ${{ steps.pull_it.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
@@ -5142,9 +5360,23 @@ jobs:
       - name: Download the integration image (retry)
         if: ${{ steps.pull_it.outputs.pulled != 'true' && steps.download_it.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_it.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the integration image
         env:
@@ -5256,6 +5488,7 @@ jobs:
         if: ${{ steps.pull_it.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
@@ -5263,9 +5496,23 @@ jobs:
       - name: Download the integration image (retry)
         if: ${{ steps.pull_it.outputs.pulled != 'true' && steps.download_it.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_it.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the integration image
         env:
@@ -5476,6 +5723,7 @@ jobs:
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
@@ -5483,9 +5731,23 @@ jobs:
       - name: Download the toolchain image (retry)
         if: ${{ steps.pull_toolchain.outputs.pulled != 'true' && steps.download_toolchain.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: toolchain-image
           path: ${{ runner.temp }}/toolchain-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_toolchain.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the toolchain image"
+          FIRST: ${{ steps.download_toolchain.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the toolchain image
         env:
@@ -5717,6 +5979,7 @@ jobs:
         if: ${{ steps.pull_it.outputs.pulled != 'true' }}
         continue-on-error: true
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
@@ -5724,9 +5987,23 @@ jobs:
       - name: Download the integration image (retry)
         if: ${{ steps.pull_it.outputs.pulled != 'true' && steps.download_it.outcome == 'failure' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        if: ${{ steps.pull_it.outputs.pulled != 'true' }}
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Load the integration image
         env:
