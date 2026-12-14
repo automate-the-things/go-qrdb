@@ -673,8 +673,11 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 	// barrier's persister are one operation (see rootKeyRewrap and
 	// rootKeyAdopted): a rotation, purge or backoff write of this barrier's
 	// live state at any point after the first Put below would write its
-	// pre-migration key back over the migrated one. Nothing here holds a
-	// barrier lock, so it waits rather than refuses.
+	// pre-migration key back over the migrated one. It waits rather than
+	// refuses: no holder of the slot or of rootKeyRewrap waits for the
+	// EpochBarrier lock while it holds them (GenerateRecoveryKeys reads the
+	// key before it takes the slot; a persister only TryLocks rootKeyRewrap),
+	// so even an adoption made while that lock is held completes.
 	//
 	// The recovery domain's redistribution slot is taken first (the order
 	// every redistribution takes them in): the recovery keys wrap the
@@ -686,9 +689,9 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 		return err
 	}
 	defer releaseRecovery()
-	keepRecovery := b.rootKeyUnchangedBy(target)
 	b.rootKeyRewrap.Lock()
 	defer b.rootKeyRewrap.Unlock()
+	keepRecovery := b.rootKeyUnchangedBy(target)
 
 	sealed := target.barrier.SealedRootKeyData()
 	if sealed == nil {
@@ -776,12 +779,14 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 
 // rootKeyUnchangedBy reports whether target holds b's own root key, so
 // adopting target's key leaves b's recovery keys valid: target was opened by
-// b.ReopenKeyed over b's canonical blob before b adopted any other key. Every
+// b.ReopenKeyed over b's canonical blob before b adopted any other key, and b
+// has adopted none since (a target reopened before an earlier adoption holds
+// the key that adoption replaced, not the one the recovery keys wrap). Every
 // other target, a minted sibling (MintKeyedSibling, MintKeyedShamirSibling)
 // above all, holds a freshly generated key. It reads no key material: the
 // adoption may run inside a persister that holds b's barrier lock.
 func (b *StorageBarrier) rootKeyUnchangedBy(target *StorageBarrier) bool {
-	return target.reopenedFrom == b
+	return target.reopenedFrom == b && !b.rootKeyAdopted.Load()
 }
 
 // deleteRecoveryKeysForAdoption deletes b's recovery keys during an
