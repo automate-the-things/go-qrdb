@@ -6,25 +6,27 @@
  *
  * Share-holder bootstrap against a real Shamir (3-of-5) daemon:
  *
- *   - Shamir initialization with no holders enrolled is refused.
+ *   - A Shamir ceremony naming no holders is refused.
  *   - Enrolment returns the CA-issued certificate and what was enrolled —
  *     never a share or a share index.
- *   - The holder list shows every enrolled holder; after initialization each
- *     has an envelope pending.
- *   - Initialization is share-free: threshold, total_shares, share_count.
+ *   - The holder list is sealed (503) before the ceremony; after it every
+ *     holder the ceremony named is listed with an envelope pending.
+ *   - Initialization is share-free: the ceremony reports share_count and,
+ *     per holder, only its username, role and certificate.
  *   - Each holder claims its envelope exactly once (CLI); a second claim fails.
  *   - A claim without a client certificate is 401; with another holder's
  *     certificate it is 403.
  *   - A quorum of holders seals the barrier; a direct seal is refused.
  *
- * Holders claim and submit with the qrdb CLI (see fixtures/officer-bootstrap).
+ * The ceremony (POST /v1/ceremony/initialize) names the holders and splits
+ * the key; qrdbd refuses /v1/barrier/shamir/initialize. Holders claim and
+ * submit with the qrdb CLI (see fixtures/officer-bootstrap).
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
-import { waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { ceremonyInitialize, postCeremony } from "./fixtures/ceremony.ts";
 import {
   newHolder,
-  enrolHolders,
   bootstrapShamirBarrier,
   claimEnvelope,
   mustClaim,
@@ -39,10 +41,8 @@ function fiveHolders(prefix: string): Holder[] {
 }
 
 test.describe("Share-holder bootstrap", () => {
-  test("shamir/initialize with no holders enrolled is refused", async ({ request, shamirDaemon }) => {
-    const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
+  test("a Shamir ceremony naming no holders is refused", async ({ request, shamirDaemon }) => {
+    const resp = await postCeremony(request, shamirDaemon.adminUrl, { threshold: 3, officers: [] });
     expect(resp.status()).toBeGreaterThanOrEqual(400);
     const body = (await resp.json()) as Record<string, unknown>;
     expect(typeof body["error"]).toBe("string");
@@ -52,6 +52,8 @@ test.describe("Share-holder bootstrap", () => {
     request,
     shamirDaemon,
   }) => {
+    // The officer routes answer only after the ceremony initialized the barrier.
+    await ceremonyInitialize(request, shamirDaemon.adminUrl, { threshold: 3, officers: fiveHolders("enrol") });
     const holder = newHolder("enrol-alice", "custodian");
     const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/officers`, {
       data: { username: holder.username, role: holder.role, csr_pem: holder.csrPem },
@@ -66,42 +68,43 @@ test.describe("Share-holder bootstrap", () => {
     }
   });
 
-  test("the holder list shows every holder, each with an envelope pending after initialization", async ({
+  test("the holder list is sealed before the ceremony, then shows every holder with an envelope pending", async ({
     request,
     shamirDaemon,
   }) => {
     const holders = fiveHolders("list");
-    await enrolHolders(request, shamirDaemon.adminUrl, holders);
 
     const before = await request.get(`${shamirDaemon.adminUrl}/v1/barrier/officers`);
-    expect(before.status()).toBe(200);
-    const listed = ((await before.json()) as { officers: { username: string; share_pending: boolean }[] }).officers;
-    expect(listed.map((o) => o.username).sort()).toEqual(holders.map((h) => h.username).sort());
-    expect(listed.every((o) => !o.share_pending)).toBe(true);
+    expect(before.status()).toBe(503);
+    expect(((await before.json()) as Record<string, unknown>)["code"]).toBe("SEALED");
 
-    const init = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
-    expect(init.status()).toBe(200);
-    await waitForHealthExported(shamirDaemon.adminUrl, 60_000);
+    await ceremonyInitialize(request, shamirDaemon.adminUrl, { threshold: 3, officers: holders });
 
     const after = await request.get(`${shamirDaemon.adminUrl}/v1/barrier/officers`);
-    const pending = ((await after.json()) as { officers: { share_pending: boolean }[] }).officers;
-    expect(pending).toHaveLength(5);
-    expect(pending.every((o) => o.share_pending)).toBe(true);
+    expect(after.status()).toBe(200);
+    const listed = ((await after.json()) as { officers: { username: string; share_pending: boolean }[] }).officers;
+    expect(listed.map((o) => o.username).sort()).toEqual(holders.map((h) => h.username).sort());
+    expect(listed).toHaveLength(5);
+    expect(listed.every((o) => o.share_pending)).toBe(true);
   });
 
-  test("initialization is share-free: threshold, total_shares, share_count and nothing else", async ({
+  test("initialization is share-free: share_count, and per holder only username, role and certificate", async ({
     request,
     shamirDaemon,
   }) => {
-    await enrolHolders(request, shamirDaemon.adminUrl, fiveHolders("init"));
-    const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
+    const holders = fiveHolders("init");
+    const resp = await postCeremony(request, shamirDaemon.adminUrl, { threshold: 3, officers: holders });
     expect(resp.status()).toBe(200);
     const body = (await resp.json()) as Record<string, unknown>;
-    expect(body).toEqual({ threshold: 3, total_shares: 5, share_count: 5 });
+    expect(body["share_count"]).toBe(5);
+    for (const field of ["share", "shares", "share_bytes", "share_index", "envelope"]) {
+      expect(body[field]).toBeUndefined();
+    }
+    const listed = body["holders"] as Record<string, unknown>[];
+    expect(listed.map((h) => h["username"]).sort()).toEqual(holders.map((h) => h.username).sort());
+    for (const h of listed) {
+      expect(Object.keys(h).sort()).toEqual(["cert_pem", "role", "username"]);
+    }
   });
 
   test("each holder claims exactly once; a second claim fails", async ({ request, shamirDaemon }) => {
@@ -114,11 +117,7 @@ test.describe("Share-holder bootstrap", () => {
 
   test("a claim without a client certificate is 401", async ({ request, shamirDaemon }) => {
     const holders = fiveHolders("nocert");
-    await enrolHolders(request, shamirDaemon.adminUrl, holders);
-    await request.post(`${shamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
-    await waitForHealthExported(shamirDaemon.adminUrl, 60_000);
+    await ceremonyInitialize(request, shamirDaemon.adminUrl, { threshold: 3, officers: holders });
 
     const resp = await request.post(`${shamirDaemon.adminUrl}/v1/barrier/officers/nocert-a/claim/begin`);
     expect(resp.status()).toBe(401);
@@ -126,11 +125,7 @@ test.describe("Share-holder bootstrap", () => {
 
   test("a claim presenting another holder's certificate is 403", async ({ request, playwright, shamirDaemon }) => {
     const holders = fiveHolders("wrong");
-    await enrolHolders(request, shamirDaemon.adminUrl, holders);
-    await request.post(`${shamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
-    await waitForHealthExported(shamirDaemon.adminUrl, 60_000);
+    await ceremonyInitialize(request, shamirDaemon.adminUrl, { threshold: 3, officers: holders });
 
     // wrong-b's certificate, claiming wrong-a's envelope.
     const ctx = await holderContext(playwright.request, shamirDaemon.adminUrl, holders[1]!);

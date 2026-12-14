@@ -25,7 +25,7 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { generateKeyPairSync } from "crypto";
-import { waitForHealthExported } from "./daemon-helpers.ts";
+import { ceremonyInitialize, type SystemAdmin } from "./ceremony.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -249,13 +249,19 @@ export function mustSubmit(
 export interface ShamirBootstrap {
   holders: Holder[];
   threshold: number;
+  /** The bootstrap admin the ceremony generated (authenticates on an auth-enabled daemon). */
+  admin: SystemAdmin;
+  /** The SO PIN the ceremony provisioned. */
+  soPin: string;
 }
 
 /**
- * bootstrapShamirBarrier enrols n unseal holders, initializes the Shamir
- * barrier with the given threshold, and has every holder claim its envelope.
- * The barrier is unsealed on return. soPin, when given, provisions the SO PIN
- * at initialization; rekey and revocation require it.
+ * bootstrapShamirBarrier brings the system Shamir barrier up through the
+ * first-boot ceremony (qrdbd refuses /v1/barrier/shamir/initialize): the
+ * ceremony names n unseal holders as its officers and splits the key to them
+ * with the given threshold. Every holder then claims its envelope. The
+ * barrier is unsealed on return. soPin is the SO PIN the ceremony provisions
+ * (CEREMONY_SO_PIN when omitted); rekey and revocation require it.
  */
 export async function bootstrapShamirBarrier(
   request: APIRequestContext,
@@ -265,18 +271,11 @@ export async function bootstrapShamirBarrier(
   soPin?: string,
 ): Promise<ShamirBootstrap> {
   const holders = Array.from({ length: n }, (_, i) => newHolder(`holder-${i + 1}`, i === 0 ? "so" : "custodian"));
-  await enrolHolders(request, daemon.adminUrl, holders);
-  const init = await request.post(`${daemon.adminUrl}/v1/barrier/shamir/initialize`, {
-    data: { threshold, total_shares: n, ...(soPin ? { so_pin: soPin } : {}) },
-  });
-  if (!init.ok()) {
-    throw new Error(`shamir/initialize: ${init.status()} ${await init.text()}`);
-  }
-  // Initialization unseals and swaps the sealed-window listener for the full
-  // server; wait out the swap before the holders connect.
-  await waitForHealthExported(daemon.adminUrl, 60_000);
+  // The ceremony answers once the full server is up (it waits out the
+  // sealed-window listener swap) before the holders connect.
+  const ceremony = await ceremonyInitialize(request, daemon.adminUrl, { threshold, officers: holders, soPin });
   for (const h of holders) mustClaim(daemon, h);
-  return { holders, threshold };
+  return { holders, threshold, admin: ceremony.admin, soPin: ceremony.soPin };
 }
 
 /**
