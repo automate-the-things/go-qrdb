@@ -140,10 +140,26 @@ RUN set -eu; \
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
-# Compile the suites here, so a broken build fails the image.
+# Compile the suites here, so a broken build fails the image, and warm
+# /gocache for every feature run (#2314, R-D1). The test binary is built under
+# the suites' tag set, and qrdbd, qrdb and keydeliverypeer exactly as
+# qrdbdharness.BuildBinary builds them (`go build -buildvcs=false -tags
+# <set>` from /src) under each tag set test/integration asks for. A feature
+# run's compose project copies this /gocache into its fresh gocache volume,
+# so it compiles nothing it did not change. Tests, source and tags are the
+# same; only the cache is warm. test/buildgates/integration_image_warm_test.go
+# holds this list to the harness's tag sets.
 RUN set -eu; \
     test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     go vet -tags "${IT_TAGS}" ./test/integration; \
+    go test -c -tags "${IT_TAGS}" -o /tmp/it-warm/integration.test ./test/integration; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" -o /tmp/it-warm/qrdbd ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" -o /tmp/it-warm/qrdb ./cmd/qrdb; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql" -o /tmp/it-warm/keydeliverypeer ./test/integration/internal/keydeliverypeer; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_etcd" -o /tmp/it-warm/qrdbd-etcd ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_sealtest" -o /tmp/it-warm/qrdbd-sealtest ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql qrdb_upgrade_probe" -o /tmp/it-warm/qrdbd-next ./cmd/qrdbd; \
+    rm -rf /tmp/it-warm; \
     chmod -R a+rwX /gocache
 # HOME on /tmp because the root filesystem is read-only.
 ENV HOME=/tmp
