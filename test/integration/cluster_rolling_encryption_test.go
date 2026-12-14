@@ -621,9 +621,16 @@ func TestClusterEnableEncryption_Rolling_RF3_CoordinatorRestart(t *testing.T) {
 		restartedAt[i] = len(l.String())
 	}
 	c.restart(t, coord)
-	out, err := runQRDB(t, cli, c.nodes[second].cliArgsFor(ca, c.adminCert, c.adminKey, multiProtocols[0]),
-		"admin", "member", "transfer-leadership", strconv.Itoa(coord+1), "--shard-id", "1")
-	if err != nil || !strings.Contains(out, "OK") {
+	// A replica that has just restarted ignores TimeoutNow while a leader
+	// may still count its ack toward a read lease (go-quicraft
+	// v1.0.0-rc.2), so the transfer to it is asked again until it lands.
+	var out string
+	var err error
+	if !pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
+		out, err = runQRDB(t, cli, c.nodes[second].cliArgsFor(ca, c.adminCert, c.adminKey, multiProtocols[0]),
+			"admin", "member", "transfer-leadership", strconv.Itoa(coord+1), "--shard-id", "1")
+		return err == nil && strings.Contains(out, "OK")
+	}) {
 		t.Fatalf("qrdb admin member transfer-leadership %d: %v: %s", coord+1, err, out)
 	}
 	waitForLeaderViaAdmin(t, ca, []int{adminPorts[coord]}, 60*time.Second)
