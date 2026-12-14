@@ -280,6 +280,40 @@ func TestCreateTenant_ARefusedPlatformClaimReclaimsRolesSeededMeanwhile(t *testi
 	}
 }
 
+// TestCreateTenant_ARefusedPlatformClaimFailedReclaimLeavesIDFenced: an undo
+// whose keyspace reclaim fails leaves the id's tombstone up, so neither a
+// tombstone-guarded host role write nor a create of the id lands over what
+// the undo could not reclaim.
+func TestCreateTenant_ARefusedPlatformClaimFailedReclaimLeavesIDFenced(t *testing.T) {
+	refused := errors.New("claim refused")
+	for _, isolation := range isolatedTypes {
+		t.Run(string(isolation), func(t *testing.T) {
+			ctx := context.Background()
+			book := &bookDouble{err: refused}
+			ents := raftEntitlements()
+			ents.AllowedIsolationModes = append(ents.AllowedIsolationModes, quota.IsolationModeBarrier, quota.IsolationModeVolume)
+			ents.AllowVolumeStorage = true
+			ents.AllowSystemManagedBarrier = true
+			svc, _ := newRaftService(t, WithBarrierInitBook(book), WithDefaultEntitlements(ents),
+				WithKeyspaceReclaimer(&recordingReclaimer{err: errors.New("reclaim failed")}))
+			svc.SetPlatformInitSigner(&platformSignerDouble{raw: []byte("signed")})
+
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true), testFirstAdmin()); !errors.Is(err, refused) {
+				t.Fatalf("CreateTenant = %v, want the refused claim", err)
+			}
+			// A host reconcile writes a role only while no tombstone fences
+			// the id: the fence must still be up.
+			if ts, err := svc.store.Get(ctx, tombstoneKey("acme")); err != nil || ts == nil {
+				t.Fatalf("tombstone after a failed reclaim = %v, want the id left fenced", err)
+			}
+			book.err = nil
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true), testFirstAdmin()); err == nil {
+				t.Fatal("CreateTenant landed over an id whose reclaim failed")
+			}
+		})
+	}
+}
+
 // A node joining a platform-custody barrier initializes its own key under its
 // own system barrier from the platform's statement; a redelivery is done.
 func TestTenantBarrierSelfInit_PlatformCustody(t *testing.T) {
