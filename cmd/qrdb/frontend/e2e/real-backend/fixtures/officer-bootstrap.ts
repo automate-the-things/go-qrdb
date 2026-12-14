@@ -251,11 +251,49 @@ export interface ShamirBootstrap {
   threshold: number;
 }
 
+/** The SO PIN a Shamir ceremony provisions unless the caller names one. */
+export const SHAMIR_CEREMONY_SO_PIN = "so-pin-shamir-e2e";
+
+/** The POST /v1/ceremony/initialize officer entry naming holder. */
+export function ceremonyOfficer(holder: Holder): { username: string; role: HolderRole; csr_pem: string } {
+  return { username: holder.username, role: holder.role, csr_pem: holder.csrPem };
+}
+
 /**
- * bootstrapShamirBarrier enrols n unseal holders, initializes the Shamir
- * barrier with the given threshold, and has every holder claim its envelope.
- * The barrier is unsealed on return. soPin, when given, provisions the SO PIN
- * at initialization; rekey and revocation require it.
+ * The POST /v1/ceremony/initialize body that brings a Shamir system barrier
+ * up: the officers named up front (`qrdb init` names them,
+ * docs/firstboot/user.md), the threshold, the PINs and a generated bootstrap
+ * admin. qrdbd refuses POST /v1/barrier/shamir/initialize: its system barrier
+ * is brought up only by the ceremony (docs/barrier-seal/api.md).
+ */
+export function shamirCeremonyBody(holders: Holder[], threshold: number, soPin?: string): Record<string, unknown> {
+  return {
+    so_pin: soPin ?? SHAMIR_CEREMONY_SO_PIN,
+    user_pin: "user-pin-shamir-e2e",
+    admin_generate: true,
+    threshold,
+    officers: holders.map(ceremonyOfficer),
+  };
+}
+
+/**
+ * writeHolderCerts writes each holder's ceremony-issued certificate (the
+ * response's holders) to its certPath; it fails when one is missing.
+ */
+export function writeHolderCerts(holders: Holder[], issued: { username: string; cert_pem: string }[]): void {
+  for (const h of holders) {
+    const cert = issued.find((c) => c.username === h.username);
+    if (!cert) throw new Error(`ceremony issued no certificate for ${h.username}`);
+    writeFileSync(h.certPath, cert.cert_pem);
+  }
+}
+
+/**
+ * bootstrapShamirBarrier runs the first-boot ceremony with n unseal holders
+ * as its officers and the given threshold, writes each holder's issued
+ * certificate, and has every holder claim its envelope. The barrier is
+ * unsealed on return. The ceremony provisions the SO PIN, soPin when given
+ * (else SHAMIR_CEREMONY_SO_PIN); rekey and revocation require it.
  */
 export async function bootstrapShamirBarrier(
   request: APIRequestContext,
@@ -265,14 +303,14 @@ export async function bootstrapShamirBarrier(
   soPin?: string,
 ): Promise<ShamirBootstrap> {
   const holders = Array.from({ length: n }, (_, i) => newHolder(`holder-${i + 1}`, i === 0 ? "so" : "custodian"));
-  await enrolHolders(request, daemon.adminUrl, holders);
-  const init = await request.post(`${daemon.adminUrl}/v1/barrier/shamir/initialize`, {
-    data: { threshold, total_shares: n, ...(soPin ? { so_pin: soPin } : {}) },
+  const init = await request.post(`${daemon.adminUrl}/v1/ceremony/initialize`, {
+    data: shamirCeremonyBody(holders, threshold, soPin),
   });
-  if (!init.ok()) {
-    throw new Error(`shamir/initialize: ${init.status()} ${await init.text()}`);
+  if (init.status() !== 200) {
+    throw new Error(`ceremony initialize: ${init.status()} ${await init.text()}`);
   }
-  // Initialization unseals and swaps the sealed-window listener for the full
+  writeHolderCerts(holders, ((await init.json()) as { holders?: { username: string; cert_pem: string }[] }).holders ?? []);
+  // The ceremony unseals and swaps the sealed-window listener for the full
   // server; wait out the swap before the holders connect.
   await waitForHealthExported(daemon.adminUrl, 60_000);
   for (const h of holders) mustClaim(daemon, h);
