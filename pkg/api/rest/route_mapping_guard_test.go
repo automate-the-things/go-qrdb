@@ -283,6 +283,7 @@ func TestRouteMappingGuard_RoutePermissions(t *testing.T) {
 		{"GET", "/admin/node-compaction", permission.AdminNodeCompaction},
 		{"PUT", "/admin/node-compaction", permission.AdminNodeCompaction},
 		{"GET", "/admin/state-hashes", permission.AdminStateHash},
+		{"POST", "/admin/features/withdraw", permission.AdminFeatureWithdraw},
 		{"DELETE", "/admin/shards/1", permission.AdminStopShard},
 		{"GET", "/admin/shards/1/state", permission.AdminShardState},
 
