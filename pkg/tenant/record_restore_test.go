@@ -2,8 +2,11 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 )
 
 // TestTenantRecord_RoundTripsOntoAFreshCatalog: the bytes TenantRecord reads
@@ -57,5 +60,29 @@ func TestTenantRecord_RoundTripsOntoAFreshCatalog(t *testing.T) {
 	}
 	if info, err := dst.GetTenant(ctx, "acme"); err != nil || info.Name != "Renamed" {
 		t.Fatalf("GetTenant(acme) after a second restore = %+v, %v; want the catalog's own record kept", info, err)
+	}
+}
+
+// TestRestoreTenantRecord_RefusesAStoreThatCannotCommitAtomically: a
+// catalog whose store has no fenced create refuses a restored record with
+// ErrTenantStoreNotAtomic and holds no tenant afterwards, as CreateTenant
+// refuses the same store.
+func TestRestoreTenantRecord_RefusesAStoreThatCannotCommitAtomically(t *testing.T) {
+	ctx := context.Background()
+	src, _ := newTestServiceWithStore(t, seal.NewMemoryBackend())
+	if _, err := src.CreateTenant(ctx, "acme", "Acme Corp", "", testFirstAdmin()); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	rec, err := src.TenantRecord(ctx, "acme")
+	if err != nil || len(rec) == 0 {
+		t.Fatalf("TenantRecord(acme) = %q, %v; want the record", rec, err)
+	}
+
+	dst, _ := newTestServiceWithStore(t, unfencedBackend{seal.NewMemoryBackend()})
+	if err := dst.RestoreTenantRecord(ctx, "acme", rec); !errors.Is(err, ErrTenantStoreNotAtomic) {
+		t.Fatalf("RestoreTenantRecord on an unfenced store = %v; want ErrTenantStoreNotAtomic", err)
+	}
+	if got, err := dst.TenantRecord(ctx, "acme"); err != nil || got != nil {
+		t.Fatalf("TenantRecord(acme) after the refused restore = %q, %v; want nil, nil", got, err)
 	}
 }
