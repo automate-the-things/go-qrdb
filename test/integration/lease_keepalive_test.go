@@ -23,7 +23,9 @@
 package integration_test
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -134,25 +136,17 @@ func TestLease_ThreeNode_KeepAliveSurvivesLeaderFailure(t *testing.T) {
 	})
 
 	// No survivor may delete the key before the deadline the client was told.
-	watch := time.NewTicker(250 * time.Millisecond)
-	defer watch.Stop()
-	reported := time.After(time.Until(reportedExpiry))
-watching:
-	for {
-		for _, port := range survivors {
-			if status := httpGetStatus(t, c.ca, port, key); status == http.StatusNotFound {
-				t.Fatalf("port %d deleted %s %v before the deadline the keep-alive reported",
-					port, key, time.Until(reportedExpiry).Round(time.Millisecond))
-			}
-		}
-		select {
-		case <-watch.C:
-		case <-reported:
-			break watching
-		}
-	}
+	restartedAt := time.Since(killed)
+	client := mtlsHTTPClient(t, c.ca, 10*time.Second)
+	watchKeyUntil(t, survivors, key, reportedExpiry, func(ctx context.Context, port int) (int, error) {
+		return keyStatus(ctx, client, port, key)
+	})
+	watchOverrun := time.Since(reportedExpiry)
 
+	keepAliveSent := time.Now()
 	viaFollower := httpLeaseKeepAlive(t, c.ca, follower, lease.ID)
+	t.Logf("lease restarted %v after the kill; watch ended %v after the deadline; follower keep-alive answered in %v",
+		restartedAt.Round(time.Millisecond), watchOverrun.Round(time.Millisecond), time.Since(keepAliveSent).Round(time.Millisecond))
 	if viaFollower.ID != lease.ID || viaFollower.RemainingTTL < failoverLeaseTTL-1 {
 		t.Fatalf("keep-alive on follower port %d = %+v, want lease %d back at its full %ds",
 			follower, viaFollower, lease.ID, failoverLeaseTTL)
@@ -161,6 +155,88 @@ watching:
 	// Stop renewing: the new leader's sweeper revokes the lease.
 	for _, port := range survivors {
 		waitForKeyAbsent(t, c.ca, port, key, 4*failoverLeaseTTL*time.Second)
+	}
+}
+
+// watchKeyUntil polls key on every port until deadline and fails the test if
+// one of them answers 404 before it. Only a 404 whose response arrives before
+// the deadline shows a deletion before it: one that arrives later may be the
+// lease's due expiry, which a GET started in time but slowed by a loaded
+// host can still observe. So every GET is bounded by the deadline, a
+// response at or after it ends the watch unread, and the watch ends at the
+// deadline however slowly a node answers. A port whose GET fails on
+// transport three times in a row before the deadline fails the test, as
+// httpGetStatus would. get is one GET of key on a port, bounded by its ctx.
+func watchKeyUntil(t *testing.T, ports []int, key string, deadline time.Time, get func(ctx context.Context, port int) (int, error)) {
+	t.Helper()
+	const maxTransportErrors = 3
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	watch := time.NewTicker(250 * time.Millisecond)
+	defer watch.Stop()
+	transportErrors := make(map[int]int, len(ports))
+	for {
+		for _, port := range ports {
+			status, err := get(ctx, port)
+			answered := time.Now()
+			switch {
+			case !answered.Before(deadline):
+				return
+			case err != nil:
+				if transportErrors[port]++; transportErrors[port] >= maxTransportErrors {
+					t.Fatalf("watching %s on port %d: %v (%d transport errors in a row)", key, port, err, maxTransportErrors)
+				}
+			case status == http.StatusNotFound:
+				t.Fatalf("port %d deleted %s %v before the deadline the keep-alive reported",
+					port, key, deadline.Sub(answered).Round(time.Millisecond))
+			default:
+				transportErrors[port] = 0
+			}
+		}
+		select {
+		case <-watch.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// keyStatus is the status of one GET of key on port, bounded by ctx.
+func keyStatus(ctx context.Context, client *http.Client, port int, key string) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://127.0.0.1:"+strconv.Itoa(port)+"/kv/"+key, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, nil
+}
+
+// TestLease_WatchKeyUntil_LateNotFound drives watchKeyUntil through the
+// merge-queue failure of #2372: a survivor whose GET, started before the
+// deadline, answers 404 only after it, once the restarted lease has expired
+// as due. That 404 says nothing about the deadline, so the watch must end
+// without failing; and it must end at the deadline, not wait for the answer.
+func TestLease_WatchKeyUntil_LateNotFound(t *testing.T) {
+	deadline := time.Now().Add(300 * time.Millisecond)
+	var gets int
+	watchKeyUntil(t, []int{1, 2}, "lka/late", deadline, func(ctx context.Context, port int) (int, error) {
+		gets++
+		if port == 1 {
+			return http.StatusOK, nil
+		}
+		<-ctx.Done()
+		return http.StatusNotFound, nil
+	})
+	if overrun := time.Since(deadline); overrun > 5*time.Second {
+		t.Fatalf("watch ended %v after the deadline, want it to end at the deadline", overrun)
+	}
+	if gets != 2 {
+		t.Fatalf("watch made %d GETs, want 2: one answered in time, one answered after the deadline", gets)
 	}
 }
 
