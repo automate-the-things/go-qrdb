@@ -107,8 +107,9 @@ func TestTenantBarrierRecovery_RefusesWithoutHolderDeps(t *testing.T) {
 
 // TestTenantBarrierRecovery_CeremonyRefusals pins that the recovery
 // ceremony's own refusals come back as a BarrierError naming the tenant: a
-// missing registration request, a holder with no CSR, and a share claim for
-// a holder that is not enrolled.
+// missing registration request, a holder with no CSR, a share claim for a
+// holder that is not enrolled, and recovery keys generated before any
+// recovery holder enrolled.
 func TestTenantBarrierRecovery_CeremonyRefusals(t *testing.T) {
 	const tenantID = "acme"
 	svc := newHolderTenantService(t)
@@ -133,6 +134,10 @@ func TestTenantBarrierRecovery_CeremonyRefusals(t *testing.T) {
 		},
 		"claim-complete-unknown": func() error {
 			_, err := svc.TenantBarrierRecoveryShareClaimComplete(ctx, tenantID, "nobody", "00", []byte("sig"), "thumb")
+			return err
+		},
+		"generate-no-recovery-holders": func() error {
+			_, err := svc.TenantBarrierRecoveryGenerate(ctx, tenantID, 2, "")
 			return err
 		},
 	}
