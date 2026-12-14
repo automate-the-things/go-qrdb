@@ -297,7 +297,8 @@ func (c *client) drop() {
 // opContext bounds one operation by OpTimeout and by ctx's deadline, whichever
 // comes first, but not by ctx's cancellation: stopping the run must not turn an
 // operation in flight into a timeout, while a deadline -- the post-run phase's
-// -- still bounds the final verification reads.
+// -- still bounds the final verification reads. Callers stamp the call in the
+// history first, so the recorded span covers the op's whole deadline.
 func (c *client) opContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(time.Duration(c.w.cfg.OpTimeout))
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
@@ -350,9 +351,9 @@ func (c *client) failover() {
 
 func (c *client) put(ctx context.Context, key string) history.Outcome {
 	v := c.nextValue()
+	p := c.log.Call(history.KindPut, key, &history.Input{Value: v})
 	octx, cancel := c.opContext(ctx)
 	defer cancel()
-	p := c.log.Call(history.KindPut, key, &history.Input{Value: v})
 	err := c.conn.Put(octx, key, []byte(v))
 	outcome := c.finish(p, history.KindPut, nil, err)
 	if outcome == history.OutcomeOK {
@@ -364,15 +365,17 @@ func (c *client) put(ctx context.Context, key string) history.Outcome {
 }
 
 func (c *client) get(ctx context.Context, key string) history.Outcome {
-	octx, cancel := c.opContext(ctx)
-	defer cancel()
-	return c.read(octx, key)
+	return c.read(ctx, key)
 }
 
-// read performs one recorded get and reports whether it was answered.
+// read performs one recorded get, bounded by the op timeout, and reports
+// whether it was answered. The call is stamped before the op's deadline is
+// set, so the recorded span covers the whole time the read was in flight.
 func (c *client) read(ctx context.Context, key string) history.Outcome {
 	p := c.log.Call(history.KindGet, key, nil)
-	b, err := c.conn.Get(ctx, key)
+	octx, cancel := c.opContext(ctx)
+	defer cancel()
+	b, err := c.conn.Get(octx, key)
 	out := &history.Output{Found: err == nil, Value: string(b)}
 	outcome := c.finish(p, history.KindGet, out, err)
 	if outcome != history.OutcomeOK {
@@ -384,9 +387,9 @@ func (c *client) read(ctx context.Context, key string) history.Outcome {
 }
 
 func (c *client) del(ctx context.Context, key string) history.Outcome {
+	p := c.log.Call(history.KindDelete, key, nil)
 	octx, cancel := c.opContext(ctx)
 	defer cancel()
-	p := c.log.Call(history.KindDelete, key, nil)
 	err := c.conn.Delete(octx, key)
 	outcome := c.finish(p, history.KindDelete, nil, err)
 	if outcome == history.OutcomeOK {
@@ -406,9 +409,9 @@ func (c *client) cas(ctx context.Context, key string) history.Outcome {
 		return c.get(ctx, key)
 	}
 	v := c.nextValue()
+	p := c.log.Call(history.KindCAS, key, &history.Input{Value: v, Expected: exp.value})
 	octx, cancel := c.opContext(ctx)
 	defer cancel()
-	p := c.log.Call(history.KindCAS, key, &history.Input{Value: v, Expected: exp.value})
 	swapped, err := c.conn.CompareAndSwap(octx, key, []byte(exp.value), []byte(v))
 	outcome := c.finish(p, history.KindCAS, &history.Output{Swapped: swapped}, err)
 	if outcome == history.OutcomeOK && swapped {
@@ -426,9 +429,7 @@ func (c *client) readUntilAnswered(ctx context.Context, key string) bool {
 		if !c.connect(ctx) {
 			continue
 		}
-		octx, cancel := c.opContext(ctx)
-		answered := c.read(octx, key) == history.OutcomeOK
-		cancel()
+		answered := c.read(ctx, key) == history.OutcomeOK
 		if answered {
 			return true
 		}
