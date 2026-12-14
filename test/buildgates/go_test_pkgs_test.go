@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // goTestPkgsScope is the GO_TEST_PKGS value the scoped half of TestMakefileGoTestPkgs passes: one
@@ -26,7 +27,8 @@ func freshCoverDir(t *testing.T) (rel, abs string) {
 	if err := os.MkdirAll(parent, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	abs, err := os.MkdirTemp(parent, "go-test-pkgs-test-")
+	pruneStaleCoverDirs(t, parent, time.Now().Add(-staleCoverDirAge))
+	abs, err := os.MkdirTemp(parent, coverDirPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +38,35 @@ func freshCoverDir(t *testing.T) (rel, abs string) {
 		t.Fatal(err)
 	}
 	return filepath.ToSlash(rel), abs
+}
+
+// coverDirPrefix names the directories freshCoverDir makes under coverage/.
+const coverDirPrefix = "go-test-pkgs-test-"
+
+// staleCoverDirAge is the age past which a directory freshCoverDir made is left over from a run that
+// was killed before its cleanup (a CI timeout, a -timeout panic): no run of this test lasts as long.
+const staleCoverDirAge = 6 * time.Hour
+
+// pruneStaleCoverDirs removes the directories freshCoverDir made under parent that were last changed
+// before cutoff, so killed runs do not pile them up; a running test's directory is younger and stays.
+func pruneStaleCoverDirs(t *testing.T, parent string, cutoff time.Time) {
+	t.Helper()
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatalf("list %s for stale cover directories: %v", parent, err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), coverDirPrefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(parent, e.Name())); err != nil {
+			t.Fatalf("remove stale cover directory %s: %v", e.Name(), err)
+		}
+	}
 }
 
 // scopeEnv returns the environment a make run gets: this process's, without any GO_TEST_PKGS,
@@ -128,6 +159,51 @@ func recipePkgs(t *testing.T, dry, prefix string) []string {
 	return nil
 }
 
+// testGoEnv is the Makefile's TEST_GO_ENV, the prefix of test's go test command.
+const testGoEnv = "env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL"
+
+// goTestRecorder returns a GO command for make that runs the real go command for everything but
+// go test, and for go test appends to the returned log, without testing anything, its arguments
+// and the GO_BUILD_TAGS, GO_TEST_PKGS and MAKEFLAGS of its environment ("<unset>" if unset).
+func goTestRecorder(t *testing.T) (path, log string) {
+	t.Helper()
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path, log = filepath.Join(dir, "go"), filepath.Join(dir, "go-test.log")
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\nif [ \"$1\" = test ]; then\n\t{\n\t\tprintf 'run=%s\\n' \"$*\"\n")
+	for _, name := range []string{"GO_BUILD_TAGS", "GO_TEST_PKGS", "MAKEFLAGS"} {
+		fmt.Fprintf(&b, "\t\tprintf '%s=%%s\\n' \"${%s-<unset>}\"\n", name, name)
+	}
+	fmt.Fprintf(&b, "\t\techo\n\t} >>%q\n\texit 0\nfi\nexec %q \"$@\"\n", log, goBin)
+	if err := os.WriteFile(path, []byte(b.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path, log
+}
+
+// goTestRuns reads a goTestRecorder log: one map of its NAME=value lines per go test run.
+func goTestRuns(t *testing.T, log string) []map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("read the go test log: %v", err)
+	}
+	var runs []map[string]string
+	for _, block := range strings.Split(strings.TrimSpace(string(b)), "\n\n") {
+		r := map[string]string{}
+		for _, line := range strings.Split(block, "\n") {
+			name, value, _ := strings.Cut(line, "=")
+			r[name] = value
+		}
+		runs = append(runs, r)
+	}
+	return runs
+}
+
 // makefileAssignment returns "Makefile:<line>: <text>" for the line of the repository's Makefile
 // that assigns name, so a failure that compares a make target against the variable names the line
 // to read. Merge-queue runs 48840881981 and 48858171548 failed on a copy of this test that held its
@@ -139,15 +215,31 @@ func makefileAssignment(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, line := range strings.Split(string(b), "\n") {
+	return makefileAssignmentIn(string(b), name)
+}
+
+// makefileAssignmentIn returns "Makefile:<line>: <text>" for the first assignment of name in
+// makefile: a line "name = ...", with any of :=, ::=, ?= or +=, and an override or export prefix.
+// The text is the whole logical line: continuation lines ending in a backslash are joined to it.
+func makefileAssignmentIn(makefile, name string) string {
+	lines := strings.Split(makefile, "\n")
+	for i, line := range lines {
 		lhs, _, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
 		}
-		lhs = strings.TrimRight(lhs, ":?+ \t")
-		if lhs == name {
-			return fmt.Sprintf("Makefile:%d: %s", i+1, line)
+		words := strings.Fields(strings.TrimRight(lhs, ":?+ \t"))
+		for len(words) > 1 && (words[0] == "override" || words[0] == "export") {
+			words = words[1:]
 		}
+		if len(words) != 1 || words[0] != name {
+			continue
+		}
+		text := line
+		for j := i; strings.HasSuffix(lines[j], "\\") && j+1 < len(lines); j++ {
+			text = strings.TrimSuffix(text, "\\") + " " + strings.TrimSpace(lines[j+1])
+		}
+		return fmt.Sprintf("Makefile:%d: %s", i+1, text)
 	}
 	return "no line of the Makefile assigns " + name
 }
@@ -160,20 +252,64 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	want := strings.Fields(goTestPkgsScope)
 
 	t.Run("test", func(t *testing.T) {
-		const run = "go test -race"
+		// test's go test runs without the selection in its environment (testGoEnv), so the make
+		// runs of the packages it tests read the Makefile's defaults.
+		const run = testGoEnv + " go test -race"
 		// The unset list is the Makefile's TEST_PKGS, as print-test-pkgs prints it.
 		all := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-test-pkgs")))
 		if !slices.Contains(all, "./pkg/...") {
 			t.Fatalf("make print-test-pkgs prints %q, which does not name ./pkg/...", all)
-		}
-		if at := makefileAssignment(t, "TEST_PKGS"); !strings.HasPrefix(at, "Makefile:") || !strings.Contains(at, "./pkg/...") {
-			t.Errorf("makefileAssignment(TEST_PKGS) = %q, want the Makefile line that assigns it", at)
 		}
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test")), run); !slices.Equal(got, all) {
 			t.Errorf("unset: make test runs %q, want TEST_PKGS %q (%s)", got, all, makefileAssignment(t, "TEST_PKGS"))
 		}
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test"), scoped), run); !slices.Equal(got, want) {
 			t.Errorf("scoped: make test runs %q, want %q", got, want)
+		}
+	})
+
+	// A scoped make test hands its selection to its own go test as -tags and packages, and to no
+	// make run of the packages it tests; test-clusterproof, another recipe, keeps it.
+	t.Run("test keeps its selection from the tested packages' make runs", func(t *testing.T) {
+		const tags = "go_test_pkgs_probe"
+		for _, tc := range []struct {
+			name  string
+			args  []string
+			extra []string
+		}{
+			{"command line", []string{"GO_BUILD_TAGS=" + tags, "GO_TEST_PKGS=./pkg/engine"}, nil},
+			{"environment", nil, []string{"GO_BUILD_TAGS=" + tags, "GO_TEST_PKGS=./pkg/engine"}},
+		} {
+			rec, log := goTestRecorder(t)
+			args := append([]string{"-s", "--no-print-directory", "test", "GO=" + rec}, tc.args...)
+			out := mustMake(t, exec.Command("make", args...), tc.extra...)
+			runs := goTestRuns(t, log)
+			var unit, clusterproof map[string]string
+			for _, r := range runs {
+				switch {
+				case strings.Contains(r["run"], "clusterproof"):
+					clusterproof = r
+				case strings.HasSuffix(r["run"], " ./pkg/engine"):
+					unit = r
+				}
+			}
+			if unit == nil || clusterproof == nil {
+				t.Fatalf("%s: make test ran go test %v, want test-clusterproof's run and one of ./pkg/engine\n%s", tc.name, runs, out)
+			}
+			if !strings.Contains(unit["run"], "-tags "+tags+" ") {
+				t.Errorf("%s: make test runs %q, want its selection's -tags %s", tc.name, unit["run"], tags)
+			}
+			for _, name := range []string{"GO_BUILD_TAGS", "GO_TEST_PKGS", "MAKEFLAGS"} {
+				if unit[name] != "<unset>" {
+					t.Errorf("%s: make test's go test has %s=%q in its environment, want it unset", tc.name, name, unit[name])
+				}
+			}
+			if clusterproof["GO_BUILD_TAGS"] != tags {
+				t.Errorf("%s: test-clusterproof's go test has GO_BUILD_TAGS=%q, want %s", tc.name, clusterproof["GO_BUILD_TAGS"], tags)
+			}
+			if tc.args != nil && !strings.Contains(clusterproof["MAKEFLAGS"], "GO_BUILD_TAGS="+tags) {
+				t.Errorf("%s: test-clusterproof's MAKEFLAGS = %q, want the command-line GO_BUILD_TAGS", tc.name, clusterproof["MAKEFLAGS"])
+			}
 		}
 	})
 
@@ -302,11 +438,13 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 
 		errclass := "github.com/jeremyhahn/go-qrdb/pkg/api/errclass/errclass.go:1.1,9.2 10 "
 		legs := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-legs")))
-		// cover is the COVER_DIR of the latest writeLegsBody, relative to the repository root.
+		// cover is the COVER_DIR of the latest writeLegsBody, relative to the repository root. Every
+		// coverage-merge below reads it, so each one runs right after the writeLegs or writeLegsBody
+		// that wrote its profiles (merge and scopedMerge call theirs themselves).
 		var cover string
 		// writeLegsBody writes every leg's profile into a fresh COVER_DIR, which it stores in cover
-		// and returns as an absolute path, as a scoped coverage-leg would: api-keys measures the given profile lines (none if body is
-		// empty), each other leg ran nothing.
+		// and returns as an absolute path, as a scoped coverage-leg would: api-keys measures the
+		// given profile lines (none if body is empty), each other leg ran nothing.
 		writeLegsBody := func(body string) string {
 			var dir string
 			cover, dir = freshCoverDir(t)
@@ -403,4 +541,47 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 			t.Errorf("scoped coverage-baseline does not refuse (err %v):\n%s", err, out)
 		}
 	})
+}
+
+// TestMakefileAssignmentIn holds the line makefileAssignment names: the first assignment of the
+// variable in any of make's forms, joined across continuation lines, and no line that merely
+// mentions it.
+func TestMakefileAssignmentIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, makefile, want string
+	}{
+		{"plain", "A := 1\nTEST_PKGS = ./pkg/... ./cmd/...\n", "Makefile:2: TEST_PKGS = ./pkg/... ./cmd/..."},
+		{"override", "override TEST_PKGS := ./pkg/...\n", "Makefile:1: override TEST_PKGS := ./pkg/..."},
+		{"export", "export TEST_PKGS ?= ./pkg/...\n", "Makefile:1: export TEST_PKGS ?= ./pkg/..."},
+		{"append", "TEST_PKGS += ./pkg/...\n", "Makefile:1: TEST_PKGS += ./pkg/..."},
+		{"continued", "TEST_PKGS := \\\n\t./pkg/... \\\n\t./cmd/...\nX = 1\n", "Makefile:1: TEST_PKGS :=  ./pkg/...  ./cmd/..."},
+		{"other variable", "MY_TEST_PKGS = ./pkg/...\nfoo: TEST_PKGS = x\n\tsel=$(TEST_PKGS)\n", "no line of the Makefile assigns TEST_PKGS"},
+	} {
+		if got := makefileAssignmentIn(tc.makefile, "TEST_PKGS"); got != tc.want {
+			t.Errorf("%s: makefileAssignmentIn = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestPruneStaleCoverDirs holds that a cover directory a killed run left behind is removed and a
+// running test's, or anything else under coverage/, is not.
+func TestPruneStaleCoverDirs(t *testing.T) {
+	parent := t.TempDir()
+	old := time.Now().Add(-2 * staleCoverDirAge)
+	for _, name := range []string{coverDirPrefix + "stale", coverDirPrefix + "live", "other-stale"} {
+		if err := os.Mkdir(filepath.Join(parent, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{coverDirPrefix + "stale", "other-stale"} {
+		if err := os.Chtimes(filepath.Join(parent, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneStaleCoverDirs(t, parent, time.Now().Add(-staleCoverDirAge))
+	for name, want := range map[string]bool{coverDirPrefix + "stale": false, coverDirPrefix + "live": true, "other-stale": true} {
+		if _, err := os.Stat(filepath.Join(parent, name)); (err == nil) != want {
+			t.Errorf("after pruning, %s exists = %v, want %v", name, err == nil, want)
+		}
+	}
 }

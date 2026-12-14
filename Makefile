@@ -506,20 +506,16 @@ go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to
 TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 
 .PHONY: test
-# A scoped run (make test GO_BUILD_TAGS=... GO_TEST_PKGS=..., as CI runs the affected packages) must not
-# hand its selection to the make runs of the packages it tests: ./test/buildgates reads the Makefile's
-# defaults through make, so test clears the command-line overrides make passes in MAKEFLAGS, and the two
-# selection inputs given on the command line stay out of every recipe's environment (a sub-make still
-# gets them through MAKEFLAGS).
-test: MAKEOVERRIDES :=
-ifeq ($(origin GO_BUILD_TAGS),command line)
-unexport GO_BUILD_TAGS
-endif
-ifeq ($(origin GO_TEST_PKGS),command line)
-unexport GO_TEST_PKGS
-endif
+# TEST_GO_ENV starts test's go test without the run's selection. A scoped run (make test
+# GO_BUILD_TAGS=... GO_TEST_PKGS=..., as CI runs the affected packages) must not hand it to the make
+# runs of the packages it tests: ./test/buildgates reads the Makefile's defaults through make, and a
+# make started under go test would take GO_BUILD_TAGS and GO_TEST_PKGS from its environment (set
+# there or exported by this make) and every command-line override from MAKEFLAGS. Only this recipe's
+# go test command loses them: its own -tags and packages are expanded by this make first, and every
+# other recipe, test-clusterproof included, keeps its environment and overrides.
+TEST_GO_ENV = env -u GO_BUILD_TAGS -u GO_TEST_PKGS -u MAKEFLAGS -u MFLAGS -u MAKELEVEL
 test: test-clusterproof
-	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
+	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(TEST_GO_ENV) $(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
 	$(UPGRADE_PROBE_RUN)
 
 # Unit legs: CI splits the unit suites into parallel legs by measured wall time; `rest` and `sdk` take every package no leg names.
