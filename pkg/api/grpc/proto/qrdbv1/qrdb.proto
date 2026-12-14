@@ -1490,6 +1490,36 @@ service QRDBService {
         option (qrdb.v1.permission) = "credentials:gc_expired";
     }
 
+    // CredentialSoftDelete marks a credential deleted and keeps every
+    // version. Reads of a deleted credential are FAILED_PRECONDITION.
+    rpc CredentialSoftDelete(CredentialSoftDeleteRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:delete";
+    }
+
+    // CredentialUndelete makes a soft-deleted credential live again.
+    rpc CredentialUndelete(CredentialUndeleteRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:delete";
+    }
+
+    // CredentialDestroyVersions wipes the data of the named versions, or of
+    // every retained version when none is named, and keeps their numbers as
+    // tombstones.
+    rpc CredentialDestroyVersions(CredentialDestroyVersionsRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:delete";
+    }
+
+    // CredentialSetMetadata replaces a credential's metadata. An empty map
+    // clears it.
+    rpc CredentialSetMetadata(CredentialSetMetadataRequest) returns (google.protobuf.Empty) {
+        option (qrdb.v1.permission) = "credentials:store";
+    }
+
+    // CredentialDescribe returns a credential's current version, delete and
+    // destroy state and metadata. No value is returned.
+    rpc CredentialDescribe(CredentialDescribeRequest) returns (CredentialDescribeResponse) {
+        option (qrdb.v1.permission) = "credentials:list_versions";
+    }
+
     // CredentialStore persists a credential value under the given name.
     rpc CredentialStore(CredentialStoreRequest) returns (google.protobuf.Empty) {
         option (qrdb.v1.permission) = "credentials:store";
@@ -5922,6 +5952,44 @@ message CredentialGCRequest {
 // CredentialGCResponse reports how many historical versions were reaped.
 message CredentialGCResponse {
     int32 reaped = 1;
+}
+
+// CredentialSoftDeleteRequest names the credential to soft-delete.
+message CredentialSoftDeleteRequest {
+    string name = 1;
+}
+
+// CredentialUndeleteRequest names the soft-deleted credential to restore.
+message CredentialUndeleteRequest {
+    string name = 1;
+}
+
+// CredentialDestroyVersionsRequest names the versions whose data is wiped.
+// An empty versions list destroys every retained version.
+message CredentialDestroyVersionsRequest {
+    string          name     = 1;
+    repeated uint64 versions = 2;
+}
+
+// CredentialSetMetadataRequest replaces a credential's metadata.
+message CredentialSetMetadataRequest {
+    string              name     = 1;
+    map<string, string> metadata = 2;
+}
+
+// CredentialDescribeRequest names the credential to describe.
+message CredentialDescribeRequest {
+    string name = 1;
+}
+
+// CredentialDescribeResponse is a credential's state without its value.
+// deleted_at_unix_nano is zero while the credential is live.
+message CredentialDescribeResponse {
+    string              name                 = 1;
+    uint64              current_version      = 2;
+    int64               deleted_at_unix_nano = 3;
+    repeated uint64     destroyed            = 4;
+    map<string, string> metadata             = 5;
 }
 
 // ===========================================================================

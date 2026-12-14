@@ -64,6 +64,23 @@ var (
 	// asked for a historical version whose grace period has elapsed.
 	ErrVersionExpired = errors.New("credentials: version grace period expired")
 
+	// ErrCredentialDeleted is returned by reads and rotations of a
+	// soft-deleted credential: its versions are kept until it is restored
+	// with UndeleteCredential or purged with DeleteCredential.
+	ErrCredentialDeleted = errors.New("credentials: credential is deleted")
+
+	// ErrVersionDestroyed is returned by reads of a version whose data
+	// DestroyCredentialVersions wiped; the version number stays recorded.
+	ErrVersionDestroyed = errors.New("credentials: credential version destroyed")
+
+	// ErrInvalidMetadata is returned when per-credential metadata exceeds
+	// its limits or holds an empty key.
+	ErrInvalidMetadata = errors.New("credentials: invalid credential metadata")
+
+	// ErrStrategyNotSupported is returned by operations the configured
+	// strategy does not provide.
+	ErrStrategyNotSupported = errors.New("credentials: operation not supported by the strategy")
+
 	// ErrInvalidGracePeriod is returned when RotateCredential is called
 	// with a negative grace period.
 	ErrInvalidGracePeriod = errors.New("credentials: grace period must not be negative")

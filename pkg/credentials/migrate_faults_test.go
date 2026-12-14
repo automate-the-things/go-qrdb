@@ -317,7 +317,7 @@ func TestLoadOrClaim_UndecodableClaimIsTypedCorrupt(t *testing.T) {
 
 func retrieveRaw(t *testing.T, st Store, key string) string {
 	t.Helper()
-	value, err := st.Get(context.Background(), key)
+	value, err := sealedView(st).Get(context.Background(), key)
 	require.NoError(t, err)
 	return string(value)
 }

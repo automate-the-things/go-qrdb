@@ -1258,6 +1258,17 @@ var tenantRules = []rule{
 // credentialRules are the named-credential conditions.
 var credentialRules = []rule{
 	is(credentials.ErrCredentialNotFound, NotFound),
+	// A soft-deleted credential exists and keeps its versions; reads are
+	// refused until it is undeleted or stored again.
+	is(credentials.ErrCredentialDeleted, FailedPrecondition),
+	// A destroyed version's data is gone for good, like an expired one.
+	is(credentials.ErrVersionDestroyed, NotFound),
+	is(credentials.ErrInvalidMetadata, InvalidArgument),
+	is(credentials.ErrStrategyNotSupported, Unimplemented),
+	// The configured key-wrap strategy does not match the stored data key.
+	is(credentials.ErrKeyWrapStrategyMismatch, FailedPrecondition),
+	is(credentials.ErrDataKeyMissing, DataLoss),
+	is(credentials.ErrSealedValueCorrupt, DataLoss),
 	// Expired and never-existed are one documented answer: the version the
 	// caller named is not there.
 	is(credentials.ErrVersionNotFound, NotFound),

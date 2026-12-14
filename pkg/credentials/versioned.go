@@ -215,6 +215,17 @@ type credentialMeta struct {
 	// Release is the credential's release policy, nil when none was set
 	// (release_policy.go).
 	Release *ReleasePolicy `json:"release_policy,omitempty"`
+
+	// DeletedAt is when the credential was soft-deleted, zero when it is
+	// live. See softdelete.go.
+	DeletedAt time.Time `json:"deleted_at,omitzero"`
+
+	// Destroyed lists the versions whose data was wiped; their numbers
+	// stay taken.
+	Destroyed []uint64 `json:"destroyed,omitempty"`
+
+	// Metadata is the credential's caller-supplied metadata.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 type credentialMetaEntry struct {
@@ -650,6 +661,9 @@ func (s *CredentialService) rotateBarrier(ctx context.Context, name string, opts
 		if err != nil {
 			return nil, err
 		}
+		if sched == nil && !meta.DeletedAt.IsZero() {
+			return nil, ErrCredentialDeleted
+		}
 		prevValue, prevExists, err := s.loadBarrierCurrent(ctx, name)
 		if err != nil {
 			return nil, err
@@ -825,8 +839,9 @@ func (s *CredentialService) storeBarrierWith(ctx context.Context, name string, v
 			return err
 		}
 		edited := edit != nil && edit(meta)
+		revived := meta.reviveForStore()
 		writes := []kvstore.KV{{Key: credentialPrefix + name, Value: value}}
-		if staged, stamped := meta.Staged, s.recordCustody(meta); staged != 0 || meta.RotationOp != "" || stamped || edited {
+		if staged, stamped := meta.Staged, s.recordCustody(meta); staged != 0 || meta.RotationOp != "" || stamped || edited || revived {
 			meta.Staged = 0
 			meta.RotationOp = ""
 			nextMeta, err := json.Marshal(meta)
@@ -907,6 +922,9 @@ func rotationVersions(current uint64, exists bool) (prev, next uint64) {
 func (s *CredentialService) retrieveBarrierVersion(ctx context.Context, name string, version uint64) (*secure.Buffer, error) {
 	meta, err := s.loadBarrierMeta(ctx, name)
 	if err != nil {
+		return nil, err
+	}
+	if err := meta.refuseRead(version); err != nil {
 		return nil, err
 	}
 
