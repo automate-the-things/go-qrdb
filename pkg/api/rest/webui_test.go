@@ -17,36 +17,23 @@ package rest
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
 	"testing"
 	"testing/fstest"
 )
 
-// frontendAPIRoutes is the frontend's list of the paths it sends to the
-// server, relative to this package.
-var frontendAPIRoutes = filepath.Join("..", "..", "..", "cmd", "qrdb", "frontend", "api-routes.ts")
-
-// apiPrefixEntry matches one quoted entry of API_PREFIXES: `  "/tenants",`.
-var apiPrefixEntry = regexp.MustCompile(`(?m)^\s*"(/[^"/]+)",\s*$`)
-
-// frontendAPIPrefixes reads API_PREFIXES out of api-routes.ts.
-func frontendAPIPrefixes(t *testing.T) []string {
-	t.Helper()
-	src, err := os.ReadFile(frontendAPIRoutes)
-	if err != nil {
-		t.Fatalf("read %s: %v", frontendAPIRoutes, err)
-	}
-	var prefixes []string
-	for _, m := range apiPrefixEntry.FindAllStringSubmatch(string(src), -1) {
-		prefixes = append(prefixes, m[1])
-	}
-	// The list holds dozens of prefixes; a handful means the parse broke.
-	if len(prefixes) < 20 {
-		t.Fatalf("parsed %d API prefixes from %s, want the whole API_PREFIXES list: %v", len(prefixes), frontendAPIRoutes, prefixes)
-	}
-	return prefixes
+// frontendAPIPrefixes is the API_PREFIXES list of the console's
+// api-routes.ts: the paths the web UI sends to the server (the Vite proxy
+// forwards them). The console front end left this repository (ruling 2008,
+// #2361) and lives in qrdb-console, so the list is held here: a prefix the
+// console adds is added here and to apiRootSegments together.
+var frontendAPIPrefixes = []string{
+	"/admin", "/api", "/audit", "/authfactor", "/backup", "/barrier", "/batch",
+	"/capabilities", "/ceremony", "/certs", "/cluster", "/collection",
+	"/databases", "/debug", "/drain", "/groups", "/grpc-web", "/index",
+	"/invitations", "/kv", "/lease", "/lock", "/mcp", "/membership", "/metrics",
+	"/peers", "/permissions", "/rebalance", "/roles", "/seal", "/snapshot",
+	"/sql", "/status", "/tenants", "/ts", "/tx", "/users", "/vector", "/vlog",
+	"/watch",
 }
 
 // TestAPIRootSegments_CoverFrontendAPIPrefixes: every prefix the frontend
@@ -58,7 +45,7 @@ func TestAPIRootSegments_CoverFrontendAPIPrefixes(t *testing.T) {
 	handler := NewSPAHandler(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html/>")},
 	})
-	for _, prefix := range frontendAPIPrefixes(t) {
+	for _, prefix := range frontendAPIPrefixes {
 		for _, path := range []string{prefix, prefix + "/", prefix + "/unregistered-path"} {
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
