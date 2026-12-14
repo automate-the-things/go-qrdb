@@ -605,6 +605,14 @@ type Infra struct {
 // WireTrustAnchors wired, and a copy would share the first and detach the
 // second.
 type Node struct {
+	// dbManager is the node's database manager, which the catalog watch
+	// (StartCatalogWatch) drives; nil until BuildServices sets it.
+	dbManager *database.Manager
+	// tenantUnsealed tells the catalog watch when an isolated tenant's home
+	// becomes readable here, so its pass finds that tenant's records (see
+	// StartCatalogWatch); nil without a barrier registry.
+	tenantUnsealed tenantUnsealNotifier
+
 	// hostRoleSeeder is the in-process host's built-in role seeder (ruling
 	// 1957), set when the tenant service is composed; see BuiltInRoleSeeder.
 	hostRoleSeeder *BuiltInRoleSeeder
@@ -1173,6 +1181,14 @@ func BuildServices(ctx context.Context, infra Infra) (*Node, error) {
 			database.WithObjstoreOpener(NewDatabaseObjstoreOpener(infra.DataDir, qrdbconfig.StorageConfig{},
 				func() *atrest.Encryptor { return dbObjstoreEnc }, WithObjstoreTenantEncryptor(tenantEnc))))
 		n.addCloser(func() error { return dbManager.Close() })
+	}
+	n.dbManager = dbManager
+	// An isolated tenant's catalog records live in its home, which the
+	// system catalog does not list: the catalog pass asks every tenant with
+	// a barrier here for its records, and re-runs when one unseals.
+	if infra.BarrierRegistry != nil {
+		dbManager.SetCatalogTenants(infra.BarrierRegistry.ListTenants)
+		n.tenantUnsealed = infra.BarrierRegistry
 	}
 
 	// Wire the per-database encryption barrier manager now that the seal
@@ -2343,6 +2359,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			return &TenantServiceError{Err: err}
 		}
 		n.Tenant = tenantSvcInst
+		// The host seeder refuses a tenant with no stored record (#2292).
+		n.hostRoleSeeder.tenants = tenantSvcInst
 		barrierInit.selfInit = tenantSvcInst
 		barrierInit.tenants = tenantSvcInst
 		n.BarrierInit = barrierInit

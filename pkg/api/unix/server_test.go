@@ -68,6 +68,9 @@ import (
 
 type mockKVService struct {
 	store map[string][]byte
+	// onGetWithConsistency, when set, receives the read options each
+	// GetWithConsistency call carries.
+	onGetWithConsistency func(consistency.ReadOptions)
 }
 
 func newMockKVService() *mockKVService {
@@ -174,7 +177,10 @@ func (m *mockKVService) DeleteWithMode(_ context.Context, key string, _ writemod
 	return nil
 }
 
-func (m *mockKVService) GetWithConsistency(ctx context.Context, key string, _ consistency.ReadOptions) ([]byte, error) {
+func (m *mockKVService) GetWithConsistency(ctx context.Context, key string, opts consistency.ReadOptions) ([]byte, error) {
+	if m.onGetWithConsistency != nil {
+		m.onGetWithConsistency(opts)
+	}
 	return m.Get(ctx, key)
 }
 

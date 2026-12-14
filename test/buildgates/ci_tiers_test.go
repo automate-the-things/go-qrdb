@@ -158,10 +158,11 @@ const (
 	// codeTierImageJob ran (it waited 13 minutes for an
 	// image it never loaded).
 	// ci-template v1.86.0: it also skips a pull request under the merge queue
-	// that touches neither the web nor the sdkts component (preflight's
-	// components, ",all," on every other run).
+	// that does not touch the sdkts component (preflight's components,
+	// ",all," on every other run). The web component (the console front end)
+	// moved to the qrdb-console repository (#2351).
 	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && " +
-		"(contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || " +
+		"(contains(needs.preflight.outputs.components, ',sdkts,') || " +
 		"contains(needs.preflight.outputs.components, ',all,'))"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
@@ -329,7 +330,7 @@ var scheduleAllowed = map[string]bool{
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
-	webTierJobs          = []string{"test-typescript", "test-e2e-desktop"}
+	webTierJobs          = []string{"test-typescript"}
 	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}

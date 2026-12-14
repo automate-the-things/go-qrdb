@@ -102,7 +102,7 @@
 # ci-image-history v2 and ci-image-cache v8; its toolchain job never skips,
 # its image checks already ran on every runner kind and its integration job
 # already builds with make docker-build-it. Of v1.86.0 it takes the component
-# scope (test-typescript reads web and sdkts), lint's package selection
+# scope (test-typescript reads sdkts), lint's package selection
 # (GO_LINT_PKGS), the unit legs' package selection (GO_TEST_PKGS, #2213:
 # on a scoped pull request each coverage leg runs `make test` on its
 # round-robin part of the selection in place of `make coverage-leg`, and
@@ -690,9 +690,9 @@ env:
   # regex. CUSTOMIZE (go-qrdb, #2130): the Go code the suites and the qrdb and
   # qrdbd binaries build from, the integration image inputs (devcontainer
   # Dockerfile and compose, scripts, every go.mod/go.sum its modules stage
-  # copies, .dockerignore), the Makefile and this file. cmd/qrdb/frontend is
-  # out: the image never builds the web UI (webui_embed.go is behind
-  # qrdbd_webui). The merge_group run and main never read it: always full tier.
+  # copies, .dockerignore), the Makefile and this file. The web UI is
+  # out: it lives in the qrdb-console repository and the image never builds
+  # it (webui_embed.go is behind qrdbd_webui and qrdb_console). The merge_group run and main never read it: always full tier.
   INTEGRATION_PATTERN: '^(cmd/(qrdbd/|qrdb/([^/]+$|[^f/][^/]*/))|pkg/|internal/|sdk/go/|test/integration/|test/.*/go\.(mod|sum)$|build/docker/devcontainer/|scripts/|go\.(mod|sum)$|Makefile$|\.dockerignore$|\.github/workflows/ci\.yml$)'
   # CUSTOMIZE (go-qrdb): the one event that publishes, a push to main. It
   # alone pushes the CI images to GHCR; every other event, a fork's pull
@@ -707,13 +707,14 @@ env:
   # lint-class and run in `make lint-gates`, which a docs-only PR still runs.
   DOCS_ONLY_PATTERN: '(\.md$|^docs/)'
   # Owner order (Tenant Agent 20:53Z 11-30): the files a web-only PR may
-  # touch: docs and markdown, the GUI frontend and the TypeScript SDK. No CI
-  # Go job embeds a frontend build (GO_BUILD_TAGS holds neither `desktop`
-  # nor `qrdbd_webui`), and test-typescript builds and tests both trees.
-  WEB_ONLY_PATTERN: '(\.md$|^docs/|^cmd/qrdb/frontend/|^sdk/typescript/)'
+  # touch: docs and markdown and the TypeScript SDK. No CI Go job embeds a
+  # front end build (GO_BUILD_TAGS holds neither `desktop` nor
+  # `qrdbd_webui`), and test-typescript builds and tests the SDK. The
+  # console front end lives in the qrdb-console repository (#2351).
+  WEB_ONLY_PATTERN: '(\.md$|^docs/|^sdk/typescript/)'
   # The TypeScript files a Go test reads: a PR changing one of them is not
   # web-only (test/buildgates/ci_web_only_test.go pins the list).
-  WEB_GO_PATTERN: '^(sdk/typescript/src/(wails|rest)\.ts$|sdk/typescript/test/fixtures/|cmd/qrdb/frontend/e2e/fixtures/wails-mock\.ts$)'
+  WEB_GO_PATTERN: '^(sdk/typescript/src/(wails|rest)\.ts$|sdk/typescript/test/fixtures/)'
   # #1619: a PR changing any file that matches this runs clusterproof-soak.
   CLUSTERPROOF_PATTERN: '^(scripts/cluster-proof-ci\.sh|test/clusterproof/)'
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
@@ -749,12 +750,12 @@ env:
   # a component that go.mod or go.work points at with a local path
   # (`replace ... => ./web/desktop`) is Go as well. The lint job's component
   # contract fails when a Go package embeds a component's file.
-  # CUSTOMIZE (go-qrdb): the desktop frontend and the TypeScript SDK, which
-  # test-typescript builds and tests and no CI Go job embeds (GO_BUILD_TAGS
-  # holds neither desktop nor qrdbd_webui). sdk/go is not a component: go.mod
+  # CUSTOMIZE (go-qrdb): the TypeScript SDK, which test-typescript builds and
+  # tests and no CI Go job embeds (GO_BUILD_TAGS holds neither desktop nor
+  # qrdbd_webui; the console front end is the qrdb-console repository's).
+  # sdk/go is not a component: go.mod
   # replaces it locally, so it is Go. docs/ is DOCS_ONLY_PATTERN's.
   CI_COMPONENTS: |
-    web=^cmd/qrdb/frontend/
     sdkts=^sdk/typescript/
   # CI_CORE_TAGS: the core profile, a subset of GO_BUILD_TAGS, space
   # separated. A scoped PR builds, lints and tests with these tags plus every
@@ -774,7 +775,7 @@ env:
   # (docs/rag/api.md), the clusterproof soak examples and the WebTransport
   # README. The buildgates that walk docs/ run in lint-gates, which a scoped
   # PR runs whole.
-  CI_AFFECTED_ALL_PATTERN: '^(sdk/typescript/src/(wails|rest)\.ts$|sdk/typescript/test/fixtures/|cmd/qrdb/frontend/e2e/fixtures/wails-mock\.ts$|docs/rag/api\.md$|docs/cluster-verification/examples/|internal/webtransport/README\.md$)'
+  CI_AFFECTED_ALL_PATTERN: '^(sdk/typescript/src/(wails|rest)\.ts$|sdk/typescript/test/fixtures/|docs/rag/api\.md$|docs/cluster-verification/examples/|internal/webtransport/README\.md$)'
   # CI_IT_SHARDS: `shard=regex` lines; a shard runs on a scoped PR when a
   # selected package's directory matches its regex (list the service's
   # packages AND the shard's own test package directories; a test package
@@ -1096,7 +1097,7 @@ jobs:
           # one did, 1 when none did, 2 when an annotation read failed); the
           # run that tested the tree with a selection ends the search, since
           # an older run of the same head is no newer proof.
-          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK + desktop frontend)|Integration (cluster)|Template Harness [hosted, python3]'
+          FAST='Devcontainer image [lint]|Lint Gates [toolchain image]|Devcontainer image [build]|Unit [make coverage-leg |Unit [make coverage-merge]|Unit [make test-clusterproof]|Unit [make coverage-fts]|Unit [make test-tags]|Test (TypeScript SDK)|Integration (cluster)|Template Harness [hosted, python3]'
           # tree_of <token> <sha>: prints the commit's tree; 1 on a failed read.
           tree_of() {
             local tr
@@ -5297,7 +5298,10 @@ jobs:
   # build is the leg's own, and the repository's cache storage is bounded. On
   # a hosted runner the build step and the test step share one Go build cache
   # in the job's own RUNNER_TEMP, empty at the start and never saved, so the
-  # tests do not compile again what the build step compiled.
+  # tests do not compile again what the build step compiled. The build step
+  # runs in one shard only, the Makefile's FIPS_BUILD_LEG (#2314): it is the
+  # same build in every shard, and fips_legs_test.go fails unless exactly
+  # that shard runs it.
   fips:
     name: FIPS 140-3 (${{ matrix.leg }})
     runs-on: ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.event_name, 'pull_request') && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest' }}   # Infra r2027 (Tenant 20:27Z): balanced selection like coverage-merge, hosted for fork heads
@@ -5323,12 +5327,6 @@ jobs:
           - leg: shard-4
             minutes: 120
           - leg: shard-5
-            minutes: 120
-          - leg: shard-6
-            minutes: 120
-          - leg: shard-7
-            minutes: 120
-          - leg: shard-8
             minutes: 120
     timeout-minutes: ${{ matrix.minutes }}
     env:
@@ -5401,8 +5399,10 @@ jobs:
 
       # GODEBUG is a runtime setting and cannot fail a compile, but building
       # against the module first keeps a genuine build break from being
-      # reported as a test failure.
+      # reported as a test failure. One shard builds (FIPS_BUILD_LEG): the
+      # build does not depend on the shard.
       - name: Build all packages against the FIPS module
+        if: ${{ matrix.leg == 'shard-1' }}
         env:
           CI_CACHE: ${{ runner.environment == 'github-hosted' && 'on' || 'off' }}
           CI_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/fips-cache', runner.temp) || '' }}
@@ -5482,42 +5482,28 @@ jobs:
         if: ${{ always() && runner.environment != 'github-hosted' }}
         run: scripts/ci-sweep-volumes.sh
 
-  # CUSTOMIZE (go-qrdb): the TypeScript SDK and the desktop frontend, which
-  # rotted unseen while they had no CI. `make test-typescript` runs the SDK's
-  # npm ci, tsc, npm test (vitest, and the wire contract test pinning the
-  # SDK's types to the REST handler's output) and build, then svelte-check on
-  # the frontend against the built SDK, then the MOCKED Playwright tier. A job
-  # of its own because the toolchain image carries no Node. Web tier (owner
-  # order, Tenant Agent 20:53Z 11-30): it runs on every run but a docs-only
-  # PR, a web-only PR included. v1.85.0: it needs
-  # preflight alone. Its steps are a checkout, setup-node and `make
-  # test-typescript` (npm ci, tsc, vitest against committed fixtures,
-  # svelte-check, the mocked Playwright tier served by `vite preview`) on the
-  # runner: none loads, pulls or runs an image, so waiting for docker-build
-  # bought nothing but its 13 minutes. Its `if:` read docker-build's
-  # toolchain_image only as "docker-build ran", which is preflight's
-  # verdict `run` (docker-build ran on `run` and `pr-proven`, and this job
-  # skipped `pr-proven`).
-  # The mocked Playwright tier (1,501 tests) took 12.7 of the job's 14.3
-  # minutes in one job, so it runs as two Playwright shards, one job each
-  # (PLAYWRIGHT_SHARD, read by `make test-typescript`): every test runs in
-  # exactly one shard, and the SDK's tsc and vitest and svelte-check run in
-  # shard 1 only. A failed shard fails the job's result CI Gate reads.
+  # CUSTOMIZE (go-qrdb): the TypeScript SDK, which rotted unseen while it
+  # had no CI. `make test-typescript` runs the SDK's npm ci, tsc, npm test
+  # (vitest, and the wire contract test pinning the SDK's types to the REST
+  # handler's output) and build. A job of its own because the toolchain image
+  # carries no Node. Web tier (owner order, Tenant Agent 20:53Z 11-30): it
+  # runs on every run but a docs-only PR, a web-only PR included. v1.85.0: it
+  # needs preflight alone. Its steps are a checkout, setup-node and `make
+  # test-typescript` on the runner: none loads, pulls or runs an image, so
+  # waiting for docker-build bought nothing but its 13 minutes. Its `if:`
+  # read docker-build's toolchain_image only as "docker-build ran", which is
+  # preflight's verdict `run` (docker-build ran on `run` and `pr-proven`, and
+  # this job skipped `pr-proven`). The console front end and its Playwright
+  # tiers moved to the qrdb-console repository (#2351).
   test-typescript:
-    name: Test (TypeScript SDK + desktop frontend) (${{ matrix.shard }})
+    name: Test (TypeScript SDK)
     runs-on: ubuntu-latest
-    # v1.86.0 (CUSTOMIZE, go-qrdb): it tests the web and sdkts components
-    # alone, so a pull request under the merge queue that touches neither
-    # skips it (preflight's components; ",all," on every other run).
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && (contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,'))) && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven; v1.85.0 needs preflight alone
+    # v1.86.0 (CUSTOMIZE, go-qrdb): it tests the sdkts component alone, so a
+    # pull request under the merge queue that does not touch it skips it
+    # (preflight's components; ",all," on every other run).
+    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && (contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,'))) && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven; v1.85.0 needs preflight alone
     needs: [preflight]
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1/2, 2/2]
-    env:
-      PLAYWRIGHT_SHARD: ${{ matrix.shard }}
     steps:
       # No credential is left in the checkout: nothing after it fetches or
       # pushes, and off the hosted runner the workspace outlives the job
@@ -5527,7 +5513,7 @@ jobs:
           persist-credentials: false
 
       # Mask the forge credentials before any other step (see toolchain):
-      # npm, curl and make all run here with them in the environment.
+      # npm and make run here with them in the environment.
       - name: Mask the forge credentials
         run: |
           for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
@@ -5541,47 +5527,8 @@ jobs:
         with:
           node-version: "22"
 
-      # `--with-deps` installs apt packages through sudo. Only the hosted
-      # runner allows that; anywhere else the runner image carries Chromium's
-      # libraries and the job installs the browser alone (InfoSec W-4 Q2).
-      - name: TypeScript SDK and desktop frontend
-        run: |
-          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
-            export PLAYWRIGHT_INSTALL_FLAGS=
-          fi
-          make test-typescript
-
-  # CUSTOMIZE (go-qrdb): the desktop Playwright tier (row #1888, ruling 1881).
-  # `make test-e2e-desktop` builds the devcontainer e2e image and runs
-  # `wails dev` on :34115 under Xvfb inside it, so every spec in
-  # cmd/qrdb/frontend/e2e/desktop drives the REAL Wails bindings against a
-  # fresh embedded store; the mocked tier stays in test-typescript. Gated as
-  # test-typescript is (web tier): every run but a docs-only PR.
-  test-e2e-desktop:
-    name: Test (desktop e2e, real Wails bindings)
-    runs-on: ubuntu-latest
-    if: ${{ (needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && (contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,'))) && needs.preflight.outputs.verdict != 'pr-proven' && !github.event.pull_request.draft }}   # ruling 214; v1.29.2; v1.80 pr-proven; v1.85.0 needs preflight alone; v1.86.0 web/sdkts components
-    needs: [preflight]
-    timeout-minutes: 60
-    steps:
-      # No credential is left in the checkout (see test-typescript).
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-
-      # Mask the forge credentials before any other step (see toolchain):
-      # the image build reads them as the gomodauth secret.
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      - name: Desktop tier (wails dev under Xvfb)
-        run: make test-e2e-desktop
+      - name: TypeScript SDK
+        run: make test-typescript
 
   # Soak (v1.23, owner item 101): one feature's suite, SOAK_FEATURE, looped in
   # the integration image until SOAK_MINUTES have passed, each iteration its
@@ -5976,6 +5923,9 @@ jobs:
         run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
       - name: Code review workflow tests (v5.19.0)
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
+      # Owner ruling 1993: the blocking set is the repository variable REVIEW_BLOCKING (code-review v5.20.6).
+      - name: Code review workflow tests (v5.20.6)
+        run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
@@ -6414,7 +6364,7 @@ jobs:
     # (RESULT_*: ${{ needs.<job>.result }}), tagged to match its tier: pr,
     # code (every event but a docs-only PR, DS-3160), full or nightly. A matrix
     # job is ONE entry: needs.<job>.result is the aggregate over its legs.
-    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, test-e2e-desktop, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
+    needs: [preflight, row, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, test-typescript, integration-cluster, integration-standalone, integration-features, fips, soak, clusterproof-soak, signatures, template-harness, code-review-tests, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6456,7 +6406,6 @@ jobs:
           RESULT_COVERAGE_FTS: ${{ needs.coverage-fts.result }}
           RESULT_TEST_TAGS: ${{ needs.test-tags.result }}
           RESULT_TEST_TYPESCRIPT: ${{ needs.test-typescript.result }}
-          RESULT_TEST_E2E_DESKTOP: ${{ needs.test-e2e-desktop.result }}
           RESULT_INTEGRATION_CLUSTER: ${{ needs.integration-cluster.result }}
           RESULT_INTEGRATION_STANDALONE: ${{ needs.integration-standalone.result }}
           RESULT_INTEGRATION_FEATURES: ${{ needs.integration-features.result }}
@@ -6484,9 +6433,9 @@ jobs:
           # pull_request, on ci:full and on a docs-only PR); a `web` job
           # runs on every event but a docs-only PR.
           WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
-          # v1.86.0: false only on a PR under the merge queue whose files touch
-          # neither the web nor the sdkts component (test-typescript skips).
-          TS_SEL: ${{ contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,') }}
+          # v1.86.0: false only on a PR under the merge queue whose files do
+          # not touch the sdkts component (test-typescript skips).
+          TS_SEL: ${{ contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,') }}
           # v1.55: the Row job runs on pull_request only (a `pull` job).
           # v1.84.0: false only on a PR under the merge queue whose diff
           # misses CODE_PATTERN (a `code` job skips on it, through it_image).
@@ -6506,7 +6455,7 @@ jobs:
           # the queued PR recorded as tested (verdict `pr-proven`), these jobs skip and
           # their skip passes on the proving PR run. The full tier, the build
           # and every nightly or clusterproof rule are unchanged.
-          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript test-e2e-desktop integration-cluster template-harness
+          PR_PROVEN_JOBS: lint lint-gates image coverage coverage-merge test-clusterproof coverage-fts test-tags test-typescript integration-cluster template-harness
           PROOF: ${{ needs.preflight.outputs.proof }}   # v1.72
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
@@ -6571,7 +6520,7 @@ jobs:
                 elif [ "$3" = web ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = web ] && [ "${PULL}" = true ] && [ "${TS_SEL:-}" = false ]; then
-                  echo "SKIP $1 (no web or sdkts component file changed; the merge queue runs it)"
+                  echo "SKIP $1 (no sdkts component file changed; the merge queue runs it)"
                 elif [ "$3" = publish ] && [ "${CI_PUBLISH}" != true ]; then
                   echo "SKIP $1 (publishes on a push to main only)"
                 else
@@ -6603,7 +6552,6 @@ jobs:
           check coverage-fts "$RESULT_COVERAGE_FTS" code
           check test-tags "$RESULT_TEST_TAGS" code
           check test-typescript "$RESULT_TEST_TYPESCRIPT" web
-          check test-e2e-desktop "$RESULT_TEST_E2E_DESKTOP" web
           check integration-cluster "$RESULT_INTEGRATION_CLUSTER" code
           check integration-standalone "$RESULT_INTEGRATION_STANDALONE" full
           check integration-features "$RESULT_INTEGRATION_FEATURES" full
@@ -6754,7 +6702,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, test-e2e-desktop, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

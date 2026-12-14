@@ -323,6 +323,9 @@ var dataPlaneRules = []rule{
 	// A seal-disabled node's barrier is protection none: a verb that would
 	// change it is refused for the node's configuration, not retried.
 	as(&service.SealDisabledError{}, FailedPrecondition),
+	// A tenant without a dedicated barrier keeps no credential store: a
+	// state of the tenant, not a missing node capability (go-qrdb#2081).
+	as(&service.NoTenantCredentialStoreError{}, FailedPrecondition),
 	// A request the protocol cannot encode was never proposed (go-qrdb#52).
 	as(&service.EncodeRequestError{}, InvalidArgument),
 	// A guard that could not be built or applied to a command -- a compare
