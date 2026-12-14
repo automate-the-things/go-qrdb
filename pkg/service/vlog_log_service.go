@@ -120,6 +120,13 @@ func (r *logRoute) resolve(ctx context.Context, id vlog.LogID) (logTarget, *data
 		target, err := r.raft(ctx, tenantID)
 		return target, nil, err
 	}
+	// A record the node registered but refuses to open (a single-writer
+	// backend this node is not the writer for, a sealed node's objstore
+	// database) serves no log either: it is listed and droppable through
+	// the catalog, never read or written here.
+	if err := db.OpenRefusal(); err != nil {
+		return nil, nil, err
+	}
 	if db.BarrierEnabled() {
 		cfg := db.Config()
 		if !cfg.BarrierOnDataPath() {

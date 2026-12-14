@@ -103,7 +103,7 @@ func TenantStore(
 	if err != nil {
 		return nil, &TenantHomeStoreError{TenantID: tenantID, Err: err}
 	}
-	return system.ForTenant(ctx, home, tb.Barrier())
+	return system.ForTenant(ctx, tenantID, home, tb.Barrier())
 }
 
 // barriersUnbound reports whether barriers is nil, including a nil

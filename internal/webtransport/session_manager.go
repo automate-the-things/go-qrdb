@@ -70,6 +70,13 @@ func (m *sessionManager) AddStream(str *quic.Stream, id sessionID, headerLen uin
 	defer m.mx.Unlock()
 
 	if entry, ok := m.sessions[id]; ok && entry.Session != nil {
+		if entry.Session.closed() {
+			// The session ended but deleteSession has not run yet: answer
+			// as for a recently closed session.
+			str.CancelRead(WTBufferedStreamRejectedErrorCode)
+			str.CancelWrite(WTBufferedStreamRejectedErrorCode)
+			return
+		}
 		entry.Session.addIncomingStream(str, headerLen)
 		return
 	}
@@ -94,6 +101,11 @@ func (m *sessionManager) AddUniStream(str *quic.ReceiveStream, id sessionID, hea
 	defer m.mx.Unlock()
 
 	if entry, ok := m.sessions[id]; ok && entry.Session != nil {
+		if entry.Session.closed() {
+			// See AddStream.
+			str.CancelRead(WTBufferedStreamRejectedErrorCode)
+			return
+		}
 		entry.Session.addIncomingUniStream(str, headerLen)
 		return
 	}
