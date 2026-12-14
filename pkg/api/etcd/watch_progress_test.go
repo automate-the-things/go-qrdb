@@ -43,7 +43,7 @@ func TestWatch_ProgressRequestReachesEveryWatch(t *testing.T) {
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) {
 		return ws[n.Add(1)-1], nil
 	}
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	for _, id := range []int64{1, 2} {
 		stream.recvCh <- &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{
@@ -68,12 +68,12 @@ func TestWatch_ProgressRequestReachesEveryWatch(t *testing.T) {
 // reaches the client as an eventless response at its revision, which an
 // etcd client reads as a progress notification.
 func TestForwardEvents_ProgressIsEventless(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	mw := newMockWatcher(1, 1)
 	mw.events <- watch.WatchResponse{Revision: 12, Progress: true}
 	_ = mw.Close()
-	srv.forwardEvents(stream, 4, mw, func() {}, func(error) {})
+	srv.forwardEvents(stream, 4, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 || len(sent[0].Events) != 0 || sent[0].Header.Revision != 12 ||
