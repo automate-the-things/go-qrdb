@@ -73,13 +73,13 @@ func storeStatus(t *testing.T, m *storeMVCC) *pb.StatusResponse {
 	return resp
 }
 
-// mixedKeys writes more than one page of keys of differing lengths, whose
+// mixedKeys writes over a thousand keys of differing lengths, whose
 // store order (length, then bytes) differs from byte order, and returns the
 // sum of their key and value lengths.
 func mixedKeys(t *testing.T, m *storeMVCC) int64 {
 	t.Helper()
 	var want int64
-	for i := range dbSizePage + 57 {
+	for i := range 1057 {
 		key := fmt.Sprintf("%0*d", 1+i%7, i)
 		value := fmt.Sprintf("%0*d", 1+i%13, 0)
 		m.put(t, key, value)
