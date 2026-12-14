@@ -187,6 +187,7 @@ The cluster engine and database system for every project in the stack: embedded,
 - **async-replica** — an asynchronous replica of a tenant's databases in another cluster, with bounded reported lag and a fenced promote — [#2234](../../issues/2234) — open
 - **ephemeral-replica-join** — a replica joins a Raft group only with fresh attestation and takes its state from the group, never its own disk — [#2235](../../issues/2235) — open
 - **tenant-export-import** — export a tenant's databases to a signed, encrypted bundle and import it elsewhere on a chosen isolation rung — [#2236](../../issues/2236) — open
+- **idp-role-mapping** — tenant identity provider claim mappings set a federated user's roles through one bind call; groups and per-user role bindings are removed — [#2404](../../issues/2404), [docs/identity-rbac/](docs/identity-rbac/) — open
 
 ## Future
 
