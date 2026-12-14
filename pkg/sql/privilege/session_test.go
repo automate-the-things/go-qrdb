@@ -114,10 +114,10 @@ func TestPrincipalOf(t *testing.T) {
 			wantGrantee: "alice@%",
 		},
 		{
-			name:        "a subject already carrying the any-host suffix round-trips",
+			name:        "an account named with the any-host suffix keys apart from the bare name",
 			session:     newFakeSession("acme", "alice@%"),
 			wantTenant:  "acme",
-			wantGrantee: "alice@%",
+			wantGrantee: "alice@%@%",
 		},
 	}
 
@@ -133,8 +133,12 @@ func TestPrincipalOf(t *testing.T) {
 
 func TestCanonicalGranteeAndName(t *testing.T) {
 	assert.Equal(t, "alice@%", canonicalGrantee("alice"))
-	assert.Equal(t, "alice@%", canonicalGrantee("alice@%"))
+	assert.Equal(t, "alice@%@%", canonicalGrantee("alice@%"),
+		"an account literally named alice@% is a different account from alice, so it must key differently")
+	assert.NotEqual(t, canonicalGrantee("alice"), canonicalGrantee("alice@%"))
 	assert.Equal(t, "alice", granteeName("alice@%"))
+	assert.Equal(t, "alice@%", granteeName(canonicalGrantee("alice@%")),
+		"granteeName inverts canonicalGrantee for every account name")
 	assert.Equal(t, "alice", granteeName("alice"),
 		"granteeName must be total, so a value that never carried the suffix survives")
 }

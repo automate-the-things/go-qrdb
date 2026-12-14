@@ -469,6 +469,14 @@ type GrantPrivilegesRequest struct {
 	Database string           `json:"database"`
 	Grantee  string           `json:"grantee"`
 	Grants   []PrivilegeGrant `json:"grants"`
+
+	// AtGeneration, when set, pins the mutation to the catalog generation
+	// the caller authorized it at (0 for a database with no catalog yet):
+	// the mutation commits only while the database's generation still
+	// equals it, and answers *PrivilegeGenerationMovedError, writing
+	// nothing, once another mutation has moved it. Nil commits at whatever
+	// generation is current. It is never serialized.
+	AtGeneration *uint64 `json:"-"`
 }
 
 // RevokePrivilegesRequest removes privileges from a grantee's record. It
@@ -477,6 +485,14 @@ type RevokePrivilegesRequest struct {
 	Database string           `json:"database"`
 	Grantee  string           `json:"grantee"`
 	Revokes  []PrivilegeGrant `json:"revokes"`
+
+	// AtGeneration, when set, pins the mutation to the catalog generation
+	// the caller authorized it at (0 for a database with no catalog yet):
+	// the mutation commits only while the database's generation still
+	// equals it, and answers *PrivilegeGenerationMovedError, writing
+	// nothing, once another mutation has moved it. Nil commits at whatever
+	// generation is current. It is never serialized.
+	AtGeneration *uint64 `json:"-"`
 }
 
 // ResolvePrivilegesRequest asks for the authorization state of one

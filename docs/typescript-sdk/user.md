@@ -30,6 +30,42 @@ if (isDesktop()) {
 }
 ```
 
+## SQL Schema And Privileges
+
+`client.sql` browses a database's schema and manages its SQL privileges on
+both clients. qrdb serves no schema or privilege route: each method composes
+a MySQL statement and sends it through `client.sql.query`, so it needs the
+same `kv:range` permission, and every table, column and account name is
+quoted by the SDK, never concatenated. `grant`, `revoke` and `revokeGrant`
+also need `databases:update`: the query path checks it before every `GRANT`
+and `REVOKE`, a database's first one included, and then the database's own
+catalog requires database-wide `GRANT OPTION` once it has one.
+
+| Method | Statement |
+|---|---|
+| `listTables(db)` | ``SHOW FULL TABLES FROM `db` `` |
+| `describeTable(db, table)` | `SHOW COLUMNS` and `SHOW INDEX` for the table |
+| `showGrants(db, grantee?)` | `SHOW GRANTS [FOR 'grantee'@'%']`, the `USAGE ON *.*` line dropped |
+| `grant(db, req)` | ``GRANT <privs> ON `db`.*`` or `` `db`.`t` `` `[(cols)] TO 'grantee'@'%' [WITH GRANT OPTION]`; `GRANT OPTION` beside other privileges is sent as `WITH GRANT OPTION` |
+| `revoke(db, req)` | the matching `REVOKE`, with `GRANT OPTION` when `withGrantOption` is set; `ALL PRIVILEGES` is sent as `REVOKE ALL`, and `ALL PRIVILEGES` with grant option as one `REVOKE` of the nine data privileges and `GRANT OPTION` (the parser refuses `GRANT OPTION` beside `ALL`), so the change is applied at once |
+| `revokeGrant(db, line)` | replays one `showGrants` line as its `REVOKE`; a line whose target is in another database than `db` is refused |
+
+An unknown privilege name, a blank grantee, a blank column, `ALL PRIVILEGES`
+beside another privilege (other than `GRANT OPTION`) and `ALL PRIVILEGES` with
+a column list, and an empty or `*` table name (omit `table` for the whole database) are refused with
+`SQLGrantRequestError` before any request. Privileges need
+`raft.sm_type: mvcc`. A database's first `GRANT` makes it default-deny for
+every non-system session, permanently; `REVOKE` does not undo that.
+
+```ts
+const tables = await client.sql.listTables("shop");
+const { columns, indexes } = await client.sql.describeTable("shop", "orders");
+await client.sql.grant("shop", { grantee: "alice", table: "orders", privileges: ["SELECT"] });
+for (const line of await client.sql.showGrants("shop", "alice")) {
+  await client.sql.revokeGrant("shop", line);
+}
+```
+
 ## Build And Test
 
 ```sh

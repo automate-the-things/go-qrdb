@@ -399,6 +399,7 @@ import {
     type UserAuthFactorListWire,
 } from './user-factor-wire.js';
 import { parsePrometheusText } from './metrics.js';
+import { sqlResultFromWire, sqlSchemaMethods } from './sql-schema.js';
 
 // ---------------------------------------------------------------------------
 // SDK version constant
@@ -2897,16 +2898,16 @@ export class RestClient implements Client {
 
     /** @inheritdoc */
     get sql(): SQLClient {
-        return {
-            query: async (query: string, database: string): Promise<SQLQueryResult> => {
-                this.ensureConnected();
-                return this.fetchJSON<SQLQueryResult>('/sql/query', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ query, database }),
-                });
-            },
+        const query = async (query: string, database: string): Promise<SQLQueryResult> => {
+            this.ensureConnected();
+            // Row keys are SQL column names: decoded verbatim, never camelCased.
+            return sqlResultFromWire(await this.fetchRawJSON<unknown>('/sql/query', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ query, database }),
+            }));
         };
+        return { query, ...sqlSchemaMethods(query) };
     }
 
     // -----------------------------------------------------------------------

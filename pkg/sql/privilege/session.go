@@ -102,13 +102,13 @@ func principalOf(sess sqle.Session) principal {
 	return p
 }
 
-// canonicalGrantee renders a subject as the catalog's grantee key. A subject
-// that already carries the any-host suffix is left alone so that a value read
-// back out of the catalog round-trips.
+// canonicalGrantee renders an account name as the catalog's grantee key: the
+// name followed by the any-host suffix, always. An account name is taken as it
+// is, even one that itself ends in "@%": the user store tells alice and alice@%
+// apart, so their keys must differ too, and keying alice@% as alice@%@% keeps
+// a grant to one account from ever reaching the other. granteeName is the
+// inverse.
 func canonicalGrantee(subject string) string {
-	if strings.HasSuffix(subject, "@"+anyHost) {
-		return subject
-	}
 	return subject + "@" + anyHost
 }
 

@@ -27,6 +27,13 @@ export { deepSnakeToCamel, deepCamelToSnake, snakeToCamelKey, camelToSnakeKey } 
 export { RestClient } from './rest.js';
 export { parsePrometheusText } from './metrics.js';
 export { WailsClient } from './wails.js';
+export {
+    SQL_PRIVILEGES,
+    SQLGrantRequestError,
+    grantStatement,
+    revokeStatementForGrant,
+    sqlCell,
+} from './sql-schema.js';
 
 // Client interfaces
 export type {
@@ -423,6 +430,12 @@ export type {
 
     // SQL
     SQLQueryResult,
+    SQLTableInfo,
+    SQLColumnInfo,
+    SQLIndexInfo,
+    SQLTableSchema,
+    SQLPrivilege,
+    SQLGrantRequest,
 
     // Seal
     SealStatus,

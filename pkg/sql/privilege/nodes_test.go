@@ -137,6 +137,90 @@ func TestMutationNode_AppliesToEveryGrantee(t *testing.T) {
 	}
 }
 
+// An account literally named alice@% is a different account from alice, so a
+// GRANT naming one must never reach the other: the grant goes from statement
+// conversion through the catalog, and each account's own session resolves only
+// its own grant.
+func TestMutationNode_AccountNamedWithTheHostSuffixStaysDistinct(t *testing.T) {
+	spec, err := grantSpec(&plan.Grant{
+		PrivilegeLevel: plan.PrivilegeLevel{Database: testDatabase, TableRoutine: "orders"},
+		Privileges:     []plan.Privilege{{Type: plan.PrivilegeType_Select}},
+		Users:          []plan.UserName{{Name: "alice@%", Host: anyHost, AnyHost: true}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"alice@%@%"}, spec.grantees)
+
+	h := sqltest.NewHarness()
+	node := &mutationNode{registry: h.Registry, kind: mutationGrant, spec: spec}
+	require.Len(t, rows(t, nodeContext(tenantid.System, "operator", testDatabase), node), 1)
+
+	granted, err := h.PrivSvc.Privileges(context.Background(), testDatabase, canonicalGrantee("alice@%"))
+	require.NoError(t, err)
+	assert.Equal(t, service.PrivilegeSelect, granted.Table("orders"))
+
+	other, err := h.PrivSvc.Privileges(context.Background(), testDatabase, canonicalGrantee("alice"))
+	require.NoError(t, err)
+	assert.True(t, other.IsEmpty(), "the grant to alice@% must not reach alice")
+
+	session := func(userID uint64, name string) sqle.Session {
+		return &fakeSession{BaseSession: sqle.NewBaseSession(), tenantID: "acme", identity: resolvedIdentity("acme", userID, name)}
+	}
+	assert.Equal(t, "alice@%@%", principalOf(session(2, "alice@%")).grantee,
+		"the session of the account named alice@% resolves to the grantee its grant was stored under")
+	assert.Equal(t, "alice@%", principalOf(session(1, "alice")).grantee)
+}
+
+func TestMutationNode_AuthorizesTheTargetDatabase(t *testing.T) {
+	h := sqltest.NewHarness()
+	bg := context.Background()
+	// shop is latched: bob holds SELECT there, alice nothing.
+	require.NoError(t, h.PrivSvc.Grant(bg, &service.GrantPrivilegesRequest{
+		Database: testDatabase,
+		Grantee:  "bob@%",
+		Grants:   []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+	}))
+
+	// alice's session sits in an unlatched database, so the session-database
+	// check passes; the statement names shop and must be checked there.
+	ctx := nodeContext(testTenant, testSubject, "elsewhere")
+	escalate := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"alice@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+		},
+	}
+	_, err := escalate.RowIter(ctx, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Access denied for user")
+	set, err := h.PrivSvc.Privileges(bg, testDatabase, "alice@%")
+	require.NoError(t, err)
+	assert.True(t, set.IsEmpty(), "a refused mutation changes nothing")
+
+	// Holding GRANT OPTION on shop's database tier, the same session may
+	// administer shop from elsewhere.
+	require.NoError(t, h.PrivSvc.Grant(bg, &service.GrantPrivilegesRequest{
+		Database: testDatabase,
+		Grantee:  "alice@%",
+		Grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+	}))
+	allowed := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"carol@%"},
+			grants:   []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+		},
+	}
+	require.Len(t, rows(t, ctx, allowed), 1)
+	carol, err := h.PrivSvc.Privileges(bg, testDatabase, "carol@%")
+	require.NoError(t, err)
+	assert.Equal(t, service.PrivilegeSelect, carol.Table("orders"))
+}
+
 func TestMutationNode_RevokeUndoesGrant(t *testing.T) {
 	h := sqltest.NewHarness()
 	ctx := nodeContext(tenantid.System, "operator", testDatabase)
@@ -368,4 +452,123 @@ func TestSnapshot_NilAndUnlatchedPermitEverything(t *testing.T) {
 		assert.True(t, snap.permitsColumn("orders", "total", service.PrivilegeAll))
 		assert.True(t, snap.permitsDatabase(service.PrivilegeAll))
 	}
+}
+
+// racingPrivileges commits a competing change the first time Grant is called,
+// which lands between the node's authorization and its own commit.
+type racingPrivileges struct {
+	service.PrivilegeServicer
+	race  func()
+	raced bool
+}
+
+func (r *racingPrivileges) Grant(ctx context.Context, req *service.GrantPrivilegesRequest) error {
+	if !r.raced {
+		r.raced = true
+		r.race()
+	}
+	return r.PrivilegeServicer.Grant(ctx, req)
+}
+
+// racingRegistry serves racingPrivileges for every database.
+type racingRegistry struct {
+	service.Registry
+	svc *racingPrivileges
+}
+
+func (r *racingRegistry) PrivilegeService(string, string) (service.PrivilegeServicer, error) {
+	return r.svc, nil
+}
+
+func TestMutationNode_ReauthorizesWhenTheCatalogMovesUnderIt(t *testing.T) {
+	h := sqltest.NewHarness()
+	bg := context.Background()
+	inner, err := h.Registry.PrivilegeService(testTenant, testDatabase)
+	require.NoError(t, err)
+	// alice is authorized on shop while it is unarmed; before her grant
+	// commits, a first grant to bob arms it, leaving alice nothing.
+	racing := &racingPrivileges{PrivilegeServicer: inner, race: func() {
+		require.NoError(t, inner.Grant(bg, &service.GrantPrivilegesRequest{
+			Database: testDatabase,
+			Grantee:  "bob@%",
+			Grants:   []service.PrivilegeGrant{{Table: "orders", Privileges: service.PrivilegeSelect}},
+		}))
+	}}
+	node := &mutationNode{
+		registry: &racingRegistry{Registry: h.Registry, svc: racing},
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"alice@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+		},
+	}
+	_, err = node.RowIter(nodeContext(testTenant, testSubject, testDatabase), nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Access denied for user",
+		"the grant is authorized again against the catalog that won the race")
+	set, err := inner.Privileges(bg, testDatabase, "alice@%")
+	require.NoError(t, err)
+	assert.True(t, set.IsEmpty(), "the losing first grant commits nothing")
+}
+
+func TestMutationNode_GateRefusesEvenTheFirstGrant(t *testing.T) {
+	h := sqltest.NewHarness()
+	errGate := errors.New("gate: databases:update required")
+	var gated int
+	ctx := nodeContext(testTenant, testSubject, testDatabase)
+	ctx = ctx.WithContext(WithMutationGate(ctx.Context, func(context.Context) error {
+		gated++
+		return errGate
+	}))
+	node := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"alice@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeGrantOption}},
+		},
+	}
+	_, err := node.RowIter(ctx, nil)
+	require.ErrorIs(t, err, errGate)
+	assert.Equal(t, 1, gated)
+	res, err := h.PrivSvc.Resolve(context.Background(), &service.ResolvePrivilegesRequest{Database: testDatabase, Grantee: "alice@%"})
+	require.NoError(t, err)
+	assert.False(t, res.Latched, "a refused first grant does not arm the catalog")
+
+	// Without a gate the same first grant is the catalog's bootstrap.
+	require.Len(t, rows(t, nodeContext(testTenant, testSubject, testDatabase), node), 1)
+}
+
+// A tenant caller's first grant to several accounts on an unarmed database
+// lands for all of them in one commit. Applied one account at a time, the
+// first write armed the catalog and the caller, holding no GRANT OPTION in
+// it, was refused for the second account with the first already changed.
+func TestMutationNode_FirstGrantToSeveralAccountsReachesEveryAccount(t *testing.T) {
+	h := sqltest.NewHarness()
+	node := &mutationNode{
+		registry: h.Registry,
+		kind:     mutationGrant,
+		spec: &privilegeSpec{
+			database: testDatabase,
+			grantees: []string{"bob@%", "carol@%"},
+			grants:   []service.PrivilegeGrant{{Privileges: service.PrivilegeSelect}},
+		},
+	}
+	require.Len(t, rows(t, nodeContext(testTenant, testSubject, testDatabase), node), 1)
+
+	var generation uint64
+	for _, grantee := range []string{"bob@%", "carol@%"} {
+		res, err := h.PrivSvc.Resolve(context.Background(), &service.ResolvePrivilegesRequest{Database: testDatabase, Grantee: grantee})
+		require.NoError(t, err)
+		require.True(t, res.Latched)
+		require.NotNil(t, res.Set, grantee)
+		assert.NotZero(t, res.Set.Any()&service.PrivilegeSelect, "%s holds SELECT", grantee)
+		generation = res.Generation
+	}
+	// Each account commits on its own, as MySQL applies a multi-account
+	// GRANT; the first commit arms the database, and the second is pinned to
+	// the generation that commit produced rather than authorized afresh.
+	assert.Equal(t, uint64(2), generation, "one advance of the catalog per account")
 }

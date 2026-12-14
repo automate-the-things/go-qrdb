@@ -36,9 +36,11 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/catalog"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/sql/privilege"
 	"github.com/jeremyhahn/go-qrdb/pkg/sql/provider"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -78,6 +80,55 @@ type sqlService struct {
 	// buildMu serializes engine construction (the cache-miss path only);
 	// see engineFor for why building cannot be raced.
 	buildMu sync.Mutex
+
+	// privilegeAuthz authorizes GRANT and REVOKE (see
+	// WithPrivilegeAuthorizer). Nil on a read-only service refuses them for
+	// every tenant but the system tenant; nil on a writable one leaves the
+	// decision to the privilege catalog.
+	privilegeAuthz provider.DatabaseLifecycleAuthorizer
+}
+
+// PrivilegeAdministrationPermission is the RBAC permission a caller of a
+// read-only service needs to run GRANT or REVOKE: administering who may use
+// a database is a change to the database, and the read-only surface is
+// itself authorized only for reads (kv:range).
+const PrivilegeAdministrationPermission = permission.DatabasesUpdate
+
+// PrivilegeAdministrationUnavailableError refuses GRANT and REVOKE on a
+// read-only service that has no authorizer to check the caller's RBAC
+// permission with.
+type PrivilegeAdministrationUnavailableError struct {
+	TenantID string
+}
+
+// Error returns a human-readable description.
+func (e *PrivilegeAdministrationUnavailableError) Error() string {
+	return "sql: privilege administration for tenant " + e.TenantID +
+		" needs " + string(PrivilegeAdministrationPermission) + ", and this SQL service cannot check it"
+}
+
+// WithPrivilegeAuthorizer has the service, read-only or writable, require
+// PrivilegeAdministrationPermission, checked by authz against the request's
+// tenant, before every GRANT and REVOKE -- the first one on a database with
+// no privilege catalog included, which the catalog itself cannot refuse.
+func WithPrivilegeAuthorizer(authz provider.DatabaseLifecycleAuthorizer) Option {
+	return func(s *sqlService) {
+		s.privilegeAuthz = authz
+	}
+}
+
+// privilegeGate is the privilege.MutationGate of a read-only service or of
+// one with a privilege authorizer.
+func (s *sqlService) privilegeGate(tenantID string) privilege.MutationGate {
+	return func(ctx context.Context) error {
+		if s.privilegeAuthz != nil {
+			return s.privilegeAuthz.AuthorizeTenant(ctx, tenantID, PrivilegeAdministrationPermission)
+		}
+		if tenantid.IsSystem(tenantID) {
+			return nil
+		}
+		return &PrivilegeAdministrationUnavailableError{TenantID: tenantID}
+	}
 }
 
 // Compile-time interface assertion.
@@ -168,6 +219,12 @@ func (s *sqlService) Execute(ctx context.Context, dbName, query string) (*servic
 	var provOpts []func(*provider.Provider)
 	if s.readOnly {
 		provOpts = append(provOpts, provider.WithReadOnly())
+	}
+	if s.readOnly || s.privilegeAuthz != nil {
+		// The gate does not depend on table writability: a writable
+		// service with an authorizer (the embedded transport, whose query
+		// permission is a read) asks it before every GRANT and REVOKE too.
+		ctx = privilege.WithMutationGate(ctx, s.privilegeGate(tenantID))
 	}
 	if s.dbSvc != nil {
 		// Resolved at each statement, not now: the engine built here is
