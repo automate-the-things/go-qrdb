@@ -66,7 +66,12 @@ func runPreflight(t *testing.T, files string, diffRC string, extra ...string) (s
 	if err := os.Mkdir(bin, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	stub := "#!/usr/bin/env bash\nif [ \"$1\" = diff ]; then printf '%s' \"$STUB_FILES\"; exit \"$STUB_RC\"; fi\nexit 1\n"
+	// A `diff -z` prints STUB_FILES NUL-delimited and raw; any other diff
+	// prints STUB_QUOTED when set (git's default C-quoting of a name with a
+	// non-ASCII byte), else STUB_FILES.
+	stub := "#!/usr/bin/env bash\nif [ \"$1\" = diff ]; then\n" +
+		"  case \" $* \" in *\" -z \"*) printf '%s' \"$STUB_FILES\" | tr '\\n' '\\0' ;; *) printf '%s' \"${STUB_QUOTED:-$STUB_FILES}\" ;; esac\n" +
+		"  exit \"$STUB_RC\"\nfi\nexit 1\n"
 	// #nosec G306 -- test stub must be executable
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
@@ -89,6 +94,7 @@ func runPreflight(t *testing.T, files string, diffRC string, extra ...string) (s
 		"CLUSTERPROOF_PATTERN=" + wfEnv["CLUSTERPROOF_PATTERN"],
 		"WEB_ONLY_PATTERN=" + wfEnv["WEB_ONLY_PATTERN"],
 		"WEB_GO_PATTERN=" + wfEnv["WEB_GO_PATTERN"],
+		"WEBUI_E2E_PATTERN=" + wfEnv["WEBUI_E2E_PATTERN"],
 		"STUB_FILES=" + files,
 		"STUB_RC=" + diffRC,
 	}
@@ -124,6 +130,43 @@ func TestClusterproofPreflightSelectsSoak(t *testing.T) {
 			warned := strings.Contains(stdout, "::warning::") && strings.Contains(stdout, "git diff")
 			if warned != c.warn {
 				t.Errorf("warning naming the failed git diff = %v, want %v; stdout:\n%s", warned, c.warn, stdout)
+			}
+		})
+	}
+}
+
+
+// TestWebUIE2EPreflightSelection (#2331): preflight's webui_e2e reads the
+// changed names NUL-delimited and raw, so a frontend file whose name git
+// would quote (a non-ASCII byte) still selects the web UI tiers; a diff or
+// matcher that fails selects them too (fail closed).
+func TestWebUIE2EPreflightSelection(t *testing.T) {
+	const cafe = "cmd/qrdb/frontend/src/caf\u00e9.ts\n"
+	const cafeQuoted = "\"cmd/qrdb/frontend/src/caf\\303\\251.ts\"\n"
+	cases := map[string]struct {
+		files, rc string
+		extra     []string
+		want      string
+		warn      bool
+	}{
+		"a frontend file":                 {files: "cmd/qrdb/frontend/src/app.ts\n", rc: "0", want: "webui_e2e=true"},
+		"a frontend file git would quote": {files: cafe, rc: "0", extra: []string{"STUB_QUOTED=" + cafeQuoted}, want: "webui_e2e=true"},
+		"no matching file":                {files: "internal/x/x.go\n", rc: "0", want: "webui_e2e=false"},
+		"a quoted file that does not match": {files: "internal/caf\u00e9.go\n", rc: "0",
+			extra: []string{"STUB_QUOTED=\"internal/caf\\303\\251.go\"\n"}, want: "webui_e2e=false"},
+		"the diff fails":    {files: "", rc: "128", want: "webui_e2e=true", warn: true},
+		"the matcher fails": {files: "internal/x/x.go\n", rc: "0", extra: []string{"WEBUI_E2E_PATTERN=("}, want: "webui_e2e=true", warn: true},
+		"ci:full":           {files: "internal/x/x.go\n", rc: "0", extra: []string{"CI_FULL_LABEL=true"}, want: "webui_e2e=true"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, stdout := runPreflight(t, c.files, c.rc, c.extra...)
+			if !strings.Contains(got, c.want+"\n") {
+				t.Errorf("GITHUB_OUTPUT = %q, want a line %q", got, c.want)
+			}
+			warned := strings.Contains(stdout, "::warning::") && strings.Contains(stdout, "web UI e2e tiers run")
+			if warned != c.warn {
+				t.Errorf("warning that the web UI tiers run = %v, want %v; stdout:\n%s", warned, c.warn, stdout)
 			}
 		})
 	}

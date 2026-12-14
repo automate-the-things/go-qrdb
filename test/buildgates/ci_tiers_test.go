@@ -167,15 +167,14 @@ const (
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
 
-	// webUITierIf (#2054, the Codex review of #2322) is test-webui-e2e's
-	// `if:`: preflight's webui_e2e selects it (a changed file matches
-	// WEBUI_E2E_PATTERN, or ci:full), not the components a web-tier job
-	// reads, so a pkg/api/rest-only or a ci:full Go-only pull request runs
-	// it; every run but a held one, a docs-only pull request and a pull
-	// request webui_e2e does not select runs it, a pr-proven merge_group
-	// run and a proven push to main included.
-	webUITierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict != 'held' && " +
-		"needs.preflight.outputs.webui_e2e != 'false'"
+	// webUITierIf (#2054, the Codex reviews of #2322 and #2331) is
+	// test-webui-e2e's `if:`: every run but a held one and a docs-only pull
+	// request runs the job, a pr-proven merge_group run and a proven push to
+	// main included. preflight's webui_e2e (a changed file matches
+	// WEBUI_E2E_PATTERN, or ci:full) selects its expensive steps, not the
+	// job, so an unselected non-docs pull request runs it with those steps
+	// skipped and a skip of the job itself fails CI Gate.
+	webUITierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict != 'held'"
 
 	// codeTierImageJob is the job that builds the images and whose output
 	// every code-tier `if:` tests, so every code-tier job needs it.
@@ -205,8 +204,8 @@ const (
 	tierCode = "code"
 	tierWeb  = "web"
 	// tierWebUI (#2054) is test-webui-e2e's: ci-gate excuses its skip on a
-	// docs-only pull request and a pull request preflight's webui_e2e does
-	// not select, never as proven or pr-proven.
+	// docs-only pull request only, never as proven, pr-proven or unselected
+	// (#2331: preflight's webui_e2e skips its steps, not the job).
 	tierWebUI        = "webui"
 	tierFull         = "full"
 	tierNightly      = "nightly"
@@ -843,7 +842,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 			if !slices.Contains(needsList(job.Needs), changesJob) {
 				problems = append(problems, "webui-tier job "+name+" does not need "+changesJob+
-					": its `if:` would read no webui_e2e output")
+					": its steps would read no webui_e2e output")
 			}
 			for _, img := range []string{codeTierImageJob, codeTierToolchainJob} {
 				if slices.Contains(needsList(job.Needs), img) {
@@ -1333,7 +1332,9 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 
 // TestCIGateWebUITier runs ci-gate's real script on test-webui-e2e (#2054,
 // the Codex review of #2322): its skip passes only on a docs-only pull
-// request or one preflight's webui_e2e does not select; a REST-only pull
+// request. One preflight's webui_e2e does not select still runs the job
+// with its expensive steps skipped, so a skip of the job fails (#2331, the
+// gate ignores WEBUI_SEL); a REST-only pull
 // request (no web or sdkts component, webui_e2e true), a proven push to main
 // and a pr-proven merge_group run each fail on its skip, and every run fails
 // on its failure.
@@ -1359,7 +1360,8 @@ func TestCIGateWebUITier(t *testing.T) {
 		{"REST-only pull request, skipped", "skipped", "false", restOnly, true},
 		{"REST-only pull request, failed", "failure", "false", restOnly, true},
 		{"REST-only pull request, green", "success", "false", restOnly, false},
-		{"pull request webui_e2e does not select, skipped", "skipped", "false", []string{"VERDICT=run", "WEBUI_SEL=false"}, false},
+		{"pull request webui_e2e does not select, skipped", "skipped", "false", []string{"VERDICT=run", "WEBUI_SEL=false"}, true},
+		{"pull request webui_e2e does not select, green", "success", "false", []string{"VERDICT=run", "WEBUI_SEL=false"}, false},
 		{"docs-only pull request, skipped", "skipped", "true", []string{"VERDICT=run", "WEBUI_SEL=false"}, false},
 		{"proven push, skipped", "skipped", "false", proven, true},
 		{"proven push, failed", "failure", "false", proven, true},
