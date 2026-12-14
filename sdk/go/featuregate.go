@@ -19,12 +19,15 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 )
 
 // StartFeatureGate brings a node's feature gate up over this client's
 // system store. It first refuses -- with *featuregate.UnsupportedFeatureError,
 // before advertising anything -- when the cluster has activated a feature this
-// binary lacks; then it advertises this binary's features under a lease
+// binary lacks, and with the restart release check's refusal
+// (gate.EnforceRelease, a *release.GapError for a skipped release) before
+// advertising anything; then it advertises this binary's features under a lease
 // (featuregate.AdvertisementPrefix, keyed by the node's system replica ID
 // and carrying its committed raft address, gate.AdvertisedSelf) and starts
 // gate.
@@ -42,13 +45,21 @@ func (c *Client) StartFeatureGate(ctx context.Context, gate *featuregate.Gate, a
 	if err := gate.CheckActivated(ctx, activations); err != nil {
 		return nil, err
 	}
+	// Release admission comes before the advertisement: a restart the
+	// release check refuses must never publish its features, or another
+	// node's gate could count them toward an activation, which is
+	// permanent. gate.Start repeats the check; a release it accepted here
+	// is already on record, so the repeat writes nothing.
+	if err := gate.EnforceRelease(ctx, activations); err != nil {
+		return nil, err
+	}
 	self, err := gate.AdvertisedSelf()
 	if err != nil {
 		return nil, err
 	}
 	adv, err := cluster.NewAdvertiser(
 		c.NewMembershipStoreAt(featuregate.AdvertisementPrefix),
-		cluster.Member{NodeID: self.ReplicaID, Address: self.Address, Features: featuregate.SupportedNames()},
+		cluster.Member{NodeID: self.ReplicaID, Address: self.Address, Features: featuregate.SupportedNames(), ReleaseVersion: release.Version()},
 		cluster.AdvertiseConfig{},
 		append([]cluster.AdvertiseOption{cluster.WithAdvertiseSettler(settleRegistration)}, opts...)...,
 	)

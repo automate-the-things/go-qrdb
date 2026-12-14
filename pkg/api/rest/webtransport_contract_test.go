@@ -276,12 +276,11 @@ func TestWebTransportLibrary_StreamLimitExceededClosesSession(t *testing.T) {
 	case <-time.After(wtContractTimeout):
 		t.Fatal("the handler's session never closed")
 	}
-	// The copy's own race (docs/plans/1688.md, "Found in slice 1") can
-	// reset the CONNECT stream with WT_SESSION_GONE before the session's
-	// code: the session's close error above is the contract, the wire code
-	// is logged.
+	// The peer reads the session's own code on the CONNECT stream reset,
+	// never WT_SESSION_GONE: the copy's close race (docs/plans/1688.md,
+	// "Found in slice 1") is fixed by patch 9's close order.
 	if code != wtFlowControlError {
-		t.Logf("CONNECT stream reset with %#x, not WT_FLOW_CONTROL_ERROR (the copy's close race)", code)
+		t.Fatalf("CONNECT stream reset with %#x; want WT_FLOW_CONTROL_ERROR (%#x)", code, wtFlowControlError)
 	}
 }
 

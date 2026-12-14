@@ -106,7 +106,7 @@ permissions:
 
 env:
   # Kept equal to ci.yml's Go version.
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   # Builds never resolve through a workspace.
   GOWORK: "off"
   GOFLAGS: "-buildvcs=false"

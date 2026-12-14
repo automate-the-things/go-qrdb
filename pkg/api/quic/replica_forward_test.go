@@ -211,9 +211,9 @@ func (c *quicFwdCluster) awaitConnected(t *testing.T, target *quicTarget) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cc, ok := c.srv.forwarder.dialOnce(ctx, target.addr)
-	if !ok || !c.srv.forwarder.keep(target.addr, cc) {
-		t.Fatalf("the forwarder opened no connection to %s", target.addr)
+	cc, err := c.srv.forwarder.dialOnce(ctx, target.addr)
+	if err != nil || !c.srv.forwarder.keep(target.addr, cc) {
+		t.Fatalf("the forwarder opened no connection to %s: %v", target.addr, err)
 	}
 }
 

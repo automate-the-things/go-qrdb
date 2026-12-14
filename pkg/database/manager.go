@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/file"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -67,7 +69,7 @@ const (
 // defense-in-depth complement to -- not a substitute for -- the exhaustive
 // per-database collision check in validateDataDir, which is what actually
 // prevents one database's DataDir from being pointed at another's.
-var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta"}
+var reservedDataSubdirs = []string{"seal", "wal", "snapshot", "snapshots", "system", "raft", "meta", droppedDir, releasingDir}
 
 // Manager manages the lifecycle of all databases. It creates isolated
 // storage directories for each database and provides CRUD operations.
@@ -107,6 +109,9 @@ type Manager struct {
 	// defaults are the node's database_defaults, filled into a new
 	// database's record at create (WithDefaults).
 	defaults Defaults
+	// sealedNode is set by WithSealedNode: create refuses a database whose
+	// store lies outside the seal barrier (objstore).
+	sealedNode bool
 
 	// dropping holds the name of every database with a Drop in flight, so
 	// two concurrent drops of one database cannot both report success. Drop
@@ -137,6 +142,27 @@ func keyFor(tenantID, name string) dbKey {
 	return dbKey{tenant: tenantid.Normalize(tenantID), name: name}
 }
 
+// asDatabase returns the *Database a databases-map value holds. The map only
+// ever stores *Database, so any other type is a broken registry and an error.
+func asDatabase(value any) (*Database, error) {
+	db, ok := value.(*Database)
+	if !ok {
+		return nil, fmt.Errorf("database: registry holds %T, not *Database", value)
+	}
+	return db, nil
+}
+
+// mustDatabase is asDatabase for the callers that cannot return an error
+// (map iteration callbacks and registrations): a value of another type
+// breaks the registry's invariant, so it panics.
+func mustDatabase(value any) *Database {
+	db, err := asDatabase(value)
+	if err != nil {
+		panic(err)
+	}
+	return db
+}
+
 // catalogTimeout bounds a catalog read or write made by a method whose
 // signature carries no context.
 const catalogTimeout = 30 * time.Second
@@ -157,12 +183,39 @@ func NewManager(logger *slog.Logger, dataDir string, opts ...ManagerOption) *Man
 	}
 	if m.factory == nil {
 		m.factory = newEmbeddedBackendFactoryWith(m.objstore)
+	} else if f, ok := m.factory.(*EmbeddedBackendFactory); ok && f.objstore == nil && m.objstore != nil {
+		// A database with no Objstore block opens through the same node
+		// opener the manager destroys it with. The caller's factory is
+		// left as it was: this manager uses a copy carrying the opener.
+		withOpener := *f
+		withOpener.objstore = m.objstore
+		m.factory = &withOpener
 	}
 	return m
 }
 
 // ManagerOption configures optional Manager behavior.
 type ManagerOption func(*Manager)
+
+// WithSealedNode marks the node as running under the seal barrier. Such a
+// node's manager refuses to create or open a database whose store lies
+// outside the barrier -- an objstore database with its own Objstore block,
+// whose provider's objects the barrier never reaches -- with
+// *SealedNodeBackendError, so no runtime-created database adds an
+// unencrypted-at-rest gap. An objstore database with no block is served
+// from the node's provider through the ObjstoreOpener, which seals its
+// objects and local files under the node barrier.
+func WithSealedNode(sealed bool) ManagerOption {
+	return func(m *Manager) {
+		m.sealedNode = sealed
+	}
+}
+
+// outsideSealBarrier reports whether cfg's store lies outside the node's
+// seal barrier: an objstore database with its own Objstore block.
+func outsideSealBarrier(cfg DatabaseConfig) bool {
+	return cfg.Backend == BackendObjstore && cfg.Objstore != nil
+}
 
 // WithBackendFactory sets a custom BackendFactory for the Manager.
 func WithBackendFactory(f BackendFactory) ManagerOption {
@@ -221,7 +274,7 @@ func (m *Manager) SetBarrierManager(bm *DatabaseBarrierManager) {
 	m.databases.Range(func(key, value any) bool {
 		k, _ := key.(dbKey)
 		name := k.name
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		cfg := db.Config()
 		if cfg.Barrier == nil || !cfg.Barrier.Enabled || !cfg.HasDedicatedStore() {
 			return true
@@ -285,6 +338,13 @@ func (m *Manager) CreateWithCredentials(ctx context.Context, cfg DatabaseConfig,
 // dropped tombstone to absent, which is live for the empty incarnation; a
 // marker holding a live incarnation -- the name created through the API on
 // some node -- refuses the provisioning with *AlreadyExistsError.
+//
+// An object-storage database is the exception: it is one lifetime's. It gets
+// a fresh incarnation like a created one, recorded in this node's catalog,
+// so a restart's Provision reaches Open and keeps the same namespace owner,
+// and a successor of the same tenant and name never shares a dropped one's
+// owner (releaseDatabaseNamespace). Another node that provisions the same
+// namespace is refused with the namespace owner error.
 func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database, error) {
 	// A provisioned database is created on every node independently, so a
 	// raft one would need a shard ID every node agrees on without a claim,
@@ -294,7 +354,7 @@ func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database,
 		return nil, &ProvisionRaftError{Name: cfg.Name}
 	}
 	if db, ok := m.databases.Load(keyFor(cfg.TenantID, cfg.Name)); ok {
-		return db.(*Database), nil //nolint:errcheck // type assertion on a value this container only ever holds
+		return asDatabase(db)
 	}
 	// Another node, or an earlier run of this one, may have recorded it.
 	db, err := m.Open(ctx, cfg.TenantID, cfg.Name)
@@ -314,7 +374,8 @@ func (m *Manager) Provision(ctx context.Context, cfg DatabaseConfig) (*Database,
 }
 
 // create is CreateWithCredentials and Provision. shared selects the empty,
-// node-shared incarnation (see Provision).
+// node-shared incarnation (see Provision), except for an object-storage
+// database, which always gets its own.
 func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Credentials, shared bool) (*Database, error) {
 	// The node's defaults are filled in once, here, and recorded with the
 	// rest of the config; opening the database never consults them again.
@@ -323,22 +384,49 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	// Whatever the backend, an Objstore block is recorded in the catalog,
+	// so its settings pass the factory's validator (an inline credential is
+	// refused) before any catalog write.
+	if err := validateObjectStorage(m.factory, cfg); err != nil {
+		return nil, err
+	}
 	cat, err := m.catalog("create database")
 	if err != nil {
 		return nil, err
 	}
+	if ownsObjectStorage(cfg) {
+		// A namespace a dropped database still holds may be the one this
+		// create names: give back every one whose release is due first.
+		m.retryNamespaceReleases(ctx)
+	}
 	if err := m.validateDataDir(cfg.TenantID, cfg.Name, cfg.DataDir); err != nil {
 		return nil, err
 	}
-	// An objstore database needs the node's opener; without one it is
-	// refused here, before the catalog or a directory is written.
-	if cfg.Backend == BackendObjstore && m.objstore == nil {
-		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
+	if err := m.validateObjstoreRoots(cfg.TenantID, cfg.Name, cfg.Objstore); err != nil {
+		return nil, err
 	}
 	if cfg.Barrier != nil && cfg.Barrier.Enabled {
 		if err := barrierDataPathError(cfg); err != nil {
 			return nil, err
 		}
+	}
+	// A sealed node refuses an objstore database with its own Objstore
+	// block: that provider's objects lie outside the seal barrier. One
+	// with no block lives in the node's provider, which the node opener
+	// seals under the node barrier. The node's configuration, not a
+	// missing opener, is the reason, so this check comes before the
+	// opener's.
+	if m.sealedNode && outsideSealBarrier(cfg) {
+		return nil, &SealedNodeBackendError{Name: cfg.Name, Backend: cfg.Backend}
+	}
+	// An objstore database with no Objstore block of its own needs the
+	// node's opener; without one it is refused here, before the catalog
+	// or a directory is written.
+	if cfg.Backend == BackendObjstore && cfg.Objstore == nil && m.objstore == nil {
+		return nil, &ObjstoreOpenerRequiredError{Name: cfg.Name}
+	}
+	if err := m.singleWriterRefusal(cfg.Name, cfg.Backend, m.ownerFor(cfg, shared)); err != nil {
+		return nil, err
 	}
 	// Shard IDs are issued by the cluster. A caller naming one could put a
 	// database on another database's Raft group, or on a reserved shard such
@@ -353,7 +441,10 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// entry here, and it is released rather than refusing the name forever.
 	key := keyFor(cfg.TenantID, cfg.Name)
 	if value, loaded := m.databases.Load(key); loaded {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db, err := asDatabase(value)
+		if err != nil {
+			return nil, err
+		}
 		obsolete, err := m.revalidate(ctx, key, db)
 		if err != nil {
 			return nil, err
@@ -394,9 +485,13 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// The new database's incarnation: the value its writes will be guarded
 	// by. With no reclaimer there is no store to mark it in, and the
 	// database is live while its marker is absent (an empty incarnation);
-	// a provisioned database shares the empty incarnation on purpose.
+	// a provisioned database shares the empty incarnation on purpose. An
+	// object-storage database always gets one, reclaimer or not, provisioned
+	// or created: its namespace's owner marker names it, so a dropped
+	// incarnation's release can never reclaim a successor of the same name
+	// (releaseDatabaseNamespace).
 	incarnation := ""
-	if m.reclaimer != nil && !shared {
+	if (m.reclaimer != nil && !shared) || cfg.Backend == BackendObjstore {
 		var err error
 		if incarnation, err = NewIncarnation(); err != nil {
 			return nil, err
@@ -413,7 +508,7 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	// barrier manager, so a failure at any later step removes exactly that
 	// and nothing else: a directory that existed before the call belongs to
 	// someone else.
-	undo := &createUndo{m: m, tenantID: cfg.TenantID, name: cfg.Name}
+	undo := &createUndo{m: m, key: key, tenantID: cfg.TenantID, name: cfg.Name}
 	if err := undo.mkdirAll(dbDir); err != nil {
 		return nil, &OpenError{Name: cfg.Name, Err: err}
 	}
@@ -456,13 +551,37 @@ func (m *Manager) create(ctx context.Context, cfg DatabaseConfig, creds seal.Cre
 	}
 	undo.catalog, undo.incarnation = cat, incarnation
 
-	// Open storage backend via factory.
-	backend, err := m.factory.Create(cfg, dataDir)
+	// An object-storage database claims its namespace cluster-wide before
+	// its provider is opened: the provider's owner marker is a check and a
+	// write with no conditional put, so two members creating databases on
+	// one bucket could both find it unowned. The claim is taken after the
+	// record, so a claim whose holder has no record is a stale one.
+	nsClaim, err := m.claimNamespace(ctx, cat, cfg, incarnation)
 	if err != nil {
 		return nil, undo.run(ctx, err)
 	}
+	undo.nsClaim = nsClaim
+
+	// Open storage backend via factory, as the new incarnation.
+	cfg.Incarnation = incarnation
+	backend, err := m.factory.Create(cfg, dataDir)
+	if err != nil {
+		// An open that wrote its owner marker and failed after it gives
+		// the claim back itself; when that undo failed too the namespace
+		// stays reserved for this incarnation, which no backend survives
+		// to release, so the release is recorded for retryNamespaceReleases.
+		var unreleased claimUndoFailed
+		if errors.As(err, &unreleased) && unreleased.NamespaceClaimUndoFailed() {
+			undo.releasePending = true
+			if _, lerr := m.recordRelease(key, cfg, incarnation); lerr != nil {
+				undo.unrecordedRelease(err, lerr)
+			}
+		}
+		return nil, undo.run(ctx, err)
+	}
 	undo.backends = append(undo.backends, backend)
-	if cfg.Backend == BackendObjstore && m.objstore != nil {
+	undo.cfg = cfg
+	if cfg.Backend == BackendObjstore && cfg.Objstore == nil && m.objstore != nil {
 		// The store's bucket objects outlive its directory: a later
 		// failure destroys them after the backend is closed.
 		store := objstoreStoreFor(cfg, dataDir)
@@ -586,7 +705,42 @@ func (m *Manager) openRecord(key dbKey, meta DatabaseMeta) (*Database, error) {
 	if db, ok, err := m.loadOpen(key); ok {
 		return db, err
 	}
-	return m.openMeta(key, meta)
+	// meta was read before the claim: a drop that held the claim in
+	// between may have deleted the record and released its namespace
+	// since. Opening it then would bring back a dropped incarnation and,
+	// on object storage, write an owner marker no record holds, refusing
+	// every later create on that namespace. Under the claim no drop of
+	// this name can finish, so the catalog read here is current.
+	// The record read here is the one opened: a drop may have fenced it
+	// (Dropping) without changing its incarnation since meta was read, and
+	// the database must carry that fence and its current ownership.
+	current, err := m.currentRecord(key, meta)
+	if err != nil {
+		return nil, err
+	}
+	if refusal, held := m.ownerRefusal(key, current); held {
+		return nil, refusal
+	}
+	return m.openMeta(key, current)
+}
+
+// currentRecord returns the catalog's record under key, or *NotFoundError
+// unless it is still meta's incarnation. The caller holds key's claim.
+func (m *Manager) currentRecord(key dbKey, meta DatabaseMeta) (DatabaseMeta, error) {
+	cat, err := m.catalog("open database")
+	if err != nil {
+		return DatabaseMeta{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), catalogTimeout)
+	defer cancel()
+	current, err := cat.Get(ctx, meta.TenantID, meta.Name)
+	if err != nil {
+		return DatabaseMeta{}, err
+	}
+	if current.Incarnation != meta.Incarnation {
+		return DatabaseMeta{}, &NotFoundError{Name: key.name}
+	}
+	return current, nil
 }
 
 // loadOpen returns the entry this node holds open for key, and whether it
@@ -597,7 +751,10 @@ func (m *Manager) loadOpen(key dbKey) (*Database, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
-	db := val.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+	db, err := asDatabase(val)
+	if err != nil {
+		return nil, true, err
+	}
 	if db.obsolete.Load() {
 		return nil, true, &StaleDatabaseError{Name: key.name, TenantID: key.tenant}
 	}
@@ -635,6 +792,8 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		Barrier:      meta.Barrier,
 		Connection:   meta.Connection,
 		SQL:          meta.SQL,
+		Objstore:     meta.Objstore,
+		Incarnation:  meta.Incarnation,
 	}
 	if meta.Barrier != nil && meta.Barrier.Enabled && !cfg.HasDedicatedStore() {
 		return nil, &SharedStoreBarrierUnsupportedError{Name: name, Backend: cfg.Backend}
@@ -658,10 +817,32 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	if err := m.validateDataDir(key.tenant, name, meta.DataDir); err != nil {
 		return nil, err
 	}
+	if err := m.validateObjstoreRoots(key.tenant, name, meta.Objstore); err != nil {
+		return nil, err
+	}
+	// A sealed node refuses a store outside the seal barrier when it reopens
+	// a record as when it creates one (create): a record written before the
+	// node was sealed, or by another node, must not open an unencrypted-at-
+	// rest store here. It is registered refused, not skipped, so it is
+	// listed and droppable like any record this node does not serve.
+	if m.sealedNode && outsideSealBarrier(cfg) {
+		return m.registerRefused(key, cfg, dataDir, meta, &SealedNodeBackendError{Name: name, Backend: cfg.Backend}), nil
+	}
+	// A record this node does not serve -- an object-storage database with
+	// no owning node, on a clustered node -- is registered without opening
+	// its store, so it is listed and stays droppable, and every request to
+	// it is refused (registerRefused). Returning the refusal instead would
+	// leave a record no node lists or drops, and its objects with it.
+	if refusal := m.singleWriterRefusal(name, cfg.Backend, meta.OwnerNode); refusal != nil {
+		return m.registerRefused(key, cfg, dataDir, meta, refusal), nil
+	}
 
 	// Open storage backend via factory.
 	backend, err := m.factory.Create(cfg, dataDir)
 	if err != nil {
+		if meta.Dropping && cfg.Backend == BackendObjstore {
+			return m.registerUnopenedDrop(key, cfg, dataDir, meta, err), nil
+		}
 		return nil, err
 	}
 
@@ -725,7 +906,7 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 		if barrierMetaBackend != nil {
 			_ = barrierMetaBackend.Close()
 		}
-		return actual.(*Database), nil //nolint:errcheck // type assertion on a value this container only ever holds
+		return asDatabase(actual)
 	}
 
 	m.logger.Info("database opened",
@@ -737,6 +918,90 @@ func (m *Manager) openMeta(key dbKey, meta DatabaseMeta) (*Database, error) {
 	}
 	return db, nil
 }
+
+// registerUnopenedDrop registers a record a Drop fenced (meta.Dropping) whose
+// object-storage namespace does not open now -- its provider does not answer
+// (go-qrdb#1599). Refusing the open would leave the record off this node, so
+// the drop that fenced it could not be retried here until the provider came
+// back and the node restarted. The database is registered fenced and closed,
+// with its incarnation and owner node and no backend: every data call is
+// refused (unopenedBackend), Close at shutdown and a lookup's release leave a
+// closed database alone, and a retried drop reclaims the namespace by
+// reopening it through the factory (reclaimDatabaseObjects), as it does for
+// any closed object-storage database. No barrier is registered: there is no
+// backend for it to wrap.
+func (m *Manager) registerUnopenedDrop(key dbKey, cfg DatabaseConfig, dataDir string, meta DatabaseMeta, openErr error) *Database {
+	db := NewDatabase(cfg, unopenedBackend{name: key.name}, dataDir)
+	db.SetStatus(StatusClosed)
+	db.SetDropping(true)
+	db.incarnation = meta.Incarnation
+	db.ownerNode = meta.OwnerNode
+	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
+		return mustDatabase(actual)
+	}
+	m.logger.Warn("fenced database registered without its object storage, which did not open; a retried drop reopens it",
+		slog.String("name", key.name),
+		slog.String("error", openErr.Error()))
+	return db
+}
+
+// registerRefused registers a catalog record whose backend this node does not
+// serve, with refusal, without opening its store: no provider or file of the
+// database is touched. The database is listed with StatusError and
+// Database.OpenRefusal, every call on its backend returns the refusal, and
+// the server's request resolver refuses it before any store is resolved. It
+// stays droppable: Drop reclaims its objects by opening the store through the
+// factory (reclaimDatabaseObjects), as for any object-storage database whose
+// backend is not open, and releases its namespace through the release ledger
+// (recordRelease, ReleaseOwner, forgetRelease). A record fenced by a drop
+// stays fenced, so only a retry of that drop follows it.
+func (m *Manager) registerRefused(key dbKey, cfg DatabaseConfig, dataDir string, meta DatabaseMeta, refusal error) *Database {
+	db := NewDatabase(cfg, unopenedBackend{name: key.name, refusal: refusal}, dataDir)
+	db.openRefusal = refusal
+	db.SetStatus(StatusError)
+	if meta.Dropping {
+		db.SetDropping(true)
+	}
+	db.incarnation = meta.Incarnation
+	db.ownerNode = meta.OwnerNode
+	if actual, loaded := m.databases.LoadOrStore(key, db); loaded {
+		return mustDatabase(actual)
+	}
+	m.logger.Warn("database registered without its store: this node does not serve its backend; requests are refused and it can be dropped",
+		slog.String("tenant", key.tenant),
+		slog.String("name", key.name),
+		slog.String("error", refusal.Error()))
+	return db
+}
+
+// unopenedBackend is the backend of a database registered without one
+// (registerUnopenedDrop, registerRefused): every call is refused -- with the
+// refusal the database was registered with, or *NotOpenError -- and Close has
+// nothing to release.
+type unopenedBackend struct {
+	name    string
+	refusal error
+}
+
+func (b unopenedBackend) refuse() error {
+	if b.refusal != nil {
+		return b.refusal
+	}
+	return &NotOpenError{Name: b.name}
+}
+
+func (b unopenedBackend) Get(context.Context, []byte) ([]byte, error) { return nil, b.refuse() }
+func (b unopenedBackend) Put(context.Context, []byte, []byte) error   { return b.refuse() }
+func (b unopenedBackend) Delete(context.Context, []byte) error        { return b.refuse() }
+func (b unopenedBackend) DeleteRange(context.Context, []byte, []byte) error {
+	return b.refuse()
+}
+func (b unopenedBackend) List(context.Context, string) ([]string, error) { return nil, b.refuse() }
+func (b unopenedBackend) Range(context.Context, []byte, []byte, int) ([]KeyValue, error) {
+	return nil, b.refuse()
+}
+func (b unopenedBackend) Batch(context.Context, []BatchOp) error { return b.refuse() }
+func (b unopenedBackend) Close() error                           { return nil }
 
 // loadDatabase returns the open database named name (see lookupName),
 // refusing with DroppingError while Manager.Drop is fencing it (see
@@ -774,7 +1039,7 @@ func (m *Manager) lookupName(name string) (dbKey, *Database, error) {
 			return true
 		}
 		found++
-		key, db = dk, value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		key, db = dk, mustDatabase(value)
 		return found < 2
 	})
 	switch found {
@@ -904,6 +1169,94 @@ func (m *Manager) Drop(ctx context.Context, name string) error {
 }
 
 // drop drops the open database db, held under key. See Drop.
+// reclaimDatabaseObjects deletes the data a dropped database keeps outside
+// the node's data directory (Manager.drop, step 2), whatever its status. The
+// database's own raw backend is used; it may be the per-database barrier
+// wrapper, which forwards the reclaim to the engine it wraps, so the engine
+// the database writes through is the one reclaimed. A backend that is closed or
+// failed cannot reclaim: an object-storage database's store is then opened
+// again from its configuration, reclaimed and closed, so its objects do not
+// outlive it.
+func (m *Manager) reclaimDatabaseObjects(key dbKey, db *Database) error {
+	if r, ok := db.rawDataBackend().(backendReclaimer); ok {
+		err := r.Reclaim()
+		var closed *storage.ClosedError
+		if !errors.As(err, &closed) {
+			return err
+		}
+	}
+	cfg := db.Config()
+	if !ownsObjectStorage(cfg) {
+		return nil
+	}
+	backend, err := m.factory.Create(cfg, m.dbDir(key.tenant, cfg.Name))
+	if err != nil {
+		return err
+	}
+	var reclaimErr error
+	if r, ok := backend.(backendReclaimer); ok {
+		reclaimErr = r.Reclaim()
+	}
+	return errors.Join(reclaimErr, backend.Close())
+}
+
+// releaseDatabaseNamespace gives up the provider namespace an
+// object-storage database owned, once its catalog record is gone (drop,
+// step 6). The database's backend is closed by then (step 2), so the
+// namespace is opened again from the configuration, as its owner, and
+// released (backendReleaser.ReleaseOwner): the owner marker goes only when
+// it names this database and nothing foreign remains. Reclaim keeps the
+// marker so a drop that fails before its catalog delete is retried by the
+// same owner, and no other database claims the namespace meanwhile.
+func (m *Manager) releaseDatabaseNamespace(key dbKey, cfg DatabaseConfig) error {
+	if !ownsObjectStorage(cfg) {
+		return nil
+	}
+	// Open only a namespace whose owner marker still names this
+	// incarnation. After a completed ReleaseOwner (a crash before the
+	// entry was forgotten) the namespace is unmarked: an open of it would
+	// claim an empty one or be refused on a store now reusing it, and
+	// neither is this incarnation's to reclaim. An absent marker, or another owner's, is a
+	// release that is done.
+	held, err := objectStorageMarkerHeld(m.factory, cfg)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return nil
+	}
+	backend, err := m.factory.Create(cfg, m.dbDir(key.tenant, cfg.Name))
+	if err != nil {
+		// The namespace is owned by another incarnation -- a successor of
+		// the same tenant and name, created once this incarnation's owner
+		// marker was gone. Nothing in it is this incarnation's: the release
+		// is done and reclaims nothing.
+		var owned namespaceOwnedByAnother
+		if errors.As(err, &owned) && owned.NamespaceOwnedByAnother() {
+			return nil
+		}
+		return err
+	}
+	var releaseErr error
+	if r, ok := backend.(backendReleaser); ok {
+		releaseErr = r.ReleaseOwner()
+	}
+	return errors.Join(releaseErr, backend.Close())
+}
+
+// namespaceOwnedByAnother is an open refused because the provider namespace
+// is owned by another owner (objstore.NamespaceOwnedError).
+type namespaceOwnedByAnother interface {
+	NamespaceOwnedByAnother() bool
+}
+
+// claimUndoFailed is an open that wrote its owner marker, failed, and could
+// not give the claim back (objstore.ClaimUndoError). The open claimed the
+// namespace empty, so its release reclaims it whole.
+type claimUndoFailed interface {
+	NamespaceClaimUndoFailed() bool
+}
+
 func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	name := key.name
 	cat, err := m.catalog("drop database")
@@ -937,9 +1290,26 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	if err != nil {
 		return &DropError{Name: name, Err: err}
 	}
+	// A resumed drop of an object-storage database -- its record already
+	// fenced by an earlier attempt, on this node or another -- may have begun
+	// reclaiming the namespace's objects in step 2, which no rollback can
+	// restore. A failure in step 1 keeps it fenced (RolledBack false), so
+	// only a retry, never a write, follows it (go-qrdb#1599). A first drop
+	// has reclaimed nothing before step 2 and rolls the fence back.
+	keepFence := db.Dropping() && db.Config().Backend == BackendObjstore
+	rollback := func() bool {
+		if keepFence {
+			return false
+		}
+		return m.rollbackDropFence(ctx, name, db, claim)
+	}
+	// A failed claim restores the fence as it was: a retry of a drop that
+	// already fenced (and may have partly reclaimed) the database keeps a
+	// resolved handle refused, never reading incomplete data.
+	wasDropping := db.Dropping()
 	db.SetDropping(true)
 	if err := m.claimDrop(ctx, db, claim); err != nil {
-		db.SetDropping(false)
+		db.SetDropping(wasDropping)
 		return &LocalFenceError{Name: name, Err: err}
 	}
 
@@ -958,18 +1328,18 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    successor's (go-qrdb#893).
 	if m.reclaimer != nil {
 		if err := m.reclaimer.FenceDatabaseKeyspace(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
-			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
+			rolledBack := rollback()
 			return &KeyspaceFenceError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
 		// The store now holds this name's tombstone; remember that here,
 		// where a later create of the name with no reclaimer consults it.
 		if err := m.recordDrop(key.tenant, key.name); err != nil {
-			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
+			rolledBack := rollback()
 			return &KeyspaceFenceError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
 		m.runDropFenced(ctx, db.TenantID(), name)
 		if err := m.reclaimer.ReclaimDatabaseKeyspace(ctx, db.TenantID(), name, db.Incarnation(), claim); err != nil {
-			rolledBack := m.rollbackDropFence(ctx, name, db, claim)
+			rolledBack := rollback()
 			return &KeyspaceReclaimError{Name: name, TenantID: db.TenantID(), Err: err, RolledBack: rolledBack}
 		}
 	} else {
@@ -1014,6 +1384,16 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    so a database that was already closed (a retry of a drop that got
 	//    this far before failing or crashing) is correctly left alone rather
 	//    than closed twice.
+	//    A store whose data lives outside the node's data directory -- an
+	//    object-storage database's objects, with its provider -- is reclaimed
+	//    first, while it is still open: removing the directory in step 4
+	//    would leave every object behind. A failed reclaim keeps the record
+	//    fenced, so a retry reclaims what is left. The reclaim does not
+	//    depend on the status: a database whose backend is closed or failed
+	//    still owns its objects (reclaimDatabaseObjects).
+	if err := m.reclaimDatabaseObjects(key, db); err != nil {
+		return &DropError{Name: name, Err: err}
+	}
 	if db.Status() == StatusOpen || db.Status() == StatusSealed {
 		if err := db.Close(); err != nil {
 			return &DropError{Name: name, Err: err}
@@ -1042,7 +1422,22 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 	//    incarnation is a successor created since the check in step 1b:
 	//    what this drop removed above was still its own, because the
 	//    successor cannot open here while the drop holds the name's claim,
-	//    and its entry goes with it.
+	//    and its entry goes with it. An object-storage database's namespace
+	//    release is recorded first (releasingDir), so a release that fails
+	//    in step 6, or never runs because the node stops after the delete,
+	//    is retried (retryNamespaceReleases). The invariant: no catalog
+	//    delete of an object-storage database without a durable release
+	//    entry before it (recordRelease, its directories synced by
+	//    syncLedgerDir), and no entry removed (forgetRelease, step 6) before
+	//    ReleaseOwner has succeeded -- so a namespace is always named by the
+	//    record, by an entry, or by neither only once it is released.
+	releaseFile := ""
+	if ownsObjectStorage(db.Config()) {
+		var err error
+		if releaseFile, err = m.recordRelease(key, db.Config(), db.Incarnation()); err != nil {
+			return &DropError{Name: name, Err: err}
+		}
+	}
 	if err := os.RemoveAll(m.dbDir(key.tenant, name)); err != nil {
 		return &DropError{Name: name, Err: err}
 	}
@@ -1064,17 +1459,47 @@ func (m *Manager) drop(ctx context.Context, key dbKey, db *Database) error {
 		m.observeEtcd(db.TenantID(), name, nil)
 	}
 
+	// 6. The provider namespace an object-storage database owned. Only now,
+	//    with the record gone, does the owner marker go: until the record
+	//    is deleted a retry of this drop reopens the namespace as its owner,
+	//    and no other database may claim it. The drop is complete whatever
+	//    the release returns; a release that fails keeps its entry from
+	//    step 4, is logged, and is retried at the next boot or object-storage
+	//    create (retryNamespaceReleases).
+	if err := m.releaseDatabaseNamespace(key, db.Config()); err != nil {
+		m.logger.Warn("database dropped; object-storage namespace not released",
+			slog.String("name", name), slog.String("error", err.Error()))
+	} else if err := m.releaseNamespaceClaim(ctx, cat, db.Config()); err != nil {
+		// The ledger entry stays, so the claim is given back at the retry.
+		m.warnNamespaceClaimKept(db.Config(), err)
+	} else if err := m.forgetRelease(key.tenant, key.name, releaseFile); err != nil {
+		m.logger.Warn("database dropped; failed to forget its namespace release entry",
+			slog.String("name", name), slog.String("error", err.Error()))
+	}
+
 	m.logger.Info("database dropped", slog.String("name", name))
 	return nil
+}
+
+// ownsObjectStorage reports whether cfg is an object-storage database with
+// an Objstore block of its own (row #1566): its provider namespace is
+// claimed, reclaimed and released through the owner marker and the release
+// ledger. An objstore database with no block lives under its own prefix of
+// the node's provider and is destroyed through the ObjstoreOpener instead
+// (row #1862, destroyObjstore).
+func ownsObjectStorage(cfg DatabaseConfig) bool {
+	return cfg.Backend == BackendObjstore && cfg.Objstore != nil
 }
 
 // destroyObjstore deletes the store of db when its backend is "objstore":
 // its bucket objects and its local state. The store must already be closed.
 // A node with no opener refuses rather than dropping the record and
-// orphaning the objects.
+// orphaning the objects. A database with its own Objstore block is not
+// this opener's: its namespace is reclaimed and released by the drop's
+// object-storage release (reclaimDatabaseObjects, the release ledger).
 func (m *Manager) destroyObjstore(ctx context.Context, db *Database) error {
 	cfg := db.Config()
-	if cfg.Backend != BackendObjstore {
+	if cfg.Backend != BackendObjstore || cfg.Objstore != nil {
 		return nil
 	}
 	if m.objstore == nil {
@@ -1532,6 +1957,7 @@ func metaFromConfig(cfg DatabaseConfig, dropping bool, incarnation string) Datab
 		Barrier:      cfg.Barrier,
 		Connection:   cfg.Connection,
 		SQL:          cfg.SQL,
+		Objstore:     cfg.Objstore,
 		Dropping:     dropping,
 		Incarnation:  incarnation,
 	}
@@ -1592,8 +2018,12 @@ func (m *Manager) awaitClaim(ctx context.Context, key dbKey) (func(), error) {
 		if !ok {
 			continue
 		}
+		done, ok := held.(chan struct{})
+		if !ok {
+			return nil, fmt.Errorf("database: in-flight claim holds %T, not chan struct{}", held)
+		}
 		select {
-		case <-held.(chan struct{}): //nolint:errcheck // type assertion on a value this container only ever holds
+		case <-done:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -1656,7 +2086,7 @@ func (m *Manager) updateMeta(ctx context.Context, db *Database, mutate func(*Dat
 func (m *Manager) List() []DatabaseInfo {
 	var infos []DatabaseInfo
 	m.databases.Range(func(_, value any) bool {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		infos = append(infos, db.Info())
 		return true
 	})
@@ -1690,7 +2120,7 @@ func (m *Manager) SealBarrierDatabases() error {
 		err = bm.SealAll()
 	}
 	m.databases.Range(func(_, value any) bool {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		if db.BarrierEnabled() && db.Status() == StatusOpen {
 			db.SetStatus(StatusSealed)
 		}
@@ -1710,7 +2140,7 @@ func (m *Manager) Close() error {
 		firstErr = bm.SealAll()
 	}
 	m.databases.Range(func(key, value any) bool {
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 		status := db.Status()
 		if status == StatusOpen || status == StatusSealed {
 			if err := db.Close(); err != nil && firstErr == nil {
@@ -1766,6 +2196,9 @@ func (m *Manager) OpenAll(ctx context.Context) error {
 			continue
 		}
 	}
+	// Namespaces of databases dropped here whose release failed, or never
+	// ran because the node stopped mid-drop.
+	m.retryNamespaceReleases(ctx)
 	return nil
 }
 
@@ -2020,7 +2453,7 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 			return true
 		}
 		otherName := other.name
-		db := value.(*Database) //nolint:errcheck // type assertion on a value this container only ever holds
+		db := mustDatabase(value)
 
 		if otherDBDir, derr := resolveDataDir(m.dbDir(other.tenant, otherName)); derr == nil {
 			if pathContains(resolved, otherDBDir) || pathContains(otherDBDir, resolved) {
@@ -2032,6 +2465,15 @@ func (m *Manager) validateDataDir(tenantID, name, dataDir string) error {
 			if pathContains(resolved, otherDataDir) || pathContains(otherDataDir, resolved) {
 				conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
 				return false
+			}
+		}
+		// Nor with the trees another database's local object store occupies.
+		for _, otherRoot := range objstoreLocalRoots(db.Config().Objstore, other.tenant, otherName) {
+			if r, derr := resolveDataDir(otherRoot); derr == nil {
+				if pathContains(resolved, r) || pathContains(r, resolved) {
+					conflict = &DataDirConflictError{Name: name, DataDir: dataDir, With: otherName}
+					return false
+				}
 			}
 		}
 		return true

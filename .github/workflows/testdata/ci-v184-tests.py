@@ -4,16 +4,18 @@ path scopes under the merge queue.
 The handbook's testdata/ci-v184-tests.py, adapted to go-qrdb: CODE_PATTERN
 is narrowed (S0 checks it is set, not that it is `.`); the code and full
 jobs' `if:` are pinned by test/buildgates/ci_tiers_test.go to read
-docker-build's it_image, so S0 checks that docker-build leaves it_image
-empty on code_paths false instead of a code_paths term in each job's `if:`;
+integration-image's it_image, so S0 checks that the integration-image job
+skips on code_paths false (leaving it_image empty) instead of a code_paths
+term in each job's `if:`;
 CI Gate reads its needs through RESULT_* variables. The preflight step `Is
 every changed file docs or markdown?` is read out of ci.yml and run under
 bash -e against a temporary git repository; CI Gate's `Fail closed on any
 non-success` is run with its RESULT_* variables set.
 
   S0  the shape: CODE_PATTERN is set; preflight exports code_paths; the diff
-      step reads CI_MERGE_QUEUE; docker-build builds no integration image on
-      code_paths false; every code and full job reads it_image; CI Gate reads
+      step reads CI_MERGE_QUEUE; integration-image builds no integration image
+      on code_paths false while toolchain still builds; every code and full job
+      reads it_image or carries the code_paths term; CI Gate reads
       CODE_SEL.
   R1  the repository's CODE_PATTERN leaves out the root CHANGELOG.md,
       ROADMAP.md, icon.svg and icon-trans.svg and matches Go, go.mod, the
@@ -86,18 +88,22 @@ check(CODE not in (None, ""), "S0 CODE_PATTERN is set")
 pre = job_block("preflight")
 check("      code_paths: ${{ steps.diff.outputs.code_paths }}" in pre, "S0 preflight exports code_paths")
 check("MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}" in pre, "S0 the diff step reads CI_MERGE_QUEUE")
-db = job_block("docker-build")
-check("CODE_PATHS: ${{ needs.preflight.outputs.code_paths }}" in db
-      and '[ "$DOCS_ONLY" = true ] || [ "$WEB_ONLY" = true ] || [ "$CODE_PATHS" = false ]; then\n            make docker-build-toolchain' in db
-      and "            it_image=\n" in db,
-      "S0 docker-build builds no integration image on code_paths false")
+check("needs.preflight.outputs.code_paths != 'false'" in job_if("integration-image")
+      and "make docker-build-it" in job_block("integration-image"),
+      "S0 integration-image builds no integration image on code_paths false")
+check("code_paths" not in job_if("toolchain") and "make docker-build-toolchain" in job_block("toolchain"),
+      "S0 toolchain still builds the toolchain image on code_paths false")
 gate = job_block("ci-gate")
 codejobs = re.findall(r"check ([\w-]+) \"\$RESULT_\w+\" (code|full)", gate)
 check(len(codejobs) >= 8, f"S0 CI Gate tags {len(codejobs)} jobs code or full")
 for job, tier in codejobs:
     if job == "template-harness":
         continue
-    check("needs.docker-build.outputs.it_image != ''" in job_if(job), f"S0 {job} ({tier}) reads docker-build's it_image")
+    # mf2192a (#2192): a job that needs only the toolchain image (which builds
+    # on code_paths false) carries the code_paths term itself.
+    check("needs.integration-image.outputs.it_image != ''" in job_if(job)
+          or "needs.preflight.outputs.code_paths != 'false'" in job_if(job),
+          f"S0 {job} ({tier}) skips on code_paths false (integration-image's it_image or its own code_paths term)")
 check("CODE_SEL: ${{ needs.preflight.outputs.code_paths != 'false' }}" in gate, "S0 CI Gate reads CODE_SEL")
 
 
