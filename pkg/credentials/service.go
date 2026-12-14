@@ -10,6 +10,7 @@ package credentials
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 const credentialPrefix = "__sys:credentials/" //nolint:gosec // G101: the system key prefix the records live under, not a credential
@@ -44,8 +46,16 @@ type CredentialService struct {
 	// so every node reads and conditionally writes the same records.
 	store    *boundStore
 	strategy string
-	logger   *slog.Logger
-	mu       sync.RWMutex
+	// backend keeps the records: every store bound is opened through it
+	// (backend.go). It is the local backend unless Config.Backend names
+	// another.
+	backend Backend
+	// tenant is the id of the tenant whose records the service keeps,
+	// passed to backend.Open: empty (the system tenant) unless WithTenant
+	// or ForTenant set it.
+	tenant string
+	logger *slog.Logger
+	mu     sync.RWMutex
 	// manualCreds holds manual-strategy credential values at rest inside
 	// go-enclave sealed enclaves (secure.Secret) — never as raw,
 	// garbage-collected heap bytes. The plaintext is only materialized
@@ -108,6 +118,14 @@ type CredentialService struct {
 	layoutMu   ctxMutex
 	layoutFrom Store
 
+	// keyWrapper wraps the data key every credential value is sealed
+	// under (keywrap.go); nil is the default software strategy.
+	keyWrapper KeyWrapper
+
+	// sealGate says whether the sealed value format may be written
+	// (SetSealedFormatGate). Never nil; shared with derived services.
+	sealGate *sealedFormatGate
+
 	// testHooks are interleaving seams for this package's tests; every
 	// field is nil in production.
 	testHooks serviceTestHooks
@@ -132,6 +150,9 @@ type serviceTestHooks struct {
 	// bindPublished runs in BindStoreFrom after the new store and its
 	// pending move are published and before admitMu is released.
 	bindPublished func()
+	// afterReadValue runs in ReadCredential after the value is read and
+	// before the metadata is read again.
+	afterReadValue func()
 }
 
 // waiterDelivery is what submitManual hands a blocked retriever: its own
@@ -186,17 +207,30 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 	}
 
 	s := &CredentialService{
-		store:       newBoundStore(store),
+		store:       newBoundStore(nil),
 		strategy:    strategy,
 		logger:      logger,
 		manualCreds: make(map[string]*secure.Secret),
 		waiters:     make(map[string][]chan waiterDelivery),
 		now:         time.Now,
+		sealGate:    &sealedFormatGate{},
 
 		rotationAttemptTimeout: rotationAttemptTimeout,
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if err := s.resolveBackend(cfg); err != nil {
+		return nil, err
+	}
+	opened, err := s.openStore(store)
+	if err != nil {
+		return nil, err
+	}
+	if opened != nil {
+		if err := s.store.bind(s.sealStore(opened)); err != nil {
+			return nil, err
+		}
 	}
 	if strategy == StrategyBarrier && s.legacy == nil {
 		if barrier, ok := store.(*seal.StorageBarrier); ok && barrier != nil {
@@ -211,13 +245,20 @@ func NewCredentialService(cfg *Config, store Store, logger *slog.Logger, opts ..
 // st == nil check yet panics on first use, so NewCredentialService and
 // BindStore refuse it with ErrNilBarrier before binding.
 func isTypedNilStore(st Store) bool {
-	if st == nil {
+	return isTypedNil(st)
+}
+
+// isTypedNil reports whether v is a non-nil interface holding a nil pointer,
+// map, slice, func or channel: such a value passes a == nil check but panics
+// on its first method call.
+func isTypedNil(v any) bool {
+	if v == nil {
 		return false
 	}
-	v := reflect.ValueOf(st)
-	switch v.Kind() {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
 	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
-		return v.IsNil()
+		return rv.IsNil()
 	default:
 		return false
 	}
@@ -234,9 +275,26 @@ func isTypedNilStore(st Store) bool {
 // record on every node. legacy is the tenant barrier on this node: its
 // records under the old credentials/ layout move into home first
 // (MigrateLegacy), once per barrier for s, and that migration's error is
-// returned. It returns ErrNilStore when home is nil and ErrNilBarrier when
-// legacy is nil.
-func (s *CredentialService) ForTenant(ctx context.Context, home Store, legacy *seal.StorageBarrier) (*CredentialService, error) {
+// returned. tenantID is the tenant's id: the backend opens home under it
+// (Backend.Open), so a remote backend keeps the tenant's records apart from
+// every other tenant's. It returns ErrForTenantSystem for the system tenant
+// (whose service is s itself), ErrNilStore when home is nil and
+// ErrNilBarrier when legacy is nil.
+// ErrForTenantSystem is returned by ForTenant for the system tenant: the
+// system service is the node-wide one, not one derived for a tenant.
+var ErrForTenantSystem = errors.New("credentials: ForTenant derives a tenant's service; the system tenant's is the node-wide service")
+
+// WithTenant makes the service keep the records of the tenant tenantID:
+// every store it binds is opened through its backend under that id
+// (Backend.Open). The default is the system tenant.
+func WithTenant(tenantID string) Option {
+	return func(s *CredentialService) { s.tenant = tenantID }
+}
+
+func (s *CredentialService) ForTenant(ctx context.Context, tenantID string, home Store, legacy *seal.StorageBarrier) (*CredentialService, error) {
+	if tenantid.IsSystem(tenantID) {
+		return nil, ErrForTenantSystem
+	}
 	if home == nil {
 		return nil, ErrNilStore
 	}
@@ -247,12 +305,13 @@ func (s *CredentialService) ForTenant(ctx context.Context, home Store, legacy *s
 	}
 	out, err := NewCredentialService(&Config{Strategy: StrategyBarrier}, home, s.logger,
 		WithAuditLogger(s.auditLogger()), WithRotationValueSource(s.rotationSource),
-		WithLegacyStore(legacy))
+		WithLegacyStore(legacy), withBackend(s.backend), WithKeyWrapper(s.keyWrapper), WithTenant(tenantID))
 	if err != nil {
 		return nil, err
 	}
 	out.now = s.now
 	out.rotationAttemptTimeout = s.rotationAttemptTimeout
+	out.sealGate = s.sealGate
 	if _, done := s.migratedBarriers.Load(legacy); done {
 		out.migrated = true
 		return out, nil
@@ -305,6 +364,8 @@ func (s *CredentialService) emitAuditOutcome(ctx context.Context, action, name, 
 		attrs = map[string]any{}
 	}
 	attrs["strategy"] = s.strategy
+	attrs["backend"] = s.backend.Descriptor().Name
+	attrs["custody"] = string(s.custody())
 	var actor, tenantID string
 	if id := auth.IdentityFromContext(ctx); id != nil {
 		actor = id.Subject
@@ -607,6 +668,9 @@ func (s *CredentialService) removeWaiter(name string, ch chan waiterDelivery) {
 // told "not found" for a store it could not read would treat a live
 // credential as absent.
 func (s *CredentialService) retrieveBarrier(ctx context.Context, name string) (*secure.Buffer, error) {
+	if err := s.refuseCurrentRead(ctx, name); err != nil {
+		return nil, err
+	}
 	data, err := s.store.Get(ctx, credentialPrefix+name)
 	if err != nil {
 		return nil, readFailure("retrieve", err, ErrCredentialNotFound)

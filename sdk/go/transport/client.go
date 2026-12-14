@@ -1249,6 +1249,34 @@ type CredentialClient interface {
 	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
 }
 
+// CredentialLifecycleClient carries the credential lifecycle verbs: soft
+// delete, undelete, version destroy, metadata and describe.
+//
+// It is a separate interface from CredentialClient so that a transport built
+// before these verbs existed still satisfies CredentialClient. A caller reaches
+// it through Client.CredentialLifecycle, which returns a
+// *CapabilityUnsupportedError rather than panicking when the transport does
+// not carry it.
+type CredentialLifecycleClient interface {
+	// CredentialSoftDelete marks a credential deleted and keeps every
+	// version. Reads of it are refused until it is undeleted or stored.
+	CredentialSoftDelete(ctx context.Context, req *CredentialSoftDeleteRequest) error
+
+	// CredentialUndelete makes a soft-deleted credential live again.
+	CredentialUndelete(ctx context.Context, req *CredentialUndeleteRequest) error
+
+	// CredentialDestroyVersions wipes the data of the named versions, or of
+	// every retained version when none is named, keeping their numbers.
+	CredentialDestroyVersions(ctx context.Context, req *CredentialDestroyVersionsRequest) error
+
+	// CredentialSetMetadata replaces a credential's metadata.
+	CredentialSetMetadata(ctx context.Context, req *CredentialSetMetadataRequest) error
+
+	// CredentialDescribe returns a credential's version, delete and destroy
+	// state and metadata. No value is returned.
+	CredentialDescribe(ctx context.Context, req *CredentialDescribeRequest) (*CredentialDescribeResponse, error)
+}
+
 // ---------------------------------------------------------------------------
 // Seal store operations
 // ---------------------------------------------------------------------------
@@ -1429,6 +1457,7 @@ type Client interface {
 	CeremonyClient
 	CollectionClient
 	CredentialClient
+	CredentialLifecycleClient
 	BackupClient
 	RebalanceClient
 	SealStoreClient

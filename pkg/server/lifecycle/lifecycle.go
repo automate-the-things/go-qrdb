@@ -2099,6 +2099,12 @@ func (s sealGatedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvsto
 	return s.Store.PutAllIfAllUnchanged(ctx, guards, writes)
 }
 
+// IsSealed reports the system barrier's seal state, so a credential
+// backend that opens its own store keeps this gate.
+func (s sealGatedStore) IsSealed() bool {
+	return s.barrier.IsSealed()
+}
+
 // HasGuardedBatch reports what the credential store under the seal gate
 // reports (kvstore.GuardedBatchReporter).
 func (s sealGatedStore) HasGuardedBatch() bool {
@@ -2132,6 +2138,8 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 		// and writes nothing to the data plane, so it binds no store and
 		// starts on any backend.
 		if infra.CredentialCoreSvc.Strategy() == credentials.StrategyBarrier {
+			// The sealed value format is written once every member reads it.
+			infra.CredentialCoreSvc.SetSealedFormatGate(CredentialSealedFormatRequired(infra.Host))
 			var credStore credentials.Store = kvSealBackend{KVStore: newKVStoreAdapter(n.KV, n.Index), tx: n.Transaction}
 			onDataPlane := credentialStoreOnDataPlane(infra)
 			if !onDataPlane && credentialStoreKeptOnUnprovenDataPlane(infra) {

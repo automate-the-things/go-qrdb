@@ -34,7 +34,7 @@ func newLegacyBarrier(t *testing.T) *seal.StorageBarrier {
 func TestForTenant_SharesAuditLogger(t *testing.T) {
 	parent, al := newAuditManualService(t)
 
-	derived, err := parent.ForTenant(context.Background(), newHomeStore(t), newLegacyBarrier(t))
+	derived, err := parent.ForTenant(context.Background(), "tenant-a", newHomeStore(t), newLegacyBarrier(t))
 	require.NoError(t, err)
 	require.NotSame(t, parent, derived)
 	assert.Equal(t, StrategyBarrier, derived.Strategy())
@@ -49,7 +49,7 @@ func TestForTenant_SharesAuditLogger(t *testing.T) {
 func TestForTenant_IsolatedFromParent(t *testing.T) {
 	parent := newBarrierService(t)
 
-	derived, err := parent.ForTenant(context.Background(), newHomeStore(t), newLegacyBarrier(t))
+	derived, err := parent.ForTenant(context.Background(), "tenant-a", newHomeStore(t), newLegacyBarrier(t))
 	require.NoError(t, err)
 	ctx := auditCtx()
 	require.NoError(t, derived.StoreCredential(ctx, "tenant-only", []byte("secret")))
@@ -73,9 +73,9 @@ func TestForTenant_HomeStoreSharedAcrossNodes(t *testing.T) {
 	home := newHomeStore(t)
 	ctx := auditCtx()
 
-	nodeA, err := newBarrierService(t).ForTenant(context.Background(), home, newLegacyBarrier(t))
+	nodeA, err := newBarrierService(t).ForTenant(context.Background(), "tenant-a", home, newLegacyBarrier(t))
 	require.NoError(t, err)
-	nodeB, err := newBarrierService(t).ForTenant(context.Background(), home, newLegacyBarrier(t))
+	nodeB, err := newBarrierService(t).ForTenant(context.Background(), "tenant-a", home, newLegacyBarrier(t))
 	require.NoError(t, err)
 
 	require.NoError(t, nodeA.StoreCredential(ctx, "shared", []byte("v1")))
@@ -96,14 +96,14 @@ func TestForTenant_HomeStoreSharedAcrossNodes(t *testing.T) {
 
 func TestForTenant_NilHome(t *testing.T) {
 	parent := newBarrierService(t)
-	derived, err := parent.ForTenant(context.Background(), nil, newLegacyBarrier(t))
+	derived, err := parent.ForTenant(context.Background(), "tenant-a", nil, newLegacyBarrier(t))
 	assert.ErrorIs(t, err, ErrNilStore)
 	assert.Nil(t, derived)
 }
 
 func TestForTenant_NilBarrier(t *testing.T) {
 	parent := newBarrierService(t)
-	derived, err := parent.ForTenant(context.Background(), newHomeStore(t), nil)
+	derived, err := parent.ForTenant(context.Background(), "tenant-a", newHomeStore(t), nil)
 	assert.ErrorIs(t, err, ErrNilBarrier)
 	assert.Nil(t, derived)
 }
@@ -218,13 +218,13 @@ func TestForTenant_MigratesLegacyOnceIntoHome(t *testing.T) {
 	writeLegacy(t, legacy, "tenant-db", "v2", "v1", nil)
 	parent := newBarrierService(t)
 
-	first, err := parent.ForTenant(context.Background(), home, legacy)
+	first, err := parent.ForTenant(context.Background(), "tenant-a", home, legacy)
 	require.NoError(t, err)
 	require.Positive(t, home.writes.Load(), "the first call must migrate into the home store")
 	requireTenantValue(t, first, "tenant-db", "v2")
 
 	before := home.writes.Load()
-	second, err := parent.ForTenant(context.Background(), home, legacy)
+	second, err := parent.ForTenant(context.Background(), "tenant-a", home, legacy)
 	require.NoError(t, err)
 	assert.Equal(t, before, home.writes.Load(), "a second ForTenant for the same barrier must migrate nothing")
 	requireTenantValue(t, second, "tenant-db", "v2")
@@ -239,11 +239,11 @@ func TestForTenant_FailedMigrationRefusedThenRetrySucceeds(t *testing.T) {
 	writeLegacy(t, legacy, "tenant-db", "v2", "v1", nil)
 	parent := newBarrierService(t)
 
-	svc, err := parent.ForTenant(context.Background(), home, legacy)
+	svc, err := parent.ForTenant(context.Background(), "tenant-a", home, legacy)
 	require.ErrorIs(t, err, errInjected, "a failed tenant migration must refuse the derived service")
 	assert.Nil(t, svc)
 
-	svc, err = parent.ForTenant(context.Background(), home, legacy)
+	svc, err = parent.ForTenant(context.Background(), "tenant-a", home, legacy)
 	require.NoError(t, err, "the retry must migrate the barrier")
 	requireTenantValue(t, svc, "tenant-db", "v2")
 }
