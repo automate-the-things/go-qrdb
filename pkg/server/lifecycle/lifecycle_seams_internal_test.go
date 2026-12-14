@@ -8,6 +8,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clock"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
@@ -71,7 +72,7 @@ func TestNode_SOPINsWithoutOnboarding(t *testing.T) {
 // compares it by identity.
 type stubSOPINs struct{ id int }
 
-func (*stubSOPINs) SetSOPIN(context.Context, string, []byte) error { return nil }
+func (*stubSOPINs) SetSOPIN(context.Context, string, *secure.Secret) error { return nil }
 
 // With tenant onboarding, the SO PIN seam attached is the one returned.
 func TestNode_SOPINsWithOnboarding(t *testing.T) {
