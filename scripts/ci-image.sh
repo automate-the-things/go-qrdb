@@ -89,7 +89,8 @@ hold() {
 
 save() {
 	[ $# -eq 2 ] || die "usage: save <image> <dir>"
-	local image=$1 dir=$2 id rtag got
+	local image=$1 dir=$2 id rtag got handoff=${CI_IMAGE_HANDOFF:-artifact}
+	case $handoff in artifact | registry) ;; *) die "CI_IMAGE_HANDOFF must be artifact or registry, not '$handoff'" ;; esac
 	producer_lock
 	check_image "$image"
 	rtag=$(run_tag "$image")
@@ -98,11 +99,28 @@ save() {
 	docker image inspect "$rtag" >/dev/null 2>&1 || die "$rtag does not exist: pin $image right after its build"
 	id=$(image_id "$rtag")
 	mkdir -p "$dir"
+	local start=$SECONDS
+	if [ "$handoff" = registry ]; then
+		# #2375: a merge group's handoff. The artifact upload of the 8 GiB tar
+		# stalled and evicted the group (`Upload progress stalled.`), so the
+		# image goes to GHCR under this run's own `mq` tag, by the ID the pin
+		# recorded, and the artifact carries only its digest reference
+		# (image.ref): load pulls that digest and checks the ID. One push
+		# attempt, no retry wrapper: a refused push fails the job plainly.
+		local ref name=${image%%:*}
+		ref=$(CI_IMAGE_PUSH_CLASS=mq CI_REGISTRY_ATTEMPTS=1 push "$image" "go-$name" "$id") ||
+			die "the push of $image ($id) for this run's consumers failed"
+		printf '%s\n' "$ref" >"$dir/image.ref"
+		printf '%s\n' "$id" >"$dir/image.id"
+		echo "==> pushed $image ($id) as $ref in $((SECONDS - start))s; the artifact carries the digest reference alone" >&2
+		printf '%s\n' "$id"
+		return
+	fi
 	docker save -o "$dir/image.tar" "$rtag" || die "cannot save $rtag"
 	got=$(image_id "$rtag")
 	[ "$got" = "$id" ] || die "$rtag names $got after the save, not $id, the image $image was pinned to: the archive is refused"
 	printf '%s\n' "$id" >"$dir/image.id"
-	echo "==> saved $image ($id) as $rtag, $(du -h "$dir/image.tar" | cut -f1)" >&2
+	echo "==> saved $image ($id) as $rtag, $(du -h "$dir/image.tar" | cut -f1) in $((SECONDS - start))s" >&2
 	printf '%s\n' "$id"
 }
 
@@ -122,6 +140,25 @@ load() {
 	producer_lock
 	check_image "$image"
 	[[ $want =~ $id_re ]] || die "'$want' is not an image ID"
+	if [ -s "$dir/image.ref" ]; then
+		# #2375: a registry handoff (save's CI_IMAGE_HANDOFF=registry): pull
+		# the digest the producer pushed and accept it only as the ID it
+		# recorded. The token, when set, is read-only (packages: read).
+		local ref start=$SECONDS
+		ref=$(<"$dir/image.ref")
+		check_ref "$ref"
+		[ -z "${CI_REGISTRY_TOKEN:-}" ] || login "$(registry_owner)"
+		docker pull -q "$ref" >/dev/null || die "cannot pull $ref, the image the producer pushed for this run"
+		got=$(image_id "$ref") || die "$ref is not on this daemon after its pull"
+		[ "$got" = "$want" ] || die "$ref names $got, not $want, the image docker-build built"
+		docker tag "$want" "$image" || die "cannot tag $want as $image"
+		docker rmi "$ref" >/dev/null 2>&1 || true
+		rm -f "$dir/image.ref"
+		echo "==> $image is $want, the image docker-build built, pulled by digest in $((SECONDS - start))s" >&2
+		record_id "$image" "$want"
+		echo "$want"
+		return
+	fi
 	[ -s "$dir/image.tar" ] || die "$dir/image.tar is missing or empty: the docker-build artifact did not download"
 	out=$(docker load -i "$dir/image.tar") || die "cannot load $dir/image.tar"
 	printf '%s\n' "$out" >&2
@@ -203,7 +240,13 @@ push() {
 	[[ $name =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "image name '$name' is not a registry repository name"
 	owner=$(registry_owner)
 	local repo=$registry/$owner/$name
-	local target=$repo:${image##*:}-main-$(run_suffix)
+	# #2375: CI_IMAGE_PUSH_CLASS names the event class in the tag: `main`
+	# (the publish job's, the default) or `mq` (a merge group's run-scoped
+	# handoff, see save). No lookup reads an `mq` tag: ci-image-cache.sh reads
+	# `<hash>-main` alone, so a group's push never serves another run.
+	local class=${CI_IMAGE_PUSH_CLASS:-main}
+	case $class in main | mq) ;; *) die "CI_IMAGE_PUSH_CLASS must be main or mq, not '$class'" ;; esac
+	local target=$repo:${image##*:}-$class-$(run_suffix)
 	local attempts=${CI_REGISTRY_ATTEMPTS:-3} backoff=${CI_REGISTRY_BACKOFF:-10} n=1
 	[[ $attempts =~ ^[1-9][0-9]{0,2}$ ]] || die "CI_REGISTRY_ATTEMPTS must be a positive integer (at most 999), the number of push attempts"
 	[[ $backoff =~ ^(0|[1-9][0-9]{0,3})$ ]] || die "CI_REGISTRY_BACKOFF must be a non-negative integer of seconds (at most 9999)"
