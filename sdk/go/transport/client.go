@@ -1239,6 +1239,25 @@ type CredentialClient interface {
 	// period has elapsed. Returns the count reaped.
 	CredentialGCExpired(ctx context.Context, req *CredentialGCRequest) (*CredentialGCResponse, error)
 
+	// CredentialStore persists a credential value under the given name.
+	CredentialStore(ctx context.Context, name string, value []byte) error
+
+	// CredentialRetrieveBuffer returns the credential value for the given
+	// name in protected memory. For the manual strategy this blocks until
+	// the credential is submitted or the context is cancelled. The caller
+	// owns the returned buffer and MUST Destroy it on every path.
+	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
+}
+
+// CredentialLifecycleClient carries the credential lifecycle verbs: soft
+// delete, undelete, version destroy, metadata and describe.
+//
+// It is a separate interface from CredentialClient so that a transport built
+// before these verbs existed still satisfies CredentialClient. A caller reaches
+// it through Client.CredentialLifecycle, which returns a
+// *CapabilityUnsupportedError rather than panicking when the transport does
+// not carry it.
+type CredentialLifecycleClient interface {
 	// CredentialSoftDelete marks a credential deleted and keeps every
 	// version. Reads of it are refused until it is undeleted or stored.
 	CredentialSoftDelete(ctx context.Context, req *CredentialSoftDeleteRequest) error
@@ -1256,15 +1275,6 @@ type CredentialClient interface {
 	// CredentialDescribe returns a credential's version, delete and destroy
 	// state and metadata. No value is returned.
 	CredentialDescribe(ctx context.Context, req *CredentialDescribeRequest) (*CredentialDescribeResponse, error)
-
-	// CredentialStore persists a credential value under the given name.
-	CredentialStore(ctx context.Context, name string, value []byte) error
-
-	// CredentialRetrieveBuffer returns the credential value for the given
-	// name in protected memory. For the manual strategy this blocks until
-	// the credential is submitted or the context is cancelled. The caller
-	// owns the returned buffer and MUST Destroy it on every path.
-	CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -1447,6 +1457,7 @@ type Client interface {
 	CeremonyClient
 	CollectionClient
 	CredentialClient
+	CredentialLifecycleClient
 	BackupClient
 	RebalanceClient
 	SealStoreClient
