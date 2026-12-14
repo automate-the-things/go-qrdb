@@ -113,8 +113,14 @@ func TestExistenceChecks_WipeTheValueTheyRead(t *testing.T) {
 }
 
 // TestRotateBarrier_WipesTheGuardCopy: the rotation batch is guarded on
-// the previous value it read; that copy is wiped once the batch is
-// over, whether it committed, kept the value as a version, or failed.
+// the previous value it read; that plaintext copy, and the copy a grace
+// rotation keeps as a version, are wiped once the batch is over, whether it
+// committed, kept the value as a version, or failed.
+//
+// The capture has to see what the rotation handles, which is plaintext, so
+// it sits above the store that seals at rest: the service's own sealing
+// layer is held to the plaintext format (SetSealedFormatGate), and the
+// sealedStore under the capture seals what reaches the memory backend.
 func TestRotateBarrier_WipesTheGuardCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -124,25 +130,37 @@ func TestRotateBarrier_WipesTheGuardCopy(t *testing.T) {
 		{name: "committed"},
 		{name: "committed with grace", grace: time.Hour},
 		{name: "batch failed", fail: true},
+		{name: "batch failed with grace", grace: time.Hour, fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			store := &captureStore{Store: seal.NewMemoryBackend()}
+			mem := seal.NewMemoryBackend()
+			store := &captureStore{Store: &sealedStore{inner: mem}}
 			svc := newMigratingService(t, seal.NewMemoryBackend())
+			svc.SetSealedFormatGate(func() bool { return false })
 			require.NoError(t, svc.BindStore(ctx, store))
 			require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+			raw, err := mem.Get(ctx, credentialPrefix+"db")
+			require.NoError(t, err)
+			require.True(t, isSealed(raw), "the value is sealed at rest under the capture")
 			store.reset()
 			store.mu.Lock()
 			store.failWrites = tc.fail
 			store.mu.Unlock()
 
-			_, err := svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("v2"), GracePeriod: tc.grace})
+			_, err = svc.RotateCredential(ctx, "db", RotateOptions{NewValue: []byte("v2"), GracePeriod: tc.grace})
 			if tc.fail {
 				require.ErrorIs(t, err, quicraft.ErrShardNotReady)
 			} else {
 				require.NoError(t, err)
 			}
+			for _, buf := range store.gets[credentialPrefix+"db"] {
+				require.Len(t, buf, len("v1"), "the capture sees the plaintext the rotation read, not ciphertext")
+			}
 			requireWiped(t, store.gets, credentialPrefix+"db")
+			if tc.grace > 0 {
+				requireWiped(t, store.writes, versionKey("db", 1))
+			}
 		})
 	}
 }
