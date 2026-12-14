@@ -99,7 +99,10 @@ func WithRebalanceJoinAttestation(gate *cluster.JoinAttestationGate) RebalanceSe
 // shardID, bound to the leader and Raft term this node sees for shardID: a
 // leader change or a new term before the join is admitted refuses it
 // (cluster.JoinAttestationLeadershipChanged), and the joiner asks for a
-// fresh nonce. Without a gate it is refused as unavailable.
+// fresh nonce. A request that read a leadership older than one a later
+// request has already issued under is refused with
+// cluster.ErrJoinNonceSuperseded. Without a gate it is refused as
+// unavailable.
 func (s *AdminService) IssueJoinNonce(shardID, replicaID uint64) ([]byte, error) {
 	if s.joinAttestation == nil {
 		return nil, &cluster.JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: cluster.JoinAttestationUnavailable}

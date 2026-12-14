@@ -516,6 +516,34 @@ func TestJoinAttestation_PriorTermNonceDoesNotBlockIssue(t *testing.T) {
 	}
 }
 
+// A nonce request that read leadership in term N but reaches the gate after
+// the same leader, re-elected in term N+1, has issued nonces is superseded:
+// it is refused with ErrJoinNonceSuperseded, and the term N+1 nonces stay
+// redeemable (#2327).
+func TestJoinAttestation_StaleTermIssueKeepsNewerNonces(t *testing.T) {
+	f := newJoinGateFixture(t)
+	term3 := JoinLeadership{LeaderReplicaID: 1, Term: 3}
+	term4 := JoinLeadership{LeaderReplicaID: 1, Term: 4}
+	nonce, err := f.gate.IssueNonceFor(7, 4, term4)
+	if err != nil {
+		t.Fatalf("IssueNonceFor(term 4): %v", err)
+	}
+	if _, err := f.gate.IssueNonceFor(7, 5, term3); !errors.Is(err, ErrJoinNonceSuperseded) {
+		t.Fatalf("IssueNonceFor(term 3) after term 4 = %v; want ErrJoinNonceSuperseded", err)
+	}
+	// Another group's leadership is its own.
+	if _, err := f.gate.IssueNonceFor(8, 5, term3); err != nil {
+		t.Fatalf("IssueNonceFor(group 8, term 3): %v", err)
+	}
+	att := &JoinAttestation{
+		ReplicaID: 4, Identity: joinIdentity(4), RaftAddr: joinAddr(4),
+		Nonce: nonce, IssuedAt: f.now, Evidence: []byte("quote"),
+	}
+	if _, err := f.gate.AdmitFor(context.Background(), 7, 4, joinAddr(4), joinIdentity(4), term4, att); err != nil {
+		t.Fatalf("AdmitFor(term 4 nonce) after a stale term 3 request = %v; want admitted", err)
+	}
+}
+
 // TestJoinAttestation_AdmissionCarriesDeadline proves the admission's deadline
 // is the earlier of the nonce's expiry and the evidence's age bound, and that
 // Expired turns true exactly at it.

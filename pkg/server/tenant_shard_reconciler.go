@@ -714,12 +714,12 @@ func (r *TenantShardReconciler) ensureStarted(ctx context.Context, p *placement.
 }
 
 // ReplicaRecordReader reports whether this host's Raft log holds the durable
-// record of replicaID of shardID: a replica that started here before. A
-// ShardLifecycle that implements it lets the join-attestation gate tell a
-// restart of an established founding member from a first bootstrap
+// record of replicaID of shardID, the shard of (tenantID, db): a replica that
+// started here before. A ShardLifecycle that implements it lets the
+// join-attestation gate tell a restart of an established founding member from a first bootstrap
 // (refusesFoundingAttach).
 type ReplicaRecordReader interface {
-	HasReplicaRecord(shardID, replicaID uint64) bool
+	HasReplicaRecord(tenantID, db string, shardID, replicaID uint64) bool
 }
 
 // refusesFoundingAttach reports whether the join-attestation gate refuses
@@ -749,7 +749,7 @@ func (r *TenantShardReconciler) refusesFoundingAttach(ctx context.Context, p *pl
 	if voters < 2 {
 		return false
 	}
-	if records, ok := r.factory.(ReplicaRecordReader); ok && records.HasReplicaRecord(p.ShardID, local.ReplicaID) {
+	if records, ok := r.factory.(ReplicaRecordReader); ok && records.HasReplicaRecord(p.TenantID, p.Database, p.ShardID, local.ReplicaID) {
 		return false
 	}
 	for _, s := range r.factory.ListStarted() {

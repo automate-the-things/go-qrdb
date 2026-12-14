@@ -69,6 +69,10 @@ var (
 	// still hold an unexpired one: the earlier nonce stays the one to
 	// redeem, so a second request cannot invalidate a join in flight.
 	ErrJoinNonceOutstanding = errors.New("cluster: join nonce: an unexpired nonce is outstanding for this replica")
+	// ErrJoinNonceSuperseded refuses a nonce request that observed a leadership
+	// older than one this host has since issued nonces under for the group:
+	// the stale request neither issues nor invalidates the newer nonces.
+	ErrJoinNonceSuperseded = errors.New("cluster: join nonce: the request observed a superseded leadership term")
 	// ErrJoinNonceLimit refuses a nonce while the group, or the leader as a
 	// whole, holds as many outstanding nonces as it allows.
 	ErrJoinNonceLimit = errors.New("cluster: join nonce: too many nonces outstanding")
@@ -218,6 +222,10 @@ type JoinAttestationGate struct {
 
 	mu     sync.Mutex
 	nonces map[joinNonceKey]joinNonce
+	// latest is the newest leadership each group has issued a nonce under. A
+	// call that observed an older term is superseded: it neither issues nor
+	// invalidates the newer leadership's nonces.
+	latest map[uint64]JoinLeadership
 }
 
 // NewJoinAttestationGate returns a gate for cfg, filling its defaults. It
@@ -245,7 +253,7 @@ func NewJoinAttestationGate(cfg JoinAttestationConfig) (*JoinAttestationGate, er
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}}, nil
+	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}, latest: map[uint64]JoinLeadership{}}, nil
 }
 
 // IssueNonce mints the one nonce replicaID may redeem to join shardID. While
@@ -258,7 +266,9 @@ func (g *JoinAttestationGate) IssueNonce(shardID, replicaID uint64) ([]byte, err
 }
 
 // IssueNonceFor mints a nonce as IssueNonce does, bound to lead: AdmitFor
-// redeems it only under the same leader and Raft term.
+// redeems it only under the same leader and Raft term. A call whose lead is
+// of an older term than one the group has already issued under is refused
+// with ErrJoinNonceSuperseded and leaves the newer nonces in place.
 func (g *JoinAttestationGate) IssueNonceFor(shardID, replicaID uint64, lead JoinLeadership) ([]byte, error) {
 	b := make([]byte, joinNonceBytes)
 	if _, err := rand.Read(b); err != nil {
@@ -268,6 +278,15 @@ func (g *JoinAttestationGate) IssueNonceFor(shardID, replicaID uint64, lead Join
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
+	// IssueJoinNonce reads leadership before it calls here, so calls can
+	// arrive out of term order: a call that observed an older term than one
+	// already seen for this group is stale and must not delete the newer
+	// leadership's nonces.
+	if prev, ok := g.latest[shardID]; ok && lead.Term < prev.Term {
+		return nil, fmt.Errorf("%w: group %d replica %d: term %d is older than term %d",
+			ErrJoinNonceSuperseded, shardID, replicaID, lead.Term, prev.Term)
+	}
+	g.latest[shardID] = lead
 	// A nonce issued under another leadership of this group can no longer be
 	// redeemed (AdmitFor refuses it), so it neither blocks a replacement nor
 	// counts toward the group's quota.

@@ -47,6 +47,10 @@ import (
 // restart) for the dedicated per-database Raft shards it manages.
 var _ service.ShardRestarter = (*RaftBackendFactory)(nil)
 
+// RaftBackendFactory reads its replicas' durable records, so the
+// join-attestation gate lets an established replica re-attach (#2327).
+var _ ReplicaRecordReader = (*RaftBackendFactory)(nil)
+
 // placementResolveTimeout bounds a placement-table lookup performed while
 // resolving a dedicated-raft database's shard, so a stalled read pipeline does
 // not block shard resolution indefinitely.
@@ -1587,6 +1591,62 @@ func (f *RaftBackendFactory) IsShardJoining(shardID uint64) bool {
 		return false
 	}
 	return f.adapter.IsShardJoining(shardID)
+}
+
+// HasReplicaRecord reports whether this host holds the bootstrap record of
+// replicaID of shardID, the shard of (tenantID, db): the replica started here
+// before, as a founding member or as an observer since caught up and
+// promoted. It satisfies ReplicaRecordReader, so with the join-attestation
+// gate set the TenantShardReconciler re-attaches an established replica after
+// a process restart, when ListStarted is still empty, and re-attaches a
+// promoted observer as a voter.
+//
+// A shard on the shared WAL is answered by the host's LogDB. A shard on a
+// dedicated per-tenant WAL keeps its record in that WAL, which the multiplex
+// serves only once the shard's start registers it, so an unregistered one is
+// opened under the tenant's barrier and read; a sealed tenant, an absent WAL
+// or one that cannot be read answers false (no record proven). Returns false
+// when no host is wired.
+func (f *RaftBackendFactory) HasReplicaRecord(tenantID, db string, shardID, replicaID uint64) bool {
+	if f.host == nil {
+		return false
+	}
+	if f.host.HasNodeInfo(shardID, replicaID) {
+		return true
+	}
+	if f.walMux == nil || f.dbInfo == nil || f.barrierReg == nil || !f.dbInfo.dedicatedWAL(tenantID, db) {
+		return false
+	}
+	resolved, dataDir, ok := f.dbInfo.databaseInfo(tenantID, db, false)
+	if !ok || resolved != shardID {
+		return false
+	}
+	tb, err := f.barrierReg.GetTenant(tenantID)
+	if err != nil || tb.IsSealed() {
+		return false
+	}
+	absDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return false
+	}
+	walDir := filepath.Join(absDir, dedicatedWALSubdir)
+	if _, err := os.Stat(walDir); err != nil {
+		return false
+	}
+	// f.mu orders the probe against a start, which opens and registers the
+	// WAL with f.mu held: a WAL registered since is read through the host.
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.walMux.IsDedicated(shardID) {
+		return f.host.HasNodeInfo(shardID, replicaID)
+	}
+	ded, err := waldb.Open(walDir, waldb.WithBarrier(tb.Barrier().EpochBarrier()))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = ded.Close() }()
+	_, found, err := ded.GetBootstrap(shardID, replicaID)
+	return err == nil && found
 }
 
 // CloseAll stops every live dedicated shard. Errors are joined so a single
