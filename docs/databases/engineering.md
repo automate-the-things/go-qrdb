@@ -1638,7 +1638,7 @@ Breaking rows land in one MINOR release, recorded in the CHANGELOG.
   `registerDatabaseOfficer`) and initializes (`initializeDatabaseShamir`). It
   withholds Shamir only on the server's refusal at create
   (`ShamirCustodyNotConfiguredError` where no holder custody is wired); see
-  [../desktop-gui/engineering.md](../desktop-gui/engineering.md). The admin
+  [qrdb-console](https://github.com/automate-the-things/qrdb-console). The admin
   database view shows `DatabaseHoldersPanel` (holders, `HolderRekeyPanel`)
   for a Shamir database, and for one whose custody is not yet initialized the
   enrolment of its remaining holders and **Initialize**.
