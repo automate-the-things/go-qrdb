@@ -158,24 +158,15 @@ const (
 	// codeTierImageJob ran (it waited 13 minutes for an
 	// image it never loaded).
 	// ci-template v1.86.0: it also skips a pull request under the merge queue
-	// that touches neither the web nor the sdkts component (preflight's
-	// components, ",all," on every other run).
+	// that does not touch the sdkts component (preflight's components,
+	// ",all," on every other run). The web component (the console front end)
+	// moved to the qrdb-console repository (#2351).
 	webTierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict == 'run' && " +
-		"(contains(needs.preflight.outputs.components, ',web,') || contains(needs.preflight.outputs.components, ',sdkts,') || " +
+		"(contains(needs.preflight.outputs.components, ',sdkts,') || " +
 		"contains(needs.preflight.outputs.components, ',all,'))"
 
 	// webOnlyGateEnv is ci-gate's WEB_ONLY: the preflight job's web_only.
 	webOnlyGateEnv = "${{ needs.preflight.outputs.web_only }}"
-
-	// webUITierIf (#2054, the Codex review of #2322) is test-webui-e2e's
-	// `if:`: preflight's webui_e2e selects it (a changed file matches
-	// WEBUI_E2E_PATTERN, or ci:full), not the components a web-tier job
-	// reads, so a pkg/api/rest-only or a ci:full Go-only pull request runs
-	// it; every run but a held one, a docs-only pull request and a pull
-	// request webui_e2e does not select runs it, a pr-proven merge_group
-	// run and a proven push to main included.
-	webUITierIf = "needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.verdict != 'held' && " +
-		"needs.preflight.outputs.webui_e2e != 'false'"
 
 	// codeTierImageJob is the job that builds the images and whose output
 	// every code-tier `if:` tests, so every code-tier job needs it.
@@ -201,13 +192,9 @@ const (
 	// job needs it, or its `if:` reads nothing.
 	changesJob = "preflight"
 
-	tierPR   = "pr"
-	tierCode = "code"
-	tierWeb  = "web"
-	// tierWebUI (#2054) is test-webui-e2e's: ci-gate excuses its skip on a
-	// docs-only pull request and a pull request preflight's webui_e2e does
-	// not select, never as proven or pr-proven.
-	tierWebUI        = "webui"
+	tierPR           = "pr"
+	tierCode         = "code"
+	tierWeb          = "web"
 	tierFull         = "full"
 	tierNightly      = "nightly"
 	tierClusterproof = "clusterproof"
@@ -354,8 +341,7 @@ var scheduleAllowed = map[string]bool{
 // does a pull request preflight selects, whose skip the gate must not excuse.
 var (
 	prTierJobs           = []string{changesJob, "lint", "lint-gates", "code-review-tests"}
-	webTierJobs          = []string{"test-typescript", "test-e2e-desktop"}
-	webUITierJobs        = []string{"test-webui-e2e"}
+	webTierJobs          = []string{"test-typescript"}
 	codeTierJobs         = []string{"image", "coverage", "coverage-merge", "test-clusterproof", "coverage-fts", "test-tags", featureClusterJob, templateHarnessJob}
 	fullTierJobs         = []string{"integration-standalone", featureJob, fipsJob}
 	nightlyTierJobs      = []string{"soak"}
@@ -847,21 +833,6 @@ func ciTierProblems(wf ciWorkflow) []string {
 				problems = append(problems, "job "+name+" is a PR-tier or full-tier job tagged web: it would "+
 					"stop gating docs-only pull requests or main")
 			}
-		case tierWebUI:
-			if tierCondition(job.If) != webUITierIf {
-				problems = append(problems, "job "+name+" is tagged webui in "+ciGateJob+
-					" but its `if:` is "+strconv.Quote(tierCondition(job.If))+", not the webui condition "+strconv.Quote(webUITierIf))
-			}
-			if !slices.Contains(needsList(job.Needs), changesJob) {
-				problems = append(problems, "webui-tier job "+name+" does not need "+changesJob+
-					": its `if:` would read no webui_e2e output")
-			}
-			for _, img := range []string{codeTierImageJob, codeTierToolchainJob} {
-				if slices.Contains(needsList(job.Needs), img) {
-					problems = append(problems, "webui-tier job "+name+" needs "+img+
-						": it reads no image, so it would wait for the image build for nothing (ci-template v1.85.0)")
-				}
-			}
 		case tierNightly:
 			if tierCondition(job.If) != withoutDraftSkip(nightlyIf) {
 				problems = append(problems, "job "+name+" is tagged nightly in "+ciGateJob+
@@ -910,7 +881,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			}
 		default:
 			problems = append(problems, "job "+name+"'s check line in "+ciGateJob+" has tier "+
-				strconv.Quote(c.tier)+"; want pr, code, web, webui, full, pull, nightly, clusterproof or publish")
+				strconv.Quote(c.tier)+"; want pr, code, web, full, pull, nightly, clusterproof or publish")
 		}
 	}
 
@@ -928,10 +899,9 @@ func ciTierProblems(wf ciWorkflow) []string {
 	// web-tier job no code, full or nightly one and a code-tier job no full
 	// or nightly one.
 	narrower := map[string][]string{
-		tierPR:    {tierWeb, tierWebUI, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierWeb:   {tierWebUI, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierWebUI: {tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
-		tierCode:  {tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierPR:   {tierWeb, tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierWeb:  {tierCode, tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
+		tierCode: {tierFull, tierPull, tierNightly, tierClusterproof, tierPublish},
 	}
 	for _, name := range names {
 		for _, dep := range needsList(wf.Jobs[name].Needs) {
@@ -949,7 +919,7 @@ func ciTierProblems(wf ciWorkflow) []string {
 			continue
 		}
 		for _, dep := range needsList(wf.Jobs[name].Needs) {
-			if tierOf[dep] == tierWeb || tierOf[dep] == tierWebUI {
+			if tierOf[dep] == tierWeb {
 				problems = append(problems, "integration job "+name+" needs web-tier job "+dep+
 					": the per-feature integration jobs wait on nothing but the image (#1860)")
 			}
@@ -984,7 +954,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	for _, c := range checks {
 		tiers[c.tier]++
 	}
-	if tiers[tierPR] < len(prTierJobs) || tiers[tierCode] < len(codeTierJobs) || tiers[tierWeb] < len(webTierJobs) || tiers[tierWebUI] < len(webUITierJobs) ||
+	if tiers[tierPR] < len(prTierJobs) || tiers[tierCode] < len(codeTierJobs) || tiers[tierWeb] < len(webTierJobs) ||
 		tiers[tierFull] < len(fullTierJobs) || tiers[tierNightly] < len(nightlyTierJobs) ||
 		tiers[tierClusterproof] < len(clusterproofTierJobs) {
 		t.Fatalf("%s tags %d jobs pr, %d code, %d web, %d full, %d nightly and %d clusterproof; want at least %d, %d, %d, %d, %d and %d: either "+
@@ -992,7 +962,7 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			tiers[tierCode], tiers[tierWeb], tiers[tierFull], tiers[tierNightly], tiers[tierClusterproof], len(prTierJobs), len(codeTierJobs),
 			len(webTierJobs), len(fullTierJobs), len(nightlyTierJobs), len(clusterproofTierJobs))
 	}
-	for tier, names := range map[string][]string{tierPR: prTierJobs, tierCode: codeTierJobs, tierWeb: webTierJobs, tierWebUI: webUITierJobs, tierFull: fullTierJobs,
+	for tier, names := range map[string][]string{tierPR: prTierJobs, tierCode: codeTierJobs, tierWeb: webTierJobs, tierFull: fullTierJobs,
 		tierNightly: nightlyTierJobs, tierClusterproof: clusterproofTierJobs} {
 		for _, name := range names {
 			if _, found := wf.Jobs[name]; !found {
@@ -1340,56 +1310,6 @@ func runGate(t *testing.T, run string, env map[string]string, results map[string
 	}
 	t.Fatalf("run %s's script: %v\n%s", ciGateJob, err, out)
 	return -1
-}
-
-// TestCIGateWebUITier runs ci-gate's real script on test-webui-e2e (#2054,
-// the Codex review of #2322): its skip passes only on a docs-only pull
-// request or one preflight's webui_e2e does not select; a REST-only pull
-// request (no web or sdkts component, webui_e2e true), a proven push to main
-// and a pr-proven merge_group run each fail on its skip, and every run fails
-// on its failure.
-func TestCIGateWebUITier(t *testing.T) {
-	wf := readCIWorkflow(t)
-	run, env, ok := gateScript(wf)
-	if !ok {
-		t.Fatalf("ci.yml has no %s step defining check()", ciGateJob)
-	}
-	if c, found := gateChecks(run)["test-webui-e2e"]; !found || c.tier != tierWebUI {
-		t.Fatalf("%s has no %s check line for test-webui-e2e", ciGateJob, tierWebUI)
-	}
-	proven := []string{"PULL=false", "VERDICT=proven", "PROOF=12345", "WEBUI_SEL=true"}
-	prProven := []string{"PULL=false", "VERDICT=pr-proven", "PROOF=12345", "WEBUI_SEL=true", "PR_PROVEN_JOBS=" + env["PR_PROVEN_JOBS"]}
-	restOnly := []string{"VERDICT=run", "WEBUI_SEL=true", "TS_SEL=false"}
-	cases := []struct {
-		name     string
-		result   string
-		docsOnly string
-		extra    []string
-		wantExit bool
-	}{
-		{"REST-only pull request, skipped", "skipped", "false", restOnly, true},
-		{"REST-only pull request, failed", "failure", "false", restOnly, true},
-		{"REST-only pull request, green", "success", "false", restOnly, false},
-		{"pull request webui_e2e does not select, skipped", "skipped", "false", []string{"VERDICT=run", "WEBUI_SEL=false"}, false},
-		{"docs-only pull request, skipped", "skipped", "true", []string{"VERDICT=run", "WEBUI_SEL=false"}, false},
-		{"proven push, skipped", "skipped", "false", proven, true},
-		{"proven push, failed", "failure", "false", proven, true},
-		{"pr-proven merge_group, skipped", "skipped", "false", prProven, true},
-		{"pr-proven merge_group, failed", "failure", "false", prProven, true},
-		{"merge_group, WEBUI_SEL false is no excuse off a pull request", "skipped", "false", []string{"PULL=false", "VERDICT=run", "WEBUI_SEL=false"}, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			exit := runGate(t, run, env, map[string]string{"test-webui-e2e": tc.result, "soak": "skipped", "clusterproof-soak": "skipped", "publish": "skipped"},
-				"true", "false", tc.docsOnly, "false", append([]string{"CI_PUBLISH=false"}, tc.extra...)...)
-			if tc.wantExit && exit == 0 {
-				t.Fatalf("%s passed; want it to fail", ciGateJob)
-			}
-			if !tc.wantExit && exit != 0 {
-				t.Fatalf("%s failed (exit %d); want it to pass", ciGateJob, exit)
-			}
-		})
-	}
 }
 
 // TestCIGateScriptHonoursTheTiers runs ci-gate's real script: a skip passes
