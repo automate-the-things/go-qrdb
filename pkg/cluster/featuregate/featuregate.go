@@ -560,6 +560,12 @@ type Gate struct {
 	// does not implement has no flag and is never enabled.
 	activated map[feature.Feature]*atomic.Bool
 
+	// features is supported as it stood when the gate was built: the
+	// features this binary implements, in supported order. The gate reads
+	// this snapshot, never the package variable, from its own goroutine
+	// and its callers alike; it is not written after New.
+	features []feature.Feature
+
 	// ledgerDir holds the activation ledger; ledgerMu serialises its
 	// writes. A flag in activated is set only after its feature is in the
 	// ledger (recordLedger).
@@ -705,6 +711,7 @@ func New(cfg Config) (*Gate, error) {
 		logger:      cfg.Logger,
 		ledgerDir:   cfg.LedgerDir,
 		activated:   make(map[feature.Feature]*atomic.Bool, len(supported)),
+		features:    slices.Clone(supported),
 		fenceStop:   make(chan struct{}),
 		proposeMu:   newCtxLock(),
 	}
@@ -714,7 +721,7 @@ func New(cfg Config) (*Gate, error) {
 	if g.logger == nil {
 		g.logger = slog.Default()
 	}
-	for _, f := range supported {
+	for _, f := range g.features {
 		g.activated[f] = new(atomic.Bool)
 	}
 	empty := map[viewKey]cluster.Member{}
@@ -1289,7 +1296,7 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 			return false
 		}
 	}
-	for _, f := range supported {
+	for _, f := range g.features {
 		if !g.Activated(f) && !g.decide(shardID, f, false) {
 			continue
 		}
@@ -2001,7 +2008,7 @@ func (g *Gate) CheckActivated(ctx context.Context, kv ActivationKV) error {
 	if err != nil {
 		return err
 	}
-	if err := decidedUnsupported(ctx, kv); err != nil {
+	if err := decidedUnsupportedIn(ctx, kv, g.features); err != nil {
 		var refusal *UnsupportedFeatureError
 		if errors.As(err, &refusal) {
 			g.refusal.Store(refusal)
@@ -2247,7 +2254,7 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 	}
 	stores := g.stores.Load()
 	if stores == nil {
-		for _, f := range supported {
+		for _, f := range g.features {
 			if g.Activated(f) {
 				return &StoreError{Op: "list told activations", Err: errNoAdmissionStore}
 			}
@@ -2310,6 +2317,12 @@ func CheckActivated(ctx context.Context, kv ActivationKV) error {
 // *DecisionUnreadableError when such a record cannot be read, and nil
 // otherwise. A withdrawn or open decision refuses nothing.
 func decidedUnsupported(ctx context.Context, kv ActivationKV) error {
+	return decidedUnsupportedIn(ctx, kv, supported)
+}
+
+// decidedUnsupportedIn is decidedUnsupported for a binary that implements
+// features: a Gate passes the snapshot it was built with.
+func decidedUnsupportedIn(ctx context.Context, kv ActivationKV, features []feature.Feature) error {
 	keys, err := kv.ListAll(ctx, DecisionPrefix)
 	if err != nil {
 		return &StoreError{Op: "list decisions", Err: err}
@@ -2319,7 +2332,7 @@ func decidedUnsupported(ctx context.Context, kv ActivationKV) error {
 		// store lists for the prefix.
 		name, ok := strings.CutPrefix(key, DecisionPrefix)
 		f := feature.Feature(name)
-		if !ok || f == "" || slices.Contains(supported, f) {
+		if !ok || f == "" || slices.Contains(features, f) {
 			continue
 		}
 		rec, _, err := readDecisionValue(ctx, kv, f)
@@ -2471,7 +2484,7 @@ func readDecisionValue(ctx context.Context, kv ActivationKV, f feature.Feature) 
 // prepared ledger entry and its RecordedPrefix key; every other member's
 // gate does the same when it reads the record.
 func (g *Gate) Withdraw(ctx context.Context, f feature.Feature) error {
-	if !slices.Contains(supported, f) {
+	if !slices.Contains(g.features, f) {
 		return &UnknownFeatureError{Feature: f}
 	}
 	stores := g.stores.Load()
@@ -3030,7 +3043,7 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 	g.settleWithdrawals(ctx, kv)
 	waiting := false
 	defer func() { g.roundPending.Store(waiting) }()
-	for _, f := range supported {
+	for _, f := range g.features {
 		if g.activated[f].Load() || !g.decide(g.systemShard, f, true) {
 			continue
 		}
