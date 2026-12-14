@@ -60,6 +60,10 @@ export interface Holder {
 export interface HolderDaemon {
   adminUrl: string;
   dataDir: string;
+  /** Where the ceremony's generated admin certificate is written, if set. */
+  adminCertPath?: string;
+  /** Where the ceremony's generated admin key is written, if set. */
+  adminKeyPath?: string;
 }
 
 /** A quorum outcome, as the CLI prints it with --output json. */
@@ -303,18 +307,43 @@ export async function bootstrapShamirBarrier(
   soPin?: string,
 ): Promise<ShamirBootstrap> {
   const holders = Array.from({ length: n }, (_, i) => newHolder(`holder-${i + 1}`, i === 0 ? "so" : "custodian"));
+  await shamirCeremony(request, daemon, holders, threshold, soPin);
+  for (const h of holders) mustClaim(daemon, h);
+  return { holders, threshold };
+}
+
+/**
+ * shamirCeremony brings the Shamir system barrier up with POST
+ * /v1/ceremony/initialize naming holders as its officers, writes each
+ * holder's issued certificate, writes the generated admin credential to the
+ * daemon's adminCertPath/adminKeyPath when it names them (the ceremony
+ * returns it and writes no file), waits for the node to serve, and returns
+ * the ceremony response. No holder has claimed its envelope on return.
+ */
+export async function shamirCeremony(
+  request: APIRequestContext,
+  daemon: Pick<HolderDaemon, "adminUrl" | "adminCertPath" | "adminKeyPath">,
+  holders: Holder[],
+  threshold: number,
+  soPin?: string,
+): Promise<Record<string, unknown>> {
   const init = await request.post(`${daemon.adminUrl}/v1/ceremony/initialize`, {
     data: shamirCeremonyBody(holders, threshold, soPin),
   });
   if (init.status() !== 200) {
     throw new Error(`ceremony initialize: ${init.status()} ${await init.text()}`);
   }
-  writeHolderCerts(holders, ((await init.json()) as { holders?: { username: string; cert_pem: string }[] }).holders ?? []);
+  const body = (await init.json()) as Record<string, unknown>;
+  writeHolderCerts(holders, (body["holders"] as { username: string; cert_pem: string }[] | undefined) ?? []);
+  if (daemon.adminCertPath && daemon.adminKeyPath) {
+    // admin_key_pem is a JSON byte string: base64 of the PEM.
+    writeFileSync(daemon.adminCertPath, String(body["admin_cert_pem"]), { mode: 0o600 });
+    writeFileSync(daemon.adminKeyPath, Buffer.from(String(body["admin_key_pem"]), "base64"), { mode: 0o600 });
+  }
   // The ceremony unseals and swaps the sealed-window listener for the full
   // server; wait out the swap before the holders connect.
   await waitForHealthExported(daemon.adminUrl, 60_000);
-  for (const h of holders) mustClaim(daemon, h);
-  return { holders, threshold };
+  return body;
 }
 
 /**

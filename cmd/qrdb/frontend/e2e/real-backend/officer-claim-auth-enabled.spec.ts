@@ -6,9 +6,10 @@
  *
  * The share-holder claim through a daemon whose auth middleware is active.
  *
- * Every other sealed-daemon spec runs with --auth-enabled=false. Here holders
- * are enrolled and the barrier initialized during the sealed window (which
- * runs without the auth middleware: no user store exists yet), and then every
+ * Every other sealed-daemon spec runs with --auth-enabled=false. Here the
+ * ceremony (POST /v1/ceremony/initialize) names the holders and brings the
+ * barrier up during the sealed window (which runs without the auth
+ * middleware: no user store exists yet), and then every
  * holder claims its envelope through the FULL server, whose auth middleware
  * is on. The claim routes are identity-gated: the middleware requires only an
  * authenticated caller, and the handler checks the certificate against the
@@ -23,12 +24,11 @@
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
-import { waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 import {
   bootstrapShamirBarrier,
-  enrolHolders,
   holderContext,
   newHolder,
+  shamirCeremony,
 } from "./fixtures/officer-bootstrap.ts";
 
 test.describe("Share-holder claim with auth enabled (identity-gated authz)", () => {
@@ -94,12 +94,8 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
     authShamirDaemon,
   }) => {
     const holders = ["xa", "xb", "xc", "xd", "xe"].map((s) => newHolder(`xauth-${s}`));
-    await enrolHolders(request, authShamirDaemon.adminUrl, holders);
-    const init = await request.post(`${authShamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
-    expect(init.status()).toBe(200);
-    await waitForHealthExported(authShamirDaemon.adminUrl, 60_000);
+    const init = await shamirCeremony(request, authShamirDaemon, holders, 3);
+    expect(init["share_count"]).toBe(5);
 
     const ctx = await holderContext(playwright.request, authShamirDaemon.adminUrl, holders[1]!);
     try {
