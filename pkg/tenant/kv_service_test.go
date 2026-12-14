@@ -581,6 +581,38 @@ func TestKVTenantService_UpdateTenant_BarrierIsolationRejected(t *testing.T) {
 	}
 }
 
+
+// TestKVTenantService_UpdateTenant_BarrierIsolationRejectedBeforeLookup pins
+// that the seal-off service refuses an isolation change to barrier before it
+// looks the tenant up: on a seal-off node no tenant can be onboarded (POST
+// /v1/tenants answers 501), so this refusal is what a seal-off node answers a
+// barrier change for any id, and it writes nothing (go-qrdb#2108).
+func TestKVTenantService_UpdateTenant_BarrierIsolationRejectedBeforeLookup(t *testing.T) {
+	ctx := context.Background()
+	store := newMemKVStore()
+	svc, err := NewKVTenantService(store, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("NewKVTenantService: %v", err)
+	}
+
+	info, err := svc.UpdateTenant(ctx, "never-created", TenantPatch{IsolationType: IsolationBarrier})
+	if !errors.Is(err, ErrBarrierIsolationUnavailable) {
+		t.Fatalf("want ErrBarrierIsolationUnavailable before the lookup, got %v", err)
+	}
+	if errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("barrier refusal must not be reported as not found: %v", err)
+	}
+	if info != nil {
+		t.Fatalf("expected nil TenantInfo on rejection, got %+v", info)
+	}
+	if len(store.data) != 0 {
+		t.Fatalf("refusal wrote %d keys, want none", len(store.data))
+	}
+	if _, getErr := svc.GetTenant(ctx, "never-created"); !errors.Is(getErr, ErrTenantNotFound) {
+		t.Fatalf("GetTenant after refusal: want ErrTenantNotFound, got %v", getErr)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // IsolationType defaults and persistence
 // ---------------------------------------------------------------------------

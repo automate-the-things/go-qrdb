@@ -524,8 +524,10 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 
 `TenantService.DeleteTenant` and `kvTenantService.DeleteTenant` run the same
 steps in the same order, because keyspace isolation is not a property of
-encryption: a node with the seal subsystem off still has prefix tenants, and
-they are exactly the tenants whose data stayed readable after a delete.
+encryption: a node with the seal subsystem off still serves prefix tenants
+(it onboards none: with no cluster CA it answers tenant create 501, see
+[api.md](api.md#status-and-error-mapping)), and they are exactly the tenants
+whose data stayed readable after a delete.
 
 ```
 refuse a RESERVED id
