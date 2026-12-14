@@ -659,6 +659,34 @@ func TestHandleBarrierStatus_SealedReportsInitialized(t *testing.T) {
 	}
 }
 
+
+// TestHandleBarrierStatus_SealDisabled: a node started with seal.enabled=false
+// says so over MCP, as it does over REST and gRPC; a node with a seal omits
+// the key, so the SDK decodes false.
+func TestHandleBarrierStatus_SealDisabled(t *testing.T) {
+	for _, disabled := range []bool{true, false} {
+		svc := newMockBarrierService()
+		svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {
+			return &service.BarrierStatusInfo{Initialized: true, Strategy: "none", SealDisabled: disabled, ClusterSeal: &clusterseal.Report{}}, nil
+		}
+		result, err := handleBarrierStatus(svc)(context.Background(), buildCallToolRequest(t, "qrdb_barrier_status", map[string]any{}))
+		if err != nil {
+			t.Fatalf("handleBarrierStatus: %v", err)
+		}
+		var wire map[string]any
+		if err := json.Unmarshal([]byte(resultText(t, result)), &wire); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got, ok := wire["seal_disabled"]
+		if disabled && got != true {
+			t.Errorf("seal_disabled = %v (present %v), want true: status %v", got, ok, wire)
+		}
+		if !disabled && ok {
+			t.Errorf("seal_disabled present on a node with a seal: %v", wire)
+		}
+	}
+}
+
 func TestHandleBarrierStatus_ShamirFields(t *testing.T) {
 	svc := newMockBarrierService()
 	svc.statusFn = func(_ context.Context) (*service.BarrierStatusInfo, error) {

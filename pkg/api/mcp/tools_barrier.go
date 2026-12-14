@@ -432,6 +432,12 @@ func handleBarrierStatus(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 		if status.ClusterMigration != nil {
 			resp["cluster_migration"] = status.ClusterMigration
 		}
+		// seal_disabled is omitted when false, as on REST: a node started
+		// with seal.enabled=false says so, so an MCP client offers no
+		// initialize or enable-encryption it would refuse.
+		if status.SealDisabled {
+			resp["seal_disabled"] = true
+		}
 
 		data, jsonErr := json.Marshal(resp)
 		if jsonErr != nil {
