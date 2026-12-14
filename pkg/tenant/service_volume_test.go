@@ -90,7 +90,6 @@ func TestCreateTenant_Volume_AllocatesDataRootAndBarrier(t *testing.T) {
 	}
 }
 
-
 // reserveRefusingAllocator is the real volume catalog with Reserve refused.
 type reserveRefusingAllocator struct {
 	volume.Allocator

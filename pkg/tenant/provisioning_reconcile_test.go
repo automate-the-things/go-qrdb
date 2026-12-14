@@ -212,7 +212,6 @@ func TestStatus_ProvisioningSetOrLeftByNoStatusChange(t *testing.T) {
 	assert.True(t, StatusProvisioning.Valid())
 }
 
-
 // TestReconcileProvisioning_FailedUndoesAreCollected: a pass undoes every
 // old StatusProvisioning record, leaves young and active ones, goes on past
 // an undo that fails, and reports each failed id with its undo's error in

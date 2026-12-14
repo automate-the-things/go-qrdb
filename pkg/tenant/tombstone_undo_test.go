@@ -166,7 +166,6 @@ func TestTombstone_DeletionTombstoneIsRetired(t *testing.T) {
 	assert.False(t, legacy.Undone())
 }
 
-
 // TestUndoAvailable_ReportsTheGate pins UndoAvailable's three answers: a
 // service built without the activation check says the undo is not wired
 // (so an undo would retire the id), and a wired check's answer is passed

@@ -158,7 +158,6 @@ func TestCreateTenant_RefusedClaimFailedReclaimRefusesAHostRoleWrite(t *testing.
 	}
 }
 
-
 // TestCreateTenant_RefusedClaimUndoRefusedBeforeFenceRemovesTheRecord: when
 // the claim is refused and the fenced undo is itself refused before its
 // tombstone commits (here the volume catalog refuses the delete's move
