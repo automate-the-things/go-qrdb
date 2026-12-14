@@ -2376,6 +2376,10 @@ func (v engineContentViews) TimeSeriesService(string, string) (TimeSeriesService
 	return listedMetrics{names: v.metrics}, nil
 }
 
+func (v engineContentViews) VectorService(string, string) (VectorServicer, error) {
+	return nil, &CapabilityUnsupportedError{Message: "vector: not implemented on this server"}
+}
+
 type listedIndexes struct {
 	IndexServicer
 	names []string
