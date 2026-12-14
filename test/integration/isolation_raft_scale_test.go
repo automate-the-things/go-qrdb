@@ -38,6 +38,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -703,6 +704,15 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 
 	const restartBarrierPassphrase = "integration-test-scale-restart-barrier-secret"
 
+	// After the restart each node's barrier is already initialized, so only
+	// an unseal is sent. The server runs the unseal under the request's
+	// context: a client that gives up on a slow reply cancels the unseal it
+	// asked for, and the node stays sealed. One POST under a short client
+	// timeout therefore failed on a loaded runner (the unseal outlived the
+	// timeout, the server logged outcome=failure, and waitForAdmin then
+	// timed out on "barrier sealed"). unsealInitializedBarrier gives the
+	// POST the whole boot budget and retries until the barrier itself
+	// reports unsealed, the readiness signal the rest of the test needs.
 	unsealAll := func(initialize bool) {
 		var wg sync.WaitGroup
 		wg.Add(3)
@@ -714,15 +724,19 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 					initAndUnsealBarrier(t, ca, adminPorts[idx], restartBarrierPassphrase)
 					return
 				}
-				_, st := iraftAPIPost(t, mtlsHTTPClient(t, ca, 10*time.Second),
-					fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/unseal", adminPorts[idx]),
-					map[string]interface{}{"secret": []byte(restartBarrierPassphrase)})
-				if st != http.StatusNoContent {
-					t.Errorf("unseal node %d: status %d", idx+1, st)
+				ctx, cancel := context.WithTimeout(context.Background(), barrierBootTimeout)
+				defer cancel()
+				if err := unsealInitializedBarrier(ctx,
+					mtlsHTTPClient(t, ca, barrierBootTimeout), mtlsHTTPClient(t, ca, 5*time.Second),
+					adminPorts[idx], []byte(restartBarrierPassphrase)); err != nil {
+					t.Errorf("unseal node %d: %v", idx+1, err)
 				}
 			}(i)
 		}
 		wg.Wait()
+		if t.Failed() {
+			t.FailNow()
+		}
 	}
 
 	// ---------------------------------------------------------------------
@@ -885,11 +899,13 @@ func TestIsolationRaft_Scale_RestartSurvival(t *testing.T) {
 	}
 	leaderPort2 := waitForLeaderViaAdmin(t, ca, adminPorts, 60*time.Second)
 
+	// A shard count of 2 is met by the system group and the tenant's home
+	// group alone, before the database's shard has started (nodeHostsShard);
+	// wait for every node to host the database's shard itself, as the
+	// pre-restart phase does.
 	restartClient := mtlsHTTPClient(t, ca, 15*time.Second)
-	for i, port := range adminPorts {
-		t.Logf("waiting for shard count >= 2 on restarted node %d", i+1)
-		waitForShardCount(t, restartClient, port, 2, 120*time.Second)
-	}
+	t.Log("waiting for all 3 restarted nodes to host the dedicated shard")
+	waitForAllShardOwners(t, restartClient, adminPorts, shardID, 120*time.Second)
 	_ = leaderPort2
 
 	// ---------------------------------------------------------------------

@@ -62,6 +62,17 @@ _ENV = WORKFLOW.read_text()
 
 # v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
 # its inputs, read from the workflow; every approval_of reads it.
+def v5205(src):
+    """v5.20.5 (Tenant order): on GitHub the codex job runs only on a round or carry event."""
+    m = re.search(r"^# code-review-template: v5\.(\d+)\.(\d+)\b", src, re.M)
+    return m is not None and (int(m.group(1)), int(m.group(2))) >= (20, 5)
+
+
+NOROUND = ("\n|| !(github.event.action == 'ready_for_review' || github.event.action == 'synchronize'"
+           "\n|| (github.event.action == 'labeled' && github.event.label.name == 'code-review')"
+           "\n|| (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')))")
+
+
 def head_env(src):
     out = {}
     m = re.search(r"\n  HEAD_APPROVAL_JQ: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
@@ -314,6 +325,9 @@ def main():
     # v5.20.0 (B2): the scope job also runs on the Claude route, after the runner job.
     if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M):
         hosted = hosted[:-1] + "\n|| needs.runner.outputs.route == 'claude')"
+    # v5.20.5: and, on GitHub, every event that is not a round or carry.
+    if v5205(src):
+        hosted = hosted[:-1] + NOROUND
         unl = unl
     check(block(texts["scope"], "if") == ("!cancelled()\n&& " if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M) else "") + "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
           "S3 scope's if is the draft clause and the open state, no label filter" + (" (Gitea or a fork head)" if v5130 else ""))
