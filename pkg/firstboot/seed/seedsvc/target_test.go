@@ -25,10 +25,15 @@ type fakeOnboarder struct {
 	req *service.OnboardTenantRequest
 	res *service.OnboardTenantResult
 	err error
+	// race runs before a failed onboarding returns: another writer's create.
+	race func()
 }
 
 func (f *fakeOnboarder) OnboardTenant(_ context.Context, req *service.OnboardTenantRequest) (*service.OnboardTenantResult, error) {
 	f.req = req
+	if f.err != nil && f.race != nil {
+		f.race()
+	}
 	return f.res, f.err
 }
 
@@ -75,7 +80,9 @@ type fakeRoles struct {
 	getErr    error
 	createErr error
 	deleteErr error
-	created   []*role.CreateRoleRequest
+	// race runs before a failed create returns: another writer's create.
+	race    func()
+	created []*role.CreateRoleRequest
 	deleted   []string
 }
 
@@ -84,6 +91,9 @@ func newRoles(t *testing.T) *fakeRoles { return &fakeRoles{t: t, roles: map[stri
 func (f *fakeRoles) CreateRole(ctx context.Context, req *role.CreateRoleRequest) (*role.Role, error) {
 	wantTenant(f.t, ctx, req.TenantID)
 	if f.createErr != nil {
+		if f.race != nil {
+			f.race()
+		}
 		return nil, f.createErr
 	}
 	f.created = append(f.created, req)
@@ -159,7 +169,9 @@ type fakeDatabases struct {
 	getErr    error
 	createErr error
 	dropErr   error
-	created   []database.DatabaseConfig
+	// race runs before a failed create returns: another writer's create.
+	race    func()
+	created []database.DatabaseConfig
 	dropped   []string
 }
 
@@ -167,6 +179,9 @@ func newDatabases() *fakeDatabases { return &fakeDatabases{dbs: map[string]bool{
 
 func (f *fakeDatabases) CreateForTenant(ctx context.Context, cfg database.DatabaseConfig) (*database.DatabaseInfo, error) {
 	if f.createErr != nil {
+		if f.race != nil {
+			f.race()
+		}
 		return nil, f.createErr
 	}
 	f.created = append(f.created, cfg)
@@ -338,6 +353,79 @@ func TestEnsureRolePassesOnServiceFailures(t *testing.T) {
 	created, err := f.target.EnsureRole(context.Background(), "acme", seed.Role{Name: "reader", Permissions: []string{"db:read"}})
 	if !errors.Is(err, errInjected) || created {
 		t.Fatalf("role create failure: created %v, err = %v", created, err)
+	}
+}
+
+
+func TestEnsureReportsAnItemAnotherWriterCreatedFirstAsExisted(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.onboard.err = errInjected
+	f.onboard.race = func() { f.tenants.ids = append(f.tenants.ids, "acme") }
+	_, _, terr := f.target.EnsureTenant(ctx, seed.Tenant{ID: "acme"})
+
+	f = newFixture(t)
+	f.roles.createErr = errInjected
+	f.roles.race = func() { f.roles.roles["acme/reader"] = &role.Role{ID: "theirs", Name: "reader"} }
+	_, rerr := f.target.EnsureRole(ctx, "acme", seed.Role{Name: "reader", Permissions: []string{"db:read"}})
+
+	f = newFixture(t)
+	f.databases.createErr = errInjected
+	f.databases.race = func() { f.databases.dbs["acme/orders"] = true }
+	_, derr := f.target.EnsureDatabase(ctx, "acme", seed.Database{Name: "orders"})
+
+	for name, err := range map[string]error{"tenant": terr, "role": rerr, "database": derr} {
+		var conflict *ConflictError
+		var existed seed.ExistedError
+		if !errors.As(err, &conflict) || !errors.As(err, &existed) || !existed.ItemExisted() {
+			t.Errorf("%s: err = %v, want a *ConflictError that reports ItemExisted", name, err)
+		}
+	}
+}
+
+func TestEnsureRefusalOfAnExistingItemReportsItemExisted(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.roles.roles["acme/reader"] = &role.Role{ID: "theirs", Name: "reader", Permissions: []permission.Permission{"db:write"}}
+	_, err := f.target.EnsureRole(ctx, "acme", seed.Role{Name: "reader", Permissions: []string{"db:read"}})
+	var existed seed.ExistedError
+	if !errors.As(err, &existed) || !existed.ItemExisted() {
+		t.Fatalf("err = %v, want an error that reports ItemExisted", err)
+	}
+}
+
+func TestExistsProbesEachKind(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.tenants.ids = []string{"acme"}
+	f.roles.roles["acme/reader"] = &role.Role{ID: "r1", Name: "reader"}
+	f.roles.roles["acme/writer"] = &role.Role{ID: "r2", Name: "writer"}
+	f.users.users["acme/alice"] = &user.User{ID: 1, RoleIDs: []string{"r1"}}
+	f.databases.dbs["acme/orders"] = true
+	cases := map[seed.Item]bool{
+		{Kind: seed.KindTenant, Tenant: "acme"}:                                    true,
+		{Kind: seed.KindTenant, Tenant: "globex"}:                                  false,
+		{Kind: seed.KindRole, Tenant: "acme", Name: "reader"}:                      true,
+		{Kind: seed.KindRole, Tenant: "acme", Name: "admin"}:                       false,
+		{Kind: seed.KindAssignment, Tenant: "acme", Name: "alice", Role: "reader"}: true,
+		{Kind: seed.KindAssignment, Tenant: "acme", Name: "alice", Role: "writer"}: false,
+		{Kind: seed.KindAssignment, Tenant: "acme", Name: "alice", Role: "nope"}:   false,
+		{Kind: seed.KindAssignment, Tenant: "acme", Name: "bob", Role: "reader"}:   false,
+		{Kind: seed.KindDatabase, Tenant: "acme", Name: "orders"}:                  true,
+		{Kind: seed.KindDatabase, Tenant: "acme", Name: "ledger"}:                  false,
+	}
+	for it, want := range cases {
+		got, err := f.target.Exists(ctx, it)
+		if err != nil || got != want {
+			t.Errorf("Exists(%v) = %v, %v; want %v", it, got, err, want)
+		}
+	}
+	if _, err := f.target.Exists(ctx, seed.Item{Kind: "widget", Tenant: "acme"}); err == nil {
+		t.Error("Exists of an unknown kind succeeded")
+	}
+	f.databases.getErr = errInjected
+	if _, err := f.target.Exists(ctx, seed.Item{Kind: seed.KindDatabase, Tenant: "acme", Name: "orders"}); !errors.Is(err, errInjected) {
+		t.Errorf("Exists on a read failure: err = %v", err)
 	}
 }
 
