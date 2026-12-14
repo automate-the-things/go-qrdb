@@ -176,6 +176,10 @@ func testUsersPendingTTLOverProtocol(t *testing.T, node *multiProtoNode, proto m
 // read would be refused for it.
 var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
 
+// pendingTTLActivation bounds the wait for a fresh Raft cluster to activate
+// the pending-user-ttl feature before a TTL create is accepted.
+const pendingTTLActivation = 90 * time.Second
+
 // TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol is the regression test
 // for the Codex P1 on #1638 (sdk/go/transport/auth_types.go:312): a TTL
 // pending-user create must need only the permission the operation itself
@@ -282,15 +286,22 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	// authentication on a follower as a role-less base identity (see
 	// AuthMiddleware.authenticate), which is refused admin:capabilities just
 	// the same. So the create waits until target has applied every system-shard
-	// entry the provisioning wrote, and then runs exactly once.
+	// entry the provisioning wrote, and then runs until it is not refused as
+	// not active yet. On a fresh Raft cluster the pending-user-ttl feature
+	// activates once every node's advertisement announces it, which on a
+	// loaded host can trail the provisioning; until then the create is
+	// refused (503) before any side effect, so only that refusal is retried.
 	awaitSystemShardApplied(t, members, target, proto)
 	pendingName := base + "-pending"
-	out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
-		"--username", pendingName,
-		"--email", pendingName+"@example.com",
-		"--pending",
-		"--pending-ttl", "1h",
-	)
+	pollUntil(pendingTTLActivation, 250*time.Millisecond, func() bool {
+		out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
+			"--username", pendingName,
+			"--email", pendingName+"@example.com",
+			"--pending",
+			"--pending-ttl", "1h",
+		)
+		return err == nil || !strings.Contains(out, "is not active yet")
+	})
 	if err != nil {
 		t.Fatalf("[%s] users create --pending --pending-ttl 1h as the users:create-only identity: %v\noutput: %s",
 			proto.name, err, out)
