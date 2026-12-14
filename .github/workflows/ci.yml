@@ -102,7 +102,7 @@
 # ci-image-history v2 and ci-image-cache v8; its toolchain job never skips,
 # its image checks already ran on every runner kind and its integration job
 # already builds with make docker-build-it. Of v1.86.0 it takes the component
-# scope (test-typescript reads web and sdkts), lint's package selection
+# scope (test-typescript reads sdkts), lint's package selection
 # (GO_LINT_PKGS), the unit legs' package selection (GO_TEST_PKGS, #2213:
 # on a scoped pull request each coverage leg runs `make test` on its
 # round-robin part of the selection in place of `make coverage-leg`, and
@@ -6430,8 +6430,8 @@ jobs:
           # pull_request, on ci:full and on a docs-only PR); a `web` job
           # runs on every event but a docs-only PR.
           WEB_ONLY: ${{ needs.preflight.outputs.web_only }}
-          # v1.86.0: false only on a PR under the merge queue whose files touch
-          # neither the web nor the sdkts component (test-typescript skips).
+          # v1.86.0: false only on a PR under the merge queue whose files do
+          # not touch the sdkts component (test-typescript skips).
           TS_SEL: ${{ contains(needs.preflight.outputs.components, ',sdkts,') || contains(needs.preflight.outputs.components, ',all,') }}
           # v1.55: the Row job runs on pull_request only (a `pull` job).
           # v1.84.0: false only on a PR under the merge queue whose diff
