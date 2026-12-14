@@ -147,9 +147,12 @@ COPY --chown=root:root . ./
 # everything each feature run builds (#2314): the suite's test binary under
 # IT_TAGS (`go test -c` also fills the vet cache `go test` reads), and qrdbd and
 # qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
-# -tags <DefaultBuildTags>` from /src). The build cache they fill in /gocache
-# seeds each run's gocache volume (compose.yaml), so a feature run finds every
-# compile in the cache instead of rebuilding it.
+# -tags <DefaultBuildTags>` from /src), with the other harness builds the
+# suites ask for: keydeliverypeer, and qrdbd under the etcd, sealtest,
+# upgrade-probe and awss3 tags. The build cache they fill in /gocache seeds each run's
+# gocache volume (compose.yaml), so a feature run finds every compile in the
+# cache instead of rebuilding it. test/buildgates/integration_image_warm_test.go
+# holds this list to the BuildBinary calls of test/integration.
 RUN set -eu; \
     test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
@@ -158,6 +161,11 @@ RUN set -eu; \
     go test -c -tags "${IT_TAGS}" -o "$out/integration.test" ./test/integration; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd" ./cmd/qrdbd; \
     go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdb" ./cmd/qrdb; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/keydeliverypeer" ./test/integration/internal/keydeliverypeer; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_etcd" -o "$out/qrdbd-etcd" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_sealtest" -o "$out/qrdbd-sealtest" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} qrdb_upgrade_probe" -o "$out/qrdbd-next" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS} awss3" -o "$out/qrdbd-awss3" ./cmd/qrdbd; \
     rm -rf "$out"; \
     chmod -R a+rwX /gocache
 # HOME on /tmp because the root filesystem is read-only.
