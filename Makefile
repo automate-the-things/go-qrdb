@@ -2256,6 +2256,11 @@ print-test-tags-legs:
 print-test-tags-pkgs:
 	@printf '%s\n' $(TEST_TAGS_PKGS)
 
+# print-test-tags-go-list prints the packages TEST_TAGS_PKGS names under the full BUILD_TAGS set, one per line.
+.PHONY: print-test-tags-go-list
+print-test-tags-go-list:
+	@$(GO) list -tags $(LINT_TAGS) $(TEST_TAGS_PKGS)
+
 # print-test-tags-sets prints the sets test-tags runs (of leg TEST_TAGS_LEG alone when set), one per line.
 .PHONY: print-test-tags-sets
 print-test-tags-sets:

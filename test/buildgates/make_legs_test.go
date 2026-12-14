@@ -164,9 +164,7 @@ func TestTestTagsFullRungIsCoverage(t *testing.T) {
 		t.Errorf("TEST_TAGS_SETS runs the full set %s, which the coverage legs already run (#2314)", full)
 	}
 
-	list := exec.Command("go", append([]string{"list", "-tags", full},
-		strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-test-tags-pkgs")))...)...) // #nosec G204 -- go list over the Makefile's own package patterns
-	pkgs := strings.Fields(makeStdout(t, list))
+	pkgs := strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-test-tags-go-list")))
 	if len(pkgs) == 0 {
 		t.Fatal("TEST_TAGS_PKGS lists no package")
 	}
