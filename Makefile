@@ -532,8 +532,14 @@ UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 # weight its FIPS_WEIGHTS seconds plus FIPS_PKG_COST for building and linking its test binary. The last
 # shard also runs test-clusterproof, as the `rest` leg did, and starts loaded with its
 # FIPS_CLUSTERPROOF_COST. The weights are the seconds go test reported under FIPS in merge_group run
-# 48823298640; a package not listed weighs FIPS_PKG_COST alone.
-FIPS_LEGS              := shard-1 shard-2 shard-3 shard-4 shard-5 shard-6 shard-7 shard-8
+# 48823298640; a package not listed weighs FIPS_PKG_COST alone. Five shards, not eight (#2314, R-D2): the
+# same list dealt over fewer runners, each paying its job's setup once.
+FIPS_LEGS              := shard-1 shard-2 shard-3 shard-4 shard-5
+# FIPS_BUILD_LEG is the one shard whose job builds every package against the FIPS module before its tests
+# (ci.yml's fips job, #2314): a build break is reported there as a build failure, and the other shards'
+# tests compile only what they run instead of each repeating the whole build. A shard of whole packages,
+# whose tests reuse most of what the build compiled; fips_legs_test.go holds ci.yml to it.
+FIPS_BUILD_LEG         := shard-4
 FIPS_SHARD_shard-1     := sdk-cluster
 FIPS_SHARD_shard-2     := server-raft
 FIPS_SHARD_shard-3     := server sdk-node
@@ -606,6 +612,11 @@ print-unit-leg-filter:
 .PHONY: print-fips-legs
 print-fips-legs:
 	@printf '%s\n' $(FIPS_LEGS)
+
+# print-fips-build-leg prints FIPS_BUILD_LEG, the shard that builds every package against the FIPS module.
+.PHONY: print-fips-build-leg
+print-fips-build-leg:
+	@printf '%s\n' $(FIPS_BUILD_LEG)
 
 # print-fips-weights prints FIPS_WEIGHTS, one `<package path>=<seconds>` per line.
 .PHONY: print-fips-weights
