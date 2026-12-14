@@ -142,7 +142,16 @@ func (s *CredentialService) barrierOnly(ctx context.Context, name string) (func(
 // writes fn returns, in one batch guarded on the record and the current
 // value it read. fn sees whether a current value is stored. A credential
 // with neither a record nor a value is ErrCredentialNotFound.
+//
+// Every lifecycle mutation goes through it, and it refuses with
+// *LifecycleInactiveError, writing nothing, until the cluster gate says
+// every member reads lifecycle metadata: the gate of the sealed value format
+// (SetSealedFormatGate), which the same release brought, so a member that
+// reads one reads the other.
 func (s *CredentialService) mutateMeta(ctx context.Context, name, op string, fn func(meta *credentialMeta, hasValue bool) ([]kvstore.KV, error)) error {
+	if !s.sealedFormatActive() {
+		return &LifecycleInactiveError{Op: op}
+	}
 	for range rotationMetaRetries {
 		meta, rawMeta, err := s.readBarrierMeta(ctx, name)
 		if err != nil {
@@ -261,6 +270,12 @@ func (s *CredentialService) DestroyCredentialVersions(ctx context.Context, name 
 			meta.Destroyed = append(meta.Destroyed, v)
 		}
 		slices.Sort(meta.Destroyed)
+		// A destroyed version leaves the history in the same batch: its
+		// number stays in Destroyed, and the retention count
+		// (RetainVersions) never spends a slot on it.
+		meta.History = slices.DeleteFunc(meta.History, func(h credentialMetaEntry) bool {
+			return slices.Contains(targets, h.Version)
+		})
 		return writes, nil
 	})
 	if err != nil {
