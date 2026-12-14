@@ -35,7 +35,7 @@ func TestTenantBarrierUnseal_OneNodeIsUnsealedAtItsOwnEndpoint(t *testing.T) {
 	for _, transportType := range []string{transportREST, transportGRPC, transportQUIC, transportMCP} {
 		t.Run(transportType, func(t *testing.T) {
 			r := newUnsealRecorder([]tenant.BarrierNode{unreachableOnEvery("n1:7000")}, nil)
-			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s",
+			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s", "--ca-file", fanOutCAFile(t),
 				"tenant", "barrier-unseal", "--id", "acme", "--key", key)
 			var fanOut *BarrierFanOutError
 			if !errors.As(err, &fanOut) || strings.Join(fanOut.Failed, ",") != "n1:7000" {

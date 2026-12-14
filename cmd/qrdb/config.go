@@ -161,21 +161,27 @@ func scopeClientToDatabase(c *sdk.Client, database, transportType string) (*sdk.
 // and address. TLS options are applied when the corresponding flags are
 // provided.
 func buildClient(ctx context.Context, transportType, address, caFile, certFile, keyFile string, timeout time.Duration) (*sdk.Client, error) {
+	var tlsOpts []transport.Option
+	if caFile != "" || certFile != "" || keyFile != "" {
+		tlsOpts = append(tlsOpts, transport.WithTLS(certFile, keyFile, caFile))
+	}
+	return connectClient(ctx, transportType, address, timeout, tlsOpts...)
+}
+
+// connectClient connects to address over transportType, applying tlsOpts after
+// the address and timeout.
+func connectClient(ctx context.Context, transportType, address string, timeout time.Duration, tlsOpts ...transport.Option) (*sdk.Client, error) {
 	if transportType == transportEmbedded {
 		return nil, &EmbeddedTransportUnavailableError{}
 	}
 
-	var opts []transport.Option
-
-	opts = append(opts, transport.WithAddress(address))
+	opts := []transport.Option{transport.WithAddress(address)}
 
 	if timeout > 0 {
 		opts = append(opts, transport.WithTimeout(timeout))
 	}
 
-	if caFile != "" || certFile != "" || keyFile != "" {
-		opts = append(opts, transport.WithTLS(certFile, keyFile, caFile))
-	}
+	opts = append(opts, tlsOpts...)
 
 	t, err := newTransport(transportType, opts...)
 	if err != nil {

@@ -16,13 +16,18 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
 	sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -86,31 +91,132 @@ func (e *NodeEndpointMissingError) Error() string {
 	return "qrdb: node " + e.Node + " publishes no " + e.Transport + " endpoint"
 }
 
-// nodeDialer connects to the nodes serving a barrier over the root command's
-// TLS flags, the ones --server is reached with.
+// FanOutCAFileRequiredError reports a request to a barrier served by several
+// nodes made without --ca-file. The request carries the barrier's secret to
+// each node at the endpoint the server publishes for it, so each node is
+// dialled only over TLS verified against the CA --ca-file names, and pinned to
+// its node identity; without that CA no node is dialled.
+type FanOutCAFileRequiredError struct{}
+
+// Error returns a human-readable description.
+func (e *FanOutCAFileRequiredError) Error() string {
+	return "qrdb: a barrier served by several nodes is reached on each node over TLS verified against the cluster CA: set --ca-file"
+}
+
+// NodeIdentityMismatchError reports a serving node whose TLS certificate does
+// not carry the node identity the barrier status names for it: the
+// certificate has no node SPIFFE ID (Err says why), or names another node
+// (Presented).
+type NodeIdentityMismatchError struct {
+	Node      string
+	Presented string
+	Err       error
+}
+
+// Error returns a human-readable description.
+func (e *NodeIdentityMismatchError) Error() string {
+	if e.Err != nil {
+		return "qrdb: node " + e.Node + " presents no node identity: " + e.Err.Error()
+	}
+	return "qrdb: node " + e.Node + " presents the node identity " + e.Presented
+}
+
+// Unwrap returns why the certificate carries no node identity.
+func (e *NodeIdentityMismatchError) Unwrap() error {
+	return e.Err
+}
+
+// nodeDialer connects to the nodes serving a barrier over TLS only: each
+// node's certificate must chain to the CA --ca-file names and carry the
+// SPIFFE node ID of the node the barrier status lists, so an endpoint
+// published for one node cannot be answered by another host. The client
+// certificate of --cert-file and --key-file, when both are set, is presented.
 type nodeDialer struct {
-	caFile   string
-	certFile string
-	keyFile  string
-	timeout  time.Duration
-	clients  []*sdk.Client
+	roots   *x509.CertPool
+	cert    *tls.Certificate
+	timeout time.Duration
+	clients []*sdk.Client
 }
 
-// newNodeDialer reads the root command's connection flags.
-func newNodeDialer(cmd *cobra.Command) *nodeDialer {
+// newNodeDialer reads the root command's connection flags. It refuses
+// without --ca-file, and when the CA or the client certificate cannot be
+// loaded.
+func newNodeDialer(cmd *cobra.Command) (*nodeDialer, error) {
 	root := cmd.Root().PersistentFlags()
+	caFile, _ := root.GetString("ca-file")
+	certFile, _ := root.GetString("cert-file")
+	keyFile, _ := root.GetString("key-file")
 	d := &nodeDialer{}
-	d.caFile, _ = root.GetString("ca-file")
-	d.certFile, _ = root.GetString("cert-file")
-	d.keyFile, _ = root.GetString("key-file")
 	d.timeout, _ = root.GetDuration("timeout")
-	return d
+	if caFile == "" {
+		return nil, &FanOutCAFileRequiredError{}
+	}
+	roots, err := transport.LoadCertPool(caFile)
+	if err != nil {
+		return nil, &InvalidArgError{Arg: "--ca-file", Reason: err.Error()}
+	}
+	d.roots = roots
+	if certFile != "" && keyFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, &InvalidArgError{Arg: "--cert-file", Reason: err.Error()}
+		}
+		d.cert = &cert
+	}
+	return d, nil
 }
 
-// dial connects to address over transportType.
-func (d *nodeDialer) dial(ctx context.Context, transportType, address string) (*sdk.Client, error) {
-	cl, err := buildClient(ctx, transportType, address, d.caFile, d.certFile, d.keyFile, d.timeout)
+// nodeTLS is the TLS configuration node, a Raft address, is dialled with. A
+// handshake refused for presenting another identity stores why in refused:
+// the transports report a failed connect without its cause.
+func (d *nodeDialer) nodeTLS(node string, refused *atomic.Pointer[NodeIdentityMismatchError]) *tls.Config {
+	check := verifyNodeIdentity(node)
+	cfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    d.roots,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			err := check(cs)
+			var mismatch *NodeIdentityMismatchError
+			if errors.As(err, &mismatch) {
+				refused.Store(mismatch)
+			}
+			return err
+		},
+	}
+	if d.cert != nil {
+		cfg.Certificates = []tls.Certificate{*d.cert}
+	}
+	return cfg
+}
+
+// verifyNodeIdentity accepts a handshake, after the certificate chain is
+// verified, only when the leaf carries the SPIFFE node ID of node.
+func verifyNodeIdentity(node string) func(tls.ConnectionState) error {
+	return func(cs tls.ConnectionState) error {
+		var leaf *x509.Certificate
+		if len(cs.PeerCertificates) > 0 {
+			leaf = cs.PeerCertificates[0]
+		}
+		id, err := spiffe.NodeFromCert(leaf, "")
+		if err != nil {
+			return &NodeIdentityMismatchError{Node: node, Err: err}
+		}
+		if id.NodeID != node {
+			return &NodeIdentityMismatchError{Node: node, Presented: id.String()}
+		}
+		return nil
+	}
+}
+
+// dial connects to node at address over transportType. A node whose
+// certificate names another node is refused with *NodeIdentityMismatchError.
+func (d *nodeDialer) dial(ctx context.Context, transportType, node, address string) (*sdk.Client, error) {
+	var refused atomic.Pointer[NodeIdentityMismatchError]
+	cl, err := connectClient(ctx, transportType, address, d.timeout, transport.WithTLSConfig(d.nodeTLS(node, &refused)))
 	if err != nil {
+		if mismatch := refused.Load(); mismatch != nil {
+			return nil, mismatch
+		}
 		return nil, err
 	}
 	d.clients = append(d.clients, cl)
@@ -138,8 +244,10 @@ func serverTransport(cmd *cobra.Command) string {
 	return transportType
 }
 
-// dialServingNodes connects to every node in nodes over --server's transport.
-// A node that cannot be reached is returned with why, so the others still
+// dialServingNodes connects to every node in nodes over --server's transport,
+// over TLS verified against --ca-file and pinned to each node's identity
+// (nodeDialer); without --ca-file it dials none. A node that cannot be reached,
+// or whose certificate names another node, is returned with why, so the others still
 // answer. The returned closer disconnects every client dialled.
 func dialServingNodes(cmd *cobra.Command, nodes []transport.TenantBarrierNode) ([]servingNode, func(), error) {
 	transportType := serverTransport(cmd)
@@ -150,14 +258,17 @@ func dialServingNodes(cmd *cobra.Command, nodes []transport.TenantBarrierNode) (
 			Reason: "a barrier served by several nodes is reached on each over rest, grpc, quic or mcp, not " + transportType,
 		}
 	}
-	d := newNodeDialer(cmd)
+	d, err := newNodeDialer(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
 	out := make([]servingNode, 0, len(nodes))
 	for _, n := range nodes {
 		node := servingNode{addr: n.Node}
 		if ep := n.Endpoints[transportType]; ep == "" {
 			node.err = &NodeEndpointMissingError{Node: n.Node, Transport: transportType}
 		} else {
-			node.client, node.err = d.dial(cmd.Context(), transportType, address(ep))
+			node.client, node.err = d.dial(cmd.Context(), transportType, n.Node, address(ep))
 		}
 		out = append(out, node)
 	}
