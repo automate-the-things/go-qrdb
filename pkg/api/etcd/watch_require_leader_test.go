@@ -58,7 +58,7 @@ func TestWatch_RequireLeader(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := &watchServer{clusterID: 1, memberID: 2, hasLeader: tc.hasLeader}
+			srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2, hasLeader: tc.hasLeader}
 			err := srv.Watch(requireLeaderStream(tc.requireLeader))
 			if got := errors.Is(err, rpctypes.ErrGRPCNoLeader); got != tc.wantNoLeader {
 				t.Fatalf("Watch err = %v, want ErrGRPCNoLeader: %v", err, tc.wantNoLeader)

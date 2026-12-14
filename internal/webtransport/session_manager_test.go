@@ -353,6 +353,71 @@ func TestSessionManagerBufferedStreamCaps(t *testing.T) {
 	})
 }
 
+// A peer may open streams as soon as it reads the 200, before AddSession
+// runs, and the streams past maxBufferedStreamsPerSession are refused while
+// they wait. They still count against the session's stream limit: one past
+// it closes the session with WT_FLOW_CONTROL_ERROR, and a peer within it
+// keeps the session up.
+func TestSessionManagerRejectedBufferedStreamsCountAgainstLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		limit     int
+		wantClose bool
+	}{
+		{name: "past the limit", limit: maxBufferedStreamsPerSession, wantClose: true},
+		{name: "at the limit", limit: maxBufferedStreamsPerSession + 1, wantClose: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
+				defer closeFn(t)
+				clientConn, serverConn := newConnPair(t, clientPacketConn, serverPacketConn)
+				t.Cleanup(func() {
+					clientConn.CloseWithError(0, "")
+					serverConn.CloseWithError(0, "")
+				})
+
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				const id sessionID = 4
+				sessMgr := newSessionManager(time.Hour)
+				for range maxBufferedStreamsPerSession + 1 {
+					serverBidi, err := serverConn.OpenStreamSync(ctx)
+					require.NoError(t, err)
+					_, err = serverBidi.Write([]byte{0})
+					require.NoError(t, err)
+					bidi, err := clientConn.AcceptStream(ctx)
+					require.NoError(t, err)
+					sessMgr.AddStream(bidi, id, 0)
+				}
+				require.Equal(t, maxBufferedStreamsPerSession, sessMgr.NumBufferedStreams())
+
+				connectStr, err := clientConn.OpenStreamSync(ctx)
+				require.NoError(t, err)
+				remote := &http3.Settings{Other: map[uint64]uint64{settingsWebTransportInitialMaxData: 1 << 20}}
+				fc := Config{MaxIncomingStreams: int64(tc.limit)}.sessionFlowControl(remote)
+				require.True(t, fc.Enabled)
+				sess := newSession(context.Background(), id, clientConn, quicHTTP3Stream{connectStr}, "", fc)
+				defer sess.CloseWithError(0, "")
+				sessMgr.AddSession(id, sess)
+				synctest.Wait()
+
+				if !tc.wantClose {
+					require.False(t, sess.closed())
+					require.NoError(t, context.Cause(sess.Context()))
+					return
+				}
+				// A closed session refuses OpenStream with its close error.
+				_, err = sess.OpenStream()
+				var h3Err *http3.Error
+				require.ErrorAs(t, err, &h3Err)
+				require.Equal(t, http3.ErrCode(WTFlowControlErrorCode), h3Err.ErrorCode)
+				require.Error(t, sess.Context().Err())
+			})
+		})
+	}
+}
+
 func TestSessionManagerBufferingDeadlineNotExtended(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
