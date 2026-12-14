@@ -185,6 +185,7 @@ func startMultiProtocolClusterWithNodeConfig(t *testing.T, spareCount int, nodeY
 	dataDirs := make([]string, n)
 	unixSockets := make([]string, n)
 	cmds := make([]*exec.Cmd, n)
+	logs := make([]*nodeLog, n)
 
 	for i := range n {
 		dataDirs[i] = t.TempDir()
@@ -223,7 +224,8 @@ func startMultiProtocolClusterWithNodeConfig(t *testing.T, spareCount int, nodeY
 		args = append(args, nodeTLS[i]...)
 		nodeArgs[i] = args
 
-		cmds[i] = startNode(t, bin, args, fmt.Sprintf("[admincluster-node%d] ", i+1))
+		logs[i] = &nodeLog{}
+		cmds[i] = startNode(t, bin, args, fmt.Sprintf("[admincluster-node%d] ", i+1), logs[i])
 	}
 
 	// "qrdb init" is the only system bootstrap (go-qrdb#548): each node's
@@ -311,6 +313,7 @@ func startMultiProtocolClusterWithNodeConfig(t *testing.T, spareCount int, nodeY
 			startArgs:  nodeArgs[idx],
 			proc:       cmds[idx],
 			configPath: cfgPaths[idx],
+			log:        logs[idx],
 
 			clusterRestPorts: adminPorts,
 		}

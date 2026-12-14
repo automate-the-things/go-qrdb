@@ -515,4 +515,4 @@ func (e *DimensionMismatchError) Error() string {
 - [Configuration](12-configuration.md) -- YAML configuration reference
 - [Go SDK](vectors/engineering.md#exported-surface) -- Go client library, `Vector()` method
 - [TypeScript SDK](typescript-sdk/) -- `VectorClient` interface
-- [GUI System](gui/README.md) -- Vector views in the desktop/browser GUI
+- [qrdb-console](https://github.com/automate-the-things/qrdb-console) -- Vector views in the desktop/browser GUI
