@@ -14,25 +14,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# build-webui_test.sh — the guard for the default build embedding the web UI
-# (#1790).
 #
-# Every case is a dry run (`make -n`) from the repository root, so nothing is
-# built: `make build` builds the frontend in the devcontainer, stages it into
-# cmd/qrdbd/webui_dist and builds qrdbd with the qrdbd_webui tag, and runs no
-# host npm; build-server-webui alone builds the frontend on the host and runs
-# no Docker; build-headless (every feature tag, no UI tag), build-server, lint
-# and test stay headless in the default profile, and build-server follows a
-# caller's WITH_QRDBD_WEBUI=1. The rule database (`make -p`) shows the frontend
-# build is a prerequisite of what reads its output, so `make -j` cannot race
-# it. Last, the qrdbd_webui handler tests run in an isolated copy of the
-# committed tree with a stub bundle staged there: the checkout's
+# build-webui_test.sh — the guard for the build targets after the web UI and
+# desktop front end moved to https://github.com/automate-the-things/qrdb-console
+# (#2351; the embedding itself is #1790).
+#
+# Most cases are dry runs (`make -n`) from the repository root, so nothing is
+# built: `make build` is the headless build (qrdbd and qrdb, no UI tag, no npm,
+# no docker compose), build-headless, build-server, lint and test stay
+# headless, and build-server-webui builds qrdbd with qrdbd_webui and
+# qrdb_console around a staged bundle. build-server-webui with an empty
+# bundle directory runs for real and must stop at once with one line naming
+# the console repository. Last, the qrdbd_webui handler tests run twice:
+# without a bundle (the not-built handler) in the checkout, and with a stub
+# bundle in an isolated copy of the committed tree, so the checkout's
 # cmd/qrdbd/webui_dist is never created, read or removed.
 
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 MAKE=${MAKE:-make}
+CONSOLE_URL=https://github.com/automate-the-things/qrdb-console
 
 pass=0
 fail=0
@@ -71,134 +73,79 @@ cli_build() {
     grep -E 'go[^ ]* build .*\./cmd/qrdb( |$)' "$1" || true
 }
 
-# host_npm FILE — the lines of FILE that run npm on the host.
-host_npm() {
-    grep -E '^(cd [^ ]*frontend && )?npm' "$1" || true
+# npm_lines FILE — the lines of FILE that run npm.
+npm_lines() {
+    grep -E '(^|&& |cd [^ ]* && )npm' "$1" || true
 }
 
 # ---------------------------------------------------------------------------
-# 1. make build builds the frontend, stages it and embeds it in qrdbd.
+# 1. make build is the headless build: qrdbd and qrdb, no UI tag, no npm, no
+#    docker compose and no bundle staging.
 # ---------------------------------------------------------------------------
 if dry build; then
-    if grep -qF 'client-build make build-frontend' "$D/build"; then
-        ok "make build builds the frontend in the devcontainer"
+    if [ -n "$(qrdbd_build "$D/build")" ] && [ -n "$(cli_build "$D/build")" ]; then
+        ok "make build builds qrdbd and qrdb"
     else
-        bad "make build does not build the frontend in the devcontainer"
+        bad "make build does not build both qrdbd and qrdb"
     fi
-    if [ "$(grep -cF 'client-build make build-frontend' "$D/build")" -eq 1 ]; then
-        ok "make build builds the frontend once"
+    if grep -qE 'qrdbd_webui|qrdb_console|desktop|webkit2_41' "$D/build"; then
+        bad "make build uses a UI tag"
     else
-        bad "make build builds the frontend more than once"
+        ok "make build uses no UI tag"
     fi
-    if [ -z "$(host_npm "$D/build")" ]; then
-        ok "make build runs no host npm"
+    if [ -z "$(npm_lines "$D/build")" ]; then
+        ok "make build runs no npm"
     else
-        bad "make build runs host npm: $(host_npm "$D/build")"
+        bad "make build runs npm: $(npm_lines "$D/build")"
     fi
-    if grep -qF 'cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist' "$D/build"; then
-        ok "make build stages the bundle into cmd/qrdbd/webui_dist"
+    if grep -qE 'docker compose|webui_dist' "$D/build"; then
+        bad "make build runs docker compose or touches webui_dist"
     else
-        bad "make build does not stage cmd/qrdb/frontend/dist into cmd/qrdbd/webui_dist"
-    fi
-    if qrdbd_build "$D/build" | grep -q -- '-tags "[^"]*qrdbd_webui'; then
-        ok "make build builds qrdbd with the qrdbd_webui tag"
-    else
-        bad "make build does not build qrdbd with the qrdbd_webui tag: $(qrdbd_build "$D/build")"
+        ok "make build runs no docker compose and touches no webui_dist"
     fi
 fi
 
 # ---------------------------------------------------------------------------
-# 1b. A caller's GO_BUILD_TAGS does not drop qrdbd_webui from make build.
+# 1b. build-server-webui with an empty bundle directory stops at once with one
+#     line naming the console repository, and compiles nothing.
 # ---------------------------------------------------------------------------
-if dry_as build-tags GO_BUILD_TAGS=codec_json build; then
-    line=$(qrdbd_build "$D/build-tags")
-    if printf '%s\n' "$line" | grep -q -- '-tags "[^"]*codec_json[^"]*qrdbd_webui'; then
-        ok "make GO_BUILD_TAGS=codec_json build keeps codec_json and adds qrdbd_webui"
+mkdir -p "$D/empty"
+rc=0
+(cd "$ROOT" && "$MAKE" --no-print-directory build-server-webui WEBUI_DIST="$D/empty") > "$D/webui-empty" 2>&1 || rc=$?
+if [ "$rc" -eq 0 ]; then
+    bad "make build-server-webui with an empty bundle directory succeeded"
+elif [ "$(grep -cF "$CONSOLE_URL" "$D/webui-empty")" -ne 1 ]; then
+    bad "make build-server-webui with no bundle does not print one line naming $CONSOLE_URL: $(cat "$D/webui-empty")"
+elif grep -qE 'go[^ ]* build ' "$D/webui-empty"; then
+    bad "make build-server-webui with no bundle ran go build"
+else
+    ok "make build-server-webui with no bundle stops with the console repository line"
+fi
+
+# ---------------------------------------------------------------------------
+# 1c. With a staged bundle build-server-webui builds qrdbd with qrdbd_webui
+#     and qrdb_console, keeping a caller's GO_BUILD_TAGS.
+# ---------------------------------------------------------------------------
+mkdir -p "$D/stub"
+printf '<!doctype html><html><body>stub</body></html>\n' > "$D/stub/index.html"
+if dry_as webui-tags build-server-webui WEBUI_DIST="$D/stub" GO_BUILD_TAGS=codec_json; then
+    line=$(qrdbd_build "$D/webui-tags")
+    if printf '%s\n' "$line" | grep -q -- '-tags "[^"]*codec_json[^"]*qrdbd_webui qrdb_console"'; then
+        ok "make GO_BUILD_TAGS=codec_json build-server-webui keeps codec_json and adds qrdbd_webui qrdb_console"
     else
-        bad "make GO_BUILD_TAGS=codec_json build: $line"
+        bad "make GO_BUILD_TAGS=codec_json build-server-webui: $line"
+    fi
+    if [ -z "$(npm_lines "$D/webui-tags")" ] && ! grep -q 'docker compose' "$D/webui-tags"; then
+        ok "make build-server-webui builds no front end"
+    else
+        bad "make build-server-webui builds a front end"
     fi
 fi
 
 # ---------------------------------------------------------------------------
-# 1c. Under make -j, nothing reads the frontend bundle before it is built:
-#     the frontend build is a prerequisite of each reader, not an earlier
-#     sibling. On the host that is build-frontend-devcontainer; in the
-#     devcontainer (_build-client) build-frontend.
-# ---------------------------------------------------------------------------
-if dry_as build-db -p build; then
-    for pair in _stage-webui-shared:build-frontend-devcontainer build-client:build-frontend-devcontainer \
-        _build-client:build-frontend _stage-webui:build-frontend; do
-        reader=${pair%%:*}
-        prereq=${pair#*:}
-        if grep -qE "^$reader:.* $prereq( |\$)" "$D/build-db"; then
-            ok "$reader has $prereq as a prerequisite"
-        else
-            bad "$reader does not have $prereq as a prerequisite"
-        fi
-    done
-    for pair in build:_build-server-webui-shared _build-server-webui-shared:_stage-webui-shared \
-        build-server-webui:_stage-webui; do
-        reader=${pair%%:*}
-        prereq=${pair#*:}
-        if grep -qE "^$reader:.* $prereq( |\$)" "$D/build-db"; then
-            ok "$reader has $prereq as a prerequisite"
-        else
-            bad "$reader does not have $prereq as a prerequisite"
-        fi
-    done
-fi
-
-# ---------------------------------------------------------------------------
-# 1e. build-server-webui, the standalone web UI server build, needs Go and
-#     Node only: it builds the frontend on the host and runs no Docker, so it
-#     works in the devcontainer, which has no Docker socket.
-# ---------------------------------------------------------------------------
-if dry build-server-webui; then
-    if grep -q 'docker' "$D/build-server-webui"; then
-        bad "make build-server-webui runs docker: $(grep 'docker' "$D/build-server-webui")"
-    else
-        ok "make build-server-webui runs no docker"
-    fi
-    if grep -qF 'cd cmd/qrdb/frontend && npm run build' "$D/build-server-webui"; then
-        ok "make build-server-webui builds the frontend on the host"
-    else
-        bad "make build-server-webui does not build the frontend on the host"
-    fi
-    if grep -qF 'cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist' "$D/build-server-webui"; then
-        ok "make build-server-webui stages the bundle into cmd/qrdbd/webui_dist"
-    else
-        bad "make build-server-webui does not stage the bundle"
-    fi
-    if qrdbd_build "$D/build-server-webui" | grep -q -- '-tags "[^"]*qrdbd_webui'; then
-        ok "make build-server-webui builds qrdbd with the qrdbd_webui tag"
-    else
-        bad "make build-server-webui: $(qrdbd_build "$D/build-server-webui")"
-    fi
-fi
-
-# ---------------------------------------------------------------------------
-# 1d. build-client needs no host Node toolchain: its frontend build and its
-#     compile both run in the devcontainer.
-# ---------------------------------------------------------------------------
-if dry build-client; then
-    if [ -z "$(host_npm "$D/build-client")" ]; then
-        ok "make build-client runs no host npm"
-    else
-        bad "make build-client runs host npm: $(host_npm "$D/build-client")"
-    fi
-    if grep -qF 'client-build make build-frontend' "$D/build-client"; then
-        ok "make build-client builds the frontend in the devcontainer"
-    else
-        bad "make build-client does not build the frontend in the devcontainer"
-    fi
-fi
-
-# ---------------------------------------------------------------------------
-# 2. build-headless and build-server build a headless qrdbd, no frontend, in
-#    the default profile. The profile is pinned on the command line (no
-#    WITH_QRDBD_WEBUI, no caller tag set): `make test-build-webui
-#    WITH_QRDBD_WEBUI=1` passes it to this make through MAKEFLAGS, and
-#    build-server then rightly embeds the UI (2d).
+# 2. build-headless and build-server build a headless qrdbd, no front end. The profile is pinned on the
+#    command line (no WITH_QRDBD_WEBUI, no caller tag set), so a caller's
+#    WITH_QRDBD_WEBUI=1 reaching this make through MAKEFLAGS does not change it.
 # ---------------------------------------------------------------------------
 for target in build-headless build-server; do
     dry_as "$target" "$target" WITH_QRDBD_WEBUI=0 GO_BUILD_TAGS= || continue
@@ -209,12 +156,12 @@ for target in build-headless build-server; do
     else
         ok "make $target builds a headless qrdbd"
     fi
-    if grep -q 'npm run build' "$D/$target"; then
-        bad "make $target builds the frontend"
+    if [ -z "$(npm_lines "$D/$target")" ]; then
+        ok "make $target runs no npm"
     else
-        ok "make $target does not build the frontend"
+        bad "make $target runs npm"
     fi
-    if grep -qE 'client-build|webkit2_41' "$D/$target"; then
+    if grep -qE 'docker compose|webkit2_41' "$D/$target"; then
         bad "make $target builds the desktop client"
     else
         ok "make $target does not build the desktop client"
@@ -287,7 +234,7 @@ done
 # ---------------------------------------------------------------------------
 # 2c. An explicit GO_BUILD_TAGS replaces WITH_QRDBD_WEBUI: build-server with
 #     a headless tag set stays headless (no bundle is staged for it), and
-#     build-server-webui still adds qrdbd_webui to that tag set.
+#     build-server-webui still adds qrdbd_webui and qrdb_console to it.
 # ---------------------------------------------------------------------------
 if dry_as server-explicit build-server WITH_QRDB_FTS=0 WITH_QRDBD_WEBUI=1 "GO_BUILD_TAGS=codec_json raft"; then
     if qrdbd_build "$D/server-explicit" | grep -q -- '-tags "codec_json raft"'; then
@@ -296,9 +243,9 @@ if dry_as server-explicit build-server WITH_QRDB_FTS=0 WITH_QRDBD_WEBUI=1 "GO_BU
         bad "make build-server WITH_QRDBD_WEBUI=1 GO_BUILD_TAGS='codec_json raft': $(qrdbd_build "$D/server-explicit")"
     fi
 fi
-if dry_as server-webui-explicit build-server-webui WITH_QRDB_FTS=0 "GO_BUILD_TAGS=codec_json raft"; then
-    if qrdbd_build "$D/server-webui-explicit" | grep -q -- '-tags "codec_json raft qrdbd_webui"'; then
-        ok "make build-server-webui GO_BUILD_TAGS='codec_json raft' adds qrdbd_webui"
+if dry_as server-webui-explicit build-server-webui WEBUI_DIST="$D/stub" WITH_QRDB_FTS=0 "GO_BUILD_TAGS=codec_json raft"; then
+    if qrdbd_build "$D/server-webui-explicit" | grep -q -- '-tags "codec_json raft qrdbd_webui qrdb_console"'; then
+        ok "make build-server-webui GO_BUILD_TAGS='codec_json raft' adds qrdbd_webui qrdb_console"
     else
         bad "make build-server-webui GO_BUILD_TAGS='codec_json raft': $(qrdbd_build "$D/server-webui-explicit")"
     fi
@@ -323,22 +270,22 @@ if dry_as server-with-webui build-server WITH_QRDBD_WEBUI=1 GO_BUILD_TAGS=; then
 fi
 
 # ---------------------------------------------------------------------------
-# 3. lint and test gain no frontend dependency: no host frontend build, no
-#    devcontainer frontend build, no staged bundle and no qrdbd_webui tag.
+# 3. lint and test gain no front-end dependency: no npm, no docker compose,
+#    no staged bundle and no qrdbd_webui tag.
 # ---------------------------------------------------------------------------
 # The default profile is pinned as in 2, so a caller's WITH_QRDBD_WEBUI=1 does
 # not turn these into assertions about another configuration.
 for target in lint test; do
     dry_as "$target" "$target" WITH_QRDBD_WEBUI=0 GO_BUILD_TAGS= || continue
-    if grep -q 'npm run build' "$D/$target"; then
-        bad "make $target builds the frontend"
+    if [ -z "$(npm_lines "$D/$target")" ]; then
+        ok "make $target runs no npm"
     else
-        ok "make $target does not build the frontend"
+        bad "make $target runs npm: $(npm_lines "$D/$target")"
     fi
-    if grep -qE 'client-build make build-frontend|build-frontend-devcontainer|docker compose' "$D/$target"; then
-        bad "make $target builds the frontend in the devcontainer"
+    if grep -q 'docker compose' "$D/$target"; then
+        bad "make $target runs docker compose"
     else
-        ok "make $target does not build the frontend in the devcontainer"
+        ok "make $target runs no docker compose"
     fi
     if grep -q 'qrdbd_webui' "$D/$target"; then
         bad "make $target uses the qrdbd_webui tag"
@@ -353,15 +300,21 @@ for target in lint test; do
 done
 
 # ---------------------------------------------------------------------------
-# 4. The qrdbd_webui handler tests: the embedded handler serves index.html at
-#    the root and never answers an API path with the SPA page, and a daemon
-#    started through runStart with authentication on serves / and an embedded
-#    asset to a request with no client credential. go:embed needs
-#    cmd/qrdbd/webui_dist, so the tests run in an isolated copy of the
-#    committed tree under $D with a stub bundle staged there; the checkout's
-#    cmd/qrdbd/webui_dist (a real bundle make build staged, or none) is never
-#    created or removed.
+# 4. The qrdbd_webui handler tests. Without a bundle (no qrdb_console tag) the
+#    handler answers 404 with the console repository line; that runs in the
+#    checkout, which embeds nothing. With qrdb_console the embedded handler
+#    serves index.html at the root and never answers an API path with the SPA
+#    page; go:embed needs cmd/qrdbd/webui_dist, so those tests run in an
+#    isolated copy of the committed tree under $D with a stub bundle staged;
+#    there a daemon started through runStart with authentication on serves /
+#    and an embedded asset to a request with no client credential.
 # ---------------------------------------------------------------------------
+if (cd "$ROOT" && ${GO:-go} test -count=1 -tags "${WEBUI_NONE_TAGS:-qrdbd_webui}" \
+    -run '^TestWebUIHandler_' ./cmd/qrdbd) > "$D/go-test-none" 2>&1; then
+    ok "the qrdbd_webui handler tests pass without a bundle"
+else
+    bad "the qrdbd_webui handler tests fail without a bundle: $(tail -n 20 "$D/go-test-none")"
+fi
 SRC="$D/src"
 mkdir -p "$SRC"
 if ! git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$SRC"; then
@@ -369,14 +322,14 @@ if ! git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$SRC"; then
 else
     rm -rf "$SRC/cmd/qrdbd/webui_dist"
     mkdir -p "$SRC/cmd/qrdbd/webui_dist"
-    printf '<!doctype html><html><body>stub</body></html>\n' > "$SRC/cmd/qrdbd/webui_dist/index.html"
+    cp "$D/stub/index.html" "$SRC/cmd/qrdbd/webui_dist/index.html"
     mkdir -p "$SRC/cmd/qrdbd/webui_dist/assets"
     printf 'console.log("stub");\n' > "$SRC/cmd/qrdbd/webui_dist/assets/stub.js"
-    if (cd "$SRC" && ${GO:-go} test -count=1 -tags "${WEBUI_TEST_TAGS:-qrdbd_webui}" \
+    if (cd "$SRC" && ${GO:-go} test -count=1 -tags "${WEBUI_TEST_TAGS:-qrdbd_webui qrdb_console}" \
         -run '^TestWebUIHandler_' ./cmd/qrdbd) > "$D/go-test" 2>&1; then
-        ok "the qrdbd_webui handler tests pass"
+        ok "the qrdbd_webui qrdb_console handler tests pass with a staged bundle"
     else
-        bad "the qrdbd_webui handler tests fail: $(tail -n 20 "$D/go-test")"
+        bad "the qrdbd_webui qrdb_console handler tests fail: $(tail -n 20 "$D/go-test")"
     fi
 fi
 
