@@ -77,7 +77,7 @@ func TestWatch_CompactedStartRevision_CreatedThenCompactRevision(t *testing.T) {
 		"wrapped": &wrappedWatchError{cause: &watch.CompactedError{CompactRevision: 7}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := &watchServer{watchSvc: refusingWatchServicer(refusal), clusterID: 1, memberID: 2}
+			srv := &watchServer{watchSvc: refusingWatchServicer(refusal), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 			sent := runCreate(t, srv, &pb.WatchCreateRequest{Key: []byte("k"), StartRevision: 3, WatchId: 5})
 			if len(sent) != 2 {
 				t.Fatalf("sent %d responses, want 2: %+v", len(sent), sent)
@@ -95,7 +95,7 @@ func TestWatch_CompactedStartRevision_CreatedThenCompactRevision(t *testing.T) {
 // TestWatch_CompactedStartRevision_SendErrorEndsTheStream: a failed send of
 // the compacted watch's created response ends the stream with that error.
 func TestWatch_CompactedStartRevision_SendErrorEndsTheStream(t *testing.T) {
-	srv := &watchServer{watchSvc: refusingWatchServicer(&watch.CompactedError{CompactRevision: 7}), clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: refusingWatchServicer(&watch.CompactedError{CompactRevision: 7}), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	sendErr := errors.New("send failed")
 	stream.sendErr = sendErr
@@ -113,7 +113,7 @@ func TestWatch_CompactedStartRevision_SendErrorEndsTheStream(t *testing.T) {
 // carrying no floor cannot be told to a client as a CompactRevision, so it is
 // answered as any other refusal, with its reason.
 func TestWatch_CompactedWithoutAFloorIsAFailedCreate(t *testing.T) {
-	srv := &watchServer{watchSvc: refusingWatchServicer(&watch.CompactedError{}), clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: refusingWatchServicer(&watch.CompactedError{}), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	sent := runCreate(t, srv, &pb.WatchCreateRequest{Key: []byte("k"), StartRevision: 3})
 	if len(sent) != 1 || !sent[0].Created || !sent[0].Canceled || sent[0].WatchId != invalidWatchID ||
 		sent[0].CompactRevision != 0 || sent[0].CancelReason != watch.ErrCompacted.Error() {
@@ -125,12 +125,12 @@ func TestWatch_CompactedWithoutAFloorIsAFailedCreate(t *testing.T) {
 // hub cancels because compaction overtook its replay ends on the stream with
 // the floor as CompactRevision.
 func TestForwardEvents_WatchEndedByCompactionSendsCompactRevision(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	mw := newMockWatcher(1, 0)
 	mw.end(&watch.CompactedError{CompactRevision: 9})
 
-	srv.forwardEvents(stream, 4, mw, func() {}, func(error) {})
+	srv.forwardEvents(stream, 4, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 || sent[0].WatchId != 4 || sent[0].CompactRevision != 9 || !sent[0].Canceled {
@@ -141,12 +141,12 @@ func TestForwardEvents_WatchEndedByCompactionSendsCompactRevision(t *testing.T) 
 // TestForwardEvents_WatchEndedForAReasonIsCanceledWithIt: any other reason a
 // watch ends is a cancellation carrying the reason, never silence.
 func TestForwardEvents_WatchEndedForAReasonIsCanceledWithIt(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	mw := newMockWatcher(1, 0)
 	mw.end(watch.ErrWatcherOverflow)
 
-	srv.forwardEvents(stream, 4, mw, func() {}, func(error) {})
+	srv.forwardEvents(stream, 4, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 1 || sent[0].WatchId != 4 || !sent[0].Canceled || sent[0].CompactRevision != 0 ||
@@ -282,7 +282,7 @@ func openWatch(t *testing.T, w clientv3.Watcher, key string, opts ...clientv3.Op
 // watch channel closes -- not a hang.
 func TestEtcdClient_CompactedStartRevisionIsErrCompacted(t *testing.T) {
 	refusal := &wrappedWatchError{cause: &watch.CompactedError{CompactRevision: 7}}
-	w := etcdWatcher(t, &watchServer{watchSvc: refusingWatchServicer(refusal), clusterID: 1, memberID: 2})
+	w := etcdWatcher(t, &watchServer{watchSvc: refusingWatchServicer(refusal), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2})
 	ch := openWatch(t, w, "k", clientv3.WithRev(3))
 	resp, ok := nextResponse(t, ch)
 	if !ok {
@@ -300,7 +300,7 @@ func TestEtcdClient_CompactedStartRevisionIsErrCompacted(t *testing.T) {
 // cancels mid-replay reaches the etcd client as ErrCompacted with the floor.
 func TestEtcdClient_WatchOvertakenByCompactionIsErrCompacted(t *testing.T) {
 	mw := newMockWatcher(1, 0)
-	w := etcdWatcher(t, &watchServer{watchSvc: servingWatchServicer(mw), clusterID: 1, memberID: 2})
+	w := etcdWatcher(t, &watchServer{watchSvc: servingWatchServicer(mw), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2})
 	ch := openWatch(t, w, "k", clientv3.WithRev(3), clientv3.WithCreatedNotify())
 	if created, ok := nextResponse(t, ch); !ok || !created.Created {
 		t.Fatalf("first response = %+v, want the created notification", created)
@@ -316,7 +316,7 @@ func TestEtcdClient_WatchOvertakenByCompactionIsErrCompacted(t *testing.T) {
 // TestEtcdClient_RefusedCreateEndsTheWatch: any other refusal ends the etcd
 // client's watch with an error instead of leaving it waiting forever.
 func TestEtcdClient_RefusedCreateEndsTheWatch(t *testing.T) {
-	w := etcdWatcher(t, &watchServer{watchSvc: refusingWatchServicer(errors.New("refused")), clusterID: 1, memberID: 2})
+	w := etcdWatcher(t, &watchServer{watchSvc: refusingWatchServicer(errors.New("refused")), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2})
 	ch := openWatch(t, w, "k")
 	for {
 		resp, ok := nextResponse(t, ch)

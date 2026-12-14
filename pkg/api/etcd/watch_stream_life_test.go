@@ -37,7 +37,12 @@ type createdAtWatcher struct {
 	created int64
 }
 
-func (w *createdAtWatcher) CreatedRevision() int64 { return w.created }
+func (w *createdAtWatcher) CreatedRevision() (int64, bool) { return w.created, true }
+
+// testWatch wraps w as a stream's watch for a direct forwardEvents call.
+func testWatch(w watch.Watcher) streamWatch {
+	return streamWatch{w: w, stop: func() {}, cancelled: new(atomic.Bool), done: make(chan struct{})}
+}
 
 // revisionMVCC answers rev as the database's current revision.
 func revisionMVCC(rev int64) *mockMVCCKVServicer {
@@ -198,7 +203,7 @@ func TestWatch_RequireLeaderGroupLosesLeaderWithLiveWatch(t *testing.T) {
 func TestWatch_ProgressNotifierStopsOnCancel(t *testing.T) {
 	w := &progressWatcher{mockWatcher: newMockWatcher(1, 0)}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()
@@ -221,7 +226,7 @@ func TestWatch_ProgressNotifierStopsOnCancel(t *testing.T) {
 func TestWatch_ProgressNotifierStopsWhenWatchEnds(t *testing.T) {
 	w := &progressWatcher{mockWatcher: newMockWatcher(1, 0)}
 	open := func(context.Context, string, ...watch.WatchOption) (watch.Watcher, error) { return w, nil }
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Watch(stream) }()

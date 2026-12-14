@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/watchrev"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
 
@@ -96,12 +97,12 @@ func awaitRecoveryEnd(t *testing.T, w watch.Watcher) error {
 // hub. A watch that asked to be cancelled on recovery was handed none of the
 // changes the snapshot carries, so it is cancelled before the recovered
 // revision is published: no progress response may report that revision to
-// it. Nothing of its keys was compacted, so it ends with ErrWatchRecovered,
+// it. Nothing of its keys was compacted, so it ends with watchrev.ErrRecovered,
 // never a compaction at the recovered revision.
 func TestMVCCHistory_RecoveryCancelsLiveWatchBeforeProgress(t *testing.T) {
-	w, _ := recoverOver(t, "acme/app/k", 0, watch.WithCancelOnRecovery())
-	if err := awaitRecoveryEnd(t, w); !errors.Is(err, watch.ErrWatchRecovered) {
-		t.Fatalf("watch ended with %v, want ErrWatchRecovered", err)
+	w, _ := recoverOver(t, "acme/app/k", 0, watchrev.Stream.(watch.WatchOption))
+	if err := awaitRecoveryEnd(t, w); !errors.Is(err, watchrev.ErrRecovered) {
+		t.Fatalf("watch ended with %v, want watchrev.ErrRecovered", err)
 	}
 }
 
@@ -110,7 +111,7 @@ func TestMVCCHistory_RecoveryCancelsLiveWatchBeforeProgress(t *testing.T) {
 // compaction floor for its keys -- the revision its client can watch again
 // from -- and not the recovered revision, which would skip what lies between.
 func TestMVCCHistory_RecoveryReportsTheKeysCompactionFloor(t *testing.T) {
-	w, rev := recoverOver(t, "acme/app/k", 2, watch.WithCancelOnRecovery())
+	w, rev := recoverOver(t, "acme/app/k", 2, watchrev.Stream.(watch.WatchOption))
 	err := awaitRecoveryEnd(t, w)
 	var compacted *watch.CompactedError
 	if !errors.As(err, &compacted) || compacted.CompactRevision != 2 {
@@ -147,7 +148,7 @@ func TestMVCCHistory_ReattachAtSameRevisionKeepsWatch(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(1, []byte("k"), []byte("v0"), 0)})
 
-	w, err := hub.Watch(context.Background(), "k", watch.WithCancelOnRecovery())
+	w, err := hub.Watch(context.Background(), "k", watchrev.Stream.(watch.WatchOption))
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}

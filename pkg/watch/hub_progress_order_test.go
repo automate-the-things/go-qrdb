@@ -20,8 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/internal/watchrev"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
+
+// revisionStream is the internal revision-stream option the etcd listener
+// applies (internal/watchrev).
+func revisionStream() WatchOption { return watchrev.Stream.(WatchOption) }
 
 // drainUntilClosed reads w until its channel closes and returns everything
 // it delivered.
@@ -150,9 +155,10 @@ func replayHeldWithTxn(t *testing.T, opts ...WatchOption) Watcher {
 }
 
 // TestWatch_ReplayHandoff_TxnInOneResponse: a multi-key revision committed
-// while the historical scan runs reaches the watch in one response.
+// while the historical scan runs reaches a revision-stream watch in one
+// response.
 func TestWatch_ReplayHandoff_TxnInOneResponse(t *testing.T) {
-	w := replayHeldWithTxn(t)
+	w := replayHeldWithTxn(t, revisionStream())
 	got := collectN(t, w, 3) // Created, revision 2, revision 3
 	if got[1].Revision != 2 || len(got[1].Events) != 1 {
 		t.Fatalf("second response = %+v, want revision 2's event", got[1])
@@ -165,7 +171,7 @@ func TestWatch_ReplayHandoff_TxnInOneResponse(t *testing.T) {
 // TestWatch_ReplayHandoff_TxnFragmented: the grouped revision is split by the
 // watch's fragment limit, every part but the last marked Fragment.
 func TestWatch_ReplayHandoff_TxnFragmented(t *testing.T) {
-	w := replayHeldWithTxn(t, WithFragment(1))
+	w := replayHeldWithTxn(t, revisionStream(), WithFragment(1))
 	got := collectN(t, w, 4) // Created, revision 2, two parts of revision 3
 	if got[2].Revision != 3 || len(got[2].Events) != 1 || !got[2].Fragment {
 		t.Fatalf("third response = %+v, want revision 3's first fragment", got[2])
@@ -225,7 +231,7 @@ func TestWatch_ReplayProgressRequests_Coalesce(t *testing.T) {
 func TestHub_AttachHistory_CancelsWatchesAcrossRevisionChange(t *testing.T) {
 	h := NewHub()
 	h.MarkNotified(5)
-	w, err := h.Watch(context.Background(), "k", WithCancelOnRecovery())
+	w, err := h.Watch(context.Background(), "k", revisionStream())
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -261,7 +267,7 @@ func TestHub_AttachHistory_CancelsWatchesAcrossRevisionChange(t *testing.T) {
 
 // TestHub_AttachHistory_UncompactedWatchEndsRecovered: a watch cancelled by a
 // recovery none of whose keys was compacted -- or with no history attached --
-// ends with ErrWatchRecovered, never a compaction at the recovered revision.
+// ends with watchrev.ErrRecovered, never a compaction at the recovered revision.
 func TestHub_AttachHistory_UncompactedWatchEndsRecovered(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -273,15 +279,15 @@ func TestHub_AttachHistory_UncompactedWatchEndsRecovered(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewHub()
 			h.MarkNotified(5)
-			w, err := h.Watch(context.Background(), "k", WithCancelOnRecovery())
+			w, err := h.Watch(context.Background(), "k", revisionStream())
 			if err != nil {
 				t.Fatalf("Watch: %v", err)
 			}
 			defer w.Close()
 			h.AttachHistory(tc.r, 9)
 			drainUntilClosed(t, w)
-			if !errors.Is(w.Err(), ErrWatchRecovered) {
-				t.Fatalf("Err = %v, want ErrWatchRecovered", w.Err())
+			if !errors.Is(w.Err(), watchrev.ErrRecovered) {
+				t.Fatalf("Err = %v, want watchrev.ErrRecovered", w.Err())
 			}
 		})
 	}
