@@ -1133,8 +1133,8 @@ integration-test:
 	status=0; \
 	QRDB_IT_IMAGE='$(IT_IMAGE)' QRDB_IT_GOMAXPROCS='$(IT_GOMAXPROCS)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		run --rm integration $(IT_CMD) || status=$$?; \
-	QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
-		down --volumes >/dev/null 2>&1 || true; \
+	$(int-teardown-run) -q env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
+		down --volumes || true; \
 	exit $$status
 
 # integration-test-docker runs the standalone and cluster stages one after another so they never share CPU.
@@ -1146,7 +1146,7 @@ integration-test-docker: integration-test-standalone integration-test-cluster
 .PHONY: integration-test-standalone
 integration-test-standalone: integration-image
 	@echo "==> Running STANDALONE integration tests (multi-protocol CLI vs single-node servers)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose -p $(INT_PROJECT)
 	@cd test/integration/api && \
 		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
@@ -1162,14 +1162,38 @@ integration-test-standalone: integration-image
 _integration-server-logs:
 	@cd test/integration/api && for svc in qrdbd qrdbd-shamir; do \
 		echo "==> $$svc log (last 200 lines)"; \
-		docker compose -p $(INT_PROJECT) logs --no-color --tail=200 "$$svc" || true; \
+		$(int-teardown-run) docker compose -p $(INT_PROJECT) logs --no-color --tail=200 "$$svc" || true; \
 	done
 
 # integration-down removes the run's stack and its per-run images.
+#
+# INT_TEARDOWN_TIMEOUT (#2149) bounds every integration teardown and pre-clean
+# docker call, in seconds: a docker daemon that stops answering held a CI job
+# until its job limit. int-teardown-run prefixes such a command: it runs it
+# under `timeout -k 5 $(INT_TEARDOWN_TIMEOUT)`, prints `teardown: <command>
+# timed out after <n>s` when the timeout fired (exit 124, or 137 after the
+# KILL), and returns the command's status, which every caller still ignores,
+# so a teardown never fails its target. A first argument -q discards the
+# command's own output, never that line.
+INT_TEARDOWN_TIMEOUT ?= 300
+# INT_COMPOSE_FILES are the compose -f files integration-down tears down
+# (empty: the base docker-compose.yml). A stage on an overlay passes its
+# files, so the overlay's services and volumes (ollama-data) go too.
+INT_COMPOSE_FILES ?=
+int-teardown-run = int_td() { td_q=; if [ "$$1" = -q ]; then td_q=1; shift; fi; if [ -n "$$td_q" ]; then timeout -k 5 $(INT_TEARDOWN_TIMEOUT) "$$@" >/dev/null 2>&1; else timeout -k 5 $(INT_TEARDOWN_TIMEOUT) "$$@"; fi; td_rc=$$?; if [ $$td_rc -eq 124 ] || [ $$td_rc -eq 137 ]; then echo "teardown: $$* timed out after $(INT_TEARDOWN_TIMEOUT)s"; fi; return $$td_rc; }; int_td
+# int-preclean is a stage's pre-clean (#2149): `$(int-preclean) <project>
+# <compose command>` runs `<compose command> down -v` under
+# int-teardown-run, then checks, each call bounded the same way, that the
+# project has no container (`ps -a -q`) and no volume left. Only those
+# calls' stdout is the inventory: a docker warning on stderr goes to the log
+# and is never taken for a leftover. A timeout or a leftover fails the stage before it starts, with `pre-clean: project <p> is
+# not clean (<reason>); stage not started`: an unbounded `up` or `run`
+# against the same daemon, or a stage on stale volumes, is what it stops.
+int-preclean = int_pc() { pc_p=$$1; shift; pc_why=; $(int-teardown-run) "$$@" down -v 2>/dev/null; pc_rc=$$?; if [ $$pc_rc -eq 124 ] || [ $$pc_rc -eq 137 ]; then pc_why="down -v timed out after $(INT_TEARDOWN_TIMEOUT)s"; fi; if [ -z "$$pc_why" ]; then pc_out=$$($(int-teardown-run) "$$@" ps -a -q); pc_rc=$$?; if [ $$pc_rc -eq 124 ] || [ $$pc_rc -eq 137 ]; then pc_why="ps timed out after $(INT_TEARDOWN_TIMEOUT)s"; elif [ $$pc_rc -ne 0 ]; then pc_why="ps failed (exit $$pc_rc): $$pc_out"; elif [ -n "$$pc_out" ]; then pc_why="containers left: $$(echo $$pc_out)"; fi; fi; if [ -z "$$pc_why" ]; then pc_out=$$($(int-teardown-run) docker volume ls -q --filter "label=com.docker.compose.project=$$pc_p"); pc_rc=$$?; if [ $$pc_rc -eq 124 ] || [ $$pc_rc -eq 137 ]; then pc_why="volume ls timed out after $(INT_TEARDOWN_TIMEOUT)s"; elif [ $$pc_rc -ne 0 ]; then pc_why="volume ls failed (exit $$pc_rc): $$pc_out"; elif [ -n "$$pc_out" ]; then pc_why="volumes left: $$(echo $$pc_out)"; fi; fi; if [ -n "$$pc_why" ]; then echo "pre-clean: project $$pc_p is not clean ($$pc_why); stage not started"; return 1; fi; }; int_pc
 .PHONY: integration-down
 integration-down:
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v --remove-orphans || true
-	@docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) >/dev/null 2>&1 || true
+	@cd test/integration/api && $(int-teardown-run) docker compose $(INT_COMPOSE_FILES) -p $(INT_PROJECT) down -v --remove-orphans || true
+	@$(int-teardown-run) -q docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) || true
 
 # integration-down-<feature> is integration-down for the names integration-test-<feature> derives.
 .PHONY: integration-down-%
@@ -1187,7 +1211,7 @@ INTEGRATION_GO_TIMEOUT ?= 100m
 .PHONY: integration-test-cluster
 integration-test-cluster: integration-image
 	@echo "==> Running CLUSTER integration tests (self-spawned single-node + 3-node clusters)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose -p $(INT_PROJECT)
 	@cpus=$$(./scripts/cluster-cpus.sh '$(CLUSTER_CPUS)') || exit 1; \
 		cd test/integration/api && \
 		$(int-build-bins) && \
@@ -1222,7 +1246,7 @@ HAS_GPU := $(shell command -v nvidia-smi >/dev/null 2>&1 && echo 1 || echo 0)
 # Builds the gpu stage, so it needs the same credential prelude as every image build.
 integration-test-gpu: integration-image
 	@echo "==> Running GPU integration tests (qrdbd + all protocols + NVIDIA GPU, build/docker/devcontainer/Dockerfile stage gpu)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose -p $(INT_PROJECT)
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2548,7 +2572,9 @@ IT_PROJECT ?= qrdb-it-$(DOCKER_TAG)
 
 # CI loads the prebuilt integration image (IT_PREBUILT=1) and never rebuilds it in a leg.
 IT_PREBUILT ?=
-it-require-prebuilt = docker image inspect '$(IT_IMAGE)' >/dev/null 2>&1 || { echo "ERROR: $(IT_IMAGE) is not on this daemon: a prebuilt image is loaded from docker-build's artifact (scripts/ci-image.sh load), never built" >&2; exit 1; }
+# The lookup runs under the teardown bound (#2149): a daemon that stops
+# answering fails the stage in INT_TEARDOWN_TIMEOUT seconds, not at the job limit.
+it-require-prebuilt = timeout -k 5 $(INT_TEARDOWN_TIMEOUT) docker image inspect '$(IT_IMAGE)' >/dev/null 2>&1; it_rc=$$?; if [ $$it_rc -eq 124 ] || [ $$it_rc -eq 137 ]; then echo "ERROR: docker image inspect $(IT_IMAGE) timed out after $(INT_TEARDOWN_TIMEOUT)s: the docker daemon is not answering" >&2; exit 1; elif [ $$it_rc -ne 0 ]; then echo "ERROR: $(IT_IMAGE) is not on this daemon: a prebuilt image is loaded from docker-build's artifact (scripts/ci-image.sh load), never built" >&2; exit 1; fi
 # it-image-step is integration-test's image step.
 it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE))$(filter sha256:%,$(IT_IMAGE)),$(it-require-prebuilt),$(MAKE) -s -C $(CURDIR) docker-build-it || exit $$?)
 
@@ -2694,17 +2720,37 @@ docker-build-it:
 # that project, not $(IT_PROJECT), on the runner.
 .PHONY: docker-down-it
 docker-down-it:
-	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
+	@out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
-	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
+	@$(int-teardown-run) env IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own || true
 	@for f in $(IT_FEATURES); do \
 		p='$(IT_PROJECT)'-$$f; \
-		out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
+		out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
 			down --volumes --remove-orphans 2>&1) \
 			|| { echo "docker-down-it: compose down of $$p failed:"; echo "$$out"; } || true; \
-		IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own; \
+		$(int-teardown-run) env IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own || true; \
 	done
+
+# docker-sweep-it is ci-sweep-volumes.sh --own for $(IT_PROJECT) under the
+# teardown bound (#2149): the soak job's "Tear down" step sweeps the volumes
+# of every iteration's project ($(IT_PROJECT)-<n>) through it.
+.PHONY: docker-sweep-it
+docker-sweep-it:
+	@$(int-teardown-run) env IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own || true
+
+# ci-image-prune and docker-sweep-stale are ci.yml's "Prune old CI images"
+# (drop the CI images neither built nor tagged in the last 24 h, #1597) and
+# "Sweep stale CI volumes" steps under the teardown bound (#2149): both run
+# under always(), and a docker daemon that stops answering held the job
+# until its limit. A timeout is reported and never fails the step.
+.PHONY: ci-image-prune
+ci-image-prune:
+	@$(int-teardown-run) scripts/ci-image.sh prune 24 || true
+
+.PHONY: docker-sweep-stale
+docker-sweep-stale:
+	@$(int-teardown-run) scripts/ci-sweep-volumes.sh || true
 
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
@@ -2886,7 +2932,7 @@ EMBEDDING_COMPOSE := -f docker-compose.yml -f docker-compose.embedding.yml
 .PHONY: integration-test-embedding
 integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in Ollama overlay)
 	@echo "==> Running embedding integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT)
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2895,14 +2941,14 @@ integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in
 		INTEGRATION_RUN='Embedding' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
 		rc=$$?; \
-		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT); \
+		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT) INT_COMPOSE_FILES='$(EMBEDDING_COMPOSE)'; \
 		exit $$rc
 
 # Not named integration-test-rag, which would shadow the integration-test-% pattern rule.
 .PHONY: integration-test-rag-ollama
 integration-test-rag-ollama: integration-image ## Run RAG e2e tests (opt-in Ollama overlay)
 	@echo "==> Running RAG integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT)
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2911,7 +2957,7 @@ integration-test-rag-ollama: integration-image ## Run RAG e2e tests (opt-in Olla
 		INTEGRATION_RUN='RAG' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
 		rc=$$?; \
-		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT); \
+		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT) INT_COMPOSE_FILES='$(EMBEDDING_COMPOSE)'; \
 		exit $$rc
 
 # Combined new-package targets

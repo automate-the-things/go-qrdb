@@ -188,14 +188,21 @@ func TestMaintenanceServer_Status_Observer(t *testing.T) {
 	}
 }
 
-// TestMaintenanceServer_Status_SizePagesAtOneRevision checks that a database
-// larger than one page is summed across pages read from the live snapshot,
-// none pinned to a revision, and that the revision the pages report is the
-// one in the header.
-func TestMaintenanceServer_Status_SizePagesAtOneRevision(t *testing.T) {
+// TestMaintenanceServer_Status_SizeOneLiveRead checks that the database is
+// summed from one Range of the live snapshot -- no limit, no sort and no
+// pinned revision, so the store reads each key once -- and that the revision
+// the Range reports is the one in the header.
+func TestMaintenanceServer_Status_SizeOneLiveRead(t *testing.T) {
 	var pinned []int64
-	n := 2*dbSizePage + 17
-	s := &maintenanceServer{mvccSvc: keyspace(n, 99, &pinned), adminSvc: statusNode(), shardID: 7}
+	n := 2017
+	mock := keyspace(n, 99, &pinned)
+	lastOpts := new([]service.RangeOption)
+	read := mock.rangeFn
+	mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+		*lastOpts = opts
+		return read(ctx, start, end, opts...)
+	}
+	s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
 
 	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
 	if err != nil {
@@ -207,14 +214,12 @@ func TestMaintenanceServer_Status_SizePagesAtOneRevision(t *testing.T) {
 	if resp.Header.Revision != 99 {
 		t.Errorf("Header.Revision = %d, want 99", resp.Header.Revision)
 	}
-	// Three pages; the probe is CurrentRevision, not a Range.
-	if len(pinned) != 3 {
-		t.Fatalf("Range calls = %d, want 3 (pinned %v)", len(pinned), pinned)
+	// One read; the probe is CurrentRevision, not a Range.
+	if len(pinned) != 1 || pinned[0] != 0 {
+		t.Fatalf("Range calls pinned to %v, want one read of the live snapshot", pinned)
 	}
-	for i, p := range pinned {
-		if p != 0 {
-			t.Errorf("page %d pinned to %d, want the live snapshot", i, p)
-		}
+	if o := service.ApplyRangeOptions(*lastOpts); o.Limit != 0 || o.SortOrder != service.SortNone || o.SortTarget != service.SortByKey {
+		t.Errorf("size read options = limit %d, sort %v by %v, want no limit and no sort", o.Limit, o.SortOrder, o.SortTarget)
 	}
 }
 
@@ -247,7 +252,7 @@ func TestMaintenanceServer_Status_SizeCountsKeysAboveEightFF(t *testing.T) {
 func TestMaintenanceServer_Status_SizeWalksOncePerRevision(t *testing.T) {
 	var pinned []int64
 	rev := int64(10)
-	n := dbSizePage + 3
+	n := 1003
 	keys := make([]*kv.KeyValue, n)
 	for i := range keys {
 		keys[i] = &kv.KeyValue{Key: []byte(fmt.Sprintf("k%04d", i)), Value: bytes.Repeat([]byte("v"), 10)}
@@ -264,9 +269,9 @@ func TestMaintenanceServer_Status_SizeWalksOncePerRevision(t *testing.T) {
 			t.Errorf("Status %d: DbSize = %d, want %d", i, resp.DbSize, want)
 		}
 	}
-	// One walk of two pages at revision 10.
-	if len(pinned) != 2 {
-		t.Fatalf("page reads after two Status calls at one revision = %d, want 2", len(pinned))
+	// One walk, one read, at revision 10.
+	if len(pinned) != 1 {
+		t.Fatalf("reads after two Status calls at one revision = %d, want 1", len(pinned))
 	}
 
 	rev = 11
@@ -277,11 +282,11 @@ func TestMaintenanceServer_Status_SizeWalksOncePerRevision(t *testing.T) {
 	if resp.Header.Revision != 11 {
 		t.Errorf("Header.Revision = %d, want 11", resp.Header.Revision)
 	}
-	if len(pinned) != 4 {
-		t.Fatalf("page reads after a changed revision = %d, want 4", len(pinned))
+	if len(pinned) != 2 {
+		t.Fatalf("reads after a changed revision = %d, want 2", len(pinned))
 	}
 
-	// Overlapping calls at revision 12: the first page waits until every
+	// Overlapping calls at revision 12: the read waits until every
 	// caller has probed the revision, so each of them finds the walk running.
 	const callers = 8
 	rev = 12
@@ -324,8 +329,8 @@ func TestMaintenanceServer_Status_SizeWalksOncePerRevision(t *testing.T) {
 			t.Errorf("overlapping Status %d: DbSize = %d, want %d", i, sizes[i], want)
 		}
 	}
-	if len(pinned) != 6 {
-		t.Errorf("page reads after %d overlapping Status calls = %d, want 6 (one walk)", callers, len(pinned))
+	if len(pinned) != 3 {
+		t.Errorf("reads after %d overlapping Status calls = %d, want 3 (one walk)", callers, len(pinned))
 	}
 }
 
