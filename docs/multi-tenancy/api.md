@@ -520,7 +520,8 @@ leaks to a caller with no access to the tier.
 | Create with `admin_cert_pem` and no `trust_anchors_pem` | 409 | `FAILED_PRECONDITION` — `trustanchor.NoAnchorsError`; nothing written |
 | Create a self-managed `barrier`, `volume` or `raft` tenant with `admin_csr_pem` on a node with no cluster CA | 409 | `FAILED_PRECONDITION` — `*ceremony.AdminCredentialRequiresCAError`; nothing written, so the id stays free |
 | Create failed after a write and was undone | as the cause | `*bootstrap.ProvisioningUndoneError`; the id is retired; `UndoFailures` lists any undo step that failed |
-| Tenant onboarding not configured on this node | 501 | `UNIMPLEMENTED` |
+| Tenant onboarding not configured on this node: a node with no cluster CA, as one started with the seal subsystem off (`qrdbd start --auth-enabled=false` with no config). Every create is refused, whatever its isolation or admin fields, and nothing is written | 501 | `UNIMPLEMENTED` |
+| Isolation change to `barrier` on a node with the seal subsystem off | 422 | `FAILED_PRECONDITION` — `tenant.ErrBarrierIsolationUnavailable`; refused before the tenant is looked up, so for any id; nothing changed |
 | Barrier init by any certificate other than the onboarded admin's | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitCertificateMismatchError` |
 | Barrier init, `auth.mtls_binding_policy: required`, tenant has no onboarded admin | 403 | `PERMISSION_DENIED` — `*middleware.FirstInitNotOnboardedError` |
 | Create with an id that is not a SPIFFE trust domain (anything but lowercase letters, digits, `.`, `-`, `_`), or that equals `auth.cluster_trust_domain` | 400 | `INVALID_ARGUMENT` — `*tenant.TenantTrustDomainError`; nothing written |
