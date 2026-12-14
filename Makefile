@@ -2755,28 +2755,37 @@ docker-sweep-stale:
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
 
-# base-cache-hash prints the content hash of the devcontainer's tree-independent stages, modules and
-# base: their Dockerfile text, every file they COPY from the context, GO_IMAGE and APK_INDEX_SUM
-# (base runs `apk upgrade`, so a new Alpine index names a new hash). The ghcr.io cache of those
-# stages is tagged with it (scripts/ci-base-cache.sh).
-BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS / { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
+# base-cache-hash prints the content hash of the devcontainer's stages up to the toolchain stage:
+# modules, base and the integration image's dependency stages (integration-deps-list and
+# integration-deps, #2419). It hashes their Dockerfile text, every file they COPY from the context,
+# the itdeps.go program integration-deps-list runs, GO_IMAGE, APK_INDEX_SUM (base and integration-deps run `apk upgrade`, so a new Alpine index names a
+# new hash) and the integration tag sets the dependency stages build under. The ghcr.io cache of
+# those stages is tagged with it (scripts/ci-base-cache.sh). integration-deps-list bind-mounts the
+# tree and copies nothing, so the tree is not in the hash: the dependency stages' cache holds main's
+# dependency compiles, and a tree whose dependency lists match main's takes them from it.
+BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS toolchain$$/ { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
 .PHONY: base-cache-hash
 base-cache-hash:
 	@set -e; \
 	stages=$$($(BASE_CACHE_STAGES)); \
 	printf '%s\n' "$$stages" | grep -q '^FROM .* AS base$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no modules and base stages" >&2; exit 1; }; \
 	files=$$(printf '%s\n' "$$stages" | awk '$$1 == "COPY" && !/--from=/ { for (i = 2; i < NF; i++) if ($$i !~ /^--/) print $$i }'); \
-	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; printf '%s\n' "$$stages"; sha256sum -- $$files; } | sha256sum | cut -c1-16
+	printf '%s\n' "$$stages" | grep -q '^FROM base AS integration-deps$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no integration-deps stage before the toolchain stage" >&2; exit 1; }; \
+	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; echo '$(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS)'; printf '%s\n' "$$stages"; sha256sum -- $$files $(DEVCONTAINER_DIR)/itdeps.go; } | sha256sum | cut -c1-16
 
-# docker-build-base-cache exports the modules and base stages' build cache to BASE_CACHE_TO, a
-# registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to main alone.
+# docker-build-base-cache exports the build cache of the stages base-cache-hash covers to
+# BASE_CACHE_TO, a registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to
+# main alone. Its target is integration-deps (#2419), built FROM base, so the export holds modules,
+# base and the integration image's dependency compiles; the build arguments are docker-build-it's,
+# APK_INDEX_SUM included, so docker-build-it's build of those stages matches them.
 .PHONY: docker-build-base-cache
 docker-build-base-cache:
 	$(REQUIRE_BUILDX)
 	@case '$(BASE_CACHE_TO)' in type=registry,ref=*) ;; *) echo "ERROR: BASE_CACHE_TO must be a registry --cache-to value" >&2; exit 2 ;; esac
 	@$(stage-gomodauth) \
 	DOCKER_BUILDKIT=1 docker buildx build $(DEVCONTAINER_BUILD_FLAGS) \
-		--cache-to '$(BASE_CACHE_TO)' --target base .
+		--build-arg APK_INDEX_SUM='$(APK_INDEX_SUM)' \
+		--cache-to '$(BASE_CACHE_TO)' --target integration-deps .
 
 .PHONY: it-image
 it-image:
