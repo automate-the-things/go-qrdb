@@ -2,9 +2,11 @@ package node
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed"
 	"github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed/seedsvc"
+	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
 // SeedOptions configures ApplyFirstBootSeed.
@@ -18,13 +20,41 @@ type SeedOptions struct {
 	Policy seed.Policy
 	// Holder names this node as the claimant of the cluster-wide seed
 	// claim: a claim a crashed apply left is resumed only by its holder.
-	// Each node of a cluster sets its own (its replica id); empty is
-	// "node", which suits a standalone node.
+	// It must be unique to the node, so a clustered node must set it (its
+	// replica id) and is refused without one; empty on a standalone node
+	// is "node".
 	Holder string
+	// TakeOverFrom names a holder that left the claim applying and will
+	// never return (a replaced node); this node takes its claim over and
+	// resumes its journal (seed.TakeOverFrom). Empty takes over nothing.
+	TakeOverFrom string
+}
+
+// errSeedHolderRequired refuses a clustered node's seed without a Holder.
+var errSeedHolderRequired = errors.New("firstboot seed: a clustered node needs SeedOptions.Holder, unique to the node (its replica id)")
+
+// seedLedger is the seed claim's ledger: the system identity namespace of the
+// node's KV, as PendingAdminCertStore, with its compare-and-swap writes.
+type seedLedger struct {
+	systemPendingAdminCertStore
+}
+
+func (l seedLedger) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return l.kv.CompareAndSwap(ctx, l.namespacedKey(key), expected, next)
+}
+
+func (l seedLedger) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return l.kv.CompareAndDelete(ctx, l.namespacedKey(key), expected)
+}
+
+func newSeedLedger(kv service.KVServicer) seed.Ledger {
+	return seedLedger{systemPendingAdminCertStore{kv: kv}}
 }
 
 // SeedNotReadyError refuses a seed on a node whose services are not up:
 // before Start, while sealed, or with no tenant onboarding (no CA).
+// A cluster initialised without a seed is refused with
+// *seed.ClusterInitialisedError instead.
 type SeedNotReadyError struct{ Reason string }
 
 func (e *SeedNotReadyError) Error() string {
@@ -44,6 +74,8 @@ func (n *Node) ApplyFirstBootSeed(ctx context.Context, raw []byte, opts SeedOpti
 	}
 	svc := n.Services()
 	switch {
+	case n.IsSealed():
+		return nil, &SeedNotReadyError{Reason: "the node is sealed"}
 	case svc == nil:
 		return nil, &SeedNotReadyError{Reason: "services are not started"}
 	case svc.TenantOnboarding == nil || svc.Tenant == nil:
@@ -60,7 +92,14 @@ func (n *Node) ApplyFirstBootSeed(ctx context.Context, raw []byte, opts SeedOpti
 	}
 	holder := opts.Holder
 	if holder == "" {
+		if n.host != nil {
+			return nil, errSeedHolderRequired
+		}
 		holder = "node"
 	}
-	return seed.Apply(ctx, s, PendingAdminCertStore(svc.KV), target, holder)
+	var applyOpts []seed.ApplyOption
+	if opts.TakeOverFrom != "" {
+		applyOpts = append(applyOpts, seed.TakeOverFrom(opts.TakeOverFrom))
+	}
+	return seed.Apply(ctx, s, newSeedLedger(svc.KV), target, holder, applyOpts...)
 }

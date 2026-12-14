@@ -8,8 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
@@ -145,6 +149,11 @@ func Open(ctx context.Context, raw []byte, v Verifier, policy Policy) (*Seed, er
 	if err := strictUnmarshal(payload, &doc); err != nil {
 		return nil, &MalformedSeedError{Reason: "payload: " + err.Error()}
 	}
+	// The byte search above misses a key whose text a JSON escape hides
+	// (\u0050RIVATE); the decoded strings show it.
+	if where := privateKeyIn(&doc); where != "" {
+		return nil, &PrivateKeyError{Where: where}
+	}
 	if err := validate(&doc); err != nil {
 		return nil, err
 	}
@@ -158,10 +167,52 @@ func strictUnmarshal(raw []byte, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
-	if dec.More() {
+	// More misses a stray closing } or ]; a second Decode meets anything
+	// after the value.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("trailing data after the JSON value")
 	}
 	return nil
+}
+
+// privateKeyIn names the first decoded string of doc that holds private key
+// text, or returns "".
+func privateKeyIn(doc *Document) string {
+	has := func(s string) bool { return strings.Contains(s, "PRIVATE KEY") }
+	if has(doc.SignatureScheme) {
+		return "signature_scheme"
+	}
+	for _, t := range doc.Tenants {
+		where := "tenant " + strconv.Quote(t.ID)
+		fields := map[string]string{
+			"id": t.ID, "display_name": t.DisplayName,
+			"first_admin.username": t.FirstAdmin.Username, "first_admin.cert_pem": t.FirstAdmin.CertPEM,
+			"first_admin.csr_pem": t.FirstAdmin.CSRPEM, "first_admin.chain_pem": t.FirstAdmin.ChainPEM,
+			"first_admin.trust_anchors_pem": t.FirstAdmin.TrustAnchorsPEM,
+		}
+		for _, name := range slices.Sorted(maps.Keys(fields)) {
+			if has(fields[name]) {
+				return where + ": " + name
+			}
+		}
+		for _, r := range t.Roles {
+			if has(r.Name) || slices.ContainsFunc(r.Permissions, has) {
+				return where + ": role"
+			}
+		}
+		for _, a := range t.Assignments {
+			if has(a.Username) || has(a.Role) {
+				return where + ": assignment"
+			}
+		}
+		for _, d := range t.Databases {
+			if has(d.Name) {
+				return where + ": database"
+			}
+		}
+	}
+	return ""
 }
 
 // validate checks every item of doc, so Apply never meets an item it must
@@ -280,9 +331,10 @@ func certificates(s string) error {
 	rest := []byte(s)
 	for len(bytes.TrimSpace(rest)) != 0 {
 		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			return fmt.Errorf("not PEM")
+		var err error
+		block, rest, err = nextPEM(rest)
+		if err != nil {
+			return err
 		}
 		if block.Type != "CERTIFICATE" {
 			return fmt.Errorf("PEM block %q, want CERTIFICATE", block.Type)
@@ -295,9 +347,9 @@ func certificates(s string) error {
 }
 
 func onePEM(s, want string) ([]byte, error) {
-	block, rest := pem.Decode([]byte(s))
-	if block == nil {
-		return nil, fmt.Errorf("no PEM block")
+	block, rest, err := nextPEM([]byte(s))
+	if err != nil {
+		return nil, err
 	}
 	if block.Type != want {
 		return nil, fmt.Errorf("PEM block %q, want %q", block.Type, want)
@@ -306,4 +358,19 @@ func onePEM(s, want string) ([]byte, error) {
 		return nil, fmt.Errorf("more than one PEM block")
 	}
 	return block.Bytes, nil
+}
+
+// nextPEM decodes the PEM block data starts with. pem.Decode skips any text
+// before a block, so raw key material placed ahead of a certificate would
+// pass unseen; nextPEM refuses anything but whitespace before the block.
+func nextPEM(data []byte) (*pem.Block, []byte, error) {
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	block, rest := pem.Decode(trimmed)
+	if block == nil {
+		return nil, nil, fmt.Errorf("no PEM block")
+	}
+	if !bytes.HasPrefix(trimmed, []byte("-----BEGIN "+block.Type+"-----")) {
+		return nil, nil, fmt.Errorf("text before the PEM block")
+	}
+	return block, rest, nil
 }

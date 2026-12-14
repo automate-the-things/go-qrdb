@@ -79,6 +79,19 @@ func (e *SeedInProgressError) Error() string {
 	return fmt.Sprintf("firstboot seed: seed %s is being applied by %s", e.Digest, e.Holder)
 }
 
+// ClaimLostError reports that the cluster-wide seed claim changed under a
+// running Apply: another claimant took it over (TakeOverFrom). The run stops
+// at once and writes or removes nothing more; the new holder carries on from
+// the claim's journal.
+type ClaimLostError struct {
+	Digest string
+	Holder string
+}
+
+func (e *ClaimLostError) Error() string {
+	return fmt.Sprintf("firstboot seed: %s lost the claim on seed %s to another claimant", e.Holder, e.Digest)
+}
+
 // ClusterInitialisedError refuses a seed presented to a cluster that was
 // initialised without one: it holds no seed claim but already serves the
 // named tenants. Nothing is left written.

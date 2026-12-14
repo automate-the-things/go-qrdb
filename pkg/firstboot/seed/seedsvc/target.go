@@ -75,7 +75,10 @@ type Target struct {
 	UserWait time.Duration
 }
 
-var _ seed.Target = (*Target)(nil)
+var (
+	_ seed.Target = (*Target)(nil)
+	_ seed.Prober = (*Target)(nil)
+)
 
 // ConflictError reports an item that exists but not as the seed describes
 // it, so the seed cannot be applied over it.
@@ -86,6 +89,63 @@ type ConflictError struct {
 
 func (e *ConflictError) Error() string {
 	return fmt.Sprintf("firstboot seed: %s exists and differs from the seed: %s", e.Item, e.Reason)
+}
+
+// ItemExisted implements seed.ExistedError: the item existed before the
+// call, so a rollback never removes it.
+func (e *ConflictError) ItemExisted() bool { return true }
+
+// createdElsewhere turns a failed create into a ConflictError when the item
+// exists after all: another writer created it first, so it is not the
+// seed's. A failed create that left nothing returns err unchanged.
+func createdElsewhere(item seed.Item, err error, exists func() (bool, error)) error {
+	if ok, xerr := exists(); xerr == nil && ok {
+		return &ConflictError{Item: item, Reason: "another writer created it first: " + err.Error()}
+	}
+	return err
+}
+
+// Exists implements seed.Prober.
+func (t *Target) Exists(ctx context.Context, it seed.Item) (bool, error) {
+	switch it.Kind {
+	case seed.KindTenant:
+		_, err := t.Tenants.GetTenant(ctx, it.Tenant)
+		if errors.Is(err, tenant.ErrTenantNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	case seed.KindRole:
+		_, err := t.Roles.GetRoleByName(tenant.WithTenantID(ctx, it.Tenant), it.Tenant, it.Name)
+		if isRoleNotFound(err) {
+			return false, nil
+		}
+		return err == nil, err
+	case seed.KindAssignment:
+		ctx = tenant.WithTenantID(ctx, it.Tenant)
+		u, err := t.Users.GetUserByUsername(ctx, it.Tenant, it.Name)
+		if isUserNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		r, err := t.Roles.GetRoleByName(ctx, it.Tenant, it.Role)
+		if isRoleNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return slices.Contains(u.RoleIDs, r.ID), nil
+	case seed.KindDatabase:
+		_, err := t.Databases.GetForTenant(tenant.WithTenantID(ctx, it.Tenant), it.Name)
+		var notFound *database.NotFoundError
+		if errors.As(err, &notFound) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	return false, fmt.Errorf("firstboot seed: unknown item kind %q", it.Kind)
 }
 
 // EnsureTenant implements seed.Target.
@@ -113,7 +173,8 @@ func (t *Target) EnsureTenant(ctx context.Context, st seed.Tenant) (bool, []byte
 	}
 	res, err := t.Onboarding.OnboardTenant(ctx, req)
 	if err != nil {
-		return false, nil, err
+		item := seed.Item{Kind: seed.KindTenant, Tenant: st.ID}
+		return false, nil, createdElsewhere(item, err, func() (bool, error) { return t.Exists(ctx, item) })
 	}
 	var issued []byte
 	if st.FirstAdmin.CSRPEM != "" && res != nil {
@@ -141,7 +202,8 @@ func (t *Target) EnsureRole(ctx context.Context, tenantID string, r seed.Role) (
 		return false, err
 	}
 	if _, err := t.Roles.CreateRole(ctx, &role.CreateRoleRequest{Name: r.Name, TenantID: tenantID, Permissions: want}); err != nil {
-		return false, err
+		item := seed.Item{Kind: seed.KindRole, Tenant: tenantID, Name: r.Name}
+		return false, createdElsewhere(item, err, func() (bool, error) { return t.Exists(ctx, item) })
 	}
 	return true, nil
 }
@@ -179,12 +241,12 @@ func (t *Target) EnsureDatabase(ctx context.Context, tenantID string, d seed.Dat
 		return false, err
 	}
 	if _, err := t.Databases.CreateForTenant(tctx, database.DatabaseConfig{TenantID: tenantID, Name: d.Name}); err != nil {
-		return false, err
+		item := seed.Item{Kind: seed.KindDatabase, Tenant: tenantID, Name: d.Name}
+		return false, createdElsewhere(item, err, func() (bool, error) { return t.Exists(ctx, item) })
 	}
 	return true, nil
 }
 
-// Remove implements seed.Target. An absent item is removed already.
 // InitialisedTenants returns every tenant the node serves other than the
 // system tenant, so that seed.Apply refuses a seed presented to a cluster
 // that was initialised without one.
@@ -202,6 +264,7 @@ func (t *Target) InitialisedTenants(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// Remove implements seed.Target. An absent item is removed already.
 func (t *Target) Remove(ctx context.Context, it seed.Item) error {
 	switch it.Kind {
 	case seed.KindTenant:

@@ -1,6 +1,7 @@
 package seed
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,23 +41,41 @@ func (l *memLedger) Get(_ context.Context, k string) ([]byte, error) {
 	return v, nil
 }
 
-func (l *memLedger) Put(_ context.Context, k string, v []byte) error {
+func (l *memLedger) CompareAndSwap(_ context.Context, k string, expected, next []byte) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.failPut != nil && l.failPut(v) {
-		return errors.New("injected put failure")
+	cur, ok := l.kv[k]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	if bytes.Equal(expected, next) {
+		return true, nil
+	}
+	if l.failPut != nil && l.failPut(next) {
+		return false, errors.New("injected put failure")
 	}
 	l.writes++
-	l.kv[k] = append([]byte(nil), v...)
-	return nil
+	l.kv[k] = append([]byte(nil), next...)
+	return true, nil
 }
 
-func (l *memLedger) Delete(_ context.Context, k string) error {
+func (l *memLedger) CompareAndDelete(_ context.Context, k string, expected []byte) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	cur, ok := l.kv[k]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
 	l.writes++
 	delete(l.kv, k)
-	return nil
+	return true, nil
+}
+
+// set overwrites k, as another claimant's write would.
+func (l *memLedger) set(k string, v []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.kv[k] = append([]byte(nil), v...)
 }
 
 func (l *memLedger) record(t *testing.T) *ledgerRecord {

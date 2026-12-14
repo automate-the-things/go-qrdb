@@ -184,11 +184,11 @@ func (l *faultLedger) Get(ctx context.Context, k string) ([]byte, error) {
 	return l.memLedger.Get(ctx, k)
 }
 
-func (l *faultLedger) Delete(ctx context.Context, k string) error {
+func (l *faultLedger) CompareAndDelete(ctx context.Context, k string, expected []byte) (bool, error) {
 	if l.deleteErr != nil {
-		return l.deleteErr
+		return false, l.deleteErr
 	}
-	return l.memLedger.Delete(ctx, k)
+	return l.memLedger.CompareAndDelete(ctx, k, expected)
 }
 
 func TestApplyRefusesWithoutItsCollaborators(t *testing.T) {
