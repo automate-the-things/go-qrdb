@@ -9,6 +9,34 @@ workflow. The workflow's own header keeps only the current version and what a
 reader needs to act. The text of each entry is as it was in the header.
 
 ```text
+# v5.20.6 (owner ruling 1993): THE BLOCKING SET IS A REPOSITORY VARIABLE.
+# REVIEW_BLOCKING (vars) names the priorities whose findings make the Codex
+# verdict REQUEST_CHANGES, space-separated; unset, it is `P0 P1`, as before.
+# Any token outside P0..P3, or a set without P0, is refused and `P0 P1` is in
+# force (fail closed). The verdict's last line states the set in force; with
+# `P0` it is "P0 requests changes; P1 is tracked as an issue and gates the
+# row; P2 and P3 are advisory". An APPROVED verdict that carries P1 findings
+# lists them in full and adds one line <!-- codex-review:tracked p1=<n> -->
+# for the pump to file them. Tests: code-review-v5206-tests.py.
+#
+# v5.20.5 (Tenant order): THE CODEX JOB RUNS ONLY ON A ROUND OR CARRY EVENT.
+# On GitHub the review job (the codex runner) runs only on ready_for_review,
+# synchronize (the same-patch carry), `labeled` code-review and `unlabeled`
+# needs-owner. Every other event runs the hosted scope job and gate alone,
+# the gate as `Code Review (codex)`, with the same rules and result. Who may
+# approve, the round limit and the verdict rules are unchanged. Tests:
+# code-review-v5200-tests.py (E).
+#
+# v5.20.4 (Tenant order): ON THE CLAUDE ROUTE, A MOVED HEAD IS RE-REVIEWED. The
+# norunner step drops $REVIEWER's change request filed on an older head before
+# cr_head_approval reads the reviews, so a push after that reviewer's change
+# request takes a new round on the current head, as on the Codex path.
+# $REVIEWER's change request on the current head, and any other approver's
+# change request on any head, still refuse a round until that login approves
+# or the review is dismissed. The gates and the queue job are unchanged.
+# Tests: code-review-v5200-tests.py (N). The v5.20.3 entry is in the
+# changelog.
+#
 # v5.20.3 (ruling 1900, no silent pull request failure): THE CODEX STATUS
 # COMMENT LEAVES THE JOB THAT CHECKS OUT THE HEAD. The codex job's
 # review-status:codex comment moves to a new API-only job, review-status

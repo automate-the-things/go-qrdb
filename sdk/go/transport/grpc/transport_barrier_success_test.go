@@ -116,6 +116,38 @@ func TestGRPCBarrier_Status_Success(t *testing.T) {
 	}
 }
 
+// sealDisabledBarrierServicer answers status as a node built without a seal.
+type sealDisabledBarrierServicer struct {
+	fakeBarrierServicer
+}
+
+func (f *sealDisabledBarrierServicer) BarrierStatus(_ context.Context) (*service.BarrierStatusInfo, error) {
+	return &service.BarrierStatusInfo{SealDisabled: true}, nil
+}
+
+// TestGRPCBarrier_Status_SealDisabled: seal_disabled crosses the gRPC wire
+// into the transport response (#2054).
+func TestGRPCBarrier_Status_SealDisabled(t *testing.T) {
+	srv := googlegrpc.NewServer()
+	grpcpkg.RegisterService(srv, nil, nil, grpcpkg.WithRegisterBarrierService(&sealDisabledBarrierServicer{}))
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+	tr, cleanup := connectBarrierTransport(t, lis.Addr().String())
+	defer cleanup()
+
+	resp, err := tr.BarrierStatus(context.Background())
+	if err != nil {
+		t.Fatalf("BarrierStatus: %v", err)
+	}
+	if !resp.SealDisabled || resp.Sealed {
+		t.Fatalf("BarrierStatus = %+v, want SealDisabled and not Sealed", resp)
+	}
+}
+
 func TestGRPCBarrier_InitializeShamir_Success(t *testing.T) {
 	addr, stop := startBarrierServer(t)
 	defer stop()

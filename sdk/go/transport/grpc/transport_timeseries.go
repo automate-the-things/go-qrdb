@@ -75,7 +75,7 @@ func (t *Transport) TSQuery(ctx context.Context, req *transport.TSQueryRequest) 
 		}
 	}
 
-	resp, err := t.client.TSQuery(ctx, &pb.TSQueryRequest{
+	resp, err := t.client.TSQuery(tsReadContext(ctx, req.Consistency), &pb.TSQueryRequest{
 		Metric:      req.Metric,
 		StartNs:     req.StartNs,
 		EndNs:       req.EndNs,
@@ -106,7 +106,7 @@ func (t *Transport) TSAggregate(ctx context.Context, req *transport.TSAggregateR
 		}
 	}
 
-	resp, err := t.client.TSAggregate(ctx, &pb.TSAggregateRequest{
+	resp, err := t.client.TSAggregate(tsReadContext(ctx, req.Consistency), &pb.TSAggregateRequest{
 		Metric:      req.Metric,
 		StartNs:     req.StartNs,
 		EndNs:       req.EndNs,
@@ -156,7 +156,7 @@ func (t *Transport) TSRichQuery(ctx context.Context, req *transport.TSRichQueryR
 		}
 	}
 
-	resp, err := t.client.TSRichQuery(ctx, &pb.TSRichQueryRequest{
+	resp, err := t.client.TSRichQuery(tsReadContext(ctx, req.Consistency), &pb.TSRichQueryRequest{
 		Metric:      req.Metric,
 		StartNs:     req.StartNs,
 		EndNs:       req.EndNs,
@@ -248,7 +248,7 @@ func (t *Transport) TSListMetrics(ctx context.Context, req *transport.TSListMetr
 		}
 	}
 
-	resp, err := t.client.TSListMetrics(ctx, &pb.TSListMetricsRequest{
+	resp, err := t.client.TSListMetrics(tsReadContext(ctx, req.Consistency), &pb.TSListMetricsRequest{
 		Prefix:      req.Prefix,
 		Limit:       req.Limit,
 		Consistency: protoConsistencyFromString(req.Consistency),
@@ -378,6 +378,11 @@ func protoConsistencyFromString(s string) pb.ConsistencyLevel {
 		return pb.ConsistencyLevel_CONSISTENCY_LEVEL_LINEARIZABLE
 	case "eventual", "stale":
 		return pb.ConsistencyLevel_CONSISTENCY_LEVEL_EVENTUAL
+	case "follower_read":
+		// No proto value: UNSPECIFIED leaves the level to the metadata
+		// tsReadContext attaches, which the server honours as FollowerRead.
+		// Mapping it to EVENTUAL or STRONG would override that.
+		return pb.ConsistencyLevel_CONSISTENCY_LEVEL_UNSPECIFIED
 	default:
 		return pb.ConsistencyLevel_CONSISTENCY_LEVEL_UNSPECIFIED
 	}
