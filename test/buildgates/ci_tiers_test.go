@@ -1736,22 +1736,34 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 	var problems []string
 	triggers := onTriggers(wf.On)
 	if slices.Contains(triggers, "schedule") && !scheduleAllowed[name] {
-		problems = append(problems, name+" runs on `schedule:`: only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
+		problems = append(problems, name+":"+strconv.Itoa(workflowKeyLine(wf.On, "schedule"))+" runs on `schedule:` and "+name+
+			" is not in scheduleAllowed (test/buildgates/ci_tiers_test.go): only ci.yml's in-template nightly, nightly.yml (#1683) and codeql.yml's weekly scan are schedulers (rulings "+
 			"135, 216(1) and 633; host cron and timers stay banned); keep workflow_dispatch and dispatch it by hand")
 	}
 	if !slices.Contains(triggers, "pull_request") {
 		return problems
 	}
 	var group, cancel string
+	groupLine, cancelLine := wf.Concurrency.Line, wf.Concurrency.Line
 	if wf.Concurrency.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(wf.Concurrency.Content); i += 2 {
 			switch wf.Concurrency.Content[i].Value {
 			case "group":
 				group = wf.Concurrency.Content[i+1].Value
+				groupLine = wf.Concurrency.Content[i].Line
 			case "cancel-in-progress":
 				cancel = wf.Concurrency.Content[i+1].Value
+				cancelLine = wf.Concurrency.Content[i].Line
 			}
 		}
+	}
+	// A workflow with no concurrency block points at its pull_request trigger.
+	prLine := workflowKeyLine(wf.On, "pull_request")
+	if groupLine == 0 {
+		groupLine = prLine
+	}
+	if cancelLine == 0 {
+		cancelLine = prLine
 	}
 	// ci.yml takes ci-template v1.25's group (Company Agent m701, m857) with
 	// v1.81's pull-request-only cancel; the other
@@ -1762,14 +1774,36 @@ func workflowTriggerProblems(name string, wf workflowFile) []string {
 		wantGroup, wantCancel = mainKeyedGroup, cancelPROnly
 	}
 	if group != wantGroup {
-		problems = append(problems, name+" runs on pull_request but its concurrency group is "+
+		problems = append(problems, name+":"+strconv.Itoa(groupLine)+" runs on pull_request but its concurrency group is "+
 			strconv.Quote(group)+", not "+wantGroup+" (devops.md §9)")
 	}
 	if cancel != wantCancel {
-		problems = append(problems, name+" runs on pull_request but cancel-in-progress is "+
+		problems = append(problems, name+":"+strconv.Itoa(cancelLine)+" runs on pull_request but cancel-in-progress is "+
 			strconv.Quote(cancel)+", not "+wantCancel+" (devops.md §9)")
 	}
 	return problems
+}
+
+// workflowKeyLine is the 1-based line of trigger key in a workflow's on:
+// node (a mapping key, a sequence item or the scalar itself), or the on:
+// node's own line when the key is not there, so a problem names the line to
+// read.
+func workflowKeyLine(on yaml.Node, key string) int {
+	switch on.Kind {
+	case yaml.MappingNode:
+		for i := 0; i < len(on.Content); i += 2 {
+			if on.Content[i].Value == key {
+				return on.Content[i].Line
+			}
+		}
+	case yaml.SequenceNode:
+		for _, c := range on.Content {
+			if c.Value == key {
+				return c.Line
+			}
+		}
+	}
+	return on.Line
 }
 
 // ciSchedule is the one cron ci.yml may carry: 04:00 UTC every night, the
@@ -1891,7 +1925,7 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 				withPR++
 			}
 			for _, p := range workflowTriggerProblems(e.Name(), wf) {
-				t.Error(p)
+				t.Error(dir + "/" + p)
 			}
 		}
 	}
@@ -1944,6 +1978,17 @@ func TestWorkflowTriggerProblems_CanFail(t *testing.T) {
 	} {
 		if p := workflowTriggerProblems(c.file, parse(c.on)); len(p) == 0 {
 			t.Errorf("%s with %q passed the schedule rule", c.file, c.on)
+		}
+	}
+	// A problem names the file and the line that disagree (#2374: the next
+	// eviction is read in one line). sweep's schedule: key is line 4; a
+	// missing concurrency block points at the pull_request: key, line 2.
+	if p := workflowTriggerProblems("release.yml", parse(sweep)); len(p) != 1 || !strings.HasPrefix(p[0], "release.yml:4 ") || !strings.Contains(p[0], "scheduleAllowed") {
+		t.Errorf("the schedule problem must start release.yml:4 and name scheduleAllowed, got %q", p)
+	}
+	for _, q := range workflowTriggerProblems("x.yml", parse("on:\n  pull_request:\n")) {
+		if !strings.HasPrefix(q, "x.yml:2 ") {
+			t.Errorf("a concurrency problem must start x.yml:2, got %q", q)
 		}
 	}
 	type fixture struct{ file, body string }
