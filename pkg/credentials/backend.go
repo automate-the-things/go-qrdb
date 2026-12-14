@@ -169,7 +169,7 @@ func newBackend(name string, options map[string]string) (Backend, error) {
 	if err != nil {
 		return nil, &InvalidBackendError{Name: name, Reason: "factory failed", Cause: err}
 	}
-	if b == nil {
+	if b == nil || isTypedNil(b) {
 		return nil, &InvalidBackendError{Name: name, Reason: "factory returned no backend"}
 	}
 	d := b.Descriptor()
