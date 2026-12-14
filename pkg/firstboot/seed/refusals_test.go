@@ -99,6 +99,8 @@ func TestOpenRefusesAMalformedEnvelope(t *testing.T) {
 	cases := map[string][]byte{
 		"not json":           []byte("not json"),
 		"trailing data":      append(s.seal(t, good), []byte(` {}`)...),
+		"trailing brace":     append(s.seal(t, good), '}'),
+		"trailing bracket":   append(s.seal(t, good), []byte(` ]`)...),
 		"unknown field":      []byte(`{"payloadType":"x","payload":"","signatures":[],"extra":1}`),
 		"other payload type": envelope(func(e *Envelope) { e.PayloadType = "application/json" }),
 		"payload not base64": envelope(func(e *Envelope) { e.Payload = "!!!" }),

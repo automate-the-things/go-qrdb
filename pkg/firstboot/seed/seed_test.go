@@ -1,6 +1,7 @@
 package seed
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -8,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -212,6 +214,72 @@ func TestOpenRefusesAPrivateKey(t *testing.T) {
 	var want *PrivateKeyError
 	if !errors.As(err, &want) {
 		t.Fatalf("err = %v, want *PrivateKeyError", err)
+	}
+}
+
+
+func TestOpenRefusesAPrivateKeyAJSONEscapeHides(t *testing.T) {
+	s := newSigner(t)
+	keyDER, err := x509.MarshalECPrivateKey(testKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyText := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+	cases := map[string]struct {
+		edit  func(*Document)
+		where string
+	}{
+		"display name": {func(d *Document) { d.Tenants[0].DisplayName = keyText }, "display_name"},
+		"role name":    {func(d *Document) { d.Tenants[0].Roles[0].Name = keyText }, "role"},
+		"permission":   {func(d *Document) { d.Tenants[0].Roles[0].Permissions = []string{keyText} }, "role"},
+		"database":     {func(d *Document) { d.Tenants[1].Databases[0].Name = keyText }, "database"},
+	}
+	for name, c := range cases {
+		doc := testDoc(t)
+		c.edit(&doc)
+		payload, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		escaped := bytes.ReplaceAll(payload, []byte("PRIVATE"), []byte(`\u0050RIVATE`))
+		if bytes.Contains(escaped, []byte("PRIVATE KEY")) {
+			t.Fatalf("%s: the escape left the key text visible", name)
+		}
+		_, err = Open(context.Background(), s.seal(t, escaped), s.v, testPolicy)
+		var want *PrivateKeyError
+		if !errors.As(err, &want) || !strings.Contains(want.Where, c.where) {
+			t.Fatalf("%s: err = %v, want *PrivateKeyError at %s", name, err, c.where)
+		}
+	}
+}
+
+func TestOpenRefusesTextBeforeAPEMBlock(t *testing.T) {
+	s := newSigner(t)
+	keyDER, err := x509.MarshalECPrivateKey(testKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawKey := base64.StdEncoding.EncodeToString(keyDER) + "\n"
+	cases := map[string]func(*Document){
+		"certificate":   func(d *Document) { d.Tenants[0].FirstAdmin.CertPEM = rawKey + d.Tenants[0].FirstAdmin.CertPEM },
+		"trust anchors": func(d *Document) { d.Tenants[0].FirstAdmin.TrustAnchorsPEM = rawKey + d.Tenants[0].FirstAdmin.TrustAnchorsPEM },
+		"chain":         func(d *Document) { d.Tenants[0].FirstAdmin.ChainPEM = rawKey + d.Tenants[0].FirstAdmin.CertPEM },
+		"csr":           func(d *Document) { d.Tenants[1].FirstAdmin.CSRPEM = rawKey + d.Tenants[1].FirstAdmin.CSRPEM },
+	}
+	for name, edit := range cases {
+		doc := testDoc(t)
+		edit(&doc)
+		_, err := Open(context.Background(), s.sealDoc(t, doc), s.v, testPolicy)
+		var want *InvalidSeedError
+		if !errors.As(err, &want) || !strings.Contains(err.Error(), "text before the PEM block") {
+			t.Fatalf("%s: err = %v, want *InvalidSeedError for text before the PEM block", name, err)
+		}
+	}
+	// Whitespace before a block is not text.
+	doc := testDoc(t)
+	doc.Tenants[0].FirstAdmin.CertPEM = "\n  " + doc.Tenants[0].FirstAdmin.CertPEM
+	if _, err := Open(context.Background(), s.sealDoc(t, doc), s.v, testPolicy); err != nil {
+		t.Fatalf("leading whitespace: %v", err)
 	}
 }
 

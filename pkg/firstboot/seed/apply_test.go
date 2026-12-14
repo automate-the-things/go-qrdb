@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -98,13 +99,37 @@ type memTarget struct {
 	calls      int
 	failOn     Item
 	failRemove Item
+	// failExisted makes failOn's Ensure fail with an ExistedError.
+	failExisted bool
+	// onEnsure runs before each Ensure.
+	onEnsure func(Item)
+	removed  []Item
+}
+
+// existedErr is an Ensure error about an item that existed before the call.
+type existedErr struct{}
+
+func (existedErr) Error() string     { return "exists and differs from the seed" }
+func (existedErr) ItemExisted() bool { return true }
+
+// probingTarget is a memTarget that implements Prober.
+type probingTarget struct{ *memTarget }
+
+func (p probingTarget) Exists(_ context.Context, it Item) (bool, error) {
+	return p.items[it], nil
 }
 
 func newTarget() *memTarget { return &memTarget{items: map[Item]bool{}} }
 
 func (m *memTarget) ensure(it Item) (bool, error) {
 	m.calls++
+	if m.onEnsure != nil {
+		m.onEnsure(it)
+	}
 	if it == m.failOn {
+		if m.failExisted {
+			return false, fmt.Errorf("ensure %s: %w", it, existedErr{})
+		}
 		return false, errors.New("injected failure")
 	}
 	if m.items[it] {
@@ -139,6 +164,7 @@ func (m *memTarget) Remove(_ context.Context, it Item) error {
 	if it == m.failRemove {
 		return errors.New("injected remove failure")
 	}
+	m.removed = append(m.removed, it)
 	delete(m.items, it)
 	return nil
 }
@@ -357,6 +383,203 @@ func TestApplyNeverRemovesAnItemItDidNotCreate(t *testing.T) {
 	}
 	if len(target.items) != 1 || !target.items[pre] {
 		t.Fatalf("items after rollback: %v, want only the pre-existing %v", target.items, pre)
+	}
+}
+
+
+func TestApplyNeverRemovesAnItemWhoseEnsureFailsBecauseItExisted(t *testing.T) {
+	ctx := context.Background()
+	ledger, target := newLedger(), newTarget()
+	// The role exists but differs from the seed: its Ensure fails.
+	pre := Item{Kind: KindRole, Tenant: "acme", Name: "reader"}
+	target.items[pre] = true
+	target.failOn, target.failExisted = pre, true
+
+	_, err := Apply(ctx, openTestSeed(t, newSigner(t), testDoc(t)), ledger, target, "node-1")
+	var want *ApplyError
+	if !errors.As(err, &want) || !want.RolledBack {
+		t.Fatalf("err = %v, want rolled-back *ApplyError", err)
+	}
+	if !target.items[pre] || len(target.items) != 1 {
+		t.Fatalf("items after rollback: %v, want only the pre-existing %v", target.items, pre)
+	}
+	for _, it := range target.removed {
+		if it == pre {
+			t.Fatalf("rollback removed the pre-existing %v", pre)
+		}
+	}
+}
+
+func TestApplyJournalsAProbedItemAsExistingBeforeItsEnsure(t *testing.T) {
+	ctx := context.Background()
+	ledger, mem := newLedger(), newTarget()
+	target := probingTarget{mem}
+	pre := Item{Kind: KindRole, Tenant: "acme", Name: "reader"}
+	mem.items[pre] = true
+	// The role's Ensure fails with a plain error; only the probe knows it
+	// was there before the seed.
+	mem.failOn = pre
+	var journalled string
+	mem.onEnsure = func(it Item) {
+		if it != pre {
+			return
+		}
+		for _, e := range ledger.record(t).Journal {
+			if e.Item == pre {
+				journalled = e.Status
+			}
+		}
+	}
+
+	_, err := Apply(ctx, openTestSeed(t, newSigner(t), testDoc(t)), ledger, target, "node-1")
+	var want *ApplyError
+	if !errors.As(err, &want) || !want.RolledBack {
+		t.Fatalf("err = %v, want rolled-back *ApplyError", err)
+	}
+	if journalled != entryExisting {
+		t.Fatalf("journal status of %v at its Ensure = %q, want %q", pre, journalled, entryExisting)
+	}
+	if !mem.items[pre] || len(mem.items) != 1 {
+		t.Fatalf("items after rollback: %v, want only the pre-existing %v", mem.items, pre)
+	}
+}
+
+func TestApplyResumeLeavesAnItemThatExistedBeforeItWasJournalled(t *testing.T) {
+	ctx := context.Background()
+	s := newSigner(t)
+	sd := openTestSeed(t, s, testDoc(t))
+	ledger, mem := newLedger(), newTarget()
+	target := probingTarget{mem}
+	// A crashed run of node-1 created the acme tenant; the reader role
+	// already existed when the resumed run reaches it, and a later step
+	// fails.
+	tenant := Item{Kind: KindTenant, Tenant: "acme"}
+	pre := Item{Kind: KindRole, Tenant: "acme", Name: "reader"}
+	mem.items[tenant], mem.items[pre] = true, true
+	raw, err := json.Marshal(ledgerRecord{Digest: sd.Digest, State: stateApplying, Holder: "node-1",
+		Journal: []journalEntry{{Item: tenant, Status: entryIntended}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.set(LedgerKey, raw)
+	mem.failOn = Item{Kind: KindTenant, Tenant: "globex"}
+
+	_, err = Apply(ctx, sd, ledger, target, "node-1")
+	var want *ApplyError
+	if !errors.As(err, &want) || !want.RolledBack {
+		t.Fatalf("err = %v, want rolled-back *ApplyError", err)
+	}
+	if mem.items[tenant] {
+		t.Fatalf("the crashed run's tenant %v survived the rollback", tenant)
+	}
+	if !mem.items[pre] {
+		t.Fatalf("rollback removed the pre-existing %v", pre)
+	}
+}
+
+func TestApplyStopsWithoutRollbackWhenItsClaimChanges(t *testing.T) {
+	ctx := context.Background()
+	sd := openTestSeed(t, newSigner(t), testDoc(t))
+	ledger, target := newLedger(), newTarget()
+	taken, err := json.Marshal(ledgerRecord{Digest: sd.Digest, State: stateApplying, Holder: "node-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// node-2 takes the claim over while node-1 creates the first role.
+	target.onEnsure = func(it Item) {
+		if it.Kind == KindRole {
+			ledger.set(LedgerKey, taken)
+		}
+	}
+
+	_, err = Apply(ctx, sd, ledger, target, "node-1")
+	var lost *ClaimLostError
+	if !errors.As(err, &lost) || lost.Holder != "node-1" {
+		t.Fatalf("err = %v, want *ClaimLostError for node-1", err)
+	}
+	if len(target.removed) != 0 {
+		t.Fatalf("a run that lost its claim removed %v", target.removed)
+	}
+	if rec := ledger.record(t); rec == nil || rec.Holder != "node-2" || rec.State != stateApplying {
+		t.Fatalf("claim after the lost run = %+v, want node-2's, untouched", rec)
+	}
+}
+
+func TestApplyRunsConcurrentCallsInOneProcessOneAtATime(t *testing.T) {
+	ctx := context.Background()
+	sd := openTestSeed(t, newSigner(t), testDoc(t))
+	// Unserialised, the calls would share node-1's claim and lose it to
+	// each other (*ClaimLostError), and race on the target's map.
+	ledger, target := newLedger(), newTarget()
+	const calls = 8
+	results := make(chan *Result, calls)
+	errs := make(chan error, calls)
+	var wg sync.WaitGroup
+	for range calls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := Apply(ctx, sd, ledger, target, "node-1")
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- res
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(results)
+	for err := range errs {
+		t.Fatalf("concurrent Apply: %v", err)
+	}
+	applied := 0
+	for res := range results {
+		if !res.Unchanged {
+			applied++
+		}
+	}
+	if applied != 1 || len(target.items) != allItems {
+		t.Fatalf("applied by %d calls with %d items; want 1 with %d", applied, len(target.items), allItems)
+	}
+	if rec := ledger.record(t); rec == nil || rec.State != stateApplied {
+		t.Fatalf("claim = %+v, want applied", rec)
+	}
+}
+
+func TestApplyTakesOverAClaimOnlyFromTheNamedHolder(t *testing.T) {
+	ctx := context.Background()
+	sd := openTestSeed(t, newSigner(t), testDoc(t))
+	ledger, target := newLedger(), newTarget()
+	// node-2 created acme and was replaced before it finished.
+	created := Item{Kind: KindTenant, Tenant: "acme"}
+	target.items[created] = true
+	raw, err := json.Marshal(ledgerRecord{Digest: sd.Digest, State: stateApplying, Holder: "node-2",
+		Journal: []journalEntry{{Item: created, Status: entryCreated}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.set(LedgerKey, raw)
+
+	for _, opts := range [][]ApplyOption{nil, {TakeOverFrom("node-3")}} {
+		var busy *SeedInProgressError
+		if _, err := Apply(ctx, sd, ledger, target, "node-1", opts...); !errors.As(err, &busy) || busy.Holder != "node-2" {
+			t.Fatalf("Apply with %d options: err = %v, want *SeedInProgressError naming node-2", len(opts), err)
+		}
+	}
+	if target.calls != 0 {
+		t.Fatalf("a refused takeover called the target %d times", target.calls)
+	}
+
+	res, err := Apply(ctx, sd, ledger, target, "node-1", TakeOverFrom("node-2"))
+	if err != nil || res.Unchanged {
+		t.Fatalf("takeover: res = %+v, err = %v", res, err)
+	}
+	if rec := ledger.record(t); rec == nil || rec.State != stateApplied || rec.Holder != "node-1" {
+		t.Fatalf("claim after takeover = %+v, want applied by node-1", rec)
+	}
+	if len(target.items) != allItems {
+		t.Fatalf("items after takeover = %d, want %d", len(target.items), allItems)
 	}
 }
 
