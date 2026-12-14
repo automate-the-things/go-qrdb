@@ -48,6 +48,9 @@ type Server struct {
 	listener   net.Listener
 	logger     *slog.Logger
 	opts       serverOptions
+	// served is closed when the goroutine Start runs Serve on has
+	// returned: Serve has then closed every socket it holds on the address.
+	served chan struct{}
 }
 
 // serverOptions holds optional dependencies injected via ServerOption.
@@ -236,8 +239,12 @@ func (s *Server) Start() error {
 	}
 	pb.RegisterMaintenanceServer(s.grpcServer, maintenanceSrv)
 
+	served := make(chan struct{})
+	s.served = served
+	gs := s.grpcServer
 	go func() {
-		if err := s.grpcServer.Serve(lis); err != nil {
+		defer close(served)
+		if err := gs.Serve(lis); err != nil {
 			s.logger.Error("etcd server error", "database", s.dbName, "error", err)
 		}
 	}()
@@ -278,6 +285,15 @@ func (s *Server) Stop() {
 			s.logger.Warn("etcd listener close", "database", s.dbName, "error", err)
 		}
 		s.listener = nil
+	}
+	// A Serve that starts while Stop runs finds the server stopped and
+	// closes the listener itself. The Close above then sees a listener
+	// already closing and returns at once, before the Serve goroutine's
+	// close of the socket has finished, so the address could still be
+	// bound when Stop returned. Waiting for Serve to return waits for
+	// that close: Serve returns only after every socket it holds is shut.
+	if s.served != nil {
+		<-s.served
 	}
 	s.logger.Info("etcd server stopped", "database", s.dbName)
 }
