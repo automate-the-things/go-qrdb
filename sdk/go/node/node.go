@@ -4781,6 +4781,13 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 		n.logger.Warn("node: node watchers failed to start",
 			slog.Any("error", err))
 	}
+	// Database catalog following, once BuildServices has opened the
+	// node's databases (this composer provisions none of its own): see
+	// lifecycle.StartCatalogWatch.
+	if err := lifecycle.StartCatalogWatch(n.background(), svcNode); err != nil && n.logger != nil {
+		n.logger.Warn("node: database catalog watch failed to start",
+			slog.Any("error", err))
+	}
 
 	// The dynamic client-auth trust pool (pkg/clienttrust) is built ONCE,
 	// here, and is BOTH the auth.IssuerVerifier the mTLS authenticator and
