@@ -263,6 +263,13 @@ type AuthMiddlewareConfig struct {
 	// lifecycle.Node.PendingAdmins -- the store tenant onboarding writes.
 	PendingTenantAdmins middleware.PendingTenantAdmins
 
+	// PendingAdminCompleter, when non-nil beside PendingTenantAdmins, lets a
+	// dedicated tenant's first admin authenticate on the request right after
+	// the tenant create answered, before onboarding has written its account
+	// (middleware.WithPendingAdminCompleter, go-qrdb#1851). qrdb's composers
+	// pass the node's *lifecycle.Node.
+	PendingAdminCompleter middleware.PendingAdminCompleter
+
 	// FirstAdminPins, when non-nil, keeps that window confined once the
 	// pending record is consumed (middleware.WithFirstAdminPins): a node
 	// serving the barrier that initializes after the first admin's account
@@ -570,6 +577,9 @@ func BuildAuthMiddleware(cfg AuthMiddlewareConfig) (*middleware.AuthMiddleware, 
 	}
 	if cfg.PendingTenantAdmins != nil {
 		opts = append(opts, middleware.WithPendingTenantAdmins(cfg.PendingTenantAdmins))
+	}
+	if cfg.PendingAdminCompleter != nil {
+		opts = append(opts, middleware.WithPendingAdminCompleter(cfg.PendingAdminCompleter))
 	}
 	if cfg.FirstAdminPins != nil {
 		opts = append(opts, middleware.WithFirstAdminPins(cfg.FirstAdminPins))
