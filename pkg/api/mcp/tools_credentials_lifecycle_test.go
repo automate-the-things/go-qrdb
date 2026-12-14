@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,11 +138,14 @@ func TestCredentialLifecycleTool_ForwardsTheRequest(t *testing.T) {
 	for tool, op := range lifecycleToolOps {
 		t.Run(tool, func(t *testing.T) {
 			l := newMCPLifecycleFake()
-			res, err := lifecycleCall(t, l, tool, map[string]any{
-				"name":     "db",
-				"versions": []any{2, 7},
-				"metadata": map[string]any{"owner": "ops"},
-			})
+			args := map[string]any{"name": "db"}
+			switch op {
+			case "destroy":
+				args["versions"] = []any{2, 7}
+			case "metadata":
+				args["metadata"] = map[string]any{"owner": "ops"}
+			}
+			res, err := lifecycleCall(t, l, tool, args)
 			if err != nil {
 				t.Fatalf("handler: %v", err)
 			}
@@ -214,10 +218,35 @@ func TestCredentialLifecycleTool_BadArgumentsRefused(t *testing.T) {
 
 func TestCredentialLifecycleTool_UnmarshalableArgumentsAreToolError(t *testing.T) {
 	l := newMCPLifecycleFake()
-	_, err := lifecycleCall(t, l, toolNameCredentialSoftDelete, map[string]any{"name": "db", "bad": make(chan int)})
+	_, err := lifecycleCall(t, l, toolNameCredentialSoftDelete, map[string]any{"name": make(chan int)})
 	var te *ToolError
 	if !errors.As(err, &te) || te.Tool != toolNameCredentialSoftDelete {
 		t.Fatalf("err = %v, want *ToolError for %s", err, toolNameCredentialSoftDelete)
+	}
+}
+
+
+// TestCredentialLifecycleTool_MisspelledSelectorRefused: "version" in place of
+// "versions" on the destroy tool would decode as no versions, which destroys
+// every retained version. The unknown name is refused and nothing is destroyed.
+func TestCredentialLifecycleTool_MisspelledSelectorRefused(t *testing.T) {
+	l := newMCPLifecycleFake()
+	res, err := lifecycleCall(t, l, toolNameCredentialDestroyVersions, map[string]any{"name": "db", "version": []any{2}})
+	if err != nil {
+		t.Fatalf("err = %v, want a tool result error", err)
+	}
+	if !res.IsError || !strings.Contains(lifecycleText(t, res), "version") {
+		t.Fatalf("want the unknown argument refused, got %+v", res)
+	}
+	if l.op != "" {
+		t.Fatalf("service called (%q, versions %v) with a misspelled selector", l.op, l.versions)
+	}
+	for tool := range lifecycleToolOps {
+		l := newMCPLifecycleFake()
+		res, err := lifecycleCall(t, l, tool, map[string]any{"name": "db", "nmae": "x"})
+		if err != nil || !res.IsError || l.op != "" {
+			t.Fatalf("%s: unknown argument not refused (err %v, res %+v, op %q)", tool, err, res, l.op)
+		}
 	}
 }
 
