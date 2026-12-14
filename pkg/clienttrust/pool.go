@@ -454,6 +454,7 @@ func (p *Pool) Run(ctx context.Context) {
 func (p *Pool) Refresh(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
+	began := time.Now()
 	for {
 		// Read before the build: a change announced while the store is being
 		// read may be missing from it, so it stays unsettled.
@@ -467,6 +468,14 @@ func (p *Pool) Refresh(ctx context.Context) error {
 			if snap.keptAcross != nil {
 				return snap.keptAcross
 			}
+			p.settle(gen)
+			return nil
+		}
+		// Lost to a rebuild that began reading after this call did and
+		// published trust read in full: it reflects every change announced
+		// before gen, which is all this rebuild would have published, so
+		// building again would only race the next one.
+		if cur := p.snapshot.Load(); cur != nil && cur.err == nil && cur.keptAcross == nil && !cur.built.Before(began) {
 			p.settle(gen)
 			return nil
 		}
@@ -500,6 +509,58 @@ func (p *Pool) Settle(ctx context.Context) error {
 		return nil
 	}
 	return p.Refresh(ctx)
+}
+
+// Admit adds ca -- a login CA this node has just committed, such as the CA
+// a tenant create issued its first admin's certificate under -- to the
+// published snapshot, so this node's next handshake admits a certificate
+// chaining to it without waiting for a rebuild to read it back from
+// storage. It reads nothing and never blocks on the store.
+//
+// Admit only adds what the committed state already holds: the caller
+// committed ca before calling it, so the next rebuild reads the same CA and
+// publishes the same trust in place of this snapshot. It keeps the
+// snapshot's build time, so an admitted CA never outlives the snapshot it
+// joined (snapshotMaxAge), and a rebuild that read the store before the
+// commit loses its CompareAndSwap to Admit and builds again (Refresh).
+// Admit grants nothing while the published snapshot grants no widening
+// (a sealed barrier, an unresolvable cluster CA, a pending rebuild):
+// trust withheld for a reason is not widened by one certificate.
+// VerifyIssuer's per-request issuer-tenant binding applies as before.
+//
+// It reports whether ca is in the published snapshot when it returns.
+func (p *Pool) Admit(ca *x509.Certificate) bool {
+	if ca == nil || !ca.IsCA {
+		return false
+	}
+	for {
+		prev := p.snapshot.Load()
+		if prev == nil || prev.err != nil || prev.widened == nil || time.Since(prev.built) >= snapshotMaxAge {
+			return false
+		}
+		for _, c := range prev.extra {
+			if c.Equal(ca) {
+				return true
+			}
+		}
+		next := &trustSnapshot{
+			built:      prev.built,
+			unread:     prev.unread,
+			keptAcross: prev.keptAcross,
+			base:       prev.base,
+			clusterCA:  prev.clusterCA,
+			extra:      append(append(make([]*x509.Certificate, 0, len(prev.extra)+1), prev.extra...), ca),
+		}
+		next.widened = widen(next.base, next.extra)
+		next.keyBOnly = x509.NewCertPool()
+		if prev.keyBOnly != nil {
+			next.keyBOnly = prev.keyBOnly.Clone()
+		}
+		next.keyBOnly.AddCert(ca)
+		if p.snapshot.CompareAndSwap(prev, next) {
+			return true
+		}
+	}
 }
 
 // build reads one snapshot. The static pool, the cluster CA, every tenant's
