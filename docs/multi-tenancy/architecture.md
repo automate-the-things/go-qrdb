@@ -792,7 +792,11 @@ committed meanwhile is kept rather than refused.
   `pkg/service/vector.go`'s `validateTenantCreate`.
 - **No system-tenant lift, under every policy.** The `ScopeSelf` case of
   `rbac.RBACAuthorizer.Authorize` and `tenant.EffectiveTenant` give a system-tenant identity
-  no reach into another tenant's `ScopeSelf` data or IAM records. Platform
+  no reach into another tenant's `ScopeSelf` data or IAM records. A daemon
+  run with authentication off serves every request as the system tenant, so a
+  role or user create or list that names another tenant (`tenant_id:
+  "default"`, say) is refused 403 with `CrossTenantDeniedError`; such a client
+  omits the tenant, or names `system`, and acts on the system tenant. Platform
   administration of another tenant's registry entry (read, delete, rename)
   goes through `tenants:read:cross`, `tenants:delete:cross` and
   `tenants:update:cross` (`pkg/permission/cross_scope.go`), which

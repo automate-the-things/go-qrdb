@@ -18,7 +18,17 @@
  * User management requires auth-enabled=false (set in the daemon fixture)
  * so calls are unauthenticated. Specs check for 501 Not Implemented and
  * skip gracefully if the user service is unavailable.
+ *
+ * Tenant: with auth off every request runs as the system tenant. Tenant
+ * isolation is strict with no system-tenant lift
+ * (docs/multi-tenancy/architecture.md "Strict tenant isolation"): a create
+ * body naming another tenant is refused 403 (tenant.EffectiveTenant). The
+ * specs therefore omit tenant_id, which resolves to the caller's tenant
+ * ("system"), and list with no tenantID.
  */
+
+/** The tenant an auth-off request runs as (pkg/tenantid.System). */
+const CALLER_TENANT = "system";
 
 import { test, expect } from "./fixtures/daemon.ts";
 
@@ -53,7 +63,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("create");
 
     const resp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -66,12 +76,10 @@ test.describe("User CRUD (real backend)", () => {
     const user = await resp.json() as UserResponse;
     expect(user.username).toBe(uname);
     expect(typeof user.id).toBe("string");
-    expect(user.tenant_id).toBe("default");
+    expect(user.tenant_id).toBe(CALLER_TENANT);
 
-    // Verify in list (tenant-scoped query).
-    const listResp = await request.get(
-      `${daemon.adminUrl}/users/list?tenantID=default`,
-    );
+    // Verify in list (the caller's own tenant).
+    const listResp = await request.get(`${daemon.adminUrl}/users/list`);
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListUsersResponse;
     expect(list.users.some((u) => u.id === user.id)).toBe(true);
@@ -85,7 +93,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -94,6 +102,7 @@ test.describe("User CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const getResp = await request.get(`${daemon.adminUrl}/users/${user.id}`);
@@ -101,6 +110,7 @@ test.describe("User CRUD (real backend)", () => {
     const fetched = await getResp.json() as UserResponse;
     expect(fetched.id).toBe(user.id);
     expect(fetched.username).toBe(uname);
+    expect(fetched.tenant_id).toBe(CALLER_TENANT);
 
     // Cleanup
     await request.delete(`${daemon.adminUrl}/users/${user.id}`);
@@ -110,7 +120,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -119,6 +129,7 @@ test.describe("User CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const deleteResp = await request.delete(
@@ -135,7 +146,7 @@ test.describe("User CRUD (real backend)", () => {
     const newName = username("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -144,6 +155,7 @@ test.describe("User CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const updateResp = await request.put(`${daemon.adminUrl}/users/${user.id}`, {

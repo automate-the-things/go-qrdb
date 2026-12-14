@@ -494,7 +494,14 @@ func TestRoutingUserService_GetUserByEmail(t *testing.T) {
 // lift was removed (owner ruling, 2026-10-01). This is now symmetric with the
 // non-system case TestRoutingUserService_AllRequestTenantMethodsReconciled
 // already covers.
-func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
+// TestRoutingUserService_SystemCallerConfinedToOwnTenant pins the contract the
+// real-backend user CRUD spec relies on (#2113): an auth-off daemon serves
+// every request as the system tenant, and there is no system-tenant lift
+// (owner ruling 2026-10-01). A create, read or list naming another tenant is
+// refused with *tenant.CrossTenantDeniedError and reaches no store; a create
+// that omits the tenant, or names "system", lands in the system tenant and is
+// listed by an unfiltered list.
+func TestRoutingUserService_SystemCallerConfinedToOwnTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -512,6 +519,31 @@ func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListUsers(sctx, &ListUsersRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListUsers(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+
+	for _, requested := range []string{"", tenantid.System} {
+		name := "own-" + requested
+		u, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: name, TenantID: requested})
+		if err != nil {
+			t.Fatalf("CreateUser(system, tenant %q) = %v, want success", requested, err)
+		}
+		if u.TenantID != tenantid.System {
+			t.Fatalf("CreateUser(system, tenant %q).TenantID = %q, want %q", requested, u.TenantID, tenantid.System)
+		}
+		list, err := svc.ListUsers(sctx, &ListUsersRequest{})
+		if err != nil {
+			t.Fatalf("ListUsers(system, no filter) = %v", err)
+		}
+		found := false
+		for _, lu := range list.Users {
+			found = found || lu.ID == u.ID
+		}
+		if !found {
+			t.Fatalf("ListUsers(system, no filter) does not list %q", name)
+		}
+	}
+	if len(storeB.m) != 0 {
+		t.Fatal("a system-tenant create must not reach tenant B's store")
 	}
 }
 

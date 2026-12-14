@@ -261,9 +261,12 @@ func (r *routingUserService) atomicCapable(ctx context.Context, guarded kvstore.
 
 // CreateUser routes on the EFFECTIVE tenant reconciled from the caller's
 // authenticated identity and the request's TenantID (see
-// tenant.EffectiveTenant). A normal tenant caller may only create users in
-// its own tenant; a request tenant naming a different tenant is rejected with
-// *tenant.CrossTenantDeniedError. The request's TenantID is normalized to the
+// tenant.EffectiveTenant). Every caller, the system tenant included (no
+// system-tenant lift, owner ruling 2026-10-01), may only create users in its
+// own tenant; a request tenant naming a different tenant is rejected with
+// *tenant.CrossTenantDeniedError, and an empty request tenant means the
+// caller's own. An auth-off daemon serves every request as the system tenant,
+// so its clients omit the tenant (or name "system"). The request's TenantID is normalized to the
 // effective tenant before the store call so the stored record's tenant is
 // authoritative rather than attacker-controlled.
 func (r *routingUserService) CreateUser(ctx context.Context, req *CreateUserRequest) (*User, error) {
@@ -344,7 +347,7 @@ type systemPromoter interface {
 
 // GetUserByUsername routes on the EFFECTIVE tenant reconciled from the
 // caller's identity and the explicit tenant argument. Enumeration/read of
-// another tenant's users is denied for a normal tenant caller
+// another tenant's users is denied for every caller, the system tenant included
 // (*tenant.CrossTenantDeniedError); the effective tenant — never the raw
 // argument — is passed to the store lookup.
 func (r *routingUserService) GetUserByUsername(ctx context.Context, tenantID, username string) (*User, error) {
@@ -560,8 +563,8 @@ func (r *routingUserService) DeleteUser(ctx context.Context, id uint64) error {
 }
 
 // ListUsers routes on the EFFECTIVE tenant reconciled from the caller's
-// identity and the request's TenantID. A normal tenant caller may only
-// enumerate its own tenant; a request tenant naming a different tenant is
+// identity and the request's TenantID. Every caller, the system tenant
+// included, may only enumerate its own tenant (an empty filter means it); a request tenant naming a different tenant is
 // rejected with *tenant.CrossTenantDeniedError. The request's TenantID filter
 // is normalized to the effective tenant before the store scan.
 func (r *routingUserService) ListUsers(ctx context.Context, req *ListUsersRequest) (*ListUsersResponse, error) {
