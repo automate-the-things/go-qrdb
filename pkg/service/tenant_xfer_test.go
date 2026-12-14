@@ -2470,7 +2470,6 @@ func TestTenantTransferStore_RefusesEngineContent(t *testing.T) {
 	}
 }
 
-
 // TestTenantTransferStore_RefusesVectors proves a database holding one
 // vector namespace, which lives outside the namespace a snapshot reads, is
 // refused with a typed error before any bundle is made, and that a vector
