@@ -128,7 +128,7 @@ func TestCreateTenant_NoPlatformClaim(t *testing.T) {
 }
 
 // A platform statement that cannot be signed or claimed undoes the create: no
-// record and no barrier remain, so the tenant can be created again. A node
+// record and no barrier remain. A node
 // with no platform signer has nothing any other node could verify, so it
 // refuses the create rather than serve the barrier on one node only.
 func TestCreateTenant_ARefusedPlatformClaimUndoesTheCreate(t *testing.T) {
@@ -183,6 +183,100 @@ func TestCreateTenant_ARefusedPlatformClaimUndoesTheCreate(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// claimHookBook is a bookDouble whose claim runs during before it answers:
+// the window between a create's record commit and its platform claim.
+type claimHookBook struct {
+	*bookDouble
+	during func()
+}
+
+func (b *claimHookBook) ClaimTenantInit(ctx context.Context, tenantID string, strategy seal.StrategyID, keyRef string, statement []byte) error {
+	if b.during != nil {
+		b.during()
+	}
+	return b.bookDouble.ClaimTenantInit(ctx, tenantID, strategy, keyRef, statement)
+}
+
+// identityReclaimer reclaims a tenant's identity namespace from store, as the
+// production keyspace reclaimer does, recording whether the tenant's
+// tombstone fenced the id when it ran.
+type identityReclaimer struct {
+	store    undoStore
+	runs     int
+	unfenced bool
+}
+
+func (r *identityReclaimer) ReclaimTenantKeyspace(ctx context.Context, tenantID string) error {
+	r.runs++
+	if ts, err := r.store.Get(ctx, tombstoneKey(tenantID)); err != nil || ts == nil {
+		r.unfenced = true
+	}
+	keys, err := r.store.List(ctx, IdentityNamespace(tenantID))
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := r.store.Delete(ctx, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// TestCreateTenant_ARefusedPlatformClaimReclaimsRolesSeededMeanwhile: the
+// record is visible from its commit, so a host reconcile can commit a role
+// under the new tenant before its platform claim is refused. The undo fences
+// the id with a tombstone before it reclaims, and the role does not outlive
+// the undone create.
+func TestCreateTenant_ARefusedPlatformClaimReclaimsRolesSeededMeanwhile(t *testing.T) {
+	refused := errors.New("claim refused")
+	for _, isolation := range isolatedTypes {
+		t.Run(string(isolation), func(t *testing.T) {
+			ctx := context.Background()
+			book := &claimHookBook{bookDouble: &bookDouble{err: refused}}
+			reclaimer := &identityReclaimer{}
+			ents := raftEntitlements()
+			ents.AllowedIsolationModes = append(ents.AllowedIsolationModes, quota.IsolationModeBarrier, quota.IsolationModeVolume)
+			ents.AllowVolumeStorage = true
+			ents.AllowSystemManagedBarrier = true
+			svc, _ := newRaftService(t, WithBarrierInitBook(book), WithDefaultEntitlements(ents), WithKeyspaceReclaimer(reclaimer))
+			svc.SetPlatformInitSigner(&platformSignerDouble{raw: []byte("signed")})
+			store, ok := svc.store.(undoStore)
+			if !ok {
+				t.Fatalf("tenant store %T lists no keys", svc.store)
+			}
+			reclaimer.store = store
+			roleKey := IdentityNamespace("acme") + "role/r-1"
+			book.during = func() {
+				// A host reconcile's first role commits: the record it
+				// guards on is present and no tombstone fences the id.
+				if data, err := store.Get(ctx, MetadataKey("acme")); err != nil || data == nil {
+					t.Errorf("record not visible before the claim: %v", err)
+				}
+				if err := store.Put(ctx, roleKey, []byte(`{"name":"viewer"}`)); err != nil {
+					t.Errorf("seed role: %v", err)
+				}
+			}
+
+			if _, err := svc.CreateTenant(ctx, "acme", "Acme", isolation, WithBarrierAutoUnseal(true), testFirstAdmin()); !errors.Is(err, refused) {
+				t.Fatalf("CreateTenant = %v, want the refused claim", err)
+			}
+			if reclaimer.runs == 0 {
+				t.Fatal("the undone create reclaimed no keyspace")
+			}
+			if reclaimer.unfenced {
+				t.Fatal("the keyspace was reclaimed before a tombstone fenced the id")
+			}
+			if data, err := store.Get(ctx, roleKey); err == nil && data != nil {
+				t.Fatalf("role seeded before the refused claim outlived the undo: %s", data)
+			}
+			if _, err := svc.GetTenant(ctx, "acme"); !errors.Is(err, ErrTenantNotFound) {
+				t.Fatalf("GetTenant after an undone create = %v, want ErrTenantNotFound", err)
+			}
+		})
 	}
 }
 
