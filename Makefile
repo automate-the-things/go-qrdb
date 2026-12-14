@@ -2392,6 +2392,11 @@ check-tag-lockstep:
 test-tag-lockstep:
 	@./scripts/check-tag-lockstep_test.sh
 
+# release-alpha refuses a nested module whose root require is not the release.
+.PHONY: test-root-require-version
+test-root-require-version:
+	@./scripts/check-root-require-version_test.sh
+
 # VERSION, the newest CHANGELOG release heading and the git tag must agree.
 RELEASE_TAG :=
 
@@ -3333,6 +3338,7 @@ release-alpha: check-public-releasable check-tag-lockstep
 	done
 	@test -n "$$REL_VERSION" || { echo 'ERROR: state the version explicitly: make release-alpha VERSION=vX.Y.Z-alpha (release-versioning.md decides patch-vs-minor - the recipe refuses to guess)'; exit 1; }
 	@printf '%s' "$$REL_VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha$$' || { echo "ERROR: VERSION is not of the form vX.Y.Z-alpha (no leading zeroes): $$REL_VERSION"; exit 1; }
+	@./scripts/check-root-require-version.sh "$$REL_VERSION"
 	@test "$$(git rev-parse --abbrev-ref HEAD)" = main || { echo "ERROR: releases are cut from main; you are on $$(git rev-parse --abbrev-ref HEAD). Pushing HEAD would publish this branch."; exit 1; }
 # The working tree must be clean before anything with a side effect.
 	@test -z "$$(git status --porcelain)" || { echo 'ERROR: working tree not clean'; exit 1; }
