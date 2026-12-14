@@ -31,6 +31,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 )
@@ -70,6 +72,10 @@ type TenantTransferStore struct {
 	onboarding func() TenantOnboardingServicer
 	provision  func() TenantDatabaseProvisioner
 	views      atomic.Pointer[tenantDatabaseViewsBox]
+	// kek resolves a tenant's own key-encryption key from its DEK keyring
+	// (tenantKeyringKEK). A store without it refuses every strict tenant's
+	// export: the binding to the tenant's key cannot be established.
+	kek func(ctx context.Context, tenantID string) (keywrap.Provider, string, error)
 }
 
 // TenantDatabaseProvisioner creates and drops a tenant's databases the way
@@ -285,6 +291,42 @@ func (e *TenantIsolationPolicyUnreadableError) Error() string {
 func (e *TenantIsolationPolicyUnreadableError) Unwrap() error { return e.Err }
 
 var _ tenantExportPolicySource = (*TenantTransferStore)(nil)
+
+// tenantExportKey resolves the tenant's own key-encryption key through
+// the store's DEK keyring binding, refusing when the store has none.
+func (s *TenantTransferStore) tenantExportKey(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
+	if s.kek == nil {
+		return nil, "", &TenantExportStrictKeyError{TenantID: tenantID}
+	}
+	return s.kek(ctx, tenantID)
+}
+
+var _ tenantExportKeySource = (*TenantTransferStore)(nil)
+
+// tenantKeyringKEK resolves a tenant's own key-encryption key from its DEK
+// keyring: status reports the keyring, and the current version's provider
+// ID is looked up in registry, the key-wrap registry the keyring itself
+// wraps through (the one confined to the DEK key directory). A keyring
+// with no live current version names no key, and the export is refused.
+func tenantKeyringKEK(status func(ctx context.Context, tenantID string) (*dek.Status, error), registry keywrap.Registry) func(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
+	return func(ctx context.Context, tenantID string) (keywrap.Provider, string, error) {
+		st, err := status(ctx, tenantID)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, v := range st.Versions {
+			if v.Version != st.Current || v.RetiredAt != nil || v.ProviderID == "" || v.KeyRef == "" {
+				continue
+			}
+			provider, err := keywrap.Lookup(registry, v.ProviderID)
+			if err != nil {
+				return nil, "", err
+			}
+			return provider, v.KeyRef, nil
+		}
+		return nil, "", &TenantExportStrictKeyError{TenantID: tenantID}
+	}
+}
 
 // ListTenantDatabases returns the names of every database tenantID owns.
 func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID string) ([]string, error) {

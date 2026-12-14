@@ -9,11 +9,14 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 )
 
@@ -195,6 +198,45 @@ type tenantExportPolicySource interface {
 // (dek.Keyring's default key reference).
 func tenantOwnKeyRef(tenantID string) string {
 	return tenantID
+}
+
+// tenantExportKeySource is a TenantDatabaseSource that resolves a tenant's
+// own key-encryption key: the key-wrap provider and key reference the
+// tenant's DEK keyring wraps its current version under. A strict tenant's
+// bundle DEK is wrapped through it, never through a provider the caller
+// names, so a key file of the tenant's name in another key directory (the
+// backup key directory) never seals it. TenantTransferStore implements it.
+type tenantExportKeySource interface {
+	tenantExportKey(ctx context.Context, tenantID string) (keywrap.Provider, string, error)
+}
+
+// tenantKeyEnvelope wraps a fresh bundle DEK under the tenant's own
+// key-encryption key, resolved through src. An export whose binding to
+// that key cannot be established is refused.
+func tenantKeyEnvelope(ctx context.Context, src tenantExportKeySource, tenantID string) (*envelopeSetup, error) {
+	provider, keyRef, err := src.tenantExportKey(ctx, tenantID)
+	if err != nil || provider == nil || keyRef != tenantOwnKeyRef(tenantID) {
+		return nil, &TenantExportStrictKeyError{TenantID: tenantID}
+	}
+	dek := make([]byte, dekLength)
+	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
+		return nil, &BackupCreateError{Err: err}
+	}
+	defer secure.Wipe(dek)
+	gcm, err := newShardGCM(dek)
+	if err != nil {
+		return nil, &BackupCreateError{Err: err}
+	}
+	wrappedDEK, err := provider.Wrap(ctx, keyRef, dek)
+	if err != nil {
+		return nil, &BackupDecryptionFailedError{Err: err}
+	}
+	return &envelopeSetup{
+		gcm:        gcm,
+		providerID: provider.ProviderID(),
+		keyRef:     keyRef,
+		wrappedDEK: wrappedDEK,
+	}, nil
 }
 
 // TenantExportStrictKeyError refuses the export of a strict tenant (its
@@ -425,19 +467,34 @@ func (s *BackupService) ExportTenant(ctx context.Context, src TenantDatabaseSour
 		return nil, &TenantExportSigningKeyRequiredError{}
 	}
 	// A strict tenant's bundle is sealed under the tenant's own key or not
-	// at all, decided before any key is used or any data read.
+	// at all, decided before any key is used or any data read. The key is
+	// the one the tenant's DEK keyring wraps under, resolved through src;
+	// the caller's provider and key directory are never consulted for it.
+	strict := false
 	if policy, ok := src.(tenantExportPolicySource); ok {
-		strict, err := policy.TenantExportStrict(ctx, opts.TenantID)
+		var err error
+		strict, err = policy.TenantExportStrict(ctx, opts.TenantID)
 		if err != nil {
 			return nil, &TenantExportError{TenantID: opts.TenantID, Err: err}
 		}
-		if strict && opts.KeyRef != tenantOwnKeyRef(opts.TenantID) {
+	}
+	var env *envelopeSetup
+	if strict {
+		keySrc, ok := src.(tenantExportKeySource)
+		if !ok || opts.KeyRef != tenantOwnKeyRef(opts.TenantID) {
 			return nil, &TenantExportStrictKeyError{TenantID: opts.TenantID}
 		}
-	}
-	env, err := s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
-	if err != nil {
-		return nil, err
+		sealed, err := tenantKeyEnvelope(ctx, keySrc, opts.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		env = sealed
+	} else {
+		sealed, err := s.prepareEnvelope(ctx, BackupOptions{KeyProviderID: opts.KeyProviderID, KeyRef: opts.KeyRef})
+		if err != nil {
+			return nil, err
+		}
+		env = sealed
 	}
 
 	names, err := src.ListTenantDatabases(ctx, opts.TenantID)
