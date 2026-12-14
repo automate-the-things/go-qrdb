@@ -80,7 +80,7 @@ type fipsWorkflow struct {
 			FailFast *bool     `yaml:"fail-fast"`
 			Matrix   yaml.Node `yaml:"matrix"`
 		} `yaml:"strategy"`
-		TimeoutMinutes string `yaml:"timeout-minutes"`
+		TimeoutMinutes string     `yaml:"timeout-minutes"`
 		Steps          []fipsStep `yaml:"steps"`
 	} `yaml:"jobs"`
 }
