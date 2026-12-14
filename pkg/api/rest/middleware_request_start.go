@@ -38,9 +38,24 @@ func requestStartMiddleware(now func() time.Time, next http.Handler) http.Handle
 // by requestStartMiddleware (now when the request did not pass through it),
 // keeping any earlier deadline the caller already set.
 func requestBoundContext(r *http.Request, bound time.Duration) (context.Context, context.CancelFunc) {
-	start, ok := r.Context().Value(requestStartKey{}).(time.Time)
-	if !ok {
-		start = time.Now()
+	return context.WithDeadline(r.Context(), requestStart(r).Add(bound))
+}
+
+// requestStart returns r's arrival, as recorded by requestStartMiddleware, or
+// now when the request did not pass through it.
+func requestStart(r *http.Request) time.Time {
+	if start, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
+		return start
 	}
-	return context.WithDeadline(r.Context(), start.Add(bound))
+	return time.Now()
+}
+
+// extendWriteDeadline lets r's handler answer until bound past r's arrival,
+// past the server's WriteTimeout, for a handler whose service bounds its
+// work by a deadline longer than that timeout: an HTTP/2 server resets the
+// stream of a handler that runs past its write deadline (INTERNAL_ERROR), so
+// the caller would never see the answer the service promises it within its
+// own bound. A writer that cannot move its deadline keeps WriteTimeout.
+func extendWriteDeadline(w http.ResponseWriter, r *http.Request, bound time.Duration) {
+	_ = http.NewResponseController(w).SetWriteDeadline(requestStart(r).Add(bound))
 }

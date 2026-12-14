@@ -732,6 +732,46 @@ func TestHandleCreateTenant_LeavesDeadlineToOnboardingService(t *testing.T) {
 	}
 }
 
+// deadlineRecorder is a ResponseRecorder whose write deadline
+// http.ResponseController can move; it records where it was moved to.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (d *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	d.deadline = deadline
+	return nil
+}
+
+// TestHandleCreateTenant_WriteDeadlineCoversOnboarding: the handler moves its
+// write deadline past the server's WriteTimeout to cover the onboarding
+// service's own deadline, counted from the request's arrival, so an HTTP/2
+// stream is not reset before the service answers.
+func TestHandleCreateTenant_WriteDeadlineCoversOnboarding(t *testing.T) {
+	if tenantCreateWriteBound <= service.DefaultTenantOnboardingTimeout || tenantCreateWriteBound <= serverWriteTimeout {
+		t.Fatalf("tenantCreateWriteBound %v does not cover the onboarding deadline %v past the WriteTimeout %v",
+			tenantCreateWriteBound, service.DefaultTenantOnboardingTimeout, serverWriteTimeout)
+	}
+	svc := &mockTenantService{
+		createTenantFn: func(_ context.Context, _, _ string, _ tenant.IsolationType) (*tenant.TenantInfo, error) {
+			return testTenantInfo(), nil
+		},
+	}
+	srv := newTenantServer(svc)
+	arrival := time.Now().Add(-time.Second)
+	h := requestStartMiddleware(func() time.Time { return arrival }, http.HandlerFunc(srv.dispatch))
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/tenants", strings.NewReader(`{"id":"acme","name":"Acme Corp"}`))
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(rec, req)
+
+	assertStatus(t, rec.ResponseRecorder, http.StatusCreated)
+	if want := arrival.Add(tenantCreateWriteBound); !rec.deadline.Equal(want) {
+		t.Fatalf("write deadline = %v past arrival, want %v", rec.deadline.Sub(arrival), tenantCreateWriteBound)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GET /v1/tenants/list (ListTenants)
 // ---------------------------------------------------------------------------
