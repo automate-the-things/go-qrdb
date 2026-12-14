@@ -1285,6 +1285,22 @@ func (f *RaftBackendFactory) ListStarted() []StartedShard {
 	return out
 }
 
+// The reconciler's join-attestation gate reads a replica's durable record
+// through the concrete factory (refusesFoundingAttach).
+var _ ReplicaRecordReader = (*RaftBackendFactory)(nil)
+
+// HasReplicaRecord reports whether this host's Raft log holds the bootstrap
+// record of replicaID of shardID: the replica started here before, so its
+// next start is a restart from its own log and not a founding bootstrap.
+// It reads the host's LogDB, so it holds after a process restart, when
+// ListStarted is still empty. A factory without a host reports none.
+func (f *RaftBackendFactory) HasReplicaRecord(shardID, replicaID uint64) bool {
+	if f.host == nil {
+		return false
+	}
+	return f.host.HasNodeInfo(shardID, replicaID)
+}
+
 // ListOnHost returns a snapshot of every (TenantID, Database) pair whose
 // dedicated raft shard is started on the host: serving, as ListStarted
 // reports, or still waiting to serve. A start in flight runs on the host
