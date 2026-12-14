@@ -20,18 +20,18 @@ import (
 // record, wrapping tenant.ErrTenantNotFound.
 type stubTenants map[string]bool
 
-func (s stubTenants) GetTenant(_ context.Context, tenantID string) (*tenant.TenantInfo, error) {
+func (s stubTenants) GetTenantRecord(_ context.Context, tenantID string) (*tenant.TenantInfo, []byte, error) {
 	if !s[tenantID] {
-		return nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+		return nil, nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
 	}
-	return &tenant.TenantInfo{ID: tenantID}, nil
+	return &tenant.TenantInfo{ID: tenantID}, recordBytes(tenantID), nil
 }
 
 // failingTenants is a tenantLookup whose every lookup fails with err.
 type failingTenants struct{ err error }
 
-func (f failingTenants) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
-	return nil, f.err
+func (f failingTenants) GetTenantRecord(context.Context, string) (*tenant.TenantInfo, []byte, error) {
+	return nil, nil, f.err
 }
 
 // tenantRoleStore opens tenantID's role store over shared exactly as the
@@ -66,11 +66,17 @@ func roleNames(t *testing.T, store role.RoleServicer, tenantID string) map[strin
 	return names
 }
 
+// recordBytes is the metadata record storeRecord stores for tenantID: the
+// bytes the test lookups answer as decoded and checked.
+func recordBytes(tenantID string) []byte {
+	return []byte(`{"id":"` + tenantID + `"}`)
+}
+
 // storeRecord stores a metadata record for tenantID in shared, as tenant
 // creation does: the record the seeder guards its writes on.
 func storeRecord(t *testing.T, shared kvstore.KVStore, tenantID string) {
 	t.Helper()
-	if err := shared.Put(context.Background(), tenant.MetadataKey(tenantID), []byte(`{"id":"`+tenantID+`"}`)); err != nil {
+	if err := shared.Put(context.Background(), tenant.MetadataKey(tenantID), recordBytes(tenantID)); err != nil {
 		t.Fatalf("store tenant record: %v", err)
 	}
 }
@@ -247,17 +253,22 @@ func TestBuiltInRoleSeeder_SystemTenantRefusedBeforeLookup(t *testing.T) {
 type hookTenants struct {
 	id      string
 	refusal error
-	after   func()
+	// undone answers the record as marked by a create being undone.
+	undone bool
+	after  func()
 }
 
-func (h hookTenants) GetTenant(_ context.Context, tenantID string) (*tenant.TenantInfo, error) {
+// GetTenantRecord answers the record storeRecord stores, as the lookup
+// decoded and checked it, then runs after: what after changes lands
+// between the lookup and the seeder's first write.
+func (h hookTenants) GetTenantRecord(_ context.Context, tenantID string) (*tenant.TenantInfo, []byte, error) {
 	if tenantID != h.id {
-		return nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
+		return nil, nil, fmt.Errorf("tenant %q: %w", tenantID, tenant.ErrTenantNotFound)
 	}
 	if h.after != nil {
 		h.after()
 	}
-	return &tenant.TenantInfo{ID: tenantID, Refusal: h.refusal}, nil
+	return &tenant.TenantInfo{ID: tenantID, Refusal: h.refusal, CreateUndone: h.undone}, recordBytes(tenantID), nil
 }
 
 // identityKeys lists every key shared holds under tenantID's identity
@@ -336,20 +347,76 @@ func TestBuiltInRoleSeeder_RecordRemovedAfterLookupWritesNothing(t *testing.T) {
 	}
 }
 
-// TestBuiltInRoleSeeder_RecordReadErrorPassesThrough: a failure reading the
-// tenant record after the lookup is returned unchanged and nothing is
-// written.
-func TestBuiltInRoleSeeder_RecordReadErrorPassesThrough(t *testing.T) {
+// TestBuiltInRoleSeeder_RecordReplacedAfterLookupWritesNothing (#2330): a
+// record replaced between the lookup and the first write (a create undone
+// and its id reused by a tenant this node would refuse) is not the record
+// the lookup checked. The guard is built from the bytes the lookup decoded,
+// so every write is refused and no role is seeded for the replacement.
+func TestBuiltInRoleSeeder_RecordReplacedAfterLookupWritesNothing(t *testing.T) {
+	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
+	reuse := func() {
+		replacement := []byte(`{"id":"acme","isolation_type":"volume","volume_pool":"elsewhere"}`)
+		if err := shared.Put(context.Background(), tenant.MetadataKey("acme"), replacement); err != nil {
+			t.Fatalf("replace record: %v", err)
+		}
+	}
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme", after: reuse}}
+
+	start := time.Now()
+	report, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("ReconcileBuiltInRoles took %v, want a definite refusal under 2s", took)
+	}
+	var refused *HostRoleSeederError
+	if !errors.As(err, &refused) || refused.Reason != "tenant record changed while its roles converged" {
+		t.Fatalf("ReconcileBuiltInRoles = %v (%T), want the record-changed refusal", err, err)
+	}
+	if report != nil {
+		t.Fatalf("report = %+v, want none", report)
+	}
+	if keys := identityKeys(t, shared, "acme"); len(keys) != 0 {
+		t.Fatalf("a replacement record's tenant got identity writes: %v", keys)
+	}
+}
+
+// TestBuiltInRoleSeeder_UndoneCreateRefused (#2330): a record marked by a
+// create being undone holds the id only while the rollback reclaims; the
+// seeder answers the tenant as not existing and writes nothing.
+func TestBuiltInRoleSeeder_UndoneCreateRefused(t *testing.T) {
+	shared := newGuardedMemKVStore()
+	storeRecord(t, shared, "acme")
+	seeder := &BuiltInRoleSeeder{shared: shared, tenants: hookTenants{id: "acme", undone: true}}
+	_, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	var refused *HostRoleSeederError
+	if !errors.As(err, &refused) || refused.Reason != "tenant does not exist" {
+		t.Fatalf("ReconcileBuiltInRoles = %v, want the tenant answered as not existing", err)
+	}
+	if keys := identityKeys(t, shared, "acme"); len(keys) != 0 {
+		t.Fatalf("an undone create got identity writes: %v", keys)
+	}
+}
+
+// TestBuiltInRoleSeeder_DiagnosticReadFailureReturnsPromptly (#2330): a
+// refused batch wrote nothing, so a failure of the follow-up read that
+// diagnoses it is a definite refusal: the call returns the read error at
+// once instead of polling the role store's window for an unknown outcome.
+func TestBuiltInRoleSeeder_DiagnosticReadFailureReturnsPromptly(t *testing.T) {
 	boom := errors.New("store unavailable")
 	st := &fenceFaultStore{guardedMemKVStore: newGuardedMemKVStore(), reports: true}
 	storeRecord(t, st, "acme")
-	st.getErr, st.getErrKey = boom, tenant.MetadataKey("acme")
+	st.refuse, st.getErr, st.getErrKey = true, boom, tenant.MetadataKey("acme")
 	seeder := &BuiltInRoleSeeder{shared: st, tenants: hookTenants{id: "acme"}}
-	if _, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme"); !errors.Is(err, boom) {
-		t.Fatalf("ReconcileBuiltInRoles = %v, want the record read error", err)
+	start := time.Now()
+	_, err := seeder.ReconcileBuiltInRoles(context.Background(), "acme")
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("ReconcileBuiltInRoles took %v, want a prompt refusal under 2s", took)
+	}
+	if !errors.Is(err, boom) {
+		t.Fatalf("ReconcileBuiltInRoles = %v, want the diagnostic read error", err)
 	}
 	if keys := identityKeys(t, st, "acme"); len(keys) != 0 {
-		t.Fatalf("writes despite a failed record read: %v", keys)
+		t.Fatalf("writes despite a refused batch: %v", keys)
 	}
 }
 
@@ -504,7 +571,7 @@ func newFaultFenced(t *testing.T, before []byte) (*fenceFaultStore, *tenantFence
 	if err != nil {
 		t.Fatalf("newTenantFencedKVStore: %v", err)
 	}
-	if err := f.guardRecord(ctx); err != nil {
+	if err := f.guardRecord(recordBytes("acme")); err != nil {
 		t.Fatalf("guardRecord: %v", err)
 	}
 	return st, f
@@ -617,6 +684,9 @@ func TestTenantFencedKVStore_RecordGetErrorAfterRefusalPassesThrough(t *testing.
 			if !errors.Is(err, boom) || applied {
 				t.Fatalf("%s = (%v, %v), want the Get error", op.name, applied, err)
 			}
+			if !errors.Is(err, kvstore.ErrNotApplied) {
+				t.Fatalf("%s = %v, want the Get error marked kvstore.ErrNotApplied", op.name, err)
+			}
 			assertKey(t, st, "k", op.before)
 		})
 	}
@@ -645,6 +715,9 @@ func TestTenantFencedKVStore_GetErrorAfterRefusalPassesThrough(t *testing.T) {
 			applied, err := op.call(context.Background(), f)
 			if !errors.Is(err, boom) || applied {
 				t.Fatalf("%s = (%v, %v), want the Get error", op.name, applied, err)
+			}
+			if !errors.Is(err, kvstore.ErrNotApplied) {
+				t.Fatalf("%s = %v, want the Get error marked kvstore.ErrNotApplied", op.name, err)
 			}
 			var gone *HostRoleSeederError
 			if errors.As(err, &gone) {

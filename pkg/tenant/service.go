@@ -142,6 +142,13 @@ type TenantInfo struct {
 	// existed decodes with it empty and inherits.
 	RegistrationMode RegistrationMode `json:"registration_mode,omitempty"`
 
+	// CreateUndone is set only while a create whose record committed is
+	// being undone (its platform init statement could not be claimed): the
+	// record still holds the id, so no other create can take it, while the
+	// rollback reclaims what was written under the tenant before the record
+	// goes. Nothing seeds or serves a tenant whose record carries it.
+	CreateUndone bool `json:"create_undone,omitempty"`
+
 	// Refusal is set, by ListTenants only, on a tenant this node will not
 	// serve: its volume pool or catalog Assignment does not resolve on this
 	// node (e.g. the pool failed to open, or the Assignment is missing or
@@ -1151,7 +1158,7 @@ func (s *TenantService) CreateTenant(ctx context.Context, id, name string, isola
 	// The platform's init statement is claimed only now: every node reads the
 	// custody choice it is trusted by from the record just committed.
 	if err := s.claimPlatformInit(ctx, info); err != nil {
-		s.undoCommittedCreate(ctx, id, err)
+		s.undoCommittedCreate(ctx, info, data, err)
 		return nil, err
 	}
 
@@ -1361,16 +1368,65 @@ func (s *TenantService) rollbackHeld(ctx context.Context, id string, isolationTy
 // This create won the id, so its barrier and the records naming it are
 // destroyed outright; then the record goes, without a tombstone, since the id
 // was never handed out. Each failure is logged: the caller reports cause.
-func (s *TenantService) undoCommittedCreate(ctx context.Context, id string, cause error) {
+//
+// The record was visible from its commit, so a host reconcile may have
+// seeded roles under the tenant meanwhile. The rollback is fenced: the record
+// is first swapped, from the exact bytes this create committed, to one marked
+// CreateUndone. That changes the bytes every seeder write is guarded on, so
+// no seeder write commits after the swap, and the marked record refuses every
+// later seeder call while it keeps holding the id. What was written before
+// the swap is reclaimed (the tenant's identity claims and keyspace, as a
+// teardown reclaims them) before the record is removed and the id released;
+// a reclaim that fails leaves the marked record holding the id, for
+// DeleteTenant to tear down, rather than release the id over residue.
+func (s *TenantService) undoCommittedCreate(ctx context.Context, info *TenantInfo, record []byte, cause error) {
 	ctx = context.WithoutCancel(ctx)
+	id := info.ID
+	if err := s.markCreateUndone(ctx, info, record); err != nil {
+		s.logger.Warn("tenant create undone after its init statement failed; record not fenced before the reclaim",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+	}
 	if err := s.registry.DestroyTenant(ctx, id); err != nil && !errors.Is(err, seal.ErrTenantNotFound) {
 		s.logger.Warn("tenant create undone after its init statement failed; barrier residue not fully destroyed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+	}
+	if _, err := s.releaseIdentities(ctx, id); err != nil {
+		s.logger.Warn("tenant create undone after its init statement failed; identities not released, id kept",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+		return
+	}
+	if err := s.reclaim(ctx, id); err != nil {
+		s.logger.Warn("tenant create undone after its init statement failed; keyspace not reclaimed, id kept",
+			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
+		return
 	}
 	if err := s.store.Delete(ctx, metadataPrefix+id); err != nil {
 		s.logger.Warn("tenant create undone after its init statement failed; record not removed",
 			slog.String("tenant_id", id), slog.Any("cause", cause), slog.Any("error", err))
 	}
+}
+
+// markCreateUndone swaps tenantID's record from record, the bytes its create
+// committed, to the same record marked CreateUndone. See undoCommittedCreate.
+func (s *TenantService) markCreateUndone(ctx context.Context, info *TenantInfo, record []byte) error {
+	swapper, ok := s.store.(tenantRecordSwapper)
+	if !ok {
+		return ErrTenantUpdateNotAtomic
+	}
+	marked := *info
+	marked.CreateUndone = true
+	next, err := json.Marshal(&marked)
+	if err != nil {
+		return &StoreError{Op: "marshal", Err: err}
+	}
+	swapped, err := swapper.CompareAndSwap(ctx, metadataPrefix+info.ID, record, next)
+	if err != nil {
+		return &StoreError{Op: "put", Err: err}
+	}
+	if !swapped {
+		return &StoreError{Op: "put", Err: errors.New("record changed since its create committed")}
+	}
+	return nil
 }
 
 // registerDedicatedBarrier registers an IsolationBarrier tenant's per-tenant
@@ -1456,9 +1512,21 @@ func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*Tenant
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
 	}
-	_, info, err := s.readTenantRecord(ctx, tenantID)
+	info, _, err := s.GetTenantRecord(ctx, tenantID)
+	return info, err
+}
+
+// GetTenantRecord is GetTenant with the stored bytes of the record it
+// decoded and checked: a caller that guards a later write on the record
+// guards on exactly the version whose local resolution it was shown, never
+// on a replacement committed after the lookup.
+func (s *TenantService) GetTenantRecord(ctx context.Context, tenantID string) (*TenantInfo, []byte, error) {
+	if tenantID == "" {
+		return nil, nil, ErrEmptyTenantID
+	}
+	data, info, err := s.readTenantRecord(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// A single Get must show the same refusal ListTenants already does:
@@ -1471,7 +1539,7 @@ func (s *TenantService) GetTenant(ctx context.Context, tenantID string) (*Tenant
 			slog.Any("error", rerr))
 	}
 
-	return info, nil
+	return info, data, nil
 }
 
 // readTenantRecord returns the stored bytes of tenantID's record and their
