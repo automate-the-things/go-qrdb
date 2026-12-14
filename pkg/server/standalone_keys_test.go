@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -294,5 +295,180 @@ func TestStandaloneUnits_RestoreImportsTheKeyringThenRefusesWhileSealed(t *testi
 	}
 	if roots, _ := dstReg.TenantDataRootCandidates(ctx, "selfm"); len(roots) != 0 {
 		t.Fatalf("the refused restore left data roots %v", roots)
+	}
+}
+
+// isolationCatalog is a tenant catalog that also resolves isolation, as the
+// standalone tenant service does.
+type isolationCatalog struct {
+	*memTenantCatalog
+	floor    tenant.ClusterIsolationPolicy
+	policies map[string]tenant.TenantIsolationPolicy
+}
+
+func (c *isolationCatalog) GetTenant(_ context.Context, id string) (*tenant.TenantInfo, error) {
+	p, ok := c.policies[id]
+	if !ok {
+		return nil, tenant.ErrTenantNotFound
+	}
+	return &tenant.TenantInfo{ID: id, IsolationPolicy: p}, nil
+}
+
+func (c *isolationCatalog) ClusterIsolationPolicy(context.Context) (tenant.ClusterIsolationPolicy, error) {
+	return c.floor, nil
+}
+
+// TestStandaloneTenantBackup_StrictTenantKeyIsItsBarrier: a strict tenant's
+// backup unit key is its own tenant barrier (DS-11434). A tenant that is not
+// strict, or that the node does not hold, has none; a strict tenant whose
+// barrier is sealed or absent refuses with the typed error.
+func TestStandaloneTenantBackup_StrictTenantKeyIsItsBarrier(t *testing.T) {
+	ctx := context.Background()
+	units, _, reg := barrierTenantNode(t)
+	for _, id := range []string{"acme", "globex"} {
+		if _, err := reg.RegisterBarrierTenant(ctx, id, true); err != nil {
+			t.Fatalf("RegisterBarrierTenant %s: %v", id, err)
+		}
+		if err := reg.InitializeTenant(ctx, id, seal.Credentials{}); err != nil {
+			t.Fatalf("InitializeTenant %s: %v", id, err)
+		}
+	}
+	cat := &isolationCatalog{
+		memTenantCatalog: newMemTenantCatalog(),
+		policies: map[string]tenant.TenantIsolationPolicy{
+			"acme":   tenant.TenantIsolationPolicyStrict,
+			"globex": tenant.TenantIsolationPolicyInherit,
+			"orphan": tenant.TenantIsolationPolicyStrict,
+		},
+	}
+	units.AttachCatalog(cat)
+	provider := units.Provider("")
+
+	key, err := provider.TenantKey(ctx, "acme")
+	if err != nil || key == nil {
+		t.Fatalf("strict tenant key = %v, %v; want its barrier", key, err)
+	}
+	if !strings.HasPrefix(key.KeyID, "acme/") {
+		t.Fatalf("KeyID = %q, want it to name the tenant", key.KeyID)
+	}
+	dek := bytes.Repeat([]byte{7}, 32)
+	wrapped, err := key.Wrap(dek)
+	if err != nil || bytes.Contains(wrapped, dek) {
+		t.Fatalf("Wrap = %x, %v; want the DEK sealed", wrapped, err)
+	}
+	if got, err := key.Unwrap(wrapped); err != nil || !bytes.Equal(got, dek) {
+		t.Fatalf("Unwrap = %x, %v; want the DEK back", got, err)
+	}
+	// Another tenant's barrier does not open it.
+	cat.floor = tenant.ClusterIsolationPolicyStrict
+	other, err := provider.TenantKey(ctx, "globex")
+	if err != nil || other == nil {
+		t.Fatalf("strict-floor tenant key = %v, %v; want its barrier", other, err)
+	}
+	if _, err := other.Unwrap(wrapped); err == nil {
+		t.Fatal("globex's barrier opened acme's unit DEK")
+	}
+	cat.floor = ""
+
+	for _, id := range []string{"globex", "ghost"} {
+		if k, err := provider.TenantKey(ctx, id); err != nil || k != nil {
+			t.Fatalf("%s key = %v, %v; want none", id, k, err)
+		}
+	}
+	var unavailable *service.BackupTenantKeyUnavailableError
+	if _, err := provider.TenantKey(ctx, "orphan"); !errors.As(err, &unavailable) {
+		t.Fatalf("strict tenant with no barrier = %v, want *BackupTenantKeyUnavailableError", err)
+	}
+	if err := reg.SealTenant("acme"); err != nil {
+		t.Fatalf("SealTenant: %v", err)
+	}
+	if _, err := provider.TenantKey(ctx, "acme"); !errors.As(err, &unavailable) || unavailable.TenantID != "acme" {
+		t.Fatalf("sealed strict tenant = %v, want *BackupTenantKeyUnavailableError", err)
+	}
+}
+
+// failingIsolationCatalog is a tenant catalog that also resolves isolation.
+type failingIsolationCatalog struct {
+	mapRecords
+	info     *tenant.TenantInfo
+	getErr   error
+	floor    tenant.ClusterIsolationPolicy
+	floorErr error
+}
+
+func (c failingIsolationCatalog) GetTenant(context.Context, string) (*tenant.TenantInfo, error) {
+	return c.info, c.getErr
+}
+
+func (c failingIsolationCatalog) ClusterIsolationPolicy(context.Context) (tenant.ClusterIsolationPolicy, error) {
+	return c.floor, c.floorErr
+}
+
+func TestStandaloneUnits_TenantKeyLookupFailures(t *testing.T) {
+	ctx := context.Background()
+	lookupErr := errors.New("catalog unreadable")
+	floorErr := errors.New("cluster policy unreadable")
+	acme := &tenant.TenantInfo{ID: "acme"}
+	for name, tc := range map[string]struct {
+		cat     failingIsolationCatalog
+		wantErr error
+	}{
+		"tenant lookup fails": {cat: failingIsolationCatalog{getErr: lookupErr}, wantErr: lookupErr},
+		"cluster floor fails": {cat: failingIsolationCatalog{info: acme, floorErr: floorErr}, wantErr: floorErr},
+	} {
+		units := NewStandaloneUnits(nil)
+		units.AttachCatalog(tc.cat)
+		key, err := units.TenantKey(ctx, "acme")
+		if !errors.Is(err, tc.wantErr) || key != nil {
+			t.Fatalf("%s: TenantKey = %v, %v; want no key and %v", name, key, err, tc.wantErr)
+		}
+	}
+}
+
+func TestStandaloneUnits_TenantKeyNoneForANonStrictOrMissingTenant(t *testing.T) {
+	ctx := context.Background()
+	for name, cat := range map[string]failingIsolationCatalog{
+		"no record":        {},
+		"no strict policy": {info: &tenant.TenantInfo{ID: "acme"}},
+	} {
+		units := NewStandaloneUnits(nil)
+		units.AttachCatalog(cat)
+		if key, err := units.TenantKey(ctx, "acme"); err != nil || key != nil {
+			t.Fatalf("%s: TenantKey = %v, %v; want no key and no error", name, key, err)
+		}
+	}
+}
+
+func TestStandaloneUnits_StrictTenantKeyNeedsTheBarrierRegistry(t *testing.T) {
+	units := NewStandaloneUnits(nil)
+	units.AttachCatalog(failingIsolationCatalog{info: &tenant.TenantInfo{ID: "acme"}, floor: tenant.ClusterIsolationPolicyStrict})
+	key, err := units.TenantKey(context.Background(), "acme")
+	var unavailable *service.BackupTenantKeyUnavailableError
+	if !errors.As(err, &unavailable) || unavailable.TenantID != "acme" || key != nil {
+		t.Fatalf("strict TenantKey without barriers = %v, %v; want *BackupTenantKeyUnavailableError for acme", key, err)
+	}
+}
+
+func TestStandaloneUnits_StrictTenantKeyRefusesTheNoneStrategy(t *testing.T) {
+	ctx := context.Background()
+	reg := newVolumePooledRegistry(t)
+	if _, err := reg.RegisterTenantPooledWithStrategy(ctx, "acme", seal.NewNoneStrategy()); err != nil {
+		t.Fatalf("RegisterTenantPooledWithStrategy: %v", err)
+	}
+	if err := reg.InitializeTenantWithStrategy(ctx, "acme", seal.NewNoneStrategy(), seal.Credentials{}); err != nil {
+		t.Fatalf("InitializeTenantWithStrategy: %v", err)
+	}
+	units := NewStandaloneUnits(nil)
+	units.AttachTenants(reg, nil)
+	units.AttachCatalog(failingIsolationCatalog{info: &tenant.TenantInfo{ID: "acme"}, floor: tenant.ClusterIsolationPolicyStrict})
+	key, err := units.TenantKey(ctx, "acme")
+	var unavailable *service.BackupTenantKeyUnavailableError
+	if !errors.As(err, &unavailable) || key != nil {
+		t.Fatalf("strict TenantKey over a none-strategy barrier = %v, %v; want *BackupTenantKeyUnavailableError", key, err)
+	}
+	// A tenant that is not strict keeps the operator's key.
+	units.AttachCatalog(failingIsolationCatalog{info: &tenant.TenantInfo{ID: "acme"}})
+	if key, err := units.TenantKey(ctx, "acme"); err != nil || key != nil {
+		t.Fatalf("non-strict TenantKey over a none-strategy barrier = %v, %v; want the operator's key", key, err)
 	}
 }
