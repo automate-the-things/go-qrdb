@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
 	"github.com/jeremyhahn/go-qrdb/pkg/user"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
 // memTenantSource is an in-memory TenantDatabaseSource.
@@ -2357,12 +2358,16 @@ func TestTenantTransferStore_DefaultDatabaseRefusedOnRaft(t *testing.T) {
 	}
 }
 
-// engineContentViews adds index and time-series engines to the fake
-// views, holding the named indexes and metrics for every database.
+// engineContentViews adds index, time-series, vector and verifiable-log
+// engines to the fake views, holding the named indexes and metrics, the
+// vector namespaces and the logs for every database. A nil metrics,
+// namespaces or logs is an engine the node does not serve.
 type engineContentViews struct {
 	*fakeDatabaseViews
-	indexes []string
-	metrics []string
+	indexes    []string
+	metrics    []string
+	namespaces []string
+	logs       []vlog.LogID
 }
 
 func (v engineContentViews) IndexService(string, string) (IndexServicer, error) {
@@ -2377,7 +2382,39 @@ func (v engineContentViews) TimeSeriesService(string, string) (TimeSeriesService
 }
 
 func (v engineContentViews) VectorService(string, string) (VectorServicer, error) {
-	return nil, &CapabilityUnsupportedError{Message: "vector: not implemented on this server"}
+	if v.namespaces == nil {
+		return nil, &CapabilityUnsupportedError{Message: "vector: not implemented on this server"}
+	}
+	return listedNamespaces{names: v.namespaces}, nil
+}
+
+func (v engineContentViews) LogService(string, string) (LogService, error) {
+	if v.logs == nil {
+		return nil, &CapabilityUnsupportedError{Message: "verifiable logs: not implemented on this server"}
+	}
+	return listedLogs{ids: v.logs}, nil
+}
+
+type listedNamespaces struct {
+	VectorServicer
+	names []string
+}
+
+func (l listedNamespaces) ListNamespaces(context.Context, *ListNamespacesRequest) (*ListNamespacesResponse, error) {
+	resp := &ListNamespacesResponse{TotalCount: len(l.names)}
+	for _, name := range l.names {
+		resp.Namespaces = append(resp.Namespaces, &NamespaceInfo{Namespace: name})
+	}
+	return resp, nil
+}
+
+type listedLogs struct {
+	LogService
+	ids []vlog.LogID
+}
+
+func (l listedLogs) ListLogs(context.Context, *ListLogsRequest) (*ListLogsResponse, error) {
+	return &ListLogsResponse{Logs: l.ids}, nil
 }
 
 type listedIndexes struct {
@@ -2430,6 +2467,101 @@ func TestTenantTransferStore_RefusesEngineContent(t *testing.T) {
 				t.Fatal("a refused export returned a bundle")
 			}
 		})
+	}
+}
+
+
+// TestTenantTransferStore_RefusesVectors proves a database holding one
+// vector namespace, which lives outside the namespace a snapshot reads, is
+// refused with a typed error before any bundle is made, and that a vector
+// engine holding no namespace lets the export through.
+func TestTenantTransferStore_RefusesVectors(t *testing.T) {
+	views := newFakeDatabaseViews()
+	putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
+	res, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, namespaces: []string{"embeddings"}}, "orders")
+	var refused *TenantDatabaseEngineContentError
+	if !errors.As(err, &refused) || refused.Content != "vectors" || refused.Database != "orders" {
+		t.Fatalf("ExportTenantBundle = %v, want *TenantDatabaseEngineContentError for vectors", err)
+	}
+	if res != nil {
+		t.Fatal("a refused export returned a bundle")
+	}
+	if _, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, namespaces: []string{}}, "orders"); err != nil {
+		t.Fatalf("ExportTenantBundle with an empty vector engine: %v", err)
+	}
+}
+
+// TestTenantTransferStore_RefusesVerifiableLogs proves a database holding
+// a verifiable log, which lives outside the namespace a snapshot reads, is
+// refused with a typed error, a client log named like the audit log
+// included, and that a log engine holding none lets the export through.
+func TestTenantTransferStore_RefusesVerifiableLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		logs []vlog.LogID
+	}{
+		{name: "client log", logs: []vlog.LogID{{TenantID: "acme", Database: "orders", Log: "receipts"}}},
+		{name: "client log named audit", logs: []vlog.LogID{{TenantID: "acme", Database: "orders", Log: vlog.AuditLog}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			views := newFakeDatabaseViews()
+			putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
+			res, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, logs: tc.logs}, "orders")
+			var refused *TenantDatabaseEngineContentError
+			if !errors.As(err, &refused) || refused.Content != "verifiable logs" || refused.Database != "orders" {
+				t.Fatalf("ExportTenantBundle = %v, want *TenantDatabaseEngineContentError for verifiable logs", err)
+			}
+			if res != nil {
+				t.Fatal("a refused export returned a bundle")
+			}
+		})
+	}
+	views := newFakeDatabaseViews()
+	putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
+	if _, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, logs: []vlog.LogID{}}, "orders"); err != nil {
+		t.Fatalf("ExportTenantBundle with an empty log engine: %v", err)
+	}
+}
+
+// TestTenantTransferStore_AuditLogIsNotLogContent proves the tenant's
+// audit log, which the node writes of the tenant, does not count as
+// verifiable-log content: an export of a tenant holding only it succeeds.
+func TestTenantTransferStore_AuditLogIsNotLogContent(t *testing.T) {
+	views := newFakeDatabaseViews()
+	putThroughView(t, views, "acme", "orders", map[string]string{"o/1": "widget"})
+	audit := []vlog.LogID{vlog.AuditLogID("acme")}
+	res, err := exportAcmeViews(t, engineContentViews{fakeDatabaseViews: views, logs: audit}, "orders")
+	if err != nil {
+		t.Fatalf("ExportTenantBundle of a tenant holding only its audit log: %v", err)
+	}
+	if res == nil {
+		t.Fatal("ExportTenantBundle returned no bundle")
+	}
+}
+
+// TestTenantTransferStore_DefaultDatabaseEngineContentListed proves the
+// implicit default database is listed when it holds one time-series point
+// and no key, so the tenant's export is refused rather than reported as a
+// success that drops the database whole.
+func TestTenantTransferStore_DefaultDatabaseEngineContentListed(t *testing.T) {
+	ctx := context.Background()
+	views := engineContentViews{fakeDatabaseViews: newFakeDatabaseViews(), metrics: []string{"cpu"}}
+	store := NewTenantTransferStore(newTransferManager(t), newFakeTransferTenants(&tenant.TenantInfo{ID: "acme", Name: "Acme", IsolationType: tenant.IsolationPrefix}))
+	store.SetDatabaseViews(views)
+	names, err := store.ListTenantDatabases(ctx, "acme")
+	if err != nil {
+		t.Fatalf("ListTenantDatabases: %v", err)
+	}
+	if !slices.Equal(names, []string{tenant.DefaultDatabase}) {
+		t.Fatalf("ListTenantDatabases = %v, want [%s]", names, tenant.DefaultDatabase)
+	}
+	res, err := exportAcmeViews(t, views)
+	var refused *TenantDatabaseEngineContentError
+	if !errors.As(err, &refused) || refused.Content != "time-series points" || refused.Database != tenant.DefaultDatabase {
+		t.Fatalf("ExportTenantBundle = %v, want *TenantDatabaseEngineContentError for the default database's time-series points", err)
+	}
+	if res != nil {
+		t.Fatal("a refused export returned a bundle")
 	}
 }
 
