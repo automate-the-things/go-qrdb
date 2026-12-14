@@ -106,13 +106,19 @@ func TestDescribe_UntrackedValueIsVersionOne(t *testing.T) {
 	assert.Empty(t, info.Metadata)
 }
 
-func TestRetrieve_UndecodableRecordServesTheValue(t *testing.T) {
+// TestRetrieve_UndecodableRecordFailsClosed verifies a present record that
+// does not decode refuses the plain read: soft deletion keeps the value in
+// storage, so serving it would release a deleted credential.
+func TestRetrieve_UndecodableRecordFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	svc, f := newFaultLifecycleService(t)
 	require.NoError(t, svc.StoreCredential(ctx, "db", []byte("v1")))
+	require.NoError(t, svc.SoftDeleteCredential(ctx, "db"))
 	require.NoError(t, f.Store.Put(ctx, metaKey("db"), []byte("{not json")))
 
-	assert.Equal(t, "v1", retrieveString(t, svc, "db"))
-	// Every operation that writes the record refuses it instead.
+	buf, err := svc.RetrieveCredentialBuffer(ctx, "db")
+	opErr(t, err, "decode meta")
+	assert.Nil(t, buf, "the caller receives no value")
+	// Every operation that writes the record refuses it too.
 	opErr(t, svc.SoftDeleteCredential(ctx, "db"), "decode meta")
 }
