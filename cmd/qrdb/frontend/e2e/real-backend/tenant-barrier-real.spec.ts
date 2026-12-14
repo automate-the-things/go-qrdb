@@ -19,7 +19,9 @@
  * Secrets are []byte on the server so they can be zeroized: base64 in JSON.
  *
  * The daemon is spawned with seal enabled + a volume pool; the system barrier
- * is initialized via REST before tenants are created.
+ * is initialized through the ceremony (qrdbd refuses /v1/barrier/initialize)
+ * and the pool registered in the catalog before tenants are created. Tenant
+ * creation names the tenant admin (admin_username + admin_csr_pem).
  */
 
 import { test, expect } from "@playwright/test";
@@ -28,7 +30,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { b64, findFreePort, waitForSealedWindow, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { b64, findFreePort, waitForSealedWindow } from "./fixtures/daemon-helpers.ts";
+import { ceremonyInitialize, registerVolumePool, tenantCreateBody } from "./fixtures/ceremony.ts";
 import { enrolHolders, mustClaim, newHolder, quorum, submitShare } from "./fixtures/officer-bootstrap.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -75,10 +78,11 @@ async function https(method: string, url: string, body?: unknown): Promise<{ sta
   });
 }
 
-test.beforeAll(async () => {
+test.beforeAll(async ({ playwright }) => {
   const [adminPort, raftPort, grpcPort] = await Promise.all([findFreePort(), findFreePort(), findFreePort()]);
   const dataDir = mkdtempSync(join(tmpdir(), "qrdb-tnt-real-"));
-  const poolDir = join(dataDir, "pool", "p1");
+  // The pool path must lie outside the data directory.
+  const poolDir = `${dataDir}-pool`;
   mkdirSync(poolDir, { recursive: true });
   const configPath = join(dataDir, "config.yaml");
   writeFileSync(
@@ -93,8 +97,7 @@ test.beforeAll(async () => {
       "storage:",
       "  volume_pools:",
       "    - name: default",
-      `      paths: ["${poolDir}"]`,
-      "      strategy: round_robin",
+      `      path: "${poolDir}"`,
       "",
     ].join("\n"),
     { mode: 0o600 },
@@ -117,10 +120,15 @@ test.beforeAll(async () => {
 
   await new Promise((r) => setTimeout(r, 300));
   await waitForSealedWindow(adminUrl);
-  // Initialize the system barrier, then wait for full bootstrap.
-  const init = await https("POST", `${adminUrl}/v1/barrier/initialize`, { secret: b64("system-secret") });
-  expect(init.status).toBe(204);
-  await waitForHealthExported(adminUrl, 30_000);
+  // Initialize the system barrier through the ceremony (it waits for full
+  // bootstrap), then register the default pool in the catalog.
+  const req = await playwright.request.newContext({ ignoreHTTPSErrors: true });
+  try {
+    await ceremonyInitialize(req, adminUrl, { secret: "system-secret" });
+    await registerVolumePool(req, adminUrl);
+  } finally {
+    await req.dispose();
+  }
 });
 
 test.afterAll(async () => {
@@ -131,6 +139,7 @@ test.afterAll(async () => {
   if (daemon?.dataDir) {
     try {
       rmSync(daemon.dataDir, { recursive: true, force: true });
+      rmSync(`${daemon.dataDir}-pool`, { recursive: true, force: true });
     } catch {
       // best effort
     }
@@ -139,11 +148,7 @@ test.afterAll(async () => {
 
 test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
   test("init with passphrase succeeds and reports initialized", async () => {
-    const create = await https("POST", `${daemon.adminUrl}/v1/tenants`, {
-      id: "acme",
-      name: "Acme",
-      isolation_type: "prefix",
-    });
+    const create = await https("POST", `${daemon.adminUrl}/v1/tenants`, tenantCreateBody("acme", "Acme", "prefix"));
     expect(create.status).toBe(201);
 
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/acme/barrier/init/complete`, {
@@ -160,14 +165,14 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
   });
 
   test("init without a passphrase is rejected (400 empty passphrase)", async () => {
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "beta", name: "Beta", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, tenantCreateBody("beta", "Beta", "prefix"));
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/beta/barrier/init/complete`, { threshold: 3, shares: 5 });
     expect(init.status).toBe(400);
     expect(String(init.json?.error ?? "").toLowerCase()).toContain("passphrase");
   });
 
   test("per-tenant Shamir init without enrolled holders is refused, share-free", async () => {
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "gamma", name: "Gamma", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, tenantCreateBody("gamma", "Gamma", "prefix"));
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/gamma/barrier/init/complete`, {
       threshold: 2,
       shares: 3,
@@ -181,7 +186,7 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
   test("per-tenant Shamir with enrolled holders: share-free init, CLI claims, quorum rekey and revocation", async () => {
     const tenantId = "delta";
     const scope = { tenantId };
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: tenantId, name: "Delta", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, tenantCreateBody(tenantId, "Delta", "prefix"));
 
     const holders = ["t-a", "t-b", "t-c"].map((n, i) => newHolder(n, i === 0 ? "so" : "custodian"));
     const { request: apiRequest } = await import("@playwright/test");

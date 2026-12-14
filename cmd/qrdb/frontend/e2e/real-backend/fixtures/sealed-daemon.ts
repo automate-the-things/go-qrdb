@@ -91,11 +91,17 @@ export interface SealedDaemonOptions {
  * enabled. CLI flags for ports, data-dir, etc. override YAML when both are
  * present, so only the seal stanza needs to live in the file.
  *
- * A single-path volume pool rooted under the data directory is always
- * configured: per-tenant dedicated barriers allocate tenant stores from the
- * pool (RegisterBarrierTenant), and without one POST
- * /v1/tenants/{id}/barrier/init/complete fails with ErrPoolNotConfigured (HTTP 500).
+ * A volume pool named "default" is always mapped to poolDirFor(dataDir): per-tenant
+ * barriers allocate tenant stores from the pool (RegisterBarrierTenant). The
+ * path may not lie inside the data directory (config validation), so it is a
+ * sibling of it. A spec that needs the pool also creates its catalog record
+ * (registerVolumePool in ceremony.ts): a pool only in the YAML is not served.
  */
+/** The default volume pool's directory: a sibling of the data directory. */
+export function poolDirFor(dataDir: string): string {
+  return `${dataDir}-pool`;
+}
+
 function writeSealConfig(
   configPath: string,
   dataDir: string,
@@ -105,7 +111,7 @@ function writeSealConfig(
   const threshold = opts.shamirThreshold ?? 2;
   const total = opts.shamirTotal ?? 3;
 
-  const poolDir = join(dataDir, "pool", "p1");
+  const poolDir = poolDirFor(dataDir);
   mkdirSync(poolDir, { recursive: true });
 
   // The codec section is required when using --config so that the codec
@@ -127,8 +133,7 @@ function writeSealConfig(
     "storage:",
     "  volume_pools:",
     "    - name: default",
-    `      paths: ["${poolDir}"]`,
-    "      strategy: round_robin",
+    `      path: "${poolDir}"`,
   );
 
   writeFileSync(configPath, lines.join("\n") + "\n", { mode: 0o600 });
@@ -255,10 +260,6 @@ export interface SealedDaemonInfo {
   grpcPort: number;
   /** Temporary data directory (cleaned up after all tests) */
   dataDir: string;
-  /** Path to admin-cert.pem (populated only when auth-enabled=true) */
-  adminCertPath: string;
-  /** Path to admin-key.pem (populated only when auth-enabled=true) */
-  adminKeyPath: string;
   /**
    * Restart the daemon with the same data directory and YAML config.
    * Blocks until the health endpoint is ready again. Returns the new
@@ -301,8 +302,6 @@ function makeSealedInfo(
     get dataDir() {
       return current.dataDir;
     },
-    adminCertPath: join(spawned.dataDir, "admin-cert.pem"),
-    adminKeyPath: join(spawned.dataDir, "admin-key.pem"),
     restart: async () => {
       await killDaemon(current.proc);
       const next = await spawnSealedDaemon(
@@ -325,8 +324,9 @@ function makeSealedInfo(
 export const test = base.extend<SealedDaemonFixtures>({
   /**
    * sealedDaemon: passphrase barrier, fresh per-test data dir.
-   * The barrier is enabled but not yet initialized — tests call
-   * POST /v1/barrier/initialize themselves so they control the secret.
+   * The barrier is enabled but not yet initialized — tests run the
+   * first-boot ceremony themselves (ceremonyInitialize in ceremony.ts) so
+   * they control the secret.
    */
   sealedDaemon: async ({}, use) => {
     const dataDir = mkdtempSync(join(tmpdir(), "qrdb-seal-e2e-"));
@@ -349,6 +349,7 @@ export const test = base.extend<SealedDaemonFixtures>({
     await killDaemon(spawned.proc);
     try {
       rmSync(dataDir, { recursive: true, force: true });
+      rmSync(poolDirFor(dataDir), { recursive: true, force: true });
     } catch {
       // best effort
     }
@@ -384,6 +385,7 @@ export const test = base.extend<SealedDaemonFixtures>({
     await killDaemon(spawned.proc);
     try {
       rmSync(dataDir, { recursive: true, force: true });
+      rmSync(poolDirFor(dataDir), { recursive: true, force: true });
     } catch {
       // best effort
     }
@@ -421,6 +423,7 @@ export const test = base.extend<SealedDaemonFixtures>({
     await killDaemon(spawned.proc);
     try {
       rmSync(dataDir, { recursive: true, force: true });
+      rmSync(poolDirFor(dataDir), { recursive: true, force: true });
     } catch {
       // best effort
     }
