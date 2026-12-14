@@ -82,10 +82,29 @@ func (s *Server) handleCredentialLifecycleOp(w http.ResponseWriter, r *http.Requ
 	return true
 }
 
+// errTrailingJSON reports a request body with input after its one JSON
+// value.
+var errTrailingJSON = errors.New("request body holds more than one JSON value")
+
 // decodeOptionalJSON decodes the request body into dst; an empty body leaves
-// dst zero. It writes a 400 and reports false on a malformed body.
+// dst zero. A field dst does not name, or any input after the one JSON
+// value, is refused: a misspelled selector must not decode to an empty one,
+// which a destructive verb reads as "every version". It writes a 400 and
+// reports false on a malformed body.
 func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(dst)
+	if errors.Is(err, io.EOF) {
+		return true
+	}
+	if err == nil {
+		var extra json.RawMessage
+		if terr := dec.Decode(&extra); !errors.Is(terr, io.EOF) {
+			err = errTrailingJSON
+		}
+	}
+	if err != nil {
 		writeErrorJSON(w, http.StatusBadRequest, &ReadBodyError{Err: err})
 		return false
 	}
