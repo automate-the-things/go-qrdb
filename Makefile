@@ -392,6 +392,38 @@ check-release-artifacts:
 		CRA_FIPS_MODULE='$(RELEASE_FIPS_MODULE)' CRA_TAGS='$(RELEASE_TAGS)' GO='$(GO)' \
 		./scripts/check-release-artifacts.sh
 
+# The GitHub release's assets (handbook gui-projects.md §4): release-artifacts'
+# binaries and SHA256SUMS, a go-qrdb-server-<version>-<goos>-<goarch>.tar.gz per
+# platform, the TypeScript SDK's go-qrdb-sdk-<version>.tgz, and a .sha256 beside
+# each. release.yml runs `make release-assets BUILD_VERSION=<the tag's version>`.
+RELEASE_ASSETS_SH := ./scripts/release-assets.sh
+# The tagged commit's time: the mtime of every server tarball entry.
+RELEASE_EPOCH = $(shell git log -1 --format=%ct HEAD)
+
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check
+release-assets:
+	@$(MAKE) --no-print-directory release-artifacts
+	@$(MAKE) --no-print-directory release-server-tarballs
+	@$(MAKE) --no-print-directory release-sdk-pack
+	@$(MAKE) --no-print-directory release-sums
+	@$(MAKE) --no-print-directory release-assets-check
+
+# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and LICENSE.
+release-server-tarballs:
+	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(RELEASE_PLATFORMS)
+
+# release-sdk-pack npm-packs sdk/typescript, built, at BUILD_VERSION; package.json is restored after.
+release-sdk-pack:
+	$(RELEASE_ASSETS_SH) sdk $(RELEASE_DIR) $(BUILD_VERSION) sdk/typescript
+
+# release-sums writes a sha256sum-format .sha256 beside each binary and tarball.
+release-sums:
+	$(RELEASE_ASSETS_SH) sums $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_PLATFORMS)
+
+# release-assets-check: RELEASE_DIR holds exactly the release's asset names and every .sha256 verifies.
+release-assets-check:
+	$(RELEASE_ASSETS_SH) check $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_PLATFORMS)
+
 # release-smoke runs every artifact of the host PLATFORM and checks its version, the -fips variant under GODEBUG=fips140=only.
 .PHONY: release-smoke
 release-smoke:
@@ -2479,6 +2511,7 @@ docker-build-release:
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(DEVCACHE_APT_SECRET) \
+	  --build-arg BUILD_VERSION=$(BUILD_VERSION) \
 	  -t qrdbd:$(BUILD_VERSION) .
 
 .PHONY: docker-run-release
