@@ -2861,15 +2861,13 @@ func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipS
 	}
 }
 
-// forward folds each event of ch into the view as it arrives and wakes the
-// run loop, until ch closes (true: re-subscribe) or ctx ends (false). It
-// does not rely on the store closing ch when ctx ends.
-//
-// The event is applied here, not in the run loop: an activation round there
-// waits on linearizable reads and proposals that can take many seconds, and a
-// node's withdrawal must reach the view -- and the log -- at once rather than
-// after that round. The wake never blocks; one pending wake covers every
-// event folded in before the loop takes it.
+// forward folds each event of ch into the view as it arrives, until ch
+// closes (true: re-subscribe) or ctx ends (false), and tells run the view
+// changed. It does not wait for run: an activation pass can hold run for
+// many seconds -- its reads wait on a leader, across a leader change among
+// them -- and a node's withdrawal queued behind it would keep counting in
+// the view all that time (go-qrdb#2365). It does not rely on the store
+// closing ch when ctx ends.
 //
 // Followers of several stores and the run loop's refresh (reseed) thus
 // fold into the view concurrently. Both take g.mu, so they serialize; and
@@ -2888,7 +2886,7 @@ func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.Member
 			g.apply(source, ev)
 			select {
 			case changed <- struct{}{}:
-			default:
+			default: // run has a pass pending already
 			}
 		}
 	}
@@ -2899,6 +2897,8 @@ func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.Member
 // adopts the activations this replica has applied (adoptApplied): the
 // linearizable reads after it wait on a leader, and can take many seconds on
 // a slow disk or across a leader change, while the local read does not.
+// follow folds the advertisement events into the view; run passes over the
+// activations once per change it reports.
 func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.MembershipStore, changed <-chan struct{}) {
 	defer g.wg.Done()
 	ticker := time.NewTicker(g.refresh)
@@ -2957,7 +2957,11 @@ func (g *Gate) apply(source int, ev cluster.MemberEvent) {
 	g.replaceLocked(next)
 }
 
-// reseed replaces one store's part of the view with its current records.
+// reseed replaces one store's part of the view with its current records. A
+// list an event of this store overtook -- one apply folded in while the list
+// was read --
+// may predate that event, so it is dropped rather than undo the event; the
+// next refresh lists again.
 func (g *Gate) reseed(ctx context.Context, source int, store cluster.MembershipStore) error {
 	g.mu.Lock()
 	gen := g.viewGen[source]

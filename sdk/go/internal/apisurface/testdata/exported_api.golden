@@ -6347,6 +6347,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.NewStandaloneNode	func(ctx context.Con
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ABACPolicyReloader	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth/abac.PolicyReloader
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AdminService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.AdminServicer
+github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.ApplyFirstBootSeed	method (*T)(ctx context.Context, raw []byte, opts github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions) (*github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Result, error)
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AuthFactorService	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/service.AuthFactorServicer
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.AuthMiddleware	method (*T)() *github.com/jeremyhahn/go-qrdb/pkg/auth/middleware.AuthMiddleware
 github.com/jeremyhahn/go-qrdb/sdk/go/node.Node.Authorizer	method (*T)() github.com/jeremyhahn/go-qrdb/pkg/auth.Authorizer
@@ -6386,6 +6387,14 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Cert	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Certificate	field *crypto/tls.Certificate
 github.com/jeremyhahn/go-qrdb/sdk/go/node.RaftMTLSConfig.Key	field []byte
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ReplicaStorageFactory	type func(shardID uint64, replicaID uint64, dir string, dataPlaneFS github.com/jeremyhahn/go-qrdb/pkg/filesys.FS) (github.com/jeremyhahn/go-qrdb/pkg/storage.Storage, error)
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError.Error	method (*T)() string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError.Reason	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Holder	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Policy	field github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.TakeOverFrom	field string
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Verifier	field github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Verifier
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServeSealedWindow	func(ctx context.Context, n *github.com/jeremyhahn/go-qrdb/sdk/go/node.Node, extraOpts ...github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServerCreateError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServerCreateError.Err	field error
