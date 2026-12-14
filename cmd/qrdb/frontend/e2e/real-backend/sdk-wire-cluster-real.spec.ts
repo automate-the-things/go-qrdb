@@ -48,11 +48,22 @@ type DatabaseApi = RestClient["database"];
  * ID from the cluster-wide high-water mark), and the refusal comes before any
  * side effect. Only that refusal is retried, as createRaftDatabase in
  * e2e/dom/rebalance-roundtrip.spec.ts does; any other error fails the test.
+ *
+ * The activation wait may take the whole ACTIVATION_WAIT_MS, longer than the
+ * default per-test timeout, so the calling test's timeout is first extended
+ * by that much: the poll's own message, not a test timeout, reports a
+ * cluster that never activates, and the create and read-back keep the
+ * test's usual budget.
  */
+const ACTIVATION_WAIT_MS = 60_000;
+
 async function createRaft(
   db: DatabaseApi,
   opts: Parameters<DatabaseApi["create"]>[0],
 ): Promise<Awaited<ReturnType<DatabaseApi["create"]>>> {
+  const info = test.info();
+  // A timeout of 0 means none; it stays none.
+  if (info.timeout > 0) info.setTimeout(info.timeout + ACTIVATION_WAIT_MS);
   let created: Awaited<ReturnType<DatabaseApi["create"]>> | undefined;
   let refusal = "";
   await expect
@@ -70,7 +81,7 @@ async function createRaft(
           throw err;
         }
       },
-      { message: `create ${opts.name}: still refused as not active yet: ${refusal}`, timeout: 60_000 },
+      { message: `create ${opts.name}: still refused as not active yet: ${refusal}`, timeout: ACTIVATION_WAIT_MS },
     )
     .toBe("created");
   return created!;
