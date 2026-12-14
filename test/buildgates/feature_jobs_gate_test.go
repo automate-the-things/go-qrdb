@@ -132,6 +132,20 @@ const (
 	lanMaskStepName = "Mask the LAN addresses"
 	lanMaskRun      = "scripts/ci-mask-lan.sh"
 
+	// downloadRecordStepName and downloadRecordRun are ci-template v1.86.3's
+	// download record: it follows the image download and its one retry and
+	// writes to the job summary which try the image came from, no make
+	// target. Only that exact run is passed over, so the name cannot carry a
+	// narrowed run past this gate.
+	downloadRecordStepName = "Record the download path (v1.86.3)"
+	downloadRecordRun      = `# The repository's own retry fails the job when it fails, so this
+# step runs after a failed first try only when the retry succeeded.
+case "$FIRST" in
+  success) took='the artifact, on the first try' ;;
+  *) took='the artifact, on the retry' ;;
+esac
+echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"`
+
 	// featureLoad is each job's first step after the artifact download: it
 	// loads the integration-image job's image, checks it against
 	// integration-image's image ID, and hands that verified ID, never the shared
@@ -177,6 +191,7 @@ type featureWorkflow struct {
 // job.
 type featureJobSpec struct {
 	If             string            `yaml:"if"`
+	RunsOn         yaml.Node         `yaml:"runs-on"`
 	Needs          []string          `yaml:"needs"`
 	TimeoutMinutes *string           `yaml:"timeout-minutes"`
 	Env            map[string]string `yaml:"env"`
@@ -192,6 +207,33 @@ type featureJobSpec struct {
 		With map[string]string `yaml:"with"`
 		Env  map[string]string `yaml:"env"`
 	} `yaml:"steps"`
+}
+
+// #2228 (Tenant 23:12Z): the Integration jobs run on a GitHub-hosted runner
+// on every event. On a merge_group run preflight's runner_docker could send
+// every shard to the shared self-hosted queue units, where they starved the
+// other repositories' queues; a hosted runner takes the image integration-image
+// uploads as the it-image artifact and never reaches the LAN registry.
+const (
+	featureRunsOn          = "ubuntu-latest"
+	featureStandaloneJob   = "integration-standalone"
+	featureRunsOnWantProse = "; want " + featureRunsOn + " (#2228): the Integration jobs run GitHub-hosted on every event, " +
+		"the image handed over by integration-image's it-image artifact"
+)
+
+// featureRunsOnProblems holds one Integration job to the hosted runner.
+func featureRunsOnProblems(name string, runsOn yaml.Node) []string {
+	if runsOn.Kind == yaml.ScalarNode && strings.TrimSpace(runsOn.Value) == featureRunsOn {
+		return nil
+	}
+	got := "no runs-on"
+	switch {
+	case runsOn.Kind == yaml.ScalarNode:
+		got = "runs-on " + strconv.Quote(runsOn.Value)
+	case runsOn.Kind != 0:
+		got = "a runs-on that is not one label"
+	}
+	return []string{name + " has " + got + featureRunsOnWantProse}
 }
 
 // featureLimitInRange reports whether a job's timeout-minutes is a literal
@@ -248,6 +290,11 @@ func featureJobProblems(body []byte, want []string) []string {
 			" job: no pull request forms a Raft cluster before it merges")
 	} else {
 		problems = append(problems, featureClusterProblems(cluster, want, legOf)...)
+	}
+	// #2228: the standalone stack runs hosted too. The fixtures may leave
+	// it out; the real workflow must have it (EveryFeatureInOneJob).
+	if sa, ok := wf.Jobs[featureStandaloneJob]; ok {
+		problems = append(problems, featureRunsOnProblems(featureStandaloneJob, sa.RunsOn)...)
 	}
 	// A matrix this gate cannot read lists no job; the problem says so
 	// once, not once per feature.
@@ -354,6 +401,16 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		problems = append(problems, name+"'s timeout-minutes is "+*tm+
 			"; want 1.."+strconv.Itoa(featureJobLimit)+": the per-job ceiling, derived in featureJobLimit's comment")
 	}
+	problems = append(problems, featureRunsOnProblems(name, job.RunsOn)...)
+	// #2228: a hosted runner cannot reach the LAN CI registry, so the pull
+	// must skip it rather than spend its timeout on every leg.
+	for _, s := range job.Steps {
+		if strings.TrimSpace(s.Run) == lanPullRunFor(imageFamilies["it"]) && !strings.Contains(s.If, lanSelfHosted) {
+			problems = append(problems, name+"'s LAN CI registry pull runs under if: "+strconv.Quote(s.If)+
+				"; want it to carry "+lanSelfHosted+" (#2228): a GitHub-hosted leg cannot reach the LAN registry "+
+				"and would spend the pull's timeout before it loads the artifact")
+		}
+	}
 	var runs, conds []string
 	var downloaded bool
 	for _, s := range job.Steps {
@@ -367,6 +424,11 @@ func featureLegProblems(name string, job featureJobSpec, legPart string) []strin
 		// The LAN mask (ci-template v1.53) leads the leg in its exact shape
 		// alone, so its name cannot carry a narrowed run past this gate.
 		if len(runs) == 0 && s.Name == lanMaskStepName && strings.TrimSpace(s.Run) == lanMaskRun {
+			continue
+		}
+		// The download record (ci-template v1.86.3) sits between the
+		// download and the load in its exact shape alone.
+		if len(runs) == 0 && s.Name == downloadRecordStepName && strings.TrimSpace(s.Run) == downloadRecordRun {
 			continue
 		}
 		// The self-hosted image prune trails the teardown; its shape and
@@ -591,6 +653,13 @@ func TestIntegrationFeatureCoverage_EveryFeatureInOneJob(t *testing.T) {
 	for _, p := range featureJobProblems(body, want) {
 		t.Error(p)
 	}
+	var wf featureWorkflow
+	if err := yaml.Unmarshal(body, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	if _, ok := wf.Jobs[featureStandaloneJob]; !ok {
+		t.Errorf("ci.yml has no %s job: the multi-protocol CLI suites do not run in CI", featureStandaloneJob)
+	}
 }
 
 // makeOutput runs `make -s args...` at root and returns its trimmed stdout.
@@ -771,6 +840,7 @@ jobs:
     name: Integration (${{ matrix.group }})
     if: (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != ''
     needs: [integration-image, preflight]
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
@@ -796,6 +866,18 @@ jobs:
         with:
           name: it-image
           path: ${{ runner.temp }}/it-image
+      - name: Record the download path (v1.86.3)
+        env:
+          WHAT: "Download the integration image"
+          FIRST: ${{ steps.download_it.outcome }}
+        run: |
+          # The repository's own retry fails the job when it fails, so this
+          # step runs after a failed first try only when the retry succeeded.
+          case "$FIRST" in
+            success) took='the artifact, on the first try' ;;
+            *) took='the artifact, on the retry' ;;
+          esac
+          echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
       - name: Load the integration image
         env:
           IMAGE: ${{ needs.integration-image.outputs.it_image }}
@@ -812,6 +894,7 @@ jobs:
     name: Integration (cluster) [${{ matrix.group }}]
     if: needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.integration-image.outputs.it_image != ''
     needs: [integration-image, preflight]
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster-${{ matrix.group }}
@@ -945,6 +1028,7 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "a second run step", old: "IT_PROJECT=\"$IT_PROJECT\" IT_PREBUILT=1\n", new: "IT_PROJECT=\"$IT_PROJECT\" IT_PREBUILT=1\n      - run: make integration-test-auth\n"},
 		{name: "a make run named as the mask", old: "run: echo \"::add-mask::$GIT_CONFIG_VALUE_0\"", new: "run: make integration-test-auth"},
 		{name: "a make run named as the LAN mask", old: "run: scripts/ci-mask-lan.sh", new: "run: make integration-test-auth"},
+		{name: "a make run named as the download record", old: "          echo \"- $WHAT: $took\" >> \"$GITHUB_STEP_SUMMARY\"\n", new: "          make integration-test-auth\n"},
 		{name: "no teardown", old: "      - name: Tear down (${{ matrix.group }})\n        if: always()\n        run: make docker-down-it IT_PROJECT=\"$IT_PROJECT\"\n", new: ""},
 		{name: "teardown not always", old: "        if: always()\n", new: ""},
 		{name: "teardown on success only", old: "if: always()", new: "if: success()"},
@@ -1011,6 +1095,24 @@ func TestIntegrationFeatureCoverage_JobProblemsCanFail(t *testing.T) {
 		{name: "cluster job with no teardown", old: "      - name: Tear down (cluster ${{ matrix.group }})\n        if: always()\n", new: "      - name: Tear down (cluster ${{ matrix.group }})\n"},
 		{name: "cluster job with a fixed list", old: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"$IT_FEATURES\"", new: "      - name: Integration tests (cluster ${{ matrix.group }})\n        run: make integration-test-features IT_FEATURES=\"clustering\""},
 		{name: "cluster job without the image", old: "          name: it-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)", new: "          name: toolchain-image\n          path: ${{ runner.temp }}/it-image\n      - name: Load the integration image (cluster)"},
+		// #2228: every Integration job runs GitHub-hosted, and a LAN pull
+		// skips a hosted runner.
+		{name: "features on the pool selection", old: "    runs-on: ubuntu-latest\n", new: "    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n",
+			text: []string{"integration-features has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\"; want ubuntu-latest (#2228)"}},
+		{name: "features with no runs-on", old: "    runs-on: ubuntu-latest\n", new: "",
+			text: []string{"integration-features has no runs-on; want ubuntu-latest"}},
+		{name: "features on a self-hosted list", old: "    runs-on: ubuntu-latest\n", new: "    runs-on: [self-hosted, linux, x64, bigdisk-docker]\n",
+			text: []string{"integration-features has a runs-on that is not one label"}},
+		{name: "cluster on the pool selection",
+			old:  "    runs-on: ubuntu-latest\n    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster",
+			new:  "    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n    timeout-minutes: 120\n    env:\n      IT_PROJECT: qrdb-ci-${{ github.run_id }}-${{ github.run_attempt }}-cluster",
+			text: []string{"integration-cluster has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\""}},
+		{name: "standalone on the pool selection", old: "  integration-cluster:\n", new: "  integration-standalone:\n    runs-on: ${{ fromJSON(needs.preflight.outputs.runner_docker) }}\n  integration-cluster:\n",
+			text: []string{"integration-standalone has runs-on \"${{ fromJSON(needs.preflight.outputs.runner_docker) }}\""}},
+		{name: "a LAN pull on a hosted leg", old: "      - name: Download the integration image\n",
+			new: "      - name: Pull the integration image from the LAN CI registry\n        id: pull_it\n        if: ${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\n        run: |\n          " +
+				strings.ReplaceAll(lanPullRunFor(imageFamilies["it"]), "\n", "\n          ") + "\n      - name: Download the integration image\n",
+			text: []string{"integration-features's LAN CI registry pull runs under if: \"${{ needs.integration-image.outputs.registry_it_tag != '' && env.CI_REGISTRY != '' }}\"; want it to carry runner.environment != 'github-hosted' (#2228)"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
