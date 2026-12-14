@@ -317,7 +317,7 @@ unit suite, without `-race` (ci-template v1.80: the coverage legs already run
 every package under race); it is sharded, never narrowed (Tenant 12:55Z
 review of #1902). It is a full-tier job.
 
-`fips` is a matrix of eight parallel shards, each under a 120-minute limit.
+`fips` is a matrix of five parallel shards, each under a 120-minute limit.
 Each shard runs `make test-fips-leg FIPS_LEG=<shard>`; the Makefile's
 `FIPS_LEGS` (`make -s print-fips-legs`; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests) is the one list of them, and
 `make -s print-fips-leg-packages` deals every package of `make test` and
