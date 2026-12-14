@@ -407,7 +407,10 @@ func TestApplyFIPSIsolationFloor(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := ApplyFIPSIsolationFloor(context.Background(), tc.fips, tc.svc)
+			// A short feature wait: an inactive gate is refused at its bound,
+			// not after the 30 s a node start allows.
+			err := applyFIPSIsolationFloor(context.Background(), tc.fips, tc.svc,
+				floorRetryPolicy{wait: 50 * time.Millisecond, retry: 5 * time.Millisecond})
 			if tc.wantErr != (err != nil) {
 				t.Fatalf("ApplyFIPSIsolationFloor = %v, want error %v", err, tc.wantErr)
 			}
