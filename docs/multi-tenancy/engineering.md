@@ -525,7 +525,12 @@ type TenantFieldError struct{ Field, Reason string } // errclass.InvalidArgument
 `TenantService.DeleteTenant` and `kvTenantService.DeleteTenant` run the same
 steps in the same order, because keyspace isolation is not a property of
 encryption: a node with the seal subsystem off still has prefix tenants, and
-they are exactly the tenants whose data stayed readable after a delete.
+they are exactly the tenants whose data stayed readable after a delete. Such a
+node reads, updates and deletes them, but creates none over REST or gRPC: a
+create binds its first admin or creates nothing (row tenant-first-admin), and
+binding one needs the tenant onboarding a node without a cluster CA lacks, so
+the transport answers 501. Its tenants come from a node that had onboarding,
+or from a `pkg/tenant` caller that passes a first admin.
 
 ```
 refuse a RESERVED id
