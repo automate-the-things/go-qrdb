@@ -11,8 +11,9 @@
  *     never a share or a share index.
  *   - The holder list shows every enrolled holder; after initialization each
  *     has an envelope pending.
- *   - Initialization (`qrdb init`, go-qrdb#548) is share-free: share_count
- *     and each holder's certificate, never a share.
+ *   - Initialization (go-qrdb#548) is share-free on the wire: the raw
+ *     /v1/ceremony/initialize answer names share_count and, per holder, only
+ *     username, role and certificate -- never a share.
  *   - Each holder claims its envelope exactly once (CLI); a second claim fails.
  *   - A claim without a client certificate is 401; with another holder's
  *     certificate it is 403.
@@ -32,6 +33,7 @@ import {
   quorum,
   waitForSealed,
   DEFAULT_SO_PIN,
+  DEFAULT_USER_PIN,
   type Holder,
 } from "./fixtures/officer-bootstrap.ts";
 
@@ -86,20 +88,39 @@ test.describe("Share-holder bootstrap", () => {
   });
 
   test("initialization is share-free: share_count and each holder's certificate, never a share", async ({
+    request,
     shamirDaemon,
   }) => {
-    // The init answer reports the share count and, per holder, only who it
-    // is and its certificate (transport.CeremonyInitializeResponse) --
-    // never a share, a share index or an envelope.
-    const { response } = await initSystem(shamirDaemon, { strategy: "shamir", holders: fiveHolders("init"), threshold: 3 });
-    expect(response["share_count"]).toBe(5);
+    // The init answer on the wire reports the share count and, per holder,
+    // only who it is and its certificate (transport.CeremonyInitializeResponse)
+    // -- never a share, a share index or an envelope. The raw JSON is read,
+    // not the CLI's decoded struct, which would drop any field it does not
+    // know. The answer carries the admin private key, so only field names and
+    // the share count are checked; no value is printed.
+    const holders = fiveHolders("init");
+    const resp = await request.post(`${shamirDaemon.adminUrl}/v1/ceremony/initialize`, {
+      data: {
+        so_pin: DEFAULT_SO_PIN,
+        user_pin: DEFAULT_USER_PIN,
+        threshold: 3,
+        credential_seal_strategy: "shamir",
+        officers: holders.map((h) => ({ username: h.username, role: h.role, csr_pem: h.csrPem })),
+        admin_generate: true,
+      },
+    });
+    expect(resp.status(), "ceremony initialize status").toBe(200);
+    const raw = (await resp.json()) as Record<string, unknown>;
+    const topKeys = Object.keys(raw);
+    expect(raw["share_count"] === 5, "share_count is 5").toBe(true);
     for (const field of ["share", "shares", "share_bytes", "share_index", "envelope", "envelopes"]) {
-      expect(response[field]).toBeUndefined();
+      expect(topKeys.includes(field), `top-level field ${field}`).toBe(false);
     }
-    const issued = response["holders"] as Record<string, unknown>[];
-    expect(issued).toHaveLength(5);
-    for (const h of issued) {
-      expect(Object.keys(h).sort()).toEqual(["cert_pem", "role", "username"]);
+    const issued = raw["holders"];
+    expect(Array.isArray(issued), "holders is an array").toBe(true);
+    const holderKeys = (issued as Record<string, unknown>[]).map((h) => Object.keys(h).sort());
+    expect(holderKeys).toHaveLength(5);
+    for (const keys of holderKeys) {
+      expect(keys).toEqual(["cert_pem", "role", "username"]);
     }
   });
 

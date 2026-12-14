@@ -121,8 +121,34 @@ export function newHolder(username: string, role: HolderRole = "so"): Holder {
  * body: `{ id, name, ...tenantAdmin(id) }`.
  */
 export function tenantAdmin(tenantId: string): { admin_username: string; admin_csr_pem: string } {
-  const admin = newHolder(`${tenantId}-admin`);
-  return { admin_username: admin.username, admin_csr_pem: admin.csrPem };
+  const username = `${tenantId}-admin`;
+  return { admin_username: username, admin_csr_pem: csrOnly(username) };
+}
+
+/**
+ * csrOnly returns a CSR for username and leaves nothing on disk: the key and
+ * the CSR are written to a private temporary directory, which is removed in
+ * a finally block once the CSR is read, whether or not openssl succeeds. For
+ * a caller that needs the CSR alone (tenantAdmin), never the key.
+ */
+export function csrOnly(username: string): string {
+  const { privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "P-256",
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  const dir = mkdtempSync(join(tmpdir(), `qrdb-csr-${username}-`));
+  try {
+    const keyPath = join(dir, "key.pem");
+    const csrPath = join(dir, "csr.pem");
+    writeFileSync(keyPath, privateKey as string, { mode: 0o600 });
+    execFileSync("openssl", ["req", "-new", "-key", keyPath, "-out", csrPath, "-subj", `/CN=${username}`], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return readFileSync(csrPath, "utf8");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**
