@@ -2369,6 +2369,10 @@ fmt:
 	fi; \
 	echo "All files formatted correctly"
 
+# fmt-check is the name the factory's verify gate runs; it is the same check.
+.PHONY: fmt-check
+fmt-check: fmt
+
 # Release hygiene
 
 # The nested modules are tagged in lockstep with the root module.
@@ -3241,6 +3245,7 @@ help:
 	@echo "  vet-tags               Run go vet over every DECLARED build-tag combination"
 	@echo "  print-tag-sets         Print the declared build-tag combinations, one per line"
 	@echo "  fmt                    Check gofmt formatting"
+	@echo "  fmt-check              Same check as fmt"
 	@echo ""
 	@echo "Release (see the release-alpha comment block for the full contract):"
 	@echo "  changelog-assemble VERSION=X.Y.Z-alpha   Move changelog.d/ and [Unreleased]"
