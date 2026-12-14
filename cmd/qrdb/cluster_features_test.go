@@ -52,6 +52,12 @@ func (a *featureWithdrawAdmin) WithdrawFeature(_ context.Context, f feature.Feat
 // transport over adminSvc in the given output format, returning its output.
 func executeClusterCmd(t *testing.T, adminSvc service.AdminServicer, format string, args ...string) (string, error) {
 	t.Helper()
+	return executeClusterCmdIn(t, adminSvc, format, "", args...)
+}
+
+// executeClusterCmdIn is executeClusterCmd with stdin reading stdin.
+func executeClusterCmdIn(t *testing.T, adminSvc service.AdminServicer, format, stdin string, args ...string) (string, error) {
+	t.Helper()
 	tr, err := embedded.New(&noopKVService{}, adminSvc)
 	if err != nil {
 		t.Fatalf("embedded.New() error: %v", err)
@@ -72,6 +78,7 @@ func executeClusterCmd(t *testing.T, adminSvc service.AdminServicer, format stri
 	cmd := newClusterCmd()
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
+	cmd.SetIn(strings.NewReader(stdin))
 	cmd.SetArgs(args)
 	execErr := cmd.ExecuteContext(context.Background())
 	return buf.String(), execErr
@@ -83,9 +90,43 @@ func withdrawnAdmin() *featureWithdrawAdmin {
 	}}
 }
 
+
+// TestClusterFeaturesWithdraw_AsksForConfirmation is PR #2320 review P2: a
+// withdrawal is sticky and has no undo, so without --assume-yes the command
+// asks first, and anything but yes, or no answer at all, sends nothing.
+func TestClusterFeaturesWithdraw_AsksForConfirmation(t *testing.T) {
+	for _, stdin := range []string{"", "n\n", "no\n"} {
+		admin := withdrawnAdmin()
+		out, err := executeClusterCmdIn(t, admin, "table", stdin, "features", "withdraw", "example-feature")
+		var abort *UserAbortError
+		if !errors.As(err, &abort) || abort.Op != "cluster features withdraw" {
+			t.Fatalf("stdin %q: err = %v; want *UserAbortError for cluster features withdraw", stdin, err)
+		}
+		if admin.got != "" {
+			t.Fatalf("stdin %q: withdrew %q without confirmation", stdin, admin.got)
+		}
+		if !strings.Contains(out, "no undo") {
+			t.Fatalf("stdin %q: prompt %q does not say the withdrawal has no undo", stdin, out)
+		}
+	}
+	for _, stdin := range []string{"y\n", "YES\n"} {
+		admin := withdrawnAdmin()
+		if _, err := executeClusterCmdIn(t, admin, "table", stdin, "features", "withdraw", "example-feature"); err != nil {
+			t.Fatalf("stdin %q: %v", stdin, err)
+		}
+		if admin.got != "example-feature" {
+			t.Fatalf("stdin %q: withdrew %q; want example-feature", stdin, admin.got)
+		}
+	}
+	admin := withdrawnAdmin()
+	if _, err := executeClusterCmdIn(t, admin, "table", "", "features", "withdraw", "-y", "example-feature"); err != nil || admin.got != "example-feature" {
+		t.Fatalf("-y: withdrew %q, err %v; want example-feature without a prompt", admin.got, err)
+	}
+}
+
 func TestClusterFeaturesWithdraw_Table(t *testing.T) {
 	admin := withdrawnAdmin()
-	out, err := executeClusterCmd(t, admin, "table", "features", "withdraw", "example-feature")
+	out, err := executeClusterCmd(t, admin, "table", "features", "withdraw", "--assume-yes", "example-feature")
 	if err != nil {
 		t.Fatalf("cluster features withdraw: %v", err)
 	}
@@ -100,7 +141,7 @@ func TestClusterFeaturesWithdraw_Table(t *testing.T) {
 }
 
 func TestClusterFeaturesWithdraw_JSON(t *testing.T) {
-	out, err := executeClusterCmd(t, withdrawnAdmin(), "json", "features", "withdraw", "example-feature")
+	out, err := executeClusterCmd(t, withdrawnAdmin(), "json", "features", "withdraw", "--assume-yes", "example-feature")
 	if err != nil {
 		t.Fatalf("cluster features withdraw: %v", err)
 	}
@@ -114,7 +155,7 @@ func TestClusterFeaturesWithdraw_JSON(t *testing.T) {
 }
 
 func TestClusterFeaturesWithdraw_YAML(t *testing.T) {
-	out, err := executeClusterCmd(t, withdrawnAdmin(), "yaml", "features", "withdraw", "example-feature")
+	out, err := executeClusterCmd(t, withdrawnAdmin(), "yaml", "features", "withdraw", "--assume-yes", "example-feature")
 	if err != nil {
 		t.Fatalf("cluster features withdraw: %v", err)
 	}
@@ -127,18 +168,18 @@ func TestClusterFeaturesWithdraw_YAML(t *testing.T) {
 func TestClusterFeaturesWithdraw_Refusals(t *testing.T) {
 	activated := withdrawnAdmin()
 	activated.err = &featuregate.WithdrawActivatedError{Feature: "example-feature"}
-	if _, err := executeClusterCmd(t, activated, "table", "features", "withdraw", "example-feature"); !errors.As(err, new(*featuregate.WithdrawActivatedError)) {
+	if _, err := executeClusterCmd(t, activated, "table", "features", "withdraw", "--assume-yes", "example-feature"); !errors.As(err, new(*featuregate.WithdrawActivatedError)) {
 		t.Fatalf("withdraw of an activated feature = %v; want *featuregate.WithdrawActivatedError", err)
 	}
 
 	unknown := withdrawnAdmin()
 	unknown.err = &featuregate.UnknownFeatureError{Feature: "example-feature"}
-	if _, err := executeClusterCmd(t, unknown, "table", "features", "withdraw", "example-feature"); !errors.As(err, new(*featuregate.UnknownFeatureError)) {
+	if _, err := executeClusterCmd(t, unknown, "table", "features", "withdraw", "--assume-yes", "example-feature"); !errors.As(err, new(*featuregate.UnknownFeatureError)) {
 		t.Fatalf("withdraw of an ungated feature = %v; want *featuregate.UnknownFeatureError", err)
 	}
 
 	var unsupported *transport.CapabilityUnsupportedError
-	if _, err := executeClusterCmd(t, &fnAdminService{}, "table", "features", "withdraw", "example-feature"); !errors.As(err, &unsupported) {
+	if _, err := executeClusterCmd(t, &fnAdminService{}, "table", "features", "withdraw", "--assume-yes", "example-feature"); !errors.As(err, &unsupported) {
 		t.Fatalf("withdraw against an admin without the capability = %v; want *transport.CapabilityUnsupportedError", err)
 	}
 }

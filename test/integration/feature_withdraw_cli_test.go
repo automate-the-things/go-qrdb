@@ -39,7 +39,7 @@ const (
 // against node over proto.
 func withdrawFeatureCLI(t *testing.T, node *multiProtoNode, proto multiProtocol, f string) (string, error) {
 	t.Helper()
-	return runCLIProto(t, node, proto, "--output", "json", "cluster", "features", "withdraw", f)
+	return runCLIProto(t, node, proto, "--output", "json", "cluster", "features", "withdraw", "--assume-yes", f)
 }
 
 // requireWithdrawn withdraws f through node over every transport and asserts

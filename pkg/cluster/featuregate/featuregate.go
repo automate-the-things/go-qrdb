@@ -1304,8 +1304,15 @@ func (g *Gate) AdmitReplicaAt(shardID uint64, raftAddr string) (ConfigBinding, e
 			return false
 		}
 	}
+	// A feature decided activated binds admission from the decision on,
+	// through the whole committed round, not only once its activation
+	// record lands: the round can outlast a member down at the decision.
+	decided, err := g.decidedActivated()
+	if err != nil {
+		return ConfigBinding{}, err
+	}
 	for _, f := range g.features {
-		if !g.Activated(f) && !g.decide(shardID, f, false) {
+		if !g.Activated(f) && !slices.Contains(decided, f) && !g.decide(shardID, f, false) {
 			continue
 		}
 		if !supports(raftAddr, f) {
@@ -2272,8 +2279,22 @@ func (g *Gate) checkTold(shardID uint64, raftAddr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
 	defer cancel()
 	activated, err := ActivatedFeatures(ctx, stores.kv)
-	if err != nil || len(activated) == 0 {
+	if err != nil {
 		return err
+	}
+	// A candidate must also have been told of a feature decided activated
+	// whose committed round is still open.
+	decided, err := decidedActivatedFeatures(ctx, stores.kv)
+	if err != nil {
+		return err
+	}
+	for _, f := range decided {
+		if !slices.Contains(activated, f) {
+			activated = append(activated, f)
+		}
+	}
+	if len(activated) == 0 {
+		return nil
 	}
 	view, err := g.admissionView(ctx)
 	if err != nil {
@@ -2352,6 +2373,45 @@ func decidedUnsupportedIn(ctx context.Context, kv ActivationKV, features []featu
 		}
 	}
 	return nil
+}
+
+
+// decidedActivatedFeatures returns the features whose decision record is
+// DecisionActivated, whether or not their activation record has landed.
+// An unreadable decision is an error, never a feature left out.
+func decidedActivatedFeatures(ctx context.Context, kv ActivationKV) ([]feature.Feature, error) {
+	keys, err := kv.ListAll(ctx, DecisionPrefix)
+	if err != nil {
+		return nil, &StoreError{Op: "list decisions", Err: err}
+	}
+	var features []feature.Feature
+	for _, key := range keys {
+		name, ok := strings.CutPrefix(key, DecisionPrefix)
+		if !ok || name == "" {
+			continue
+		}
+		f := feature.Feature(name)
+		rec, _, err := readDecisionValue(ctx, kv, f)
+		if err != nil {
+			return nil, err
+		}
+		if rec.State == DecisionActivated && !slices.Contains(features, f) {
+			features = append(features, f)
+		}
+	}
+	return features, nil
+}
+
+// decidedActivated reads decidedActivatedFeatures from the gate's admission
+// store. A gate with no admission store has read no decision, so nil.
+func (g *Gate) decidedActivated() ([]feature.Feature, error) {
+	stores := g.stores.Load()
+	if stores == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), admitReadTimeout)
+	defer cancel()
+	return decidedActivatedFeatures(ctx, stores.kv)
 }
 
 // activationRecord is the value stored under an activation key.

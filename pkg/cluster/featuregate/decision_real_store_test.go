@@ -212,8 +212,11 @@ func TestRealStore_RestartedMemberCommitsFromTheDecision(t *testing.T) {
 
 // #2123: a member down while the activation commits holds the feature
 // prepared only. No member enables the feature until every committed
-// member has acknowledged committed, so the down member's restart on N is
-// refused from the decision before any entry that needs the feature exists.
+// member has acknowledged committed. Restarted on a release that carries
+// the decision check (this one and later, simulated by AsBinaryWithout),
+// it is refused from the decision. A release before the check reads only
+// the activation key, which the open round never writes: it starts, and
+// the round still waits for it, so no member enables the feature.
 func TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable(t *testing.T) {
 	forEachRealStore(t, func(t *testing.T, kvs [3]featuregate.ActivationKV) {
 		ctx := context.Background()
@@ -254,6 +257,18 @@ func TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable(t *testing.T) {
 		err = featuregate.CheckActivated(ctx, kvs[2])
 		if !errors.As(err, &unsupported) || unsupported.Feature != f {
 			t.Fatalf("member 3: CheckActivated = %v, want *UnsupportedFeatureError naming %s", err, f)
+		}
+		// A release before the decision check reads only the activation
+		// keys: none is written while the round waits on member 3, so that
+		// release starts, never acknowledges, and the feature stays off.
+		if old, err := featuregate.ActivatedFeatures(ctx, kvs[2]); err != nil || len(old) != 0 {
+			t.Fatalf("member 3 on the previous release: activations = %v (%v), want none", old, err)
+		}
+		for i, g := range gates {
+			g.ActivateOnce(ctx, kvs[i])
+			if g.Activated(f) {
+				t.Fatalf("member %d enabled %s while member 3 runs the previous release", i+1, f)
+			}
 		}
 	})
 }

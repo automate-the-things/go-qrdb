@@ -49,7 +49,8 @@ func newClusterFeaturesCmd() *cobra.Command {
 // subcommand: the operator's rollback of a cluster feature activation that
 // has not committed.
 func newClusterFeaturesWithdrawCmd() *cobra.Command {
-	return &cobra.Command{
+	var assumeYes bool
+	cmd := &cobra.Command{
 		Use:   "withdraw <feature>",
 		Short: "Withdraw a cluster feature's activation before it commits",
 		Long: "Withdraw, on the connected node's system-shard replica, the activation of a gated " +
@@ -58,9 +59,19 @@ func newClusterFeaturesWithdrawCmd() *cobra.Command {
 			"is recorded as withdrawn and every replica refuses the activation from then on. A " +
 			"committed activation is permanent and is refused, as is a feature the connected " +
 			"node's binary does not gate. Requires admin:feature_withdraw, which only the system " +
-			"tenant can hold.",
+			"tenant can hold.\n\n" +
+			"A withdrawal is sticky and has no undo command: the feature stays off until every " +
+			"member that withdrew it has left the system shard. The command asks for " +
+			"confirmation unless --assume-yes is given; a non-interactive stdin without " +
+			"--assume-yes aborts.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !assumeYes {
+				if err := confirmDestructiveOp(cmd, "cluster features withdraw",
+					"Withdraw "+args[0]+"? It stays off until every member that withdrew it leaves the system shard; there is no undo."); err != nil {
+					return err
+				}
+			}
 			// The SDK refuses a transport without the capability with
 			// *transport.CapabilityUnsupportedError (ClusterClient.WithdrawFeature).
 			resp, err := client.Cluster().WithdrawFeature(cmd.Context(), args[0])
@@ -70,6 +81,9 @@ func newClusterFeaturesWithdrawCmd() *cobra.Command {
 			return printFeatureWithdrawal(resp)
 		},
 	}
+	cmd.Flags().BoolVarP(&assumeYes, "assume-yes", "y", false,
+		"Skip the interactive confirmation prompt")
+	return cmd
 }
 
 // printFeatureWithdrawal writes the feature's decision record in the output

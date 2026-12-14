@@ -207,7 +207,7 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    reads `activated`, `Withdraw` refuses (`FEATURE_WITHDRAW_ACTIVATED`),
    and the feature stays off on every member until every committed member
    has acknowledged. A member that never will -- permanently gone, or
-   restarted on N and refused at startup by `CheckActivated` -- holds the
+   restarted on a binary without the feature -- holds the
    feature neither enabled nor withdrawable. Each gate logs, at Info, the
    members its round waits on whenever that set changes
    (`feature gate: activated feature stays off until these system-shard
@@ -222,10 +222,14 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    at `prepared`, so rollback stays open. A member down while the cluster
    decided holds the feature `prepared` only, and the round waits for it:
    restarted on a binary with the feature it commits from the record and
-   acknowledges, completing the round; restarted on N it is refused at
-   startup (`featuregate.CheckActivated` reads the `activated` decision,
-   not only the activation key), so it never replays an entry that needs
-   the feature. Tested by
+   acknowledges, completing the round. Restarted on a binary without the
+   feature, it never acknowledges, so the round never writes the activation
+   key and no member enables the feature: no entry that needs it exists.
+   A release that carries #2123 also refuses that member at startup
+   (`featuregate.CheckActivated` reads the `activated` decision, not only
+   the activation key). A release before #2123 reads only the activation
+   key, so it starts normally; it is held off by the open round, not by a
+   startup refusal. Tested by
    `TestRealStore_DownMemberRestartedOnNRefusesBeforeEnable`, standalone
    and Raft. The decision record
    can also be `withdrawn`, through `Gate.Withdraw` (`pkg/cluster/featuregate`,

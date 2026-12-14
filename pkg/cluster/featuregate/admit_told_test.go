@@ -70,6 +70,72 @@ func TestAdmitReplicaAt_RefusesACandidateNotToldOfAnActivation(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+
+func decideTenantUndo(t *testing.T, kv *memKV, state DecisionState) {
+	t.Helper()
+	rec := DecisionRecord{Feature: TenantUndo, State: state, ReplicaID: 1}
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	kv.data[decisionKey(TenantUndo)] = encodeDecision(rec)
+}
+
+// TestAdmitReplicaAt_DecidedActivationBindsBeforeItsRecord is PR #2320
+// review P2: through the committed round a feature is decided activated
+// but its activation record is not written yet. Admission and the told
+// check treat the decision as binding, so neither an untold candidate nor
+// one without the feature joins while the round is open.
+func TestAdmitReplicaAt_DecidedActivationBindsBeforeItsRecord(t *testing.T) {
+	g, kv := toldCluster(t)
+	store := g.stores.Load()
+	require.NotNil(t, store)
+
+	decideTenantUndo(t, kv, DecisionWithdrawn)
+	_, err := g.AdmitReplicaAt(systemShard, "n5:7000")
+	require.NoError(t, err, "a withdrawn decision binds nothing")
+
+	decideTenantUndo(t, kv, DecisionActivated)
+	require.False(t, g.Activated(TenantUndo), "the round is open: no activation yet")
+	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	var untold *UntoldCandidateError
+	require.ErrorAs(t, err, &untold, "a candidate not told of a decided feature is refused")
+	assert.Equal(t, TenantUndo, untold.Feature)
+
+	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 5, []feature.Feature{TenantUndo}))
+	_, err = g.AdmitReplicaAt(systemShard, "n5:7000")
+	assert.NoError(t, err, "told, and its release supports the feature")
+}
+
+// TestAdmitReplicaAt_DecidedActivationRefusesACandidateWithoutTheFeature:
+// a candidate that advertises no feature is admitted while nothing is
+// decided, and refused once the feature is decided activated, before its
+// activation record lands.
+func TestAdmitReplicaAt_DecidedActivationRefusesACandidateWithoutTheFeature(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.59.0-alpha"))
+	kv, store := newMemKV(), newLeaseStore()
+	allOnRelease(t, kv, "0.59.0-alpha")
+	g := newGate(t, threeNodes())
+	require.NoError(t, g.StartAdmission(context.Background(), kv, store))
+	store.advertise(t, 9, "n9:7000") // the previous release: no features
+	require.NoError(t, RecordTold(context.Background(), memTellKV{kv}, 9, []feature.Feature{TenantUndo}))
+	_, err := g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+	require.NoError(t, err, "nothing decided: the candidate is not bound to the feature")
+
+	decideTenantUndo(t, kv, DecisionActivated)
+	_, err = g.AdmitReplicaAt(dedicatedShard, "n9:7000")
+	var refused *UnsupportedReplicaError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, UnsupportedReplicaError{ShardID: dedicatedShard, Address: "n9:7000", Feature: TenantUndo}, *refused)
+}
+
+// TestAdmitReplicaAt_UnreadableDecisionRefuses: a decision record that
+// cannot be decoded refuses admission rather than letting it through.
+func TestAdmitReplicaAt_UnreadableDecisionRefuses(t *testing.T) {
+	g, kv := toldCluster(t)
+	require.NoError(t, memTellKV{kv}.Put(context.Background(), decisionKey(TenantUndo), []byte("not json")))
+	_, err := g.AdmitReplicaAt(dedicatedShard, "n5:7000")
+	require.Error(t, err)
+}
+
 // TestAdmitReplicaAt_LedgerRecordStandsForTold: a node whose own gate
 // recorded the feature (a member re-added, or one whose gate ran) needs no
 // told key.
