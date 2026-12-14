@@ -560,7 +560,12 @@ member will not upgrade, that round waits; the operator rolls it back with:
 
 ```bash
 qrdb cluster features withdraw upgrade-probe
+Withdraw upgrade-probe? It stays off until every member that withdrew it leaves the system shard; there is no undo. [y/N]: y
 ```
+
+A withdrawal is sticky and has no undo command, so the command asks first;
+`--assume-yes` (`-y`) skips the prompt, and a non-interactive stdin without it
+aborts (`UserAbortError`) before anything is sent.
 
 ```
 NODE_ID  FEATURE        DECISION   WITHDRAWN_BY

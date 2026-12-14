@@ -3337,10 +3337,14 @@ func (g *Gate) allCommitted(ctx context.Context, kv ActivationKV, f feature.Feat
 func (g *Gate) uncommitted(ctx context.Context, kv ActivationKV, f feature.Feature) (missing []uint64, ok bool) {
 	system, err := g.members.GroupMembership(g.systemShard)
 	if err != nil {
+		g.logger.Debug("feature gate: system-shard membership unreadable; the round waits and retries",
+			"feature", string(f), "error", err)
 		return nil, false
 	}
 	members := committedMembers(system)
 	if len(members) == 0 {
+		g.logger.Debug("feature gate: system-shard membership lists no committed member; the round waits and retries",
+			"feature", string(f))
 		return nil, false
 	}
 	keys, err := kv.ListAll(ctx, CommittedPrefix+string(f)+"/")

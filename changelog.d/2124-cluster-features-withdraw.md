@@ -9,6 +9,16 @@ Added:
   `WithdrawFeature`, QUIC `admin.WithdrawFeature`, MCP `qrdb_feature_withdraw`,
   embedded `WithdrawFeature`, and the Go SDK's `ClusterClient.WithdrawFeature`.
   A committed activation is refused with `FEATURE_WITHDRAW_ACTIVATED`, and a
-  feature the connected node's binary does not gate with `FEATURE_UNKNOWN`. It
-  requires the new cross-scope permission `admin:feature_withdraw`, which the
-  built-in Admin role carries and only the `system` tenant can exercise.
+  feature the connected node's binary does not gate with `FEATURE_UNKNOWN`.
+  A withdrawal is sticky and has no undo: the feature stays off until every
+  member that withdrew it has left the system shard. The CLI asks for
+  confirmation unless `--assume-yes` (`-y`) is given.
+
+Changed:
+
+- **The built-in Admin role gains `admin:feature_withdraw`.** It is a new
+  cross-scope permission that only the `system` tenant can exercise, so on
+  upgrade every existing `system`-tenant Admin can withdraw a cluster feature.
+  Until now Admin carried no shard-lifecycle grant other than
+  `admin:start_shard`; remove the grant from a custom role, or assign a role
+  without it, where that matters.

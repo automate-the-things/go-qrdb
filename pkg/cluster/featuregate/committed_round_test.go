@@ -140,13 +140,31 @@ func TestCommit_LogsTheMembersTheRoundWaitsOn(t *testing.T) {
 	g.commit(ctx, kv, f, rec)
 	assert.Equal(t, 1, strings.Count(buf.String(), "every system-shard member committed the feature"))
 
-	// An unreadable membership leaves the round waiting and logs nothing.
+	// An unreadable membership leaves the round waiting, logged at Debug
+	// with its cause (PR #2320 review P3), and enables nothing.
 	members := threeNodes()
 	members.err = errDecisionFault
+	var debug syncBuffer
 	g2, err := New(Config{Self: Self{ReplicaID: 1, Address: "n:7000"}, SystemShardID: systemShard,
-		Members: members, LedgerDir: t.TempDir()})
+		Members: members, LedgerDir: t.TempDir(),
+		Logger: slog.New(slog.NewTextHandler(&debug, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 	require.NoError(t, err)
 	assert.True(t, g2.commit(ctx, newMemKV(), f, rec))
+	assert.False(t, g2.Activated(f))
+	assert.Contains(t, debug.String(), "system-shard membership unreadable; the round waits and retries")
+	assert.Contains(t, debug.String(), errDecisionFault.Error())
+
+	// An empty system-shard membership waits and logs it too.
+	empty := threeNodes()
+	empty.set(systemShard, 1, map[uint64]string{})
+	var none syncBuffer
+	g3, err := New(Config{Self: Self{ReplicaID: 1, Address: "n:7000"}, SystemShardID: systemShard,
+		Members: empty, LedgerDir: t.TempDir(),
+		Logger: slog.New(slog.NewTextHandler(&none, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	require.NoError(t, err)
+	assert.True(t, g3.commit(ctx, newMemKV(), f, rec))
+	assert.False(t, g3.Activated(f))
+	assert.Contains(t, none.String(), "lists no committed member; the round waits and retries")
 }
 
 // roundPoll is a fifth of the refresh, bounded to [50ms, 1s].
