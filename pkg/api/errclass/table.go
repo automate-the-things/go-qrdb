@@ -52,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/placement"
 	"github.com/jeremyhahn/go-qrdb/pkg/quota"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/rowlock"
@@ -322,6 +323,9 @@ var dataPlaneRules = []rule{
 	// A seal-disabled node's barrier is protection none: a verb that would
 	// change it is refused for the node's configuration, not retried.
 	as(&service.SealDisabledError{}, FailedPrecondition),
+	// A tenant without a dedicated barrier keeps no credential store: a
+	// state of the tenant, not a missing node capability (go-qrdb#2081).
+	as(&service.NoTenantCredentialStoreError{}, FailedPrecondition),
 	// A request the protocol cannot encode was never proposed (go-qrdb#52).
 	as(&service.EncodeRequestError{}, InvalidArgument),
 	// A guard that could not be built or applied to a command -- a compare
@@ -550,11 +554,24 @@ var databaseRules = []rule{
 	// rather than serve the tenant from the shared store.
 	as(&service.IsolationBackendUnavailableError{}, Unavailable),
 	as(&database.AlreadyExistsError{}, AlreadyExists),
+	// The object-storage namespace is claimed by another database: the
+	// bucket is taken, as a name is; retried once the holder is dropped.
+	as(&database.NamespaceClaimedError{}, AlreadyExists),
+	// No namespace to claim: the node has no namespacer wired, or the
+	// settings name none. Not retryable as sent.
+	as(&database.NamespaceClaimUnknownError{}, FailedPrecondition),
 	as(&database.NotFoundError{}, NotFound),
 	as(&database.AmbiguousNameError{}, FailedPrecondition),
 	as(&database.InvalidNameError{}, InvalidArgument),
 	as(&database.ReservedNameError{}, InvalidArgument),
 	as(&database.InvalidBackendError{}, InvalidArgument),
+	// An object-storage database asked of a seal-enabled node: this node's
+	// configuration refuses the backend for as long as it is seal-enabled,
+	// which the caller cannot change -- not a fault of the server.
+	as(&database.SealedNodeBackendError{}, FailedPrecondition),
+	// A database on a single-writer backend (objstore) that this node is not
+	// the writer for: a deployment precondition, not a server fault.
+	as(&database.SingleWriterBackendError{}, FailedPrecondition),
 	// A per-database barrier requested where it would not wrap the store the
 	// database is served from. The caller cannot change a database's backend
 	// or data_dir, so this is the configuration refusing the feature, as
@@ -562,8 +579,10 @@ var databaseRules = []rule{
 	// caller can restore.
 	as(&database.SharedStoreBarrierUnsupportedError{}, Unprocessable),
 	as(&database.BarrierOffDataPathError{}, Unprocessable),
-	// A backend the tenant's isolation cannot hold: the request's choice
-	// against the tenant's configuration, not a fault.
+	// A backend the tenant's isolation cannot hold (OD-7: an objstore or
+	// file backend names its data outside a volume- or raft-isolated
+	// tenant's root): the request's choice against the tenant's
+	// configuration, refused on its content, not a fault.
 	as(&database.BackendIsolationConflictError{}, Unprocessable),
 	// A backend "objstore" database on a node with no object storage
 	// opener: the node's configuration, not the request, must change.
@@ -700,6 +719,12 @@ var placementRules = []rule{
 	// uses: the request is well formed and conflicts with the node's release,
 	// which the operator resolves by upgrading it (go-qrdb#482).
 	as(&featuregate.UnsupportedReplicaError{}, FailedPrecondition),
+	// A system-shard candidate with no live advertisement: the operator enrols the node first.
+	as(&featuregate.UnannouncedCandidateError{}, FailedPrecondition),
+	// A peer runs a release that is not adjacent to this node's (SPEC row
+	// rolling-upgrades): the request is well formed and the operator
+	// resolves it by running an adjacent release.
+	as(&release.GapError{}, FailedPrecondition),
 	// A promote names a replica that is not a committed observer: absent,
 	// already a voter, or a witness.
 	as(&service.MemberNotObserverError{}, FailedPrecondition),

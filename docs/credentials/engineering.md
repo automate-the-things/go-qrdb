@@ -318,7 +318,7 @@ than change the interface.
 | Claimed rotation fails after the source (failed or contended commit batch, cancelled caller context) | `*credentials.RotationError` wrapping the cause; the claim is released and the credential stays due, so the next check retries, landing the staged value without calling the source again | **yes** — `NextRotation` does not move |
 | Node crashes holding a rotation claim | the claim lapses after its five-minute lease; the credential is then due on every node | n/a |
 | Expired-version reaping or the history trim fails after a rotation landed | `*credentials.RotationError` wrapping the cause; the rotation is not counted, `NextRotation` has moved, and the record keeps a pending cleanup that every later check retries without calling the value source | **yes** — the trimmed versions stay until the cleanup lands |
-| Tenant on the shared system barrier | `*service.CapabilityUnsupportedError` (no dedicated barrier) | **yes**, never the node-wide store |
+| Tenant on the shared system barrier | `*service.NoTenantCredentialStoreError` (no dedicated barrier; FailedPrecondition, REST 409), matching `credentials.ErrNoTenantBarrier` | **yes**, never the node-wide store |
 | Tenant whose dedicated barrier is sealed | `*service.BarrierSealedError` | **yes** |
 | Tenant caller on a node with no barrier registry bound | `*service.CapabilityUnsupportedError` (not bound) | **yes** |
 

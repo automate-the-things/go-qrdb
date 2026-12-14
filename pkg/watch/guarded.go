@@ -64,6 +64,15 @@ func (w *Guarded) forward(ended <-chan struct{}) {
 			if !ok {
 				return
 			}
+			// The end wins over an event that is ready with it: select picks
+			// among ready cases at random, and an event published after the
+			// end (a write after a seal or quarantine) must not be forwarded.
+			select {
+			case <-ended:
+				w.end()
+				return
+			default:
+			}
 			select {
 			case w.events <- resp:
 			case <-w.stop:
@@ -106,4 +115,17 @@ func (w *Guarded) Err() error {
 		return w.err
 	}
 	return w.inner.Err()
+}
+
+// RequestProgress forwards a progress request to the inner watcher.
+func (w *Guarded) RequestProgress() { RequestProgress(w.inner) }
+
+// AnswersProgress reports whether the inner watcher answers a progress
+// request.
+func (w *Guarded) AnswersProgress() bool { return AnswersProgress(w.inner) }
+
+// CreatedRevision forwards to the watcher it wraps; 0 when that one cannot say.
+func (w *Guarded) CreatedRevision() int64 {
+	rev, _ := CreatedRevision(w.inner)
+	return rev
 }

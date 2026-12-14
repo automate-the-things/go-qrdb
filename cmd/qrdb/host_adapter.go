@@ -75,13 +75,19 @@ func (a *hostAdapter) RequestSnapshot(ctx context.Context, shardID uint64) (*qui
 }
 
 // GetShardRaftState returns the config change index and current term for
-// a shard. Returns zeros when the shard membership cannot be retrieved.
+// a shard. Returns zeros when the shard membership or its term cannot be
+// retrieved. The term is the host's local view (LeaderIDAndTerm), the term
+// a join nonce is bound to.
 func (a *hostAdapter) GetShardRaftState(shardID uint64) (configChangeIndex uint64, term uint64, err error) {
 	membership, err := a.SyncGetShardMembership(context.Background(), shardID)
 	if err != nil {
 		return 0, 0, err
 	}
-	return membership.ConfigChangeID, 0, nil
+	_, term, _, err = a.LeaderIDAndTerm(shardID)
+	if err != nil {
+		return 0, 0, err
+	}
+	return membership.ConfigChangeID, term, nil
 }
 
 // bootstrapHostAdapter wraps hostAdapter and redirects SyncRead to

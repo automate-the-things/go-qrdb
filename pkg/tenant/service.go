@@ -42,6 +42,12 @@ import (
 // need a one-time migration; no in-place migration is performed here.
 const metadataPrefix = "__sys:tenants/"
 
+// MetadataKey is the shared-store key of tenant id's metadata record: the
+// key GetTenant reads and tenant deletion (or an undone create) removes.
+func MetadataKey(id string) string {
+	return metadataPrefix + id
+}
+
 // IsolationType controls the data isolation strategy for a tenant.
 // Both modes provide separate keyspaces; the difference is whether
 // an additional cryptographic barrier is layered on top.

@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,11 +57,14 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clientlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterenroll"
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterkeys"
 	"github.com/jeremyhahn/go-qrdb/pkg/clustertls"
 	"github.com/jeremyhahn/go-qrdb/pkg/group"
+	"github.com/jeremyhahn/go-qrdb/pkg/keydelivery"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/pin"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
 	"github.com/jeremyhahn/go-qrdb/pkg/replicaforward"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -270,6 +274,7 @@ type Server struct {
 	clusterJoinAdvertiser clusterenroll.FeatureAdvertiser
 
 	webUI       http.Handler      // optional embedded web UI file server
+	webUIPublic bool              // WithPublicWebUIBootstrap: the web UI's page and assets load without a credential
 	auditLogger audit.AuditLogger // optional compliance-grade audit logger
 
 	// replicatedAudit is the cluster-wide, per-tenant-opt-in replicated audit
@@ -515,6 +520,58 @@ func WithTLS(cfg *tls.Config) ServerOption {
 			}
 		})
 	}
+}
+
+// keyDeliveryTLS returns base offering the key-delivery ALPN protocols
+// (keydelivery.Protocols) after its own entries, so a cluster peer negotiates
+// the key-delivery wire version on this listener (SPEC rolling upgrades
+// clause (2)) and a peer offering none of the listener's protocols is refused
+// with the no_application_protocol alert. A base with no ALPN list keeps
+// serving HTTP/1.1 to its other clients by offering "http/1.1" first: with
+// only the key-delivery protocols offered, a client offering h2 and http/1.1
+// would be refused by the handshake. net/http closes a connection whose
+// negotiated protocol has no TLSNextProto entry, so Start registers
+// keydelivery.ServeProtocols on the server, which serves it as HTTP/1.1.
+//
+// It composes through clienttrust.ReassertListenerTLS, as WithTLS's floor
+// does, so a connection that takes the Key B GetConfigForClient path offers
+// the same protocols.
+func keyDeliveryTLS(base *tls.Config) *tls.Config {
+	return clusterProtocolsTLS(base, keydelivery.Protocols)
+}
+
+// clusterProtocolsTLS returns base offering protos, ALPN identifiers of the
+// node-to-node channels this listener serves as HTTP/1.1 (key delivery,
+// cluster enrolment), after its own entries, exactly as keyDeliveryTLS
+// describes for the key-delivery ones.
+func clusterProtocolsTLS(base *tls.Config, protos []string) *tls.Config {
+	return clienttrust.ReassertListenerTLS(base, func(c *tls.Config) {
+		offered := slices.Clone(c.NextProtos)
+		if len(offered) == 0 {
+			offered = []string{"http/1.1"}
+		}
+		for _, p := range protos {
+			if !slices.Contains(offered, p) {
+				offered = append(offered, p)
+			}
+		}
+		c.NextProtos = offered
+	})
+}
+
+// clusterProtocols lists the ALPN identifiers of the node-to-node channels
+// this server serves: the key-delivery ones when it receives cluster keys
+// (WithClusterKeyReceiver), the enrolment ones when it signs joiners' CSRs
+// (WithClusterJoin). Empty when it serves neither.
+func (s *Server) clusterProtocols() []string {
+	var protos []string
+	if s.clusterKeyReceiver != nil {
+		protos = append(protos, keydelivery.Protocols...)
+	}
+	if s.clusterJoinProvider != nil {
+		protos = append(protos, clusterenroll.Protocols...)
+	}
+	return protos
 }
 
 // WithCACertPool sets the CA certificate pool used by the forwarding
@@ -951,8 +1008,28 @@ func WithAdminService(svc service.AdminServicer) ServerOption {
 // WithWebUI attaches an http.Handler that serves embedded web UI static
 // files. When set, any request that does not match an API route is forwarded
 // to this handler. The handler should serve index.html for SPA fallback.
+//
+// The fallback sits behind authentication like any other request: a caller
+// without a credential gets 401. Only WithPublicWebUIBootstrap makes the
+// page and its assets public, and only for the handler set before it:
+// options apply in order, and WithWebUI clears an earlier
+// WithPublicWebUIBootstrap, so a handler that replaces the bundled one stays
+// behind authentication.
 func WithWebUI(h http.Handler) ServerOption {
-	return func(s *Server) { s.webUI = h }
+	return func(s *Server) {
+		s.webUI = h
+		s.webUIPublic = false
+	}
+}
+
+// WithPublicWebUIBootstrap makes the web UI's page ("/", "/index.html"), icon
+// and bundle assets ("/assets/*") public routes for GET and HEAD, so a browser
+// without a credential loads the app and reaches invitation redemption from
+// it. It is for the bundled web UI only (qrdbd), whose files are static and
+// identical for every caller; a custom WithWebUI handler stays behind
+// authentication. It has no effect without WithWebUI.
+func WithPublicWebUIBootstrap() ServerOption {
+	return func(s *Server) { s.webUIPublic = true }
 }
 
 // WithAuditLogger attaches a compliance-grade AuditLogger to the REST server.
@@ -1228,6 +1305,7 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	}
 	s.registeringModule = ""
 	s.registerRoutes()
+	s.registerWebUIBootstrap()
 	s.registerWebTransport()
 	s.assertNoDirectRouteCollisions(directRoutes)
 
@@ -1289,6 +1367,10 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 	if s.authMW != nil {
 		handler = s.authMW.RESTMiddleware(s.routePerms, handler)
 	}
+	// A forward from a node outside the supported release or wire-version
+	// set is refused before authentication, so the check holds with
+	// authentication disabled (rolling-upgrades clauses (2) and (3)).
+	handler = forwardVersionGate(handler)
 	if s.sealedWindowProbe != nil {
 		handler = sealedWindowGate(s.sealedWindowProbe, nil, s.sealedWindowListener)(handler)
 	}
@@ -1366,6 +1448,12 @@ func NewServer(kvSvc service.KVServicer, adminSvc service.AdminServicer, addr st
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: serverWriteTimeout,
 		IdleTimeout:  serverIdleTimeout,
+	}
+	if protos := s.clusterProtocols(); len(protos) > 0 {
+		// The listener offers the key-delivery and enrolment protocols
+		// (clusterProtocolsTLS); serve a connection that negotiated one as
+		// HTTP/1.1.
+		keydelivery.ServeHTTP1Protocols(s.server, protos...)
 	}
 
 	return s
@@ -1473,8 +1561,15 @@ func (s *Server) Start() error {
 	observers := apimodule.ConnObserversOf(s.modules)
 	ln = observers.Listener(ln, apimodule.TransportREST)
 
-	// Wrap listener with TLS (always configured; guarded above).
-	ln = tls.NewListener(ln, s.tlsConfig)
+	// Wrap listener with TLS (always configured; guarded above). A node
+	// that receives cluster keys also offers the key-delivery ALPN
+	// protocols, and one that signs joiners' CSRs the enrolment ones: their
+	// wire-version negotiation.
+	listenerTLS := s.tlsConfig
+	if protos := s.clusterProtocols(); len(protos) > 0 {
+		listenerTLS = clusterProtocolsTLS(listenerTLS, protos)
+	}
+	ln = tls.NewListener(ln, listenerTLS)
 	s.listener = ln
 
 	// Add Alt-Svc header middleware to advertise HTTP/3 availability, only
@@ -1804,6 +1899,57 @@ func (s *Server) routeIf(enabled bool, method, pattern string, perm permission.P
 	}
 	s.router.Method(method, pattern, h)
 	s.recordStaticRoute(method, pattern, h)
+}
+
+// registerWebUIBootstrap registers the GET and HEAD routes that load the
+// embedded web UI -- its page and the bundle's hashed assets -- as public
+// routes, when a web UI is configured with WithPublicWebUIBootstrap (the
+// bundled UI). They are public so a browser without a client certificate or
+// session can load the app and reach invitation redemption (the no-login
+// verb) from it; every API route still authenticates. A public route skips
+// authentication entirely, so a request that does present a credential is
+// served anonymous here: the files are static and identical for every
+// caller, and the app's API calls authenticate on their own routes. Each
+// path is spelled as a literal so test/buildgates' public-surface gate sees
+// and reviews it. Without the opt-in none of them is registered: a custom
+// WithWebUI handler is reached only through the authenticated not-found
+// fallback, and without a web UI "/" stays an authenticated 404. A route a
+// capability module already registered stays the module's.
+func (s *Server) registerWebUIBootstrap() {
+	if s.webUI == nil || !s.webUIPublic {
+		return
+	}
+	if s.webUIRouteFree(http.MethodGet, "/") {
+		s.public(http.MethodGet, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/") {
+		s.public(http.MethodHead, "/", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/index.html") {
+		s.public(http.MethodGet, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/index.html") {
+		s.public(http.MethodHead, "/index.html", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/favicon.ico") {
+		s.public(http.MethodGet, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/favicon.ico") {
+		s.public(http.MethodHead, "/favicon.ico", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodGet, "/assets/*") {
+		s.public(http.MethodGet, "/assets/*", s.webUI.ServeHTTP)
+	}
+	if s.webUIRouteFree(http.MethodHead, "/assets/*") {
+		s.public(http.MethodHead, "/assets/*", s.webUI.ServeHTTP)
+	}
+}
+
+// webUIRouteFree reports whether no route is registered yet for method and
+// pattern.
+func (s *Server) webUIRouteFree(method, pattern string) bool {
+	_, taken := s.routeOwners[authmw.RESTRouteKey(method, pattern)]
+	return !taken
 }
 
 // public registers a route that is reachable WITHOUT authentication. The
@@ -2599,6 +2745,7 @@ func (s *Server) registerRoutes() {
 	// see WithClusterJoin.
 	if s.clusterJoinProvider != nil {
 		s.public(http.MethodPost, clusterenroll.JoinHTTPPath, s.handleClusterJoin)
+		s.public(http.MethodGet, clusterenroll.JoinReleaseHTTPPath, s.handleClusterJoinRelease)
 	}
 
 	// Cluster peer key-transport endpoints. Both routes are pre-exempt from
@@ -2749,6 +2896,54 @@ func (s *Server) handleCABootstrap(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(bundle)
 }
 
+// refuseNoEnrolmentProtocol answers a connection that negotiated no
+// enrolment wire version with 426, naming this member's protocols and
+// release, and reports whether it did.
+func refuseNoEnrolmentProtocol(w http.ResponseWriter, r *http.Request) bool {
+	if r.TLS != nil && clusterenroll.Negotiated(r.TLS.NegotiatedProtocol) {
+		return false
+	}
+	negotiated := ""
+	if r.TLS != nil {
+		negotiated = r.TLS.NegotiatedProtocol
+	}
+	werr := &clusterkeys.WireVersionError{
+		Channel: clusterenroll.ProtocolChannel,
+		Local:   release.Version(),
+		Offered: slices.Clone(clusterenroll.Protocols),
+	}
+	slog.Warn("rest: cluster join refused: no enrolment wire version negotiated",
+		slog.String("negotiated", negotiated), slog.Any("error", werr))
+	w.Header().Set("Upgrade", strings.Join(clusterenroll.Protocols, ", "))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUpgradeRequired)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":           werr.Error(),
+		"protocols":       werr.Offered,
+		"release_version": werr.Local,
+	})
+	return true
+}
+
+// handleClusterJoinRelease answers the joiner's first request on the
+// SPKI/Direct enrolment transport with this member's release
+// (clusterenroll.JoinHello), so the joiner refuses a member outside its set
+// before it posts its token. The read is unauthenticated, so it is held to
+// the join route's per-source rate and lockout: past them it is refused 429
+// like a join attempt.
+func (s *Server) handleClusterJoinRelease(w http.ResponseWriter, r *http.Request) {
+	if refuseNoEnrolmentProtocol(w, r) {
+		return
+	}
+	if !clusterenroll.AllowJoinReleaseRead(clusterJoinSourceAddr(r)) {
+		http.Error(w, "too many join attempts", http.StatusTooManyRequests)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(clusterenroll.MemberHello())
+}
+
 // handleClusterJoin is the SPKI/Direct transport binding of member-side
 // CSR-sign join: it decodes the SAME clusterenroll.JoinRequest the Noise_NK
 // transport carries encrypted, and calls the SAME transport-agnostic core
@@ -2766,6 +2961,14 @@ func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		// Unreachable through the router (the route is registered only
 		// when configured), but a direct call must not dereference nil.
 		http.Error(w, "cluster join not configured", http.StatusServiceUnavailable)
+		return
+	}
+
+	// A connection that negotiated no enrolment wire version (no TLS, no
+	// ALPN, or h2/http/1.1) speaks none this member knows: refuse it
+	// before reading the CSR. There is no fallback for a joiner without
+	// ALPN (ruling 1354).
+	if refuseNoEnrolmentProtocol(w, r) {
 		return
 	}
 
@@ -2801,9 +3004,14 @@ func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	if resp.Error != "" {
+	switch {
+	case resp.ReleaseVersion != "":
+		// A release gap (release.GapError): the joiner's binary, not its
+		// credentials, is refused.
+		w.WriteHeader(http.StatusConflict)
+	case resp.Error != "":
 		w.WriteHeader(http.StatusForbidden)
-	} else {
+	default:
 		w.WriteHeader(http.StatusOK)
 	}
 	_, _ = w.Write(respBody)

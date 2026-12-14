@@ -382,8 +382,13 @@ func withFIPS(t *testing.T, on bool, wait time.Duration) {
 // storedFloor reads the cluster isolation floor through n's tenant service.
 func storedFloor(t *testing.T, n *Node) tenant.ClusterIsolationPolicy {
 	t.Helper()
-	reader, ok := n.Services().Tenant.(tenant.ClusterIsolationPolicyReader)
-	require.Truef(t, ok, "the node's tenant service %T cannot read the cluster floor", n.Services().Tenant)
+	// The node's built services, not Services(): a gated node withholds those
+	// from callers until its release check admits it, and first boot reads
+	// the floor before that.
+	svcNode := n.svcNode.Load()
+	require.NotNil(t, svcNode, "the node has no services")
+	reader, ok := svcNode.Tenant.(tenant.ClusterIsolationPolicyReader)
+	require.Truef(t, ok, "the node's tenant service %T cannot read the cluster floor", svcNode.Tenant)
 	got, err := reader.ClusterIsolationPolicy(context.Background())
 	require.NoError(t, err)
 	return got
