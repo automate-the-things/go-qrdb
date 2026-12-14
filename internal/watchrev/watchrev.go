@@ -22,7 +22,10 @@
 // surface. Package watch sets Stream and Asked when it is initialized.
 package watchrev
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Stream is the watch.WatchOption that makes a watch a revision stream.
 // Package watch sets it at init; every importer of watch sees it set.
@@ -36,3 +39,20 @@ var Asked func(opts any) bool
 // when a snapshot recovery replaced the store under it: its client can watch
 // again from the last revision it received.
 var ErrRecovered = errors.New("qrdb/watch: store recovered from a snapshot; watch again from the last revision received")
+
+// ErrStreamUnset reports that Stream is not the option type its caller asked
+// for: package watch did not set it at init, or set it to another type. A
+// caller that sees it cannot make a revision-stream watch.
+var ErrStreamUnset = errors.New("qrdb/watch: revision-stream watch option not set")
+
+// StreamAs returns Stream as T, the watch.WatchOption type its caller names
+// (watchrev cannot import watch). It returns ErrStreamUnset when Stream is
+// nil or is not a T.
+func StreamAs[T any]() (T, error) {
+	opt, ok := Stream.(T)
+	if !ok {
+		var zero T
+		return zero, fmt.Errorf("%w: have %T, want %T", ErrStreamUnset, Stream, zero)
+	}
+	return opt, nil
+}

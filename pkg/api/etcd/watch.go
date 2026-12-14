@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -479,7 +480,10 @@ const watchFragmentBytes = 1536 * 1024
 // confinement that wrap prefix watches wrap the range alike. cr's
 // range_end is above key (Watch refuses the rest).
 func (s *watchServer) openWatch(ctx context.Context, cr *pb.WatchCreateRequest) (watch.Watcher, error) {
-	opts := watchOptions(cr)
+	opts, err := watchOptions(cr)
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case len(cr.RangeEnd) == 0:
 		return s.watchSvc.Watch(ctx, string(cr.Key), opts...)
@@ -500,10 +504,14 @@ func (s *watchServer) openWatch(ctx context.Context, cr *pb.WatchCreateRequest) 
 // learns how far the store has gone without an event to tell it. Every etcd
 // watch is cancelled when the store recovers from a snapshot, as etcd cancels
 // its watches on a restore.
-func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
+func watchOptions(cr *pb.WatchCreateRequest) ([]watch.WatchOption, error) {
 	// An etcd watch reads the hub as a revision stream: one response per
 	// revision, Created at the registration revision, cancel on recovery.
-	opts := []watch.WatchOption{watchrev.Stream.(watch.WatchOption)}
+	stream, err := watchrev.StreamAs[watch.WatchOption]()
+	if err != nil {
+		return nil, fmt.Errorf("etcd watch: %w", err)
+	}
+	opts := []watch.WatchOption{stream}
 	if cr.StartRevision > 0 {
 		opts = append(opts, watch.WithStartRevision(cr.StartRevision))
 	}
@@ -524,7 +532,7 @@ func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
 	if cr.ProgressNotify {
 		opts = append(opts, watch.WithProgressNotify())
 	}
-	return opts
+	return opts, nil
 }
 
 // keyPrefixEnd is the range_end etcd's clients send for a prefix watch on
