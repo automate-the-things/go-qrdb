@@ -70,7 +70,6 @@ func TestAdmitReplicaAt_RefusesACandidateNotToldOfAnActivation(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-
 func decideTenantUndo(t *testing.T, kv *memKV, state DecisionState) {
 	t.Helper()
 	rec := DecisionRecord{Feature: TenantUndo, State: state, ReplicaID: 1}

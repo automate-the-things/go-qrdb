@@ -90,7 +90,6 @@ func withdrawnAdmin() *featureWithdrawAdmin {
 	}}
 }
 
-
 // TestClusterFeaturesWithdraw_AsksForConfirmation is PR #2320 review P2: a
 // withdrawal is sticky and has no undo, so without --assume-yes the command
 // asks first, and anything but yes, or no answer at all, sends nothing.

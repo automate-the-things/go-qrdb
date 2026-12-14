@@ -2375,7 +2375,6 @@ func decidedUnsupportedIn(ctx context.Context, kv ActivationKV, features []featu
 	return nil
 }
 
-
 // decidedActivatedFeatures returns the features whose decision record is
 // DecisionActivated, whether or not their activation record has landed.
 // An unreadable decision is an error, never a feature left out.

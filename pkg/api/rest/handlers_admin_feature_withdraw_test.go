@@ -147,7 +147,6 @@ func TestHandler_WithdrawFeature_RequiresItsPermission(t *testing.T) {
 	}
 }
 
-
 // TestHandler_WithdrawFeature_IsAudited pins the audit record of a withdrawal:
 // the authorization of admin:feature_withdraw lands in the audit log for a
 // caller who is refused and for one who withdraws.
