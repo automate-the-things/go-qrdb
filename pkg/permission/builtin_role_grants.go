@@ -260,6 +260,11 @@ func registerAdminGrants() {
 		// ScopeCross (cluster_admin_scope.go): only effective for the system
 		// tenant's Admin.
 		AdminStateHash,
+		// Withdrawing a cluster feature's activation decides the cluster's
+		// rollback, which no tenant owns. ScopeCross
+		// (cluster_admin_scope.go): only effective for the system tenant's
+		// Admin.
+		AdminFeatureWithdraw,
 		// Starting a new shard on the cluster: a cluster administrator
 		// creates shards as it adds members and drains nodes. ScopeCross
 		// (cluster_admin_scope.go): only effective for the system tenant's
