@@ -329,7 +329,7 @@ func TestRun_FailsBrokenBackends(t *testing.T) {
 		},
 		{
 			name:   "metadata unreadable after rotation",
-			target: faultyLocal(faultStore{fail: failFrom(opGet, credentials.MetaKeyPrefix+"credtest-nograce", 5)}),
+			target: faultyLocal(faultStore{fail: failFrom(opGet, credentials.MetaKeyPrefix+"credtest-nograce", 6)}),
 			want:   []string{": list versions: "},
 		},
 		{

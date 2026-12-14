@@ -9,6 +9,7 @@
 package credentials
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/secure"
@@ -39,15 +40,63 @@ type CredentialRead struct {
 // version) with the custody class recorded for it. It fails as
 // RetrieveCredentialVersionBuffer does.
 func (s *CredentialService) ReadCredential(ctx context.Context, name string, version uint64) (*CredentialRead, error) {
-	buf, err := s.RetrieveCredentialVersionBuffer(ctx, name, version)
+	if s.strategy != StrategyBarrier {
+		buf, err := s.RetrieveCredentialVersionBuffer(ctx, name, version)
+		if err != nil {
+			return nil, err
+		}
+		meta, err := s.readMetaFor(ctx, name)
+		if err != nil {
+			buf.Destroy()
+			return nil, err
+		}
+		return s.credentialRead(name, version, buf, meta), nil
+	}
+	if err := validateName(name); err != nil {
+		return nil, err
+	}
+	// The metadata, the value and the metadata again are read under one
+	// admission, so one store binding, and the read is retried while a
+	// write lands between them: the version and custody returned are the
+	// ones of the bytes returned, never a rotation's neighbour.
+	release, err := s.ensureMigrated(ctx)
 	if err != nil {
 		return nil, err
 	}
-	meta, err := s.readMetaFor(ctx, name)
-	if err != nil {
+	defer release()
+	for range rotationMetaRetries {
+		_, before, err := s.readBarrierMeta(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		var buf *secure.Buffer
+		if version == 0 {
+			buf, err = s.retrieveBarrier(ctx, name)
+		} else {
+			buf, err = s.retrieveBarrierVersion(ctx, name, version)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h := s.testHooks.afterReadValue; h != nil {
+			h()
+		}
+		meta, after, err := s.readBarrierMeta(ctx, name)
+		if err != nil {
+			buf.Destroy()
+			return nil, err
+		}
+		if bytes.Equal(before, after) && (before == nil) == (after == nil) {
+			return s.credentialRead(name, version, buf, meta), nil
+		}
 		buf.Destroy()
-		return nil, err
 	}
+	return nil, &OperationError{Op: "read credential", Cause: ErrRotationMetaContended}
+}
+
+// credentialRead assembles a CredentialRead of buf, read as version (0 is
+// the current one) of name, with meta the record it was read under.
+func (s *CredentialService) credentialRead(name string, version uint64, buf *secure.Buffer, meta *credentialMeta) *CredentialRead {
 	read := &CredentialRead{
 		Name:    name,
 		Version: version,
@@ -61,7 +110,7 @@ func (s *CredentialService) ReadCredential(ctx context.Context, name string, ver
 			read.Version = meta.CurrentVersion
 		}
 	}
-	return read, nil
+	return read
 }
 
 // readMetaFor returns the named credential's metadata record, nil when it
