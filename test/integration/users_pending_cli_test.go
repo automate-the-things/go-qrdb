@@ -177,6 +177,10 @@ func testUsersPendingTTLOverProtocol(t *testing.T, node *multiProtoNode, proto m
 // read would be refused for it.
 var usersCreateOnlyPermissions = []string{"users:create", "admin:health"}
 
+// pendingTTLActivation bounds the wait for a fresh Raft cluster to activate
+// the pending-user-ttl feature before a TTL create is accepted.
+const pendingTTLActivation = 90 * time.Second
+
 // TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol is the regression test
 // for the Codex P1 on #1638 (sdk/go/transport/auth_types.go:312): a TTL
 // pending-user create must need only the permission the operation itself
@@ -294,14 +298,14 @@ func testUsersCreateOnlyPendingTTL(t *testing.T, admin, target *multiProtoNode, 
 	// On a cluster a TTL create is refused (503, "cluster feature
 	// pending-user-ttl is not active yet") until the feature gate has
 	// activated featuregate.PendingUserTTL, which it does only once every
-	// member advertises it; on a fresh cluster that can come after the
+	// member has committed it; on a fresh cluster that can come after the
 	// fixture is up and the provisioning above has landed. An operator meets
 	// the 503 and waits for the activation, so the create waits for each
 	// member to log it. A single node is its own whole cluster: the TTL is
 	// active from its first start.
 	awaitPendingUserTTLActive(t, members)
 	pendingName := base + "-pending"
-	pollUntil(90*time.Second, 500*time.Millisecond, func() bool {
+	pollUntil(pendingTTLActivation, 250*time.Millisecond, func() bool {
 		out, err = runQRDB(t, target.cli, conn, "--output", "json", "users", "create",
 			"--username", pendingName,
 			"--email", pendingName+"@example.com",
