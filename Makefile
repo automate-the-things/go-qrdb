@@ -165,6 +165,8 @@ endif
 ifeq ($(WITH_QRDB_EMBEDDED),1)
   BUILD_TAGS += qrdb_embedded
 endif
+# WITH_QRDBD_WEBUI joins the composed set only: an explicit GO_BUILD_TAGS
+# replaces it, so a headless GO_BUILD_TAGS stays headless.
 ifeq ($(WITH_QRDBD_WEBUI),1)
   BUILD_TAGS += qrdbd_webui
 endif
@@ -184,23 +186,32 @@ endif
 ifeq ($(WITH_AZURE_ARCHIVE),1)
   BUILD_TAGS += azurearchive
 endif
+# Go accepts a comma-separated -tags list as well as a space-separated one, so
+# a GO_BUILD_TAGS or BUILD_TAGS given as codec_json,raft,qrdbd_webui is split
+# into words before any filter-out below: a filter-out of qrdbd_webui must see
+# qrdbd_webui as a word of its own. tag_comma/tag_space are defined here,
+# before their first use, because a := expands at once.
+tag_comma := ,
+tag_empty :=
+tag_space := $(tag_empty) $(tag_empty)
+# BUILD_TAG_LIST is BUILD_TAGS as space-separated words, whichever separator it was given with.
+BUILD_TAG_LIST = $(strip $(subst $(tag_comma),$(tag_space),$(BUILD_TAGS)))
 # GO_BUILD_TAGS, when set, replaces the composed tag set, except for the optional WITH_ flags re-added below.
 ifneq ($(strip $(GO_BUILD_TAGS)),)
-  BUILD_TAGS := $(strip $(GO_BUILD_TAGS))
+  BUILD_TAGS := $(strip $(subst $(tag_comma),$(tag_space),$(GO_BUILD_TAGS)))
 endif
 # A WITH_ flag named by print-optional-test-tags is added on top of GO_BUILD_TAGS.
 ifeq ($(WITH_QRDB_FTS),1)
-  BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAGS)) qrdb_fts)
+  BUILD_TAGS := $(strip $(filter-out qrdb_fts,$(BUILD_TAG_LIST)) qrdb_fts)
 endif
-DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)
-# The desktop e2e tier's `wails dev` tags: the desktop build without
-# `production` (wails dev adds its own `dev` tag) and always with the embedded
-# server the tier connects to.
-DESKTOP_DEV_TAGS := desktop webkit2_41 $(filter-out qrdb_embedded,$(BUILD_TAGS)) qrdb_embedded
+# WEBUI_BUILD_TAGS are qrdbd's tags in build-server-webui: the tag set above, GO_BUILD_TAGS included, plus
+# qrdbd_webui and qrdb_console (the tag that embeds a staged bundle, cmd/qrdbd/webui_embed.go).
+WEBUI_BUILD_TAGS := $(strip $(filter-out qrdbd_webui qrdb_console,$(BUILD_TAG_LIST)) qrdbd_webui qrdb_console)
+# HEADLESS_TAGS are build-headless's tags: the tag set above, GO_BUILD_TAGS included, without any UI tag.
+HEADLESS_TAGS := $(strip $(filter-out qrdbd_webui qrdb_console desktop production webkit2_41,$(BUILD_TAG_LIST)))
 
 # Build tag flags for go commands
 TAG_FLAG         := $(if $(strip $(BUILD_TAGS)),-tags "$(strip $(BUILD_TAGS))",)
-DESKTOP_TAG_FLAG := -tags "$(strip $(DESKTOP_TAGS))"
 
 # QRDB_BUILD_TAGS is exported for the integration compose build args.
 export QRDB_BUILD_TAGS := $(strip $(BUILD_TAGS))
@@ -277,32 +288,37 @@ include test/integration/features.mk
 all: build test lint
 
 .PHONY: build
-build: build-server build-client
+build: build-headless
+
+# Headless build: qrdbd and the qrdb CLI with every feature tag of the build but no UI tag. It is `make build`:
+# the web UI and the desktop client are built in https://github.com/automate-the-things/qrdb-console.
+.PHONY: build-headless
+build-headless: build-server-headless build-cli
 
 .PHONY: build-server
 build-server:
 	$(GOBUILD) $(TAG_FLAG) -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
-# Build server with embedded web UI. Requires frontend to be built first.
+# build-server-headless builds qrdbd with HEADLESS_TAGS: never the embedded web UI, whatever the tags ask.
+.PHONY: build-server-headless
+build-server-headless:
+	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
+
+# build-cli builds the headless qrdb CLI with HEADLESS_TAGS (build-cli-headless is the e2e tier's fixture build).
+.PHONY: build-cli
+build-cli:
+	$(GOBUILD) -tags "$(HEADLESS_TAGS)" -o bin/$(CLIENT_BINARY) ./cmd/qrdb
+
+# build-server-webui builds qrdbd around a web UI bundle someone staged in cmd/qrdbd/webui_dist/. The bundle is
+# built in https://github.com/automate-the-things/qrdb-console; with none staged the target stops at once.
+WEBUI_DIST := cmd/qrdbd/webui_dist
 .PHONY: build-server-webui
-build-server-webui: build-frontend _stage-webui
-	WITH_QRDBD_WEBUI=1 $(MAKE) build-server
-
-# Copy frontend dist into cmd/qrdbd/webui_dist/ for go:embed.
-.PHONY: _stage-webui
-_stage-webui:
-	@rm -rf cmd/qrdbd/webui_dist
-	@cp -r cmd/qrdb/frontend/dist cmd/qrdbd/webui_dist
-
-.PHONY: build-client
-build-client:
-	@echo "==> Building client binary in devcontainer..."
-	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) run --rm --build client-build
-
-.PHONY: _build-client
-_build-client: build-frontend
-	CGO_ENABLED=1 $(GOBUILD) $(DESKTOP_TAG_FLAG) -o bin/$(CLIENT_BINARY) ./cmd/qrdb
+build-server-webui:
+	@if [ -z "$$(ls -A $(WEBUI_DIST) 2>/dev/null)" ]; then \
+		echo "build-server-webui: $(WEBUI_DIST)/ is empty: build the web UI from https://github.com/automate-the-things/qrdb-console and stage it there" >&2; \
+		exit 1; \
+	fi
+	$(GOBUILD) -tags "$(WEBUI_BUILD_TAGS)" -o bin/$(SERVER_BINARY) ./cmd/qrdbd
 
 # Release artifacts: qrdbd and the qrdb CLI per platform, plain and FIPS, static with CGO_ENABLED=0 and gms_pure_go.
 RELEASE_DIR         := dist
@@ -376,6 +392,38 @@ check-release-artifacts:
 		CRA_FIPS_MODULE='$(RELEASE_FIPS_MODULE)' CRA_TAGS='$(RELEASE_TAGS)' GO='$(GO)' \
 		./scripts/check-release-artifacts.sh
 
+# The GitHub release's assets (handbook gui-projects.md §4): release-artifacts'
+# binaries and SHA256SUMS, a go-qrdb-server-<version>-<goos>-<goarch>.tar.gz per
+# platform, the TypeScript SDK's go-qrdb-sdk-<version>.tgz, and a .sha256 beside
+# each. release.yml runs `make release-assets BUILD_VERSION=<the tag's version>`.
+RELEASE_ASSETS_SH := ./scripts/release-assets.sh
+# The tagged commit's time: the mtime of every server tarball entry.
+RELEASE_EPOCH = $(shell git log -1 --format=%ct HEAD)
+
+.PHONY: release-assets release-server-tarballs release-sdk-pack release-sums release-assets-check
+release-assets:
+	@$(MAKE) --no-print-directory release-artifacts
+	@$(MAKE) --no-print-directory release-server-tarballs
+	@$(MAKE) --no-print-directory release-sdk-pack
+	@$(MAKE) --no-print-directory release-sums
+	@$(MAKE) --no-print-directory release-assets-check
+
+# release-server-tarballs packs each platform's plain qrdbd and qrdb, the standalone memory configuration and LICENSE.
+release-server-tarballs:
+	$(RELEASE_ASSETS_SH) server $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_EPOCH) $(RELEASE_PLATFORMS)
+
+# release-sdk-pack npm-packs sdk/typescript, built, at BUILD_VERSION; package.json is restored after.
+release-sdk-pack:
+	$(RELEASE_ASSETS_SH) sdk $(RELEASE_DIR) $(BUILD_VERSION) sdk/typescript
+
+# release-sums writes a sha256sum-format .sha256 beside each binary and tarball.
+release-sums:
+	$(RELEASE_ASSETS_SH) sums $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_PLATFORMS)
+
+# release-assets-check: RELEASE_DIR holds exactly the release's asset names and every .sha256 verifies.
+release-assets-check:
+	$(RELEASE_ASSETS_SH) check $(RELEASE_DIR) $(BUILD_VERSION) $(RELEASE_PLATFORMS)
+
 # release-smoke runs every artifact of the host PLATFORM and checks its version, the -fips variant under GODEBUG=fips140=only.
 .PHONY: release-smoke
 release-smoke:
@@ -393,48 +441,25 @@ test-release-smoke:
 test-check-release-artifacts:
 	@GO='$(GO)' ./scripts/check-release-artifacts_test.sh
 
-# TypeScript SDK and frontend build targets
+# TypeScript SDK build targets
 .PHONY: install-sdk
 install-sdk:
 	cd sdk/typescript && npm install
-
-.PHONY: install-frontend
-install-frontend: install-sdk
-	cd cmd/qrdb/frontend && npm install
 
 .PHONY: build-sdk
 build-sdk: install-sdk
 	cd sdk/typescript && npm run build
 
-.PHONY: build-frontend
-build-frontend: build-sdk install-frontend
-	cd cmd/qrdb/frontend && npm run build
-
-# test-typescript installs, typechecks, tests and builds the TypeScript SDK, then runs svelte-check and the mocked Playwright tier.
-# PLAYWRIGHT_SHARD (k/N, CI's test-typescript matrix) runs Playwright's shard k of N alone; the SDK's tsc and
-# vitest and svelte-check run in shard 1 only, every shard building the SDK and the bundle the tier serves.
-# Unset, the target runs all of it.
-PLAYWRIGHT_INSTALL_FLAGS ?= --with-deps
-PLAYWRIGHT_SHARD ?=
-ts-checks = $(if $(PLAYWRIGHT_SHARD),$(filter 1/%,$(PLAYWRIGHT_SHARD)),all)
+# test-typescript installs, typechecks, tests and builds the TypeScript SDK.
 .PHONY: test-typescript
-test-typescript: ## TypeScript SDK typecheck, tests and build; desktop frontend svelte-check and mocked Playwright
-	cd sdk/typescript && npm ci && $(if $(ts-checks),npx tsc --noEmit -p . && npm test && )npm run build
-	cd cmd/qrdb/frontend && npm ci && $(if $(ts-checks),npm run check && )npm run build
-	cd cmd/qrdb/frontend && npx playwright install $(PLAYWRIGHT_INSTALL_FLAGS) chromium
-	cd cmd/qrdb/frontend && CI=true npx playwright test --workers=2$(if $(PLAYWRIGHT_SHARD), --shard=$(PLAYWRIGHT_SHARD))
-
-.PHONY: dev-gui
-dev-gui:
-	cd cmd/qrdb && wails dev $(DESKTOP_TAG_FLAG)
+test-typescript: ## TypeScript SDK typecheck, tests and build
+	cd sdk/typescript && npm ci && npx tsc --noEmit -p . && npm test && npm run build
 
 .PHONY: clean
 clean:
 	$(GO) clean ./...
 	rm -rf bin/ $(COVER_DIR)/ *.log *.test *.out qrdb qrdbd
 	rm -rf sdk/typescript/node_modules sdk/typescript/dist
-	rm -rf cmd/qrdb/frontend/node_modules cmd/qrdb/frontend/dist
-	rm -rf cmd/qrdb/frontend/test-results cmd/qrdb/frontend/playwright-report
 
 # sdk/go/proto is the public proto root and precedes "." on the include path.
 PROTO_ROOT := sdk/go/proto
@@ -532,17 +557,18 @@ UNIT_LEGS      := $(UNIT_ROOT_LEGS) rest $(UNIT_SDK_LEGS) sdk
 # weight its FIPS_WEIGHTS seconds plus FIPS_PKG_COST for building and linking its test binary. The last
 # shard also runs test-clusterproof, as the `rest` leg did, and starts loaded with its
 # FIPS_CLUSTERPROOF_COST. The weights are the seconds go test reported under FIPS in merge_group run
-# 48823298640; a package not listed weighs FIPS_PKG_COST alone. Five shards, not eight (#2314, R-D2): the
-# same list dealt over fewer runners, each paying its job's setup once.
+# 48823298640; a package not listed weighs FIPS_PKG_COST alone.
+# Five shards (#2314; eight before): each shard's fixed cost (runner, toolchain image) is paid five
+# times, not eight. sdk/go/node's two split legs share shard-1 and pkg/server's two share shard-2; the
+# other three shards take every other package. The package list and each test's single run are
+# unchanged.
 FIPS_LEGS              := shard-1 shard-2 shard-3 shard-4 shard-5
-# FIPS_BUILD_LEG is the one shard whose job builds every package against the FIPS module before its tests
-# (ci.yml's fips job, #2314): a build break is reported there as a build failure, and the other shards'
-# tests compile only what they run instead of each repeating the whole build. A shard of whole packages,
-# whose tests reuse most of what the build compiled; fips_legs_test.go holds ci.yml to it.
-FIPS_BUILD_LEG         := shard-4
-FIPS_SHARD_shard-1     := sdk-cluster
-FIPS_SHARD_shard-2     := server-raft
-FIPS_SHARD_shard-3     := server sdk-node
+FIPS_SHARD_shard-1     := sdk-cluster sdk-node
+FIPS_SHARD_shard-2     := server-raft server
+# FIPS_BUILD_LEG is the one shard whose ci.yml fips job builds every package against the FIPS module
+# (`go build ./...`) before its tests (#2314): the build is the same in every shard, so one proves it.
+# test/buildgates/fips_legs_test.go fails unless exactly that shard runs the build step.
+FIPS_BUILD_LEG         := shard-1
 FIPS_SPLIT             := $(foreach l,$(FIPS_LEGS),$(FIPS_SHARD_$(l)))
 FIPS_WEIGHTS           := sdk/go/conformance=178 pkg/server/lifecycle=168 pkg/tenant=149 pkg/service=104 \
                           cmd/qrdb=101 sdk/go=100 pkg/seal=98 sdk/go/internal/apisurface=94 \
@@ -1049,102 +1075,12 @@ format-fixtures:
 test-testutil-qrdbdharness: ## Run unit tests for the shared qrdbd test harness
 	cd $(SDK_DIR) && $(GOTEST) $(TAG_FLAG) $(SDK_PKG_QRDBDHARNESS)
 
-# E2E tests (Playwright, run in the devcontainer)
-
-# Playwright tiers: mocked, real-backend and DOM; the last two run against a freshly built qrdbd.
-QRDBD_E2E_BIN := $(CURDIR)/bin/$(SERVER_BINARY)
-# The real-backend tier uses a headless build of ./cmd/qrdb.
+# The headless qrdb CLI CI builds beside qrdbd (build-cli-headless).
 QRDB_E2E_CLI := $(CURDIR)/bin/qrdb-cli
 
 .PHONY: build-cli-headless
 build-cli-headless:
 	$(GOBUILD) -tags "qrdb_ts qrdb_vector" -o $(QRDB_E2E_CLI) ./cmd/qrdb
-
-# Public target: build E2E container and run ALL Playwright tiers inside it.
-.PHONY: test-e2e
-test-e2e:
-	@echo "==> Building E2E container..."
-	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) build --quiet e2e
-	@echo "==> Running E2E tests (mocked + real-backend + DOM + desktop)..."
-	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e
-
-# Internal target: executed inside the devcontainer. Not intended for host use.
-# Builds qrdbd (for the real-backend + DOM tiers) and runs all four tiers.
-.PHONY: _test-e2e
-_test-e2e: build-server build-cli-headless build-sdk install-frontend
-	cd cmd/qrdb/frontend && npx playwright install chromium
-	@echo "==> [e2e] mocked tier"
-	cd cmd/qrdb/frontend && npx playwright test
-	@echo "==> [e2e] real-backend tier"
-	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) QRDB_BIN=$(QRDB_E2E_CLI) npx playwright test --config=playwright.real.config.ts
-	@echo "==> [e2e] DOM tier"
-	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) npx playwright test --config=playwright.dom.config.ts
-	@echo "==> [e2e] desktop tier"
-	$(MAKE) --no-print-directory _test-e2e-desktop
-
-# Selective public target: desktop tier only (the real Wails bindings:
-# `wails dev` on :34115 under Xvfb, see playwright.desktop.config.ts).
-.PHONY: test-e2e-desktop
-test-e2e-desktop:
-	@echo "==> Building E2E container..."
-	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) build --quiet e2e
-	@echo "==> Running E2E tests (desktop tier)..."
-	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e-desktop
-
-# Internal target: executed inside the devcontainer. Not intended for host use.
-# build-frontend fills frontend/dist, which the desktop binary embeds. The
-# first `go build` warms the build cache with the tags `wails dev` uses, so
-# the dev server comes up inside the web server timeout.
-#
-# The run is bounded: `wails dev` starts its frontend watcher (npm run dev,
-# vite on :5173) in a process group of its own, so a watcher that outlives the
-# dev server holds Playwright's pipes and the run never returns (#2146 sat
-# 48 minutes after its last spec until the job was cancelled). `timeout`
-# fails the target (124, or 137 after --kill-after) instead of passing it,
-# and whatever still listens on the tier's ports (vite :5173, the app's dev
-# server :34115) is killed afterwards so the container's make exits. The
-# playwright exit status is the target's.
-.PHONY: _test-e2e-desktop
-_test-e2e-desktop: build-frontend
-	cd cmd/qrdb/frontend && npx playwright install chromium
-	$(GO) build -tags "$(strip $(DESKTOP_DEV_TAGS)) dev" -o /dev/null ./cmd/qrdb
-	cd cmd/qrdb/frontend && QRDB_DESKTOP_TAGS="$(strip $(DESKTOP_DEV_TAGS))" \
-		WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
-		timeout --kill-after=30s 35m xvfb-run -a npx playwright test --config=playwright.desktop.config.ts; \
-	rc=$$?; \
-	for pid in $$(ss -Hltnp '( sport = :5173 or sport = :34115 )' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do \
-		echo "==> [e2e] killing leftover desktop-tier listener $$pid"; kill -KILL $$pid 2>/dev/null || true; \
-	done; \
-	exit $$rc
-
-# Selective public target: real-backend tier only.
-.PHONY: test-e2e-real
-test-e2e-real:
-	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) build --quiet e2e
-	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e-real
-
-.PHONY: _test-e2e-real
-_test-e2e-real: build-server build-cli-headless build-frontend
-	cd cmd/qrdb/frontend && npx playwright install chromium
-	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) QRDB_BIN=$(QRDB_E2E_CLI) npx playwright test --config=playwright.real.config.ts
-
-# Selective public target: DOM tier only.
-.PHONY: test-e2e-dom
-test-e2e-dom:
-	@$(stage-gomodauth) \
-	docker compose -f $(COMPOSE_FILE) build --quiet e2e
-	docker compose -f $(COMPOSE_FILE) run --rm e2e make _test-e2e-dom
-
-.PHONY: _test-e2e-dom
-_test-e2e-dom: build-server build-sdk install-frontend
-	cd cmd/qrdb/frontend && npx playwright install chromium
-	cd cmd/qrdb/frontend && QRDBD_BIN=$(QRDBD_E2E_BIN) npx playwright test --config=playwright.dom.config.ts
-
-.PHONY: test-playwright
-test-playwright: test-e2e
 
 # Integration tests (run in the devcontainer with qrdbd and every protocol)
 
@@ -1197,8 +1133,8 @@ integration-test:
 	status=0; \
 	QRDB_IT_IMAGE='$(IT_IMAGE)' QRDB_IT_GOMAXPROCS='$(IT_GOMAXPROCS)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		run --rm integration $(IT_CMD) || status=$$?; \
-	QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
-		down --volumes >/dev/null 2>&1 || true; \
+	$(int-teardown-run) -q env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
+		down --volumes || true; \
 	exit $$status
 
 # integration-test-docker runs the standalone and cluster stages one after another so they never share CPU.
@@ -1210,7 +1146,7 @@ integration-test-docker: integration-test-standalone integration-test-cluster
 .PHONY: integration-test-standalone
 integration-test-standalone: integration-image
 	@echo "==> Running STANDALONE integration tests (multi-protocol CLI vs single-node servers)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose -p $(INT_PROJECT)
 	@cd test/integration/api && \
 		$(int-build-bins) && \
 		INTEGRATION_TEST_PKGS='./test/integration/api/...' \
@@ -1226,14 +1162,38 @@ integration-test-standalone: integration-image
 _integration-server-logs:
 	@cd test/integration/api && for svc in qrdbd qrdbd-shamir; do \
 		echo "==> $$svc log (last 200 lines)"; \
-		docker compose -p $(INT_PROJECT) logs --no-color --tail=200 "$$svc" || true; \
+		$(int-teardown-run) docker compose -p $(INT_PROJECT) logs --no-color --tail=200 "$$svc" || true; \
 	done
 
 # integration-down removes the run's stack and its per-run images.
+#
+# INT_TEARDOWN_TIMEOUT (#2149) bounds every integration teardown and pre-clean
+# docker call, in seconds: a docker daemon that stops answering held a CI job
+# until its job limit. int-teardown-run prefixes such a command: it runs it
+# under `timeout -k 5 $(INT_TEARDOWN_TIMEOUT)`, prints `teardown: <command>
+# timed out after <n>s` when the timeout fired (exit 124, or 137 after the
+# KILL), and returns the command's status, which every caller still ignores,
+# so a teardown never fails its target. A first argument -q discards the
+# command's own output, never that line.
+INT_TEARDOWN_TIMEOUT ?= 300
+# INT_COMPOSE_FILES are the compose -f files integration-down tears down
+# (empty: the base docker-compose.yml). A stage on an overlay passes its
+# files, so the overlay's services and volumes (ollama-data) go too.
+INT_COMPOSE_FILES ?=
+int-teardown-run = int_td() { td_q=; if [ "$$1" = -q ]; then td_q=1; shift; fi; if [ -n "$$td_q" ]; then timeout -k 5 $(INT_TEARDOWN_TIMEOUT) "$$@" >/dev/null 2>&1; else timeout -k 5 $(INT_TEARDOWN_TIMEOUT) "$$@"; fi; td_rc=$$?; if [ $$td_rc -eq 124 ] || [ $$td_rc -eq 137 ]; then echo "teardown: $$* timed out after $(INT_TEARDOWN_TIMEOUT)s"; fi; return $$td_rc; }; int_td
+# int-preclean is a stage's pre-clean (#2149): `$(int-preclean) <project>
+# <compose command>` runs `<compose command> down -v` under
+# int-teardown-run, then checks, each call bounded the same way, that the
+# project has no container (`ps -a -q`) and no volume left. Only those
+# calls' stdout is the inventory: a docker warning on stderr goes to the log
+# and is never taken for a leftover. A timeout or a leftover fails the stage before it starts, with `pre-clean: project <p> is
+# not clean (<reason>); stage not started`: an unbounded `up` or `run`
+# against the same daemon, or a stage on stale volumes, is what it stops.
+int-preclean = int_pc() { pc_p=$$1; shift; pc_why=; $(int-teardown-run) "$$@" down -v 2>/dev/null; pc_rc=$$?; if [ $$pc_rc -eq 124 ] || [ $$pc_rc -eq 137 ]; then pc_why="down -v timed out after $(INT_TEARDOWN_TIMEOUT)s"; fi; if [ -z "$$pc_why" ]; then pc_out=$$($(int-teardown-run) "$$@" ps -a -q); pc_rc=$$?; if [ $$pc_rc -eq 124 ] || [ $$pc_rc -eq 137 ]; then pc_why="ps timed out after $(INT_TEARDOWN_TIMEOUT)s"; elif [ $$pc_rc -ne 0 ]; then pc_why="ps failed (exit $$pc_rc): $$pc_out"; elif [ -n "$$pc_out" ]; then pc_why="containers left: $$(echo $$pc_out)"; fi; fi; if [ -z "$$pc_why" ]; then pc_out=$$($(int-teardown-run) docker volume ls -q --filter "label=com.docker.compose.project=$$pc_p"); pc_rc=$$?; if [ $$pc_rc -eq 124 ] || [ $$pc_rc -eq 137 ]; then pc_why="volume ls timed out after $(INT_TEARDOWN_TIMEOUT)s"; elif [ $$pc_rc -ne 0 ]; then pc_why="volume ls failed (exit $$pc_rc): $$pc_out"; elif [ -n "$$pc_out" ]; then pc_why="volumes left: $$(echo $$pc_out)"; fi; fi; if [ -n "$$pc_why" ]; then echo "pre-clean: project $$pc_p is not clean ($$pc_why); stage not started"; return 1; fi; }; int_pc
 .PHONY: integration-down
 integration-down:
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v --remove-orphans || true
-	@docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) >/dev/null 2>&1 || true
+	@cd test/integration/api && $(int-teardown-run) docker compose $(INT_COMPOSE_FILES) -p $(INT_PROJECT) down -v --remove-orphans || true
+	@$(int-teardown-run) -q docker image rm $(INT_IMAGE) $(INT_GPU_IMAGE) || true
 
 # integration-down-<feature> is integration-down for the names integration-test-<feature> derives.
 .PHONY: integration-down-%
@@ -1251,7 +1211,7 @@ INTEGRATION_GO_TIMEOUT ?= 100m
 .PHONY: integration-test-cluster
 integration-test-cluster: integration-image
 	@echo "==> Running CLUSTER integration tests (self-spawned single-node + 3-node clusters)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose -p $(INT_PROJECT)
 	@cpus=$$(./scripts/cluster-cpus.sh '$(CLUSTER_CPUS)') || exit 1; \
 		cd test/integration/api && \
 		$(int-build-bins) && \
@@ -1286,7 +1246,7 @@ HAS_GPU := $(shell command -v nvidia-smi >/dev/null 2>&1 && echo 1 || echo 0)
 # Builds the gpu stage, so it needs the same credential prelude as every image build.
 integration-test-gpu: integration-image
 	@echo "==> Running GPU integration tests (qrdbd + all protocols + NVIDIA GPU, build/docker/devcontainer/Dockerfile stage gpu)..."
-	@cd test/integration/api && docker compose -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose -p $(INT_PROJECT)
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -1894,7 +1854,7 @@ ci:
 
 .PHONY: _ci
 # _ci runs the gates, tests and the full security suite.
-_ci: check-tool-versions test-tool-versions test-deps-check check-bundled-gosec test-bundled-gosec test-trivy-db check-compose-targets test-compose-targets test-cluster-cpus test-ci-image test-in-toolchain-image check-action-pins check-no-deprecated-credential-retrieve test-nightly-signal fmt vet vet-sdk vet-tags lint lint-sdk check-publication-bound test-publication-bound check-public-releasable test-public-releasable secure-analyzer test-secure-analyzer security build-server test
+_ci: check-tool-versions test-tool-versions test-deps-check check-bundled-gosec test-bundled-gosec test-trivy-db check-compose-targets test-compose-targets test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image check-action-pins check-no-deprecated-credential-retrieve test-nightly-signal fmt vet vet-sdk vet-tags lint lint-sdk check-publication-bound test-publication-bound check-public-releasable test-public-releasable secure-analyzer test-secure-analyzer security build-server test
 	@echo "CI pipeline passed"
 
 # Linting and static analysis
@@ -1907,10 +1867,10 @@ LINT_TAGS  := $(subst $(space),$(comma),$(strip $(BUILD_TAGS)))
 MIN_TAGS   := $(subst $(space),$(comma),$(strip $(REQUIRED_TAGS)))
 
 # Reduced tag rungs, filtered from BUILD_TAGS.
-NOMYSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql,$(BUILD_TAGS))))
-NOPGSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_pgsql,$(BUILD_TAGS))))
-NOSQLFAMILY_TAGS  := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql qrdb_pgsql qrdb_sql,$(BUILD_TAGS))))
-NOETCD_TAGS       := $(subst $(space),$(comma),$(strip $(filter-out qrdb_etcd,$(BUILD_TAGS))))
+NOMYSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql,$(BUILD_TAG_LIST))))
+NOPGSQL_TAGS      := $(subst $(space),$(comma),$(strip $(filter-out qrdb_pgsql,$(BUILD_TAG_LIST))))
+NOSQLFAMILY_TAGS  := $(subst $(space),$(comma),$(strip $(filter-out qrdb_mysql qrdb_pgsql qrdb_sql,$(BUILD_TAG_LIST))))
+NOETCD_TAGS       := $(subst $(space),$(comma),$(strip $(filter-out qrdb_etcd,$(BUILD_TAG_LIST))))
 
 # ACTIONLINT_VERSION comes from scripts/tool-pins.sh.
 export ACTIONLINT_VERSION
@@ -1951,18 +1911,17 @@ vet-sdk:
 # lint-gates matrix), split by measured time: `buildgates` is check-action-pins, `analyzer` the
 # secure-analyzer self-test, `gates` the rest.
 LINT_GATES_LEGS       := gates buildgates analyzer
-LINT_GATES_buildgates := check-action-pins
+LINT_GATES_buildgates := check-action-pins test-it-prebuild-trace
 LINT_GATES_analyzer   := test-secure-analyzer
 LINT_GATES_gates      := test-require-tool check-bundled-gosec test-bundled-gosec \
 	check-tool-versions test-tool-versions check-proto-breaking test-proto-breaking test-deps-check test-trivy-db \
-	test-cluster-cpus test-ci-image test-in-toolchain-image \
+	test-cluster-cpus test-build-webui test-ci-image test-in-toolchain-image \
 	test-nightly-signal test-coverratchet test-coverage-merge-subprocess \
 	check-publication-bound test-publication-bound test-public-releasable \
 	check-changelog-fragments test-changelog-fragments test-changelog-assemble \
-	gui-coverage-counts test-gui-coverage-counts \
 	test-touched-features test-touched-packages \
 	check-iface-sweep-findings test-iface-sweep-findings check-artifact-paths \
-	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules \
+	test-artifact-paths check-generated check-mod-tidy test-mod-tidy test-vet-modules test-test-tags \
 	test-release-alpha test-test-cross test-check-release-artifacts test-release-smoke fmt vet vet-sdk lint-sdk
 LINT_GATES  := $(foreach l,$(LINT_GATES_LEGS),$(LINT_GATES_$(l)))
 LINT_SWEEPS := vet-tags secure-analyzer
@@ -2098,6 +2057,11 @@ test-compose-targets: ## Test the compose-target guard
 test-cluster-cpus: ## Test the cluster stage's host-bounded CPU cap
 	@./scripts/cluster-cpus_test.sh
 
+# Tests that the default build embeds the web UI and the headless targets stay headless.
+.PHONY: test-build-webui
+test-build-webui: ## Test make build stays headless and build-server-webui embeds a staged bundle or names the console repo
+	@WEBUI_TEST_TAGS="$(WEBUI_BUILD_TAGS)" WEBUI_NONE_TAGS="$(filter-out qrdb_console,$(WEBUI_BUILD_TAGS))" ./scripts/build-webui_test.sh
+
 # Tests for scripts/ci-image.sh against a stub docker.
 .PHONY: test-ci-image
 test-ci-image: ## Test the CI image hand-off (save, load, GHCR push)
@@ -2202,19 +2166,17 @@ vet:
 # Supported build-tag combinations
 SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
-# TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs:
-# the reduced-protocol rungs. The full set (LINT_TAGS, BUILD_TAGS) is not a rung
-# (#2314, R-D3): the coverage legs run every TEST_TAGS_PKGS package under
-# BUILD_TAGS, with -race (cmd/qrdbd and cmd/qrdb in `auth`, pkg/service in
-# `service`), and test/buildgates/make_legs_test.go holds that. CI runs the
-# rungs in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags matrix),
-# split by measured time (minutes per set in a merge queue run; each leg's first
-# set also compiles, about 3): leg 1 etcd off (2.4), leg 2 PostgreSQL off (4.4)
-# and the SQL family off (2.5) plus the codec_cbor run (2), leg 3 MySQL off
-# (2.8) and ci.yml's test-objstore-cloud step (3.4). Every set is in exactly one
-# leg, so the legs together run TEST_TAGS_SETS.
+# TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
+# CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
+# matrix), split by measured time (minutes per set in a merge queue run; each
+# leg's first set also compiles, about 3): leg 1 the full set (5 over every
+# TEST_TAGS_PKGS package; now over TEST_TAGS_FULL_PKGS alone) and etcd off
+# (2.4), leg 2 PostgreSQL off (4.4) and the SQL family off (2.5) plus the
+# codec_cbor run (2), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud
+# step (3.4). Every set is in exactly one leg, so the legs together run
+# TEST_TAGS_SETS.
 TEST_TAGS_LEGS   := 1 2 3
-TEST_TAGS_SETS_1 := $(NOETCD_TAGS)
+TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOETCD_TAGS)
 TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS)
 TEST_TAGS_SETS_3 := $(NOMYSQL_TAGS)
 TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
@@ -2225,6 +2187,32 @@ TEST_TAGS_CBOR_LEG := 2
 
 # TEST_TAGS_PKGS is the command surface `make test-tags` runs, plus pkg/service.
 TEST_TAGS_PKGS := ./cmd/qrdbd/... ./cmd/qrdb/... ./pkg/service
+
+# TEST_TAGS_FULL_SET, the full rung, is the tag set the coverage legs
+# TEST_TAGS_FULL_LEGS already run with -race and no -run or -skip filter
+# (coverage-leg's TAG_FLAG is BUILD_TAGS, LINT_TAGS joined by commas), so
+# test-tags runs it only over TEST_TAGS_FULL_PKGS: the TEST_TAGS_PKGS packages
+# those legs do not run. ./cmd/qrdbd is one, coverage-merge-subprocess.sh
+# --list takes it out of the auth leg. test/buildgates' TestTestTagsFullRung
+# fails if a package left out of TEST_TAGS_FULL_PKGS is not in those legs.
+#
+# The narrowing is off unless TEST_TAGS_NARROW=1, which ci.yml may set only on
+# an event where the coverage legs run in full (`make coverage-leg`, never
+# the scoped `make test` of a pull request's affected packages), so a run
+# that drops a package from the full rung always has a run that tests it under
+# that rung. The full rung is picked by position, TEST_TAGS_FULL_AT in
+# TEST_TAGS_SETS and in leg TEST_TAGS_FULL_LEG's sets, not by its tag string:
+# a reduced rung equal to it (etcd off under WITH_QRDB_ETCD=0) runs every
+# TEST_TAGS_PKGS package.
+TEST_TAGS_FULL_SET  := $(LINT_TAGS)
+TEST_TAGS_FULL_PKGS := ./cmd/qrdbd/...
+TEST_TAGS_FULL_LEGS := auth service
+TEST_TAGS_FULL_LEG  := 1
+TEST_TAGS_FULL_AT   := 1
+TEST_TAGS_NARROW    ?=
+# TEST_TAGS_NARROW_ARGS is test-tags.sh's NARROW_AT and NARROW_PACKAGES, or
+# nothing when narrowing is off or leg TEST_TAGS_LEG has no full rung.
+TEST_TAGS_NARROW_ARGS = $(if $(filter 1,$(TEST_TAGS_NARROW)),$(if $(filter-out $(TEST_TAGS_FULL_LEG),$(TEST_TAGS_LEG)),,"$(TEST_TAGS_FULL_AT)" "$(TEST_TAGS_FULL_PKGS)"))
 
 # The CBOR codec compiles only under codec_cbor, so test-tags runs its packages once more with it.
 CODEC_CBOR_TAGS := $(LINT_TAGS),codec_cbor
@@ -2242,7 +2230,7 @@ vet-tags:
 .PHONY: test-tags
 test-tags:
 	@$(if $(TEST_TAGS_LEG),$(if $(filter-out $(TEST_TAGS_LEGS),$(TEST_TAGS_LEG))$(word 2,$(TEST_TAGS_LEG)),echo "test-tags: TEST_TAGS_LEG='$(TEST_TAGS_LEG)' is not one of the legs: $(TEST_TAGS_LEGS)" >&2; exit 2,:),:)
-	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)"
+	GOTEST="$(GO) test" GOLIST="$(GO) list" ./scripts/test-tags.sh "$(if $(TEST_TAGS_LEG),$(TEST_TAGS_SETS_$(TEST_TAGS_LEG)),$(TEST_TAGS_SETS))" "$(TEST_TAGS_PKGS)" $(TEST_TAGS_NARROW_ARGS)
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the codec_cbor run is in leg $(TEST_TAGS_CBOR_LEG)",$(GO) test -count=1 -tags=$(CODEC_CBOR_TAGS) $(CODEC_CBOR_TEST_PKGS))
 	$(if $(filter-out $(TEST_TAGS_CBOR_LEG),$(TEST_TAGS_LEG)),@echo "test-tags: leg $(TEST_TAGS_LEG): the upgrade-probe run is in leg $(TEST_TAGS_CBOR_LEG)",$(MAKE) --no-print-directory test-upgrade-probe)
 
@@ -2251,15 +2239,22 @@ test-tags:
 print-test-tags-legs:
 	@printf '%s\n' $(TEST_TAGS_LEGS)
 
-# print-test-tags-pkgs prints TEST_TAGS_PKGS, the package patterns test-tags runs under each rung.
-.PHONY: print-test-tags-pkgs
-print-test-tags-pkgs:
-	@printf '%s\n' $(TEST_TAGS_PKGS)
+# print-test-tags-full prints, one per line, the full rung's tag set, then
+# the packages test-tags runs under it, the coverage legs that run the rest of
+# TEST_TAGS_PKGS under it, and TEST_TAGS_PKGS, each line a key and its words.
+.PHONY: print-test-tags-full
+print-test-tags-full:
+	@printf 'set %s\n' "$(TEST_TAGS_FULL_SET)"
+	@printf 'pkgs %s\n' "$(TEST_TAGS_FULL_PKGS)"
+	@printf 'legs %s\n' "$(TEST_TAGS_FULL_LEGS)"
+	@printf 'all %s\n' "$(TEST_TAGS_PKGS)"
+	@printf 'at %s\n' "$(TEST_TAGS_FULL_AT)"
+	@printf 'leg %s\n' "$(TEST_TAGS_FULL_LEG)"
 
-# print-test-tags-go-list prints the packages TEST_TAGS_PKGS names under the full BUILD_TAGS set, one per line.
-.PHONY: print-test-tags-go-list
-print-test-tags-go-list:
-	@$(GO) list -tags $(LINT_TAGS) $(TEST_TAGS_PKGS)
+# test-test-tags runs the tests of scripts/test-tags.sh.
+.PHONY: test-test-tags
+test-test-tags:
+	@./scripts/test-tags_test.sh
 
 # print-test-tags-sets prints the sets test-tags runs (of leg TEST_TAGS_LEG alone when set), one per line.
 .PHONY: print-test-tags-sets
@@ -2365,13 +2360,6 @@ test-changelog-assemble:
 
 # The UI coverage matrix's row counts, computed from its Operations table; the
 # matrix stores none, and a stored `Rows: <n>` line fails this target.
-.PHONY: gui-coverage-counts
-gui-coverage-counts:
-	@./scripts/gui-coverage-counts.sh docs/gui/coverage-matrix.md
-
-.PHONY: test-gui-coverage-counts
-test-gui-coverage-counts:
-	@./scripts/gui-coverage-counts_test.sh
 
 # Tests for release-alpha; a published tag is immutable.
 .PHONY: test-release-alpha
@@ -2547,6 +2535,7 @@ docker-build-release:
 	DOCKER_BUILDKIT=1 docker buildx build --load \
 	  --secret id=gomodauth,env=GOMODAUTH \
 	  $(DEVCACHE_APT_SECRET) \
+	  --build-arg BUILD_VERSION=$(BUILD_VERSION) \
 	  -t qrdbd:$(BUILD_VERSION) .
 
 .PHONY: docker-run-release
@@ -2575,7 +2564,7 @@ APK_INDEX_SUM ?=
 apk-index-sum:
 	@APK_BASE_IMAGES='$(GO_IMAGE)' scripts/apk-index-sum.sh
 IT_TAG     = $(shell if git rev-parse -q --verify 'HEAD^{tree}' >/dev/null 2>&1; then \
-	{ echo '$(GO_IMAGE) $(INT_FEATURE_TAGS) $(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
+	{ echo '$(GO_IMAGE) $(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS) $(APK_INDEX_SUM)'; git rev-parse 'HEAD^{tree}'; git diff --no-ext-diff --binary HEAD; \
 	  git ls-files -z -o --exclude-standard | xargs -0r sha256sum --; } | sha256sum | cut -c1-16; \
 	else echo $(DOCKER_TAG); fi)
 IT_IMAGE   ?= qrdb-ci-it:$(IT_TAG)
@@ -2583,7 +2572,9 @@ IT_PROJECT ?= qrdb-it-$(DOCKER_TAG)
 
 # CI loads the prebuilt integration image (IT_PREBUILT=1) and never rebuilds it in a leg.
 IT_PREBUILT ?=
-it-require-prebuilt = docker image inspect '$(IT_IMAGE)' >/dev/null 2>&1 || { echo "ERROR: $(IT_IMAGE) is not on this daemon: a prebuilt image is loaded from docker-build's artifact (scripts/ci-image.sh load), never built" >&2; exit 1; }
+# The lookup runs under the teardown bound (#2149): a daemon that stops
+# answering fails the stage in INT_TEARDOWN_TIMEOUT seconds, not at the job limit.
+it-require-prebuilt = timeout -k 5 $(INT_TEARDOWN_TIMEOUT) docker image inspect '$(IT_IMAGE)' >/dev/null 2>&1; it_rc=$$?; if [ $$it_rc -eq 124 ] || [ $$it_rc -eq 137 ]; then echo "ERROR: docker image inspect $(IT_IMAGE) timed out after $(INT_TEARDOWN_TIMEOUT)s: the docker daemon is not answering" >&2; exit 1; elif [ $$it_rc -ne 0 ]; then echo "ERROR: $(IT_IMAGE) is not on this daemon: a prebuilt image is loaded from docker-build's artifact (scripts/ci-image.sh load), never built" >&2; exit 1; fi
 # it-image-step is integration-test's image step.
 it-image-step = $(if $(filter 1,$(IT_PREBUILT))$(findstring @sha256:,$(IT_IMAGE))$(filter sha256:%,$(IT_IMAGE)),$(it-require-prebuilt),$(MAKE) -s -C $(CURDIR) docker-build-it || exit $$?)
 
@@ -2626,9 +2617,28 @@ DEVCONTAINER_BUILD_FLAGS = \
 	--build-arg GO_IMAGE=$(GO_IMAGE) \
 	--build-arg TRIVY_IMAGE=$(TRIVY_IMAGE) \
 	--build-arg IT_TAGS="$(INT_FEATURE_TAGS)" \
+	--build-arg IT_HARNESS_TAGS="$(IT_HARNESS_TAGS)" \
 	$(DEVCACHE_SECRETS) \
 	$(GOPROXY_SECRET) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
+
+# IT_HARNESS_TAGS is qrdbdharness.DefaultBuildTags: the tags the integration
+# suite's harness builds qrdbd and qrdb under. The integration image prebuilds
+# both with them (#2314); test/buildgates/integration_image_binaries_test.go
+# fails when the two differ.
+IT_HARNESS_TAGS := codec_json raft qrdb_ts qrdb_vector qrdb_vlog qrdb_sql qrdb_mysql qrdb_pgsql
+
+.PHONY: print-it-harness-tags
+print-it-harness-tags:
+	@echo '$(IT_HARNESS_TAGS)'
+
+# test-it-prebuild-trace is the integration image's fresh-volume check (#2314):
+# from an empty build cache it runs the image's prebuilds of qrdbd and qrdb,
+# then builds both as a feature run does (qrdbdharness.BuildBinary's default
+# build) under go -x, and fails if that compiles any package.
+.PHONY: test-it-prebuild-trace
+test-it-prebuild-trace:
+	QRDB_IT_PREBUILD_TRACE=1 $(GOTEST) -count=1 -run '^TestIntegrationPrebuildTrace$$' ./test/buildgates/
 
 # concurrent-load tolerates a concurrent build of the same content-tagged image.
 concurrent-load = || { status=$$?; id=$$(docker image inspect -f '{{.Id}}' '$(1)' 2>/dev/null) || exit $$status; echo "==> a concurrent build loaded $(1) first"; $(if $(2),printf '%s\n' "$$id" > '$(2)';) }
@@ -2710,17 +2720,37 @@ docker-build-it:
 # that project, not $(IT_PROJECT), on the runner.
 .PHONY: docker-down-it
 docker-down-it:
-	@out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
+	@out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p '$(IT_PROJECT)' \
 		down --volumes --remove-orphans 2>&1) \
 		|| { echo "docker-down-it: compose down of $(IT_PROJECT) failed:"; echo "$$out"; } || true
-	@IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own
+	@$(int-teardown-run) env IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own || true
 	@for f in $(IT_FEATURES); do \
 		p='$(IT_PROJECT)'-$$f; \
-		out=$$(QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
+		out=$$($(int-teardown-run) env QRDB_IT_IMAGE='$(IT_IMAGE)' docker compose -f $(DEVCONTAINER_COMPOSE) -p "$$p" \
 			down --volumes --remove-orphans 2>&1) \
 			|| { echo "docker-down-it: compose down of $$p failed:"; echo "$$out"; } || true; \
-		IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own; \
+		$(int-teardown-run) env IT_PROJECT="$$p" scripts/ci-sweep-volumes.sh --own || true; \
 	done
+
+# docker-sweep-it is ci-sweep-volumes.sh --own for $(IT_PROJECT) under the
+# teardown bound (#2149): the soak job's "Tear down" step sweeps the volumes
+# of every iteration's project ($(IT_PROJECT)-<n>) through it.
+.PHONY: docker-sweep-it
+docker-sweep-it:
+	@$(int-teardown-run) env IT_PROJECT='$(IT_PROJECT)' scripts/ci-sweep-volumes.sh --own || true
+
+# ci-image-prune and docker-sweep-stale are ci.yml's "Prune old CI images"
+# (drop the CI images neither built nor tagged in the last 24 h, #1597) and
+# "Sweep stale CI volumes" steps under the teardown bound (#2149): both run
+# under always(), and a docker daemon that stops answering held the job
+# until its limit. A timeout is reported and never fails the step.
+.PHONY: ci-image-prune
+ci-image-prune:
+	@$(int-teardown-run) scripts/ci-image.sh prune 24 || true
+
+.PHONY: docker-sweep-stale
+docker-sweep-stale:
+	@$(int-teardown-run) scripts/ci-sweep-volumes.sh || true
 
 toolchain-image:
 	@echo $(TOOLCHAIN_IMAGE)
@@ -2902,7 +2932,7 @@ EMBEDDING_COMPOSE := -f docker-compose.yml -f docker-compose.embedding.yml
 .PHONY: integration-test-embedding
 integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in Ollama overlay)
 	@echo "==> Running embedding integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT)
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2911,14 +2941,14 @@ integration-test-embedding: integration-image ## Run embedding e2e tests (opt-in
 		INTEGRATION_RUN='Embedding' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
 		rc=$$?; \
-		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT); \
+		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT) INT_COMPOSE_FILES='$(EMBEDDING_COMPOSE)'; \
 		exit $$rc
 
 # Not named integration-test-rag, which would shadow the integration-test-% pattern rule.
 .PHONY: integration-test-rag-ollama
 integration-test-rag-ollama: integration-image ## Run RAG e2e tests (opt-in Ollama overlay)
 	@echo "==> Running RAG integration tests (Ollama overlay)..."
-	@cd test/integration/api && docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) down -v 2>/dev/null; true
+	@cd test/integration/api && $(int-preclean) '$(INT_PROJECT)' docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT)
 	@$(stage-gomodauth) \
 	set +e; \
 	cd test/integration/api && \
@@ -2927,7 +2957,7 @@ integration-test-rag-ollama: integration-image ## Run RAG e2e tests (opt-in Olla
 		INTEGRATION_RUN='RAG' \
 		docker compose $(EMBEDDING_COMPOSE) -p $(INT_PROJECT) up --build --abort-on-container-exit integration-tests; \
 		rc=$$?; \
-		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT); \
+		$(MAKE) -s -C $(CURDIR) integration-down INT_PROJECT=$(INT_PROJECT) INT_COMPOSE_FILES='$(EMBEDDING_COMPOSE)'; \
 		exit $$rc
 
 # Combined new-package targets
@@ -3062,18 +3092,16 @@ help:
 	@echo ""
 	@echo "Primary:"
 	@echo "  all                    Build, test, and lint (default)"
-	@echo "  build                  Compile server and client binaries"
-	@echo "  build-server           Compile daemon binary to bin/qrdbd"
-	@echo "  build-client           Compile client binary in devcontainer (CLI + GUI)"
+	@echo "  build                  Compile headless server and client binaries (as build-headless)"
+	@echo "  build-headless         Compile headless server and client binaries (no frontend)"
+	@echo "  build-server           Compile headless daemon binary to bin/qrdbd"
+	@echo "  build-server-webui     Compile bin/qrdbd around a bundle staged in cmd/qrdbd/webui_dist"
 	@echo "  clean                  Remove build artifacts, coverage, and frontend"
 	@echo "  proto                  Regenerate protobuf code"
 	@echo ""
 	@echo "Frontend & SDK:"
 	@echo "  install-sdk            Install TypeScript SDK dependencies"
 	@echo "  build-sdk              Build TypeScript SDK"
-	@echo "  install-frontend       Install frontend dependencies"
-	@echo "  build-frontend         Build frontend (Svelte + Vite)"
-	@echo "  dev-gui                Start Wails dev server with hot reload"
 	@echo ""
 	@echo "Feature flags (default: enabled):"
 	@echo "  WITH_QRDB_TS=0         Disable time-series support"
@@ -3095,8 +3123,6 @@ help:
 	@echo "              vector-gpu, vector-gpu-real"
 	@echo ""
 	@echo "E2E Tests (Playwright):"
-	@echo "  test-e2e               Install Playwright browsers and run all E2E tests"
-	@echo "  test-playwright        Alias for test-e2e"
 	@echo ""
 	@echo "Integration Tests (devcontainer with qrdbd + all protocols):"
 	@echo "  integration-test           The CI stage: every self-spawned suite in the integration image (IT_FEATURE=<f> for one)"

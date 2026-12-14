@@ -19,8 +19,6 @@
 //   - FIPS_WEIGHTS weighs a package of neither suite;
 //   - ci.yml's matrix is not FIPS_LEGS, lets one leg's failure cancel the
 //     others, or its test step runs -race or does not run the matrix's leg;
-//   - the build of every package against the FIPS module runs in any leg
-//     but FIPS_BUILD_LEG, or in more than one step (#2314);
 //   - a leg has no time limit of its own, one over the hosted runner's
 //     ceiling (jobMinutesCeiling), or a go test per-package budget not 5
 //     minutes inside it.
@@ -57,10 +55,11 @@ const (
 	// package already runs under -race in the coverage legs, and the FIPS legs
 	// prove the FIPS 140-3 mode (GOFIPS140=latest GODEBUG=fips140=only).
 	fipsBudget = "GOTEST='go test -count=1 -v -timeout=$((FIPS_LEG_MINUTES - 5))m'"
-	// fipsBuildRun is the build of every package against the FIPS module.
-	fipsBuildRun = `"$FIPS_ENV go build ./..."`
 	// fipsLegCeiling is the most minutes any leg may run: a hosted job's.
 	fipsLegCeiling = jobMinutesCeiling
+	// fipsBuildCmd is the build step's command: every package against the
+	// FIPS module. It runs in one shard only, FIPS_BUILD_LEG (#2314).
+	fipsBuildCmd = "$FIPS_ENV go build ./..."
 
 	// Floors, well under today's counts (5 shards, 210 root and 53 SDK
 	// packages), so a broken listing fails rather than checks nothing.
@@ -94,8 +93,7 @@ type fipsStep struct {
 }
 
 // fipsJobProblems checks ci.yml's fips job against the Makefile's legs and
-// FIPS_BUILD_LEG, the one leg that builds every package against the FIPS
-// module (#2314, R-D2).
+// its FIPS_BUILD_LEG, the one leg that builds every package.
 func fipsJobProblems(body []byte, legs []string, buildLeg string) []string {
 	var wf fipsWorkflow
 	if err := yaml.Unmarshal(body, &wf); err != nil {
@@ -142,37 +140,32 @@ func fipsJobProblems(body []byte, legs []string, buildLeg string) []string {
 	return append(problems, fipsBuildProblems(job.Steps, legs, buildLeg)...)
 }
 
-// fipsBuildProblems checks that exactly one step builds every package
-// against the FIPS module, and only in buildLeg, a leg of the matrix: the
-// other legs' tests compile what they run, so a build in each leg is the
-// same compile paid once per leg (#2314, R-D2).
+// fipsBuildProblems checks the job builds every package against the FIPS
+// module in exactly one step, run by FIPS_BUILD_LEG's shard alone (#2314):
+// the build is the same in every shard, so one shard proves it.
 func fipsBuildProblems(steps []fipsStep, legs []string, buildLeg string) []string {
-	if !slices.Contains(legs, buildLeg) {
-		return []string{"FIPS_BUILD_LEG is " + strconv.Quote(buildLeg) + ", which `make -s print-fips-legs` " +
-			"does not print; fix: name one of FIPS_LEGS"}
-	}
 	var problems []string
+	if !slices.Contains(legs, buildLeg) {
+		problems = append(problems, "FIPS_BUILD_LEG "+strconv.Quote(buildLeg)+" is not a leg `make -s print-fips-legs` "+
+			"prints; fix: name one of FIPS_LEGS")
+	}
+	want := "${{ matrix.leg == '" + buildLeg + "' }}"
 	builds := 0
 	for _, s := range steps {
-		if !strings.Contains(s.Run, fipsBuildRun) {
+		if !strings.Contains(s.Run, fipsBuildCmd) {
 			continue
 		}
 		builds++
-		if want := fipsBuildIf(buildLeg); s.If != want {
+		if strings.TrimSpace(s.If) != want {
 			problems = append(problems, fipsJob+"'s step "+strconv.Quote(s.Name)+" has if "+strconv.Quote(s.If)+
-				"; want "+strconv.Quote(want)+": the build runs in FIPS_BUILD_LEG alone")
+				"; want "+want+": one shard, FIPS_BUILD_LEG, builds every package")
 		}
 	}
 	if builds != 1 {
 		problems = append(problems, fipsJob+" has "+strconv.Itoa(builds)+" steps running "+
-			strconv.Quote(fipsBuildRun)+"; want exactly one")
+			strconv.Quote(fipsBuildCmd)+"; want exactly one")
 	}
 	return problems
-}
-
-// fipsBuildIf is the condition of the build step: the matrix's leg is buildLeg.
-func fipsBuildIf(buildLeg string) string {
-	return "${{ matrix.leg == '" + buildLeg + "' }}"
 }
 
 // fipsMatrixProblems checks the matrix is one literal `include:` list naming
@@ -455,8 +448,7 @@ func TestFIPSLegs_ShardsPartitionTheSuites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ci.yml: %v", err)
 	}
-	buildLeg := strings.TrimSpace(makeOutput(t, root, "print-fips-build-leg"))
-	for _, p := range fipsJobProblems(body, legs, buildLeg) {
+	for _, p := range fipsJobProblems(body, legs, makeOutput(t, root, "print-fips-build-leg")) {
 		t.Error(p)
 	}
 }
@@ -524,10 +516,10 @@ func TestFIPSLegs_JobProblems(t *testing.T) {
 	if p := fipsJobProblems([]byte(fipsJobFixture), legs, "a"); len(p) != 0 {
 		t.Fatalf("valid fixture: want no problems, got %q", p)
 	}
-	if p := fipsJobProblems([]byte(fipsJobFixture), legs, "b"); !slices.ContainsFunc(p, func(s string) bool {
-		return strings.Contains(s, `FIPS_BUILD_LEG is "b"`)
+	if p := fipsJobProblems([]byte(fipsJobFixture), legs, "zz"); !slices.ContainsFunc(p, func(s string) bool {
+		return strings.Contains(s, `FIPS_BUILD_LEG "zz" is not a leg`)
 	}) {
-		t.Fatalf("FIPS_BUILD_LEG outside the legs: want a problem naming it, got %q", p)
+		t.Fatalf("build leg outside the legs: want a FIPS_BUILD_LEG problem, got %q", p)
 	}
 	cases := []struct {
 		name, old, new, want string
@@ -551,11 +543,11 @@ func TestFIPSLegs_JobProblems(t *testing.T) {
 		{"under -race", "go test -count=1 -v", "go test -race -count=1 -v", "runs under -race"},
 		{"no minutes env", "          FIPS_LEG_MINUTES: ${{ matrix.minutes }}\n", "", "per-package budget"},
 		{"no leg step", "make test-fips-leg", "make test", "0 steps running"},
-		// #2314: the FIPS build runs in FIPS_BUILD_LEG alone, once.
-		{"build in every leg", "        if: ${{ matrix.leg == 'a' }}\n", "", `has if ""`},
-		{"build in another leg", "matrix.leg == 'a' }}", "matrix.leg == 'rest' }}", "the build runs in FIPS_BUILD_LEG alone"},
-		{"no build step", "$FIPS_ENV go build ./...", "$FIPS_ENV go vet ./...", "0 steps running \"\\\"$FIPS_ENV go build"},
-		{"build step twice", "      - name: Unit tests (FIPS 140-only)", "      - name: Build again\n        if: ${{ matrix.leg == 'a' }}\n        run: x \"$FIPS_ENV go build ./...\"\n      - name: Unit tests (FIPS 140-only)", "2 steps running"},
+		// #2314: one shard builds every package.
+		{"build in every shard", "        if: ${{ matrix.leg == 'a' }}\n", "", "want ${{ matrix.leg == 'a' }}"},
+		{"build in another shard", "matrix.leg == 'a'", "matrix.leg == 'rest'", "want ${{ matrix.leg == 'a' }}"},
+		{"no build step", "go build ./...", "true", `0 steps running "$FIPS_ENV go build ./..."`},
+		{"build twice", "      - name: Unit tests (FIPS 140-only)", "      - name: again\n        if: ${{ matrix.leg == 'a' }}\n        run: $FIPS_ENV go build ./...\n      - name: Unit tests (FIPS 140-only)", `2 steps running "$FIPS_ENV go build ./..."`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

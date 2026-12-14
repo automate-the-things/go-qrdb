@@ -77,7 +77,11 @@ func integrationWarmDefects(src string, required []warmBuild) []string {
 	}
 	var built []warmBuild
 	for _, m := range warmHarnessBuild.FindAllStringSubmatch(all, -1) {
-		built = append(built, warmBuild{pkg: m[2], tags: m[1]})
+		// ${IT_HARNESS_TAGS} is the Makefile's IT_HARNESS_TAGS, which
+		// TestIntegrationImagePrebuildsFeatureBuilds holds to
+		// qrdbdharness.DefaultBuildTags.
+		tags := strings.ReplaceAll(m[1], "${IT_HARNESS_TAGS}", qrdbdharness.DefaultBuildTags)
+		built = append(built, warmBuild{pkg: m[2], tags: tags})
 	}
 	for _, b := range required {
 		if !slices.Contains(built, b) {
@@ -267,6 +271,31 @@ func TestIntegrationWarmDefectsFixtures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := integrationWarmDefects(tc.src, required); len(got) != tc.want {
+				t.Errorf("defects = %q, want %d", got, tc.want)
+			}
+		})
+	}
+
+	// ${IT_HARNESS_TAGS} stands for qrdbdharness.DefaultBuildTags.
+	harness := []warmBuild{
+		{pkg: "./cmd/qrdbd", tags: qrdbdharness.DefaultBuildTags},
+		{pkg: "./cmd/qrdbd", tags: qrdbdharness.DefaultBuildTags + " qrdb_etcd"},
+	}
+	const viaVar = head + "RUN set -eu; \\\n" +
+		"    go test -c -tags \"${IT_TAGS}\" -o \"$out/it.test\" ./test/integration; \\\n" +
+		"    go build -buildvcs=false -tags \"${IT_HARNESS_TAGS}\" -o \"$out/qrdbd\" ./cmd/qrdbd; \\\n" +
+		"    go build -buildvcs=false -tags \"${IT_HARNESS_TAGS} qrdb_etcd\" -o \"$out/qrdbd-etcd\" ./cmd/qrdbd; \\\n" +
+		"    chmod -R a+rwX /gocache\n"
+	for _, tc := range []struct {
+		name string
+		src  string
+		want int
+	}{
+		{name: "harness tags by variable", src: viaVar, want: 0},
+		{name: "extra tag missing", src: strings.Replace(viaVar, " qrdb_etcd\"", "\"", 1), want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := integrationWarmDefects(tc.src, harness); len(got) != tc.want {
 				t.Errorf("defects = %q, want %d", got, tc.want)
 			}
 		})
