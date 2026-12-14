@@ -506,6 +506,18 @@ go-scope-none = @echo "$(1): GO_TEST_PKGS names none of its packages; nothing to
 TEST_SCOPED_PKGS = $(call go-scope-in,$(GO_SCOPE_ROOT),$(TEST_PKGS))
 
 .PHONY: test
+# A scoped run (make test GO_BUILD_TAGS=... GO_TEST_PKGS=..., as CI runs the affected packages) must not
+# hand its selection to the make runs of the packages it tests: ./test/buildgates reads the Makefile's
+# defaults through make, so test clears the command-line overrides make passes in MAKEFLAGS, and the two
+# selection inputs given on the command line stay out of every recipe's environment (a sub-make still
+# gets them through MAKEFLAGS).
+test: MAKEOVERRIDES :=
+ifeq ($(origin GO_BUILD_TAGS),command line)
+unexport GO_BUILD_TAGS
+endif
+ifeq ($(origin GO_TEST_PKGS),command line)
+unexport GO_TEST_PKGS
+endif
 test: test-clusterproof
 	$(if $(strip $(GO_TEST_PKGS)),$(if $(TEST_SCOPED_PKGS),$(GOTEST) $(TAG_FLAG) $(TEST_SCOPED_PKGS),$(call go-scope-none,test)),$(GOTEST) $(TAG_FLAG) $(TEST_PKGS))
 	$(UPGRADE_PROBE_RUN)
