@@ -51,18 +51,26 @@ import (
 // tightening committed) and rolls itself back. Both may refuse; neither can
 // leave a strict tenant with a node-keyed log.
 // ---------------------------------------------------------------------------
-
 // tighteningPrefix keys the markers of tightenings in flight:
-// tighteningPrefix + tenant + "/" + nonce for a tenant's own policy,
+// tenantTighteningPrefix(tenant) + nonce for a tenant's own policy,
 // clusterTighteningPrefix + nonce for the cluster floor. Each tightening
-// writes a key of its own, so one ending never clears another's.
+// writes a key of its own, so one ending never clears another's. Tenant
+// markers sit under "tenant/", a namespace of their own, so no tenant ID
+// (not even "__cluster") can name the floor's prefix.
 const (
 	tighteningPrefix        = "__sys:isolation-tightening/"
 	clusterTighteningPrefix = tighteningPrefix + "__cluster/"
+	tenantTighteningRoot    = tighteningPrefix + "tenant/"
 )
 
+// tenantTighteningPrefix returns the prefix of tenantID's own tightening
+// markers.
+func tenantTighteningPrefix(tenantID string) string {
+	return tenantTighteningRoot + tenantID + "/"
+}
+
 // isolationEpochPrefix keys the isolation epochs: one fixed key per tenant
-// (isolationEpochPrefix + tenant) and one for the cluster floor
+// (tenantEpochKey(tenant), under "tenant/") and one for the cluster floor
 // (isolationEpochPrefix + "__cluster"), in the system store. Every
 // tightening to strict writes a fresh random value to the key of its scope
 // before its node-key log probe runs; the key is never deleted. A
@@ -73,22 +81,28 @@ const (
 const (
 	isolationEpochPrefix = "__sys:isolation-epoch/"
 	clusterEpochKey      = isolationEpochPrefix + "__cluster"
+	tenantEpochRoot      = isolationEpochPrefix + "tenant/"
 )
+
+// tenantEpochKey returns tenantID's own isolation epoch key.
+func tenantEpochKey(tenantID string) string {
+	return tenantEpochRoot + tenantID
+}
 
 // IsolationEpochKeys returns the epoch keys a write of tenantID's to the
 // shared store is guarded on: the tenant's own, then the cluster floor's.
 func IsolationEpochKeys(tenantID string) []string {
-	return []string{isolationEpochPrefix + tenantID, clusterEpochKey}
+	return []string{tenantEpochKey(tenantID), clusterEpochKey}
 }
 
 // isolationEpochKeyFor returns the epoch key of the tightening whose markers
 // go under markerPrefix: the floor's for clusterTighteningPrefix, else the
-// tenant's of tighteningPrefix + tenant + "/".
+// tenant's of tenantTighteningPrefix(tenant).
 func isolationEpochKeyFor(markerPrefix string) string {
 	if markerPrefix == clusterTighteningPrefix {
 		return clusterEpochKey
 	}
-	return isolationEpochPrefix + strings.TrimSuffix(strings.TrimPrefix(markerPrefix, tighteningPrefix), "/")
+	return tenantEpochKey(strings.TrimSuffix(strings.TrimPrefix(markerPrefix, tenantTighteningRoot), "/"))
 }
 
 // IsolationEpochReader reads the isolation epochs governing tenantID's
@@ -411,11 +425,14 @@ func (g *isolationChangeGuard) tightenToStrict(ctx context.Context, store marker
 	return commit(withTighteningFence(ctx, kvstore.Guard{Key: key, Value: markerValue(deadline)}))
 }
 
-// governedByStrict reports whether kind is an isolation type whose
-// databases can be raft groups on the shared, node-keyed WAL: a raft
-// tenant's, or a barrier tenant's served from the shared system store. A
-// volume tenant's log is already under its own key; a prefix tenant is
-// never strict.
+// governedByStrict reports whether a tightening to strict must probe and
+// guard kind's databases: whether they can be raft groups on the shared,
+// node-keyed WAL (a raft tenant's, or a barrier tenant's served from the
+// shared system store). A volume tenant's log is already under its own key,
+// and a prefix tenant has no raft log of its own, so tightening has nothing
+// to probe for either. This scopes the tightening only: strict access
+// (ruling 1873 item 7) governs a tenant of every kind, prefix included,
+// whether set by its own policy or by a strict cluster floor.
 func governedByStrict(kind IsolationType) bool {
 	return kind == IsolationRaft || kind == IsolationBarrier
 }
@@ -462,7 +479,7 @@ func raftTenantsUnderFloor(tenants []TenantInfo) []string {
 // stale marker is ignored and removed (best effort: the next reader retries).
 func isolationTightening(ctx context.Context, store markerStore, tenantID string) (bool, error) {
 	now := tighteningNow()
-	for _, prefix := range []string{clusterTighteningPrefix, tighteningPrefix + tenantID + "/"} {
+	for _, prefix := range []string{clusterTighteningPrefix, tenantTighteningPrefix(tenantID)} {
 		keys, err := store.List(ctx, prefix)
 		if err != nil {
 			if errors.Is(err, seal.ErrSecretNotFound) {
@@ -527,7 +544,7 @@ func (g *isolationChangeGuard) guardedUpdate(ctx context.Context, store markerSt
 	// tenant's catalog, so it gets the count-only refusal guardedFloor uses.
 	disclose := callerBelongsTo(ctx, id)
 	tighten := func() error {
-		return g.tightenToStrict(ctx, store, tighteningPrefix+id+"/", disclose, func(context.Context) ([]string, error) {
+		return g.tightenToStrict(ctx, store, tenantTighteningPrefix(id), disclose, func(context.Context) ([]string, error) {
 			return []string{id}, nil
 		}, update)
 	}

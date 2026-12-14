@@ -479,14 +479,14 @@ func TestIsolationTightening_StaleMarkersExpire(t *testing.T) {
 	})
 	t.Run("marker of an earlier format", func(t *testing.T) {
 		store := newMemMarkerStore()
-		_ = store.Put(ctx, tighteningPrefix+"acme/deadbeef", []byte{1})
+		_ = store.Put(ctx, tenantTighteningPrefix("acme")+"deadbeef", []byte{1})
 		if on, err := isolationTightening(ctx, store, "acme"); err != nil || on {
 			t.Fatalf("IsolationTightening over a legacy marker = (%v, %v), want false", on, err)
 		}
 	})
 	t.Run("live marker governs", func(t *testing.T) {
 		store := newMemMarkerStore()
-		_ = store.Put(ctx, tighteningPrefix+"acme/deadbeef", markerValue(now.Add(time.Minute)))
+		_ = store.Put(ctx, tenantTighteningPrefix("acme")+"deadbeef", markerValue(now.Add(time.Minute)))
 		if on, err := isolationTightening(ctx, store, "acme"); err != nil || !on {
 			t.Fatalf("IsolationTightening over a live marker = (%v, %v), want true", on, err)
 		}
@@ -548,7 +548,7 @@ func TestTightenToStrict_WritesIsolationEpochBeforeProbe(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix, key string
 	}{
-		{"tenant", tighteningPrefix + "acme/", isolationEpochPrefix + "acme"},
+		{"tenant", tenantTighteningPrefix("acme"), tenantEpochKey("acme")},
 		{"floor", clusterTighteningPrefix, clusterEpochKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -598,7 +598,7 @@ func TestTightenToStrict_NewEpochImpliesLiveMarker(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix, key string
 	}{
-		{"tenant", tighteningPrefix + "acme/", isolationEpochPrefix + "acme"},
+		{"tenant", tenantTighteningPrefix("acme"), tenantEpochKey("acme")},
 		{"floor", clusterTighteningPrefix, clusterEpochKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -633,6 +633,66 @@ func TestTightenToStrict_NewEpochImpliesLiveMarker(t *testing.T) {
 	}
 }
 
+// TestTenantClusterID_NeverNamesTheFloor: a tenant ID of "__cluster" is
+// refused at creation and by ValidateTenantID, and even past validation its
+// tightening keys are its own: tenant markers and epochs sit under "tenant/",
+// so they never equal (or nest under) the cluster floor's, and a tightening
+// of that tenant neither reads as the floor's to another tenant nor moves
+// the floor's epoch.
+func TestTenantClusterID_NeverNamesTheFloor(t *testing.T) {
+	ctx := context.Background()
+	const id = "__cluster"
+	var rerr *ReservedTenantIDError
+	if err := validateReservedTenantID(ctx, id); !errors.As(err, &rerr) {
+		t.Fatalf("validateReservedTenantID(%q) = %v, want *ReservedTenantIDError", id, err)
+	}
+	if err := ValidateTenantID(id); err == nil {
+		t.Fatalf("ValidateTenantID(%q) = nil, want a refusal", id)
+	}
+	prefix := tenantTighteningPrefix(id)
+	if strings.HasPrefix(prefix, clusterTighteningPrefix) || strings.HasPrefix(clusterTighteningPrefix, prefix) {
+		t.Fatalf("tenant prefix %q overlaps the floor's %q", prefix, clusterTighteningPrefix)
+	}
+	if key := tenantEpochKey(id); key == clusterEpochKey {
+		t.Fatalf("tenant epoch key %q is the floor's", key)
+	}
+	if key := isolationEpochKeyFor(prefix); key == clusterEpochKey {
+		t.Fatalf("isolationEpochKeyFor(%q) = the floor's epoch key", prefix)
+	}
+	if keys := IsolationEpochKeys(id); keys[0] == keys[1] {
+		t.Fatalf("IsolationEpochKeys(%q) = %v, want two distinct keys", id, keys)
+	}
+
+	store := newMemMarkerStore()
+	floor := []byte("floor-epoch")
+	_ = store.Put(ctx, clusterEpochKey, floor)
+	var g isolationChangeGuard
+	g.SetNodeKeyLogProbe(&fixedProbe{})
+	g.SetAuditRouteProbe(noSystemAuditRoute{})
+	paused := false
+	err := g.tightenToStrict(ctx, store, prefix, true,
+		func(context.Context) ([]string, error) { return []string{id}, nil },
+		func(context.Context) error {
+			paused = true
+			if live, err := isolationTightening(ctx, store, "acme"); err != nil || live {
+				t.Fatalf("%q tightening: isolationTightening(acme) = (%v, %v), want false", id, live, err)
+			}
+			if live, err := isolationTightening(ctx, store, id); err != nil || !live {
+				t.Fatalf("%q tightening: its own isolationTightening = (%v, %v), want true", id, live, err)
+			}
+			return nil
+		})
+	if err != nil || !paused {
+		t.Fatalf("tightenToStrict = %v (paused %v), want a commit", err, paused)
+	}
+	if got, _ := store.Get(ctx, clusterEpochKey); string(got) != string(floor) {
+		t.Fatalf("floor epoch = %q after a %q tightening, want it unchanged", got, id)
+	}
+	if got, _ := store.Get(ctx, tenantEpochKey(id)); len(got) == 0 {
+		t.Fatalf("%q tightening wrote no epoch of its own", id)
+	}
+}
+
 // TestIsolationEpochs_AbsentKeysAreOmitted: a key no tightening wrote is
 // absent from the map IsolationEpochs returns; a written one is present.
 func TestIsolationEpochs_AbsentKeysAreOmitted(t *testing.T) {
@@ -647,7 +707,7 @@ func TestIsolationEpochs_AbsentKeysAreOmitted(t *testing.T) {
 	if err != nil || len(got) != 1 || string(got[clusterEpochKey]) != "floor" {
 		t.Fatalf("isolationEpochs = (%v, %v), want only the floor epoch", got, err)
 	}
-	if _, ok := got[isolationEpochPrefix+"acme"]; ok {
+	if _, ok := got[tenantEpochKey("acme")]; ok {
 		t.Fatal("an unwritten tenant epoch is present in the map")
 	}
 }
