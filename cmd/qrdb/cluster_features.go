@@ -23,15 +23,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// FeatureWithdrawUnsupportedError is returned when the connected transport
-// does not implement transport.FeatureWithdrawer.
-type FeatureWithdrawUnsupportedError struct{}
-
-// Error returns a human-readable description.
-func (e *FeatureWithdrawUnsupportedError) Error() string {
-	return "cluster features withdraw: the connected transport does not support withdrawing a cluster feature"
-}
-
 // newClusterCmd returns the cluster parent command: operations on the
 // cluster as a whole rather than on one shard's membership.
 func newClusterCmd() *cobra.Command {
@@ -70,9 +61,8 @@ func newClusterFeaturesWithdrawCmd() *cobra.Command {
 			"tenant can hold.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, ok := client.Admin().(transport.FeatureWithdrawer); !ok {
-				return &FeatureWithdrawUnsupportedError{}
-			}
+			// The SDK refuses a transport without the capability with
+			// *transport.CapabilityUnsupportedError (ClusterClient.WithdrawFeature).
 			resp, err := client.Cluster().WithdrawFeature(cmd.Context(), args[0])
 			if err != nil {
 				return err

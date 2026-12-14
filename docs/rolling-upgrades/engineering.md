@@ -192,7 +192,31 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    every gate enables the feature from, is written only once every
    committed system-shard member, replicas and witnesses, has
    acknowledged. Until that round completes no member proposes an entry
-   that needs the feature.
+   that needs the feature. Every node of the system shard, a witness-only
+   node included, runs the gate whose activation pass writes its
+   `committed/` key (`pkg/backend/raft` builds a gate for any host with a
+   node identity), so a round completes on a cluster with witnesses
+   (`TestAllCommitted_EveryMemberWitnessesIncluded`). A peer's
+   acknowledgement wakes no gate; while its round waits, a gate runs its
+   next activation pass after `roundPoll` (a fifth of the refresh, between
+   50 ms and 1 s) rather than the refresh, so the round completes within
+   about a second of the last acknowledgement
+   (`TestGate_RoundCompletesWithoutWaitingForTheRefresh`).
+
+   **An activated decision whose round cannot finish.** Once the decision
+   reads `activated`, `Withdraw` refuses (`FEATURE_WITHDRAW_ACTIVATED`),
+   and the feature stays off on every member until every committed member
+   has acknowledged. A member that never will -- permanently gone, or
+   restarted on N and refused at startup by `CheckActivated` -- holds the
+   feature neither enabled nor withdrawable. Each gate logs, at Info, the
+   members its round waits on whenever that set changes
+   (`feature gate: activated feature stays off until these system-shard
+   members commit it`, field `waiting_on`, replica IDs), and the end of the
+   wait once. The recovery is one of: restart the member on a binary with
+   the feature (it commits from the record and acknowledges), or remove it
+   from the system shard (`allCommitted` counts only committed members, so
+   the round then completes without it). The refusal text names both.
+   Tested by `TestCommit_LogsTheMembersTheRoundWaitsOn`.
 
    An activation that loses or aborts before the decision leaves members
    at `prepared`, so rollback stays open. A member down while the cluster

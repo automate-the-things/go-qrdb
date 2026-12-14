@@ -150,9 +150,3 @@ func TestClusterFeaturesWithdraw_NeedsOneFeature(t *testing.T) {
 		}
 	}
 }
-
-func TestFeatureWithdrawUnsupportedError_Message(t *testing.T) {
-	if msg := (&FeatureWithdrawUnsupportedError{}).Error(); !strings.Contains(msg, "cluster features withdraw") {
-		t.Fatalf("message %q does not name the command", msg)
-	}
-}

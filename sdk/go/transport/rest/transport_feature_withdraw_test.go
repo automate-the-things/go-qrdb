@@ -103,7 +103,7 @@ func TestWithdrawFeature_CarriesTheRefusals(t *testing.T) {
 		reason  string
 		rebuild func(map[string]string) error
 	}{
-		{http.StatusPreconditionFailed, &featuregate.WithdrawActivatedError{Feature: "example-feature"}, featuregate.ReasonWithdrawActivated,
+		{http.StatusConflict, &featuregate.WithdrawActivatedError{Feature: "example-feature"}, featuregate.ReasonWithdrawActivated,
 			func(md map[string]string) error { return featuregate.WithdrawActivatedFromMetadata(md) }},
 		{http.StatusBadRequest, &featuregate.UnknownFeatureError{Feature: "example-feature"}, featuregate.ReasonUnknownFeature,
 			func(md map[string]string) error { return featuregate.UnknownFeatureFromMetadata(md) }},

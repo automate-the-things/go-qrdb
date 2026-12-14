@@ -307,9 +307,9 @@ record; one through another member adds its replica to `withdrawn_by`.
 
 | Refusal | REST | gRPC / QUIC | Reason | SDK error |
 |---|---|---|---|---|
-| The feature's activation committed: an activation is permanent | `412` | `FAILED_PRECONDITION` | `FEATURE_WITHDRAW_ACTIVATED` | `*featuregate.WithdrawActivatedError` |
+| The feature's activation committed: an activation is permanent | `409` | `FAILED_PRECONDITION` | `FEATURE_WITHDRAW_ACTIVATED` | `*featuregate.WithdrawActivatedError` |
 | The answering node's binary does not gate the feature (an N member asked for an N+1 feature, or no such feature) | `400` | `INVALID_ARGUMENT` | `FEATURE_UNKNOWN` | `*featuregate.UnknownFeatureError` |
-| The node runs no feature gate (standalone), or its admin service lacks the capability | `501` | `UNIMPLEMENTED` | -- | `*transport.CapabilityUnsupportedError` |
+| The node runs no feature gate (standalone), or its admin service lacks the capability; the SDK reports a client transport without `WithdrawFeature` with the same type | `501` | `UNIMPLEMENTED` | -- | `*transport.CapabilityUnsupportedError` |
 | A caller bound to any tenant but `system` | `403` | `PERMISSION_DENIED` | -- | -- |
 
 Both typed refusals carry the feature in the refusal metadata (`feature`), and

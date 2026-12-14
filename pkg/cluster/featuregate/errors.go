@@ -43,7 +43,9 @@ type WithdrawActivatedError struct {
 
 func (e *WithdrawActivatedError) Error() string {
 	return "featuregate: feature " + string(e.Feature) +
-		" is activated cluster-wide; an activated feature cannot be withdrawn"
+		" is activated cluster-wide; an activated feature cannot be withdrawn" +
+		" (while it is not yet enabled, its round waits on a system-shard member that has not committed it:" +
+		" restart that member on a binary with the feature, or remove it from the system shard)"
 }
 
 // UnknownFeatureError refuses a request naming a feature this binary does

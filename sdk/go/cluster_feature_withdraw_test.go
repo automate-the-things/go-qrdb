@@ -128,11 +128,12 @@ func TestClusterClient_WithdrawFeature_KeepsOtherErrors(t *testing.T) {
 	}
 }
 
-// A transport without the capability answers *transport.NotImplementedError.
+// A transport without the capability answers *transport.CapabilityUnsupportedError,
+// the type a server without the capability is reported as.
 func TestClusterClient_WithdrawFeature_Unsupported(t *testing.T) {
 	cc := withdrawCluster(t, &fakeClusterTransport{})
-	var notImpl *transport.NotImplementedError
-	if _, err := cc.WithdrawFeature(context.Background(), "example-feature"); !errors.As(err, &notImpl) {
-		t.Fatalf("got %T (%v), want *transport.NotImplementedError", err, err)
+	var unsupported *transport.CapabilityUnsupportedError
+	if _, err := cc.WithdrawFeature(context.Background(), "example-feature"); !errors.As(err, &unsupported) {
+		t.Fatalf("got %T (%v), want *transport.CapabilityUnsupportedError", err, err)
 	}
 }

@@ -592,6 +592,12 @@ type Gate struct {
 	fenceStop   chan struct{}
 	fenceWG     sync.WaitGroup
 	view        atomic.Pointer[map[viewKey]cluster.Member]
+	// viewGen counts, per advertisement store, the events apply folded into
+	// view; guarded by mu. reseed installs a store's listing only when no
+	// event of that store was applied while it listed, so an older listing
+	// never replaces a newer event (a withdrawal would otherwise come back
+	// until the next refresh).
+	viewGen map[int]uint64
 
 	// releases maps a system-shard replica ID to the releases recorded
 	// under ReleasePrefix for it, replaced whole by recordRelease. It
@@ -624,6 +630,14 @@ type Gate struct {
 	// lock is taken only on those changes, never by Enabled or Activated.
 	changeMu sync.Mutex
 	changed  chan struct{}
+
+	// waitingOn maps a feature whose committed-acknowledgement round is
+	// incomplete to the members it waits on, as last logged (noteWaiting).
+	waitMu    sync.Mutex
+	waitingOn map[feature.Feature]string
+	// roundPending is set by an activation pass that left a round waiting:
+	// the run loop then polls after roundPoll, not only on the refresh.
+	roundPending atomic.Bool
 
 	runMu   sync.Mutex
 	started bool
@@ -2856,6 +2870,12 @@ func (g *Gate) follow(ctx context.Context, source int, store cluster.MembershipS
 // node's withdrawal must reach the view -- and the log -- at once rather than
 // after that round. The wake never blocks; one pending wake covers every
 // event folded in before the loop takes it.
+//
+// Followers of several stores and the run loop's refresh (reseed) thus
+// fold into the view concurrently. Both take g.mu, so they serialize; and
+// reseed installs a listing only when no event of its store was applied
+// while it listed (viewGen), so a refresh never puts back an advertisement
+// an event has withdrawn.
 func (g *Gate) forward(ctx context.Context, source int, ch <-chan cluster.MemberEvent, changed chan<- struct{}) bool {
 	for {
 		select {
@@ -2890,6 +2910,9 @@ func (g *Gate) run(ctx context.Context, kv ActivationKV, adverts []cluster.Membe
 		case <-changed:
 			g.adoptApplied(ctx, kv)
 			g.activate(ctx, kv)
+		case <-g.pollRound():
+			g.adoptApplied(ctx, kv)
+			g.activate(ctx, kv)
 		case <-ticker.C:
 			g.adoptApplied(ctx, kv)
 			for i, store := range adverts {
@@ -2917,6 +2940,10 @@ func (g *Gate) apply(source int, ev cluster.MemberEvent) {
 	for k, m := range current {
 		next[k] = m
 	}
+	if g.viewGen == nil {
+		g.viewGen = make(map[int]uint64)
+	}
+	g.viewGen[source]++
 	key := viewKey{source: source, nodeID: ev.Member.NodeID}
 	switch ev.Type {
 	case cluster.MemberJoined:
@@ -2932,12 +2959,22 @@ func (g *Gate) apply(source int, ev cluster.MemberEvent) {
 
 // reseed replaces one store's part of the view with its current records.
 func (g *Gate) reseed(ctx context.Context, source int, store cluster.MembershipStore) error {
+	g.mu.Lock()
+	gen := g.viewGen[source]
+	g.mu.Unlock()
 	members, err := store.ListMembers(ctx)
 	if err != nil {
 		return &StoreError{Op: "list advertisements", Err: err}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.viewGen[source] != gen {
+		// An event of this store was applied while it listed: the listing
+		// may predate it, so the view keeps the event and the next refresh
+		// lists again.
+		g.logger.Debug("feature gate: advertisement refresh raced an event; kept the event", "source", source)
+		return nil
+	}
 	current := *g.view.Load()
 	next := make(map[viewKey]cluster.Member, len(current)+len(members))
 	for k, m := range current {
@@ -2982,9 +3019,13 @@ func sameView(a, b map[viewKey]cluster.Member) bool {
 // and a withdrawn feature stays off and unprepared. While an activated
 // decision's committed-acknowledgement round is incomplete the feature is
 // not enabled, so each pass runs commit again until every member has
-// acknowledged. A failure is retried on the next refresh.
+// acknowledged; while one is, the pass records it in roundPending, and the
+// run loop runs the next pass after roundPoll rather than the refresh. A
+// failure is retried on the next refresh.
 func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 	g.settleWithdrawals(ctx, kv)
+	waiting := false
+	defer func() { g.roundPending.Store(waiting) }()
 	for _, f := range supported {
 		if g.activated[f].Load() || !g.decide(g.systemShard, f, true) {
 			continue
@@ -3003,7 +3044,9 @@ func (g *Gate) activate(ctx context.Context, kv ActivationKV) {
 				"feature", string(f))
 			continue
 		}
-		g.commit(ctx, kv, f, rec)
+		if g.commit(ctx, kv, f, rec) {
+			waiting = true
+		}
 	}
 }
 
@@ -3063,8 +3106,17 @@ func (g *Gate) prepareAndDecide(ctx context.Context, kv ActivationKV, f feature.
 // writes it, as does a node that commits after another crashed between
 // its acknowledgement and its activation key. Until the round completes
 // Enabled and Activated stay false, no entry that needs f is proposed,
-// and activate runs commit again on each refresh.
-func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord) {
+// and activate runs commit again on each refresh, and sooner (roundPoll)
+// while it reports the round waiting: it returns true then, so a peer's
+// acknowledgement, which wakes no follower, is read within roundPoll.
+//
+// A member that never acknowledges -- one permanently gone, or restarted
+// on a binary without f and refused by CheckActivated -- holds f off on
+// every member, and the activated decision refuses Withdraw. The way out
+// is to remove that member from the system shard: allCommitted counts only
+// committed members, so the round then completes. noteWaiting logs the
+// members the round waits on at Info whenever that set changes.
+func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, rec *DecisionRecord) (waiting bool) {
 	if err := g.recordLedger(f); err != nil {
 		g.logger.Error("feature gate: decided feature not committed in the ledger; "+
 			"this node does not enable it until it commits it",
@@ -3076,10 +3128,13 @@ func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, r
 			"feature", string(f), "error", err)
 		return
 	}
-	if !g.allCommitted(ctx, kv, f) {
-		g.logger.Debug("feature gate: activation waits for every member to commit",
-			"feature", string(f))
-		return
+	missing, ok := g.uncommitted(ctx, kv, f)
+	if !ok {
+		return true
+	}
+	g.noteWaiting(f, missing)
+	if len(missing) > 0 {
+		return true
 	}
 	value, err := json.Marshal(activationRecord{Feature: f, ReplicaID: rec.ReplicaID})
 	if err != nil {
@@ -3104,6 +3159,55 @@ func (g *Gate) commit(ctx context.Context, kv ActivationKV, f feature.Feature, r
 	} else {
 		g.logger.Info("feature gate: feature activation observed", "feature", string(f))
 	}
+	return false
+}
+
+// noteWaiting records the members f's committed-acknowledgement round
+// waits on and logs them at Info whenever that set changes, so an operator
+// sees which member holds an activated feature off (see commit for the way
+// out). An empty missing ends the wait, logged once.
+func (g *Gate) noteWaiting(f feature.Feature, missing []uint64) {
+	ids := make([]string, 0, len(missing))
+	for _, id := range missing {
+		ids = append(ids, strconv.FormatUint(id, 10))
+	}
+	now := strings.Join(ids, ",")
+	g.waitMu.Lock()
+	before, was := g.waitingOn[f]
+	if now == "" {
+		delete(g.waitingOn, f)
+	} else {
+		if g.waitingOn == nil {
+			g.waitingOn = make(map[feature.Feature]string)
+		}
+		g.waitingOn[f] = now
+	}
+	g.waitMu.Unlock()
+	switch {
+	case now != "" && now != before:
+		g.logger.Info("feature gate: activated feature stays off until these system-shard members commit it; "+
+			"remove a member that will not return from the system shard",
+			"feature", string(f), "waiting_on", now)
+	case now == "" && was:
+		g.logger.Info("feature gate: every system-shard member committed the feature", "feature", string(f))
+	}
+}
+
+// roundPoll is how soon the run loop runs another activation pass while a
+// committed-acknowledgement round waits: a peer's acknowledgement wakes no
+// follower, so without it the round would complete only on the refresh.
+func (g *Gate) roundPoll() time.Duration {
+	return min(max(g.refresh/5, 50*time.Millisecond), time.Second)
+}
+
+// pollRound returns a channel that fires after roundPoll while an
+// activation round waits on acknowledgements, and nil -- which never fires --
+// otherwise.
+func (g *Gate) pollRound() <-chan time.Time {
+	if !g.roundPending.Load() {
+		return nil
+	}
+	return time.After(g.roundPoll())
 }
 
 // allRecorded reports whether every committed system-shard member, replica
@@ -3137,26 +3241,35 @@ func (g *Gate) allRecorded(ctx context.Context, kv ActivationKV, f feature.Featu
 // ledger holds f as committed. A membership or store read that fails
 // reports false: the feature stays disabled until a later pass.
 func (g *Gate) allCommitted(ctx context.Context, kv ActivationKV, f feature.Feature) bool {
+	missing, ok := g.uncommitted(ctx, kv, f)
+	return ok && len(missing) == 0
+}
+
+// uncommitted returns the committed system-shard members, replicas then
+// witnesses, that have not acknowledged f under CommittedPrefix. ok is false
+// when the membership or the acknowledgements are unreadable, or the system
+// shard has no committed member: the round is then not complete either.
+func (g *Gate) uncommitted(ctx context.Context, kv ActivationKV, f feature.Feature) (missing []uint64, ok bool) {
 	system, err := g.members.GroupMembership(g.systemShard)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	members := committedMembers(system)
 	if len(members) == 0 {
-		return false
+		return nil, false
 	}
 	keys, err := kv.ListAll(ctx, CommittedPrefix+string(f)+"/")
 	if err != nil {
 		g.logger.Debug("feature gate: commit acknowledgements unreadable; retrying on refresh",
 			"feature", string(f), "error", err)
-		return false
+		return nil, false
 	}
 	for _, m := range members {
 		if !slices.Contains(keys, committedKey(f, m.id)) {
-			return false
+			missing = append(missing, m.id)
 		}
 	}
-	return true
+	return missing, true
 }
 
 // candidatesTold reports whether every enrolled candidate -- a node with a

@@ -38,11 +38,12 @@ import (
 // *transport.RequestError whose Reason is featuregate.ReasonWithdrawActivated
 // or featuregate.ReasonUnknownFeature; this method rebuilds the typed error
 // from its metadata, so errors.As matches on every transport alike. A
-// transport without the capability answers *transport.NotImplementedError.
+// transport without the capability, like a server without it, answers
+// *transport.CapabilityUnsupportedError: callers check that one type.
 func (cc *ClusterClient) WithdrawFeature(ctx context.Context, feature string) (*transport.FeatureWithdrawal, error) {
 	withdrawer, ok := cc.admin.(transport.FeatureWithdrawer)
 	if !ok {
-		return nil, &transport.NotImplementedError{Method: "WithdrawFeature"}
+		return nil, &transport.CapabilityUnsupportedError{Message: "the transport does not support withdrawing a cluster feature (WithdrawFeature)"}
 	}
 	resp, err := withdrawer.WithdrawFeature(ctx, feature)
 	if err != nil {

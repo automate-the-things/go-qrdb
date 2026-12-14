@@ -582,8 +582,15 @@ Connect to a node whose binary gates the feature -- an N+1 member. It is
 refused with:
 
 - `featuregate: feature <f> is activated cluster-wide; an activated feature
-  cannot be withdrawn` (`FEATURE_WITHDRAW_ACTIVATED`) once the activation has
-  committed: an activation is permanent.
+  cannot be withdrawn (while it is not yet enabled, its round waits on a
+  system-shard member that has not committed it: restart that member on a
+  binary with the feature, or remove it from the system shard)`
+  (`FEATURE_WITHDRAW_ACTIVATED`) once the activation has committed: an
+  activation is permanent. An activated feature stays off until every
+  system-shard member has committed it; each node logs the members its round
+  waits on at Info (`waiting_on`). A member that will not return holds it off
+  until it is removed from the system shard; see
+  [rolling-upgrades/engineering.md](../rolling-upgrades/engineering.md).
 - `featuregate: feature <f> is not gated by this binary` (`FEATURE_UNKNOWN`)
   when the connected node's binary does not gate the feature, for example an N
   member asked for an N+1 feature.
