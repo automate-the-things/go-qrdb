@@ -8,10 +8,20 @@
  *   - backups.verify: the Backups page's sheet checks a backup created
  *     through the UI and shows the server's verdict.
  *   - backups.restore: after keys are changed and deleted through /v1, a
- *     restore through the UI (validate first on) brings every original value
- *     back on the server.
+ *     restore through the UI (validate first on) of the raft database's shard
+ *     is refused before importing anything: the backup holds only the system
+ *     shard, which serves a prefix tenant's raft database. The keys stay as
+ *     changed.
  *   - a restore the server refuses (the backup was deleted) shows the
  *     server's own error in the UI.
+ *
+ * No positive round trip runs here: no shard this fixture can create
+ * restores online. Shard 1 is refused ("online restore of shard 1 refused:
+ * it hosts the system tenant"). A barrier tenant's databases are served from
+ * that same system shard (docs/databases/architecture.md). A volume tenant's
+ * shard runs on its own per-tenant host, outside the node's backup and its
+ * shard restarter. Only a raft-isolated tenant's dedicated group runs on the
+ * system host under the restarter, and the fixture creates no such tenant.
  */
 
 import { test, expect, request as playwrightRequest, type Page } from "@playwright/test";
@@ -58,9 +68,10 @@ async function api(
   }
 }
 
-// A raft-backed database has its own shard. The system shard is never
-// restored online (the server sends the operator to the offline boot flow),
-// so the restore targets this database's shard.
+// A raft-backed database is issued its own shard ID. On a prefix tenant (the
+// system tenant here) its data is still served from the system shard, which is
+// never restored online (the server sends the operator to the offline boot
+// flow), so the restore targets the database's issued shard.
 const DB = "restoredb";
 
 async function putKey(key: string, value: string, database?: string): Promise<void> {
@@ -81,20 +92,14 @@ async function deleteKey(key: string, database?: string): Promise<void> {
 async function createRaftDatabase(): Promise<number> {
   const resp = await api("/v1/databases", { method: "POST", body: JSON.stringify({ name: DB, backend: "raft" }) });
   expect(resp.status, resp.text).toBeLessThan(300);
-  // The node's raft host carries the database's own shard beside the system
-  // shard (1); GET /status lists both once the shard is up.
-  let shards: number[] = [];
-  await expect
-    .poll(
-      async () => {
-        const status = (await api("/status")).json() as { shards?: { shard_id: number }[] };
-        shards = (status.shards ?? []).map((s) => s.shard_id).filter((id) => id !== 1);
-        return shards.length;
-      },
-      { timeout: LOAD_TIMEOUT },
-    )
-    .toBe(1);
-  return shards[0];
+  // The server issues the database its own shard ID and records it on the
+  // database. No raft group runs under that ID on a prefix tenant (see DB
+  // above), so GET /status, which lists the host's groups, never names it.
+  const info = await api(`/v1/databases/${encodeURIComponent(DB)}`);
+  expect(info.status, info.text).toBe(200);
+  const shardId = (info.json() as { shardId?: number }).shardId;
+  expect(shardId, info.text).toBeGreaterThan(1);
+  return shardId!;
 }
 
 function toast(page: Page, text: string | RegExp) {
@@ -141,7 +146,7 @@ const ORIGINAL: Record<string, string> = {
   "restore/gamma": "three",
 };
 
-test("verify checks a backup and restore brings changed and deleted keys back", async ({ page }) => {
+test("verify checks a backup and a restore of a shard it lacks imports nothing", async ({ page }) => {
   // The server's own reads of the original keys are the baseline.
   const baseline: Record<string, string> = {};
   const shardId = await createRaftDatabase();
@@ -153,6 +158,10 @@ test("verify checks a backup and restore brings changed and deleted keys back", 
     baseline[k] = got.text;
   }
   const id = await createBackupInUi(page);
+  // The backup holds the host's one raft group, the system shard.
+  const record = await api(`/v1/backups/${encodeURIComponent(id)}`);
+  expect(record.status, record.text).toBe(200);
+  expect((record.json() as { shard_count: number }).shard_count, record.text).toBe(1);
 
   // --- Verify through the UI. ---------------------------------------------
   await page.getByTestId("backup-verify").click();
@@ -188,31 +197,37 @@ test("verify checks a backup and restore brings changed and deleted keys back", 
   await expect(modal).toBeVisible();
   expect((await getKey("restore/beta", DB)).status).toBe(404);
 
-  // With the opt-in ticked the restore of the database's shard runs.
+  // With the opt-in ticked the restore validates the backup first, and the
+  // database's shard is not in it: on this prefix tenant the raft database is
+  // served from the system shard (docs/databases/architecture.md), so the
+  // server refuses before importing anything and the UI shows its error.
+  // Once every raft database gets its own group (OD-1 A there), the backup
+  // holds this shard and the restore must bring the original values back.
   await allowPlaintext.check();
   await modal.getByLabel("Target shards").fill(String(shardId));
   const restoreResp = page.waitForResponse((r) => r.url().endsWith("/v1/backups/restore"), { timeout: 90_000 });
   await confirmRestore(page);
   const rr = await restoreResp;
   const restoreText = await rr.text();
-  expect(rr.status(), restoreText).toBe(200);
   expect(JSON.parse(rr.request().postData() ?? "{}")).toMatchObject({
     backup_id: id,
     validate_first: true,
     allow_plaintext: true,
     target_shards: [shardId],
   });
-  await expect(toast(page, new RegExp(`Backup ${id} restored: 1 shard\\(s\\) in `))).toBeVisible({
-    timeout: LOAD_TIMEOUT,
-  });
-  await expect(modal).toBeHidden();
+  expect(rr.status(), restoreText).toBe(400);
+  const notInBackup = (JSON.parse(restoreText) as { error: string }).error;
+  expect(notInBackup).toContain(`failed verification at shard ${shardId}, before importing any shard`);
+  expect(notInBackup).toContain(`shard ${shardId} not found in backup ${id}`);
+  await expect(toast(page, notInBackup.replace(/\.+$/, "")).first()).toBeVisible({ timeout: LOAD_TIMEOUT });
+  await expect(modal).toBeVisible();
 
-  // --- Every original value is back on the server. ------------------------
-  for (const k of Object.keys(ORIGINAL)) {
-    const got = await getKey(k, DB);
-    expect(got.status, `${k}: ${got.text} after ${restoreText}`).toBe(200);
-    expect(got.text, `${k} after ${restoreText}`).toBe(baseline[k]);
-  }
+  // --- Nothing was imported: the changed and deleted keys stay so. ---------
+  const alpha = await getKey("restore/alpha", DB);
+  expect(alpha.status, alpha.text).toBe(200);
+  expect(alpha.text).toContain("changed");
+  expect((await getKey("restore/beta", DB)).status).toBe(404);
+  expect((await getKey("restore/gamma", DB)).text).toBe(baseline["restore/gamma"]);
 });
 
 test("a restore the server refuses shows the server's error", async ({ page }) => {

@@ -39,6 +39,11 @@ export interface SealState {
      * for Shamir key shares.
      */
     strategy: string;
+    /**
+     * True when the node runs with seal.enabled: false: protection "none"
+     * that can never be sealed or have encryption enabled in place.
+     */
+    sealDisabled: boolean;
     /** Number of Shamir shares provided toward the current unseal ceremony. */
     sharesProvided: number;
     /** Number of Shamir shares required to unseal (M in M-of-N). */
@@ -65,6 +70,7 @@ export const sealStore: SealState = $state({
     sealed: true,
     initialized: false,
     strategy: "",
+    sealDisabled: false,
     sharesProvided: 0,
     sharesRequired: 0,
     sharesTotal: 0,
@@ -85,6 +91,7 @@ export const sealStore: SealState = $state({
 export function updateSealStatus(status: SealStatus): void {
     sealStore.sealed = status.sealed;
     sealStore.strategy = status.strategy ?? "";
+    sealStore.sealDisabled = status.sealDisabled === true;
     sealStore.sharesProvided = status.sharesProvided;
     sealStore.sharesRequired = status.sharesRequired;
     sealStore.sharesTotal = status.sharesTotal;

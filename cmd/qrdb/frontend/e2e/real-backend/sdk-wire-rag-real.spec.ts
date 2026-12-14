@@ -21,7 +21,7 @@
 
 import { test, expect } from "./fixtures/daemon.ts";
 import { RestClient } from "../../../../../sdk/typescript/src/rest.js";
-import { NamespaceNotFoundError, RAGDocumentNotFoundError } from "../../../../../sdk/typescript/src/errors.js";
+import { RAGDocumentNotFoundError } from "../../../../../sdk/typescript/src/errors.js";
 import type { RAGClient } from "../../../../../sdk/typescript/src/interfaces.js";
 
 // The daemon serves a self-signed certificate; the sibling sdk-wire specs do the same.
@@ -80,13 +80,15 @@ test.describe("RAG over the real REST wire", () => {
     expect(found.results[0]?.chunkText.length).toBeGreaterThan(0);
   });
 
-  test("a query on an unknown namespace is NamespaceNotFoundError", async ({ ragDaemon }) => {
+  // The vector search answers a namespace this node has no index for with an
+  // empty result, not an error: "namespace not available on this node yet,
+  // returning empty results" (pkg/service/vector.go, vectorService.SearchSimilar).
+  test("a query on an unknown namespace returns no results", async ({ ragDaemon }) => {
     const client = await connect(ragDaemon.adminUrl);
     const db = `rag-ns-${Date.now()}`;
     await client.database.create({ name: db, backend: "memory" });
-    await expect(ragOf(client, db).query({ query: "anything", namespace: "no-such-namespace" })).rejects.toBeInstanceOf(
-      NamespaceNotFoundError,
-    );
+    const got = await ragOf(client, db).query({ query: "anything", namespace: "no-such-namespace" });
+    expect(got.results).toEqual([]);
   });
 
   // #2016 end to end: the REST client sends the database header, so a scoped

@@ -186,6 +186,11 @@ export interface MockState {
      * clusterHeld: true} and nothing else.
      */
     clusterHeld?: boolean;
+    /**
+     * A node started with seal.enabled: false (SealStatus.sealDisabled): it
+     * answers strategy "none", initialized and unsealed, with no barrier.
+     */
+    sealDisabled?: boolean;
   };
   unsealProgress: {
     sealed: boolean;
@@ -4257,6 +4262,7 @@ let authFactorSetVersion = 0;
         },
         AuditBinding: {
           Query: async (f: { actor?: string; resource?: string; action?: string; outcome?: string; tenant_id?: string; limit?: number }) => {
+            await maybeHold("AuditBinding.Query");
             maybeReject("AuditBinding.Query");
             const allEvents = [
               {

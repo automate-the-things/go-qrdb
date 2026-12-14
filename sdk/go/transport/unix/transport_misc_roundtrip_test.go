@@ -199,6 +199,24 @@ func TestUnixRT_BarrierStatus(t *testing.T) {
 	}
 }
 
+// TestUnixRT_BarrierStatus_SealDisabled: a node built without a seal says so
+// through the unix transport (#2054).
+func TestUnixRT_BarrierStatus_SealDisabled(t *testing.T) {
+	svc := &mockBarrierSvc{statusFn: func(context.Context) (*service.BarrierStatusInfo, error) {
+		return &service.BarrierStatusInfo{SealDisabled: true}, nil
+	}}
+	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc))
+	defer cleanup()
+
+	resp, err := tr.BarrierStatus(context.Background())
+	if err != nil {
+		t.Fatalf("BarrierStatus: %v", err)
+	}
+	if !resp.SealDisabled || resp.Sealed {
+		t.Fatalf("BarrierStatus = %+v, want SealDisabled and not Sealed", resp)
+	}
+}
+
 func TestUnixRT_BarrierInitializeShamir(t *testing.T) {
 	svc := &mockBarrierSvc{}
 	tr, cleanup := startAuthServer(t, unixserver.WithBarrierService(svc))

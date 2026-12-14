@@ -51,7 +51,8 @@ async function api(method: string, path: string, body?: unknown): Promise<string
 
 /** The value of the first "id" field of a JSON body, kept as a string. */
 function idOf(text: string): string {
-  const m = /"id":"?(\d+)"?/.exec(text);
+  // Ids are numbers on some resources and UUID strings on others (roles).
+  const m = /"id":"?([^",}]+)"?/.exec(text);
   expect(m, `no id in ${text}`).not.toBeNull();
   return m![1]!;
 }

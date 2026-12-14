@@ -66,7 +66,15 @@ services:
     user: "10001:10001"
     volumes:
       - /tmp
-      - gocache:/gocache
+      # A fresh project's gocache volume starts as a copy of the image's
+      # /gocache, which the integration stage fills with the suite's test
+      # binary and the qrdbd/qrdb builds (#2314): nocopy stays false, so every
+      # feature run starts from those builds instead of an empty cache.
+      - type: volume
+        source: gocache
+        target: /gocache
+        volume:
+          nocopy: false
     environment:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly

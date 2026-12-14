@@ -151,6 +151,13 @@ export interface TenantUserOptions extends TenantAdminOptions {
    * A tenant admin holds no data permission, so it cannot grant a new role one.
    */
   role?: string;
+  /**
+   * When set, the tenant admin creates a role of the tenant's own holding
+   * exactly these permissions and invites the user with it alone: no
+   * built-in role and no database-viewer role. Each must be one the tenant
+   * admin holds (dek:status and dek:rotate, say).
+   */
+  permissions?: string[];
 }
 
 export interface TenantAdminOptions {
@@ -160,6 +167,21 @@ export interface TenantAdminOptions {
   username?: string;
   /** Tenant isolation type. Default "prefix". */
   isolationType?: "prefix" | "barrier" | "volume";
+  /**
+   * Volume pool the fixture creates (POST /v1/volume-pools, as the system
+   * admin) before the tenant. A barrier or volume tenant needs one: the
+   * barrier registry keeps tenant barriers on a pool. A volume tenant is also
+   * placed on it (volume_pool); the server refuses that field for any other
+   * isolation type. Name the pool in volumePools too.
+   */
+  volumePool?: string;
+  /**
+   * Creates the tenant in the system-managed auto-unseal mode
+   * (barrier_auto_unseal), so its own barrier is open without share holders.
+   * Default false, the self-managed mode, whose barrier stays sealed until
+   * its holders unseal it.
+   */
+  barrierAutoUnseal?: boolean;
 }
 
 /** A client certificate and its private key, both PEM. */
@@ -292,6 +314,13 @@ async function provisionTenantAdmin(
   };
   await waitForHealthy(daemon);
 
+  if (opts.volumePool) {
+    const pool = await daemonRequest(daemon.adminUrl, "POST", "/v1/volume-pools", { name: opts.volumePool }, systemAdmin);
+    if (pool.status >= 300) {
+      throw new Error(`create volume pool ${opts.volumePool} returned ${pool.status}: ${pool.text.slice(0, 300)}`);
+    }
+  }
+
   const username = opts.username ?? `${opts.tenant}-admin`;
   const { keyPem, csrPem } = freshKeyAndCSR(username);
   const created = await daemonRequest(
@@ -302,6 +331,8 @@ async function provisionTenantAdmin(
       id: opts.tenant,
       name: opts.tenant,
       isolation_type: opts.isolationType ?? "prefix",
+      ...(opts.volumePool && opts.isolationType === "volume" ? { volume_pool: opts.volumePool } : {}),
+      ...(opts.barrierAutoUnseal ? { barrier_auto_unseal: true } : {}),
       admin_username: username,
       admin_csr_pem: csrPem,
     },
@@ -328,36 +359,16 @@ async function provisionTenantUser(
 ): Promise<Required<Pick<DomDaemon, "systemAdmin" | "tenantAdmin" | "tenantUser">>> {
   const admins = await provisionTenantAdmin(daemon, opts);
   const admin = admins.tenantAdmin;
-  const roleName = opts.role ?? "operator";
-  const roles = await daemonRequest(daemon.adminUrl, "GET", "/roles/list", undefined, admin);
-  const role = ((roles.json as { roles?: { id: string; name: string }[] } | null)?.roles ?? []).find(
-    (r) => r.name === roleName,
-  );
-  if (roles.status >= 300 || !role) {
-    throw new Error(`role ${roleName} not in tenant ${opts.tenant} (${roles.status}): ${roles.text.slice(0, 300)}`);
-  }
-  // The operator role has no database permissions, so the user could not see
-  // the database its data lives in; the tenant admin, who holds them, grants
-  // listing and reading databases in a role of the tenant's own.
-  const viewerName = `${opts.tenant}-databases`;
-  const viewer = await daemonRequest(
-    daemon.adminUrl,
-    "POST",
-    "/roles",
-    { name: viewerName, tenant_id: opts.tenant, permissions: ["databases:list", "databases:read"] },
-    admin,
-  );
-  const vr = viewer.json as { id?: string } | null;
-  if (viewer.status >= 300 || !vr?.id) {
-    throw new Error(`create role ${viewerName} returned ${viewer.status}: ${viewer.text.slice(0, 300)}`);
-  }
+  const roleIds = opts.permissions !== undefined
+    ? [await createTenantRole(daemon, admin, opts.tenant, `${opts.tenant}-custom`, opts.permissions)]
+    : await builtinAndViewerRoles(daemon, admin, opts);
 
   const username = opts.userName ?? `${opts.tenant}-user`;
   const invite = await daemonRequest(
     daemon.adminUrl,
     "POST",
     "/users/invite",
-    { username, email: `${username}@example.test`, roleIDs: [role.id, vr.id] },
+    { username, email: `${username}@example.test`, roleIDs: roleIds },
     admin,
   );
   const vj = invite.json as { token?: string } | null;
@@ -378,8 +389,57 @@ async function provisionTenantUser(
   }
   return {
     ...admins,
-    tenantUser: { certPem, keyPem, tenant: opts.tenant, username, roleIds: [role.id, vr.id] },
+    tenantUser: { certPem, keyPem, tenant: opts.tenant, username, roleIds },
   };
+}
+
+/** Creates a role of the tenant's own, as its admin, and returns its id. */
+async function createTenantRole(
+  daemon: DomDaemon,
+  admin: ClientCredential,
+  tenant: string,
+  name: string,
+  permissions: string[],
+): Promise<string> {
+  const created = await daemonRequest(
+    daemon.adminUrl,
+    "POST",
+    "/roles",
+    { name, tenant_id: tenant, permissions },
+    admin,
+  );
+  const cr = created.json as { id?: string } | null;
+  if (created.status >= 300 || !cr?.id) {
+    throw new Error(`create role ${name} returned ${created.status}: ${created.text.slice(0, 300)}`);
+  }
+  return cr.id;
+}
+
+/**
+ * The tenant's built-in role (operator by default) and a role of its own
+ * listing and reading databases: the default plain user's two roles.
+ */
+async function builtinAndViewerRoles(
+  daemon: DomDaemon,
+  admin: ClientCredential,
+  opts: TenantUserOptions,
+): Promise<string[]> {
+  const roleName = opts.role ?? "operator";
+  const roles = await daemonRequest(daemon.adminUrl, "GET", "/roles/list", undefined, admin);
+  const role = ((roles.json as { roles?: { id: string; name: string }[] } | null)?.roles ?? []).find(
+    (r) => r.name === roleName,
+  );
+  if (roles.status >= 300 || !role) {
+    throw new Error(`role ${roleName} not in tenant ${opts.tenant} (${roles.status}): ${roles.text.slice(0, 300)}`);
+  }
+  // The operator role has no database permissions, so the user could not see
+  // the database its data lives in; the tenant admin, who holds them, grants
+  // listing and reading databases in a role of the tenant's own.
+  const viewer = await createTenantRole(daemon, admin, opts.tenant, `${opts.tenant}-databases`, [
+    "databases:list",
+    "databases:read",
+  ]);
+  return [role.id, viewer];
 }
 
 function writeConfig(path: string, opts: StartDaemonOptions): void {
@@ -414,6 +474,8 @@ function writeConfig(path: string, opts: StartDaemonOptions): void {
       "    allow_volume_storage: true",
       `    allowed_volume_pools: [${opts.volumePools.map((n) => `"${n}"`).join(", ")}]`,
     );
+    // A tenant created in the system-managed mode needs the entitlement too.
+    if (opts.tenantAdmin?.barrierAutoUnseal) lines.push("    allow_system_managed_barrier: true");
   }
   if (opts.corsOrigins !== undefined && opts.corsOrigins.length > 0) {
     lines.push("cors:", "  allowed_origins:");

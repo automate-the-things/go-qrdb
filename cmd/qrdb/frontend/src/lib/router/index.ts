@@ -5,6 +5,7 @@ export { adminPath, formatRoute, parseRoute, type Route } from "./routes.ts";
 export {
   applyRoute,
   closeSheet,
+  closeSheetReplace,
   initialRoute,
   openSheet,
   routeOf,
