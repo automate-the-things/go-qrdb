@@ -48,6 +48,14 @@ type Server struct {
 	listener   net.Listener
 	logger     *slog.Logger
 	opts       serverOptions
+	// stopGrace bounds how long Stop lets in-flight RPCs finish; NewServer
+	// sets it to defaultStopGrace.
+	stopGrace time.Duration
+	// stopWork ends the work an RPC hands off beyond its own life (the
+	// Maintenance size walk), so none of it outlives Stop against a store
+	// that may be closing. Start sets both; Stop calls stopWork.
+	work     context.Context
+	stopWork context.CancelFunc
 	// served is closed when the goroutine Start runs Serve on has
 	// returned: Serve has then closed every socket it holds on the address.
 	served chan struct{}
@@ -144,9 +152,10 @@ func mvccLeaderCheck(svc service.MVCCKVServicer) func(context.Context) bool {
 // database. The server does not start until Start() is called.
 func NewServer(dbName, addr string, opts ...ServerOption) *Server {
 	s := &Server{
-		addr:   addr,
-		dbName: dbName,
-		logger: slog.Default(),
+		addr:      addr,
+		dbName:    dbName,
+		logger:    slog.Default(),
+		stopGrace: defaultStopGrace,
 	}
 	for _, opt := range opts {
 		opt(&s.opts)
@@ -230,7 +239,9 @@ func (s *Server) Start() error {
 	}
 
 	// Register etcd Maintenance service.
+	s.work, s.stopWork = context.WithCancel(context.Background())
 	maintenanceSrv := &maintenanceServer{
+		work:      s.work,
 		adminSvc:  s.opts.adminSvc,
 		mvccSvc:   s.opts.mvccSvc,
 		clusterID: s.opts.clusterID,
@@ -261,18 +272,26 @@ func (s *Server) admissionChains() (grpc.UnaryServerInterceptor, grpc.StreamServ
 		grpcapi.ChainStreamServerInterceptors(grpcapi.ClientLimitStreamInterceptor(s.opts.clientLimit), s.streamAuthorize)
 }
 
-// stopGrace bounds how long Stop lets in-flight RPCs finish before it ends
-// them. A Watch or LeaseKeepAlive stream never finishes on its own, so an
+// defaultStopGrace bounds how long Stop lets in-flight RPCs finish before it
+// ends them. A Watch or LeaseKeepAlive stream never finishes on its own, so an
 // unbounded GracefulStop would hang a release or a disable of the database's
 // etcd listener for as long as one client keeps a stream open.
-var stopGrace = 5 * time.Second
+const defaultStopGrace = 5 * time.Second
 
 // Stop shuts down the etcd gRPC server: it stops accepting, lets in-flight
-// RPCs finish for up to stopGrace, then ends whatever is still open (the
-// clients' Watch and LeaseKeepAlive streams above all).
+// RPCs finish for up to the server's stop grace, then ends whatever is still
+// open (the clients' Watch and LeaseKeepAlive streams above all). Ending an
+// RPC once the grace has passed cuts unary RPCs too, a Txn included: its
+// client sees the call fail, while a write already proposed to Raft still
+// commits or not on its own, exactly as when a client's connection drops.
+// Stop also ends the work the server's RPCs handed off (the Maintenance size
+// walk), which never outlives the server.
 func (s *Server) Stop() {
+	if s.stopWork != nil {
+		s.stopWork()
+	}
 	if s.grpcServer != nil {
-		stopGRPCServer(s.grpcServer, stopGrace)
+		stopGRPCServer(s.grpcServer, s.stopGrace)
 	}
 	// Start serves the listener on a goroutine, so a Stop that runs before
 	// that goroutine has handed it to gRPC finds no listener for
