@@ -346,9 +346,17 @@ const OrderedUniqueCheck feature.Feature = "ordered-unique-check"
 // (docs/secondary-indexes/engineering.md).
 const IndexRescope feature.Feature = "index-rescope"
 
+// CredentialSealedValues is the sealed credential value format: a value under
+// a credential key written as the sealed magic and an AEAD body under the
+// credential data key (pkg/credentials keywrap.go). A binary without it
+// returns that ciphertext to a caller as the credential itself, so until every
+// member advertises this feature the credential service writes values in the
+// plaintext format; it reads both formats at all times.
+const CredentialSealedValues feature.Feature = "credential-sealed-values"
+
 // supported lists the features this binary implements. A new feature is
 // added here, and to nothing else in this package.
-var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn}
+var supported = []feature.Feature{GuardedWrites, ClusterShardIDs, PrefixCompaction, NodeCompaction, ClusterSeal, ImportStaging, RangeDelete, PrefixMove, AuditAppend, VectorEngine, TimeSeriesRetention, LeaseCheckpoint, PerNodeBarrierKeys, VerifiableLog, RollingMigration, TenantUndo, VerifiableLogKeys, VectorManhattan, CommandCaps, LockCreateRevisionToken, TransactionReads, VerifiableLogAudit, PendingUserTTL, VerifiableLogDrop, VerifiableLogSealed, OrderedUniqueCheck, IndexRescope, IndexCatalog, VerifiableLogAuditOnce, EtcdTxn, CredentialSealedValues}
 
 // Supported returns the features this binary implements.
 func Supported() []feature.Feature {
