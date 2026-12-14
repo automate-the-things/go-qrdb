@@ -6390,6 +6390,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedNotReadyError.Reason	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Holder	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Policy	field github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Policy
+github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.TakeOverFrom	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/node.SeedOptions.Verifier	field github.com/jeremyhahn/go-qrdb/pkg/firstboot/seed.Verifier
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServeSealedWindow	func(ctx context.Context, n *github.com/jeremyhahn/go-qrdb/sdk/go/node.Node, extraOpts ...github.com/jeremyhahn/go-qrdb/pkg/server.ServerOption) error
 github.com/jeremyhahn/go-qrdb/sdk/go/node.ServerCreateError	type struct
