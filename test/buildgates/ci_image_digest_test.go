@@ -31,13 +31,20 @@ package buildgates
 //     GITHUB_TOKEN. It is the only job that holds packages: write. Consumers
 //     still take the artifact, so a fork's pull request, whose token cannot
 //     write a package, runs the same path as main.
+//   - in the merge group alone (#2375) the 8 GiB integration image does not
+//     ride the artifact, whose upload stalled and evicted the PR:
+//     integration-image's save pushes it to a run-scoped `-mq-` tag and
+//     uploads only its reference and ID, and each consumer's load pulls
+//     that digest and refuses any other ID. integration-image holds
+//     packages: write for that push; the token reaches those two scripts
+//     only under the merge-group expression (registryHandoff).
 //
 // Each property below is one edit from going false without anything else
 // noticing:
 //
 //   - a step that logs in, pushes or pulls, or holds the registry token,
 //     anywhere but publish's push step (or the toolchain job's read-only
-//     pull of the digest preflight resolved): a pull request's run would
+//     pull of the digest preflight resolved, or the merge-group handoff): a pull request's run would
 //     hold a write-scoped credential, or a consumer would run an image other
 //     than the one this commit built;
 //   - CI_PUBLISH widened past a push to main;
@@ -227,8 +234,16 @@ func digestProblems(body []byte, floor int) (problems, consumers []string) {
 	for _, name := range slices.Sorted(maps.Keys(wf.Jobs)) {
 		job := wf.Jobs[name]
 		problems = append(problems, registryProblems(name, job)...)
-		if name != imagePublisher && job.Permissions["packages"] == "write" {
-			problems = append(problems, name+" sets permissions packages: write: only "+imagePublisher+" pushes a package")
+		if name != imagePublisher && name != handoffProducer && job.Permissions["packages"] == "write" {
+			problems = append(problems, name+" sets permissions packages: write: only "+imagePublisher+
+				" pushes a package, and "+handoffProducer+" only its merge-group handoff")
+		}
+		if name == handoffProducer && job.Permissions["packages"] != "write" && slices.ContainsFunc(job.Steps, func(s digestStep) bool {
+			_, set := s.Env["CI_IMAGE_HANDOFF"]
+			return set
+		}) {
+			problems = append(problems, name+" hands the image over through the registry without permissions packages: write: "+
+				"the merge group's push would fail")
 		}
 		if producerFamily(name) != "" {
 			continue
@@ -278,7 +293,7 @@ func producerProblems(name string, job digestJob, family string) []string {
 				problems = append(problems, name+"'s upload "+strconv.Quote(art)+
 					" does not set if-no-files-found: error: a missing tar would upload nothing and pass")
 			}
-			if !strings.HasSuffix(s.With["path"], "/"+art+"/image.tar") {
+			if p := s.With["path"]; !strings.HasSuffix(p, "/"+art+"/image.tar") && !(art == handoffArtifact && strings.HasSuffix(p, "/"+art+"/image.*")) {
 				problems = append(problems, name+"'s upload "+strconv.Quote(art)+" uploads "+
 					strconv.Quote(s.With["path"])+"; want the tar scripts/ci-image.sh save wrote, <dir>/"+art+"/image.tar")
 			}
@@ -443,10 +458,15 @@ func registryProblems(name string, job digestJob) []string {
 			problems = append(problems, lan...)
 			continue
 		}
-		if !registryAccess.MatchString(s.Run) && !registryAccess.MatchString(s.Uses) && !holdsRegistryToken(s.Env) {
+		_, handoffSet := s.Env["CI_IMAGE_HANDOFF"]
+		if !registryAccess.MatchString(s.Run) && !registryAccess.MatchString(s.Uses) && !holdsRegistryToken(s.Env) && !handoffSet {
 			continue
 		}
 		if toolchainLookup(name, s) {
+			continue
+		}
+		if handoff, ok := registryHandoff(name, s); ok {
+			problems = append(problems, handoff...)
 			continue
 		}
 		switch {
@@ -1111,6 +1131,59 @@ func holdsRegistryToken(env map[string]string) bool {
 	return false
 }
 
+// #2375: in the merge group the 8 GiB integration image stalled its
+// artifact upload and evicted the PR. There, and only there, the producer's
+// save pushes it to a run-scoped `<hash>-mq-<run>-<attempt>` tag and the
+// consumers' load pulls that digest and checks it against it_id. The
+// artifact still carries the reference and the ID; every other event
+// still moves the tar. The token reaches only those two scripts, and only
+// under the merge-group expression.
+const (
+	handoffProducer = "integration-image"
+	handoffArtifact = "it-image"
+	handoffTokenIf  = "${{ github.event_name == 'merge_group' && secrets.GITHUB_TOKEN || '' }}"
+	handoffModeIf   = "${{ github.event_name == 'merge_group' && 'registry' || 'artifact' }}"
+)
+
+// registryHandoff reports whether s is the #2375 handoff: the producer's
+// save of the integration image or a consumer's load of it. ok is false
+// when s is neither, so the caller's rules apply. When ok, problems lists
+// how the step strays from the merge-group-only form.
+func registryHandoff(name string, s digestStep) (problems []string, ok bool) {
+	save, load := false, false
+	for _, m := range imageSave.FindAllStringSubmatch(s.Run, -1) {
+		save = save || m[1] == handoffArtifact
+	}
+	for _, m := range imageLoad.FindAllStringSubmatch(s.Run, -1) {
+		load = load || m[1] == handoffArtifact
+	}
+	switch {
+	case save && name == handoffProducer:
+		if s.Env["CI_IMAGE_HANDOFF"] != handoffModeIf {
+			problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+" sets CI_IMAGE_HANDOFF to "+
+				strconv.Quote(s.Env["CI_IMAGE_HANDOFF"])+"; want "+handoffModeIf+": only the merge group pushes the image")
+		}
+	case load && name != handoffProducer && name != imagePublisher:
+		if _, set := s.Env["CI_IMAGE_HANDOFF"]; set {
+			problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+
+				" sets CI_IMAGE_HANDOFF: the load follows the reference the artifact carries")
+		}
+	default:
+		return nil, false
+	}
+	if strings.Contains(s.Run, "docker ") || strings.Contains(s.Run, "${{") {
+		problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+
+			" runs more than scripts/ci-image.sh: the registry is reached only through its handoff")
+	}
+	for k, v := range s.Env {
+		if (k == "CI_REGISTRY_TOKEN" || strings.Contains(v, "secrets.")) && v != handoffTokenIf {
+			problems = append(problems, name+"'s step "+strconv.Quote(s.Name)+" sets "+k+" to "+strconv.Quote(v)+
+				"; want "+handoffTokenIf+": no other event holds the token")
+		}
+	}
+	return problems, true
+}
+
 func markOutputs(read map[string]bool, s string) {
 	for _, m := range producerOutputRef.FindAllStringSubmatch(s, -1) {
 		read[m[1]+".outputs."+m[2]] = true
@@ -1235,6 +1308,7 @@ jobs:
     needs: [preflight]
     permissions:
       contents: read
+      packages: write
     outputs:
       it_image: ${{ steps.build.outputs.it_image }}
       it_id: ${{ steps.save.outputs.it_id }}
@@ -1274,6 +1348,10 @@ jobs:
           key: ci-image-digest-${{ steps.names.outputs.it_record }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save the integration image
         id: save
+        env:
+          CI_IMAGE_HANDOFF: ${{ github.event_name == 'merge_group' && 'registry' || 'artifact' }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ github.event_name == 'merge_group' && secrets.GITHUB_TOKEN || '' }}
         run: |
           id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")
       - name: Upload the integration image
@@ -1385,6 +1463,8 @@ jobs:
           IMAGE: ${{ needs.integration-image.outputs.it_image }}
           ID: ${{ needs.integration-image.outputs.it_id }}
           PULLED: ${{ steps.pull_it.outputs.pulled }}
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ github.event_name == 'merge_group' && secrets.GITHUB_TOKEN || '' }}
         run: |
           [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image" "$IMAGE" "$ID"
       - name: Integration tests
@@ -1572,6 +1652,21 @@ func TestCIImageDigest_CanFail(t *testing.T) {
 		{name: "a consumer writes packages", old: "  lint:\n    runs-on: ubuntu-latest\n",
 			new: "  lint:\n    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n"},
 		{name: "no packages write", old: "packages: write", new: "packages: read"},
+		// #2375: the merge-group registry handoff, and only it.
+		{name: "a handoff on every event", old: "CI_IMAGE_HANDOFF: ${{ github.event_name == 'merge_group' && 'registry' || 'artifact' }}",
+			new: "CI_IMAGE_HANDOFF: registry"},
+		{name: "a handoff save holding the token on every event", old: "          CI_REGISTRY_TOKEN: ${{ github.event_name == 'merge_group' && secrets.GITHUB_TOKEN || '' }}\n        run: |\n          id=",
+			new: "          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: |\n          id="},
+		{name: "a handoff load holding the token on every event", old: "          CI_REGISTRY_TOKEN: ${{ github.event_name == 'merge_group' && secrets.GITHUB_TOKEN || '' }}\n        run: |\n          [",
+			new: "          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: |\n          ["},
+		{name: "a handoff load that pulls by hand", old: `[ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image"`,
+			new: `docker pull "$IMAGE"; [ "$PULLED" = true ] || scripts/ci-image.sh load "$RUNNER_TEMP/it-image"`},
+		{name: "a handoff mode on a consumer", old: "          PULLED: ${{ steps.pull_it.outputs.pulled }}\n          CI_REGISTRY_USER",
+			new: "          PULLED: ${{ steps.pull_it.outputs.pulled }}\n          CI_IMAGE_HANDOFF: registry\n          CI_REGISTRY_USER"},
+		{name: "a handoff without packages write", old: "      contents: read\n      packages: write\n    outputs:\n      it_image:",
+			new: "      contents: read\n    outputs:\n      it_image:"},
+		{name: "a toolchain upload of a glob", old: "path: ${{ runner.temp }}/toolchain-image/image.tar", new: "path: ${{ runner.temp }}/toolchain-image/image.*"},
+		{name: "an integration upload of another glob", old: "path: ${{ runner.temp }}/it-image/image.tar", new: "path: ${{ runner.temp }}/it-image/*"},
 		{name: "no save", old: `id=$(scripts/ci-image.sh save "$IT_IMAGE" "$RUNNER_TEMP/it-image")`, new: `echo saved`},
 		{name: "an upload that tolerates no file", old: "          path: ${{ runner.temp }}/it-image/image.tar\n          if-no-files-found: error\n",
 			new: "          path: ${{ runner.temp }}/it-image/image.tar\n"},
