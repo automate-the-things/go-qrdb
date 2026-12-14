@@ -54,7 +54,9 @@ var ErrRecoveryKeysExist = errors.New("qrdb/seal: recovery keys already exist; r
 // encryption migration (AdoptMigratedRootKey) installs a new root key and
 // deletes them, so after it HasRecoveryKeys is false and they are generated
 // again; generation and that adoption hold the recovery domain's
-// redistribution slot, so neither sees the other half done.
+// redistribution slot, so neither sees the other half done, and a generation
+// on a barrier whose root key was adopted is refused with ErrRootKeyAdopted:
+// this barrier still holds the pre-migration key.
 func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int, policy FactorPolicy) (*RecoveryKeyResult, error) {
 	if b.IsSealed() {
 		return nil, ErrSealed
@@ -65,11 +67,32 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	if b.distributor == nil {
 		return nil, ErrCeremonyDistributorNotConfigured
 	}
+	// The key is read before the recovery domain's redistribution slot is
+	// taken: reading the root key may wait for the EpochBarrier lock, and an
+	// adoption waits for this slot, so holding the slot across that read
+	// would let an adoption made while the EpochBarrier lock is held and this
+	// generation wait on each other. The adoption is the only change of this
+	// barrier's root key and of its strategy, and it sets rootKeyAdopted
+	// while it holds the slot, so the key read here is still the one in
+	// force unless that flag is set below.
+	if b.rootKeyAdopted.Load() {
+		return nil, ErrRootKeyAdopted
+	}
+	noEncryption := b.ActiveStrategy() == StrategyNone
+	rootKey, err := b.recoveryRootKey(ctx, noEncryption)
+	if err != nil {
+		return nil, err
+	}
+	defer rootKey.Destroy()
+
 	release, err := b.lockRedistribution(ctx, DomainRecovery)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if b.rootKeyAdopted.Load() {
+		return nil, ErrRootKeyAdopted
+	}
 	exists, err := b.base.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
 	if err != nil {
 		return nil, err
@@ -77,17 +100,11 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	if exists {
 		return nil, ErrRecoveryKeysExist
 	}
-	rootKey, err := b.recoveryRootKey(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer rootKey.Destroy()
 
 	params, err := b.redistributeToLocked(ctx, b, DomainRecovery, rootKey, threshold, policy, nil, 0)
 	if err != nil {
 		return nil, err
 	}
-	noEncryption := b.ActiveStrategy() == StrategyNone
 	if noEncryption {
 		b.logger.Warn("recovery keys generated on a barrier with seal strategy none protect no data: they wrap a random key, authorise only a recover, and are deleted when encryption is enabled")
 	}
@@ -107,8 +124,8 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 // only while the barrier stays unencrypted: the migration that encrypts it
 // deletes them (AdoptMigratedRootKey). The caller owns the buffer and must
 // destroy it.
-func (b *StorageBarrier) recoveryRootKey(ctx context.Context) (*secure.Buffer, error) {
-	if active, _ := b.activeStrategy.Load().(StrategyID); active == StrategyNone {
+func (b *StorageBarrier) recoveryRootKey(ctx context.Context, noEncryption bool) (*secure.Buffer, error) {
+	if noEncryption {
 		return newUnsealKey()
 	}
 	return b.masterKeyBuffer(ctx)
