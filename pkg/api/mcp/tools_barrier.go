@@ -432,6 +432,11 @@ func handleBarrierStatus(svc service.BarrierServicer) mcpserver.ToolHandlerFunc 
 		if status.ClusterMigration != nil {
 			resp["cluster_migration"] = status.ClusterMigration
 		}
+		// As on REST: only a seal-disabled node carries it, and a client
+		// offers no enable-encryption there, which the node refuses.
+		if status.SealDisabled {
+			resp["seal_disabled"] = true
+		}
 
 		data, jsonErr := json.Marshal(resp)
 		if jsonErr != nil {
