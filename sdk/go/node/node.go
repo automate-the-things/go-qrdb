@@ -578,6 +578,7 @@ type nodeOptions struct {
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
+	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -4172,6 +4173,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	}
 	if nOpts != nil && nOpts.credentialRotation != nil {
 		credOpts = append(credOpts, credentials.WithRotationValueSource(nOpts.credentialRotation))
+	}
+	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
+		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
 	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)
