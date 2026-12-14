@@ -476,11 +476,10 @@ func TestRoutingRoleService_SameTenantRoutesToSelf(t *testing.T) {
 	}
 }
 
-// A system-tenant caller MAY target another tenant.
 // A system-tenant caller may NOT target another tenant by name: the
 // system-tenant lift was removed (owner ruling, 2026-10-01). This is now
 // symmetric with TestRoutingRoleService_CrossTenantDenied's non-system case.
-func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
+func TestRoutingRoleService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -497,6 +496,62 @@ func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListRoles(sctx, &ListRolesRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListRoles(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+}
+
+
+// An auth-off request runs as the system tenant (issue #2113). Its role CRUD
+// works when the request names no tenant, or names the system tenant: the
+// role lands in the system tenant and is listed there. Naming any other
+// tenant, "default" included, is refused before a store is touched.
+func TestRoutingRoleService_SystemCallerOwnTenantRoundTrip(t *testing.T) {
+	svc, storeA, storeB := crossTenantSetup(t)
+	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
+
+	var denied *tenant.CrossTenantDeniedError
+	if _, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: "nodefault", TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("CreateRole(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+	if _, err := svc.ListRoles(sctx, &ListRolesRequest{TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("ListRoles(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+
+	for _, requested := range []string{"", tenantid.System} {
+		name := "sysunnamed"
+		if requested != "" {
+			name = "sysnamed"
+		}
+		created, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: name, TenantID: requested})
+		if err != nil {
+			t.Fatalf("CreateRole(system, tenant %q): %v", requested, err)
+		}
+		if created.TenantID != tenantid.System {
+			t.Fatalf("CreateRole(system, tenant %q) TenantID = %q, want %q", requested, created.TenantID, tenantid.System)
+		}
+		got, err := svc.GetRole(sctx, created.ID)
+		if err != nil {
+			t.Fatalf("GetRole(%s): %v", created.ID, err)
+		}
+		if got.Name != name {
+			t.Fatalf("GetRole(%s) Name = %q, want %q", created.ID, got.Name, name)
+		}
+	}
+
+	list, err := svc.ListRoles(sctx, &ListRolesRequest{})
+	if err != nil {
+		t.Fatalf("ListRoles(system): %v", err)
+	}
+	listed := map[string]bool{}
+	for _, r := range list.Roles {
+		listed[r.Name] = true
+	}
+	for _, want := range []string{"sysunnamed", "sysnamed"} {
+		if !listed[want] {
+			t.Fatalf("ListRoles(system) misses %q: %v", want, listed)
+		}
+	}
+	if len(storeA.m) != 0 || len(storeB.m) != 0 {
+		t.Fatal("system-tenant roles leaked into a tenant store")
 	}
 }
 

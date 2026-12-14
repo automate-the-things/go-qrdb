@@ -494,7 +494,7 @@ func TestRoutingUserService_GetUserByEmail(t *testing.T) {
 // lift was removed (owner ruling, 2026-10-01). This is now symmetric with the
 // non-system case TestRoutingUserService_AllRequestTenantMethodsReconciled
 // already covers.
-func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
+func TestRoutingUserService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -512,6 +512,62 @@ func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListUsers(sctx, &ListUsersRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListUsers(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+}
+
+
+// An auth-off request runs as the system tenant (issue #2113). Its user CRUD
+// works when the request names no tenant, or names the system tenant: the
+// user lands in the system tenant and is listed there. Naming any other
+// tenant, "default" included, is refused before a store is touched.
+func TestRoutingUserService_SystemCallerOwnTenantRoundTrip(t *testing.T) {
+	svc, storeA, storeB := crossTenantSetup(t)
+	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
+
+	var denied *tenant.CrossTenantDeniedError
+	if _, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: "nodefault", TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("CreateUser(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+	if _, err := svc.ListUsers(sctx, &ListUsersRequest{TenantID: "default"}); !errors.As(err, &denied) {
+		t.Fatalf("ListUsers(system->default) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+
+	for _, requested := range []string{"", tenantid.System} {
+		name := "sysunnamed"
+		if requested != "" {
+			name = "sysnamed"
+		}
+		created, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: name, TenantID: requested})
+		if err != nil {
+			t.Fatalf("CreateUser(system, tenant %q): %v", requested, err)
+		}
+		if created.TenantID != tenantid.System {
+			t.Fatalf("CreateUser(system, tenant %q) TenantID = %q, want %q", requested, created.TenantID, tenantid.System)
+		}
+		got, err := svc.GetUser(sctx, created.ID)
+		if err != nil {
+			t.Fatalf("GetUser(%d): %v", created.ID, err)
+		}
+		if got.Username != name {
+			t.Fatalf("GetUser(%d) Username = %q, want %q", created.ID, got.Username, name)
+		}
+	}
+
+	list, err := svc.ListUsers(sctx, &ListUsersRequest{})
+	if err != nil {
+		t.Fatalf("ListUsers(system): %v", err)
+	}
+	listed := map[string]bool{}
+	for _, u := range list.Users {
+		listed[u.Username] = true
+	}
+	for _, want := range []string{"sysunnamed", "sysnamed"} {
+		if !listed[want] {
+			t.Fatalf("ListUsers(system) misses %q: %v", want, listed)
+		}
+	}
+	if len(storeA.m) != 0 || len(storeB.m) != 0 {
+		t.Fatal("system-tenant users leaked into a tenant store")
 	}
 }
 

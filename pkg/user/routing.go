@@ -261,8 +261,9 @@ func (r *routingUserService) atomicCapable(ctx context.Context, guarded kvstore.
 
 // CreateUser routes on the EFFECTIVE tenant reconciled from the caller's
 // authenticated identity and the request's TenantID (see
-// tenant.EffectiveTenant). A normal tenant caller may only create users in
-// its own tenant; a request tenant naming a different tenant is rejected with
+// tenant.EffectiveTenant). Every caller, the system tenant included (an
+// auth-off request runs as it), may only create users in its own tenant; a
+// request tenant naming a different tenant is rejected with
 // *tenant.CrossTenantDeniedError. The request's TenantID is normalized to the
 // effective tenant before the store call so the stored record's tenant is
 // authoritative rather than attacker-controlled.
@@ -560,8 +561,8 @@ func (r *routingUserService) DeleteUser(ctx context.Context, id uint64) error {
 }
 
 // ListUsers routes on the EFFECTIVE tenant reconciled from the caller's
-// identity and the request's TenantID. A normal tenant caller may only
-// enumerate its own tenant; a request tenant naming a different tenant is
+// identity and the request's TenantID. Every caller, the system tenant
+// included, may only enumerate its own tenant; a request tenant naming a different tenant is
 // rejected with *tenant.CrossTenantDeniedError. The request's TenantID filter
 // is normalized to the effective tenant before the store scan.
 func (r *routingUserService) ListUsers(ctx context.Context, req *ListUsersRequest) (*ListUsersResponse, error) {
