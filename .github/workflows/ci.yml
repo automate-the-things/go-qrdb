@@ -5923,6 +5923,9 @@ jobs:
         run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
       - name: Code review workflow tests (v5.19.0)
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
+      # Owner ruling 1993: the blocking set is the repository variable REVIEW_BLOCKING (code-review v5.20.6).
+      - name: Code review workflow tests (v5.20.6)
+        run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
