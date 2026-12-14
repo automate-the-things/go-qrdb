@@ -15,6 +15,8 @@
 # limitations under the License.
 #
 # test-tags.sh: run go test over the command surface under every reduced-protocol tag set.
+# The full tag set is not one of them (#2314): the coverage legs run these
+# packages under it, with -race.
 set -eu
 
 ROOT="${TEST_TAGS_ROOT:-.}"

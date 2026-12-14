@@ -2191,16 +2191,19 @@ vet:
 # Supported build-tag combinations
 SUPPORTED_TAG_SETS := $(MIN_TAGS) $(MIN_TAGS),integration $(MIN_TAGS),clusterproof $(MIN_TAGS),clusterproof,clusterproof_container $(LINT_TAGS) $(LINT_TAGS),integration $(LINT_TAGS),qrdb_fts $(NOMYSQL_TAGS) $(NOMYSQL_TAGS),integration $(NOPGSQL_TAGS) $(NOPGSQL_TAGS),integration $(NOSQLFAMILY_TAGS) $(NOSQLFAMILY_TAGS),integration $(NOETCD_TAGS) $(NOETCD_TAGS),integration
 
-# TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs.
-# CI runs it in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags
-# matrix), split by measured time (minutes per set in a merge queue run; each
-# leg's first set also compiles, about 3): leg 1 the full set (5) and etcd off
-# (2.4), leg 2 PostgreSQL off (4.4) and the SQL family off (2.5) plus the
-# codec_cbor run (2), leg 3 MySQL off (2.8) and ci.yml's test-objstore-cloud
-# step (3.4). Every set is in exactly one leg, so the legs together run
-# TEST_TAGS_SETS.
+# TEST_TAGS_SETS is the subset of SUPPORTED_TAG_SETS that `make test-tags` runs:
+# the reduced-protocol rungs. The full set (LINT_TAGS, BUILD_TAGS) is not a rung
+# (#2314, R-D3): the coverage legs run every TEST_TAGS_PKGS package under
+# BUILD_TAGS, with -race (cmd/qrdbd and cmd/qrdb in `auth`, pkg/service in
+# `service`), and test/buildgates/make_legs_test.go holds that. CI runs the
+# rungs in the legs TEST_TAGS_LEGS, one job each (ci.yml's test-tags matrix),
+# split by measured time (minutes per set in a merge queue run; each leg's first
+# set also compiles, about 3): leg 1 etcd off (2.4), leg 2 PostgreSQL off (4.4)
+# and the SQL family off (2.5) plus the codec_cbor run (2), leg 3 MySQL off
+# (2.8) and ci.yml's test-objstore-cloud step (3.4). Every set is in exactly one
+# leg, so the legs together run TEST_TAGS_SETS.
 TEST_TAGS_LEGS   := 1 2 3
-TEST_TAGS_SETS_1 := $(LINT_TAGS) $(NOETCD_TAGS)
+TEST_TAGS_SETS_1 := $(NOETCD_TAGS)
 TEST_TAGS_SETS_2 := $(NOPGSQL_TAGS) $(NOSQLFAMILY_TAGS)
 TEST_TAGS_SETS_3 := $(NOMYSQL_TAGS)
 TEST_TAGS_SETS   := $(foreach l,$(TEST_TAGS_LEGS),$(TEST_TAGS_SETS_$(l)))
@@ -2236,6 +2239,11 @@ test-tags:
 .PHONY: print-test-tags-legs
 print-test-tags-legs:
 	@printf '%s\n' $(TEST_TAGS_LEGS)
+
+# print-test-tags-pkgs prints TEST_TAGS_PKGS, the package patterns test-tags runs under each rung.
+.PHONY: print-test-tags-pkgs
+print-test-tags-pkgs:
+	@printf '%s\n' $(TEST_TAGS_PKGS)
 
 # print-test-tags-sets prints the sets test-tags runs (of leg TEST_TAGS_LEG alone when set), one per line.
 .PHONY: print-test-tags-sets

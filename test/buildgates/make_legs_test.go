@@ -15,6 +15,7 @@
 package buildgates
 
 import (
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -146,5 +147,74 @@ func TestMakeLegs_CanFail(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTestTagsFullRungIsCoverage holds #2314's R-D3: test-tags runs no full-tag
+// rung, because the coverage legs already run every TEST_TAGS_PKGS package under
+// BUILD_TAGS with -race and no -run or -skip filter. Should a package leave its
+// leg, or a leg gain a filter, the full rung must come back to TEST_TAGS_SETS.
+func TestTestTagsFullRungIsCoverage(t *testing.T) {
+	build := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-build-tags"), "GO_BUILD_TAGS="))
+	if len(build) == 0 {
+		t.Fatal("make print-build-tags printed no tags")
+	}
+	full := strings.Join(build, ",")
+	if sets := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-test-tags-sets"))); slices.Contains(sets, full) {
+		t.Errorf("TEST_TAGS_SETS runs the full set %s, which the coverage legs already run (#2314)", full)
+	}
+
+	list := exec.Command("go", append([]string{"list", "-tags", full},
+		strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-test-tags-pkgs")))...)...) // #nosec G204 -- go list over the Makefile's own package patterns
+	pkgs := strings.Fields(makeStdout(t, list))
+	if len(pkgs) == 0 {
+		t.Fatal("TEST_TAGS_PKGS lists no package")
+	}
+
+	legOf := map[string]string{}
+	for _, leg := range strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-legs"))) {
+		for _, p := range strings.Fields(makeStdout(t, exec.Command("make", "-s", "--no-print-directory", "print-coverage-leg-packages", "COVER_LEG="+leg))) {
+			legOf[p] = leg
+		}
+	}
+	subLeg := strings.TrimSpace(makeStdout(t, exec.Command("make", "-s", "print-cover-subprocess-leg")))
+	sub := map[string]bool{}
+	for _, p := range strings.Fields(makeStdout(t, exec.Command("./scripts/coverage-merge-subprocess.sh", "--list"))) {
+		sub[p] = true
+	}
+
+	tagFlag := `-tags "` + strings.Join(build, " ") + `"`
+	checked := map[string]bool{}
+	for _, p := range pkgs {
+		leg, ok := legOf[p]
+		viaSub := !ok && sub[p]
+		if viaSub {
+			leg, ok = subLeg, true
+		}
+		if !ok {
+			t.Errorf("%s is in TEST_TAGS_PKGS but in no coverage leg: test-tags needs its full-set rung back", p)
+			continue
+		}
+		key := leg + "/" + strconv.FormatBool(viaSub)
+		if checked[key] {
+			continue
+		}
+		checked[key] = true
+		if filter := strings.TrimSpace(makeStdout(t, exec.Command("make", "-s", "print-unit-leg-filter", "UNIT_LEG="+leg))); filter != "run=\nskip=" {
+			t.Errorf("coverage leg %s (runs %s) filters its tests:\n%s", leg, p, filter)
+		}
+		dry := mustMake(t, exec.Command("make", "-n", "coverage-leg", "COVER_LEG="+leg))
+		if viaSub {
+			tagFlag := `COVERAGE_MERGE_TAGS="` + strings.Join(build, " ") + `"`
+			if !strings.Contains(dry, tagFlag) {
+				t.Errorf("coverage leg %s runs the subprocess packages without %s:\n%s", leg, tagFlag, dry)
+			}
+			continue
+		}
+		for _, want := range []string{tagFlag, "-race"} {
+			if !strings.Contains(dry, want) {
+				t.Errorf("coverage leg %s (runs %s) has no %s:\n%s", leg, p, want, dry)
+			}
+		}
 	}
 }
