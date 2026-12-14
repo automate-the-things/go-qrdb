@@ -20,7 +20,7 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import * as net from "net";
-import { supervise, type Supervised } from "./daemon-helpers.ts";
+import { supervise, waitForHealthExported, waitForSealedWindow, type Supervised } from "./daemon-helpers.ts";
 import { startEmbeddingStub, type EmbeddingStub } from "./embedding-stub.ts";
 
 // ES module equivalent of __dirname
@@ -160,6 +160,15 @@ export type DaemonFixtures = {
    * worker like `mvccDaemon` -- see ensureRagDaemon.
    */
   ragDaemon: DaemonInfo;
+  /**
+   * Live daemon info for a daemon that serves tenant onboarding: its seal
+   * subsystem is on (strategy "none") and the first-boot ceremony has run,
+   * so it has a cluster CA, and POST /v1/tenants creates a tenant with its
+   * first admin. Auth is off, as on `daemon`. Exposed only to specs that
+   * request it, spawned lazily and cached per worker -- see
+   * ensureOnboardingDaemon.
+   */
+  onboardingDaemon: DaemonInfo;
 };
 
 /**
@@ -181,11 +190,14 @@ function qrdbdBin(): string {
  * ensureMvccDaemon (adds "--sm mvcc"), so the two only ever differ in the
  * one flag that matters for this feature.
  */
-export async function spawnDaemon(extraArgs: string[] = []): Promise<RunningDaemon> {
+export async function spawnDaemon(
+  extraArgs: string[] = [],
+  ready: ReadyCheck = (adminUrl, stopped) => waitForHealth(adminUrl, 15_000, stopped),
+): Promise<RunningDaemon> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= SPAWN_ATTEMPTS; attempt++) {
     try {
-      return await spawnDaemonOnce(extraArgs);
+      return await spawnDaemonOnce(extraArgs, ready);
     } catch (err) {
       lastErr = err;
       // Only a daemon that exited early (e.g. a port taken between
@@ -197,6 +209,12 @@ export async function spawnDaemon(extraArgs: string[] = []): Promise<RunningDaem
   }
   throw lastErr;
 }
+
+/**
+ * Waits until a spawned daemon is ready for the spec, failing at once when
+ * stopped() reports the daemon has exited. The default waits for /health.
+ */
+export type ReadyCheck = (adminUrl: string, stopped: () => string | null) => Promise<void>;
 
 /** Spawn attempts, each with fresh ports and a fresh data dir. */
 const SPAWN_ATTEMPTS = 3;
@@ -225,11 +243,11 @@ export async function stopDaemon(d: RunningDaemon): Promise<void> {
 
 /**
  * spawnDaemonOnce starts one daemon on fresh ports with a fresh data dir
- * and waits for its health endpoint. On failure the daemon is stopped, its
+ * and waits until ready says it is ready. On failure the daemon is stopped, its
  * data dir removed, and the error carries the args, the exit status and the
  * daemon's output tail.
  */
-async function spawnDaemonOnce(extraArgs: string[]): Promise<RunningDaemon> {
+async function spawnDaemonOnce(extraArgs: string[], ready: ReadyCheck): Promise<RunningDaemon> {
   const [adminPort, raftPort, grpcPort] = await Promise.all([
     findFreePort(),
     findFreePort(),
@@ -282,7 +300,7 @@ async function spawnDaemonOnce(extraArgs: string[]): Promise<RunningDaemon> {
   const running: RunningDaemon = { ...sup, info };
 
   try {
-    await waitForHealth(adminUrl, 15_000, sup.exitStatus);
+    await ready(adminUrl, sup.exitStatus);
   } catch (err) {
     const exitStatus = sup.exitStatus();
     const exitedEarly = exitStatus !== null;
@@ -453,6 +471,117 @@ export async function shutdownRagDaemon(): Promise<void> {
   rmSync(s.configDir, { recursive: true, force: true });
 }
 
+/** The worker's onboarding daemon and its config dir. */
+interface SharedOnboardingDaemon {
+  daemon: RunningDaemon;
+  configDir: string;
+}
+
+let sharedOnboardingDaemon: SharedOnboardingDaemon | null = null;
+
+/**
+ * POSTs body as JSON to adminUrl+path (self-signed TLS accepted) and returns
+ * the status and the response text.
+ */
+async function postJSON(adminUrl: string, path: string, body: unknown): Promise<{ status: number; text: string }> {
+  const https = await import("https");
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = https.default.request(
+      `${adminUrl}${path}`,
+      {
+        method: "POST",
+        rejectUnauthorized: false,
+        headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) },
+      },
+      (res) => {
+        let text = "";
+        res.on("data", (c: Buffer) => (text += c.toString()));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+/**
+ * ensureOnboardingDaemon spawns (once per worker) a daemon that serves tenant
+ * onboarding. A daemon started with --auth-enabled=false and no seal has no
+ * barrier registry, so no certificate provider and no onboarding: POST
+ * /v1/tenants answers 501 there (docs/multi-tenancy/api.md). This one turns
+ * the seal subsystem on with the "none" strategy (a committed, unencrypted
+ * barrier) and runs the first-boot ceremony, which creates the cluster CA a
+ * tenant's first admin is enrolled under. The generated system admin
+ * credential is not kept: auth stays off. Barrier isolation is entitled, so
+ * a spec can create a self-managed barrier tenant as well as a prefix one.
+ */
+async function ensureOnboardingDaemon(): Promise<DaemonInfo> {
+  if (sharedOnboardingDaemon !== null) {
+    return sharedOnboardingDaemon.daemon.info;
+  }
+  const configDir = mkdtempSync(join(tmpdir(), "qrdb-e2e-onboarding-config-"));
+  const configPath = join(configDir, "onboarding.yaml");
+  writeFileSync(
+    configPath,
+    [
+      "codec:",
+      '  storage_codec: "json"',
+      '  wire_codec: "json"',
+      // A config file starts from DefaultConfig (auth on); the file is
+      // validated before the --auth-enabled=false flag applies.
+      "auth:",
+      "  enabled: false",
+      "seal:",
+      "  enabled: true",
+      '  strategy: "none"',
+      // Entitlements are fail-closed and a create request carries none, so
+      // a new tenant may use barrier isolation only through these defaults.
+      "tenant:",
+      "  default_entitlements:",
+      '    allowed_isolation_modes: ["prefix", "barrier"]',
+      "",
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  const ready: ReadyCheck = async (adminUrl, stopped) => {
+    // An enabled seal boots into the sealed-window listener first.
+    await waitForSealedWindow(adminUrl, 20_000, stopped);
+    const init = await postJSON(adminUrl, "/v1/ceremony/initialize", {
+      so_pin: "so-pin-real-backend-e2e",
+      user_pin: "user-pin-real-backend-e2e",
+      admin_generate: true,
+    });
+    if (init.status >= 300) {
+      throw new Error(`ceremony initialize returned ${init.status}: ${init.text.slice(0, 300)}`);
+    }
+    await waitForHealthExported(adminUrl, 30_000, stopped);
+  };
+  let daemon: RunningDaemon;
+  try {
+    daemon = await spawnDaemon(["--config", configPath], ready);
+  } catch (err) {
+    rmSync(configDir, { recursive: true, force: true });
+    throw err;
+  }
+  const shared: SharedOnboardingDaemon = { daemon, configDir };
+  watchShared(daemon, "onboarding daemon", (d) => {
+    if (sharedOnboardingDaemon?.daemon === d) sharedOnboardingDaemon = null;
+    rmSync(configDir, { recursive: true, force: true });
+  });
+  sharedOnboardingDaemon = shared;
+  return daemon.info;
+}
+
+/** Stops the worker's onboarding daemon (waiting for exit) and removes its config dir. */
+export async function shutdownOnboardingDaemon(): Promise<void> {
+  if (sharedOnboardingDaemon === null) return;
+  const s = sharedOnboardingDaemon;
+  sharedOnboardingDaemon = null;
+  await stopDaemon(s.daemon);
+  rmSync(s.configDir, { recursive: true, force: true });
+}
+
 // ---------------------------------------------------------------------------
 // Extended test with daemon fixture
 // ---------------------------------------------------------------------------
@@ -470,7 +599,12 @@ export const test = base.extend<DaemonFixtures, DaemonWorkerFixtures>({
   daemonReaper: [
     async ({}, use) => {
       await use();
-      await Promise.all([shutdownDaemon(), shutdownMvccDaemon(), shutdownRagDaemon()]);
+      await Promise.all([
+        shutdownDaemon(),
+        shutdownMvccDaemon(),
+        shutdownRagDaemon(),
+        shutdownOnboardingDaemon(),
+      ]);
     },
     { scope: "worker", auto: true },
   ],
@@ -484,6 +618,10 @@ export const test = base.extend<DaemonFixtures, DaemonWorkerFixtures>({
   },
   ragDaemon: async ({}, use) => {
     const info = await ensureRagDaemon();
+    await use(info);
+  },
+  onboardingDaemon: async ({}, use) => {
+    const info = await ensureOnboardingDaemon();
     await use(info);
   },
 });

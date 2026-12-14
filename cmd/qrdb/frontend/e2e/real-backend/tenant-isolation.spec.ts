@@ -19,9 +19,11 @@
  *   2. Unknown-key 404: a GET for a key that was never written returns 404
  *      regardless of what X-QRDB-Tenant value is sent.
  *
- *   3. Tenant admin CRUD is unaffected: isolation_type change on an empty
- *      tenant succeeds, and on a tenant with data it returns 409. These
- *      operations use explicit tenantID URL path params, not the header.
+ *   3. Tenant admin CRUD is unaffected by the header: it uses explicit
+ *      tenantID URL path params. A tenant is created only with its first
+ *      admin bound, on the onboarding daemon (seal on, auth off); the shared
+ *      daemon has no seal, so it serves no tenant create (501) and refuses an
+ *      isolation_type change to barrier with 422.
  *
  * TODO — multi-identity isolation (requires per-tenant mTLS certs):
  *   The original spec intent was: identity A (OU=tenantA) sees only tenantA
@@ -40,7 +42,7 @@
  */
 
 import { test, expect } from "./fixtures/daemon.ts";
-import { ApiClient } from "./fixtures/api.ts";
+import { ApiClient, firstAdmin } from "./fixtures/api.ts";
 import type { TenantInfo } from "./fixtures/api.ts";
 
 function uid(label: string): string {
@@ -98,15 +100,18 @@ test.describe("Per-tenant isolation (real backend)", () => {
    */
   test(
     "sending X-QRDB-Tenant with a registered tenant ID does not change the effective tenant",
-    async ({ request, daemon }) => {
+    async ({ request, onboardingDaemon: daemon }) => {
       const api = new ApiClient(request, daemon.adminUrl);
       const tenantId = uid("real");
 
-      // Register a tenant so the ID is valid.
+      // Register a tenant so the ID is valid. A tenant exists only with its
+      // first admin bound (row tenant-first-admin), so the create names one
+      // and runs on the onboarding daemon, the one with a cluster CA.
       await api.post<TenantInfo>("/v1/tenants", {
         id: tenantId,
         name: "Real Tenant",
         isolation_type: "prefix",
+        ...firstAdmin(tenantId),
       });
 
       const k = `iso-real-tenant-${Date.now()}`;
@@ -193,33 +198,24 @@ test.describe("Per-tenant isolation (real backend)", () => {
    * the isolation_type change and expects 409.
    */
   test(
-    "PUT isolation_type to barrier on empty tenant fails closed (422) without seal",
+    "PUT isolation_type to barrier fails closed (422) without seal, nothing created",
     async ({ request, daemon }) => {
       const api = new ApiClient(request, daemon.adminUrl);
       const id = uid("empty");
 
-      await api.post<TenantInfo>("/v1/tenants", {
-        id,
-        name: "Empty Tenant",
-        isolation_type: "prefix",
-      });
-
       // Barrier isolation requires the seal subsystem. The shared
-      // real-backend daemon runs without it, and barrier isolation is
-      // fail-closed: the change is rejected with 422
-      // (ErrBarrierIsolationUnavailable) even on an empty tenant.
+      // real-backend daemon runs without it, so it has no tenant onboarding
+      // and no tenant can be created on it (POST /v1/tenants answers 501).
+      // Its tenant service still refuses barrier isolation before anything
+      // else: 422 (ErrBarrierIsolationUnavailable), and nothing comes to
+      // exist.
       const resp = await request.put(`${daemon.adminUrl}/v1/tenants/${id}`, {
         data: { isolation_type: "barrier" },
         headers: { "Content-Type": "application/json" },
       });
       expect(resp.status()).toBe(422);
 
-      // The tenant must be unchanged.
-      const fetched = await api.get<TenantInfo>(`/v1/tenants/${id}`);
-      expect(fetched.isolation_type).toBe("prefix");
-
-      // Cleanup
-      await api.delete(`/v1/tenants/${id}`);
+      expect(await api.getStatus(`/v1/tenants/${id}`)).toBe(404);
     },
   );
 

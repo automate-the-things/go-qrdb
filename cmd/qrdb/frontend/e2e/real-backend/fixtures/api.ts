@@ -11,6 +11,11 @@
  */
 
 import type { APIRequestContext } from "@playwright/test";
+import { execFileSync } from "child_process";
+import { generateKeyPairSync } from "crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 
 // ---------------------------------------------------------------------------
 // Low-level helpers
@@ -102,6 +107,38 @@ export class ApiClient {
   async getStatus(path: string): Promise<number> {
     const resp = await this.request.get(this.baseUrl + path);
     return resp.status();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tenant first admin
+// ---------------------------------------------------------------------------
+
+/** A first admin for a tenant create: its username and a CSR over a fresh key. */
+export interface FirstAdmin {
+  admin_username: string;
+  admin_csr_pem: string;
+}
+
+/**
+ * Returns the first-admin fields a tenant create must carry (row
+ * tenant-first-admin; docs/multi-tenancy/api.md: a create without
+ * admin_username and one of admin_csr_pem / admin_cert_pem is 400). The
+ * admin is "<tenantId>-admin", enrolled from a PKCS#10 CSR over a fresh
+ * P-256 key; the key is written to a scratch dir removed at once.
+ */
+export function firstAdmin(tenantId: string): FirstAdmin {
+  const username = `${tenantId}-admin`;
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const keyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const dir = mkdtempSync(join(tmpdir(), "qrdb-e2e-csr-"));
+  try {
+    const keyPath = join(dir, "key.pem");
+    writeFileSync(keyPath, keyPem, { mode: 0o600 });
+    const csrPem = execFileSync("openssl", ["req", "-new", "-sha256", "-key", keyPath, "-subj", `/CN=${username}`]).toString();
+    return { admin_username: username, admin_csr_pem: csrPem };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
