@@ -11,6 +11,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // errCrashBeforeBind stands for the node stopping between the tenant
@@ -209,6 +210,72 @@ func TestStatus_ProvisioningSetOrLeftByNoStatusChange(t *testing.T) {
 	}
 	assert.False(t, StatusProvisioning.IsActive())
 	assert.True(t, StatusProvisioning.Valid())
+}
+
+
+// TestReconcileProvisioning_FailedUndoesAreCollected: a pass undoes every
+// old StatusProvisioning record, leaves young and active ones, goes on past
+// an undo that fails, and reports each failed id with its undo's error in
+// *ProvisioningReconcileError, beside the ids it did undo. A list failure
+// ends the pass before any undo.
+func TestReconcileProvisioning_FailedUndoesAreCollected(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	old := now.Add(-2 * ProvisioningReconcileAge)
+	infos := []TenantInfo{
+		{ID: "stuck-a", Status: StatusProvisioning, CreatedAt: old},
+		{ID: "stuck-b", Status: StatusProvisioning, CreatedAt: old},
+		{ID: "stuck-c", Status: StatusProvisioning, CreatedAt: old},
+		{ID: "young", Status: StatusProvisioning, CreatedAt: now},
+		{ID: "live", Status: StatusActive, CreatedAt: old},
+	}
+	list := func(context.Context) ([]TenantInfo, error) { return infos, nil }
+	errB := errors.New("undo b refused")
+	errC := errors.New("undo c refused")
+	var asked []string
+	undo := func(_ context.Context, id string) error {
+		asked = append(asked, id)
+		switch id {
+		case "stuck-b":
+			return errB
+		case "stuck-c":
+			return errC
+		}
+		return nil
+	}
+
+	undone, err := reconcileProvisioning(ctx, testLogger(), list, undo, now)
+	assert.Equal(t, []string{"stuck-a"}, undone)
+	assert.Equal(t, []string{"stuck-a", "stuck-b", "stuck-c"}, asked, "young and active records are never undone")
+	var failed *ProvisioningReconcileError
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, map[string]error{"stuck-b": errB, "stuck-c": errC}, failed.Failed)
+	assert.Contains(t, err.Error(), "tenant: undo unfinished creates: ")
+	assert.Contains(t, err.Error(), "stuck-b: undo b refused")
+	assert.Contains(t, err.Error(), "stuck-c: undo c refused")
+
+	errList := errors.New("list failed")
+	asked = nil
+	undone, err = reconcileProvisioning(ctx, testLogger(),
+		func(context.Context) ([]TenantInfo, error) { return nil, errList }, undo, now)
+	assert.ErrorIs(t, err, errList)
+	assert.Empty(t, undone)
+	assert.Empty(t, asked)
+}
+
+// TestCreateTenant_SystemTenantMustBePrefix: on the internal bootstrap path,
+// which the reserved-id check lets through, the system tenant id is refused
+// any isolation but prefix, before anything is written.
+func TestCreateTenant_SystemTenantMustBePrefix(t *testing.T) {
+	ctx := WithInternalCall(context.Background())
+	store := seal.NewMemoryBackend()
+	svc, _ := newTestServiceWithStore(t, store)
+	for _, iso := range []IsolationType{IsolationBarrier, IsolationVolume, IsolationRaft} {
+		_, err := svc.CreateTenant(ctx, tenantid.System, "System", iso, testFirstAdmin())
+		assert.ErrorIs(t, err, ErrSystemTenantMustBePrefix, "isolation %s", iso)
+		rec, gerr := store.Get(ctx, MetadataKey(tenantid.System))
+		assert.True(t, gerr != nil || rec == nil, "isolation %s: a refused system create left a record", iso)
+	}
 }
 
 func TestCreateTenant_ActivationRefusedUndoesTheCreate(t *testing.T) {
