@@ -18,6 +18,14 @@
  * User management requires auth-enabled=false (set in the daemon fixture)
  * so calls are unauthenticated. Specs check for 501 Not Implemented and
  * skip gracefully if the user service is unavailable.
+ *
+ * Tenant: the daemon fixture runs with auth off, so every call runs as
+ * the system tenant ("system"). The role and user services resolve the
+ * tenant with tenant.EffectiveTenant, which refuses a request naming any
+ * other tenant (403 CrossTenantDeniedError; no system-tenant lift, see
+ * docs/multi-tenancy/architecture.md). The specs therefore send no
+ * tenant_id and list with no tenantID: both resolve to the caller's
+ * tenant, and the created record reports tenant_id "system".
  */
 
 import { test, expect } from "./fixtures/daemon.ts";
@@ -53,7 +61,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("create");
 
     const resp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -66,11 +74,11 @@ test.describe("User CRUD (real backend)", () => {
     const user = await resp.json() as UserResponse;
     expect(user.username).toBe(uname);
     expect(typeof user.id).toBe("string");
-    expect(user.tenant_id).toBe("default");
+    expect(user.tenant_id).toBe("system");
 
-    // Verify in list (tenant-scoped query).
+    // Verify in list: no tenantID, so the list is the caller's tenant.
     const listResp = await request.get(
-      `${daemon.adminUrl}/users/list?tenantID=default`,
+      `${daemon.adminUrl}/users/list`,
     );
     expect(listResp.ok()).toBe(true);
     const list = await listResp.json() as ListUsersResponse;
@@ -85,7 +93,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("get");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -94,6 +102,7 @@ test.describe("User CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const getResp = await request.get(`${daemon.adminUrl}/users/${user.id}`);
@@ -110,7 +119,7 @@ test.describe("User CRUD (real backend)", () => {
     const uname = username("delete");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -119,6 +128,7 @@ test.describe("User CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const deleteResp = await request.delete(
@@ -135,7 +145,7 @@ test.describe("User CRUD (real backend)", () => {
     const newName = username("updated");
 
     const createResp = await request.post(`${daemon.adminUrl}/users`, {
-      data: { username: uname, email: `${uname}@example.com`, tenant_id: "default", role_ids: [] },
+      data: { username: uname, email: `${uname}@example.com`, role_ids: [] },
       headers: { "Content-Type": "application/json" },
     });
 
@@ -144,6 +154,7 @@ test.describe("User CRUD (real backend)", () => {
       return;
     }
 
+    expect(createResp.status()).toBe(201);
     const user = await createResp.json() as UserResponse;
 
     const updateResp = await request.put(`${daemon.adminUrl}/users/${user.id}`, {
