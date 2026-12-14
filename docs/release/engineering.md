@@ -628,7 +628,7 @@ profile.
 ### FIPS 140-3 legs
 
 The `fips` job's legs are `make -s print-fips-legs`, the Makefile's
-`FIPS_LEGS`: eight shards, `shard-1` to `shard-8`, which together run every
+`FIPS_LEGS` (run it for the current list; the shard `make -s print-fips-build-leg` prints (`shard-1`) also builds every package against the FIPS module (`go build ./...`) before its tests), which together run every
 test of `make test` and `make test-sdk` once, without `-race` (the
 `coverage` legs run every package under race). Sharded, never narrowed
 (Tenant 12:55Z review of #1902): `pkg/server` and `sdk/go/node` run split by
