@@ -22,6 +22,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	unixserver "github.com/jeremyhahn/go-qrdb/pkg/api/unix"
+	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -404,5 +405,30 @@ func TestUnix_TSListMetrics_ValidConsistency_Eventual(t *testing.T) {
 	}
 	if len(resp.Metrics) == 0 {
 		t.Fatal("expected non-empty metrics list")
+	}
+}
+
+// TestUnixRT_TSQuery_FollowerRead_ReachesTheServer: the TS requests' proto level
+// has no follower-read value, so the transport carries it in metadata and
+// the server must answer it as a FollowerRead, not its default read.
+func TestUnixRT_TSQuery_FollowerRead_ReachesTheServer(t *testing.T) {
+	tsSvc := &mockTimeSeriesSvc{}
+	tr, cleanup := startAuthServer(t, unixserver.WithTimeSeries(tsSvc))
+	defer cleanup()
+
+	now := time.Now()
+	if _, err := tr.TSQuery(context.Background(), &transport.TSQueryRequest{
+		Metric:      "cpu",
+		StartNs:     now.Add(-time.Hour).UnixNano(),
+		EndNs:       now.UnixNano(),
+		Consistency: "follower_read",
+	}); err != nil {
+		t.Fatalf("TSQuery (follower_read): %v", err)
+	}
+	tsSvc.lastReadOptsMu.Lock()
+	got := tsSvc.lastReadOpts
+	tsSvc.lastReadOptsMu.Unlock()
+	if got == nil || got.Consistency != consistency.FollowerRead {
+		t.Fatalf("server read options = %+v; want FollowerRead", got)
 	}
 }
