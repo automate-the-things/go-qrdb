@@ -1127,5 +1127,63 @@ if [ "$rc" = 0 ] && grep -q "a concurrent build loaded $it first" "$D/out" && ca
   ok "docker-build-it: a build a concurrent build beat still succeeds"
 else bad "docker-build-it: a build a concurrent build beat still succeeds (rc=$rc)"; cat "$D/err"; fi
 
+# 30-32. #2375: the merge group's registry handoff. save with
+# CI_IMAGE_HANDOFF=registry pushes the pinned ID once under the run's own
+# `mq` tag and writes only its digest reference beside the ID (no tar, so no
+# artifact upload of the image); load pulls that digest and checks the ID.
+qtc=ghcr.io/example-org/go-qrdb-toolchain:0123456789abcdef-mq-77-2
+qref="ghcr.io/example-org/go-qrdb-toolchain@sha256:$(printf 'b%.0s' $(seq 64))"
+# 30. save pushes by the pinned ID and writes the digest reference alone.
+reset
+run pin "$tc" "$D/iid"
+tagimg "$tc" "$id_b"
+run save "$tc" "$D/art" -- CI_IMAGE_HANDOFF=registry CI_REGISTRY_USER=bot CI_REGISTRY_TOKEN=t
+if [ "$rc" = 0 ] && [ "$(cat "$D/out")" = "$id_a" ] && [ "$(cat "$D/art/image.ref")" = "$qref" ] &&
+  [ "$(cat "$D/art/image.id")" = "$id_a" ] && [ ! -e "$D/art/image.tar" ] && ! called '^save ' &&
+  called "^tag $id_a $qtc$" && called "^push $qtc$" && [ "$(cat "$D/state/pushed-id")" = "$id_a" ] &&
+  ! called '^push .*-main-'; then
+  ok "registry handoff: save pushes the pinned ID under the run's mq tag and writes its digest alone"
+else bad "registry handoff: save pushes the pinned ID under the run's mq tag and writes its digest alone (rc=$rc)"; cat "$D/err"; fi
+# 30a. One push attempt: a refused push fails the save, records nothing and
+# is not retried (owner rule: no retry wrapper).
+reset
+run pin "$tc" "$D/iid"
+run save "$tc" "$D/art" -- CI_IMAGE_HANDOFF=registry CI_REGISTRY_USER=bot CI_REGISTRY_TOKEN=t STUB_PUSH_FAILS=1 CI_REGISTRY_BACKOFF=0
+if [ "$rc" = 1 ] && [ "$(grep -c '^push ' "$D/state/calls")" = 1 ] && [ ! -e "$D/art/image.ref" ] &&
+  [ ! -e "$D/art/image.id" ] && [ ! -s "$D/out" ] && grep -q 'for this run.s consumers failed' "$D/err"; then
+  ok "registry handoff: a refused push fails the save once, with nothing recorded"
+else bad "registry handoff: a refused push fails the save once, with nothing recorded (rc=$rc)"; cat "$D/err"; fi
+# 30b. An unknown handoff mode is refused before anything runs.
+reset
+run save "$tc" "$D/art" -- CI_IMAGE_HANDOFF=both
+if [ "$rc" = 1 ] && grep -q 'CI_IMAGE_HANDOFF must be artifact or registry' "$D/err" && ! called '^save ' && ! called '^push '; then
+  ok "registry handoff: an unknown CI_IMAGE_HANDOFF is refused"
+else bad "registry handoff: an unknown CI_IMAGE_HANDOFF is refused (rc=$rc)"; cat "$D/err"; fi
+# 31. load pulls the digest, checks the ID, tags and records it.
+reset
+rm -rf "$D/ids"; mkdir -p "$D/art"; printf '%s\n' "$qref" > "$D/art/image.ref"
+fresh
+run load "$D/art" "$tc" "$id_a" -- STUB_PULL=hit STUB_PULL_ID="$id_a" CI_IMAGE_IDS="$D/ids" CI_REGISTRY_USER=bot CI_REGISTRY_TOKEN=t
+if [ "$rc" = 0 ] && [ "$(cat "$D/out")" = "$id_a" ] && called "^pull -q $qref$" && [ "$(resolve "$tc")" = "$id_a" ] &&
+  [ ! -e "$D/art/image.ref" ] && [ "$(cat "$D/ids/${tc//[^A-Za-z0-9._-]/_}" 2>/dev/null)" = "$id_a" ] &&
+  [ "$(cat "$D/state/password")" = t ] && ! called '^load '; then
+  ok "registry handoff: load pulls the digest and accepts the recorded ID"
+else bad "registry handoff: load pulls the digest and accepts the recorded ID (rc=$rc)"; cat "$D/err"; fi
+# 31a. A pulled image whose ID is not the recorded one is refused, untagged.
+reset
+mkdir -p "$D/art"; printf '%s\n' "$qref" > "$D/art/image.ref"
+fresh
+run load "$D/art" "$tc" "$id_a" -- STUB_PULL=hit STUB_PULL_ID="$id_b"
+if [ "$rc" = 1 ] && grep -q "names $id_b, not $id_a" "$D/err" && [ -z "$(resolve "$tc" || :)" ] && ! called '^login'; then
+  ok "registry handoff: load refuses a pulled image that is not the recorded ID"
+else bad "registry handoff: load refuses a pulled image that is not the recorded ID (rc=$rc)"; cat "$D/err"; fi
+# 31b. A reference outside the run's namespace is never pulled.
+reset
+mkdir -p "$D/art"; printf '%s\n' "ghcr.io/other/go-qrdb-toolchain@sha256:$(printf 'b%.0s' $(seq 64))" > "$D/art/image.ref"
+run load "$D/art" "$tc" "$id_a" -- STUB_PULL=hit STUB_PULL_ID="$id_a"
+if [ "$rc" = 1 ] && grep -q 'is not under ghcr.io/example-org' "$D/err" && ! called '^pull '; then
+  ok "registry handoff: load never pulls a reference outside the run's namespace"
+else bad "registry handoff: load never pulls a reference outside the run's namespace (rc=$rc)"; cat "$D/err"; fi
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
