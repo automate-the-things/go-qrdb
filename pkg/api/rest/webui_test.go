@@ -33,11 +33,12 @@ var consoleAPIPrefixes = []string{
 	"/tenants", "/users",
 }
 
-// TestAPIRootSegments_CoverFrontendAPIPrefixes: every prefix the frontend
-// reserves for API requests (the Vite proxy forwards it to the server) is an
-// API root of the embedded web UI handler, so an unmatched GET under one of
-// them is a 404 from the default binary, as it is from a headless daemon,
-// never index.html with a 200.
+// TestAPIRootSegments_CoverFrontendAPIPrefixes checks the pinned
+// consoleAPIPrefixes copy of the console's API roots and every apiRootSegments
+// entry: each must be in apiRootSegments, and an unmatched GET under each
+// answers 404 from the embedded web UI handler, as it does from a headless
+// daemon, never index.html with a 200. It does not read qrdb-console's
+// api-routes.ts: the pinned list is kept in step with it by hand.
 func TestAPIRootSegments_CoverFrontendAPIPrefixes(t *testing.T) {
 	handler := NewSPAHandler(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html/>")},

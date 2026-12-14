@@ -51,7 +51,7 @@ func embeddedAsset(t *testing.T) string {
 
 // TestWebUIHandler_DaemonServesBundle starts the qrdbd_webui daemon through
 // runStart with authentication on and fetches the web UI through its REST
-// listener with no client credential: / is the bundle's index.html and an
+// listener on the admin port (daemonPorts.admin) with no client credential: / is the bundle's index.html and an
 // embedded asset is served as itself. It is the wiring runStart does
 // (server.WithBundledWebUI), which the handler and REST bootstrap tests do
 // not reach.

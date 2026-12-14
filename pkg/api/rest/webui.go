@@ -81,11 +81,11 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiRootSegments are the first path segments the REST server routes, every
-// one of them conditionally registered somewhere, plus /api and /debug. It
-// holds every API root the web console (https://github.com/automate-the-things/qrdb-console)
-// sends to the server (TestAPIRootSegments_CoverFrontendAPIPrefixes pins them), so a path
-// the UI sends to the server is never answered with the SPA page. A
-// request under one of them is never answered by the SPA: the web UI routes
+// one of them conditionally registered somewhere, plus /api and /debug, and
+// the API roots of the web console (qrdb-console) as pinned in
+// consoleAPIPrefixes in webui_test.go. Nothing reads the console's own list:
+// when qrdb-console adds an API root, that root goes into this map and into
+// consoleAPIPrefixes by hand. A request under one of them is never answered by the SPA: the web UI routes
 // with the URL hash, so it owns no path under these roots.
 var apiRootSegments = map[string]struct{}{
 	"admin": {}, "api": {}, "audit": {}, "authfactor": {}, "backup": {}, "barrier": {},
