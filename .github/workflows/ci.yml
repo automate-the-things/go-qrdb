@@ -1,4 +1,13 @@
-# ci-template: v1.86.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.86.1 — canonical CI for all first-party Go repos.
+# v1.86.1 (owner order 12-11, ruling 1959): one repository variable,
+# CI_RUNNER_POOL, chooses where every movable job runs, with no workflow
+# change: `hosted`, `self-hosted` or `balanced` (overflow both ways; a
+# hosted backlog at CI_HOSTED_SHARE with the self-hosted pools under
+# CI_SELF_HOSTED_BIGDISK and CI_SELF_HOSTED_BIGDISK_DOCKER now goes
+# self-hosted, which v1.86.0 forbade). Any other value fails preflight, and
+# under `balanced` so does a cap or share that is unset, 0 or not a whole
+# number (no default of 150, no silent hosted run). Only `Balanced runner
+# pool (ruling 1137)` changes. testdata/runner-select-tests.py T, V, C, W.
 # v1.86.0 (owner ruling 1926: ONE template update with every optimisation,
 # rolled out once; rulings 1906, 1910, 1914). Scoped pull-request CI, safe by
 # construction, under the merge queue only: the merge_group run, a push to
@@ -1229,10 +1238,10 @@ jobs:
       # are repository variables set by the Infra Department, plain decimal
       # integers: HS = vars.CI_HOSTED_SHARE (this repository's share of the
       # account's hosted runners, 150 to 300; unset, 0 or not a whole number
-      # gives a ::warning and HS=150, v1.86.0), C1 =
+      # fails preflight under `balanced`, v1.86.1), C1 =
       # vars.CI_SELF_HOSTED_BIGDISK and C2 = vars.CI_SELF_HOSTED_BIGDISK_DOCKER
-      # (the units of each label; either unset, 0 or not a whole number: the
-      # hosted default with a ::warning). Hosted use is H/HS; self-hosted use
+      # (the units of each label; either unset, 0 or not a whole number
+      # fails preflight under `balanced`). Hosted use is H/HS; self-hosted use
       # is the larger of S1/C1 and S2/C2. Then:
       #   - both below their limit: hosted (v1.85.2; the v1.54 comparison of
       #     use, a tie self-hosted, is gone);
@@ -1253,8 +1262,8 @@ jobs:
       # v1.86.0 (owner, 12-10): a hosted backlog (a hosted job of this
       # repository queued past OW at its share) with no self-hosted backlog
       # keeps the run hosted: GitHub raises the hosted limit only while
-      # hosted jobs wait. Only a self-hosted backlog moves a run between
-      # pools, and only to hosted. Every self-hosted pool carries the
+      # hosted jobs wait (v1.86.1 replaces this: under `balanced` a backlog
+      # moves a run both ways). Every self-hosted pool carries the
       # merge-queue label (the Infra Department's runners), so the queue
       # label appended below always names a pair some runner has.
       # It outputs `runner` and `runner_docker` as runs-on JSON:
@@ -2876,13 +2885,13 @@ jobs:
       # never one a running container uses.
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown: drop the dangling CI
       # volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   integration-image:
     # mf2192a (#2192): the integration image, built once per run, beside the
@@ -3118,11 +3127,11 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   publish:
     # mf2192a (#2192): the GHCR push, on a push to main alone. It is the only
@@ -3348,7 +3357,7 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
   # Every stage below runs its `make` target in the toolchain image as its own
   # step, through scripts/in-toolchain-image.sh, which copies the checkout
@@ -3640,13 +3649,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # v1.27.0 (ruling 211): `make lint-gates` beside `make lint`, on the PR tier.
   lint-gates:
@@ -3838,13 +3847,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   image:
     name: Devcontainer image [build]
@@ -4078,13 +4087,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb, ruling 211, DS-7377): `make coverage` is ONE
   # repo-wide gate, measured in legs. Each leg is
@@ -4352,13 +4361,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb, DS-7377): the one coverage gate over every leg's
   # profile. It needs coverage, so a failed leg skips it and CI Gate fails on
@@ -4827,13 +4836,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb, #674): the self-spawned integration suites, a
   # feature group per job (#2180; one feature per job from the Tenant 15:39Z
@@ -4999,7 +5008,7 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
   # #1749 (Tenant order (d)): the multi-node suites, three self-spawned
   # nodes that form a Raft cluster (clustering) and prove it holds
@@ -5133,7 +5142,7 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
   # CUSTOMIZE (go-qrdb): the multi-protocol CLI suites against two real qrdbd
   # servers in the Docker stack under test/integration/api, which builds its
@@ -5255,7 +5264,73 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
+
+  # CUSTOMIZE (go-qrdb, #2155): the standalone suite of integration-standalone
+  # on GitHub's free hosted arm64 runner, the one arm64 job of this workflow.
+  # Not a required check: CI Gate does not need it, and failure-issue does.
+  # Its `if:` and needs are integration-standalone's, so it runs exactly when
+  # that job does, but it loads neither the integration-image artifact nor
+  # the LAN registry's image (both amd64): `make integration-test-standalone`
+  # without IT_PREBUILT builds the arm64 integration image here
+  # (integration-image -> docker-build-it), from the multi-arch GO_IMAGE.
+  integration-standalone-arm64:
+    name: Integration (standalone stack, arm64)
+    runs-on: ubuntu-24.04-arm   # #2155: GitHub-hosted arm64, every event; not a required check
+    if: ${{ ((github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.web_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.integration-image.outputs.it_image != '') && !github.event.pull_request.draft }}   # integration-standalone's (#2155)
+    needs: [integration-image, preflight]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887: the LAN addresses this runner's environment names, masked
+      # before any step that builds can print one.
+      - name: Mask the LAN addresses
+        # v1.53: a registry a later step takes from `vars` is masked here.
+        # CUSTOMIZE: one VARS_<NAME> line per vars.<NAME> ending in _REGISTRY
+        # that this job reads (testdata/ci-mask-lan-tests.py M1 to M3). None
+        # here: this job reads no registry.
+        run: scripts/ci-mask-lan.sh
+
+      # #2131 (see the toolchain job's step): the arm64 integration image's
+      # build (its BuildKit cache and the image), then the stack and its
+      # volumes: 20 GiB.
+      - name: Free the runner's disk
+        if: runner.environment == 'github-hosted'
+        env:
+          NEED_GIB: "20"
+          MARGIN_GIB: "4"
+        run: |
+          want=$((NEED_GIB + MARGIN_GIB))
+          avail=$(df --output=avail -B1G / | tail -n 1 | tr -d ' ')
+          echo "free on /: ${avail}G; this job needs ${NEED_GIB}G + ${MARGIN_GIB}G margin = ${want}G"
+          df -h /
+          if [ "$avail" -lt "$want" ]; then
+            echo "under ${want}G: removing the preinstalled SDKs"
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          else
+            echo "${want}G or more free: nothing removed"
+          fi
+          df -h /
+
+      - name: Integration tests (standalone stack, arm64)
+        run: |
+          export INT_PROJECT="qrdb-int-arm64-${GITHUB_RUN_ID:-local}"
+          echo "compose project: $INT_PROJECT"
+          make integration-test-standalone INT_PROJECT="$INT_PROJECT"
+
+      - name: Tear down the stack
+        if: always()
+        run: make integration-down INT_PROJECT="qrdb-int-arm64-${GITHUB_RUN_ID:-local}" || true
 
   # CUSTOMIZE (go-qrdb, #20): FIPS 140-3, a required gate on the full tier
   # (security-review.md §6, docs/seal/fips140-mode.md). The whole unit suite,
@@ -5474,13 +5549,13 @@ jobs:
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # CUSTOMIZE (go-qrdb): the TypeScript SDK, which rotted unseen while it
   # had no CI. `make test-typescript` runs the SDK's npm ci, tsc, npm test
@@ -5640,7 +5715,7 @@ jobs:
 
       - name: Sweep stale CI volumes
         if: runner.environment != 'github-hosted'
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
       - name: Soak (integration suite, looped)
         run: |
@@ -5669,17 +5744,17 @@ jobs:
           if [ -s "$RUNNER_TEMP/soak-project" ]; then read -r p < "$RUNNER_TEMP/soak-project"; fi
           make docker-down-it IT_PROJECT="$p"
           rm -f "$RUNNER_TEMP/soak-project"
-          scripts/ci-sweep-volumes.sh --own
+          make docker-sweep-it IT_PROJECT="$IT_PROJECT"
 
       - name: Prune old CI images
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-image.sh prune 24
+        run: make ci-image-prune
 
       # A runner killed mid-job never ran its teardown or its EXIT traps:
       # drop the dangling CI volumes of runs that ended over 3 h ago.
       - name: Sweep stale CI volumes
         if: ${{ always() && runner.environment != 'github-hosted' }}
-        run: scripts/ci-sweep-volumes.sh
+        run: make docker-sweep-stale
 
   # #1619 (rulings 819, 841): the cluster proof itself, nightly. The per-PR
   # test-clusterproof job tests only the harness; this job builds the release
@@ -6702,7 +6777,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit
+    needs: [preflight, toolchain, integration-image, publish, lint, lint-gates, image, coverage, coverage-merge, test-clusterproof, coverage-fts, test-tags, integration-features, integration-cluster, integration-standalone, integration-standalone-arm64, fips, test-typescript, soak, clusterproof-soak, deps-bump-dispatch, template-harness, code-review-tests, gitleaks, signatures, row, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #2155: integration-standalone-arm64
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
@@ -891,6 +892,62 @@ func TestEtcd_WatchRequireLeader(t *testing.T) {
 	}
 	if got := watchEventKeys(nextWatchResponse(t, watchCh).Events); fmt.Sprint(got) != fmt.Sprint([]string{"PUT /leader/k"}) {
 		t.Fatalf("require-leader watch delivered %v, want PUT /leader/k", got)
+	}
+}
+
+// TestEtcd_WatchCancelAndReuseID drives the listener's Watch RPC directly,
+// as a client that picks its own watch IDs: a create, its cancel, and a
+// create reusing the ID. The answers come in that order, the Canceled at the
+// database's current revision, not 0.
+func TestEtcd_WatchCancelAndReuseID(t *testing.T) {
+	_, etcdPort, ca := startSingleNodeWithEtcd(t)
+	cli := newEtcdClient(t, ca, etcdPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	put, err := cli.Put(ctx, "/cancel/k", "v")
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	stream, err := pb.NewWatchClient(cli.ActiveConnection()).Watch(ctx)
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	create := &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{
+		CreateRequest: &pb.WatchCreateRequest{Key: []byte("/cancel/k"), WatchId: 7},
+	}}
+	cancelReq := &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CancelRequest{
+		CancelRequest: &pb.WatchCancelRequest{WatchId: 7},
+	}}
+	for _, req := range []*pb.WatchRequest{create, cancelReq, create} {
+		if err := stream.Send(req); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	}
+
+	var got []string
+	for len(got) < 3 {
+		resp, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("Recv after %v: %v", got, err)
+		}
+		if resp.WatchId != 7 {
+			t.Fatalf("response for watch %d, want 7: %v", resp.WatchId, resp)
+		}
+		switch {
+		case resp.Created:
+			got = append(got, "created")
+		case resp.Canceled:
+			if resp.Header.Revision != put.Header.Revision {
+				t.Fatalf("Canceled at revision %d, want the current revision %d", resp.Header.Revision, put.Header.Revision)
+			}
+			got = append(got, "canceled")
+		default:
+			t.Fatalf("unexpected response %v after %v", resp, got)
+		}
+	}
+	if fmt.Sprint(got) != fmt.Sprint([]string{"created", "canceled", "created"}) {
+		t.Fatalf("answers = %v, want created, canceled, created", got)
 	}
 }
 
