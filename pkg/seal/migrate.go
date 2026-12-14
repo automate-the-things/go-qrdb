@@ -603,6 +603,9 @@ func (b *StorageBarrier) ReopenKeyed(ctx context.Context, strategy SealingStrate
 	if err != nil {
 		return nil, err
 	}
+	if !b.rootKeyAdopted.Load() {
+		nb.reopenedFrom = b
+	}
 	if strategy.ID() == StrategyShamir {
 		if shamirStrat, ok := strategy.(*ShamirStrategy); ok {
 			nb.SetShamirConfig(b.shamirConfigFor(shamirStrat.Threshold(), shamirStrat.TotalShares()))
@@ -683,6 +686,7 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 		return err
 	}
 	defer releaseRecovery()
+	keepRecovery := b.rootKeyUnchangedBy(target)
 	b.rootKeyRewrap.Lock()
 	defer b.rootKeyRewrap.Unlock()
 
@@ -721,13 +725,16 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 	// The recovery keys wrap the root key this commit replaces: a recovery
 	// quorum would rebuild a key that opens nothing (for a no-encryption
 	// source, a random key no barrier ever held). They go before the commit,
-	// so a crash leaves at worst a source barrier without recovery keys (and
-	// HasRecoveryKeys false, so they are generated again), never a migrated
-	// barrier whose recovery holders believe they hold a working quorum.
-	if err := b.base.Delete(ctx, b.wrappedKeyPath(DomainRecovery)); err != nil && !isSecretNotFound(err) {
-		return err
+	// so a failure or crash from here on leaves at worst a source barrier
+	// without recovery keys (and HasRecoveryKeys false, so they are generated
+	// again), never a migrated barrier whose recovery holders believe they
+	// hold a working quorum. A target that carries the source's own root key
+	// leaves them in place: they still open it.
+	if !keepRecovery {
+		if err := b.deleteRecoveryKeysForAdoption(ctx, sourceStrategy, targetStrategy); err != nil {
+			return err
+		}
 	}
-	b.destroyDomainRounds(DomainRecovery)
 
 	// Overwrite the canonical root-key blob with the keyed sealed root key.
 	// This MUST be the last durable write in the commit sequence (see the
@@ -764,6 +771,40 @@ func (b *StorageBarrier) AdoptMigratedRootKey(ctx context.Context, target *Stora
 
 	emitAudit(b.config.AuditLogger, "enable_encryption", "barrier", b.config.RootKeyPath,
 		"allow", map[string]string{"from": string(sourceStrategy), "to": string(targetStrategy)})
+	return nil
+}
+
+// rootKeyUnchangedBy reports whether target holds b's own root key, so
+// adopting target's key leaves b's recovery keys valid: target was opened by
+// b.ReopenKeyed over b's canonical blob before b adopted any other key. Every
+// other target, a minted sibling (MintKeyedSibling, MintKeyedShamirSibling)
+// above all, holds a freshly generated key. It reads no key material: the
+// adoption may run inside a persister that holds b's barrier lock.
+func (b *StorageBarrier) rootKeyUnchangedBy(target *StorageBarrier) bool {
+	return target.reopenedFrom == b
+}
+
+// deleteRecoveryKeysForAdoption deletes b's recovery keys during an
+// AdoptMigratedRootKey that installs a new root key, and says so to the
+// operator: a warning in the log and a recovery_keys_deleted audit event,
+// written when the keys go, so a migration that fails after this point
+// still leaves the record that recovery keys must be generated again.
+func (b *StorageBarrier) deleteRecoveryKeysForAdoption(ctx context.Context, from, to StrategyID) error {
+	had, err := b.base.Exists(ctx, b.wrappedKeyPath(DomainRecovery))
+	if err != nil {
+		return err
+	}
+	if err := b.base.Delete(ctx, b.wrappedKeyPath(DomainRecovery)); err != nil && !isSecretNotFound(err) {
+		return err
+	}
+	b.destroyDomainRounds(DomainRecovery)
+	if !had {
+		return nil
+	}
+	b.logger.Warn("encryption migration deleted the recovery keys: they wrap the root key it replaces; generate recovery keys again",
+		"from", string(from), "to", string(to))
+	emitAudit(b.config.AuditLogger, "recovery_keys_deleted", "barrier", b.config.RootKeyPath,
+		"allow", map[string]string{"from": string(from), "to": string(to), "reason": "root key replaced by encryption migration"})
 	return nil
 }
 

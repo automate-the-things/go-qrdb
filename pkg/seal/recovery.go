@@ -25,6 +25,12 @@ type RecoveryKeyResult struct {
 	ShareCount  int `json:"share_count"`
 	Threshold   int `json:"threshold"`
 	TotalShares int `json:"total_shares"`
+
+	// NoEncryption is true when the keys were made on a barrier in
+	// no-encryption mode (seal strategy none). They wrap a random key, not a
+	// root key, so they protect no data: they only authorise a recover
+	// ceremony, and the migration that enables encryption deletes them.
+	NoEncryption bool `json:"no_encryption,omitempty"`
 }
 
 // ErrRecoveryKeysExist is returned by GenerateRecoveryKeys when the barrier
@@ -81,7 +87,11 @@ func (b *StorageBarrier) GenerateRecoveryKeys(ctx context.Context, threshold int
 	if err != nil {
 		return nil, err
 	}
-	return &RecoveryKeyResult{ShareCount: params.ShareCount, Threshold: params.Threshold, TotalShares: params.TotalShares}, nil
+	noEncryption := b.ActiveStrategy() == StrategyNone
+	if noEncryption {
+		b.logger.Warn("recovery keys generated on a barrier with seal strategy none protect no data: they wrap a random key, authorise only a recover, and are deleted when encryption is enabled")
+	}
+	return &RecoveryKeyResult{ShareCount: params.ShareCount, Threshold: params.Threshold, TotalShares: params.TotalShares, NoEncryption: noEncryption}, nil
 }
 
 // recoveryRootKey returns the key GenerateRecoveryKeys wraps in the recovery

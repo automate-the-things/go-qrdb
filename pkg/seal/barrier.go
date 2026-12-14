@@ -250,6 +250,12 @@ type StorageBarrier struct {
 	// rootKeyRewrap.
 	rootKeyAdopted *atomic.Bool
 
+	// reopenedFrom is the barrier whose canonical root-key blob ReopenKeyed
+	// opened this one over, before that barrier adopted another key: this
+	// barrier holds that barrier's own root key. Set before the barrier is
+	// returned and never changed; nil for every other barrier.
+	reopenedFrom *StorageBarrier
+
 	// rootKeyPersisting, when it points at a non-nil func, runs as the state
 	// persister is entered, before it takes rootKeyRewrap. A test seam only:
 	// it points at nil in production. Shared by pointer with the persister
