@@ -21,7 +21,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -62,20 +65,32 @@ func keyspace(n int, rev int64, pinned *[]int64) *mockMVCCKVServicer {
 	for i := range keys {
 		keys[i] = &kv.KeyValue{Key: []byte(fmt.Sprintf("k%04d", i)), Value: bytes.Repeat([]byte("v"), 10)}
 	}
+	return keyspaceOf(keys, &rev, pinned)
+}
+
+// keyspaceOf is keyspace over the given keys, sorted, at the revision *rev
+// reads at the time of each Range. A nil end is a single-key read, as in the
+// store.
+func keyspaceOf(keys []*kv.KeyValue, rev *int64, pinned *[]int64) *mockMVCCKVServicer {
 	return &mockMVCCKVServicer{
+		currentRevisionFn: func(context.Context) (int64, error) { return *rev, nil },
 		rangeFn: func(_ context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
 			o := service.ApplyRangeOptions(opts)
 			*pinned = append(*pinned, o.Revision)
 			var out []*kv.KeyValue
 			for _, k := range keys {
-				if bytes.Compare(k.Key, start) >= 0 && bytes.Compare(k.Key, end) < 0 {
+				in := bytes.Equal(k.Key, start)
+				if end != nil {
+					in = bytes.Compare(k.Key, start) >= 0 && bytes.Compare(k.Key, end) < 0
+				}
+				if in {
 					out = append(out, k)
 				}
 				if o.Limit > 0 && int64(len(out)) == o.Limit {
 					break
 				}
 			}
-			return out, int64(len(out)), rev, nil
+			return out, int64(len(out)), *rev, nil
 		},
 	}
 }
@@ -174,8 +189,9 @@ func TestMaintenanceServer_Status_Observer(t *testing.T) {
 }
 
 // TestMaintenanceServer_Status_SizePagesAtOneRevision checks that a database
-// larger than one page is summed across pages, each read after the first
-// pinned to the first read's revision.
+// larger than one page is summed across pages read from the live snapshot,
+// none pinned to a revision, and that the revision the pages report is the
+// one in the header.
 func TestMaintenanceServer_Status_SizePagesAtOneRevision(t *testing.T) {
 	var pinned []int64
 	n := 2*dbSizePage + 17
@@ -188,11 +204,128 @@ func TestMaintenanceServer_Status_SizePagesAtOneRevision(t *testing.T) {
 	if want := int64(n * 15); resp.DbSize != want {
 		t.Errorf("DbSize = %d, want %d", resp.DbSize, want)
 	}
-	if len(pinned) != 3 {
-		t.Fatalf("Range calls = %d, want 3", len(pinned))
+	if resp.Header.Revision != 99 {
+		t.Errorf("Header.Revision = %d, want 99", resp.Header.Revision)
 	}
-	if pinned[0] != 0 || pinned[1] != 99 || pinned[2] != 99 {
-		t.Errorf("pinned revisions = %v, want [0 99 99]", pinned)
+	// Three pages; the probe is CurrentRevision, not a Range.
+	if len(pinned) != 3 {
+		t.Fatalf("Range calls = %d, want 3 (pinned %v)", len(pinned), pinned)
+	}
+	for i, p := range pinned {
+		if p != 0 {
+			t.Errorf("page %d pinned to %d, want the live snapshot", i, p)
+		}
+	}
+}
+
+// TestMaintenanceServer_Status_SizeCountsKeysAboveEightFF checks that a key
+// starting with eight 0xff bytes, which a client can write, is counted in
+// DbSize: the size walk's end bound sorts above every client key.
+func TestMaintenanceServer_Status_SizeCountsKeysAboveEightFF(t *testing.T) {
+	var pinned []int64
+	rev := int64(5)
+	high := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}
+	keys := []*kv.KeyValue{
+		{Key: []byte("a"), Value: []byte("1")},
+		{Key: high, Value: []byte("2")},
+	}
+	s := &maintenanceServer{mvccSvc: keyspaceOf(keys, &rev, &pinned), adminSvc: statusNode(), shardID: 7}
+
+	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status returned unexpected error: %v", err)
+	}
+	if want := int64(2 + len(high) + 1); resp.DbSize != want {
+		t.Errorf("DbSize = %d, want %d counting the key %x", resp.DbSize, want, high)
+	}
+}
+
+// TestMaintenanceServer_Status_SizeWalksOncePerRevision checks that Status
+// walks the keyspace once per revision: a second Status at an unchanged
+// revision answers from the size it walked, a changed revision walks again,
+// and Status calls that overlap at one revision share a single walk.
+func TestMaintenanceServer_Status_SizeWalksOncePerRevision(t *testing.T) {
+	var pinned []int64
+	rev := int64(10)
+	n := dbSizePage + 3
+	keys := make([]*kv.KeyValue, n)
+	for i := range keys {
+		keys[i] = &kv.KeyValue{Key: []byte(fmt.Sprintf("k%04d", i)), Value: bytes.Repeat([]byte("v"), 10)}
+	}
+	mock := keyspaceOf(keys, &rev, &pinned)
+	s := &maintenanceServer{mvccSvc: mock, adminSvc: statusNode(), shardID: 7}
+
+	for i := 0; i < 2; i++ {
+		resp, err := s.Status(context.Background(), &pb.StatusRequest{})
+		if err != nil {
+			t.Fatalf("Status %d: %v", i, err)
+		}
+		if want := int64(n * 15); resp.DbSize != want {
+			t.Errorf("Status %d: DbSize = %d, want %d", i, resp.DbSize, want)
+		}
+	}
+	// One walk of two pages at revision 10.
+	if len(pinned) != 2 {
+		t.Fatalf("page reads after two Status calls at one revision = %d, want 2", len(pinned))
+	}
+
+	rev = 11
+	resp, err := s.Status(context.Background(), &pb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status at a new revision: %v", err)
+	}
+	if resp.Header.Revision != 11 {
+		t.Errorf("Header.Revision = %d, want 11", resp.Header.Revision)
+	}
+	if len(pinned) != 4 {
+		t.Fatalf("page reads after a changed revision = %d, want 4", len(pinned))
+	}
+
+	// Overlapping calls at revision 12: the first page waits until every
+	// caller has probed the revision, so each of them finds the walk running.
+	const callers = 8
+	rev = 12
+	var probes atomic.Int32
+	allProbed := make(chan struct{})
+	mock.currentRevisionFn = func(context.Context) (int64, error) {
+		if probes.Add(1) == callers {
+			close(allProbed)
+		}
+		return 12, nil
+	}
+	pages := mock.rangeFn
+	mock.rangeFn = func(ctx context.Context, start, end []byte, opts ...service.RangeOption) ([]*kv.KeyValue, int64, int64, error) {
+		select {
+		case <-allProbed:
+		case <-time.After(5 * time.Second):
+		}
+		return pages(ctx, start, end, opts...)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, callers)
+	sizes := make([]int64, callers)
+	for i := range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := s.Status(context.Background(), &pb.StatusRequest{})
+			errs[i] = err
+			if err == nil {
+				sizes[i] = r.DbSize
+			}
+		}()
+	}
+	wg.Wait()
+	for i := range callers {
+		if errs[i] != nil {
+			t.Fatalf("overlapping Status %d: %v", i, errs[i])
+		}
+		if want := int64(n * 15); sizes[i] != want {
+			t.Errorf("overlapping Status %d: DbSize = %d, want %d", i, sizes[i], want)
+		}
+	}
+	if len(pinned) != 6 {
+		t.Errorf("page reads after %d overlapping Status calls = %d, want 6 (one walk)", callers, len(pinned))
 	}
 }
 

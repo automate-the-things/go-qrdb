@@ -198,6 +198,35 @@ type RevisionHistoryReporter interface {
 
 var _ RevisionHistoryReporter = (*MVCCKVService)(nil)
 
+// LeaderReporter is implemented by an MVCC service that can say whether
+// the Raft group behind it currently has a leader. The etcd API answers a
+// require-leader watch from it.
+type LeaderReporter interface {
+	HasLeader() bool
+}
+
+var _ LeaderReporter = (*MVCCKVService)(nil)
+
+// HasLeader reports whether the service's shard currently has a leader.
+func (s *MVCCKVService) HasLeader() bool {
+	if s == nil || s.host == nil {
+		return false
+	}
+	_, ok, err := s.host.LeaderID(s.shardID)
+	return err == nil && ok
+}
+
+// ReportsLeader reports whether svc's Raft group has a leader. Only a
+// positive report counts: a nil service, or one that cannot say, has no
+// leader to vouch for a require-leader stream.
+func ReportsLeader(svc any) bool {
+	if svc == nil {
+		return false
+	}
+	r, ok := svc.(LeaderReporter)
+	return ok && r.HasLeader()
+}
+
 // NewMVCCKVService creates a new MVCCKVServicer that operates on the specified
 // shard. The shard must be running an MVCCStateMachine for MVCC operations
 // to succeed.
@@ -224,6 +253,9 @@ func (s *MVCCKVService) KeepsRevisionHistory() bool {
 func (s *MVCCKVService) Put(ctx context.Context, key string, value []byte) error {
 	cmd, encErr := protocol.EncodeMVCCPut([]byte(key), value, 0)
 	if encErr != nil {
+		return &EncodeRequestError{Err: encErr}
+	}
+	if cmd, encErr = upgradeProbeCommand(s.host, s.shardID, key, value, cmd); encErr != nil {
 		return &EncodeRequestError{Err: encErr}
 	}
 	result, err := propose(ctx, s.host, s.shardID, cmd)

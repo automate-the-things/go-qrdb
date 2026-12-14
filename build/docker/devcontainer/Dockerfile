@@ -130,6 +130,9 @@ USER dev:dev
 FROM base AS integration
 # The tag set the suites compile under, passed by `make docker-build-it`.
 ARG IT_TAGS
+# The tag set sdk/go/testutil/qrdbdharness builds qrdbd and qrdb under
+# (DefaultBuildTags), passed by `make docker-build-it` (IT_HARNESS_TAGS).
+ARG IT_HARNESS_TAGS
 # The Alpine package index checksum, passed by `make docker-build-it`.
 ARG APK_INDEX_SUM
 # The standalone stack (test/integration/api/docker-compose.yml) bootstraps
@@ -140,17 +143,30 @@ RUN set -eu; \
 WORKDIR /src
 # The whole source, owned by root so the suite cannot rewrite it.
 COPY --chown=root:root . ./
-# Compile the suites here, so a broken build fails the image.
+# Compile the suites here, so a broken build fails the image, and build
+# everything each feature run builds (#2314): the suite's test binary under
+# IT_TAGS (`go test -c` also fills the vet cache `go test` reads), and qrdbd and
+# qrdb exactly as qrdbdharness.BuildBinary builds them (`go build -buildvcs=false
+# -tags <DefaultBuildTags>` from /src). The build cache they fill in /gocache
+# seeds each run's gocache volume (compose.yaml), so a feature run finds every
+# compile in the cache instead of rebuilding it.
 RUN set -eu; \
     test -n "${IT_TAGS}" || { echo "IT_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
+    test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     go vet -tags "${IT_TAGS}" ./test/integration; \
+    out=$(mktemp -d); \
+    go test -c -tags "${IT_TAGS}" -o "$out/integration.test" ./test/integration; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdbd" ./cmd/qrdbd; \
+    go build -buildvcs=false -tags "${IT_HARNESS_TAGS}" -o "$out/qrdb" ./cmd/qrdb; \
+    rm -rf "$out"; \
     chmod -R a+rwX /gocache
 # HOME on /tmp because the root filesystem is read-only.
 ENV HOME=/tmp
 USER dev:dev
 
-# Go 1.27.4 is required by the module graph.
-FROM golang:1.27.4-bookworm AS dev
+# Go 1.27.5: the module graph needs 1.27.4; 1.27.5 carries the standard
+# library fixes govulncheck asks for (GO-2026-7037 to GO-2026-7052, #1908).
+FROM golang:1.27.5-bookworm AS dev
 
 # Optional dev-cache proxies (#2061): the apt cache and the npm registry
 # arrive as the devcache_apt and devcache_npm BuildKit secrets, mounted only
@@ -191,7 +207,7 @@ RUN --mount=type=secret,id=devcache_apt \
     && rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/01devcache
 
-# Install Node.js 20 from NodeSource.
+# Install Node.js 20 from NodeSource (the TypeScript SDK, make test-typescript).
 RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
     set -eu; \
     proxy=""; \
@@ -208,35 +224,6 @@ RUN --mount=type=secret,id=devcache_apt --mount=type=secret,id=devcache_npm \
     if [ -n "$registry" ] && curl -fsS --max-time 3 -o /dev/null "$registry"; then \
         npm config set registry "$registry" --global; \
     fi
-
-# Install Playwright Chromium dependencies for E2E tests.
-RUN --mount=type=secret,id=devcache_apt \
-    set -eu; \
-    proxy=""; \
-    if [ -s /run/secrets/devcache_apt ]; then proxy=$(cat /run/secrets/devcache_apt); fi; \
-    if [ -n "$proxy" ] && curl -fsS --max-time 3 -o /dev/null "$proxy"; then \
-        printf 'Acquire { http { Proxy "%s"; }; };\n' "$proxy" > /etc/apt/apt.conf.d/01devcache; \
-    fi; \
-    apt-get update && apt-get install -y --no-install-recommends \
-    libnss3 \
-    libnspr4 \
-    libdbus-1-3 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libpango-1.0-0 \
-    libcairo2 \
-    libasound2 \
-    libatspi2.0-0 \
-    libxshmfence1 \
-    && rm -rf /var/lib/apt/lists/*; \
-    rm -f /etc/apt/apt.conf.d/01devcache
 
 # Install CI and protobuf tooling.
 ARG GOLANGCI_LINT_VERSION=v2.14.0
@@ -338,7 +325,7 @@ RUN --mount=type=secret,id=gomodauth \
 # Stage 1: download the Go distribution.
 FROM ubuntu:24.04 AS gpu-go
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG TARGETARCH=amd64
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -389,32 +376,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libwebkit2gtk-4.1-dev \
     ca-certificates \
     gnupg \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Node.js 20 from NodeSource (required for @tailwindcss/oxide).
-RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y nodejs && \
-    rm -rf /var/lib/apt/lists/*
-
-# Install Playwright Chromium dependencies for E2E tests.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libnss3 \
-    libnspr4 \
-    libdbus-1-3 \
-    libatk1.0-0t64 \
-    libatk-bridge2.0-0t64 \
-    libcups2t64 \
-    libdrm2 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libpango-1.0-0 \
-    libcairo2 \
-    libasound2t64 \
-    libatspi2.0-0t64 \
-    libxshmfence1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install CI and protobuf tooling.
@@ -475,8 +436,8 @@ COPY sdk/go/go.mod sdk/go/go.sum* sdk/go/
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     mkdir -p /tmp/stubs/go-quicraft /tmp/stubs/go-truststrap; \
-    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.4\n' > /tmp/stubs/go-quicraft/go.mod; \
-    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.4\n' > /tmp/stubs/go-truststrap/go.mod; \
+    printf 'module github.com/jeremyhahn/go-quicraft\n\ngo 1.27.5\n' > /tmp/stubs/go-quicraft/go.mod; \
+    printf 'module github.com/jeremyhahn/go-truststrap\n\ngo 1.27.5\n' > /tmp/stubs/go-truststrap/go.mod; \
     cp go.mod go.mod.orig; \
     sed -i 's|=> \.\./go-quicraft|=> /tmp/stubs/go-quicraft|' go.mod; \
     sed -i 's|=> \.\./go-truststrap|=> /tmp/stubs/go-truststrap|' go.mod; \

@@ -72,6 +72,7 @@ import type {
     ConnectionClient,
     ConnectionManagerClient,
     CredentialClient,
+    DEKClient,
     DaemonClient,
     DatabaseClient,
     EmbeddedServerClient,
@@ -215,6 +216,8 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
     ReconcileRolesResponse,
     ReconcileAllTenantsRolesResponse,
@@ -305,6 +308,9 @@ import type {
     ListVolumePoolTenantsResponse,
     TenantAdminCredential,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
     ConfigInitializedResponse,
     BackupRequest,
     BackupInfo,
@@ -677,7 +683,7 @@ export const IMPORT_CHUNK_BYTES = 1024 * 1024;
  * The batch import file formats, "auto" first: the fixed protocol list
  * pkg/service ImportFormats holds and the desktop binding reports, so the
  * browser client lists it without a server route (the GUI adds no server
- * API, docs/desktop-gui/api.md). cmd/qrdb's TestImportFormatsParity_TypeScriptSDK
+ * API; see https://github.com/automate-the-things/qrdb-console). cmd/qrdb's TestImportFormatsParity_TypeScriptSDK
  * keeps the two lists equal.
  */
 const IMPORT_FORMATS: readonly string[] = Object.freeze(['auto', 'csv', 'json', 'ndjson', 'yaml', 'archive']);
@@ -2505,6 +2511,30 @@ export class RestClient implements Client {
                     ...jsonBody({ userId, roleId }),
                 });
             },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                this.ensureConnected();
+                const body: {
+                    identity?: { subject: string; tenant_id: string; roles?: readonly string[] };
+                    resource: string;
+                    action: string;
+                } = { resource: req.resource, action: req.action };
+                if (req.identity) {
+                    body.identity = {
+                        subject: req.identity.subject,
+                        tenant_id: req.identity.tenant_id,
+                        ...(req.identity.roles && req.identity.roles.length > 0
+                            ? { roles: req.identity.roles }
+                            : {}),
+                    };
+                }
+                const decision = await this.fetchJSON<AuthorizeDecision>('/permissions/authorize', {
+                    method: 'POST',
+                    ...jsonBody(body),
+                });
+                return decision.reason
+                    ? { allowed: decision.allowed === true, reason: decision.reason }
+                    : { allowed: decision.allowed === true };
+            },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 this.ensureConnected();
                 return this.fetchJSON<ListPermissionsResponse>('/permissions',
@@ -2976,6 +3006,8 @@ export class RestClient implements Client {
                     readonly clusterSeal?: ClusterSeal;
                     // The node barrier's cluster migration while one is in progress.
                     readonly clusterMigration?: ClusterMigration;
+                    // True on a node started with seal.enabled: false.
+                    readonly sealDisabled?: boolean;
                 }
                 try {
                     const resp = await this.fetchJSON<BarrierStatusResponse>('/v1/barrier/status',
@@ -2992,6 +3024,7 @@ export class RestClient implements Client {
                         sharesTotal: resp.shamirTotal ?? 0,
                         ...(resp.clusterSeal ? { clusterSeal: resp.clusterSeal } : {}),
                         ...(resp.clusterMigration ? { clusterMigration: resp.clusterMigration } : {}),
+                        ...(resp.sealDisabled === true ? { sealDisabled: true } : {}),
                     };
                 } catch (err: unknown) {
                     if (err instanceof TransportError && err.statusCode === 404) {
@@ -3769,6 +3802,40 @@ export class RestClient implements Client {
                     { method: 'POST' },
                 );
                 return resp.reaped;
+            },
+        };
+    }
+
+    get dek(): DEKClient {
+        return {
+            status: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>(`/v1/dek/status${buildQuery({ tenant_id: tenantId || undefined })}`);
+            },
+            rotate: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/rotate', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined }),
+                });
+            },
+            retire: async (version: number, tenantId?: string): Promise<TenantDEKStatus> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKStatus>('/v1/dek/retire', {
+                    method: 'POST',
+                    ...jsonBody({ tenantId: tenantId || undefined, version }),
+                });
+            },
+            rewrap: async (req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult> => {
+                this.ensureConnected();
+                return this.fetchJSON<TenantDEKRewrapResult>('/v1/dek/rewrap', {
+                    method: 'POST',
+                    ...jsonBody({
+                        tenantId: req.tenantId || undefined,
+                        ciphertext: req.ciphertext,
+                        aad: req.aad || undefined,
+                    }),
+                });
             },
         };
     }

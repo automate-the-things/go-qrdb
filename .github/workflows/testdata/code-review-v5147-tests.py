@@ -57,6 +57,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 
 
 # v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
@@ -70,6 +74,9 @@ def head_env(src):
         out[k] = m.group(1) if m else ""
     # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
     out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
     return out
 
@@ -251,10 +258,7 @@ OK_REVIEWS = [review(TENANT)]
 def section_v(src):
     m = re.match(r"# code-review-template: v5\.(14\.(\d+)|(1[5-9]|[2-9]\d)\.\d+) ", src)
     check(m is not None and (m.group(2) is None or int(m.group(2)) >= 7), "V1 line 1 is v5.14.7 or later")
-    head = src.split("\njobs:\n", 1)[0]
-    # v5.19.0 moved the v5.14.7 entry to README.md's code-review.yml changelog.
-    _readme = HERE.parent / "README.md"
-    head += _readme.read_text().partition("\n## code-review.yml changelog\n")[2] if _readme.is_file() else ""
+    head = src.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
     check("\n# v5.14.7 (" in head and "code-review-v5147-tests.py" in head, "V2 the header has the v5.14.7 changelog entry")
     check(len(re.findall(r"\n  # code-review\.yml and automerge\.yml leave the class \(empty this value\) when the template rollout is complete\.\n  CONFIG_ONLY_KEEP: ", src)) == 1,
           "V5 one comment line says code-review.yml and automerge.yml leave the class when the rollout is complete")
@@ -671,6 +675,8 @@ def section_u(src, v, ev):
           f"U3 needs-owner removed on a fork head: the hosted scope job and gate run ({ran})")
     ran, folded, did, names = outcome("needs-owner", ready, server=v.GITEA)
     check(ran["scope"] and ran["review"] and ran["gate"], f"U3 needs-owner removed on Gitea: scope, review and gate run ({ran})")
+    m = re.search(r"^# code-review-template: v5\.(\d+)\.(\d+)\b", src, re.M)
+    v5205 = m is not None and (int(m.group(1)), int(m.group(2))) >= (20, 5)
     for label in ("ci", "dept:software", "task:in-progress", "code-review", "needs-coordinator", "agent:opencode"):
         for fork in (False, True):
             for server in (v.GH, v.GITEA):
@@ -679,7 +685,12 @@ def section_u(src, v, ev):
                 # required check as an API-only gate; only needs-owner
                 # starts a review round.
                 where = f"{label} removed ({'fork' if fork else 'same repository'}, {'GitHub' if server == v.GH else 'Gitea'})"
-                if server == v.GH and not fork:
+                if server == v.GH and not fork and v5205:
+                    # v5.20.5 (Tenant order): no codex job on an event that starts no
+                    # round or carry; the hosted gate alone carries the required check.
+                    check(not ran["review"] and ran["gate"] and names["gate"] == REQUIRED,
+                          f"U4 {where}: the hosted gate alone runs as {REQUIRED}, no codex job (v5.20.5) ({ran}, {names})")
+                elif server == v.GH and not fork:
                     check(ran["review"] and did and names["review"] == REQUIRED and folded["gate"] and not folded["review"]
                           and not ran["scope"] and not ran["gate"],
                           f"U4 {where}: the codex job runs as {REQUIRED} with the gate steps only, no guard or review ({ran}, {folded})")

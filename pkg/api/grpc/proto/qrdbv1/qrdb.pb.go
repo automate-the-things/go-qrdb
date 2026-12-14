@@ -21084,8 +21084,12 @@ type BarrierStatusResponse struct {
 	// cluster_migration is the node barrier's cluster-wide encryption
 	// migration in progress; absent when none is, and on a sealed node.
 	ClusterMigration *ClusterMigrationState `protobuf:"bytes,9,opt,name=cluster_migration,json=clusterMigration,proto3" json:"cluster_migration,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// seal_disabled is true on a node started with seal.enabled=false: it
+	// runs without a barrier and refuses every verb that would change one,
+	// so a client offers no initialize or enable-encryption.
+	SealDisabled  bool `protobuf:"varint,10,opt,name=seal_disabled,json=sealDisabled,proto3" json:"seal_disabled,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BarrierStatusResponse) Reset() {
@@ -21179,6 +21183,13 @@ func (x *BarrierStatusResponse) GetClusterMigration() *ClusterMigrationState {
 		return x.ClusterMigration
 	}
 	return nil
+}
+
+func (x *BarrierStatusResponse) GetSealDisabled() bool {
+	if x != nil {
+		return x.SealDisabled
+	}
+	return false
 }
 
 // ClusterMigrationState is a barrier's cluster-wide encryption migration in
@@ -39503,7 +39514,7 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\x1eBarrierChangePassphraseRequest\x12\x18\n" +
 	"\acurrent\x18\x01 \x01(\fR\acurrent\x12\x12\n" +
 	"\x04next\x18\x02 \x01(\fR\x04next\x12\x15\n" +
-	"\x06so_pin\x18\x03 \x01(\tR\x05soPin\"\x96\x03\n" +
+	"\x06so_pin\x18\x03 \x01(\tR\x05soPin\"\xbb\x03\n" +
 	"\x15BarrierStatusResponse\x12\x16\n" +
 	"\x06sealed\x18\x01 \x01(\bR\x06sealed\x12\x1a\n" +
 	"\bstrategy\x18\x02 \x01(\tR\bstrategy\x12'\n" +
@@ -39513,7 +39524,9 @@ const file_pkg_api_grpc_proto_qrdbv1_qrdb_proto_rawDesc = "" +
 	"\fshamir_total\x18\x06 \x01(\x05R\vshamirTotal\x12<\n" +
 	"\fcluster_seal\x18\a \x01(\v2\x19.qrdb.v1.ClusterSealStateR\vclusterSeal\x12 \n" +
 	"\vinitialized\x18\b \x01(\bR\vinitialized\x12K\n" +
-	"\x11cluster_migration\x18\t \x01(\v2\x1e.qrdb.v1.ClusterMigrationStateR\x10clusterMigration\"\xd2\x01\n" +
+	"\x11cluster_migration\x18\t \x01(\v2\x1e.qrdb.v1.ClusterMigrationStateR\x10clusterMigration\x12#\n" +
+	"\rseal_disabled\x18\n" +
+	" \x01(\bR\fsealDisabled\"\xd2\x01\n" +
 	"\x15ClusterMigrationState\x12 \n" +
 	"\vunconfirmed\x18\x01 \x01(\bR\vunconfirmed\x12\x16\n" +
 	"\x06target\x18\x02 \x01(\tR\x06target\x12\x1e\n" +

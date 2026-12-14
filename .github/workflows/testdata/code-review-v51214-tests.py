@@ -49,6 +49,17 @@ REPO = "o/r"
 NO_CODE_BODY = "No code changed; code review not required."
 
 
+def v5205(src):
+    """v5.20.5 (Tenant order): on GitHub the codex job runs only on a round or carry event."""
+    m = re.search(r"^# code-review-template: v5\.(\d+)\.(\d+)\b", src, re.M)
+    return m is not None and (int(m.group(1)), int(m.group(2))) >= (20, 5)
+
+
+NOROUND = ("\n|| !(github.event.action == 'ready_for_review' || github.event.action == 'synchronize'"
+           "\n|| (github.event.action == 'labeled' && github.event.label.name == 'code-review')"
+           "\n|| (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')))")
+
+
 def fatal(msg):
     print(f"FATAL: {msg}")
     sys.exit(9)
@@ -130,6 +141,11 @@ if fmt:
 '''
 
 
+def cr_skip_sh():
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", WORKFLOW.read_text())
+    return "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+
+
 def run_fake(script, routes, env_extra):
     with tempfile.TemporaryDirectory() as d:
         tmp = pathlib.Path(d)
@@ -145,7 +161,9 @@ def run_fake(script, routes, env_extra):
                "FAKE_ROUTES": json.dumps(routes), "FAKE_BASE": API, "FORGE": "github",
                "REPO_API": API, "PR_NUM": "7", "GITHUB_OUTPUT": str(outf), "GH_API_TOKEN": "fake",
                # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
-               "SENSITIVE_REPO_SH": "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"}
+               "SENSITIVE_REPO_SH": "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }",
+               # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+               "CR_SKIP_SH": cr_skip_sh()}
         env.update(env_extra)
         r = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
         outputs = dict(l.split("=", 1) for l in outf.read_text().splitlines() if "=" in l)
@@ -451,7 +469,9 @@ def main():
 
     # J
     ready = ("code-review", "task:ready")
-    check(review_runs(src, context("opened", (), "false", "false")), "J1 a non-code PR runs the review job without labels")
+    # v5.20.5: on GitHub an opened event runs no codex job; ready_for_review stands in.
+    check(review_runs(src, context("ready_for_review" if v5205(src) else "opened", (), "false", "false")),
+          "J1 a non-code PR runs the review job without labels")
     check(not review_runs(src, context("opened", (), "false", "false", draft=True)), "J2 a non-code draft does not")
     check(not review_runs(src, context("opened", ready, "true", "false")), "J3 a code PR off a row branch does not")
     check(review_runs(src, context("synchronize", ready, "true", "true")), "J4 a labelled code row PR does")
