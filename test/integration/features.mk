@@ -28,10 +28,10 @@
 # integration test: `make integration-test-<feature>` then runs zero tests
 # and SAYS SO, rather than silently matching nothing. Two shapes of empty
 # entry, each noted where it is declared:
-#   - desktop-gui: covered by the TypeScript SDK / Playwright suite
-#     (`make test-e2e`), which is not this Go harness.
+#   - desktop-gui: covered by the Playwright suites of the qrdb-console
+#     repository, which is not this Go harness.
 #   - typescript-sdk: covered by `npm test` in sdk/typescript and by the
-#     frontend Playwright suite, not this Go harness.
+#     qrdb-console Playwright suites, not this Go harness.
 #   - coordination: deliberately has no CLI surface (docs/coordination/cli.md),
 #     so there is no CLI command here to select; its conformance coverage is
 #     TestCoordinator_SameOnEveryTransport in sdk/go/conformance/
