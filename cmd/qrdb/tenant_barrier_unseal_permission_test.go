@@ -37,8 +37,10 @@ func statusRefusals() map[string]error {
 
 // TestTenantBarrierUnseal_UnsealPermissionAloneUnsealsServerNode pins that a
 // caller granted tenant_barrier:unseal but not tenant_barrier:status can
-// unseal: the status refusal sends the unseal to --server's node and says
-// the serving set was not read (#1576 round 20).
+// unseal: the status refusal sends the unseal to --server's node (#1576 round
+// 20), and the command does not report success: it ends with
+// TenantUnsealPartialError, whose exit status is neither 0 nor the generic
+// failure's, saying the serving set was not read (#2287 review).
 func TestTenantBarrierUnseal_UnsealPermissionAloneUnsealsServerNode(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString([]byte("credential"))
 	for transportType, refusal := range statusRefusals() {
@@ -50,14 +52,21 @@ func TestTenantBarrierUnseal_UnsealPermissionAloneUnsealsServerNode(t *testing.T
 			}
 			out, err := runCLI(tenantRootOver(r.svc)(), context.Background(), "--transport", transportType, "--timeout", "2s",
 				"tenant", "barrier-unseal", "--id", "acme", "--key", key)
-			if err != nil {
-				t.Fatalf("barrier-unseal without tenant_barrier:status: %v, output %q", err, out)
+			var partial *TenantUnsealPartialError
+			if !errors.As(err, &partial) || partial.TenantID != "acme" {
+				t.Fatalf("barrier-unseal without tenant_barrier:status: err %v, output %q; want *TenantUnsealPartialError for acme", err, out)
 			}
-			if len(r.unseals) != 1 || string(r.unseals[0]) != "credential" || !strings.Contains(out, "OK") {
+			if code, ok := exitCode(err); !ok || code != TenantUnsealPartialExitCode || code == 0 || code == 1 {
+				t.Fatalf("exit code %d (%v), want TenantUnsealPartialExitCode, distinct from 0 and 1", code, ok)
+			}
+			if len(r.unseals) != 1 || string(r.unseals[0]) != "credential" {
 				t.Fatalf("unseals %q, output %q; want --server's node unsealed", r.unseals, out)
 			}
-			if !strings.Contains(out, unsealWithoutStatusNotice("acme")) {
-				t.Fatalf("output %q does not say the serving set was not read", out)
+			if strings.Contains(out, "OK") {
+				t.Fatalf("output %q reports success, want no OK for a partial unseal", out)
+			}
+			if !strings.Contains(err.Error(), unsealWithoutStatusNotice("acme")) {
+				t.Fatalf("error %q does not say the serving set was not read", err)
 			}
 		})
 	}

@@ -829,16 +829,15 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 			// The serving nodes come from the barrier status, which needs
 			// tenant_barrier:status. A caller granted tenant_barrier:unseal
 			// alone is refused the status but may still unseal: its unseal
-			// goes to --server's node, and the notice says that the other
-			// serving nodes, if any, were not reached.
+			// goes to --server's node, and the command ends with
+			// TenantUnsealPartialError, not OK, since the other serving
+			// nodes, if any, were not reached and may still be sealed.
 			status, err := client.Tenants().TenantBarrierStatus(cmd.Context(), &transport.TenantBarrierStatusRequest{TenantID: tenantID})
 			if permissionRefused(err) {
 				if err := client.Tenants().TenantBarrierUnseal(cmd.Context(), req); err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), unsealWithoutStatusNotice(tenantID))
-				printOK()
-				return nil
+				return &TenantUnsealPartialError{TenantID: tenantID}
 			}
 			if err != nil {
 				return err
@@ -892,8 +891,9 @@ func newTenantBarrierUnsealCmd() *cobra.Command {
 	return cmd
 }
 
-// unsealWithoutStatusNotice is what barrier-unseal prints when the caller may
-// unseal the tenant's barrier but not read its status.
+// unsealWithoutStatusNotice is TenantUnsealPartialError's message: what
+// barrier-unseal reports when the caller may unseal the tenant's barrier but
+// not read its status.
 func unsealWithoutStatusNotice(tenantID string) string {
 	return "barrier-unseal: the caller may not read tenant " + tenantID +
 		"'s barrier status (tenant_barrier:status), so its serving nodes are unknown;" +
