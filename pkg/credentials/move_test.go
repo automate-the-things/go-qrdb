@@ -183,9 +183,7 @@ func TestMoveCredential_SourceDeleteFailsLeavesSourceIntact(t *testing.T) {
 	assert.Equal(t, "v2", got)
 	_, got = readValue(t, local, name, 1)
 	assert.Equal(t, "v1", got)
-	keys, err := remoteStore.List(ctx, "")
-	require.NoError(t, err)
-	assert.Empty(t, keys, "the target copy is withdrawn")
+	assert.Empty(t, storeKeys(t, remoteStore), "the target copy is withdrawn")
 	assert.Zero(t, countAction(al, "move"), "a failed move writes no move record")
 }
 
