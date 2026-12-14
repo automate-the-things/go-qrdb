@@ -164,6 +164,9 @@ func (s *Server) Start() error {
 	if !keepsRevisionHistory(s.opts.mvccSvc) {
 		return &StartError{Addr: s.addr, Err: &RevisionHistoryRequiredError{}}
 	}
+	if s.opts.watchSvc != nil && s.opts.mvccSvc == nil {
+		return &StartError{Addr: s.addr, Err: errWatchNeedsRevision}
+	}
 	lis, err := net.Listen("tcp", s.addr)
 	if err != nil {
 		return &StartError{Addr: s.addr, Err: err}

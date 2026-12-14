@@ -16,6 +16,8 @@
 
 package etcd
 
+import "errors"
+
 // StartError is returned when the etcd gRPC server fails to start.
 type StartError struct {
 	Addr string
@@ -123,3 +125,9 @@ type RevisionHistoryRequiredError struct{}
 func (e *RevisionHistoryRequiredError) Error() string {
 	return "etcd: the etcd API requires a state machine with MVCC revision history (raft.sm_type: mvcc)"
 }
+
+// errWatchNeedsRevision refuses a server given a watch service but no MVCC
+// service: every watch response carries the current revision in its header,
+// and without the MVCC service there is none to read -- the headers would
+// all read 0.
+var errWatchNeedsRevision = errors.New("etcd: the Watch service requires the MVCC KV service for response revisions")

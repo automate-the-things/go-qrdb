@@ -384,13 +384,6 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			mu.Lock()
 			sw, ok := watches[cancelID]
 			mu.Unlock()
-			if ok {
-				// Deregistered before the Canceled response, which ends
-				// the watch on the wire: its forwarder sends nothing after
-				// it, and the ID is freed with it (sendLast).
-				sw.end()
-			}
-
 			rev, revErr := s.currentRevision(ctx)
 			if revErr != nil {
 				return revErr
@@ -402,7 +395,13 @@ func (s *watchServer) Watch(raw pb.Watch_WatchServer) error {
 			}
 			var sendErr error
 			if ok {
+				// The Canceled response ends the watch on the wire: it
+				// marks the watch over in the same hold of the send lock,
+				// so its forwarder sends nothing after it -- not even a
+				// clean close racing it -- and frees the ID with it. The
+				// watcher is closed after.
 				sendErr = stream.sendLast(sw, canceled, release(cancelID, sw))
+				sw.end()
 			} else {
 				sendErr = stream.Send(canceled)
 			}

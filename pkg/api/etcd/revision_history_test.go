@@ -78,3 +78,22 @@ func TestServer_StartRequiresRevisionHistory(t *testing.T) {
 		t.Fatal("empty error message")
 	}
 }
+
+// The etcd server does not start with a Watch service and no MVCC service:
+// every watch response's header carries the current revision, read from the
+// MVCC service, and without it each one would read revision 0.
+func TestServer_StartRefusesWatchWithoutMVCC(t *testing.T) {
+	srv := newStartable("db", "127.0.0.1:0", WithWatch(&mockWatchSvc{}))
+	err := srv.Start()
+	if err == nil {
+		srv.Stop()
+		t.Fatal("Start of a watch-only server succeeded")
+	}
+	var startErr *StartError
+	if !errors.As(err, &startErr) || !errors.Is(err, errWatchNeedsRevision) {
+		t.Fatalf("Start = %v, want a *StartError wrapping errWatchNeedsRevision", err)
+	}
+	if srv.listener != nil {
+		t.Fatal("the refused server bound a listener")
+	}
+}
