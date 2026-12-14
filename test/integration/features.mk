@@ -28,10 +28,10 @@
 # integration test: `make integration-test-<feature>` then runs zero tests
 # and SAYS SO, rather than silently matching nothing. Two shapes of empty
 # entry, each noted where it is declared:
-#   - desktop-gui: covered by the TypeScript SDK / Playwright suite
-#     (`make test-e2e`), which is not this Go harness.
+#   - desktop-gui: covered by the Playwright suites of the qrdb-console
+#     repository, which is not this Go harness.
 #   - typescript-sdk: covered by `npm test` in sdk/typescript and by the
-#     frontend Playwright suite, not this Go harness.
+#     qrdb-console Playwright suites, not this Go harness.
 #   - coordination: deliberately has no CLI surface (docs/coordination/cli.md),
 #     so there is no CLI command here to select; its conformance coverage is
 #     TestCoordinator_SameOnEveryTransport in sdk/go/conformance/
@@ -108,7 +108,7 @@ INTTEST_deployment          :=
 INTTEST_desktop_gui         :=
 INTTEST_distributed_locks   := lock_cli_test.go
 INTTEST_embeddings          := embedding_cli_test.go
-INTTEST_etcd_compatibility  := etcd_test.go
+INTTEST_etcd_compatibility  := etcd_test.go replica_etcd_source_test.go
 INTTEST_firstboot           := init_cli_test.go
 # full-text-search: no CLI surface; its assertions are pkg/fts unit tests (see the note above).
 INTTEST_full_text_search    :=
@@ -129,7 +129,7 @@ INTTEST_secondary_indexes   := index_cli_test.go dao_cluster_test.go
 INTTEST_shamir_custody      := barrier_cli_test.go tenant_barrier_officer_cli_test.go tenant_barrier_shamir_cluster_cli_test.go operator_tls_holder_cli_test.go
 INTTEST_sql                 := sql_alter_rewrite_test.go sql_autoincrement_test.go sql_catalog_enumeration_test.go sql_ddl_test.go sql_engine_tables_cli_test.go sql_pgsql_literals_test.go sql_query_cli_test.go sql_query_tenant_scope_test.go sql_readonly_ddl_test.go sql_test.go entity_bridge_test.go
 INTTEST_sqlite_vfs          := sqlite_vfs_cli_test.go
-INTTEST_storage_engines     := admin_node_compaction_cli_test.go database_objstore_test.go objstore_credentials_cli_test.go objstore_provider_cli_test.go sm_storage_file_test.go storage_tuning_cli_test.go
+INTTEST_storage_engines     := admin_node_compaction_cli_test.go database_objstore_test.go objstore_credentials_cli_test.go objstore_drop_reclaim_test.go objstore_provider_cli_test.go objstore_s3stub_signature_test.go objstore_volume_isolation_cli_test.go sm_storage_file_test.go storage_tuning_cli_test.go
 INTTEST_tenant_dek          := dek_test.go dek_cli_test.go
 INTTEST_time_series         := ts_cli_test.go
 INTTEST_transactions        := sql_transaction_test.go tx_cli_test.go
