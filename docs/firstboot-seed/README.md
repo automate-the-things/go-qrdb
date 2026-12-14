@@ -21,9 +21,11 @@ An embedder applies a seed after it starts the node:
 res, err := n.ApplyFirstBootSeed(ctx, raw, node.SeedOptions{
     Verifier: v,                                     // seed.Verifier, filled by go-xkms
     Policy:   seed.Policy{Schemes: []string{"..."}}, // the schemes this node accepts
-    Holder:   nodeID,                                // names the claimant; default "node"
+    Holder:   replicaID,                             // unique per node; required on a raft node
 })
 ```
+
+`Holder` names this node in the claim and must differ on every node of a cluster. A raft node given no holder is refused before any write; a standalone node defaults to `"node"`. `TakeOverFrom` names the holder of a stale claim (one whose node is gone) that this call may take over.
 
 `raw` is the DSSE envelope. `res.Unchanged` is true when the cluster had already applied this seed. `res.IssuedCertPEM` holds, by tenant id, the certificate issued for each first Admin that presented a CSR. The node must have its services and a CA (tenant onboarding); otherwise the call returns `*node.SeedNotReadyError` and writes nothing.
 
@@ -60,23 +62,26 @@ The seed's identity is the hex SHA-256 of the signed payload (`Seed.Digest`). `s
 
 ## Apply: once, all or nothing
 
-`Apply` takes the cluster-wide claim: the key `firstboot-seed` in the node's system KV, which is replicated on raft and local when standalone. It writes the claim only if the key is absent.
+`Apply` takes the cluster-wide claim: the key `firstboot-seed` in the node's system KV, which is replicated on raft and local when standalone. It writes the claim only if the key is absent, and every later write of the claim (journal, commit, release) is a compare-and-swap against the bytes this run last wrote. Calls in one process run one at a time.
 
 - **Fresh claim.** The cluster must hold no tenant other than the system tenant. A cluster initialised without a seed refuses one with `*seed.ClusterInitialisedError`, naming its tenants, and the claim is released. The seed's items are then written in order: each tenant, then its roles, its assignments and its databases. Each item is journalled in the claim before it is written.
 - **Claim held for this seed, applied.** Nothing is written, and the call returns `Unchanged`.
 - **Claim held for another seed.** `*seed.SeedMismatchError` is returned and nothing is written.
-- **Claim left applying by a crashed run.** Only the same holder resumes it. Any other holder gets `*seed.SeedInProgressError`.
+- **Claim left applying by a crashed run.** Only the same holder resumes it. Any other holder gets `*seed.SeedInProgressError`, unless it names the stale holder in `TakeOverFrom`: it then swaps itself in as holder and resumes.
+- **Claim changed under a run.** A run whose compare-and-swap fails has lost the claim to another claimant. It stops with `*seed.ClaimLostError` and removes nothing.
 
-If a step fails, every item the run created is removed, newest first, and the claim is released. The error is `*seed.ApplyError` with `RolledBack` set. A removal that fails leaves the claim held with its journal, and the holder's retry converges. An item that already existed is never removed. A tenant is rolled back with `UndoCreateTenant`, not a delete, so a retry of the same seed can reuse its id.
+If a step fails, every item the run created is removed, newest first, and the claim is released. The error is `*seed.ApplyError` with `RolledBack` set. A removal that fails leaves the claim held with its journal, and the holder's retry converges. An item that already existed is never removed: the target is probed before an item is journalled, so a pre-existing item is journalled `existing`, and an ensure that fails because the item exists (a conflicting role, a tenant or database another writer created first) is classed `existing` too. A tenant is rolled back with `UndoCreateTenant`, not a delete, so a retry of the same seed can reuse its id.
 
 ## Proofs
 
-- `pkg/firstboot/seed`: `seed_test.go` covers the envelope, the scheme policy, the verifier seam, private-key refusal and item validation. `apply_test.go` covers apply once, restart, mismatch, all-or-nothing, a failed commit, resume, never removing a pre-existing item, and refusal on a cluster initialised without a seed.
+- `pkg/firstboot/seed`: `seed_test.go` covers the envelope, the scheme policy, the verifier seam, private-key refusal and item validation. `apply_test.go` covers apply once, restart, mismatch, all-or-nothing, a failed commit, resume, never removing a pre-existing item, a compare-and-swap claim that stops on a lost claim, takeover from a named holder, serialised calls, and refusal on a cluster initialised without a seed.
 - `sdk/go/node/firstboot_seed_test.go` runs on a standalone node and on a raft node:
   - `TestNode_ApplyFirstBootSeed` checks the refusals (no verifier, a foreign signature, a scheme outside the policy) and that they write nothing. It rolls back a seed whose last database the node refuses, then applies the seed: acme with a presented certificate, a role, an assignment and a database, and globex with a CSR and a database. A restart then changes nothing, and a different seed is refused.
   - `TestNode_ApplyFirstBootSeed_RefusedOnClusterInitialisedWithoutOne` checks the refusal on a cluster that already has a tenant.
+  - `TestNode_ApplyFirstBootSeed` also checks that a raft node given no holder is refused, and `TestNode_ApplyFirstBootSeed_RefusedOnASealedNode` that a sealed node refuses a seed.
 
 ## Limits
 
+- A seed is bound to no cluster and carries no expiry. A seed signed by a trusted key can be applied to any fresh cluster whose policy accepts its scheme, at any time; keep signed seeds as secret as the key that signs them.
 - `qrdbd` does not read a seed. The verifier is a seam that an embedder fills (go-xkms `seed-signing`), so the surface is `Node.ApplyFirstBootSeed` in `sdk/go/node`, for go-quicbaas `seed`.
 - `Result.IssuedCertPEM` reports only certificates that the returning call issued. A certificate issued for a CSR by a crashed run is not returned again on resume. The first Admin stays bound to that certificate.
