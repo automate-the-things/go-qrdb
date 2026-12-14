@@ -31,13 +31,6 @@ Thumbs.db
 sdk/typescript/node_modules/
 sdk/typescript/dist/
 
-# Frontend
-cmd/qrdb/frontend/node_modules/
-cmd/qrdb/frontend/dist/
-
-# Wails generated bindings
-cmd/qrdb/frontend/src/lib/wails/
-
 # Playwright output: the HTML reporter's report directories and the per-run
 # artifact directory, in both TypeScript projects. The glob is deliberate --
 # playwright.dom.config.ts and playwright.real.config.ts each write their own
