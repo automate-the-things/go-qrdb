@@ -100,10 +100,10 @@ type multiProtoNode struct {
 	// cluster (startMultiProtocolCluster), where restart waits for a leader.
 	clusterRestPorts []int
 
-	// log is everything the node's first process logged, kept by
-	// startMultiProtocolClusterWithNodeConfig so a test can wait for a
-	// cluster feature's activation (waitForFeatureActive). Nil for a
-	// single-node fixture.
+	// log is the node's daemon output, from its first start and every
+	// startAgain, when its fixture keeps one (startMultiProtocolCluster); a
+	// test reads it for the feature gate's activation lines
+	// (waitForFeatureActive). Nil elsewhere.
 	log *nodeLog
 
 	// configPath is the daemon's --config file when the fixture wrote one
@@ -144,7 +144,11 @@ func (n *multiProtoNode) stop(t *testing.T) {
 // anywhere in the cluster: a follower leads no shard of its own.
 func (n *multiProtoNode) startAgain(t *testing.T, prefix string) {
 	t.Helper()
-	n.proc = startNode(t, n.bin, n.startArgs, prefix)
+	var tee []io.Writer
+	if n.log != nil {
+		tee = append(tee, n.log)
+	}
+	n.proc = startNode(t, n.bin, n.startArgs, prefix, tee...)
 
 	waitForBarrierStatusReachable(t, n.ca, n.restPort, 90*time.Second)
 	n.unsealOrDumpCluster(t)

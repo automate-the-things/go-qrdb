@@ -120,6 +120,12 @@ type BarrierStatusResponse struct {
 	// ClusterMigration is the node barrier's cluster-wide encryption
 	// migration in progress; nil when none is, and on a sealed node.
 	ClusterMigration *ClusterMigration `json:"cluster_migration,omitempty"`
+
+	// SealDisabled is true on a node started with seal.enabled=false: it
+	// runs without a barrier and refuses every verb that would change one
+	// (see docs/barrier-seal/user.md), so a client offers no initialize or
+	// enable-encryption.
+	SealDisabled bool `json:"seal_disabled,omitempty"`
 }
 
 // ClusterMigration is a barrier's cluster-wide encryption migration in

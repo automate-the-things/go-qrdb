@@ -48,6 +48,22 @@ type storeResolver struct {
 	barrier      homeFenceSource
 	tenantSvc    tenant.TenantServicer
 	systemTenant string
+	// objstore reports whether the catalog records (tenantID, db) as a
+	// `backend: objstore` database. Such a database is served from its own
+	// object-storage engine under every isolation (resolveObjstoreDatabase),
+	// never from the tenant's host, shard or home group, so its drop fence is
+	// the system store's: its data lives in the provider and is reclaimed by
+	// the namespace release. Nil means no database is objstore.
+	objstore func(ctx context.Context, tenantID, db string) (bool, error)
+}
+
+// isObjstore reports whether (tenantID, db) is a `backend: objstore`
+// database. A lookup error is returned, never read as "not objstore".
+func (r *storeResolver) isObjstore(ctx context.Context, tenantID, db string) (bool, error) {
+	if r.objstore == nil {
+		return false, nil
+	}
+	return r.objstore(ctx, tenantID, db)
 }
 
 // raftFenceSource is the one method the resolver needs from
@@ -168,6 +184,18 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 		return service.FenceStore{}, false, nil
 	}
 	isolation := info.EffectiveIsolationType()
+	if isolation == tenant.IsolationVolume || isolation == tenant.IsolationRaft {
+		// A `backend: objstore` database holds none of its data in the
+		// tenant's host or in a shard of its own: it is fenced in the
+		// system store, as every other isolation's databases are.
+		objstore, err := r.isObjstore(ctx, tenantID, db)
+		if err != nil {
+			return service.FenceStore{}, true, err
+		}
+		if objstore {
+			return service.FenceStore{}, false, nil
+		}
+	}
 	switch isolation {
 	case tenant.IsolationVolume:
 		if isNilTenantServices(r.hosts) {
@@ -204,7 +232,11 @@ func (r *storeResolver) FenceTarget(ctx context.Context, tenantID, db, incarnati
 // is not the store FenceTarget answers. A barrier tenant's logs are proposed
 // to its home group, whose state machine evaluates their drop fence, so the
 // log marker goes there; the home group holds every one of the tenant's
-// databases, so it is not per-database. A node with no home group (no Raft
+// databases, so it is not per-database. That includes a `backend: objstore`
+// database: its KV and collections are served from its own object-storage
+// store, but the verifiable-log service still routes its logs to the home
+// group, so its log marker goes there too (FenceTarget's system-store
+// marker does not guard those writes). A node with no home group (no Raft
 // backend, or the group unknown) proposes them to the tenant barrier's own
 // store, which checks the incarnation is live rather than reading a marker,
 // and answers false like every other isolation: no second marker.
