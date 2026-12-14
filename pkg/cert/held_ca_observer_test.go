@@ -75,3 +75,55 @@ func TestWithHeldCAObserver_HandsOverTheSigningCABeforeTheAnswer(t *testing.T) {
 		t.Fatalf("second issuance under the same CA: observer saw %d CAs, want acme's CA again", len(held))
 	}
 }
+
+// TestWithHeldCAObserver_HandsOverOnlyKeyBTenantCAs pins why the pool may
+// admit what the observer receives as a Key B tenant CA (clienttrust.Pool.
+// Admit): every CA it is handed -- at Initialize and at each issuance -- is
+// one CACertPEMs returns, the set a full rebuild registers as Key B. No
+// system or cluster CA outside that set reaches it.
+func TestWithHeldCAObserver_HandsOverOnlyKeyBTenantCAs(t *testing.T) {
+	var mu sync.Mutex
+	var held []*x509.Certificate
+	p, _, _ := initializeProvider(t, WithHeldCAObserver(func(c *x509.Certificate) {
+		mu.Lock()
+		held = append(held, c)
+		mu.Unlock()
+	}))
+	ctx := context.Background()
+	for _, tenantID := range []string{"acme", "globex"} {
+		if _, err := generateForTest(ctx, p, &testRequest{Username: "alice", TenantID: tenantID}); err != nil {
+			t.Fatalf("issuance for %s: %v", tenantID, err)
+		}
+	}
+	pems, err := p.CACertPEMs(ctx)
+	if err != nil {
+		t.Fatalf("CACertPEMs: %v", err)
+	}
+	var keyB []*x509.Certificate
+	for _, data := range pems {
+		for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+			c, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatalf("parse CACertPEMs certificate: %v", err)
+			}
+			keyB = append(keyB, c)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(held) == 0 {
+		t.Fatal("the observer received no CA")
+	}
+	for _, c := range held {
+		found := false
+		for _, k := range keyB {
+			if k.Equal(c) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("the observer received %q, which CACertPEMs does not return as a Key B CA", c.Subject)
+		}
+	}
+}

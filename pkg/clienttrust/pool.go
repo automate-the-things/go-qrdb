@@ -229,6 +229,11 @@ type anchorsBox struct {
 type trustSnapshot struct {
 	built time.Time
 
+	// readGen is the Invalidate count Refresh loaded before this snapshot's
+	// build began reading: every change announced at or before it is in the
+	// snapshot. An admitted snapshot (admit) keeps the one it edits.
+	readGen uint64
+
 	// err is why this snapshot grants no widening: Key B unreadable, an
 	// installed cluster CA resolver failing (a reseal), or a configuration
 	// change whose rebuild has not landed yet. widened is nil exactly when
@@ -461,6 +466,7 @@ func (p *Pool) Refresh(ctx context.Context) error {
 		gen := p.invalidated.Load()
 		prev := p.snapshot.Load()
 		snap := p.build(ctx)
+		snap.readGen = gen
 		if p.snapshot.CompareAndSwap(prev, snap) {
 			if snap.err != nil {
 				return snap.err
@@ -471,11 +477,15 @@ func (p *Pool) Refresh(ctx context.Context) error {
 			p.settle(gen)
 			return nil
 		}
-		// Lost to a rebuild that began reading after this call did and
-		// published trust read in full: it reflects every change announced
-		// before gen, which is all this rebuild would have published, so
-		// building again would only race the next one.
-		if cur := p.snapshot.Load(); cur != nil && cur.err == nil && cur.keptAcross == nil && !cur.built.Before(began) {
+		// Lost to a rebuild that began reading after this call did (so it
+		// saw what the caller committed before calling) and after every
+		// change this pass's gen covers was announced (readGen), and that
+		// published trust read in full: it holds all this rebuild would have
+		// published, so building again would only race the next one. gen is
+		// re-read each pass, so a change announced since an earlier pass is
+		// never settled by a snapshot that began reading before it.
+		if cur := p.snapshot.Load(); cur != nil && cur.err == nil && cur.keptAcross == nil &&
+			cur.readGen >= gen && !cur.built.Before(began) {
 			p.settle(gen)
 			return nil
 		}
@@ -528,6 +538,12 @@ func (p *Pool) Settle(ctx context.Context) error {
 // trust withheld for a reason is not widened by one certificate.
 // VerifyIssuer's per-request issuer-tenant binding applies as before.
 //
+// An edit that adds trust also announces a change (Invalidate), so a
+// rebuild re-reads storage after it: a CA or anchor withdrawn by a delete,
+// rotation or Remove that committed while the edit was in flight leaves
+// trust at that rebuild, and Settle does not report the pool current until
+// it lands.
+//
 // It reports whether ca is in the published snapshot when it returns.
 func (p *Pool) Admit(ca *x509.Certificate) bool {
 	return p.admit([]*x509.Certificate{ca}, true)
@@ -541,8 +557,10 @@ func (p *Pool) Admit(ca *x509.Certificate) bool {
 // the cluster-CA exemption (isRegisteredKeyBCA). Every rule of Admit
 // applies: nothing is read, nothing is granted without widening, and the
 // next rebuild replaces this snapshot with the same trust read back from
-// storage. It reports whether every anchor is in the published snapshot
-// when it returns.
+// storage. A certificate that is not a CA is left out: it can sign no
+// client certificate, and the rest of the batch is admitted without it. It
+// reports whether every CA among anchors is in the published snapshot when
+// it returns, and false when anchors holds no CA.
 func (p *Pool) AdmitAnchors(anchors []*x509.Certificate) bool {
 	return p.admit(anchors, false)
 }
@@ -550,13 +568,14 @@ func (p *Pool) AdmitAnchors(anchors []*x509.Certificate) bool {
 // admit adds cas to the published snapshot's widened pool, and to its Key B
 // CA set when keyB is true. See Admit.
 func (p *Pool) admit(cas []*x509.Certificate, keyB bool) bool {
-	if len(cas) == 0 {
-		return false
-	}
+	var want []*x509.Certificate
 	for _, ca := range cas {
-		if ca == nil || !ca.IsCA {
-			return false
+		if ca != nil && ca.IsCA {
+			want = append(want, ca)
 		}
+	}
+	if len(want) == 0 {
+		return false
 	}
 	for {
 		prev := p.snapshot.Load()
@@ -564,7 +583,7 @@ func (p *Pool) admit(cas []*x509.Certificate, keyB bool) bool {
 			return false
 		}
 		var add []*x509.Certificate
-		for _, ca := range cas {
+		for _, ca := range want {
 			if !containsCert(prev.extra, ca) && !containsCert(add, ca) {
 				add = append(add, ca)
 			}
@@ -574,6 +593,7 @@ func (p *Pool) admit(cas []*x509.Certificate, keyB bool) bool {
 		}
 		next := &trustSnapshot{
 			built:      prev.built,
+			readGen:    prev.readGen,
 			unread:     prev.unread,
 			keptAcross: prev.keptAcross,
 			base:       prev.base,
@@ -592,6 +612,9 @@ func (p *Pool) admit(cas []*x509.Certificate, keyB bool) bool {
 			}
 		}
 		if p.snapshot.CompareAndSwap(prev, next) {
+			// The edit trusts what the caller saw committed; a rebuild
+			// re-reads it, so anything withdrawn meanwhile leaves again.
+			p.Invalidate()
 			return true
 		}
 	}

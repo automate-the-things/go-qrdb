@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clienttrust"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
@@ -59,8 +60,10 @@ func (n *Node) RefreshClientTrust(ctx context.Context) error {
 // cannot read the store in time (clienttrust.Pool.Admit). Before a pool is
 // wired there is nothing to admit to.
 func (n *Node) admitClientTrustCA(ca *x509.Certificate) {
-	if pool := n.clientTrust.Load(); pool != nil {
-		pool.Admit(ca)
+	if pool := n.clientTrust.Load(); pool != nil && !pool.Admit(ca) {
+		// Refused while the pool withholds widening; its rebuild admits
+		// the CA once it reads it back (#2369, #2370).
+		slog.Debug("clienttrust: held login CA not admitted; awaiting rebuild", "subject", ca.Subject.String())
 	}
 }
 
@@ -87,8 +90,10 @@ func (n *Node) admitClientTrustAnchors(added []trustanchor.Anchor) {
 		}
 		certs = append(certs, c)
 	}
-	if len(certs) > 0 {
-		pool.AdmitAnchors(certs)
+	if len(certs) > 0 && !pool.AdmitAnchors(certs) {
+		// Refused while the pool withholds widening, or no anchor is a CA;
+		// the rebuild ClientTrustChanges triggers reads them back.
+		slog.Debug("clienttrust: committed trust anchors not admitted; awaiting rebuild", "anchors", len(certs))
 	}
 }
 
