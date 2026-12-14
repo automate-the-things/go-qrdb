@@ -922,7 +922,55 @@ func admittedSnapshot(snap storage.Snapshot, adm *pebbleStorage.Admission) stora
 // RecoverFromSnapshot restores the database state from the reader, replacing
 // all existing data. After recovery, the engine is re-created to reflect the
 // restored revision and compacted markers.
+// snapshotRecoveredSubs are the functions OnSnapshotRecovered registered,
+// keyed by a registration of their own so each unsubscribes exactly itself.
+var (
+	snapshotRecoveredMu   sync.Mutex
+	snapshotRecoveredSubs = map[*func()]struct{}{}
+)
+
+// OnSnapshotRecovered registers fn to run after every RecoverFromSnapshot of
+// an MVCCStateMachine in this process that succeeded, and returns a function
+// that unregisters it. A recovery replaces the store's records without a
+// watch event for any of them, so a watcher that acts on records (the
+// database catalog watch) runs a full pass of its own when fn runs. fn runs
+// on the recovering goroutine, after the state machine's lock is released,
+// and must not block.
+func OnSnapshotRecovered(fn func()) (stop func()) {
+	ref := &fn
+	snapshotRecoveredMu.Lock()
+	snapshotRecoveredSubs[ref] = struct{}{}
+	snapshotRecoveredMu.Unlock()
+	return func() {
+		snapshotRecoveredMu.Lock()
+		delete(snapshotRecoveredSubs, ref)
+		snapshotRecoveredMu.Unlock()
+	}
+}
+
+// notifySnapshotRecovered runs every function OnSnapshotRecovered registered.
+func notifySnapshotRecovered() {
+	snapshotRecoveredMu.Lock()
+	fns := make([]func(), 0, len(snapshotRecoveredSubs))
+	for ref := range snapshotRecoveredSubs {
+		fns = append(fns, *ref)
+	}
+	snapshotRecoveredMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
 func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, stopper <-chan struct{}) error {
+	// Deferred first, so it runs after s.mu is released: a recovery that
+	// replaced the store's records tells every subscriber (see
+	// OnSnapshotRecovered), none of which saw a watch event for them.
+	recovered := false
+	defer func() {
+		if recovered {
+			notifySnapshotRecovered()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -946,7 +994,6 @@ func (s *MVCCStateMachine) RecoverFromSnapshot(_ context.Context, r io.Reader, s
 	// committed replacement attaches its own. A recovery that fails after
 	// this point keeps history unavailable, so a start-revision watch fails
 	// closed instead of syncing past events it never delivered.
-	recovered := false
 	if s.hub != nil {
 		s.hub.SetHistory(nil)
 	}

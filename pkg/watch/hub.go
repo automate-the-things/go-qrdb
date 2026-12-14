@@ -35,6 +35,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
 )
@@ -89,6 +90,17 @@ type Hub struct {
 	// the attached one when the replay ends.
 	history atomic.Pointer[historyBinding]
 
+	// dispatched is the highest revision whose notification has finished
+	// reaching every watcher (raised at the end of NotifyPut and
+	// NotifyDelete): every change at or below it is committed, so history can
+	// replay it. It bounds live Progress; until the first notification there
+	// is none.
+	dispatched atomic.Int64
+
+	// progressInterval is how often a WithProgressNotify watch is offered a
+	// live Progress watermark; see WithProgressInterval.
+	progressInterval time.Duration
+
 	// afterBoundaryCapture is a test-only synchronization seam, nil in
 	// production. A test sets it on its own Hub before opening a watch; the
 	// replay goroutine reads it after spawn, so the go statement orders the
@@ -121,6 +133,31 @@ func (h *Hub) SetHistory(r HistoryReplayer) {
 		return
 	}
 	h.history.Store(&historyBinding{r: r})
+}
+
+// DefaultProgressInterval is how often a WithProgressNotify watch is offered
+// a live Progress watermark on a hub built without WithProgressInterval.
+const DefaultProgressInterval = 10 * time.Second
+
+// WithProgressInterval sets how often a watch opened WithProgressNotify is
+// offered a live Progress watermark while it is synced (after its replay, if
+// any). d <= 0 keeps DefaultProgressInterval.
+func WithProgressInterval(d time.Duration) HubOption {
+	return func(h *Hub) {
+		if d > 0 {
+			h.progressInterval = d
+		}
+	}
+}
+
+// raiseDispatched raises the dispatched revision to rev.
+func (h *Hub) raiseDispatched(rev int64) {
+	for {
+		cur := h.dispatched.Load()
+		if rev <= cur || h.dispatched.CompareAndSwap(cur, rev) {
+			return
+		}
+	}
 }
 
 // AttachHistory attaches r as the hub's history and publishes rev, the
@@ -207,7 +244,7 @@ type shard struct {
 
 // NewHub creates a new Hub with pre-initialized shards, configured by opts.
 func NewHub(opts ...HubOption) *Hub {
-	h := &Hub{bufferSize: defaultEventBufferSize}
+	h := &Hub{bufferSize: defaultEventBufferSize, progressInterval: DefaultProgressInterval}
 	for _, opt := range opts {
 		opt(h)
 	}
@@ -254,6 +291,7 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	// for cleanupOnCancel rather than returning while the watcher is still
 	// registered.
 	w.beginCleanup()
+	h.armProgress(w)
 
 	sh := h.getShard([]byte(key))
 	h.pubMu.RLock()
@@ -262,6 +300,7 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 	w.createdRevision = h.notified.Load()
 	sh.exactWatches[keyStr] = append(sh.exactWatches[keyStr], w)
 	boundary := h.captureReplayBoundary(replay)
+	h.setProgressFloor(w)
 	sh.mu.Unlock()
 	h.pubMu.RUnlock()
 
@@ -269,6 +308,7 @@ func (h *Hub) Watch(ctx context.Context, key string, opts ...WatchOption) (Watch
 
 	// Start cleanup goroutine to remove watcher when cancelled.
 	go h.cleanupOnCancel(w)
+	h.startProgress(w)
 
 	// Registration is complete: replay historical changes and hand off to live.
 	if replay != nil {
@@ -308,6 +348,7 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 		w.beginReplay()
 	}
 	w.beginCleanup()
+	h.armProgress(w)
 
 	// Prefix watchers are stored in the shard for their start key, the
 	// shard removeWatcher looks in.
@@ -317,12 +358,14 @@ func (h *Hub) WatchPrefix(ctx context.Context, prefix string, opts ...WatchOptio
 	w.createdRevision = h.notified.Load()
 	sh.prefixWatches = append(sh.prefixWatches, w)
 	boundary := h.captureReplayBoundary(replay)
+	h.setProgressFloor(w)
 	sh.mu.Unlock()
 	h.pubMu.RUnlock()
 
 	h.watchCount.Add(1)
 
 	go h.cleanupOnCancel(w)
+	h.startProgress(w)
 
 	if replay != nil {
 		if hook := h.beforeStartReplay; hook != nil {
@@ -529,7 +572,11 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 		// response per replay and only a start-revision caller that resumes
 		// across bounded collection windows (e.g. pkg/api/mcp/tools_watch.go)
 		// needs it.
-		if wo.ProgressNotify {
+		//
+		// Only for a replay and handoff that delivered everything: an overflow
+		// (or a cancel) during either drops what followed it, and a watermark
+		// after that gap would vouch for events the caller never got.
+		if wo.ProgressNotify && w.ctx.Err() == nil && w.Err() == nil {
 			w.deliverProgress(WatchResponse{WatchID: int64(w.id), Revision: boundary, Progress: true})
 		}
 	}()
@@ -540,10 +587,12 @@ func (h *Hub) startReplay(w *watcher, wo WatchOptions, b *historyBinding, bounda
 // kv parameter is the new key-value state; prevKv is the previous
 // state (nil for new keys).
 func (h *Hub) NotifyPut(key []byte, kvVal, prevKv *kv.KeyValue) {
-	if h.watchCount.Load() == 0 {
-		return
+	if h.watchCount.Load() != 0 {
+		h.notify(key, EventPut, kvVal, prevKv)
 	}
-	h.notify(key, EventPut, kvVal, prevKv)
+	if kvVal != nil {
+		h.raiseDispatched(kvVal.ModRevision)
+	}
 }
 
 // NotifyDelete dispatches a delete event to all watchers matching the
@@ -551,10 +600,12 @@ func (h *Hub) NotifyPut(key []byte, kvVal, prevKv *kv.KeyValue) {
 // operation. The kv parameter contains the tombstone entry; prevKv is
 // the value that was deleted.
 func (h *Hub) NotifyDelete(key []byte, kvVal, prevKv *kv.KeyValue) {
-	if h.watchCount.Load() == 0 {
-		return
+	if h.watchCount.Load() != 0 {
+		h.notify(key, EventDelete, kvVal, prevKv)
 	}
-	h.notify(key, EventDelete, kvVal, prevKv)
+	if kvVal != nil {
+		h.raiseDispatched(kvVal.ModRevision)
+	}
 }
 
 // MarkNotified records that every change at or below rev has been handed to
@@ -809,7 +860,127 @@ func (h *Hub) cleanupOnCancel(w *watcher) {
 	// here would inherit the duration of a history scan it has no reason to
 	// care about.
 	<-w.replayDone
+	<-w.progressDone
 	close(w.events)
+}
+
+// armProgress re-arms progressDone for a WithProgressNotify watcher the hub
+// will run a progress goroutine for. Called before the watcher is published.
+func (h *Hub) armProgress(w *watcher) {
+	if w.progress {
+		w.progressDone = make(chan struct{})
+	}
+}
+
+// setProgressFloor sets a progress watcher's floor: the revision below which
+// no event is this watch's. A replaying watch's floor is the revision before
+// its start; a live watch's is the dispatched revision, read with the shard
+// write lock that registered it held. A notification in flight has not
+// raised it yet, so its revision is above the floor and counted as this
+// watch's until delivered: a floor too low only delays progress, never lets
+// it run ahead.
+func (h *Hub) setProgressFloor(w *watcher) {
+	if !w.progress {
+		return
+	}
+	floor := h.dispatched.Load()
+	if w.didReplay {
+		floor = w.startRevision - 1
+	}
+	w.progMu.Lock()
+	w.lastRev, w.lastCount = floor, -1
+	w.progMu.Unlock()
+}
+
+// startProgress runs a progress watcher's live progress goroutine.
+func (h *Hub) startProgress(w *watcher) {
+	if w.progress {
+		go h.progressLoop(w)
+	}
+}
+
+// progressLoop offers w a live Progress watermark every progressInterval once
+// its replay, if any, has handed off, until the watch ends.
+func (h *Hub) progressLoop(w *watcher) {
+	defer close(w.progressDone)
+	select {
+	case <-w.replayDone:
+	case <-w.ctx.Done():
+		return
+	}
+	t := time.NewTicker(h.progressInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-t.C:
+			h.liveProgress(w)
+		}
+	}
+}
+
+// liveProgress delivers a Progress watermark to w at the highest revision it
+// can vouch for, if that is past the last one it sent. The candidate is the
+// dispatched revision: every change through it is committed and replayable.
+// History from just after what w is known to have (its last progress or its
+// last delivered event) through the candidate is scanned with w's range and
+// filters; a matching event not yet delivered -- a notification still on its
+// way, or the rest of a revision delivered one event per response -- lowers
+// the watermark to the revision before it. So no Progress is ever ahead of
+// an event the watch has still to deliver (docs/SPEC.md, etcd-watch). A
+// watch without history attached gets no live progress.
+func (h *Hub) liveProgress(w *watcher) {
+	b := h.history.Load()
+	if b == nil {
+		return
+	}
+	candidate := h.dispatched.Load()
+	lastRev, lastCount, sent := w.progressState()
+	if candidate <= sent || candidate < lastRev {
+		return
+	}
+	from := lastRev + 1
+	if lastCount >= 0 {
+		from = lastRev // the delivered revision may not be whole yet
+	}
+	if sent >= from {
+		from = sent + 1 // everything through a sent watermark was delivered
+	}
+	if from < 1 {
+		from = 1
+	}
+	safe := candidate
+	if from <= candidate {
+		if floor := b.r.CompactedRevision(w.key, w.rangeEnd); from <= floor {
+			return
+		}
+		seenAtLast := 0
+		err := b.r.Replay(from, candidate, w.matches, false, func(ev *Event) bool {
+			if ev == nil || ev.Kv == nil || w.filteredOut(ev.Type) {
+				return true
+			}
+			rev := ev.Kv.ModRevision
+			if rev == lastRev && lastCount >= 0 {
+				seenAtLast++
+				if seenAtLast <= lastCount {
+					return true
+				}
+			}
+			if rev <= sent {
+				return true
+			}
+			safe = rev - 1
+			return false
+		})
+		if err != nil || w.ctx.Err() != nil {
+			return
+		}
+	}
+	if safe <= sent || safe < lastRev {
+		return
+	}
+	w.deliver(WatchResponse{WatchID: int64(w.id), Revision: safe, Progress: true})
 }
 
 // matches reports whether key falls within this watcher's scope: exact-key

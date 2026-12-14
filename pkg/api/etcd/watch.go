@@ -425,9 +425,13 @@ func (s *watchServer) openWatch(ctx context.Context, cr *pb.WatchCreateRequest) 
 		append(opts, watch.WithRange(cr.Key[n:], cr.RangeEnd[n:]))...)
 }
 
-// watchOptions maps cr's start revision, prev_kv, filters and fragment to
-// the hub's watch options. Every etcd watch is cancelled when the store
-// recovers from a snapshot, as etcd cancels its watches on a restore.
+// watchOptions maps cr's start revision, prev_kv, filters, fragment and
+// progress_notify to the hub's watch options. With progress_notify a watch
+// gets the hub's Progress watermark, which forwardEvents sends as an
+// eventless response at that revision: a client watching an idle range
+// learns how far the store has gone without an event to tell it. Every etcd
+// watch is cancelled when the store recovers from a snapshot, as etcd cancels
+// its watches on a restore.
 func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
 	opts := []watch.WatchOption{watch.WithCancelOnRecovery()}
 	if cr.StartRevision > 0 {
@@ -446,6 +450,9 @@ func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
 	}
 	if cr.Fragment {
 		opts = append(opts, watch.WithFragment(watchFragmentBytes))
+	}
+	if cr.ProgressNotify {
+		opts = append(opts, watch.WithProgressNotify())
 	}
 	return opts
 }
