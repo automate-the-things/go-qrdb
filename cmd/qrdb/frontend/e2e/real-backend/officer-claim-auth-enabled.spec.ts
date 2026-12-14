@@ -6,9 +6,10 @@
  *
  * The share-holder claim through a daemon whose auth middleware is active.
  *
- * Every other sealed-daemon spec runs with --auth-enabled=false. Here holders
- * are enrolled and the barrier initialized during the sealed window (which
- * runs without the auth middleware: no user store exists yet), and then every
+ * Every other sealed-daemon spec runs with --auth-enabled=false. Here the
+ * first-boot ceremony names the holders and initializes the barrier during
+ * the sealed window (which runs without the auth middleware: no user store
+ * exists yet) and returns the generated admin credential; then every
  * holder claims its envelope through the FULL server, whose auth middleware
  * is on. The claim routes are identity-gated: the middleware requires only an
  * authenticated caller, and the handler checks the certificate against the
@@ -23,28 +24,23 @@
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
-import { waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { ceremonyAdminContext } from "./fixtures/ceremony.ts";
 import {
   bootstrapShamirBarrier,
-  enrolHolders,
   holderContext,
+  initShamirCeremony,
   newHolder,
 } from "./fixtures/officer-bootstrap.ts";
 
 test.describe("Share-holder claim with auth enabled (identity-gated authz)", () => {
   test("every holder claims through the auth-enabled full server", async ({ request, playwright, authShamirDaemon }) => {
-    const { holders } = await bootstrapShamirBarrier(request, authShamirDaemon, 5, 3);
+    const { holders, ceremony } = await bootstrapShamirBarrier(request, authShamirDaemon, 5, 3);
     expect(holders).toHaveLength(5);
 
     const anon = await request.get(`${authShamirDaemon.adminUrl}/v1/barrier/status`);
     expect(anon.status()).toBe(401);
 
-    const admin = await playwright.request.newContext({
-      ignoreHTTPSErrors: true,
-      clientCertificates: [
-        { origin: authShamirDaemon.adminUrl, certPath: authShamirDaemon.adminCertPath, keyPath: authShamirDaemon.adminKeyPath },
-      ],
-    });
+    const admin = await ceremonyAdminContext(playwright.request, authShamirDaemon.adminUrl, ceremony);
     try {
       const status = await admin.get(`${authShamirDaemon.adminUrl}/v1/barrier/status`);
       expect(status.status()).toBe(200);
@@ -64,17 +60,12 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
     playwright,
     authShamirDaemon,
   }) => {
-    await bootstrapShamirBarrier(request, authShamirDaemon, 5, 3);
+    const { ceremony } = await bootstrapShamirBarrier(request, authShamirDaemon, 5, 3);
 
     const anon = await request.get(`${authShamirDaemon.adminUrl}/v1/barrier/officers`);
     expect(anon.status()).toBe(401);
 
-    const admin = await playwright.request.newContext({
-      ignoreHTTPSErrors: true,
-      clientCertificates: [
-        { origin: authShamirDaemon.adminUrl, certPath: authShamirDaemon.adminCertPath, keyPath: authShamirDaemon.adminKeyPath },
-      ],
-    });
+    const admin = await ceremonyAdminContext(playwright.request, authShamirDaemon.adminUrl, ceremony);
     try {
       const resp = await admin.get(`${authShamirDaemon.adminUrl}/v1/barrier/officers`);
       expect(resp.status()).toBe(200);
@@ -94,12 +85,7 @@ test.describe("Share-holder claim with auth enabled (identity-gated authz)", () 
     authShamirDaemon,
   }) => {
     const holders = ["xa", "xb", "xc", "xd", "xe"].map((s) => newHolder(`xauth-${s}`));
-    await enrolHolders(request, authShamirDaemon.adminUrl, holders);
-    const init = await request.post(`${authShamirDaemon.adminUrl}/v1/barrier/shamir/initialize`, {
-      data: { threshold: 3, total_shares: 5 },
-    });
-    expect(init.status()).toBe(200);
-    await waitForHealthExported(authShamirDaemon.adminUrl, 60_000);
+    await initShamirCeremony(request, authShamirDaemon, holders, 3);
 
     const ctx = await holderContext(playwright.request, authShamirDaemon.adminUrl, holders[1]!);
     try {

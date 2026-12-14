@@ -9,21 +9,24 @@
  * The daemon is started with seal.enabled=true and an uninitialized barrier.
  * It enters a sealed-window mode: the /v1/barrier/* routes are available and
  * /health returns 503 {"error":"barrier sealed","code":"SEALED"} until the
- * operator calls POST /v1/barrier/initialize. After initialization the daemon
- * resumes full bootstrap (system tenant, roles, admin user) and /health
- * returns 200.
+ * operator runs the first-boot ceremony (POST /v1/ceremony/initialize, what
+ * `qrdb init` sends), which brings the system barrier up; qrdbd refuses
+ * POST /v1/barrier/initialize (docs/barrier-seal/api.md). After the ceremony
+ * the daemon resumes full bootstrap (system tenant, roles, admin user) and
+ * /health returns 200.
  *
  * Covered flows:
  *   - /health returns 503 while sealed, 200 after init
  *   - GET /v1/barrier/status reflects initialization and seal state
- *   - POST /v1/barrier/initialize -> 204
- *   - POST /v1/barrier/seal -> 204
+ *   - POST /v1/ceremony/initialize -> 200
+ *   - POST /v1/barrier/seal {so_pin} -> 204 (the ceremony provisioned the SO PIN)
  *   - POST /v1/barrier/unseal with wrong secret -> 403 (bad credential, not 500)
  *   - POST /v1/barrier/unseal with correct secret -> 204
  */
 
 import { test, expect } from "./fixtures/sealed-daemon.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import { CEREMONY_SO_PIN, ceremonyInitialize } from "./fixtures/ceremony.ts";
 
 test.describe("Barrier lifecycle (passphrase strategy)", () => {
   test("GET /v1/barrier/status returns sealed:true before initialization", async ({
@@ -54,15 +57,11 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
     expect(sealedBody["error"]).toBe("barrier sealed");
     expect(sealedBody["code"]).toBe("SEALED");
 
-    // 2) Initialize the barrier.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("lifecycle-e2e-secret") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
+    // 2) Bring the barrier up with the first-boot ceremony.
+    const init = await ceremonyInitialize(request, sealedDaemon.adminUrl, {
+      secret: "lifecycle-e2e-secret",
+    });
+    expect(init.status).toBe(200);
 
     // 3) After init the daemon resumes bootstrap. /health eventually returns 200.
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
@@ -79,15 +78,9 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
   }) => {
     const secret = "cycle-e2e-secret";
 
-    // 1) Initialize.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
+    // 1) Bring the barrier up with the first-boot ceremony.
+    const init = await ceremonyInitialize(request, sealedDaemon.adminUrl, { secret });
+    expect(init.status).toBe(200);
     await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
 
     // 2) Status: unsealed, strategy=passphrase, has initialized_at.
@@ -100,20 +93,29 @@ test.describe("Barrier lifecycle (passphrase strategy)", () => {
     expect(afterInit["strategy"]).toBe("passphrase");
     expect(typeof afterInit["initialized_at"]).toBe("string");
 
-    // 3) Seal.
+    // 3) Seal: refused without the SO PIN the ceremony provisioned, done with it.
+    const sealNoPin = await request.post(
+      `${sealedDaemon.adminUrl}/v1/barrier/seal`,
+    );
+    expect(sealNoPin.status()).toBe(401);
     const sealResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/barrier/seal`,
+      { data: { so_pin: CEREMONY_SO_PIN } },
     );
     expect(sealResp.status()).toBe(204);
 
-    // 4) Status: sealed again, initialized_at still present.
+    // 4) Status: sealed again. A sealed node's status is two facts, sealed
+    //    and initialized; every other field is empty so it carries no secret
+    //    (docs/barrier-seal/api.md, "A sealed node's BarrierStatus").
     const statusAfterSeal = await request.get(
       `${sealedDaemon.adminUrl}/v1/barrier/status`,
     );
     expect(statusAfterSeal.status()).toBe(200);
     const afterSeal = await statusAfterSeal.json() as Record<string, unknown>;
     expect(afterSeal["sealed"]).toBe(true);
-    expect(afterSeal["strategy"]).toBe("passphrase");
+    expect(afterSeal["initialized"]).toBe(true);
+    expect(afterSeal["strategy"]).toBe("");
+    expect(afterSeal["initialized_at"]).toBeUndefined();
 
     // 5) Unseal with wrong secret -> 403 Forbidden. A wrong passphrase is
     //    client-supplied bad credential material, not a server fault, so it

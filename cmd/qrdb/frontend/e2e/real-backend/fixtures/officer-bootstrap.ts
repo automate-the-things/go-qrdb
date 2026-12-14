@@ -25,7 +25,7 @@ import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { generateKeyPairSync } from "crypto";
-import { waitForHealthExported } from "./daemon-helpers.ts";
+import { initSystemBarrier, type CeremonyOfficer, type CeremonyResult } from "./ceremony.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -249,13 +249,19 @@ export function mustSubmit(
 export interface ShamirBootstrap {
   holders: Holder[];
   threshold: number;
+  /** The ceremony response, carrying the generated admin credential. */
+  ceremony: CeremonyResult;
 }
 
 /**
- * bootstrapShamirBarrier enrols n unseal holders, initializes the Shamir
- * barrier with the given threshold, and has every holder claim its envelope.
- * The barrier is unsealed on return. soPin, when given, provisions the SO PIN
- * at initialization; rekey and revocation require it.
+ * bootstrapShamirBarrier brings the system Shamir barrier up through the
+ * first-boot ceremony with n unseal holders named up front and the given
+ * threshold, writes each holder's issued certificate, and has every holder
+ * claim its envelope. The barrier is unsealed on return. qrdbd refuses
+ * POST /v1/barrier/shamir/initialize for its system barrier
+ * (docs/barrier-seal/api.md), so the holders are not enrolled separately.
+ * The ceremony always provisions an SO PIN: soPin when given, else
+ * CEREMONY_SO_PIN; rekey and revocation require it.
  */
 export async function bootstrapShamirBarrier(
   request: APIRequestContext,
@@ -265,18 +271,57 @@ export async function bootstrapShamirBarrier(
   soPin?: string,
 ): Promise<ShamirBootstrap> {
   const holders = Array.from({ length: n }, (_, i) => newHolder(`holder-${i + 1}`, i === 0 ? "so" : "custodian"));
-  await enrolHolders(request, daemon.adminUrl, holders);
-  const init = await request.post(`${daemon.adminUrl}/v1/barrier/shamir/initialize`, {
-    data: { threshold, total_shares: n, ...(soPin ? { so_pin: soPin } : {}) },
-  });
-  if (!init.ok()) {
-    throw new Error(`shamir/initialize: ${init.status()} ${await init.text()}`);
-  }
-  // Initialization unseals and swaps the sealed-window listener for the full
-  // server; wait out the swap before the holders connect.
-  await waitForHealthExported(daemon.adminUrl, 60_000);
+  const ceremony = await initShamirCeremony(request, daemon, holders, threshold, soPin);
   for (const h of holders) mustClaim(daemon, h);
-  return { holders, threshold };
+  return { holders, threshold, ceremony };
+}
+
+/** The ceremony's officers entry for each holder. */
+export function ceremonyOfficers(holders: Holder[]): CeremonyOfficer[] {
+  return holders.map((h) => ({ username: h.username, role: h.role, csr_pem: h.csrPem }));
+}
+
+/**
+ * initShamirCeremony runs the ceremony for a Shamir system barrier with
+ * holders named as its officers, writes their issued certificates and waits
+ * for the full server. No holder has claimed its envelope yet.
+ */
+export async function initShamirCeremony(
+  request: APIRequestContext,
+  daemon: HolderDaemon,
+  holders: Holder[],
+  threshold: number,
+  soPin?: string,
+): Promise<CeremonyResult> {
+  // The ceremony unseals and swaps the sealed-window listener for the full
+  // server; initSystemBarrier waits out the swap before the holders connect.
+  const result = await initSystemBarrier(request, daemon.adminUrl, {
+    threshold,
+    officers: ceremonyOfficers(holders),
+    ...(soPin !== undefined ? { soPin } : {}),
+  });
+  writeHolderCerts(holders, result);
+  return result;
+}
+
+/** writeHolderCerts writes each holder's certificate from a ceremony result. */
+export function writeHolderCerts(holders: Holder[], result: CeremonyResult): void {
+  for (const h of holders) {
+    const issued = result.holders?.find((c) => c.username === h.username);
+    if (!issued?.cert_pem) {
+      throw new Error(`ceremony issued no certificate for ${h.username}`);
+    }
+    writeFileSync(h.certPath, issued.cert_pem);
+  }
+}
+
+/**
+ * tenantCreateBody is the POST /v1/tenants body for a tenant with a first
+ * admin enrolled from a fresh key, which tenant onboarding requires.
+ */
+export function tenantCreateBody(id: string, name: string, isolationType: string): Record<string, unknown> {
+  const admin = newHolder(`${id}-admin`);
+  return { id, name, isolation_type: isolationType, admin_username: admin.username, admin_csr_pem: admin.csrPem };
 }
 
 /**

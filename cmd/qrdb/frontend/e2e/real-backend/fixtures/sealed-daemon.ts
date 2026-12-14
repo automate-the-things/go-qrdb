@@ -91,10 +91,11 @@ export interface SealedDaemonOptions {
  * enabled. CLI flags for ports, data-dir, etc. override YAML when both are
  * present, so only the seal stanza needs to live in the file.
  *
- * A single-path volume pool rooted under the data directory is always
- * configured: per-tenant dedicated barriers allocate tenant stores from the
- * pool (RegisterBarrierTenant), and without one POST
- * /v1/tenants/{id}/barrier/init/complete fails with ErrPoolNotConfigured (HTTP 500).
+ * A volume pool named "default" rooted under the data directory is always
+ * mapped: per-tenant dedicated barriers allocate tenant stores from the pool
+ * (RegisterBarrierTenant). The pool is served once the replicated catalog
+ * has it too: a spec that inits a tenant barrier creates it first
+ * (ensureVolumePool in ceremony.ts).
  */
 function writeSealConfig(
   configPath: string,
@@ -127,8 +128,7 @@ function writeSealConfig(
     "storage:",
     "  volume_pools:",
     "    - name: default",
-    `      paths: ["${poolDir}"]`,
-    "      strategy: round_robin",
+    `      path: "${poolDir}"`,
   );
 
   writeFileSync(configPath, lines.join("\n") + "\n", { mode: 0o600 });
@@ -156,7 +156,8 @@ async function spawnSealedDaemon(
   configPath: string,
   opts: SealedDaemonOptions,
 ): Promise<SpawnedDaemon> {
-  const [adminPort, raftPort, grpcPort] = await Promise.all([
+  const [adminPort, raftPort, grpcPort, noisePort] = await Promise.all([
+    findFreePort(),
     findFreePort(),
     findFreePort(),
     findFreePort(),
@@ -178,6 +179,10 @@ async function spawnSealedDaemon(
     String(adminPort),
     "--grpc-port",
     String(grpcPort),
+    // An unsealed member runs the Noise bootstrap server; its default port
+    // (63006) is fixed, so a daemon still exiting would collide with the next.
+    "--bootstrap-noise-port",
+    String(noisePort),
     // Auth posture: the default sealed fixtures disable auth so barrier
     // operations do not require credentials (the barrier itself still
     // encrypts data). The auth-enabled variant omits --tls-client-auth so
@@ -255,10 +260,6 @@ export interface SealedDaemonInfo {
   grpcPort: number;
   /** Temporary data directory (cleaned up after all tests) */
   dataDir: string;
-  /** Path to admin-cert.pem (populated only when auth-enabled=true) */
-  adminCertPath: string;
-  /** Path to admin-key.pem (populated only when auth-enabled=true) */
-  adminKeyPath: string;
   /**
    * Restart the daemon with the same data directory and YAML config.
    * Blocks until the health endpoint is ready again. Returns the new
@@ -301,8 +302,6 @@ function makeSealedInfo(
     get dataDir() {
       return current.dataDir;
     },
-    adminCertPath: join(spawned.dataDir, "admin-cert.pem"),
-    adminKeyPath: join(spawned.dataDir, "admin-key.pem"),
     restart: async () => {
       await killDaemon(current.proc);
       const next = await spawnSealedDaemon(
@@ -325,8 +324,9 @@ function makeSealedInfo(
 export const test = base.extend<SealedDaemonFixtures>({
   /**
    * sealedDaemon: passphrase barrier, fresh per-test data dir.
-   * The barrier is enabled but not yet initialized — tests call
-   * POST /v1/barrier/initialize themselves so they control the secret.
+   * The barrier is enabled but not yet initialized — tests run the
+   * first-boot ceremony themselves (initSystemBarrier in ceremony.ts) so they
+   * control the secret; qrdbd refuses POST /v1/barrier/initialize.
    */
   sealedDaemon: async ({}, use) => {
     const dataDir = mkdtempSync(join(tmpdir(), "qrdb-seal-e2e-"));
@@ -355,7 +355,9 @@ export const test = base.extend<SealedDaemonFixtures>({
   },
 
   /**
-   * shamirDaemon: Shamir 3-of-5 barrier, fresh per-test data dir.
+   * shamirDaemon: Shamir 3-of-5 barrier, fresh per-test data dir. The
+   * barrier comes up through the ceremony with its holders named up front
+   * (bootstrapShamirBarrier in officer-bootstrap.ts).
    */
   shamirDaemon: async ({}, use) => {
     const dataDir = mkdtempSync(join(tmpdir(), "qrdb-shamir-e2e-"));
