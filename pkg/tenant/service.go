@@ -1427,9 +1427,17 @@ func (s *TenantService) barrierPlacementPool(ctx context.Context, id string) (st
 // patch.IsolationType differs from the current value, the caller is expected
 // to have already verified that the tenant has no data (the REST handler
 // enforces this gate and returns 409 Conflict when data exists).
+//
+// A change to IsolationBarrier on a node whose barrier registry has no
+// volume pool is refused with seal.ErrPoolNotConfigured, nothing written:
+// CreateTenant refuses a barrier tenant there for the same reason, since
+// registering its barrier needs a pool (go-qrdb#2108).
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID string, patch TenantPatch) (*TenantInfo, error) {
 	if tenantID == "" {
 		return nil, ErrEmptyTenantID
+	}
+	if patch.IsolationType == IsolationBarrier && (s.registry == nil || !s.registry.HasBarrierPool()) {
+		return nil, seal.ErrPoolNotConfigured
 	}
 
 	if err := validateDescriptive(patch); err != nil {

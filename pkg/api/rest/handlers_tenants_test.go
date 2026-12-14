@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
 	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	"github.com/jeremyhahn/go-qrdb/pkg/bootstrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/ceremony"
 	"github.com/jeremyhahn/go-qrdb/pkg/initproof/initprooftest"
 	"github.com/jeremyhahn/go-qrdb/pkg/kv"
@@ -1166,6 +1167,8 @@ func TestMapTenantError_AllCodes(t *testing.T) {
 		{"nil quotas", tenant.ErrNilQuotas, http.StatusBadRequest},
 		{"barrier isolation unavailable", tenant.ErrBarrierIsolationUnavailable, http.StatusUnprocessableEntity},
 		{"barrier not enabled", tenant.ErrBarrierNotEnabled, http.StatusUnprocessableEntity},
+		{"no volume pool for a barrier", seal.ErrPoolNotConfigured, http.StatusUnprocessableEntity},
+		{"no volume pool for a barrier, wrapped by create", &bootstrap.TenantRecordCreationError{Cause: fmt.Errorf("tenant: barrier register for t: %w", seal.ErrPoolNotConfigured)}, http.StatusUnprocessableEntity},
 		{"already exists", tenant.ErrTenantAlreadyExists, http.StatusConflict},
 		{"not found", tenant.ErrTenantNotFound, http.StatusNotFound},
 		{"invalid id", &tenant.InvalidTenantIDError{TenantID: "x", Reason: "bad"}, http.StatusBadRequest},
