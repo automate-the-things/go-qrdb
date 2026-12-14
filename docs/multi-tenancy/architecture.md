@@ -1453,18 +1453,24 @@ refuses a namespace create from a caller acting as the system tenant
 (`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
 authorization does not consult the effective policy.
 
+**Built: the system tenant has no lift into another tenant's IAM records.**
+`tenant.EffectiveTenant` (`pkg/tenant/context.go`) refuses a requested tenant
+that differs from the caller's, for a system-tenant caller as for any other,
+with `tenant.CrossTenantDeniedError` (HTTP 403). The role and user routing
+services (`pkg/role/routing.go`, `pkg/user/routing.go`) resolve every create,
+read and list through it, and `user.NormalizeRoleBindings` refuses a binding
+that names a tenant other than the holder's. A request with authentication
+off runs as the system tenant: to create or list roles and users it omits
+`tenant_id`, or names `system`. Naming any other tenant, `default` included,
+is refused (#2113). The one way across is the system admin's read-only
+`roles:*:cross` and `users:*:cross` path described under
+[Strict tenant isolation](#strict-tenant-isolation--design).
+
 **Not built: the rest of the design.**
 
 - **`ScopeSelf` loses its system lift.** The system tenant would be confined
   to its own tenant like every other, and `permission.ScopeSelfStrict` would
   fold into `ScopeSelf`.
-- **`tenant.EffectiveTenant` stops honouring a requested tenant from a
-  system-tenant caller**, refusing with `tenant.CrossTenantDeniedError` unless
-  the operation is cross-scope. `tenant.OwnTenant` (`sdk.OwnTenant`) already
-  gives a caller this rule: it is `EffectiveTenant` with no system-tenant
-  exception, a second function rather than a flag.
-- **Role bindings name the holder's own tenant only.** The system-tenant
-  exception in `user.NormalizeRoleBindings` would be removed.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The
