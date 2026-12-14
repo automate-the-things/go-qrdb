@@ -122,6 +122,30 @@ func recipePkgs(t *testing.T, dry, prefix string) []string {
 	return nil
 }
 
+// makefileAssignment returns "Makefile:<line>: <text>" for the line of the repository's Makefile
+// that assigns name, so a failure that compares a make target against the variable names the line
+// to read. Merge-queue runs 48840881981 and 48858171548 failed on a copy of this test that held its
+// own list beside the Makefile's: comparing against the Makefile, and naming its line, keeps the
+// two from drifting silently.
+func makefileAssignment(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range strings.Split(string(b), "\n") {
+		lhs, _, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		lhs = strings.TrimRight(lhs, ":?+ \t")
+		if lhs == name {
+			return fmt.Sprintf("Makefile:%d: %s", i+1, line)
+		}
+	}
+	return "no line of the Makefile assigns " + name
+}
+
 // TestMakefileGoTestPkgs holds the GO_TEST_PKGS contract (#2213): unset, the unit, race, coverage
 // and lint targets run the package lists they always ran; set, they run only the named packages,
 // a leg that names none runs nothing and succeeds, and coverage floors apply to what ran.
@@ -136,8 +160,11 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		if !slices.Contains(all, "./pkg/...") {
 			t.Fatalf("make print-test-pkgs prints %q, which does not name ./pkg/...", all)
 		}
+		if at := makefileAssignment(t, "TEST_PKGS"); !strings.HasPrefix(at, "Makefile:") || !strings.Contains(at, "./pkg/...") {
+			t.Errorf("makefileAssignment(TEST_PKGS) = %q, want the Makefile line that assigns it", at)
+		}
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test")), run); !slices.Equal(got, all) {
-			t.Errorf("unset: make test runs %q, want TEST_PKGS %q", got, all)
+			t.Errorf("unset: make test runs %q, want TEST_PKGS %q (%s)", got, all, makefileAssignment(t, "TEST_PKGS"))
 		}
 		if got := recipePkgs(t, mustMake(t, exec.Command("make", "-n", "test"), scoped), run); !slices.Equal(got, want) {
 			t.Errorf("scoped: make test runs %q, want %q", got, want)
