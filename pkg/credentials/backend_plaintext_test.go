@@ -40,17 +40,17 @@ func init() {
 // provider-plaintext fake: versions, rotation and the claim behave as on
 // every backend, and a release-on-evidence credential is refused.
 func TestConformance_FakePlaintext(t *testing.T) {
+	deployment, _ := newFakeDeployment(t)
 	credtest.Run(t, credtest.Target{
 		Backend: fakePlaintextDescriptor,
-		Open: func(t *testing.T, source credentials.RotationValueSource) []*credentials.CredentialService {
-			deployment, _ := newFakeDeployment(t)
+		Open: func(t *testing.T, tenant string, source credentials.RotationValueSource) []*credentials.CredentialService {
 			var nodes []*credentials.CredentialService
 			for range 2 {
 				svc, err := credentials.NewCredentialService(&credentials.Config{
 					Strategy:       credentials.StrategyBarrier,
 					Backend:        fakePlaintextName,
 					BackendOptions: map[string]string{"deployment": deployment},
-				}, newMemoryStore(t), slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source))
+				}, newMemoryStore(t), slog.New(slog.DiscardHandler), credentials.WithRotationValueSource(source), credentials.WithTenant(tenant))
 				require.NoError(t, err)
 				nodes = append(nodes, svc)
 			}

@@ -32,7 +32,7 @@ type describedBackend struct {
 
 func (b describedBackend) Descriptor() credentials.BackendDescriptor { return b.d }
 
-func (b describedBackend) Open(local credentials.Store) (credentials.Store, error) {
+func (b describedBackend) Open(_ string, local credentials.Store) (credentials.Store, error) {
 	if b.open != nil {
 		return b.open(local)
 	}
@@ -281,7 +281,7 @@ func TestForTenant_SharesBackend(t *testing.T) {
 	}, nil, logger)
 	require.NoError(t, err)
 	home := newMemoryStore(t)
-	tenantSvc, err := svc.ForTenant(ctx, home, newNodeBarrier(t, logger))
+	tenantSvc, err := svc.ForTenant(ctx, "tenant-a", home, newNodeBarrier(t, logger))
 	require.NoError(t, err)
 	assert.Equal(t, fakeRemoteDescriptor, tenantSvc.Backend())
 

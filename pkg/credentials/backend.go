@@ -9,8 +9,14 @@
 package credentials
 
 import (
+	"context"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenantid"
 )
 
 // CustodyClass names who can read a credential's value at rest in the
@@ -85,12 +91,17 @@ type Backend interface {
 	// It must not change over the backend's life.
 	Descriptor() BackendDescriptor
 
-	// Open returns the Store the service keeps its records in, given the
-	// local store the node binds (the system or a tenant's home store).
-	// The local backend returns local itself; a remote backend returns a
-	// Store over its provider, and may keep what it needs of its own in
-	// local. Open is called once for every store the service binds.
-	Open(local Store) (Store, error)
+	// Open returns the Store the service keeps tenant's records in, given
+	// the local store the node binds (the system or the tenant's home
+	// store). tenant is the tenant's stable id (tenantid.System for the
+	// system service), the same on every node: a remote backend keeps each
+	// tenant's records apart under it, so two tenants storing one name never
+	// see each other's value while the nodes of one tenant share it
+	// (NamespacedStore does that over one deployment). The local backend
+	// returns local itself, already the tenant's own; a remote backend
+	// returns a Store over its provider, and may keep what it needs of its
+	// own in local. Open is called once for every store the service binds.
+	Open(tenant string, local Store) (Store, error)
 }
 
 // BackendFactory builds a registered backend from the options configured
@@ -178,7 +189,7 @@ func (localBackend) Descriptor() BackendDescriptor {
 	return BackendDescriptor{Name: LocalBackend, Provider: localProvider, Custody: CustodyPlatform}
 }
 
-func (localBackend) Open(local Store) (Store, error) { return local, nil }
+func (localBackend) Open(_ string, local Store) (Store, error) { return local, nil }
 
 // withBackend makes a derived service share b (already built) instead of
 // building the one its Config names, so ForTenant opens each tenant's home
@@ -215,13 +226,22 @@ func (s *CredentialService) Backend() BackendDescriptor {
 	return s.backend.Descriptor()
 }
 
+// tenantID is the tenant the service serves: tenantid.System unless
+// ForTenant derived it for another tenant.
+func (s *CredentialService) tenantID() string {
+	if tenantid.IsSystem(s.tenant) {
+		return tenantid.System
+	}
+	return s.tenant
+}
+
 // openStore passes st, the store being bound, through the service's
-// backend. A nil st stays nil (an unbound service).
+// backend for the tenant the service serves. A nil st stays nil (an unbound service).
 func (s *CredentialService) openStore(st Store) (Store, error) {
 	if st == nil {
 		return nil, nil
 	}
-	opened, err := s.backend.Open(st)
+	opened, err := s.backend.Open(s.tenantID(), st)
 	if err != nil {
 		return nil, &OperationError{Op: "open credential backend " + s.backend.Descriptor().Name, Cause: err}
 	}
@@ -234,6 +254,86 @@ func (s *CredentialService) openStore(st Store) (Store, error) {
 // custody is the class the service records with every version it writes.
 func (s *CredentialService) custody() CustodyClass {
 	return s.backend.Descriptor().Custody
+}
+
+// NamespacedStore returns a view of st that keeps every key under its own
+// namespace: a remote backend whose provider deployment serves every tenant
+// returns NamespacedStore(deployment, tenant) from Open, so each tenant's
+// records stay apart in the one deployment. namespace must not be empty or
+// hold a "/", so no namespace is a prefix of another's keys.
+func NamespacedStore(st Store, namespace string) (Store, error) {
+	if st == nil || isTypedNilStore(st) {
+		return nil, ErrNilStore
+	}
+	if namespace == "" || strings.Contains(namespace, "/") {
+		return nil, &InvalidNamespaceError{Namespace: namespace}
+	}
+	return namespacedStore{inner: st, prefix: namespacePrefix + namespace + "/"}, nil
+}
+
+// namespacePrefix leads every key a NamespacedStore writes.
+const namespacePrefix = "__ns/"
+
+// InvalidNamespaceError reports a NamespacedStore namespace that is empty
+// or holds a "/".
+type InvalidNamespaceError struct{ Namespace string }
+
+func (e *InvalidNamespaceError) Error() string {
+	return "credentials: store namespace " + strconv.Quote(e.Namespace) + ` is empty or holds a "/"`
+}
+
+// namespacedStore is the Store NamespacedStore returns.
+type namespacedStore struct {
+	inner  Store
+	prefix string
+}
+
+func (n namespacedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	return n.inner.Get(ctx, n.prefix+key)
+}
+
+func (n namespacedStore) Put(ctx context.Context, key string, value []byte) error {
+	return n.inner.Put(ctx, n.prefix+key, value)
+}
+
+func (n namespacedStore) Delete(ctx context.Context, key string) error {
+	return n.inner.Delete(ctx, n.prefix+key)
+}
+
+func (n namespacedStore) List(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := n.inner.List(ctx, n.prefix+prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if rest, ok := strings.CutPrefix(k, n.prefix); ok {
+			out = append(out, rest)
+		}
+	}
+	return out, nil
+}
+
+func (n namespacedStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return n.inner.PutIfAbsent(ctx, n.prefix+key, value)
+}
+
+func (n namespacedStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return n.inner.CompareAndSwap(ctx, n.prefix+key, expected, next)
+}
+
+func (n namespacedStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	g := make([]kvstore.Guard, len(guards))
+	for i, guard := range guards {
+		g[i] = guard
+		g[i].Key = n.prefix + guard.Key
+	}
+	w := make([]kvstore.KV, len(writes))
+	for i, write := range writes {
+		w[i] = write
+		w[i].Key = n.prefix + write.Key
+	}
+	return n.inner.PutAllIfAllUnchanged(ctx, g, w)
 }
 
 // recordCustody stamps the service's custody class on meta's current
