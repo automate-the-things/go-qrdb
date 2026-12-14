@@ -379,6 +379,20 @@ func (s *Session) addIncomingUniStream(qstr *quic.ReceiveStream, streamHeaderLen
 	}
 }
 
+// addRejectedStreams counts bidi and uni streams the peer opened for this
+// session that were refused before it was established. A count past the
+// session's stream limit closes it with WT_FLOW_CONTROL_ERROR, as the stream
+// past the limit would have.
+func (s *Session) addRejectedStreams(bidi, uni uint64) {
+	if err := s.incomingStreams.addRejected(bidi); err != nil {
+		s.closeWithError(err, nil)
+		return
+	}
+	if err := s.incomingUniStreams.addRejected(uni); err != nil {
+		s.closeWithError(err, nil)
+	}
+}
+
 // Context returns a context that is closed when the session is closed.
 func (s *Session) Context() context.Context {
 	return s.ctx
