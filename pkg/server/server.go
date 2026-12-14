@@ -2700,6 +2700,9 @@ func (s *Server) restRegistryOptions() []RESTRegistryOption {
 	if admitter := s.streamAdmitter(); admitter != nil {
 		regOpts = append(regOpts, withStreamAdmitter(admitter))
 	}
+	if s.opts.logSvc != nil {
+		regOpts = append(regOpts, withLogService(s.opts.logSvc))
+	}
 	return regOpts
 }
 

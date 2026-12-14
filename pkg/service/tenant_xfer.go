@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/keywrap"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/timeseries"
+	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
 )
 
 // TenantTransferTenants is the part of the tenant service the tenant
@@ -349,7 +350,9 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 		}
 	}
 	// The tenant's default database has no catalog record: a client that
-	// names no database writes it. It is exported when it holds a key.
+	// names no database writes it. It is listed when it holds a key or any
+	// engine content (engineContent), so an export never drops it whole:
+	// one holding engine content is then refused by SnapshotTenantDatabase.
 	_, kv, err := s.databaseView(tenantID, tenant.DefaultDatabase)
 	if err != nil {
 		return nil, err
@@ -359,6 +362,17 @@ func (s *TenantTransferStore) ListTenantDatabases(ctx context.Context, tenantID 
 		return nil, err
 	}
 	if len(keys) > 0 {
+		return append(names, tenant.DefaultDatabase), nil
+	}
+	box := s.views.Load()
+	if box == nil {
+		return nil, &TenantTransferViewsNotInstalledError{}
+	}
+	content, err := engineContent(ctx, box.views, tenantID, tenant.DefaultDatabase)
+	if err != nil {
+		return nil, err
+	}
+	if content != "" {
 		names = append(names, tenant.DefaultDatabase)
 	}
 	return names, nil
@@ -415,53 +429,103 @@ func viewDatabase(name string) string {
 type tenantDatabaseEngineViews interface {
 	IndexService(tenantID, db string) (IndexServicer, error)
 	TimeSeriesService(tenantID, db string) (TimeSeriesServicer, error)
+	VectorService(tenantID, db string) (VectorServicer, error)
+}
+
+// tenantDatabaseLogViews resolves the verifiable-log service that holds a
+// database's logs. The server's service registry implements it when the
+// node serves verifiable logs.
+type tenantDatabaseLogViews interface {
+	LogService(tenantID, db string) (LogService, error)
 }
 
 // refuseEngineContent refuses the export of a database that holds
-// secondary-index definitions or time-series points: both live outside
-// the "<tenant>/<db>/" namespace a snapshot reads, so a bundle of it
-// would silently lose them. An engine the node does not serve holds
-// nothing.
+// content outside the "<tenant>/<db>/" namespace a snapshot reads
+// (engineContent): a bundle of it would silently lose that content.
 func (s *TenantTransferStore) refuseEngineContent(ctx context.Context, tenantID, name string) error {
 	box := s.views.Load()
 	if box == nil {
 		return &TenantTransferViewsNotInstalledError{}
 	}
-	engines, ok := box.views.(tenantDatabaseEngineViews)
-	if !ok {
-		return nil
+	content, err := engineContent(ctx, box.views, tenantID, name)
+	if err != nil {
+		return err
 	}
-	tctx := tenant.WithTenantID(ctx, tenantID)
-	refuse := func(content string) error {
+	if content != "" {
 		return &TenantDatabaseEngineContentError{TenantID: tenantID, Database: name, Content: content}
 	}
-	idx, err := engines.IndexService(tenantID, viewDatabase(name))
-	switch {
-	case err != nil && !engineNotServed(err):
-		return err
-	case err == nil && idx != nil:
-		names, err := idx.ListIndexes(tctx)
-		if err != nil && !engineNotServed(err) {
-			return err
-		}
-		if len(names) > 0 {
-			return refuse("secondary indexes")
-		}
-	}
-	ts, err := engines.TimeSeriesService(tenantID, viewDatabase(name))
-	switch {
-	case err != nil && !engineNotServed(err):
-		return err
-	case err == nil && ts != nil:
-		metrics, err := ts.ListMetricsWithConsistency(tctx, "", 1, consistency.ReadOptions{})
-		if err != nil && !engineNotServed(err) {
-			return err
-		}
-		if len(metrics) > 0 {
-			return refuse("time-series points")
-		}
-	}
 	return nil
+}
+
+// engineContent names the first kind of content tenantID's database name
+// holds outside its key-value namespace: secondary-index definitions,
+// time-series points, vectors or verifiable logs (the tenant's audit log,
+// which the node writes of the tenant and not the tenant itself, aside).
+// It answers "" when the database holds none. An engine the node does not
+// serve holds nothing.
+func engineContent(ctx context.Context, views TenantDatabaseViews, tenantID, name string) (string, error) {
+	tctx := tenant.WithTenantID(ctx, tenantID)
+	if engines, ok := views.(tenantDatabaseEngineViews); ok {
+		idx, err := engines.IndexService(tenantID, viewDatabase(name))
+		switch {
+		case err != nil && !engineNotServed(err):
+			return "", err
+		case err == nil && idx != nil:
+			names, err := idx.ListIndexes(tctx)
+			if err != nil && !engineNotServed(err) {
+				return "", err
+			}
+			if len(names) > 0 {
+				return "secondary indexes", nil
+			}
+		}
+		ts, err := engines.TimeSeriesService(tenantID, viewDatabase(name))
+		switch {
+		case err != nil && !engineNotServed(err):
+			return "", err
+		case err == nil && ts != nil:
+			metrics, err := ts.ListMetricsWithConsistency(tctx, "", 1, consistency.ReadOptions{})
+			if err != nil && !engineNotServed(err) {
+				return "", err
+			}
+			if len(metrics) > 0 {
+				return "time-series points", nil
+			}
+		}
+		vec, err := engines.VectorService(tenantID, viewDatabase(name))
+		switch {
+		case err != nil && !engineNotServed(err):
+			return "", err
+		case err == nil && vec != nil:
+			resp, err := vec.ListNamespaces(tctx, &ListNamespacesRequest{Limit: 1})
+			if err != nil && !engineNotServed(err) {
+				return "", err
+			}
+			if err == nil && resp != nil && (len(resp.Namespaces) > 0 || resp.TotalCount > 0) {
+				return "vectors", nil
+			}
+		}
+	}
+	if logViews, ok := views.(tenantDatabaseLogViews); ok {
+		logs, err := logViews.LogService(tenantID, viewDatabase(name))
+		switch {
+		case err != nil && !engineNotServed(err):
+			return "", err
+		case err == nil && logs != nil:
+			resp, err := logs.ListLogs(tctx, &ListLogsRequest{TenantID: tenantID, Database: name})
+			if err != nil && !engineNotServed(err) {
+				return "", err
+			}
+			if err == nil && resp != nil {
+				for _, id := range resp.Logs {
+					if id.Database != vlog.AuditDatabase || id.Log != vlog.AuditLog {
+						return "verifiable logs", nil
+					}
+				}
+			}
+		}
+	}
+	return "", nil
 }
 
 // engineNotServed reports an error that says the node serves no such
