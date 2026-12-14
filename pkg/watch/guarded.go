@@ -124,8 +124,8 @@ func (w *Guarded) RequestProgress() { RequestProgress(w.inner) }
 // request.
 func (w *Guarded) AnswersProgress() bool { return AnswersProgress(w.inner) }
 
-// CreatedRevision forwards to the watcher it wraps; 0 when that one cannot say.
-func (w *Guarded) CreatedRevision() int64 {
-	rev, _ := CreatedRevision(w.inner)
-	return rev
+// CreatedRevision forwards to the watcher it wraps, availability included:
+// false when that one cannot say, so the caller takes its own fallback.
+func (w *Guarded) CreatedRevision() (int64, bool) {
+	return CreatedRevision(w.inner)
 }

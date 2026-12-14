@@ -221,19 +221,21 @@ func AnswersProgress(w Watcher) bool {
 // created at: the hub's notified revision when it registered, so every change
 // at or below it reached the watchers before this one existed and every later
 // change reaches it. A hub's watchers report it, and a wrapping watcher
-// forwards the question to the watcher it wraps.
+// forwards the question to the watcher it wraps, availability included: a
+// wrapper around a watcher that cannot say reports false, never a zero
+// revision as if it were known.
 type CreatedRevisionReporter interface {
-	CreatedRevision() int64
+	CreatedRevision() (int64, bool)
 }
 
 // CreatedRevision returns the revision w was created at and reports whether
-// w knows it (it is a CreatedRevisionReporter).
+// w knows it (it is a CreatedRevisionReporter that knows it).
 func CreatedRevision(w Watcher) (int64, bool) {
 	r, ok := w.(CreatedRevisionReporter)
 	if !ok {
 		return 0, false
 	}
-	return r.CreatedRevision(), true
+	return r.CreatedRevision()
 }
 
 // ---------------------------------------------------------------------------

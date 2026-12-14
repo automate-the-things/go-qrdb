@@ -14,7 +14,10 @@
 
 package watch
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // silentWatcher answers no progress request: it is no ProgressRequester.
 type silentWatcher struct{ Watcher }
@@ -26,6 +29,31 @@ func (answeringWatcher) RequestProgress() {}
 
 // TestAnswersProgress proves a watch answers progress requests when it is a
 // ProgressRequester, and a wrapping watch only when the one it wraps does.
+// TestCreatedRevision_WrapperKeepsAvailability: a Guarded around a watcher
+// that cannot report its created revision cannot either -- it never turns the
+// unknown revision into a known zero -- and one around a hub watcher reports
+// the hub's.
+func TestCreatedRevision_WrapperKeepsAvailability(t *testing.T) {
+	if rev, ok := CreatedRevision(&Guarded{inner: silentWatcher{}}); ok {
+		t.Fatalf("CreatedRevision = %d, true; want unavailable", rev)
+	}
+	if _, ok := CreatedRevision(&Guarded{inner: &Guarded{inner: silentWatcher{}}}); ok {
+		t.Fatal("a doubly wrapped silent watcher reports a created revision")
+	}
+	h := NewHub()
+	defer h.Close()
+	h.MarkNotified(6)
+	inner, err := h.Watch(context.Background(), "k")
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	g := NewGuarded(inner, make(chan struct{}), func() error { return nil })
+	defer g.Close()
+	if rev, ok := CreatedRevision(g); !ok || rev != 6 {
+		t.Fatalf("CreatedRevision = %d, %v; want 6, true", rev, ok)
+	}
+}
+
 func TestAnswersProgress(t *testing.T) {
 	cases := []struct {
 		name string

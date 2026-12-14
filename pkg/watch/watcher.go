@@ -426,7 +426,7 @@ func isProgress(resp WatchResponse) bool {
 
 // CreatedRevision is the hub's notified revision when the watcher was
 // registered (see CreatedRevisionReporter).
-func (w *watcher) CreatedRevision() int64 { return w.createdRevision }
+func (w *watcher) CreatedRevision() (int64, bool) { return w.createdRevision, true }
 
 // finishReplay flushes staged live events with a revision strictly greater than
 // the deliver floor (events at or below it were already delivered by the
