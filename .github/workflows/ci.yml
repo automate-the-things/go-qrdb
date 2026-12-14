@@ -5314,12 +5314,6 @@ jobs:
             minutes: 120
           - leg: shard-5
             minutes: 120
-          - leg: shard-6
-            minutes: 120
-          - leg: shard-7
-            minutes: 120
-          - leg: shard-8
-            minutes: 120
     timeout-minutes: ${{ matrix.minutes }}
     env:
       CI_REGISTRY: ${{ secrets.CI_IMAGE_REGISTRY }}   # #1593: the LAN CI registry
@@ -5391,8 +5385,11 @@ jobs:
 
       # GODEBUG is a runtime setting and cannot fail a compile, but building
       # against the module first keeps a genuine build break from being
-      # reported as a test failure.
+      # reported as a test failure. One shard builds every package (the
+      # Makefile's FIPS_BUILD_LEG, `make -s print-fips-build-leg`); the
+      # others compile only their own share in the test step.
       - name: Build all packages against the FIPS module
+        if: ${{ matrix.leg == 'shard-4' }}
         env:
           CI_CACHE: ${{ runner.environment == 'github-hosted' && 'on' || 'off' }}
           CI_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/fips-cache', runner.temp) || '' }}
