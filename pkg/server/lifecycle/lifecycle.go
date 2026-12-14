@@ -2221,6 +2221,10 @@ func (n *Node) buildSealServices(ctx context.Context, infra Infra, log *slog.Log
 			certOpts := []cert.ProviderOption{
 				cert.WithTrustDomain(infra.ClusterTrustDomain),
 				cert.WithNewCAHook(n.ClientTrustChanges.Notify),
+				// The CA a certificate is about to be signed under is
+				// committed: the wired pool trusts it before the signing
+				// call (a tenant create's first admin) answers.
+				cert.WithHeldCAObserver(n.admitClientTrustCA),
 				// certs:revoke has no single caller every transport funnels
 				// through the way certs:issue/certs:enroll go through
 				// CertEnrollmentService, so its own audit trail (cert.revoke)
@@ -2463,7 +2467,10 @@ func (n *Node) buildEnrollmentServices(infra Infra, log *slog.Logger) {
 			trustanchor.WithAnchorAuditLogger(infra.AuditLogger),
 			trustanchor.WithAnchorAuditPolicy(infra.AuditFailurePolicy))
 	}
-	n.TrustAnchors = trustanchor.Observe(anchors, n.ClientTrustChanges.Notify)
+	// Anchors an Add commits on this node join its client-trust pool before
+	// Add returns, so a tenant create's bring-your-own-CA admin authenticates
+	// here the moment the create answers (#2240), not after a rebuild.
+	n.TrustAnchors = admitAddedAnchors(trustanchor.Observe(anchors, n.ClientTrustChanges.Notify), n.admitClientTrustAnchors)
 	n.PendingAdmins = tenantadmin.NewKVStore(certStore)
 	n.PendingSOs = tenantadmin.NewSOKVStore(certStore)
 	n.CertTargets = service.NewCertTargetGuard()
