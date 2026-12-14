@@ -1217,7 +1217,7 @@ it leaves the key plane off, with a warning.
 | Isolation mode not in `AllowedIsolationModes` | `*EntitlementError` | **yes** |
 | Seal strategy not in `AllowedBarrierModes` | `*EntitlementError` | **yes** — hardware is fail-closed by default |
 | Quota exceeded | `*quota.ExceededError`, before delegating | **yes** |
-| Barrier tier without `storage.volume_pools` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`) | **yes** |
+| Barrier tier without `storage.volume_pools`, at create or on an isolation change to `barrier` | `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`), 422 / `FailedPrecondition` | **yes** |
 | Unknown tenant, tenant service configured | `*service.TenantNotFoundError`, 404 / `NotFound` | **yes** |
 | Unknown tenant, **no** tenant service | **accepted** — the documented gap above | **no** |
 | Tenant barrier sealed | `*service.BarrierSealedError`, 503 / `Unavailable` | **yes** |

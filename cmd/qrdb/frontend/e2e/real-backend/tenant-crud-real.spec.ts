@@ -155,6 +155,33 @@ test.describe("Tenant CRUD (real backend)", () => {
     expect(await api.getStatus(`/v1/tenants/${id}`)).toBe(404);
   });
 
+  test("PUT /v1/tenants/{id} isolation change to barrier on a node with no volume pool fails closed (422)", async ({
+    request,
+    tenantDaemon,
+  }) => {
+    // The onboarding daemon runs the seal but configures no
+    // storage.volume_pools, so no tenant barrier can be registered there.
+    // An isolation change to barrier is refused with 422
+    // (seal.ErrPoolNotConfigured) and the tenant keeps prefix isolation.
+    const api = new ApiClient(request, tenantDaemon.adminUrl);
+    const id = tenantId("change-isolation-pool");
+
+    await api.post<TenantInfo>("/v1/tenants", createBody(id, "Isolation Pool"));
+
+    const resp = await request.put(`${tenantDaemon.adminUrl}/v1/tenants/${id}`, {
+      data: { isolation_type: "barrier" },
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(resp.status()).toBe(422);
+
+    const fetched = await api.get<TenantInfo>(`/v1/tenants/${id}`);
+    expect(fetched.isolation_type).toBe("prefix");
+
+    // Unchanged, so still deletable.
+    await api.delete(`/v1/tenants/${id}`);
+    expect(await api.getStatus(`/v1/tenants/${id}`)).toBe(404);
+  });
+
   test("DELETE /v1/tenants/{id} removes the tenant", async ({
     request,
     tenantDaemon,

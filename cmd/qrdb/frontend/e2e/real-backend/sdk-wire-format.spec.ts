@@ -222,38 +222,31 @@ test.describe(
         const id = `sdk-iso-barrier-ob-${Date.now()}`;
         // The outbound transform on a node that onboards tenants: had the SDK
         // sent `isolationType` (camelCase), the server would have read no
-        // isolation_type, defaulted to prefix and created a prefix tenant.
-        // Sent as isolation_type, the server either creates a barrier tenant
-        // or refuses barrier isolation (this daemon configures no volume pool
-        // and grants no barrier entitlement); a prefix tenant is never made.
+        // isolation_type, defaulted to prefix and created a prefix tenant
+        // (201). Sent as isolation_type, the server reads barrier, and this
+        // daemon configures no storage.volume_pools, so it refuses the
+        // barrier tier with 422 (seal.ErrPoolNotConfigured) and writes
+        // nothing (docs/multi-tenancy/api.md, "Status and error mapping").
         let statusCode: number | undefined;
-        let created: string | undefined;
         try {
-          const resp = await client.tenants.create({
+          await client.tenants.create({
             id,
             name: "SDK Barrier Onboarded",
             isolationType: "barrier",
             ...sdkFirstAdmin(`${id}-admin`),
           });
-          created = resp.tenant.isolationType;
         } catch (err) {
           statusCode = (err as { statusCode?: number }).statusCode;
         }
-        if (created !== undefined) {
-          expect(created).toBe("barrier");
-          await client.tenants.delete(id);
-        } else {
-          expect(statusCode).toBeGreaterThanOrEqual(400);
-          let getStatus: number | undefined;
-          try {
-            await client.tenants.get(id);
-          } catch (err) {
-            getStatus = (err as { statusCode?: number }).statusCode;
-          }
-          // No tenant resolves under the id (a refusal after a write retires
-          // the id, so the exact status is not pinned here).
-          expect(getStatus).toBeGreaterThanOrEqual(400);
+        expect(statusCode).toBe(422);
+
+        let getStatus: number | undefined;
+        try {
+          await client.tenants.get(id);
+        } catch (err) {
+          getStatus = (err as { statusCode?: number }).statusCode;
         }
+        expect(getStatus).toBe(404);
       },
     );
 
