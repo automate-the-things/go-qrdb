@@ -40,7 +40,7 @@ func TestStop_EndsAnOpenWatchStream(t *testing.T) {
 
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
-	pb.RegisterWatchServer(gs, &watchServer{watchSvc: servingWatchServicer(newMockWatcher(1, 0)), clusterID: 1, memberID: 2})
+	pb.RegisterWatchServer(gs, &watchServer{watchSvc: servingWatchServicer(newMockWatcher(1, 0)), mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2})
 	go func() { _ = gs.Serve(lis) }()
 
 	conn, err := grpc.NewClient("passthrough:///bufnet",

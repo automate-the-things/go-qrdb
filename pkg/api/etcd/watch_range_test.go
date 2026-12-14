@@ -46,7 +46,7 @@ func createOnce(t *testing.T, cr *pb.WatchCreateRequest) (*openedWatch, []*pb.Wa
 		}
 	}
 	svc := &mockWatchServicer{watchFn: record("Watch"), watchPrefixFn: record("WatchPrefix")}
-	srv := &watchServer{watchSvc: svc, clusterID: 1, memberID: 2}
+	srv := &watchServer{watchSvc: svc, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	stream.recvCh <- &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: cr}}
 	stream.recvErr = io.EOF
@@ -129,7 +129,7 @@ func TestWatch_CreateOptionsMapping(t *testing.T) {
 }
 
 func TestForwardEvents_SkipsHubCreatedAndKeepsFragment(t *testing.T) {
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	mw := newMockWatcher(1, 3)
 	ev := func(k string) *watch.Event {
@@ -142,7 +142,7 @@ func TestForwardEvents_SkipsHubCreatedAndKeepsFragment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv.forwardEvents(stream, 1, mw, func() {}, func(error) {})
+	srv.forwardEvents(stream, 1, testWatch(mw), nil, func(error) {})
 
 	sent := stream.getSent()
 	if len(sent) != 2 {
