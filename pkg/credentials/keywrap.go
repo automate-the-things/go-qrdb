@@ -248,7 +248,7 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, e
 	if ss.aead != nil {
 		return ss.aead, nil
 	}
-	wrapper, err := ss.keyWrapper(ctx)
+	wrapper, err := ss.keyWrapper(ctx, create)
 	if err != nil {
 		return nil, err
 	}
@@ -291,6 +291,17 @@ func (ss *sealedStore) dataKey(ctx context.Context, create bool) (cipher.AEAD, e
 
 // openDataKey decodes a stored keyring record and unwraps its data key with
 // wrapper. raw and the record's wrapped key are wiped on every return.
+// absentKEK stands for the default software strategy when a read finds no
+// key-wrap key in the store: a data key of another strategy is still
+// reported as a mismatch, and one of this strategy cannot be opened.
+type absentKEK struct{}
+
+func (absentKEK) Name() string { return strategyStoredKEK }
+
+func (absentKEK) WrapKey(context.Context, []byte) ([]byte, error) { return nil, ErrDataKeyMissing }
+
+func (absentKEK) UnwrapKey(context.Context, []byte) ([]byte, error) { return nil, ErrDataKeyMissing }
+
 func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) (cipher.AEAD, error) {
 	var rec keyringRecord
 	err := json.Unmarshal(raw, &rec)
@@ -316,19 +327,27 @@ func openDataKey(ctx context.Context, wrapper KeyWrapper, raw []byte) (cipher.AE
 
 // keyWrapper returns the configured strategy, or the default software
 // strategy with its key-encryption key loaded from (or created in) the store.
-func (ss *sealedStore) keyWrapper(ctx context.Context) (KeyWrapper, error) {
+func (ss *sealedStore) keyWrapper(ctx context.Context, create bool) (KeyWrapper, error) {
 	if ss.wrapper != nil {
 		return ss.wrapper, nil
 	}
-	fresh := make([]byte, dataKeySize)
-	defer secure.Wipe(fresh)
-	if _, err := rand.Read(fresh); err != nil {
-		return nil, err
-	}
-	if _, err := ss.inner.PutIfAbsent(ctx, keyringKEKKey, fresh); err != nil {
-		return nil, &OperationError{Op: "write key-wrap key", Cause: err}
-	}
+	// An existing key is loaded with Get alone, so a read never writes;
+	// only the write path creates the key.
 	kek, err := ss.inner.Get(ctx, keyringKEKKey)
+	if errors.Is(err, seal.ErrSecretNotFound) {
+		if !create {
+			return absentKEK{}, nil
+		}
+		fresh := make([]byte, dataKeySize)
+		defer secure.Wipe(fresh)
+		if _, err := rand.Read(fresh); err != nil {
+			return nil, err
+		}
+		if _, err := ss.inner.PutIfAbsent(ctx, keyringKEKKey, fresh); err != nil {
+			return nil, &OperationError{Op: "write key-wrap key", Cause: err}
+		}
+		kek, err = ss.inner.Get(ctx, keyringKEKKey)
+	}
 	if err != nil {
 		return nil, &OperationError{Op: "read key-wrap key", Cause: err}
 	}
