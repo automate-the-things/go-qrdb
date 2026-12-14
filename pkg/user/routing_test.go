@@ -488,13 +488,11 @@ func TestRoutingUserService_GetUserByEmail(t *testing.T) {
 	}
 }
 
-// A system-tenant caller MAY target another tenant: the request tenant is
-// honored and the record lands in that tenant's store.
 // A system-tenant caller may NOT target another tenant: the system-tenant
 // lift was removed (owner ruling, 2026-10-01). This is now symmetric with the
 // non-system case TestRoutingUserService_AllRequestTenantMethodsReconciled
 // already covers.
-func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
+func TestRoutingUserService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -512,6 +510,58 @@ func TestRoutingUserService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListUsers(sctx, &ListUsersRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListUsers(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+}
+
+
+// The corrected real-backend CRUD flow (#2113). An auth-off request runs as
+// the system tenant, so a create that names tenant "default" is refused
+// (above); one that names no tenant, or the caller's own "system", lands in
+// the system tenant, lists with no tenant filter, and reads, renames and
+// deletes by id.
+func TestRoutingUserService_SystemCallerOwnTenantCRUD(t *testing.T) {
+	svc, storeA, storeB := crossTenantSetup(t)
+	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
+
+	for _, requested := range []string{"", tenantid.System} {
+		name := "crud-" + requested
+		created, err := svc.CreateUser(sctx, &CreateUserRequest{WithoutEmailLoginKey: true, Username: name, TenantID: requested})
+		if err != nil {
+			t.Fatalf("CreateUser(system, tenant %q): %v", requested, err)
+		}
+		if created.TenantID != tenantid.System {
+			t.Fatalf("CreateUser(tenant %q): stored TenantID = %q, want %q", requested, created.TenantID, tenantid.System)
+		}
+
+		list, err := svc.ListUsers(sctx, &ListUsersRequest{})
+		if err != nil {
+			t.Fatalf("ListUsers(no tenant): %v", err)
+		}
+		found := false
+		for _, u := range list.Users {
+			found = found || u.ID == created.ID
+		}
+		if !found {
+			t.Fatalf("ListUsers(no tenant) does not list %q", name)
+		}
+
+		if got, err := svc.GetUser(sctx, created.ID); err != nil || got.Username != name {
+			t.Fatalf("GetUser = (%v, %v), want %q", got, err, name)
+		}
+		renamed, err := svc.UpdateUser(sctx, &UpdateUserRequest{ID: created.ID, Username: name + "-renamed"})
+		if err != nil || renamed.Username != name+"-renamed" {
+			t.Fatalf("UpdateUser rename = (%v, %v)", renamed, err)
+		}
+		if err := svc.DeleteUser(sctx, created.ID); err != nil {
+			t.Fatalf("DeleteUser: %v", err)
+		}
+		var nf *UserNotFoundError
+		if _, err := svc.GetUser(sctx, created.ID); !errors.As(err, &nf) {
+			t.Fatalf("GetUser after delete = %v, want UserNotFoundError", err)
+		}
+	}
+	if len(storeA.m) != 0 || len(storeB.m) != 0 {
+		t.Fatal("a system-tenant CRUD flow reached another tenant's store")
 	}
 }
 

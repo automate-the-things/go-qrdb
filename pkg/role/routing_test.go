@@ -405,7 +405,7 @@ func crossTenantSetup(t *testing.T) (RoleServicer, *fakeKVStore, *fakeKVStore) {
 		shared:  newFakeKVStore(),
 		tenants: map[string]kvstore.KVStore{"a": storeA, "b": storeB},
 	}
-	svc, err := NewRoutingService(resolver)
+	svc, err := NewRoutingService(resolver, WithHolderRevoker(noHolders{}))
 	if err != nil {
 		t.Fatalf("NewRoutingService: %v", err)
 	}
@@ -476,11 +476,10 @@ func TestRoutingRoleService_SameTenantRoutesToSelf(t *testing.T) {
 	}
 }
 
-// A system-tenant caller MAY target another tenant.
 // A system-tenant caller may NOT target another tenant by name: the
 // system-tenant lift was removed (owner ruling, 2026-10-01). This is now
 // symmetric with TestRoutingRoleService_CrossTenantDenied's non-system case.
-func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
+func TestRoutingRoleService_SystemCallerMayNotTargetTenant(t *testing.T) {
 	svc, _, storeB := crossTenantSetup(t)
 	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
 
@@ -497,6 +496,58 @@ func TestRoutingRoleService_SystemCallerMayTargetTenant(t *testing.T) {
 	}
 	if _, err := svc.ListRoles(sctx, &ListRolesRequest{TenantID: "b"}); !errors.As(err, &denied) {
 		t.Fatalf("ListRoles(system->b) = %v, want *tenant.CrossTenantDeniedError", err)
+	}
+}
+
+
+// The corrected real-backend CRUD flow (#2113). An auth-off request runs as
+// the system tenant, so a create that names tenant "default" is refused
+// (above); one that names no tenant, or the caller's own "system", lands in
+// the system tenant, lists with no tenant filter, and reads, renames and
+// deletes by id.
+func TestRoutingRoleService_SystemCallerOwnTenantCRUD(t *testing.T) {
+	svc, storeA, storeB := crossTenantSetup(t)
+	sctx := tenant.WithTenantID(context.Background(), tenantid.System)
+
+	for _, requested := range []string{"", tenantid.System} {
+		name := "crud-" + requested
+		created, err := svc.CreateRole(sctx, &CreateRoleRequest{Name: name, TenantID: requested})
+		if err != nil {
+			t.Fatalf("CreateRole(system, tenant %q): %v", requested, err)
+		}
+		if created.TenantID != tenantid.System {
+			t.Fatalf("CreateRole(tenant %q): stored TenantID = %q, want %q", requested, created.TenantID, tenantid.System)
+		}
+
+		list, err := svc.ListRoles(sctx, &ListRolesRequest{})
+		if err != nil {
+			t.Fatalf("ListRoles(no tenant): %v", err)
+		}
+		found := false
+		for _, r := range list.Roles {
+			found = found || r.ID == created.ID
+		}
+		if !found {
+			t.Fatalf("ListRoles(no tenant) does not list %q", name)
+		}
+
+		if got, err := svc.GetRole(sctx, created.ID); err != nil || got.Name != name {
+			t.Fatalf("GetRole = (%v, %v), want %q", got, err, name)
+		}
+		renamed, err := svc.UpdateRole(sctx, &UpdateRoleRequest{ID: created.ID, Name: name + "-renamed"})
+		if err != nil || renamed.Name != name+"-renamed" {
+			t.Fatalf("UpdateRole rename = (%v, %v)", renamed, err)
+		}
+		if err := svc.DeleteRole(sctx, created.ID); err != nil {
+			t.Fatalf("DeleteRole: %v", err)
+		}
+		var nf *RoleNotFoundError
+		if _, err := svc.GetRole(sctx, created.ID); !errors.As(err, &nf) {
+			t.Fatalf("GetRole after delete = %v, want RoleNotFoundError", err)
+		}
+	}
+	if len(storeA.m) != 0 || len(storeB.m) != 0 {
+		t.Fatal("a system-tenant CRUD flow reached another tenant's store")
 	}
 }
 

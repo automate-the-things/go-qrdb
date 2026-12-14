@@ -1453,18 +1453,26 @@ refuses a namespace create from a caller acting as the system tenant
 (`service.WithClusterIsolationPolicyReader`). Nothing else reads the policy:
 authorization does not consult the effective policy.
 
+**Built: no system-tenant lift.** These hold under every policy (owner
+ruling 2026-10-01):
+
+- **`ScopeSelf` has no system lift.** The system tenant is confined to its
+  own tenant like every other. `permission.ScopeSelfStrict` now behaves the
+  same and is still a separate value.
+- **`tenant.EffectiveTenant` does not honour a requested tenant that differs
+  from the caller's**, the system tenant's included: it refuses with
+  `tenant.CrossTenantDeniedError` (403 `PERMISSION_DENIED`). The role and user
+  routing services (`pkg/role/routing.go`, `pkg/user/routing.go`) resolve the
+  tenant of every create, list and by-name read through it. An auth-off
+  request runs as the system tenant, so a create that names `tenant_id:
+  "default"` is refused; a create that omits `tenant_id`, or names `system`,
+  lands in the system tenant and lists with no tenant filter (#2113).
+- **Role bindings name the holder's own tenant only.**
+  `user.NormalizeRoleBindings` refuses any other with
+  `user.RoleBindingTenantError`, for a system-tenant user too.
+
 **Not built: the rest of the design.**
 
-- **`ScopeSelf` loses its system lift.** The system tenant would be confined
-  to its own tenant like every other, and `permission.ScopeSelfStrict` would
-  fold into `ScopeSelf`.
-- **`tenant.EffectiveTenant` stops honouring a requested tenant from a
-  system-tenant caller**, refusing with `tenant.CrossTenantDeniedError` unless
-  the operation is cross-scope. `tenant.OwnTenant` (`sdk.OwnTenant`) already
-  gives a caller this rule: it is `EffectiveTenant` with no system-tenant
-  exception, a second function rather than a flag.
-- **Role bindings name the holder's own tenant only.** The system-tenant
-  exception in `user.NormalizeRoleBindings` would be removed.
 - **The platform plane** stays the `ScopeCross` permissions, which act on
   system-tenant records (registry, placement, pools, membership, node
   barriers, the platform audit trail) and are unaffected by the policy. The

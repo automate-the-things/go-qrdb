@@ -235,9 +235,10 @@ func (r *routingRoleService) atomicCapable(ctx context.Context, guarded kvstore.
 
 // CreateRole routes on the EFFECTIVE tenant reconciled from the caller's
 // authenticated identity and the request's TenantID (see
-// tenant.EffectiveTenant). A normal tenant caller may only create roles in its
-// own tenant; a request tenant naming a different tenant is rejected with
-// *tenant.CrossTenantDeniedError. The request's TenantID is normalized to the
+// tenant.EffectiveTenant). Every caller, the system tenant included, may only
+// create roles in its own tenant (no system-tenant lift, owner ruling
+// 2026-10-01): a request tenant naming a different tenant is rejected with
+// *tenant.CrossTenantDeniedError, and an empty one means the caller's own. The request's TenantID is normalized to the
 // effective tenant before the store call so the stored record's tenant is
 // authoritative rather than attacker-controlled.
 func (r *routingRoleService) CreateRole(ctx context.Context, req *CreateRoleRequest) (*Role, error) {
@@ -277,7 +278,8 @@ func (r *routingRoleService) GetRole(ctx context.Context, id string) (*Role, err
 
 // GetRoleByName routes on the EFFECTIVE tenant reconciled from the caller's
 // identity and the explicit tenant argument. Read of another tenant's role is
-// denied for a normal tenant caller (*tenant.CrossTenantDeniedError); the
+// denied for every caller, the system tenant included
+// (*tenant.CrossTenantDeniedError); the
 // effective tenant — never the raw argument — is passed to the store lookup.
 func (r *routingRoleService) GetRoleByName(ctx context.Context, tenantID, name string) (*Role, error) {
 	eff, err := tenant.EffectiveTenant(ctx, tenantID, "read role by name")
@@ -373,8 +375,8 @@ func (r *routingRoleService) DeleteRole(ctx context.Context, id string) error {
 }
 
 // ListRoles routes on the EFFECTIVE tenant reconciled from the caller's
-// identity and the request's TenantID. A normal tenant caller may only
-// enumerate its own tenant; a request tenant naming a different tenant is
+// identity and the request's TenantID. Every caller, the system tenant
+// included, may only enumerate its own tenant; a request tenant naming a different tenant is
 // rejected with *tenant.CrossTenantDeniedError. The request's TenantID filter
 // is normalized to the effective tenant before the store scan.
 func (r *routingRoleService) ListRoles(ctx context.Context, req *ListRolesRequest) (*ListRolesResponse, error) {
