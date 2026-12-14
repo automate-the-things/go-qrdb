@@ -14,22 +14,28 @@ import (
 // package of the api-keys unit leg and one of the service leg, both in the root module.
 const goTestPkgsScope = "./pkg/api/errclass ./pkg/engine"
 
-// goTestPkgsCoverDir is the COVER_DIR the real coverage-leg and coverage-merge runs use: relative to
-// the repository root as coverage-leg requires, under the ignored coverage/ directory.
-const goTestPkgsCoverDir = "coverage/go-test-pkgs-test"
-
-// freshCoverDir empties goTestPkgsCoverDir and returns its absolute path.
-func freshCoverDir(t *testing.T) string {
+// freshCoverDir makes a new, empty COVER_DIR for a real coverage-leg or coverage-merge run and
+// returns it relative to the repository root, as coverage-leg requires, and absolute. It lies under
+// the ignored coverage/ directory and is unique to the call: two runs of this test in one checkout
+// (a second go test of the package, or make test beside make check-action-pins) once shared one
+// fixed directory, and each run's reset removed the leg profiles the other's make had just written.
+func freshCoverDir(t *testing.T) (rel, abs string) {
 	t.Helper()
-	dir := filepath.Join(repoRoot(t), goTestPkgsCoverDir)
-	if err := os.RemoveAll(dir); err != nil {
+	root := repoRoot(t)
+	parent := filepath.Join(root, "coverage")
+	if err := os.MkdirAll(parent, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	abs, err := os.MkdirTemp(parent, "go-test-pkgs-test-")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	t.Cleanup(func() { _ = os.RemoveAll(abs) })
+	rel, err = filepath.Rel(root, abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.ToSlash(rel), abs
 }
 
 // scopeEnv returns the environment a make run gets: this process's, without any GO_TEST_PKGS,
@@ -259,8 +265,8 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 	})
 
 	t.Run("leg with none of the packages", func(t *testing.T) {
-		dir := freshCoverDir(t)
-		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+goTestPkgsCoverDir), "COVER_LEG=tenant", scoped)
+		cover, dir := freshCoverDir(t)
+		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+cover), "COVER_LEG=tenant", scoped)
 		if !strings.Contains(out, "leg tenant runs none of GO_TEST_PKGS") {
 			t.Errorf("scoped coverage-leg tenant did not report running nothing:\n%s", out)
 		}
@@ -277,8 +283,8 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		if !slices.Equal(got, []string{"github.com/jeremyhahn/go-qrdb/pkg/engine"}) {
 			t.Errorf("scoped to %s and ./pkg/engine, leg service runs %q, want pkg/engine alone", gone, got)
 		}
-		dir := freshCoverDir(t)
-		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+goTestPkgsCoverDir), "COVER_LEG=service", "GO_TEST_PKGS="+gone)
+		cover, dir := freshCoverDir(t)
+		out := mustMake(t, exec.Command("make", "coverage-leg", "COVER_DIR="+cover), "COVER_LEG=service", "GO_TEST_PKGS="+gone)
 		if !strings.Contains(out, "leg service runs none of GO_TEST_PKGS") {
 			t.Errorf("scoped to %s alone, coverage-leg service did not report running nothing:\n%s", gone, out)
 		}
@@ -296,10 +302,14 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 
 		errclass := "github.com/jeremyhahn/go-qrdb/pkg/api/errclass/errclass.go:1.1,9.2 10 "
 		legs := strings.Fields(makeStdout(t, exec.Command("make", "-s", "print-coverage-legs")))
-		// writeLegsBody writes every leg's profile as a scoped coverage-leg would: api-keys measures
-		// the given profile lines (none if body is empty), each other leg ran nothing.
+		// cover is the COVER_DIR of the latest writeLegsBody, relative to the repository root.
+		var cover string
+		// writeLegsBody writes every leg's profile into a fresh COVER_DIR, which it stores in cover
+		// and returns as an absolute path, as a scoped coverage-leg would: api-keys measures the given profile lines (none if body is
+		// empty), each other leg ran nothing.
 		writeLegsBody := func(body string) string {
-			dir := freshCoverDir(t)
+			var dir string
+			cover, dir = freshCoverDir(t)
 			for _, leg := range legs {
 				profile := "mode: atomic\n"
 				if leg == "api-keys" {
@@ -320,13 +330,13 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 		merge := func(count string, extra ...string) (string, error) {
 			writeLegs(count)
-			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), extra...)
+			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), extra...)
 		}
 
 		if out, err := merge("1", scoped); err != nil {
 			t.Fatalf("scoped coverage-merge of a fully covered errclass failed: %v\n%s", err, out)
 		}
-		cut, err := os.ReadFile(filepath.Join(repoRoot(t), goTestPkgsCoverDir, "baseline-scoped.txt"))
+		cut, err := os.ReadFile(filepath.Join(repoRoot(t), cover, "baseline-scoped.txt"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -353,7 +363,7 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		}
 		scopedMerge := func(body string) (string, error) {
 			writeLegsBody(body)
-			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped)
+			return runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped)
 		}
 		if out, err := scopedMerge(store(9069, 931)); err != nil {
 			t.Errorf("scoped coverage-merge failed pkg/store at its 90.69 baseline: %v\n%s", err, out)
@@ -375,12 +385,12 @@ func TestMakefileGoTestPkgs(t *testing.T) {
 		if err := os.Remove(filepath.Join(dir, "leg-tenant.out")); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped); err == nil || !strings.Contains(out, "did not pass") {
+		if out, err := runMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped); err == nil || !strings.Contains(out, "did not pass") {
 			t.Errorf("scoped: coverage-merge passed without leg tenant's profile (err %v):\n%s", err, out)
 		}
 
 		writeLegs("")
-		out := mustMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+goTestPkgsCoverDir), scoped)
+		out := mustMake(t, exec.Command("make", "coverage-merge", "COVER_DIR="+cover), scoped)
 		if !strings.Contains(out, "nothing to gate") {
 			t.Errorf("scoped coverage-merge with no leg profile did not report nothing to gate:\n%s", out)
 		}
