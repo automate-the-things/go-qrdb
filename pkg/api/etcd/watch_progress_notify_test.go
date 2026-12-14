@@ -38,7 +38,7 @@ func TestWatch_ProgressNotifyRequestsProgress(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
+	srv := &watchServer{watchSvc: &mockWatchServicer{watchFn: open}, mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2, progressInterval: time.Millisecond}
 	stream := newMockWatchStream(ctx)
 	stream.recvErr = io.EOF
 	stream.recvCh <- &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{
@@ -102,7 +102,7 @@ func TestWatch_CurrentRevisionReadFails(t *testing.T) {
 // create with a range_end not above its key ends the stream with that error.
 func TestWatch_RangeEndRefusalSendFails(t *testing.T) {
 	sendErr := errors.New("send failed")
-	srv := &watchServer{clusterID: 1, memberID: 2}
+	srv := &watchServer{mvccSvc: revisionMVCC(0), clusterID: 1, memberID: 2}
 	stream := newMockWatchStream(context.Background())
 	stream.sendErr = sendErr
 	stream.recvCh <- &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{
