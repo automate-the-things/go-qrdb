@@ -43,7 +43,7 @@ func noResponse(t *testing.T, w Watcher, what string) {
 func TestHub_Publish_RevisionTravelsAsOneResponse(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
-	w, err := h.WatchPrefix(context.Background(), "p/")
+	w, err := h.WatchPrefix(context.Background(), "p/", withEtcdSemantics())
 	if err != nil {
 		t.Fatalf("WatchPrefix: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestHub_Publish_RevisionTravelsAsOneResponse(t *testing.T) {
 func TestHub_Publish_FragmentsALargeRevision(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
-	w, err := h.WatchPrefix(context.Background(), "p/", WithFragment(1))
+	w, err := h.WatchPrefix(context.Background(), "p/", withEtcdSemantics(), WithFragment(1))
 	if err != nil {
 		t.Fatalf("WatchPrefix: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 	h := NewHub()
 	defer h.Close()
 	h.MarkNotified(5)
-	old, err := h.Watch(context.Background(), "a", WithCancelOnRecovery())
+	old, err := h.Watch(context.Background(), "a", withEtcdSemantics())
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestHub_AttachHistory_RegistrationWaitsForRecovery(t *testing.T) {
 	}
 	ch := make(chan Watcher, 1)
 	go func() {
-		w, werr := h.Watch(context.Background(), "b", WithCancelOnRecovery())
+		w, werr := h.Watch(context.Background(), "b", withEtcdSemantics())
 		if werr != nil {
 			t.Errorf("Watch: %v", werr)
 		}

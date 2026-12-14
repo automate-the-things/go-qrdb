@@ -298,13 +298,14 @@ func TestWatch_CreateWithStartRevision(t *testing.T) {
 
 	_ = srv.Watch(stream)
 
-	// The start revision, and the cancel on recovery every etcd watch asks.
+	// The start revision, and the etcd semantics every etcd watch asks
+	// (TestWatchOptions_EtcdSemantics proves what they do).
 	if len(gotOpts) != 2 {
 		t.Fatalf("expected 2 watch options, got %d", len(gotOpts))
 	}
 	got := watch.ApplyWatchOptions(gotOpts)
-	if got.StartRevision != 100 || !got.CancelOnRecovery {
-		t.Fatalf("options = %+v, want start revision 100 and cancel on recovery", got)
+	if got.StartRevision != 100 {
+		t.Fatalf("options = %+v, want start revision 100", got)
 	}
 }
 

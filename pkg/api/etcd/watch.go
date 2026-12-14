@@ -29,6 +29,7 @@ import (
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jeremyhahn/go-qrdb/internal/watchhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
@@ -430,10 +431,11 @@ func (s *watchServer) openWatch(ctx context.Context, cr *pb.WatchCreateRequest) 
 // gets the hub's Progress watermark, which forwardEvents sends as an
 // eventless response at that revision: a client watching an idle range
 // learns how far the store has gone without an event to tell it. Every etcd
-// watch is cancelled when the store recovers from a snapshot, as etcd cancels
-// its watches on a restore.
+// watch has the etcd semantics (internal/watchhook): a live revision's events
+// in one response, and cancellation when the store recovers from a snapshot,
+// as etcd cancels its watches on a restore.
 func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
-	opts := []watch.WatchOption{watch.WithCancelOnRecovery()}
+	opts := []watch.WatchOption{etcdSemantics()}
 	if cr.StartRevision > 0 {
 		opts = append(opts, watch.WithStartRevision(cr.StartRevision))
 	}
@@ -455,6 +457,12 @@ func watchOptions(cr *pb.WatchCreateRequest) []watch.WatchOption {
 		opts = append(opts, watch.WithProgressNotify())
 	}
 	return opts
+}
+
+// etcdSemantics is package watch's etcd-listener option, which is not public
+// API (internal/watchhook).
+func etcdSemantics() watch.WatchOption {
+	return watchhook.EtcdSemantics.(func() watch.WatchOption)()
 }
 
 // keyPrefixEnd is the range_end etcd's clients send for a prefix watch on

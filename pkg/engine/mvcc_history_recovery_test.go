@@ -22,8 +22,15 @@ import (
 
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/internal/watchhook"
 	"github.com/jeremyhahn/go-qrdb/pkg/watch"
 )
+
+// etcdSemantics is the etcd listener's watch option (internal/watchhook):
+// among other things, a snapshot recovery cancels the watch.
+func etcdSemantics() watch.WatchOption {
+	return watchhook.EtcdSemantics.(func() watch.WatchOption)()
+}
 
 // recoverOver opens a watch on key with opts on a hub, then rebuilds an
 // engine on that hub over a store three revisions later -- a snapshot
@@ -96,12 +103,14 @@ func awaitRecoveryEnd(t *testing.T, w watch.Watcher) error {
 // hub. A watch that asked to be cancelled on recovery was handed none of the
 // changes the snapshot carries, so it is cancelled before the recovered
 // revision is published: no progress response may report that revision to
-// it. Nothing of its keys was compacted, so it ends with ErrWatchRecovered,
+// it. Nothing of its keys was compacted, so it ends with the recovered error,
 // never a compaction at the recovered revision.
 func TestMVCCHistory_RecoveryCancelsLiveWatchBeforeProgress(t *testing.T) {
-	w, _ := recoverOver(t, "acme/app/k", 0, watch.WithCancelOnRecovery())
-	if err := awaitRecoveryEnd(t, w); !errors.Is(err, watch.ErrWatchRecovered) {
-		t.Fatalf("watch ended with %v, want ErrWatchRecovered", err)
+	w, _ := recoverOver(t, "acme/app/k", 0, etcdSemantics())
+	err := awaitRecoveryEnd(t, w)
+	var ce *watch.CompactedError
+	if err == nil || errors.As(err, &ce) {
+		t.Fatalf("watch ended with %v, want the recovered (not compacted) error", err)
 	}
 }
 
@@ -110,7 +119,7 @@ func TestMVCCHistory_RecoveryCancelsLiveWatchBeforeProgress(t *testing.T) {
 // compaction floor for its keys -- the revision its client can watch again
 // from -- and not the recovered revision, which would skip what lies between.
 func TestMVCCHistory_RecoveryReportsTheKeysCompactionFloor(t *testing.T) {
-	w, rev := recoverOver(t, "acme/app/k", 2, watch.WithCancelOnRecovery())
+	w, rev := recoverOver(t, "acme/app/k", 2, etcdSemantics())
 	err := awaitRecoveryEnd(t, w)
 	var compacted *watch.CompactedError
 	if !errors.As(err, &compacted) || compacted.CompactRevision != 2 {
@@ -147,7 +156,7 @@ func TestMVCCHistory_ReattachAtSameRevisionKeepsWatch(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 	applyMVCCEntries(t, eng, []sm.Entry{mvccPutEntry(1, []byte("k"), []byte("v0"), 0)})
 
-	w, err := hub.Watch(context.Background(), "k", watch.WithCancelOnRecovery())
+	w, err := hub.Watch(context.Background(), "k", etcdSemantics())
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}

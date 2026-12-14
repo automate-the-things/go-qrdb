@@ -14,7 +14,12 @@
 
 package watch
 
-import "github.com/jeremyhahn/go-qrdb/pkg/kv"
+import (
+	"github.com/jeremyhahn/go-qrdb/internal/watchhook"
+	"github.com/jeremyhahn/go-qrdb/pkg/kv"
+)
+
+func init() { watchhook.EtcdSemantics = withEtcdSemantics }
 
 // ---------------------------------------------------------------------------
 // Event types
@@ -253,9 +258,10 @@ type WatchOptions struct {
 	// encoded size exceeds it into several responses (see WithFragment).
 	FragmentBytes int
 
-	// CancelOnRecovery ends the watch when a snapshot recovery replaces the
-	// store under it (see WithCancelOnRecovery).
-	CancelOnRecovery bool
+	// etcdSemantics gives the watch the etcd listener's semantics (see
+	// withEtcdSemantics). It is not public API: only the in-module listeners
+	// reach it, through internal/watchhook.
+	etcdSemantics bool
 }
 
 // WatchOption configures a watch request.
@@ -307,15 +313,18 @@ func WithRange(start, end []byte) WatchOption {
 	}
 }
 
-// WithCancelOnRecovery ends the watch when a snapshot recovery replaces the
-// store under it, as Hub.AttachHistory describes: with the compaction floor
-// of its keys as a CompactedError, or ErrWatchRecovered when none of them was
-// compacted. A watch that reports revisions to its client (an etcd watch,
-// whose progress responses vouch for every revision below them) asks for it,
-// since it may have missed changes across the recovery.
-func WithCancelOnRecovery() WatchOption {
+// withEtcdSemantics gives the watch the etcd listener's semantics. A live
+// revision's events reach it in one response (split only by its fragment
+// limit), as the historical replay sends them. And a snapshot recovery that
+// replaces the store under it ends it, as Hub.AttachHistory describes: with
+// the compaction floor of its keys as a CompactedError, or errWatchRecovered
+// when none of them was compacted, since an etcd watch's progress responses
+// vouch for every revision below them and it may have missed changes across
+// the recovery. Every other watch keeps one response per event and lives on
+// across a recovery. Reached by the etcd listener through internal/watchhook.
+func withEtcdSemantics() WatchOption {
 	return func(o *WatchOptions) {
-		o.CancelOnRecovery = true
+		o.etcdSemantics = true
 	}
 }
 
