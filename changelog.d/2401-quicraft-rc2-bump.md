@@ -1,0 +1,3 @@
+Changed:
+
+- **go-quicraft v1.0.0-rc.2 and go-enclave v0.13.0-alpha (#2401).** Every module requires the newest go-enclave and go-quicraft (and go-quicraft/test/performance) tags. `RequestAddNodeWithIdentity` and `RequestAddObserverWithIdentity` on `raftadmin.Host`, `backend.LocalBackend` and `testutil/mvcchost.Host` take go-quicraft's trailing `...ConfigChangeOption`, as `quicraft.Host` now does. Under the `none` seal strategy the barrier holds no root key, so the default software volume key provider can no longer derive a key for a Lockable volume pool: the pool stays locked and its unlock is audited as a deny. A node that runs Lockable pools under the `none` strategy supplies its own key custody with `node.WithVolumeKeyProvider`.

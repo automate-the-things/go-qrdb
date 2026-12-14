@@ -17,7 +17,10 @@ package seal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
+
+	quicraftseal "github.com/jeremyhahn/go-quicraft/pkg/seal"
 )
 
 // TestStorageBarrier_NoneStrategy_PlaintextRoundTrip asserts that a
@@ -107,5 +110,46 @@ func TestStorageBarrier_NoneStrategy_StrategyID(t *testing.T) {
 	}
 	if status.Strategy != StrategyNone {
 		t.Fatalf("status.Strategy = %q, want %q", status.Strategy, StrategyNone)
+	}
+}
+
+// TestVolumeLifecycle_NoneStrategy_SoftwareProviderLeavesPoolLocked pins
+// go-quicraft v1.0.0-rc.2's no-encryption contract: a NoneStrategy barrier
+// holds no root key at all (quicraftseal.ErrNoRootKeyAvailable), so the
+// default software volume.KeyProvider has nothing to derive a VolumeKey from.
+// The pool is refused -- left locked, never handed a key made up from
+// nothing -- and a composer that runs Lockable pools under the none
+// strategy supplies its own key custody through WithVolumeKeyProvider.
+func TestVolumeLifecycle_NoneStrategy_SoftwareProviderLeavesPoolLocked(t *testing.T) {
+	ctx := context.Background()
+	b, err := NewStorageBarrier(testLogger(), NewMemoryBackend(), BarrierConfig{RootKeyPath: "root-key"}, NewNoneStrategy())
+	if err != nil {
+		t.Fatalf("NewStorageBarrier: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+	if err := b.Initialize(ctx, Credentials{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if b.IsSealed() {
+		t.Fatal("a none-strategy barrier must be unsealed after Initialize")
+	}
+
+	p := &softwareVolumeKeyProvider{system: b}
+	if key, err := p.VolumeKey(ctx, "node-1", "fast", "fast"); !errors.Is(err, quicraftseal.ErrNoRootKeyAvailable) {
+		key.Wipe()
+		t.Fatalf("VolumeKey under the none strategy = %v, want quicraftseal.ErrNoRootKeyAvailable", err)
+	}
+
+	rec := &recorder{}
+	vl := NewVolumeLifecycle(b, "node-1", testLogger())
+	if err := vl.Track("fast", &fakeLockable{name: "fast", rec: rec}); err != nil {
+		t.Fatalf("Track: %v", err)
+	}
+	vl.unlockAll(ctx)
+	if got := rec.all(); len(got) != 0 {
+		t.Fatalf("Lockable saw %v; Unlock must not run without a root key", got)
+	}
+	if err := vl.unlockOne(ctx, "fast"); !errors.Is(err, quicraftseal.ErrNoRootKeyAvailable) {
+		t.Fatalf("unlockOne() = %v, want a VolumeUnlockError wrapping quicraftseal.ErrNoRootKeyAvailable", err)
 	}
 }
