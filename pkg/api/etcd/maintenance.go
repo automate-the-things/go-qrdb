@@ -38,10 +38,16 @@ type maintenanceServer struct {
 	// reports that group, never the node as a whole.
 	shardID uint64
 
+	// work is the server's lifetime: the size walk runs on it, so a walk
+	// ends when the server stops, never when the Status that started it
+	// gives up. Nil (a server built without Start) is context.Background.
+	work context.Context
+
 	// sizeMu guards the database size Status last walked the keyspace for,
-	// the revision it walked at, and the walk in flight. A Status at an
-	// unchanged revision answers from the cache without walking again, and
-	// one that arrives while a walk for its revision runs waits for that walk.
+	// the revision it walked at, and the one walk in flight. A Status whose
+	// probed revision the cached size covers answers from the cache; any
+	// other waits for the walk in flight, or starts the only one, so the
+	// server never runs two walks at once however many callers there are.
 	sizeMu   sync.Mutex
 	sizeRev  int64
 	size     int64
@@ -49,24 +55,25 @@ type maintenanceServer struct {
 }
 
 // sizeWalk is one walk of the keyspace for the database size, shared by
-// every Status that probed the revision it started for (probe). done is
-// closed once size, rev and err are set.
+// every Status waiting while it runs. done is closed once size, rev and err
+// are set.
 type sizeWalk struct {
-	probe int64
-	done  chan struct{}
-	size  int64
-	rev   int64
-	err   error
+	done chan struct{}
+	size int64
+	rev  int64
+	err  error
 }
 
 // databaseSize returns the database's size and the revision it was read at.
 // It probes the current revision without reading a key and answers from the
-// cache when that revision is the one the cached size was walked at. A store
-// at revision 0 holds nothing and is not walked. Otherwise one walk runs per
-// probed revision: a Status that probes the revision of a walk in flight
-// waits for it rather than walking again. The walk runs detached from any
-// one caller's context, so a caller that gives up fails no other caller
-// waiting on it.
+// cache when the cached size was walked at that revision or later. A store at
+// revision 0 holds nothing and is not walked. Otherwise the caller waits for
+// the server's one walk in flight, starting it when none runs; a walk that
+// read the store before the caller's revision is followed by one more, shared
+// by every caller it leaves behind. The walk runs on the server's lifetime,
+// not on any caller's context: a caller that gives up returns at once and
+// fails no other caller waiting on the walk, and gets no new walk started by
+// asking again while it runs.
 func (s *maintenanceServer) databaseSize(ctx context.Context) (int64, int64, error) {
 	rev, err := s.mvccSvc.CurrentRevision(ctx)
 	if err != nil {
@@ -75,28 +82,34 @@ func (s *maintenanceServer) databaseSize(ctx context.Context) (int64, int64, err
 	if rev == 0 {
 		return 0, 0, nil
 	}
-	s.sizeMu.Lock()
-	if s.sizeRev == rev {
-		size := s.size
+	for {
+		s.sizeMu.Lock()
+		if s.sizeRev >= rev {
+			size, at := s.size, s.sizeRev
+			s.sizeMu.Unlock()
+			return size, at, nil
+		}
+		w := s.sizeWalk
+		if w == nil {
+			w = &sizeWalk{done: make(chan struct{})}
+			s.sizeWalk = w
+			go s.walkSize(s.workContext(), w)
+		}
 		s.sizeMu.Unlock()
-		return size, rev, nil
+		select {
+		case <-w.done:
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		}
+		if w.err != nil {
+			return 0, 0, w.err
+		}
+		if w.rev >= rev {
+			return w.size, w.rev, nil
+		}
+		// The walk read the store before the revision this caller probed:
+		// go round, sharing (or starting) the one walk that follows it.
 	}
-	w := s.sizeWalk
-	if w == nil || w.probe != rev {
-		w = &sizeWalk{probe: rev, done: make(chan struct{})}
-		s.sizeWalk = w
-		go s.walkSize(context.WithoutCancel(ctx), w)
-	}
-	s.sizeMu.Unlock()
-	select {
-	case <-w.done:
-	case <-ctx.Done():
-		return 0, 0, ctx.Err()
-	}
-	if w.err != nil {
-		return 0, 0, w.err
-	}
-	return w.size, w.rev, nil
 }
 
 // walkSize runs w, caches its size when it is the newest walked, and wakes
@@ -112,6 +125,15 @@ func (s *maintenanceServer) walkSize(ctx context.Context, w *sizeWalk) {
 	}
 	s.sizeMu.Unlock()
 	close(w.done)
+}
+
+// workContext is the context the size walk runs on: the server's lifetime,
+// or context.Background for a server built without Start.
+func (s *maintenanceServer) workContext() context.Context {
+	if s.work == nil {
+		return context.Background()
+	}
+	return s.work
 }
 
 // Status returns the status of the server including the current MVCC
