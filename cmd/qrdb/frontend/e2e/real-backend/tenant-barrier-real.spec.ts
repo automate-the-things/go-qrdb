@@ -19,7 +19,10 @@
  * Secrets are []byte on the server so they can be zeroized: base64 in JSON.
  *
  * The daemon is spawned with seal enabled + a volume pool; the system barrier
- * is initialized via REST before tenants are created.
+ * is brought up by the first-boot ceremony (qrdbd refuses
+ * POST /v1/barrier/initialize) and the pool is created in the catalog before
+ * tenants are created. Tenant onboarding enrols each tenant's first admin, so
+ * every create names one with a CSR.
  */
 
 import { test, expect } from "@playwright/test";
@@ -30,6 +33,7 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { b64, findFreePort, waitForSealedWindow, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 import { enrolHolders, mustClaim, newHolder, quorum, submitShare } from "./fixtures/officer-bootstrap.ts";
+import { ceremonyBody, DEFAULT_POOL_BODY, tenantAdminFields } from "./fixtures/sealed-daemon.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -93,8 +97,7 @@ test.beforeAll(async () => {
       "storage:",
       "  volume_pools:",
       "    - name: default",
-      `      paths: ["${poolDir}"]`,
-      "      strategy: round_robin",
+      `      path: "${poolDir}"`,
       "",
     ].join("\n"),
     { mode: 0o600 },
@@ -117,10 +120,13 @@ test.beforeAll(async () => {
 
   await new Promise((r) => setTimeout(r, 300));
   await waitForSealedWindow(adminUrl);
-  // Initialize the system barrier, then wait for full bootstrap.
-  const init = await https("POST", `${adminUrl}/v1/barrier/initialize`, { secret: b64("system-secret") });
-  expect(init.status).toBe(204);
-  await waitForHealthExported(adminUrl, 30_000);
+  // Bring the system barrier up with the ceremony, then wait for full
+  // bootstrap, and create the pool tenant stores use in the catalog.
+  const init = await https("POST", `${adminUrl}/v1/ceremony/initialize`, ceremonyBody("system-secret"));
+  expect(init.status).toBe(200);
+  await waitForHealthExported(adminUrl, 60_000);
+  const pool = await https("POST", `${adminUrl}/v1/volume-pools`, DEFAULT_POOL_BODY);
+  expect(pool.status).toBe(201);
 });
 
 test.afterAll(async () => {
@@ -143,6 +149,7 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
       id: "acme",
       name: "Acme",
       isolation_type: "prefix",
+      ...tenantAdminFields("acme"),
     });
     expect(create.status).toBe(201);
 
@@ -160,14 +167,14 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
   });
 
   test("init without a passphrase is rejected (400 empty passphrase)", async () => {
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "beta", name: "Beta", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "beta", name: "Beta", isolation_type: "prefix", ...tenantAdminFields("beta") });
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/beta/barrier/init/complete`, { threshold: 3, shares: 5 });
     expect(init.status).toBe(400);
     expect(String(init.json?.error ?? "").toLowerCase()).toContain("passphrase");
   });
 
   test("per-tenant Shamir init without enrolled holders is refused, share-free", async () => {
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "gamma", name: "Gamma", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: "gamma", name: "Gamma", isolation_type: "prefix", ...tenantAdminFields("gamma") });
     const init = await https("POST", `${daemon.adminUrl}/v1/tenants/gamma/barrier/init/complete`, {
       threshold: 2,
       shares: 3,
@@ -181,7 +188,12 @@ test.describe("Per-tenant barrier (passphrase, volume-pool backed)", () => {
   test("per-tenant Shamir with enrolled holders: share-free init, CLI claims, quorum rekey and revocation", async () => {
     const tenantId = "delta";
     const scope = { tenantId };
-    await https("POST", `${daemon.adminUrl}/v1/tenants`, { id: tenantId, name: "Delta", isolation_type: "prefix" });
+    await https("POST", `${daemon.adminUrl}/v1/tenants`, {
+      id: tenantId,
+      name: "Delta",
+      isolation_type: "prefix",
+      ...tenantAdminFields(tenantId),
+    });
 
     const holders = ["t-a", "t-b", "t-c"].map((n, i) => newHolder(n, i === 0 ? "so" : "custodian"));
     const { request: apiRequest } = await import("@playwright/test");

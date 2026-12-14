@@ -18,7 +18,7 @@
  *   existing 59 specs that run with auth-disabled and no seal barrier.
  */
 
-import { test as base } from "@playwright/test";
+import { test as base, type APIRequestContext } from "@playwright/test";
 import { spawn, type ChildProcess } from "child_process";
 import {
   mkdtempSync,
@@ -34,8 +34,10 @@ import {
   findFreePort,
   waitForSealedWindow,
   supervise,
+  waitForHealthExported,
   type Supervised,
 } from "./daemon-helpers.ts";
+import { newHolder } from "./officer-bootstrap.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -91,10 +93,12 @@ export interface SealedDaemonOptions {
  * enabled. CLI flags for ports, data-dir, etc. override YAML when both are
  * present, so only the seal stanza needs to live in the file.
  *
- * A single-path volume pool rooted under the data directory is always
- * configured: per-tenant dedicated barriers allocate tenant stores from the
- * pool (RegisterBarrierTenant), and without one POST
- * /v1/tenants/{id}/barrier/init/complete fails with ErrPoolNotConfigured (HTTP 500).
+ * This node's mount of the "default" volume pool, a directory under the data
+ * directory, is always configured: per-tenant barriers allocate tenant stores
+ * from the pool (RegisterBarrierTenant). The pool must also exist in the
+ * replicated catalog, which createDefaultPool does once the daemon is up;
+ * without it POST /v1/tenants/{id}/barrier/init/complete answers 404
+ * "pool not found".
  */
 function writeSealConfig(
   configPath: string,
@@ -127,8 +131,7 @@ function writeSealConfig(
     "storage:",
     "  volume_pools:",
     "    - name: default",
-    `      paths: ["${poolDir}"]`,
-    "      strategy: round_robin",
+    `      path: "${poolDir}"`,
   );
 
   writeFileSync(configPath, lines.join("\n") + "\n", { mode: 0o600 });
@@ -240,6 +243,85 @@ async function killDaemon(proc: ChildProcess): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// First-boot ceremony
+// ---------------------------------------------------------------------------
+
+/**
+ * The SO PIN every ceremony this fixture runs provisions. Once it is
+ * provisioned, POST /v1/barrier/seal carries it in the body's so_pin
+ * (docs/barrier-seal/api.md, "Seal carries the SO PIN").
+ */
+export const CEREMONY_SO_PIN = "so-pin-seal-e2e";
+
+/** The user PIN every ceremony this fixture runs provisions. */
+export const CEREMONY_USER_PIN = "user-pin-seal-e2e";
+
+/**
+ * The POST /v1/ceremony/initialize body that brings a passphrase system
+ * barrier up under secret: the PINs, a generated bootstrap admin, and the
+ * barrier passphrase (base64, a []byte on the wire). qrdbd refuses
+ * POST /v1/barrier/initialize — its system barrier is brought up only by
+ * `qrdb init`, which is this call (docs/barrier-seal/api.md,
+ * docs/firstboot/api.md).
+ */
+export function ceremonyBody(secret: string): Record<string, unknown> {
+  return {
+    so_pin: CEREMONY_SO_PIN,
+    user_pin: CEREMONY_USER_PIN,
+    admin_generate: true,
+    secret: Buffer.from(secret).toString("base64"),
+  };
+}
+
+/**
+ * ceremonyInitialize runs the first-boot ceremony on a sealed daemon with a
+ * passphrase barrier, fails on any answer but 200, and waits until the
+ * daemon reports healthy (the sealed-window listener is swapped for the full
+ * server).
+ */
+export async function ceremonyInitialize(
+  request: APIRequestContext,
+  adminUrl: string,
+  secret: string,
+): Promise<void> {
+  const resp = await request.post(`${adminUrl}/v1/ceremony/initialize`, {
+    data: ceremonyBody(secret),
+    headers: { "Content-Type": "application/json" },
+  });
+  if (resp.status() !== 200) {
+    throw new Error(`ceremony initialize: ${resp.status()} ${await resp.text()}`);
+  }
+  await waitForHealthExported(adminUrl, 60_000);
+}
+
+/**
+ * The POST /v1/volume-pools body that creates, in the replicated catalog,
+ * the "default" pool every daemon of this fixture mounts.
+ */
+export const DEFAULT_POOL_BODY = { name: "default", provider: "dir" };
+
+/** createDefaultPool creates the "default" pool in the catalog; fails on any answer but 201. */
+export async function createDefaultPool(
+  request: APIRequestContext,
+  adminUrl: string,
+): Promise<void> {
+  const resp = await request.post(`${adminUrl}/v1/volume-pools`, { data: DEFAULT_POOL_BODY });
+  if (resp.status() !== 201) {
+    throw new Error(`create volume pool: ${resp.status()} ${await resp.text()}`);
+  }
+}
+
+/**
+ * The first-admin fields of a POST /v1/tenants body: tenant onboarding
+ * enrols the tenant's first admin, so the request names one with a CSR
+ * from a fresh key.
+ */
+export function tenantAdminFields(tenantId: string): { admin_username: string; admin_csr_pem: string } {
+  const username = `${tenantId}-admin`;
+  return { admin_username: username, admin_csr_pem: newHolder(username).csrPem };
+}
+
+// ---------------------------------------------------------------------------
 // Public fixture types
 // ---------------------------------------------------------------------------
 
@@ -325,8 +407,8 @@ function makeSealedInfo(
 export const test = base.extend<SealedDaemonFixtures>({
   /**
    * sealedDaemon: passphrase barrier, fresh per-test data dir.
-   * The barrier is enabled but not yet initialized — tests call
-   * POST /v1/barrier/initialize themselves so they control the secret.
+   * The barrier is enabled but not yet initialized — tests run the first-boot
+   * ceremony themselves (ceremonyInitialize) so they control the secret.
    */
   sealedDaemon: async ({}, use) => {
     const dataDir = mkdtempSync(join(tmpdir(), "qrdb-seal-e2e-"));

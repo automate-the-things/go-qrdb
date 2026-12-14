@@ -7,9 +7,11 @@
  * Validates that barrier-encrypted data persists across a daemon restart.
  *
  * Flow:
- *   1. Initialize passphrase barrier (daemon enters sealed-window, then full boot)
+ *   1. Run the first-boot ceremony, which brings the passphrase barrier up
+ *      (daemon leaves the sealed window, then full boot); qrdbd refuses
+ *      POST /v1/barrier/initialize
  *   2. Write a KV entry while unsealed
- *   3. Seal the barrier
+ *   3. Seal the barrier (with the SO PIN the ceremony provisioned)
  *   4. Restart the daemon (daemon comes back SEALED — serves /v1/barrier/status 200,
  *      /health 503)
  *   5. Unseal with the same secret
@@ -20,7 +22,12 @@
  * resolves as soon as the sealed-window listener is ready, not /health 200.
  */
 
-import { test, expect } from "./fixtures/sealed-daemon.ts";
+import {
+  test,
+  expect,
+  ceremonyInitialize,
+  CEREMONY_SO_PIN,
+} from "./fixtures/sealed-daemon.ts";
 import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
 
 function kvKey(label: string): string {
@@ -36,16 +43,8 @@ test.describe("Seal + restart persistence", () => {
     const key = kvKey("main");
     const value = "barrier-encrypted-value";
 
-    // 1) Initialize.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // 1) Initialize: the ceremony brings the barrier up under secret.
+    await ceremonyInitialize(request, sealedDaemon.adminUrl, secret);
 
     // 2) Write KV entry.
     const putResp = await request.put(
@@ -67,6 +66,7 @@ test.describe("Seal + restart persistence", () => {
     // 3) Seal.
     const sealResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/barrier/seal`,
+      { data: { so_pin: CEREMONY_SO_PIN } },
     );
     expect(sealResp.status()).toBe(204);
 
@@ -109,18 +109,13 @@ test.describe("Seal + restart persistence", () => {
     const secret = "restart-sealed-verify-secret";
 
     // Initialize and wait for full health.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64(secret) },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    await ceremonyInitialize(request, sealedDaemon.adminUrl, secret);
 
     // Seal.
-    await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`);
+    const sealResp = await request.post(`${sealedDaemon.adminUrl}/v1/barrier/seal`, {
+      data: { so_pin: CEREMONY_SO_PIN },
+    });
+    expect(sealResp.status()).toBe(204);
 
     // Restart.
     await sealedDaemon.restart();
@@ -131,14 +126,16 @@ test.describe("Seal + restart persistence", () => {
     const healthBody = await health.json() as Record<string, unknown>;
     expect(healthBody["error"]).toBe("barrier sealed");
 
-    // /v1/barrier/status must report sealed:true with the stored strategy.
+    // /v1/barrier/status must report sealed:true and initialized:true. A
+    // sealed node's status is those two facts only (docs/barrier-seal/api.md):
+    // no strategy or initialized_at.
     const statusResp = await request.get(
       `${sealedDaemon.adminUrl}/v1/barrier/status`,
     );
     expect(statusResp.status()).toBe(200);
     const status = await statusResp.json() as Record<string, unknown>;
     expect(status["sealed"]).toBe(true);
-    // After restart the strategy field reflects the stored configuration.
-    expect(typeof status["initialized_at"]).toBe("string");
+    expect(status["initialized"]).toBe(true);
+    expect(status["initialized_at"]).toBeUndefined();
   });
 });

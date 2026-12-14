@@ -331,6 +331,9 @@ test.describe("SDK IAM wire (real daemon)", () => {
       maxVectorDims: 1024,
       maxTsMetrics: 1025,
       systemBarrierQuota: 1026,
+      // Field 17 (docs/multi-tenancy/engineering.md): on the wire and in
+      // the SDK's TenantQuotas, so the round-trip covers it too.
+      maxSqliteDatabases: 1027,
     };
     const entitlements = {
       allowedIsolationModes: ["prefix", "barrier"],

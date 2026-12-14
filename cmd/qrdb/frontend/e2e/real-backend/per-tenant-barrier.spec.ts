@@ -20,10 +20,22 @@
  *
  * Tenant creation requires an `id` field; omitting it returns 400 "empty
  * tenant ID". The isolation_type must be "dedicated" for per-tenant barriers.
+ * Tenant onboarding enrols the tenant's first admin, so the create names one
+ * with a CSR (tenantAdminFields).
+ *
+ * The system barrier is brought up by the first-boot ceremony (qrdbd refuses
+ * POST /v1/barrier/initialize), and the "default" volume pool the daemon
+ * mounts is created in the catalog before a tenant barrier is initialized.
  */
 
-import { test, expect } from "./fixtures/sealed-daemon.ts";
-import { b64, waitForHealthExported } from "./fixtures/daemon-helpers.ts";
+import {
+  test,
+  expect,
+  ceremonyInitialize,
+  createDefaultPool,
+  tenantAdminFields,
+} from "./fixtures/sealed-daemon.ts";
+import { b64 } from "./fixtures/daemon-helpers.ts";
 
 function tenantId(): string {
   return `e2e-tb-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -34,16 +46,9 @@ test.describe("Per-tenant barrier", () => {
     request,
     sealedDaemon,
   }) => {
-    // Initialize the system barrier first.
-    const initResp = await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    expect(initResp.status()).toBe(204);
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Bring the system barrier up first, and the pool tenant stores use.
+    await ceremonyInitialize(request, sealedDaemon.adminUrl, "sys-barrier-secret");
+    await createDefaultPool(request, sealedDaemon.adminUrl);
 
     const tid = tenantId();
 
@@ -51,7 +56,7 @@ test.describe("Per-tenant barrier", () => {
     const createResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/tenants`,
       {
-        data: { id: tid, name: "Barrier Test Corp", isolation_type: "dedicated" },
+        data: { id: tid, name: "Barrier Test Corp", isolation_type: "dedicated", ...tenantAdminFields(tid) },
         headers: { "Content-Type": "application/json" },
       },
     );
@@ -98,15 +103,8 @@ test.describe("Per-tenant barrier", () => {
     request,
     sealedDaemon,
   }) => {
-    // Initialize the system barrier to get a healthy daemon.
-    await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret-2") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Bring the system barrier up to get a healthy daemon.
+    await ceremonyInitialize(request, sealedDaemon.adminUrl, "sys-barrier-secret-2");
 
     // The route IS registered. A nonexistent tenant ID returns 404 {error:"tenant: not found"}.
     // (The old spec incorrectly claimed the route was unregistered returning 405.)
@@ -123,35 +121,31 @@ test.describe("Per-tenant barrier", () => {
     request,
     sealedDaemon,
   }) => {
-    // Initialize system barrier.
-    await request.post(
-      `${sealedDaemon.adminUrl}/v1/barrier/initialize`,
-      {
-        data: { secret: b64("sys-barrier-secret-3") },
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-    await waitForHealthExported(sealedDaemon.adminUrl, 30_000);
+    // Bring the system barrier up, and the pool tenant stores use.
+    await ceremonyInitialize(request, sealedDaemon.adminUrl, "sys-barrier-secret-3");
+    await createDefaultPool(request, sealedDaemon.adminUrl);
 
     const tid = tenantId();
 
     // Create tenant.
-    await request.post(
+    const createResp = await request.post(
       `${sealedDaemon.adminUrl}/v1/tenants`,
       {
-        data: { id: tid, name: "Unseal Test", isolation_type: "dedicated" },
+        data: { id: tid, name: "Unseal Test", isolation_type: "dedicated", ...tenantAdminFields(tid) },
         headers: { "Content-Type": "application/json" },
       },
     );
+    expect(createResp.status()).toBe(201);
 
     // Initialize per-tenant barrier.
-    await request.post(
+    const barrierInit = await request.post(
       `${sealedDaemon.adminUrl}/v1/tenants/${tid}/barrier/init/complete`,
       {
         data: { passphrase: b64("my-tenant-secret") },
         headers: { "Content-Type": "application/json" },
       },
     );
+    expect(barrierInit.status()).toBe(204);
 
     // Unseal with plaintext key — must return 400 (base64 decode fails).
     // Both `passphrase` and `key` are []byte fields, sent as base64.
