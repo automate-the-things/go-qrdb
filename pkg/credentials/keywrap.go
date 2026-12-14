@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
@@ -179,6 +180,9 @@ func isSealed(raw []byte) bool { return bytes.HasPrefix(raw, []byte(sealedMagic)
 type sealedStore struct {
 	inner   Store
 	wrapper KeyWrapper // nil: the software strategy with a stored KEK
+	// active reports whether the sealed format may be written; nil means
+	// always. Until it reports true, values are written in plaintext.
+	active func() bool
 
 	mu   sync.Mutex
 	aead cipher.AEAD
@@ -192,7 +196,37 @@ func (s *CredentialService) sealStore(st Store) Store {
 	if _, ok := st.(*sealedStore); ok {
 		return st
 	}
-	return &sealedStore{inner: st, wrapper: s.keyWrapper}
+	return &sealedStore{inner: st, wrapper: s.keyWrapper, active: s.sealedFormatActive}
+}
+
+// sealedFormatGate holds the check that says whether the sealed value format
+// may be written. A service and every service ForTenant derives from it
+// share one holder, so a gate set on the system service reaches them all.
+type sealedFormatGate struct {
+	active atomic.Pointer[func() bool]
+}
+
+// SetSealedFormatGate sets the check that says whether every member of the
+// cluster reads the sealed value format. Until it reports true, credential
+// values are written in the plaintext format an older binary reads; reads
+// accept both formats at all times. A nil check, the default, writes the
+// sealed format at once, which suits a standalone node. The server sets it
+// on a clustered node to the activation of featuregate.CredentialSealedValues.
+func (s *CredentialService) SetSealedFormatGate(active func() bool) {
+	if active == nil {
+		s.sealGate.active.Store(nil)
+		return
+	}
+	s.sealGate.active.Store(&active)
+}
+
+// sealedFormatActive reports whether the sealed value format may be written.
+func (s *CredentialService) sealedFormatActive() bool {
+	if s.sealGate == nil {
+		return true
+	}
+	fn := s.sealGate.active.Load()
+	return fn == nil || (*fn)()
 }
 
 // unsealedStore returns the store under the sealing decorator.
@@ -306,12 +340,17 @@ func (ss *sealedStore) keyWrapper(ctx context.Context) (KeyWrapper, error) {
 	return w, nil
 }
 
+// sameBacking reports whether a and b are the same slice.
+func sameBacking(a, b []byte) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
 func sealedAAD(key string) []byte { return []byte(sealedAADPrefix + key) }
 
 // seal returns value sealed for key, or value itself when key holds no
 // credential value.
 func (ss *sealedStore) seal(ctx context.Context, key string, value []byte) ([]byte, error) {
-	if !sealedKey(key) || value == nil {
+	if !sealedKey(key) || value == nil || (ss.active != nil && !ss.active()) {
 		return value, nil
 	}
 	aead, err := ss.dataKey(ctx, true)
@@ -326,9 +365,11 @@ func (ss *sealedStore) seal(ctx context.Context, key string, value []byte) ([]by
 }
 
 // release wipes a ciphertext seal produced for key once the inner store has
-// taken its copy; a value seal passed through belongs to the caller.
+// taken its copy; a value seal passed through (a key that holds no
+// credential value, or the plaintext format before the sealed format is
+// active) belongs to the caller.
 func release(key string, value, sealed []byte) {
-	if sealedKey(key) && value != nil {
+	if sealedKey(key) && value != nil && !sameBacking(value, sealed) {
 		secure.Wipe(sealed)
 	}
 }
