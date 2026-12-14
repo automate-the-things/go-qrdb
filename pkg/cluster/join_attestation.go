@@ -218,6 +218,11 @@ type JoinAttestationGate struct {
 
 	mu     sync.Mutex
 	nonces map[joinNonceKey]joinNonce
+	// leads is the latest leadership each group's nonces were issued
+	// under. An issuance under an older one is refused, so a request that
+	// read its leadership before a re-election cannot invalidate the nonces
+	// issued since.
+	leads map[uint64]JoinLeadership
 }
 
 // NewJoinAttestationGate returns a gate for cfg, filling its defaults. It
@@ -245,7 +250,7 @@ func NewJoinAttestationGate(cfg JoinAttestationConfig) (*JoinAttestationGate, er
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}}, nil
+	return &JoinAttestationGate{cfg: cfg, nonces: map[joinNonceKey]joinNonce{}, leads: map[uint64]JoinLeadership{}}, nil
 }
 
 // IssueNonce mints the one nonce replicaID may redeem to join shardID. While
@@ -258,7 +263,13 @@ func (g *JoinAttestationGate) IssueNonce(shardID, replicaID uint64) ([]byte, err
 }
 
 // IssueNonceFor mints a nonce as IssueNonce does, bound to lead: AdmitFor
-// redeems it only under the same leader and Raft term.
+// redeems it only under the same leader and Raft term. The gate keeps the
+// latest leadership each group was issued under: a call under an older term,
+// or under another leader in that same term, is refused
+// (JoinAttestationLeadershipChanged) and leaves the current nonces in place,
+// since its caller read a leadership that a re-election has superseded. A
+// call under a newer leadership drops the older leadership's nonces, which
+// AdmitFor would refuse anyway.
 func (g *JoinAttestationGate) IssueNonceFor(shardID, replicaID uint64, lead JoinLeadership) ([]byte, error) {
 	b := make([]byte, joinNonceBytes)
 	if _, err := rand.Read(b); err != nil {
@@ -268,14 +279,25 @@ func (g *JoinAttestationGate) IssueNonceFor(shardID, replicaID uint64, lead Join
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
-	// A nonce issued under another leadership of this group can no longer be
-	// redeemed (AdmitFor refuses it), so it neither blocks a replacement nor
-	// counts toward the group's quota.
-	for k, n := range g.nonces {
-		if k.shardID == shardID && n.lead != lead {
-			delete(g.nonces, k)
+	if latest, seen := g.leads[shardID]; seen && lead != latest {
+		if lead.Term <= latest.Term {
+			// The caller read its leadership before a re-election (or
+			// reads another leader for the same term): honouring it would
+			// delete the nonces of the current leadership.
+			return nil, &JoinAttestationError{ShardID: shardID, ReplicaID: replicaID, Reason: JoinAttestationLeadershipChanged,
+				Err: fmt.Errorf("nonce requested under leader %d term %d, superseded by leader %d term %d",
+					lead.LeaderReplicaID, lead.Term, latest.LeaderReplicaID, latest.Term)}
+		}
+		// A nonce issued under an older leadership of this group can no
+		// longer be redeemed (AdmitFor refuses it), so it neither blocks a
+		// replacement nor counts toward the group's quota.
+		for k, n := range g.nonces {
+			if k.shardID == shardID && n.lead != lead {
+				delete(g.nonces, k)
+			}
 		}
 	}
+	g.leads[shardID] = lead
 	key := joinNonceKey{shardID, replicaID}
 	if _, ok := g.nonces[key]; ok {
 		return nil, fmt.Errorf("%w: group %d replica %d", ErrJoinNonceOutstanding, shardID, replicaID)
