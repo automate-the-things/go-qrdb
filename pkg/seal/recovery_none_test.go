@@ -33,8 +33,8 @@ func TestGenerateRecoveryKeys_NoEncryptionBarrierRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateRecoveryKeys on a no-encryption barrier: %v", err)
 	}
-	if res.Threshold != 2 || res.TotalShares != 3 {
-		t.Fatalf("recovery result = %+v", res)
+	if res.Threshold != 2 || res.TotalShares != 3 || !res.NoEncryption {
+		t.Fatalf("recovery result = %+v; want 2 of 3 marked NoEncryption", res)
 	}
 
 	if err := b.Seal(); err != nil {

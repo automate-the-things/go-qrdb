@@ -4456,6 +4456,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.Roles	field []github.com/je
 github.com/jeremyhahn/go-qrdb/sdk/go.ReconcileReport.TenantID	field string `json:"tenantID"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryClaimLabel	const untyped string = "recovery"
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult	type = github.com/jeremyhahn/go-qrdb/pkg/seal.RecoveryKeyResult
+github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.NoEncryption	field bool `json:"no_encryption,omitempty"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.ShareCount	field int `json:"share_count"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.Threshold	field int `json:"threshold"`
 github.com/jeremyhahn/go-qrdb/sdk/go.RecoveryKeyResult.TotalShares	field int `json:"total_shares"`

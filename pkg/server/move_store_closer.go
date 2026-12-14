@@ -239,9 +239,15 @@ func (c *MoveStoreCloser) RelocateTenantDataDirs(ctx context.Context, tenantID, 
 // before a settle or abort reopens its stores under toRoot, so a shard the
 // reopen starts has its records follow its files. It holds for that reopen
 // and the retries RetryReopen makes of it, and the reopen hands it to the
-// shard lifecycle only around each shard start it makes itself: a start by
-// anything else is never affected. A shard lifecycle that records no data
-// directory ignores it.
+// shard lifecycle only around each shard start it makes itself (attachShard),
+// for that tenant's database alone. Naming the roots and the start are not
+// one step: a start of that same database by anything else (the shard
+// reconciler) inside that window follows the move too. Such a start targets
+// the same destination root, and the rewrite still applies only to a record
+// under fromRoot whose path below it is the start's path below toRoot, so it
+// moves no record the reopen's own start would not. A start of any other
+// database or tenant is never affected. A shard lifecycle that records no
+// data directory ignores it.
 func (c *MoveStoreCloser) ExpectTenantRootMove(_ context.Context, tenantID, fromRoot, toRoot string) error {
 	if _, ok := c.shards.(MoveShardRoots); !ok {
 		return nil
@@ -264,8 +270,9 @@ func (c *MoveStoreCloser) forgetRootMove(tenantID string) {
 
 // attachShard starts tenantID's database db for a reopen. When the move
 // named the roots it copied the tenant's tree between, the shard lifecycle
-// is told them for this start alone: they are cleared as soon as it returns,
-// started or not.
+// is told them for this start: they are cleared as soon as it returns,
+// started or not (a concurrent start of the same database in that window
+// sees them too; see ExpectTenantRootMove).
 func (c *MoveStoreCloser) attachShard(ctx context.Context, tenantID, db string) error {
 	c.mu.Lock()
 	mv, moved := c.rootMoves[tenantID]

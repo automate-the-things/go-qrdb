@@ -113,7 +113,7 @@ func TestNode_VolumePoolSeal_ClosesTenantStoresBeforeLockingVolume(t *testing.T)
 	}
 	cfg.Seal.Enabled = true
 	// passphrase, not none: a no-encryption barrier holds no root key
-	// (go-quicraft pkg/seal ErrNoRootKeyAvailable), so no volume key derives from it
+	// (go-enclave v0.13 ErrNoRootKeyAvailable), so no volume key derives from it
 	// and a Lockable pool could not be unlocked at all.
 	cfg.Seal.Strategy = "passphrase"
 	cfg.Storage.VolumePools = []qrdbconfig.VolumePoolConfig{
