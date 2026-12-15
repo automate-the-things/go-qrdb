@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/consistency"
 	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/sqlitevfs"
 )
 
 // kvServer implements etcdserverpb.KVServer by delegating to qrdb's
@@ -494,6 +495,11 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			if len(r.Key) == 0 {
 				return nil, status.Error(codes.InvalidArgument, "txn put: key is required")
 			}
+			// A put of a SQLite key is refused as sqlitevfs.GuardedMVCC
+			// refuses it: only the SQLite VFS writes a database's pages.
+			if err := sqlitevfs.RefuseKey(r.Key); err != nil {
+				return nil, revisionStatus("txn put", err)
+			}
 			if r.PrevKv {
 				step.read = p.add(txnReadOp(r.Key, nil))
 			}
@@ -503,6 +509,13 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 			r := o.RequestDeleteRange
 			if len(r.Key) == 0 {
 				return nil, status.Error(codes.InvalidArgument, "txn delete: key is required")
+			}
+			// A single-key delete of a SQLite key is refused as
+			// sqlitevfs.GuardedMVCC refuses its Delete.
+			if len(r.RangeEnd) == 0 {
+				if err := sqlitevfs.RefuseKey(r.Key); err != nil {
+					return nil, revisionStatus("txn delete", err)
+				}
 			}
 			if r.PrevKv {
 				step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
