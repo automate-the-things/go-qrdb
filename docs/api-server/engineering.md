@@ -321,7 +321,12 @@ request.
   `RegisterQUIC` is served to a caller with no client certificate (the listener verifies a
   certificate if given), so one declaration is the public set on gRPC, unix
   and QUIC. As on gRPC, the declaration wins over a `(qrdb.v1.permission)`
-  option the method also carries.
+  option the method also carries, except a Security Officer permission: QUIC
+  refuses a public declaration on an SO-gated method at construction, since
+  the gRPC SO interceptor still enforces it. A derived SO-gated method reads
+  the SO PIN from its request's `so_pin` field, the only carrier a QUIC frame
+  has, and construction refuses a gated request without one; a full method
+  name longer than the QUIC frame limit (256 bytes) also fails construction.
 - **`ModuleAuthFallback` may establish identity, never authority.** A returned
   identity is finalized and authorized by the host's single enrichment and
   authorizer path: **roles come from the store, never from the token**, and the

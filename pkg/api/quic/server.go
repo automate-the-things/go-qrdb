@@ -31,6 +31,7 @@ import (
 	"time"
 
 	quicgo "github.com/quic-go/quic-go"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/connlimit"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/quic/wire"
@@ -111,6 +112,11 @@ type Server struct {
 
 	// soGate is the SO dual-factor gate; nil leaves it off. See WithSOGate.
 	soGate            *authmw.SOGate
+	// moduleSOPINCarriers is soPINCarriers for derived module methods: the
+	// request descriptor of each SO-gated method a module registers, keyed
+	// by its full gRPC method name. Filled once at construction by
+	// moduleGRPCRegistrar; read-only after.
+	moduleSOPINCarriers map[string]protoreflect.MessageDescriptor
 	sealedWindowProbe sealedWindowProbe
 	// sealedWindowListener is the boot-time sealed-window listener's probe,
 	// and selects that listener's gate. Nil for a regular listener.
