@@ -215,28 +215,51 @@ func derivedToolName(fullMethod string) string {
 // derivedToolSchema is the JSON Schema of a request message's protojson
 // form, the form the tool's arguments are decoded from: one property per
 // field under its JSON name, no unknown property (protojson refuses one).
+// Every message below the request message is defined once under $defs, by
+// its full name, and referenced with $ref wherever it is used: a recursive
+// field keeps its message's schema, and a message shared by several fields
+// is not expanded once per path.
 func derivedToolSchema(msg protoreflect.MessageDescriptor) map[string]any {
-	return messageSchema(msg, map[protoreflect.FullName]bool{})
-}
-
-// messageSchema is the schema of one message. visiting holds the messages
-// on the path from the request message, so a recursive message ends in a
-// plain object instead of an infinite schema.
-func messageSchema(msg protoreflect.MessageDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
 	if wkt, ok := wellKnownSchema(msg.FullName()); ok {
 		return wkt
 	}
-	if visiting[msg.FullName()] {
-		return map[string]any{"type": "object"}
+	b := &schemaBuilder{defs: map[string]any{}}
+	root := b.objectSchema(msg)
+	if len(b.defs) > 0 {
+		root["$defs"] = b.defs
 	}
-	visiting[msg.FullName()] = true
-	defer delete(visiting, msg.FullName())
+	return root
+}
 
+// schemaBuilder builds one tool's input schema. defs holds the definition
+// of every message the schema refers to, keyed by full name.
+type schemaBuilder struct {
+	defs map[string]any
+}
+
+// messageSchema is the schema of a message-typed value: a well-known type's
+// own JSON form, or a $ref to the message's definition, built on its first
+// use. The name is reserved before the definition is built, so a recursive
+// use refers to the definition instead of expanding it again.
+func (b *schemaBuilder) messageSchema(msg protoreflect.MessageDescriptor) map[string]any {
+	if wkt, ok := wellKnownSchema(msg.FullName()); ok {
+		return wkt
+	}
+	name := string(msg.FullName())
+	if _, defined := b.defs[name]; !defined {
+		b.defs[name] = map[string]any{}
+		b.defs[name] = b.objectSchema(msg)
+	}
+	return map[string]any{"$ref": "#/$defs/" + name}
+}
+
+// objectSchema is the object schema of one message's fields.
+func (b *schemaBuilder) objectSchema(msg protoreflect.MessageDescriptor) map[string]any {
 	props := map[string]any{}
 	fields := msg.Fields()
 	for i := range fields.Len() {
 		fd := fields.Get(i)
-		props[fd.JSONName()] = fieldSchema(fd, visiting)
+		props[fd.JSONName()] = b.fieldSchema(fd)
 	}
 	return map[string]any{
 		"type":                 "object",
@@ -247,21 +270,21 @@ func messageSchema(msg protoreflect.MessageDescriptor, visiting map[protoreflect
 
 // fieldSchema is the schema of one field: a map is an object of its value
 // schema, a repeated field an array of its element schema.
-func fieldSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+func (b *schemaBuilder) fieldSchema(fd protoreflect.FieldDescriptor) map[string]any {
 	switch {
 	case fd.IsMap():
-		return map[string]any{"type": "object", "additionalProperties": singularSchema(fd.MapValue(), visiting)}
+		return map[string]any{"type": "object", "additionalProperties": b.singularSchema(fd.MapValue())}
 	case fd.IsList():
-		return map[string]any{"type": "array", "items": singularSchema(fd, visiting)}
+		return map[string]any{"type": "array", "items": b.singularSchema(fd)}
 	default:
-		return singularSchema(fd, visiting)
+		return b.singularSchema(fd)
 	}
 }
 
 // singularSchema is the schema of one value of a field, in protojson's
 // mapping: 64-bit integers are decimal strings, bytes are base64, an enum
 // is one of its value names.
-func singularSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.FullName]bool) map[string]any {
+func (b *schemaBuilder) singularSchema(fd protoreflect.FieldDescriptor) map[string]any {
 	switch fd.Kind() {
 	case protoreflect.BoolKind:
 		return map[string]any{"type": "boolean"}
@@ -285,7 +308,7 @@ func singularSchema(fd protoreflect.FieldDescriptor, visiting map[protoreflect.F
 		}
 		return map[string]any{"type": "string", "enum": names}
 	default: // MessageKind, GroupKind
-		return messageSchema(fd.Message(), visiting)
+		return b.messageSchema(fd.Message())
 	}
 }
 
