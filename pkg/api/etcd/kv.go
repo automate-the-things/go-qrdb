@@ -464,8 +464,12 @@ type txnStep struct {
 	// read is the index of the service op whose answer is the step's read
 	// (the range itself, or the prev_kv read), -1 for none.
 	read int
-	// write is the index of the step's put or delete, -1 for a range.
+	// write is the index of the step's put, -1 for a range or a delete.
 	write int
+	// deletes are the indexes of a delete step's deletes, one per part of
+	// its range outside the SQLite key space (see sqliteFreeParts), and
+	// prevReads those of its prev_kv reads of the same parts.
+	deletes, prevReads []int
 }
 
 // txnPlan is one branch of an etcd Txn translated to service ops.
@@ -517,17 +521,34 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 					return nil, revisionStatus("txn delete", err)
 				}
 			}
-			if r.PrevKv {
-				step.read = p.add(txnReadOp(r.Key, r.RangeEnd))
-			}
 			start, end := etcdRangeBounds(r.Key, r.RangeEnd)
-			if end == nil {
+			single := end == nil
+			if single {
 				// One key is the range [key, key+"\x00"): a ranged delete
 				// answers how many keys it removed and writes nothing for
 				// an absent key, as etcd's delete does.
 				end = append(append([]byte(nil), start...), 0)
 			}
-			step.write = p.add(service.Op{Type: service.OpDelete, Key: start, RangeEnd: end})
+			// A ranged delete never removes a SQLite key: only the parts of
+			// its range outside the SQLite key space are deleted, in the
+			// same entry, and a range wholly inside it is refused.
+			parts := [][2][]byte{{start, end}}
+			if !single {
+				var err error
+				if parts, err = sqliteFreeParts(start, end); err != nil {
+					return nil, revisionStatus("txn delete", err)
+				}
+			}
+			for _, part := range parts {
+				if r.PrevKv {
+					read := service.Op{Type: service.OpRange, Key: part[0], RangeEnd: part[1]}
+					if single {
+						read = txnReadOp(r.Key, nil)
+					}
+					step.prevReads = append(step.prevReads, p.add(read))
+				}
+				step.deletes = append(step.deletes, p.add(service.Op{Type: service.OpDelete, Key: part[0], RangeEnd: part[1]}))
+			}
 			p.writes = true
 		case *pb.RequestOp_RequestTxn:
 			return nil, status.Error(codes.Unimplemented, "nested txn is not supported")
@@ -566,12 +587,14 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponsePut{ResponsePut: put}})
 		case *pb.RequestOp_RequestDeleteRange:
-			del := &pb.DeleteRangeResponse{
-				Header:  header,
-				Deleted: deletedCount(resp, step.write),
+			del := &pb.DeleteRangeResponse{Header: header}
+			for _, i := range step.deletes {
+				del.Deleted += deletedCount(resp, i)
 			}
 			if o.RequestDeleteRange.PrevKv {
-				del.PrevKvs = kvsToEtcd(read.Kvs)
+				for _, i := range step.prevReads {
+					del.PrevKvs = append(del.PrevKvs, kvsToEtcd(resp.Responses[i].Kvs)...)
+				}
 			}
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
 		}
@@ -629,6 +652,35 @@ func etcdRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
 		return key, allKeysEnd
 	}
 	return key, rangeEnd
+}
+
+// sqliteKeysStart and sqliteKeysEnd bound the SQLite key space
+// [sqlite/, sqlite0): every key of the sqlitevfs layout (meta, pages, stage
+// keys) sorts inside it.
+var (
+	sqliteKeysStart = []byte("sqlite/")
+	sqliteKeysEnd   = []byte("sqlite0")
+)
+
+// sqliteFreeParts returns the parts of the range [start, end) outside the
+// SQLite key space, in key order, so a ranged delete removes no SQLite key as
+// sqlitevfs.GuardedMVCC refuses to delete one. A range wholly inside that
+// space is refused with the *service.SQLiteKeyError the guard returns.
+func sqliteFreeParts(start, end []byte) ([][2][]byte, error) {
+	if bytes.Compare(start, sqliteKeysEnd) >= 0 || bytes.Compare(end, sqliteKeysStart) <= 0 {
+		return [][2][]byte{{start, end}}, nil
+	}
+	var parts [][2][]byte
+	if bytes.Compare(start, sqliteKeysStart) < 0 {
+		parts = append(parts, [2][]byte{start, sqliteKeysStart})
+	}
+	if bytes.Compare(end, sqliteKeysEnd) > 0 {
+		parts = append(parts, [2][]byte{sqliteKeysEnd, end})
+	}
+	if len(parts) == 0 {
+		return nil, &service.SQLiteKeyError{Key: string(start)}
+	}
+	return parts, nil
 }
 
 // deletedCount is the number of keys the delete at index i of a transaction
