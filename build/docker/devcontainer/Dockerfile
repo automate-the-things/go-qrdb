@@ -121,7 +121,7 @@ ENV GOPROXY=off
 # the suites and the harness binaries on every tree, and most of that compile
 # is the packages outside the repository, which change only with the
 # dependency set. This stage lists them: for each build the integration stage
-# runs, build/docker/devcontainer/itdeps.go writes a package that imports
+# runs, scripts/itdeps writes a package that imports
 # every package outside the repository the build's own packages import. The
 # source is bind-mounted, not copied, so no layer keeps it; the stage reruns
 # on every tree (go list alone) and its output changes only with the
@@ -136,7 +136,7 @@ RUN --mount=type=bind,target=/src \
     test -n "${IT_HARNESS_TAGS}" || { echo "IT_HARNESS_TAGS is required (make docker-build-it passes it)" >&2; exit 1; }; \
     cd /src; \
     list=$(mktemp); \
-    itdeps() { set_dir=$1; shift; go list -deps -json "$@" > "$list"; go run ./build/docker/devcontainer/itdeps.go "/itdeps/$set_dir" < "$list"; }; \
+    itdeps() { set_dir=$1; shift; go list -deps -json "$@" > "$list"; go run ./scripts/itdeps "/itdeps/$set_dir" < "$list"; }; \
     itdeps it -test -tags "${IT_TAGS}" ./test/integration; \
     itdeps harness -tags "${IT_HARNESS_TAGS}" ./cmd/qrdbd ./cmd/qrdb ./test/integration/internal/keydeliverypeer; \
     itdeps etcd -tags "${IT_HARNESS_TAGS} qrdb_etcd" ./cmd/qrdbd; \

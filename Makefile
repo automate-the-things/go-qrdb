@@ -2845,11 +2845,12 @@ toolchain-image:
 # base-cache-hash prints the content hash of the devcontainer's stages up to the toolchain stage:
 # modules, base and the integration image's dependency stages (integration-deps-list and
 # integration-deps, #2419). It hashes their Dockerfile text, every file they COPY from the context,
-# the itdeps.go program integration-deps-list runs, GO_IMAGE, APK_INDEX_SUM (base and integration-deps run `apk upgrade`, so a new Alpine index names a
+# the scripts/itdeps program integration-deps-list runs (its non-test .go files), GO_IMAGE, APK_INDEX_SUM (base and integration-deps run `apk upgrade`, so a new Alpine index names a
 # new hash) and the integration tag sets the dependency stages build under. The ghcr.io cache of
 # those stages is tagged with it (scripts/ci-base-cache.sh). integration-deps-list bind-mounts the
 # tree and copies nothing, so the tree is not in the hash: the dependency stages' cache holds main's
 # dependency compiles, and a tree whose dependency lists match main's takes them from it.
+ITDEPS_SRC = $(filter-out %_test.go,$(wildcard scripts/itdeps/*.go))
 BASE_CACHE_STAGES = awk '/^FROM .* AS modules$$/ { p = 1 } /^FROM base AS toolchain$$/ { p = 0 } p' $(DEVCONTAINER_DIR)/Dockerfile
 .PHONY: base-cache-hash
 base-cache-hash:
@@ -2858,7 +2859,7 @@ base-cache-hash:
 	printf '%s\n' "$$stages" | grep -q '^FROM .* AS base$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no modules and base stages" >&2; exit 1; }; \
 	files=$$(printf '%s\n' "$$stages" | awk '$$1 == "COPY" && !/--from=/ { for (i = 2; i < NF; i++) if ($$i !~ /^--/) print $$i }'); \
 	printf '%s\n' "$$stages" | grep -q '^FROM base AS integration-deps$$' || { echo "base-cache-hash: $(DEVCONTAINER_DIR)/Dockerfile has no integration-deps stage before the toolchain stage" >&2; exit 1; }; \
-	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; echo '$(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS)'; printf '%s\n' "$$stages"; sha256sum -- $$files $(DEVCONTAINER_DIR)/itdeps.go; } | sha256sum | cut -c1-16
+	{ echo '$(GO_IMAGE) $(APK_INDEX_SUM)'; echo '$(INT_FEATURE_TAGS) $(IT_HARNESS_TAGS)'; printf '%s\n' "$$stages"; sha256sum -- $$files $(ITDEPS_SRC); } | sha256sum | cut -c1-16
 
 # docker-build-base-cache exports the build cache of the stages base-cache-hash covers to
 # BASE_CACHE_TO, a registry --cache-to value; scripts/ci-base-cache.sh publish runs it on a push to
