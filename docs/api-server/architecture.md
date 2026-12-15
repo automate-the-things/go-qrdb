@@ -45,7 +45,9 @@ site**, and every transport reads the same declaration:
   (`HandlePublic`), or is explicitly optional-auth (`HandleOptional`: a
   presented credential is authenticated as on `Handle`, none reaches the
   handler anonymous).
-- **MCP** — the tool declares its permission through `MCPToolPermissions()`.
+- **MCP** — a module's tools are derived from its gRPC method descriptors:
+  the input schema from the request message, the permission from the same
+  `qrdb.v1.permission` option. There is no second MCP permission table.
 
 Those declarations feed one registry and a **default-deny startup assertion**: a
 route or tool with no declaration does not quietly become open, it fails the
@@ -114,7 +116,6 @@ Optional extensions:
 
 | Interface | Purpose |
 |---|---|
-| `MCPToolPermissioner` | declare each MCP tool's permission; **a tool registered without one stays fail-closed** |
 | `GRPCPublicMethodLister` | declare gRPC methods reachable without auth, symmetric with `HandlePublic` |
 | `MCPPublicToolLister` | declare MCP tools reachable without auth (first-contact only); **a tool that reaches data is refused at startup** |
 | `ModuleAuthFallback` | authenticate credentials the host does not understand — a capability's own session-token plane |
@@ -193,7 +194,7 @@ neither owns a verb neither registered. See
   re-registers the generated services on a connect server and calls each
   method handler with a nil gRPC interceptor, and the handler's peer carries no
   TLS state, so the one interceptor chain is skipped and the client
-  certificate is lost (vanguard v0.5.0, whose registrar takes no options:
+  certificate is lost (vanguard v0.6.0, whose registrar takes no options:
   interceptors belong to the connect server, a second chain). The framing is small and specified, so it is
   implemented in `pkg/api/grpcweb` over the gRPC server's own handler instead.
   Both behaviours are a reproducible probe, `test/vanguardprobe` (a module of

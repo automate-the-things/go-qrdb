@@ -50,8 +50,26 @@ import subprocess
 import sys
 import tempfile
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
+# designed_exit (v5.21.0): the template's own definition, read from code-review.yml.
+DESIGNED_EXIT = "\n".join(l[10:] for l in re.search(r"\n          designed_exit\(\) \{\n.*?\n          \}\n",
+    (pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent
+     / "code-review.yml").read_text(), re.S).group(0).strip("\n").split("\n")) + "\n"
+
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 _ENV = WORKFLOW.read_text()
 
 
@@ -66,7 +84,21 @@ def head_env(src):
         out[k] = m.group(1) if m else ""
     # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
     out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
     return out
 
 
@@ -168,6 +200,13 @@ for n, route in enumerate(json.loads(os.environ["FAKE_ROUTES"])):
     else:
         code, body = answers
     break
+# v5.21.0: a change no model reviews passes on a green CI Gate; green unless a route says otherwise.
+# v5.21.0: the commit status Code Review (CR_STATUS_SH) is accepted unless a route says otherwise.
+if body == '{"message":"no route"}' and "/statuses/" in path:
+    code, body = 201, "{}"
+if body == '{"message":"no route"}' and "/check-runs?check_name=CI%20Gate" in path:
+    code, body = 200, json.dumps({"check_runs": [{"id": 1, "name": "CI Gate", "app": {"slug": "github-actions"},
+                                                  "status": "completed", "conclusion": "success"}]})
 if out:
     open(out, "w").write(body)
 else:
@@ -370,7 +409,7 @@ def run_rounds(block, hist, labels, sha):
         out_file = os.path.join(tmp, "out")
         open(out_file, "w").close()
         script = ("set -euo pipefail\n"
-                  "die() { echo \"die: $*\"; exit 9; }\n"
+                  "die() { echo \"die: $*\"; exit 9; }\n" + DESIGNED_EXIT +
                   "api_all() { echo \"api_all called\"; exit 8; }\n"
                   "api() { echo \"api called\"; exit 8; }\n" + block + "\n")
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": out_file, "WORK": tmp,
@@ -391,7 +430,7 @@ def main():
         fatal(f"no workflow at {WORKFLOW}")
     src = WORKFLOW.read_text()
     once(r"^# code-review-template: (v5\.12\.(1[2-9]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+)\b", src, "a version at or above v5.12.12")
-    check("\n# v5.12.12 (2026-11-21, Tenant Agent rulings 1083 (5) and 1084 (1)" in src, "S1 the header has the v5.12.12 entry")
+    check("\n# v5.12.12 (2026-11-21, Tenant Agent rulings 1083 (5) and 1084 (1)" in src + CHANGELOG, "S1 the header has the v5.12.12 entry")
     script = run_script(step(job(src, "supersede"), STEP))
     others = [(1000 + i, OLD, title(70, OLD)) for i in range(100)]
 

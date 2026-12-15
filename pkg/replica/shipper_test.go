@@ -205,6 +205,78 @@ func waitFor(t *testing.T, within time.Duration, what string, cond func() bool) 
 	t.Fatalf("%s: not within %v", what, within)
 }
 
+// A shipped key that maps onto the replica's own state keyspace (its
+// EpochKey, its PositionKey or a key under StateKeyPrefix) is skipped,
+// Put or Delete, while the rest of its batch applies and the position moves.
+func TestShipperNeverShipsIntoStateKeys(t *testing.T) {
+	cases := []struct {
+		name, targetPrefix, epochKey, posKey string
+		wantRefused                          int64
+	}{
+		{"empty prefix default keys", "", "", "", 4},
+		{"empty prefix custom keys", "", "/state/epoch", "/state/pos", 4},
+		{"target prefix default keys", "/r/", "", "", 0},
+		{"target prefix custom keys", "/r/", "/state/epoch", "/state/pos", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			src := newMemSource()
+			store := kvstore.NewMemoryKVStore()
+			cfg := Config{Source: HubSource{Hub: src.hub, History: src}, Store: store,
+				TargetPrefix: tc.targetPrefix, EpochKey: tc.epochKey, PositionKey: tc.posKey,
+				PollInterval: 5 * time.Millisecond, RetryInterval: 5 * time.Millisecond}
+			sh, stop := startShipper(t, cfg)
+			defer func() { _ = stop() }()
+			epochKey, posKey := tc.epochKey, tc.posKey
+			if epochKey == "" {
+				epochKey = DefaultEpochKey
+			}
+			if posKey == "" {
+				posKey = DefaultPositionKey
+			}
+			other := StateKeyPrefix + "other"
+			src.commit(op{epochKey, []byte("9")}, op{posKey, []byte("999")}, op{other, []byte("z")}, op{"/u/k", []byte("v")})
+			src.commit(op{posKey, nil}, op{"/u/k2", []byte("v")})
+			src.put("/u/k3", "v")
+			waitFor(t, 2*time.Second, "user keys applied", func() bool {
+				v, err := store.Get(ctx, tc.targetPrefix+"/u/k3")
+				return err == nil && string(v) == "v" && sh.Status().AppliedRevision == 3
+			})
+			for _, k := range []string{tc.targetPrefix + "/u/k", tc.targetPrefix + "/u/k2"} {
+				if v, err := store.Get(ctx, k); err != nil || string(v) != "v" {
+					t.Fatalf("user key %q = %q, %v, want applied", k, v, err)
+				}
+			}
+			if v, err := store.Get(ctx, epochKey); err != nil || v != nil {
+				t.Fatalf("epoch key %q = %q, %v, want unwritten", epochKey, v, err)
+			}
+			if v, err := store.Get(ctx, other); err != nil || v != nil {
+				t.Fatalf("state key %q = %q, %v, want unwritten", other, v, err)
+			}
+			if v, err := store.Get(ctx, posKey); err != nil || v == nil || string(v) == "999" {
+				t.Fatalf("position key %q = %q, %v, want the shipper's own position", posKey, v, err)
+			}
+			st := sh.Status()
+			if st.Promoted || st.RefusedKeys != tc.wantRefused {
+				t.Fatalf("status = %+v, want unpromoted with %d refused keys", st, tc.wantRefused)
+			}
+			if tc.wantRefused > 0 && st.LastRefusedKey != posKey {
+				t.Fatalf("last refused key = %q, want %q", st.LastRefusedKey, posKey)
+			}
+		})
+	}
+}
+
+func TestShipperRefusesTargetPrefixInStateKeyspace(t *testing.T) {
+	src := newMemSource()
+	cfg := Config{Source: HubSource{Hub: src.hub, History: src}, Store: kvstore.NewMemoryKVStore(),
+		TargetPrefix: StateKeyPrefix + "data/", EpochKey: "/state/epoch", PositionKey: "/state/pos"}
+	if _, err := NewShipper(context.Background(), cfg); err == nil {
+		t.Fatal("target prefix under StateKeyPrefix accepted")
+	}
+}
+
 func TestShipperSourceWritesAppearAtReplicaWithinLag(t *testing.T) {
 	src := newMemSource()
 	store := kvstore.NewMemoryKVStore()

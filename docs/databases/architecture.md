@@ -78,8 +78,25 @@ Supporting facts:
   so: the data plane for a dedicated-raft database is the tenant's Raft shard,
   reached through the request resolver, not through the store the manager
   opened.
-- `backend: objstore` is accepted by validation and **refused by
-  `openStorage`** with `database.InvalidBackendError`.
+- `backend: objstore` with no `objstore` block opens through the node's
+  `database.ObjstoreOpener` (`lifecycle.DatabaseObjstoreOpener`): the Pebble
+  engine over the node's bucket under the prefix `db-<instance>`, its WAL and
+  manifest in the database's data directory. It is served on the same path as
+  `pebble` and `file`. A prefix- or barrier-isolated tenant, the system tenant
+  included, may create one; a volume- or raft-isolated tenant is refused
+  (`database.BackendIsolationConflictError`).
+- `backend: objstore` with its own `objstore` block (provider, settings, key
+  and secret files) opens the **objstore engine** through the credential
+  handle (`objstore.WithCredentialFiles`), via the factory's
+  `database.WithObjectStorage` opener (`objstoredb.Open`); its data root is
+  not used. A failed open is `database.StorageCreateError`; a factory with
+  no opener refuses it (`database.ObjectStorageNotWiredError`); a sealed
+  node's manager refuses it at create (`database.SealedNodeBackendError`).
+  The database owns its provider namespace (`objstore.WithOwner`) until its
+  drop completes: no other database opens the same bucket or path, the drop
+  releases it after the catalog record is gone (retried from the
+  `<data-dir>/releasing/` ledger if that fails), and a failed create gives
+  its claim back ([engineering.md](engineering.md)).
 - `backend: raft` on a **prefix or barrier** tenant is metered as a Raft group
   and gets a replicated placement record, yet `resolve` routes on the tenant's
   isolation mode, so the database's data is served from the shared system shard.
@@ -254,7 +271,7 @@ database's barrier layers on its own binding, which is its data path.
 | a per-database barrier on `backend: memory` | `database.BarrierRequiresPersistentBackendError` | nothing is at rest to encrypt; the barrier would be decorative |
 | etcd protocol on a non-raft backend | `database.EtcdRequiresRaftBackendError` | etcd's revision counter needs a replicated log |
 | `data_dir` outside the tenant's data root (volume, raft tenants) | `database.DataDirOutsideTenantRootError` | the tenant's contract is that its data lives under its root |
-| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError` (OD-7) | those backends expose key names outside the tenant's encryption |
+| `file` or `objstore` for a volume or raft tenant | `database.BackendIsolationConflictError` (OD-7), `Reason` `KEY_NAMES_VISIBLE` (file) or `KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` (objstore) | those backends expose key names outside the tenant's encryption; `objstore` also places the data outside the tenant's data root |
 | any backend while the tenant's or the database's barrier is sealed | `service.BarrierSealedError` at request time | fail closed |
 
 A non-replicated backend in a multi-node cluster is **not** refused (OD-2): the catalog records its owning node and every other node forwards its
@@ -1518,6 +1535,16 @@ Each choice is kept with the alternatives not taken and the reason each lost.
    it). A non-Ed25519 owner key signs ECDSA P-256 with SHA-256, the other
    RFC 9162 type and signed-note type `0x02`
    ([Open questions](#open-questions), ruled (b)).
+   Cosignatures (#2231) follow C2SP `tlog-cosignature`, Ed25519 type `0x04`:
+   a log's descriptor names its cosigners (`Descriptor.Cosigners`) and a
+   threshold (`CosignThreshold`, 1 to 15, since the log's own signature takes
+   one of the note's 16 lines). `Descriptor.Cosigned` reports a checkpoint
+   co-signed when that many configured cosigners signed it, and a bad line from
+   a configured cosigner fails the note. A `vlog.Cosigner` signs only a
+   checkpoint the log signed that extends the last one it signed, checked with
+   a consistency proof, and refuses any other with
+   `CheckpointNotExtendingError`. These are library types: no transport or
+   command serves them yet.
 3. **Hashing at apply** (§4): the tree is always current and atomic with the
    entry, with one proposal per append and about two SHA-256 and two record
    writes per entry. Not taken: an integrator proposing tree hashes after commit
@@ -1853,7 +1880,15 @@ creating them; both are prefixes in the shared system shard.
 encrypted on every backend. Pebble encrypts whole files, keys included. The file
 backend's keys are file names and objstore's are object names, so key names are
 visible to anyone who can list the directory or bucket. A remote object-store
-provider also places data outside the tenant's data root.
+provider also places data outside the tenant's data root. So `file` has one
+reason against a tenant with its own root (key names leak) and `objstore`
+has two (key names leak, and the data leaves the tenant's root). The
+refusal names every reason that applies, in its message and in its typed
+`Reason` field (`KEY_NAMES_VISIBLE` for `file`,
+`KEY_NAMES_VISIBLE_DATA_OUTSIDE_ROOT` for `objstore`), which every
+transport carries to the client as the metadata `reason` of the structured
+refusal `BACKEND_ISOLATION_CONFLICT` (reworded for cloud storage by ruling
+1888, QR-9e).
 - A: accept and document it, for every isolation mode.
 - B: refuse `file` and `objstore` for volume and raft tenants, whose contract is
   that their data lives under their root and their key; allow them, documented,

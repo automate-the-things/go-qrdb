@@ -229,6 +229,12 @@ type Dependencies struct {
 	// Now is ProvisionTenant's clock for certificate and anchor validity.
 	// Nil is time.Now.
 	Now func() time.Time
+	// HostClosed reports whether an error means the Raft host the stores
+	// read through is closed: the node is stopping and no retry can change
+	// it, so CompletePendingTenantAdminWithin stops at once instead of
+	// retrying to its budget. The caller that owns the host supplies it;
+	// nil leaves such an error to the retry loop.
+	HostClosed func(error) bool
 
 	// Logger receives structured progress events. Required.
 	Logger *slog.Logger
@@ -552,6 +558,14 @@ type TenantProvisionConfig struct {
 	// refused when it is the admin by username or by key. Nil enrolls none.
 	// It needs AdminEnrollCert.
 	SO *firstboot.SOConfig
+
+	// BeforeActivate, when set, runs inside the create's first-admin
+	// binder after the admin is bound, while the tenant is still
+	// provisioning: the tenant becomes active only when it returns nil.
+	// Its error undoes the admin's credentials and the tenant create, as a
+	// failed bind does; it undoes whatever it wrote itself first. It runs
+	// only for a create this call commits.
+	BeforeActivate func(ctx context.Context, info *tenant.TenantInfo) error
 }
 
 // TenantProvisionResult reports what ProvisionTenant created.
@@ -937,6 +951,9 @@ func ProvisionTenant(ctx context.Context, cfg TenantProvisionConfig, deps Depend
 			slog.String("tenant", cfg.TenantID),
 			slog.String("isolation", string(isolation)))
 		result, err := steps(ctx, info)
+		if err == nil && cfg.BeforeActivate != nil {
+			err = cfg.BeforeActivate(ctx, info)
+		}
 		if err != nil {
 			// The credentials go first: CreateTenant undoes the record
 			// once this returns. undo.run detaches from ctx (undoContext),

@@ -19,10 +19,15 @@
 # go-qrdb customizations:
 #   - GO_BUILD_TAGS is ci.yml's (CUSTOMIZE).
 #   - The template's deps-bump `scans` job (ONE fix PR on ci/deps-bump and its
-#     scan issue) is not adopted, nor the `security` job's registry pull: they
-#     need contents, pull-requests and actions write and packages: read, and
-#     nightly.yml's call grants contents: read and issues: write only. The
-#     `security` job builds the images from the tree instead.
+#     scan issue) is not adopted: it needs contents, pull-requests and
+#     actions write, and nightly.yml's call grants contents: read and issues:
+#     write only.
+#   - mf2192a (#2192): the `security` job pulls main's published toolchain
+#     image by the digest of its `<hash>-main` tag (scripts/ci-image-cache.sh;
+#     the package is public, so the job's GITHUB_TOKEN reads it without
+#     packages: read, which nightly.yml's call does not grant) in place of
+#     building it; a miss builds it from the tree, as before. The integration
+#     image is built from the tree.
 #   - `make security`'s parts run one by one (gosec gosec-sdk vuln mod-verify
 #     trivy, the Makefile's `security` prerequisites), beside deps-check and
 #     `make trivy-image`, so the issue names the scan that fired;
@@ -97,7 +102,16 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
-      # The images ci.yml's image job builds from this tree.
+      # mf2192a (#2192): main's published toolchain image, read-only, by digest.
+      - name: Pull main's toolchain image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/ci-image-cache.sh pull toolchain ||
+            echo "::notice title=toolchain-image::no published toolchain image for this content hash; this job builds it"
+
+      # The images ci.yml's image job builds from this tree; the toolchain
+      # build is a no-op after a pull.
       - name: Build the devcontainer images
         run: |
           APK_INDEX_SUM=$(make -s apk-index-sum)
@@ -106,7 +120,8 @@ jobs:
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
             done )
-          make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          make docker-build-it MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           {
             echo "APK_INDEX_SUM=$APK_INDEX_SUM"
