@@ -1184,7 +1184,21 @@ func (m *AuthMiddleware) decide(ctx context.Context, identity *auth.Identity, pe
 		return &StoreUnavailableError{Err: tenant.ErrTenantSealed}
 	}
 
-	return m.authorizer.Authorize(ctx, identity, permission.Resource(perm), permission.Action(perm))
+	err := m.authorizer.Authorize(ctx, identity, permission.Resource(perm), permission.Action(perm))
+	if err == nil || !errors.Is(err, auth.ErrUnauthorized) {
+		return err
+	}
+	// A permission another one also grants (permission.AlsoGrantedBy:
+	// admin:capabilities to a holder of users:create) admits the caller
+	// through that one. Only a refusal on permissions is retried: a store or
+	// resolution failure stays the answer. The first refusal is returned
+	// when no alternative admits the caller either.
+	for _, alt := range permission.AlsoGrantedBy(perm) {
+		if m.authorizer.Authorize(ctx, identity, permission.Resource(alt), permission.Action(alt)) == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // AuthorizeTenantTarget is the handler-level check for an operation whose
