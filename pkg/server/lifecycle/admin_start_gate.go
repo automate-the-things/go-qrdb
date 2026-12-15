@@ -15,11 +15,14 @@
 package lifecycle
 
 import (
+	"context"
 	"errors"
 
 	"github.com/jeremyhahn/go-quicraft/pkg/config"
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/feature"
 	"github.com/jeremyhahn/go-qrdb/pkg/server/internal/shardstart"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
@@ -89,6 +92,18 @@ func (h *gatedAdminHost) AdmitReplica(shardID uint64, raftAddr string) error {
 		return a.AdmitReplica(shardID, raftAddr)
 	}
 	return nil
+}
+
+// WithdrawFeature forwards the wrapped host's service.FeatureWithdrawHost,
+// so the admin service withdraws a cluster feature through the raft host's
+// gate (go-qrdb#2124). A host without one runs no feature gate and refuses
+// with *featuregate.UngatedError, which the admin service reports as
+// unsupported, as for the bare host.
+func (h *gatedAdminHost) WithdrawFeature(ctx context.Context, f feature.Feature) (featuregate.DecisionRecord, error) {
+	if w, ok := h.AdminHost.(service.FeatureWithdrawHost); ok {
+		return w.WithdrawFeature(ctx, f)
+	}
+	return featuregate.DecisionRecord{}, &featuregate.UngatedError{}
 }
 
 // gatedHashingAdminHost is a gatedAdminHost over a host that hashes its
