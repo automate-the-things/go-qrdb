@@ -508,7 +508,7 @@ leaks to a caller with no access to the tier.
 | Mode or feature not entitled | 403 | `PERMISSION_DENIED` — `*EntitlementError` |
 | Seal strategy not in `allowed_barrier_modes` | 403 | `PERMISSION_DENIED` — hardware fail-closed by default |
 | Quota exceeded | 429 | `RESOURCE_EXHAUSTED` |
-| Dedicated tier without `storage.volume_pools` | 503 | `FAILED_PRECONDITION` — `volume pool not configured on barrier registry` |
+| Dedicated tier without `storage.volume_pools`: a create, or an isolation change to `barrier` | 422 | `FAILED_PRECONDITION` — `seal.ErrPoolNotConfigured` (`volume pool not configured on barrier registry`); nothing written |
 | Barrier endpoint on a `prefix` tenant | 409 | `FAILED_PRECONDITION` |
 | Tenant barrier sealed | 503 | `UNAVAILABLE` |
 | Tenant barrier init, unseal or quorum submission on a connection without TLS, or redirected to `http` | not sent | not sent — the SDK returns `sdk.BarrierSecretRequiresTLSError`, naming the transport and the kind of secret, never its value |
