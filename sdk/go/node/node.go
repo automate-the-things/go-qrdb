@@ -578,6 +578,7 @@ type nodeOptions struct {
 	objectStorageCheck      database.ObjectStorageMarkerCheck
 	dekProvider             dek.Provider
 	credentialRotation      credentials.RotationValueSource
+	credentialKeyWrapper    credentials.KeyWrapper
 	headSignerProvider      vlog.HeadSignerProvider
 	invitationRedeemLimiter ratelimit.Limiter
 	registrationGate        service.RegistrationGate
@@ -4173,6 +4174,9 @@ func buildNodeSealSubsystem(ctx context.Context, cfg *qrdbconfig.Config, dataDir
 	if nOpts != nil && nOpts.credentialRotation != nil {
 		credOpts = append(credOpts, credentials.WithRotationValueSource(nOpts.credentialRotation))
 	}
+	if nOpts != nil && nOpts.credentialKeyWrapper != nil {
+		credOpts = append(credOpts, credentials.WithKeyWrapper(nOpts.credentialKeyWrapper))
+	}
 	credCoreSvc, credErr := credentials.NewCredentialService(
 		&credentials.Config{Strategy: credStrategy}, nil, log, credOpts...)
 	if credErr != nil {
@@ -4747,6 +4751,13 @@ func (n *Node) wireClientAndServer(ctx context.Context, svcNode *lifecycle.Node,
 	// outlive wireClientAndServer's own return, for the life of the node.
 	if err := lifecycle.StartNodeWatchers(n.background(), svcNode); err != nil && n.logger != nil {
 		n.logger.Warn("node: node watchers failed to start",
+			slog.Any("error", err))
+	}
+	// Database catalog following, once BuildServices has opened the
+	// node's databases (this composer provisions none of its own): see
+	// lifecycle.StartCatalogWatch.
+	if err := lifecycle.StartCatalogWatch(n.background(), svcNode); err != nil && n.logger != nil {
+		n.logger.Warn("node: database catalog watch failed to start",
 			slog.Any("error", err))
 	}
 

@@ -113,7 +113,7 @@ func TestBindStore_FailedMigrationRetriedBeforeOrdinaryAccess(t *testing.T) {
 
 	shared.down.Store(false)
 	assert.Equal(t, "v2", retrieveString(t, svc, "db"), "the first retrieve finishes the migration")
-	value, err := shared.Store.Get(ctx, credentialPrefix+"db")
+	value, err := sealedView(shared.Store).Get(ctx, credentialPrefix+"db")
 	require.NoError(t, err)
 	assert.Equal(t, "v2", string(value), "the record is in the replicated store")
 	assert.Empty(t, legacyKeys(t, legacy))
