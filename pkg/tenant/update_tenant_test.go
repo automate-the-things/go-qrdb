@@ -120,6 +120,42 @@ type noPoolsResolver struct{ seal.VolumeResolver }
 
 func (noPoolsResolver) Pools() []string { return nil }
 
+// TestRequireBarrierPool_RefusesWhenPoolRootsCannotBeRead: a registry with an
+// allocator and a resolver whose PoolBasePaths fails refuses the barrier
+// change with seal.ErrPoolNotConfigured and keeps the cause, never passing on
+// an error; zero roots refuses too, and one root passes.
+func TestRequireBarrierPool_RefusesWhenPoolRootsCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	cause := errors.New("resolver unavailable")
+
+	for _, roots := range [][]string{nil, {"/pool"}} {
+		err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true, roots: roots, err: cause})
+		if !errors.Is(err, seal.ErrPoolNotConfigured) || !errors.Is(err, cause) {
+			t.Fatalf("requireBarrierPool with a PoolBasePaths error and roots %v = %v, want seal.ErrPoolNotConfigured wrapping %v", roots, err, cause)
+		}
+	}
+	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true}); !errors.Is(err, seal.ErrPoolNotConfigured) {
+		t.Fatalf("requireBarrierPool with no pool root = %v, want seal.ErrPoolNotConfigured", err)
+	}
+	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: false, roots: []string{"/pool"}}); !errors.Is(err, seal.ErrPoolNotConfigured) {
+		t.Fatalf("requireBarrierPool without allocator and resolver = %v, want seal.ErrPoolNotConfigured", err)
+	}
+	if err := requireBarrierPool(ctx, fakePoolProbe{hasPool: true, roots: []string{"/pool"}}); err != nil {
+		t.Fatalf("requireBarrierPool with one pool root = %v, want nil", err)
+	}
+}
+
+// fakePoolProbe is a barrierPoolProbe with fixed answers.
+type fakePoolProbe struct {
+	hasPool bool
+	roots   []string
+	err     error
+}
+
+func (f fakePoolProbe) HasVolumePool() bool { return f.hasPool }
+
+func (f fakePoolProbe) PoolBasePaths(context.Context) ([]string, error) { return f.roots, f.err }
+
 // TestUpdateTenant_EmptyID returns ErrEmptyTenantID without touching the store.
 func TestUpdateTenant_EmptyID(t *testing.T) {
 	svc, _ := newTestService(t)
