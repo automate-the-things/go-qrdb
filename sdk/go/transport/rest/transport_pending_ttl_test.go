@@ -27,16 +27,13 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
-// TestRESTCreateUser_OlderServerRefusesPendingTTL is the rolling-upgrade
-// case. The double is a base-version server: it predates the pending-user TTL
-// and ignores the unknown pending_ttl field, so it creates the pending account
-// and never reports an expiry. A TTL-bearing create must fail with
-// *CapabilityUnsupportedError and leave no immortal pending account; a create
-// without a TTL still succeeds.
-func TestRESTCreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
-	rt, rs, _ := newExtTransport(t)
+// droppingUsers serves a base-version user API on rs: POST /users ignores the
+// unknown pending_ttl field, so it creates the pending account and never
+// reports an expiry; DELETE /users/{id} removes it. counts reports how many
+// creates arrived and how many accounts are still live.
+func droppingUsers(rs *routerServer) (counts func() (creates, live int)) {
 	var mu sync.Mutex
-	live := map[uint64]bool{}
+	alive := map[uint64]bool{}
 	var nextID uint64
 	rs.handle(exactPath(http.MethodPost, "/users"), func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -47,7 +44,7 @@ func TestRESTCreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
 		mu.Lock()
 		nextID++
 		id := nextID
-		live[id] = true
+		alive[id] = true
 		mu.Unlock()
 		lc := "active"
 		if req.Pending {
@@ -60,29 +57,117 @@ func TestRESTCreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
 	}, func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseUint(strings.TrimPrefix(r.URL.Path, "/users/"), 10, 64)
 		mu.Lock()
-		delete(live, id)
+		delete(alive, id)
 		mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
+	return func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return int(nextID), len(alive)
+	}
+}
+
+// capabilityReport serves GET /capabilities with active as its
+// active-feature list (nil is a server that predates the list).
+func capabilityReport(rs *routerServer, active []string) {
+	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, &transport.CapabilitiesResponse{KV: true, ActiveFeatures: active})
+	})
+}
+
+// TestRESTCreateUser_OlderServerRefusesPendingTTL is the rolling-upgrade
+// case (docs/rolling-upgrades/engineering.md T8, clause (5)): the server's
+// capability report has no active-feature list, so a TTL-bearing create is
+// refused with *CapabilityUnsupportedError before it is sent, while a create
+// without a TTL still succeeds against the same server.
+func TestRESTCreateUser_OlderServerRefusesPendingTTL(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	counts := droppingUsers(rs)
+	capabilityReport(rs, nil)
 
 	u, err := rt.CreateUser(context.Background(), &transport.CreateUserRequest{
 		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
 	})
 	var unsupported *transport.CapabilityUnsupportedError
-	if !errors.As(err, &unsupported) {
+	if !errors.As(err, &unsupported) || u != nil {
 		t.Fatalf("CreateUser(pending_ttl=24h) on an older server = %+v, %v; want CapabilityUnsupportedError", u, err)
 	}
-	mu.Lock()
-	n := len(live)
-	mu.Unlock()
-	if n != 0 {
-		t.Fatalf("%d pending account(s) survive with no expiry; want 0", n)
+	if creates, _ := counts(); creates != 0 {
+		t.Fatalf("the older server received %d create(s); want 0: the TTL must not be sent", creates)
 	}
 
 	if _, err := rt.CreateUser(context.Background(), &transport.CreateUserRequest{
 		WithoutEmailLoginKey: true, Username: "nottl", Pending: true,
 	}); err != nil {
 		t.Fatalf("CreateUser without a TTL on an older server: %v", err)
+	}
+}
+
+// TestRESTCreateUser_DroppedPendingTTLUndone keeps the post-response check: a
+// server that lists pending-user-ttl and still answers without an expiry has
+// its unexpiring account deleted, and the create fails with
+// *CapabilityUnsupportedError.
+func TestRESTCreateUser_DroppedPendingTTLUndone(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	counts := droppingUsers(rs)
+	capabilityReport(rs, []string{"pending-user-ttl"})
+
+	u, err := rt.CreateUser(context.Background(), &transport.CreateUserRequest{
+		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) || u != nil {
+		t.Fatalf("CreateUser(pending_ttl=24h) answered without an expiry = %+v, %v; want CapabilityUnsupportedError", u, err)
+	}
+	if creates, live := counts(); creates != 1 || live != 0 {
+		t.Fatalf("creates=%d live=%d; want the one create sent and undone", creates, live)
+	}
+}
+
+// TestRESTCreateUser_CapabilityReadDeniedSends covers a caller holding
+// users:create but not admin:capabilities: the 403 on the report does not
+// refuse the create; it is sent and the post-response check still undoes an
+// account left without an expiry.
+func TestRESTCreateUser_CapabilityReadDeniedSends(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	counts := droppingUsers(rs)
+	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"permission denied: admin:capabilities"}`))
+	})
+
+	_, err := rt.CreateUser(context.Background(), &transport.CreateUserRequest{
+		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
+	})
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("CreateUser(pending_ttl=24h) with the report denied = %v; want the post-response CapabilityUnsupportedError", err)
+	}
+	if creates, live := counts(); creates != 1 || live != 0 {
+		t.Fatalf("creates=%d live=%d; want the create sent and undone", creates, live)
+	}
+}
+
+// TestRESTCreateUser_CapabilityReadFailureRefuses is fail-closed: a report
+// that cannot be read for any reason but permissions refuses the create
+// before it is sent.
+func TestRESTCreateUser_CapabilityReadFailureRefuses(t *testing.T) {
+	rt, rs, _ := newExtTransport(t)
+	counts := droppingUsers(rs)
+	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	_, err := rt.CreateUser(context.Background(), &transport.CreateUserRequest{
+		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
+	})
+	if err == nil || !strings.Contains(err.Error(), "capability report") {
+		t.Fatalf("CreateUser(pending_ttl=24h) with the report failing = %v; want a capability-report error", err)
+	}
+	if creates, _ := counts(); creates != 0 {
+		t.Fatalf("%d create(s) sent; want 0", creates)
 	}
 }
 
