@@ -280,7 +280,6 @@ func TestITTagHashesHarnessTags(t *testing.T) {
 	}
 }
 
-
 // TestITTagHashesITTags holds the integration image's content tag to the tag
 // set docker-build-it passes as --build-arg IT_TAGS: a command-line IT_TAGS
 // changes what the image compiles, so it must change the image's name too, or
