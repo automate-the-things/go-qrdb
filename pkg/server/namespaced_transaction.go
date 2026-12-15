@@ -16,7 +16,6 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
@@ -168,13 +167,14 @@ func (s *namespacedTransactionService) prefixOps(ops []service.Op) []service.Op 
 }
 
 // leaseRefusalError is a lease ownership refusal raised before anything is
-// proposed: it unwraps to the *service.LeaseNotFoundError and matches
+// proposed: it unwraps to its cause (a *service.LeaseNotFoundError, or the
+// lookup's own failure) and matches
 // service.ErrNotStored, so the quota wrapper above gives its reservation back.
 type leaseRefusalError struct{ err error }
 
 func (e leaseRefusalError) Error() string { return e.err.Error() }
 
-// Unwrap returns the *service.LeaseNotFoundError refusal.
+// Unwrap returns the refusal's cause.
 func (e leaseRefusalError) Unwrap() error { return e.err }
 
 // Is reports the refusal as proven not stored.
@@ -203,12 +203,12 @@ func (s *namespacedTransactionService) requireOwnedLeases(ctx context.Context, o
 			if s.leases == nil {
 				return leaseRefusalError{err: &service.LeaseNotFoundError{LeaseID: op.LeaseID}}
 			}
+			// Every failure of the check -- a lease not found, or a lookup
+			// that timed out or failed -- comes before anything is proposed,
+			// so it is proven not stored and the quota wrapper gives its
+			// reservation back; the cause is kept.
 			if err := s.leases.requireOwned(ctx, op.LeaseID); err != nil {
-				var notFound *service.LeaseNotFoundError
-				if errors.As(err, &notFound) {
-					return leaseRefusalError{err: err}
-				}
-				return err
+				return leaseRefusalError{err: err}
 			}
 		}
 	}
