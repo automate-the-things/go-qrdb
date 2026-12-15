@@ -291,10 +291,54 @@ func TestModuleRPCTool_ListedWithSchemaFromRequestMessage(t *testing.T) {
 	if perm, ok := s.toolPerms.Lookup(widgetTool); !ok || perm != permission.KVGet {
 		t.Fatalf("%s permission = %q, %v; want the proto option's kv:get", widgetTool, perm, ok)
 	}
-	for _, name := range []string{derivedToolName(widgetWatch), derivedToolName(publicPing)} {
-		if _, ok := tools[name]; ok {
-			t.Errorf("%s is listed: a streaming or public method gets no derived tool", name)
-		}
+	if _, ok := tools[derivedToolName(widgetWatch)]; ok {
+		t.Errorf("%s is listed: a streaming method gets no derived tool", widgetWatch)
+	}
+	if _, ok := tools[derivedToolName(publicPing)]; !ok {
+		t.Errorf("%s is not listed: a declared-public unary method gets a derived tool", publicPing)
+	}
+}
+
+// mcpPublicModule declares derived tools public through PublicMCPTools.
+type mcpPublicModule struct {
+	grpcOnlyModule
+	tools []string
+}
+
+func (m *mcpPublicModule) PublicMCPTools() []string { return m.tools }
+
+// TestModuleRPCTool_DeclaredPublicMethodIsDerived proves a unary method the
+// module declares public on gRPC still gets its tool, under identity:public
+// when it has no option, and is admitted anonymously only when
+// PublicMCPTools names it: listing it there no longer fails Start.
+func TestModuleRPCTool_DeclaredPublicMethodIsDerived(t *testing.T) {
+	ping := derivedToolName(publicPing)
+	for name, tc := range map[string]struct {
+		tools  []string
+		public bool
+	}{
+		"listed in PublicMCPTools":     {tools: []string{ping}, public: true},
+		"not listed in PublicMCPTools": {tools: nil, public: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mod := &mcpPublicModule{grpcOnlyModule: *widgetModule(), tools: tc.tools}
+			s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{mod}))
+			if s.publicToolsErr != nil {
+				t.Fatalf("public tools: %v", s.publicToolsErr)
+			}
+			if perm, ok := s.toolPerms.Lookup(ping); !ok || perm != permission.Public {
+				t.Fatalf("%s permission = %q, %v; want identity:public", ping, perm, ok)
+			}
+			if got := s.toolPerms.IsPublic(ping); got != tc.public {
+				t.Fatalf("%s public = %v; want %v", ping, got, tc.public)
+			}
+		})
+	}
+	widget := &mcpPublicModule{grpcOnlyModule: *widgetModule(), tools: []string{widgetTool}}
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0", WithServiceModules([]apimodule.ServiceModule{widget}))
+	var refused *authmw.PublicMCPToolRefusedError
+	if !errors.As(s.publicToolsErr, &refused) {
+		t.Fatalf("declaring the kv:get tool public = %v; want *PublicMCPToolRefusedError", s.publicToolsErr)
 	}
 }
 
