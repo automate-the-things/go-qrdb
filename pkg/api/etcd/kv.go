@@ -580,7 +580,6 @@ func txnBranch(in []*pb.RequestOp) (*txnPlan, error) {
 	return p, nil
 }
 
-
 // txnDuplicateKeys refuses a branch that writes one key twice, as etcd does
 // with its duplicate-key error: two puts of one key, or a put of a key a
 // delete-range of the same branch covers. Both writes would land at the
