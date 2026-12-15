@@ -53,6 +53,10 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
+# v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
+# the header checks read the header and it, in that order.
+_CL = WORKFLOW.parent / "CHANGELOG-code-review.md"
+CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL.is_file() else ""
 _ENV = WORKFLOW.read_text()
 
 
@@ -67,6 +71,9 @@ def head_env(src):
         out[k] = m.group(1) if m else ""
     # v5.19.0: no repository list here (code-review-v5190-tests.py tests the reader).
     out["SENSITIVE_REPO_PATHS"] = ""
+    # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
+    m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
     return out
 
@@ -294,7 +301,7 @@ def main():
 
     # S. The text.
     check(re.fullmatch(r"v5\.12\.(1[1-9]|[2-9]\d)|v5\.(1[3-9]|[2-9]\d)\.\d+|v([6-9]|\d\d)\.\d+\.\d+", version) is not None, f"S1 the version line ({version}), v5.12.11 or later")
-    check("\n# v5.12.11 (2026-11-21, Tenant Agent ruling 1079" in src, "S2 the header has the v5.12.11 entry")
+    check("\n# v5.12.11 (2026-11-21, Tenant Agent ruling 1079" in src + CHANGELOG, "S2 the header has the v5.12.11 entry")
     # v5.13.0: on GitHub the scope job runs for a fork head only (the codex
     # job folds it for a head in this repository), and the review job keeps
     # v5.12.9's `if:` on Gitea; the guard step's `if:` holds it on GitHub.
@@ -304,7 +311,11 @@ def main():
     # v5.14.7 to v5.15.1: an `unlabeled` event ran the scope job only when
     # needs-owner came off; v5.15.2 (go-xkms PR #2518) runs it on every removal.
     unl = "\n&& (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')" if re.search(r"^# code-review-template: v5\.(14\.([7-9]|\d\d)|15\.[01])\b", src, re.M) is not None else ""
-    check(block(texts["scope"], "if") == "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
+    # v5.20.0 (B2): the scope job also runs on the Claude route, after the runner job.
+    if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M):
+        hosted = hosted[:-1] + "\n|| needs.runner.outputs.route == 'claude')"
+        unl = unl
+    check(block(texts["scope"], "if") == ("!cancelled()\n&& " if re.search(r"^# code-review-template: v5\.([2-9]\d)\.\d+\b", src, re.M) else "") + "github.event.pull_request.draft != true\n&& github.event.pull_request.state == 'open'" + unl + hosted,
           "S3 scope's if is the draft clause and the open state, no label filter" + (" (Gitea or a fork head)" if v5130 else ""))
     rv = block(texts["review"], "if")
     if v5130:

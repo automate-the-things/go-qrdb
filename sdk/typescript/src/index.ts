@@ -79,6 +79,7 @@ export type {
     BackupClient,
     RebalanceClient,
     CredentialClient,
+    DEKClient,
     AuditQueryClient,
     VlogClient,
     EmbeddingClient,
@@ -340,6 +341,9 @@ export type {
     ListRolesResponse,
     AssignRoleRequest,
     UnassignRoleRequest,
+    AuthorizeIdentity,
+    AuthorizeRequest,
+    AuthorizeDecision,
     PermissionCategory,
     ListPermissionsResponse,
     ReconcileRolesResponse,
@@ -493,6 +497,10 @@ export type {
     TenantAdminCredential,
     TrustAnchor,
     TrustAnchorList,
+    TenantDEKVersion,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
 
     // Server config
     ConfigInitializedResponse,

@@ -18,8 +18,10 @@ package raft
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,7 +29,10 @@ import (
 	quicraft "github.com/jeremyhahn/go-quicraft/pkg"
 	quicraftconfig "github.com/jeremyhahn/go-quicraft/pkg/config"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster/featuregate"
+	"github.com/jeremyhahn/go-qrdb/pkg/release"
+	"github.com/jeremyhahn/go-qrdb/pkg/release/releasetest"
 )
 
 // groups is a MembershipSource over fixed groups.
@@ -53,12 +58,21 @@ func (guardedWritesActivatedKV) PutIfAbsent(context.Context, string, []byte) (bo
 	return false, nil
 }
 
+func (guardedWritesActivatedKV) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
+
 func (guardedWritesActivatedKV) ListAll(context.Context, string) ([]string, error) {
 	return []string{featuregate.ActivationPrefix + string(featuregate.GuardedWrites)}, nil
 }
 
 func (k guardedWritesActivatedKV) ListStale(ctx context.Context, prefix string) ([]string, error) {
 	return k.ListAll(ctx, prefix)
+}
+
+func (guardedWritesActivatedKV) Delete(context.Context, string) error { return nil }
+func (guardedWritesActivatedKV) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("key not found")
 }
 
 var _ featuregate.ActivationKV = guardedWritesActivatedKV{}
@@ -107,7 +121,7 @@ func TestNewFeatureGate_TransportlessHostNeedsNone(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = host.Close() })
 
-	gate, err := NewFeatureGate(host, 1, 1)
+	gate, err := NewFeatureGate(host, 1, 1, t.TempDir())
 	require.NoError(t, err)
 	assert.Nil(t, gate)
 	a := New(host, WithFeatureGate(gate))
@@ -119,12 +133,21 @@ type activatedKV struct{}
 
 func (activatedKV) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, nil }
 
+func (activatedKV) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
+
 func (activatedKV) ListAll(context.Context, string) ([]string, error) {
 	return []string{featuregate.ActivationPrefix + "future-opcode"}, nil
 }
 
 func (k activatedKV) ListStale(ctx context.Context, prefix string) ([]string, error) {
 	return k.ListAll(ctx, prefix)
+}
+
+func (activatedKV) Delete(context.Context, string) error { return nil }
+func (activatedKV) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("key not found")
 }
 
 var _ featuregate.ActivationKV = activatedKV{}
@@ -160,6 +183,55 @@ func TestHostAdapter_HealthIsDegradedUnderARefusal(t *testing.T) {
 	assert.Same(t, ok, New(host).withGateVerdict(ok), "an ungated adapter is unaffected")
 }
 
+// lastRanKV holds only the release member 1 last recorded.
+type lastRanKV struct{ rel string }
+
+func (lastRanKV) PutIfAbsent(context.Context, string, []byte) (bool, error) { return false, nil }
+
+func (lastRanKV) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, nil
+}
+
+func (k lastRanKV) ListAll(_ context.Context, prefix string) ([]string, error) {
+	if prefix != featuregate.ReleasePrefix {
+		return nil, nil
+	}
+	return []string{featuregate.ReleasePrefix + "1/" + k.rel}, nil
+}
+
+func (k lastRanKV) ListStale(ctx context.Context, prefix string) ([]string, error) {
+	return k.ListAll(ctx, prefix)
+}
+
+func (lastRanKV) Delete(context.Context, string) error { return nil }
+func (lastRanKV) Get(context.Context, string) ([]byte, error) {
+	return nil, errors.New("key not found")
+}
+
+// noAdverts is a membership store no member advertises in.
+type noAdverts struct{}
+
+func (noAdverts) PutMember(context.Context, uint64, []byte, time.Duration) error { return nil }
+func (noAdverts) DeleteMember(context.Context, uint64) error                     { return nil }
+func (noAdverts) WatchMembers(context.Context) (<-chan cluster.MemberEvent, error) {
+	return nil, errors.New("watch unavailable")
+}
+func (noAdverts) ListMembers(context.Context) ([]cluster.Member, error) { return nil, nil }
+
+// TestHostAdapter_HealthIsDegradedAfterARestartReleaseGap: a member that
+// last ran 0.58 restarted on 0.60 is refused by the gate's start, and the
+// adapter's health reports the refusal rather than an ok node.
+func TestHostAdapter_HealthIsDegradedAfterARestartReleaseGap(t *testing.T) {
+	t.Cleanup(releasetest.Set("0.60.0-alpha"))
+	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1"}}})
+	var gap *release.GapError
+	require.ErrorAs(t, gate.Start(context.Background(), lastRanKV{rel: "0.58.0-alpha"}, noAdverts{}), &gap)
+
+	a := New(nil, WithFeatureGate(gate))
+	got := a.withGateVerdict(&quicraft.HealthStatus{Status: "ok", DiskOK: true})
+	assert.Equal(t, "degraded", got.Status)
+}
+
 // The adapter admits a replica only where its gate does; without a gate no
 // feature is ever enabled, so every node is admitted.
 func TestHostAdapter_AdmitReplica(t *testing.T) {
@@ -167,13 +239,147 @@ func TestHostAdapter_AdmitReplica(t *testing.T) {
 	assert.NoError(t, ungated.AdmitReplica(7, "old:1"))
 
 	gate := gateOver(t, groups{
-		1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1"}},
+		1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "old:2"}},
 		7: {ConfigChangeID: 1, Replicas: map[uint64]string{9: "n1"}},
 	})
 	a := NewWithInner(nil, &mockQuicraftHost{})
 	WithFeatureGate(gate)(a)
+
+	// A non-member that announces no release is refused before its
+	// features are judged.
+	var unannounced *featuregate.UnannouncedCandidateError
+	require.ErrorAs(t, a.AdmitReplica(7, "old:1"), &unannounced)
+	assert.Equal(t, featuregate.UnannouncedCandidateError{ShardID: 7, Address: "old:1"}, *unannounced)
+
+	// A committed system-shard member with nothing live is judged by
+	// features alone, and refused for one the group uses.
 	var refused *featuregate.UnsupportedReplicaError
-	require.ErrorAs(t, a.AdmitReplica(7, "old:1"), &refused)
-	assert.Equal(t, "old:1", refused.Address)
+	require.ErrorAs(t, a.AdmitReplica(7, "old:2"), &refused)
+	assert.Equal(t, "old:2", refused.Address)
 	assert.NoError(t, a.AdmitReplica(7, "n1"))
+}
+
+func TestHostAdapter_AdmitReplicaAt(t *testing.T) {
+	ungated := NewWithInner(nil, &mockQuicraftHost{})
+	id, err := ungated.AdmitReplicaAt(7, "old:1")
+	require.NoError(t, err)
+	assert.Zero(t, id)
+
+	gate := gateOver(t, groups{
+		1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1", 2: "old:2"}},
+		7: {ConfigChangeID: 1, Replicas: map[uint64]string{9: "n1"}},
+	})
+	a := NewWithInner(nil, &mockQuicraftHost{})
+	WithFeatureGate(gate)(a)
+
+	for _, shard := range []uint64{1, 7} {
+		wantID, wantErr := gate.AdmitReplicaAt(shard, "n1")
+		require.NoError(t, wantErr)
+		id, err = a.AdmitReplicaAt(shard, "n1")
+		require.NoError(t, err)
+		assert.Equal(t, wantID, id, "shard %d", shard)
+	}
+
+	var unannounced *featuregate.UnannouncedCandidateError
+	id, err = a.AdmitReplicaAt(7, "old:1")
+	require.ErrorAs(t, err, &unannounced)
+	assert.Equal(t, "old:1", unannounced.Address)
+	assert.Zero(t, id)
+
+	var refused *featuregate.UnsupportedReplicaError
+	id, err = a.AdmitReplicaAt(7, "old:2")
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "old:2", refused.Address)
+	assert.Zero(t, id)
+
+	// CheckConfigBinding delegates to the gate; an ungated adapter binds
+	// nothing.
+	stale := featuregate.ConfigBinding{ConfigChangeID: 0, Required: true}
+	require.NoError(t, ungated.CheckConfigBinding(1, stale))
+	var staleErr *featuregate.StaleConfigurationError
+	require.ErrorAs(t, a.CheckConfigBinding(1, stale), &staleErr)
+	require.NoError(t, a.CheckConfigBinding(1, featuregate.ConfigBinding{ConfigChangeID: 1, Required: true}))
+}
+
+// ProposeBound runs propose directly on an ungated adapter, returning its
+// error, and on a gated adapter delegates to the gate: a matching binding
+// runs propose, a stale one is refused before propose runs.
+func TestHostAdapter_ProposeBound(t *testing.T) {
+	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1"}}})
+	gated := NewWithInner(nil, &mockQuicraftHost{})
+	WithFeatureGate(gate)(gated)
+	ungated := NewWithInner(nil, &mockQuicraftHost{})
+
+	proposeErr := errors.New("propose failed")
+	current := featuregate.ConfigBinding{ConfigChangeID: 1, Required: true}
+	stale := featuregate.ConfigBinding{ConfigChangeID: 0, Required: true}
+
+	tests := []struct {
+		name    string
+		adapter *HostAdapter
+		binding featuregate.ConfigBinding
+		result  error
+		ran     bool
+		wantErr func(t *testing.T, err error)
+	}{
+		{"ungated zero binding runs", ungated, featuregate.ConfigBinding{}, nil, true,
+			func(t *testing.T, err error) { require.NoError(t, err) }},
+		{"ungated stale binding still runs", ungated, stale, nil, true,
+			func(t *testing.T, err error) { require.NoError(t, err) }},
+		{"ungated returns propose error", ungated, featuregate.ConfigBinding{}, proposeErr, true,
+			func(t *testing.T, err error) { require.ErrorIs(t, err, proposeErr) }},
+		{"gated current binding runs", gated, current, nil, true,
+			func(t *testing.T, err error) { require.NoError(t, err) }},
+		{"gated returns propose error", gated, current, proposeErr, true,
+			func(t *testing.T, err error) { require.ErrorIs(t, err, proposeErr) }},
+		{"gated stale binding refused", gated, stale, nil, false,
+			func(t *testing.T, err error) {
+				var staleErr *featuregate.StaleConfigurationError
+				require.ErrorAs(t, err, &staleErr)
+			}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := false
+			err := tc.adapter.ProposeBound(context.Background(), 1, tc.binding, func(<-chan struct{}) (<-chan struct{}, error) {
+				ran = true
+				return nil, tc.result
+			})
+			tc.wantErr(t, err)
+			assert.Equal(t, tc.ran, ran)
+		})
+	}
+}
+
+// TestHostAdapter_ProposeBound_CancelledContext: an add whose context has
+// ended proposes nothing, gated (the gate's lock wait observes it) or
+// ungated (standalone: no lock, the context is only forwarded).
+func TestHostAdapter_ProposeBound_CancelledContext(t *testing.T) {
+	gate := gateOver(t, groups{1: {ConfigChangeID: 1, Replicas: map[uint64]string{1: "n1"}}})
+	gated := NewWithInner(nil, &mockQuicraftHost{})
+	WithFeatureGate(gate)(gated)
+	ungated := NewWithInner(nil, &mockQuicraftHost{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for _, tc := range []struct {
+		name    string
+		adapter *HostAdapter
+		binding featuregate.ConfigBinding
+	}{
+		{"ungated", ungated, featuregate.ConfigBinding{}},
+		{"ungated required", ungated, featuregate.ConfigBinding{ConfigChangeID: 1, Required: true}},
+		{"gated required", gated, featuregate.ConfigBinding{ConfigChangeID: 1, Required: true}},
+		{"gated unbound", gated, featuregate.ConfigBinding{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := false
+			err := tc.adapter.ProposeBound(ctx, 1, tc.binding, func(<-chan struct{}) (<-chan struct{}, error) {
+				ran = true
+				return nil, nil
+			})
+			require.ErrorIs(t, err, context.Canceled)
+			assert.False(t, ran, "an add whose context ended was proposed")
+		})
+	}
 }

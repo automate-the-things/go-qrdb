@@ -109,6 +109,7 @@ test.describe("Web mode - cluster topology detection", () => {
       "volume-pools": "**/v1/volume-pools/list",
       certificates: "**/certs/list**",
       credentials: "**/v1/credentials",
+      "tenant-keys": "**/v1/dek/status**",
       backups: "**/v1/backups/list",
       "audit-log": "**/v1/audit/events**",
       embeddings: "**/v1/embedding/models**",

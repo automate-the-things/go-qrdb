@@ -476,10 +476,15 @@ func (a *Advertiser) sealed() bool {
 // Register does: removing the one key of this node's ID twice removes nothing
 // more.
 func (a *Advertiser) Deregister() error {
+	return a.deregister(context.Background())
+}
+
+// deregister is Deregister bounded by parent as well as reconfigTimeout.
+func (a *Advertiser) deregister(parent context.Context) error {
 	if a.sealed() {
 		return &NodeSealedError{Op: "deregister"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), reconfigTimeout)
+	ctx, cancel := context.WithTimeout(parent, reconfigTimeout)
 	defer cancel()
 	return a.settle(ctx, func(attemptCtx context.Context) error {
 		return a.store.DeleteMember(attemptCtx, a.self.NodeID)
@@ -523,6 +528,16 @@ func (a *Advertiser) refresh(runCtx context.Context) {
 
 // Close stops the refresh loop and deregisters the node. It is idempotent.
 func (a *Advertiser) Close() error {
+	return a.CloseContext(context.Background())
+}
+
+// CloseContext is Close with the deregistration also bounded by ctx. The
+// delete needs a leader of its shard; when the whole cluster is stopping
+// none can be elected, and a caller that cannot wait out the settle budget
+// bounds it here. A delete ctx cuts off leaves the record to its lease,
+// which expires on its own TTL since the refresh loop has stopped.
+// Like Close it runs once: a later Close or CloseContext is a no-op.
+func (a *Advertiser) CloseContext(ctx context.Context) error {
 	var err error
 	a.closeOnce.Do(func() {
 		a.mu.Lock()
@@ -537,7 +552,7 @@ func (a *Advertiser) Close() error {
 		}
 		a.wg.Wait()
 		if started {
-			err = a.Deregister()
+			err = a.deregister(ctx)
 		}
 	})
 	return err

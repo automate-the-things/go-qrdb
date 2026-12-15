@@ -9,8 +9,10 @@
 > option needs. Built and wired: a standalone `storage.backend: objstore` node
 > opens the Pebble engine with its SSTables in the bucket through the
 > go-objstore adapter, the encrypting wrapper, `remotelsm.WithRemote` and the
-> cache (SPEC row #924). Not built: the flat engine deleted (its package code
-> still exists) and the per-database refusal lifted (OS-7).
+> cache (SPEC row #924). Also built: a database's `backend: objstore` opens the
+> same layout under a bucket prefix of its own (OS-7 A, phase 2, row
+> `object-storage-provider`). Not built: the flat engine deleted (its package
+> code still exists) and the Raft hot apply path (OS-7 phase 3).
 
 ## Problem
 
