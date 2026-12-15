@@ -72,3 +72,55 @@ func TestTxn_SQLitePageKeyRefused(t *testing.T) {
 	}
 	s.put(t, "plain", "v")
 }
+
+// A ranged DeleteRange over ordinary keys and SQLite keys removes the
+// ordinary keys and leaves every SQLite key, in one entry: the deleted count
+// and prev_kvs name only the ordinary keys. A range wholly inside the SQLite
+// key space is refused with the key guard's error.
+func TestDeleteRange_RangeSparesSQLiteKeys(t *testing.T) {
+	s := newTxnStack(t)
+	ctx := context.Background()
+	page, err := sqlitevfs.PageKey("app", 1)
+	if err != nil {
+		t.Fatalf("PageKey: %v", err)
+	}
+	meta, err := sqlitevfs.MetaKey("app")
+	if err != nil {
+		t.Fatalf("MetaKey: %v", err)
+	}
+	for _, k := range [][]byte{page, meta} {
+		if err := s.kv.mvccSvc.Put(ctx, string(k), []byte("protected")); err != nil {
+			t.Fatalf("seed %q: %v", k, err)
+		}
+	}
+	s.put(t, "a", "1")
+	s.put(t, "t", "2")
+
+	resp, err := s.kv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("a"), RangeEnd: []byte("z"), PrevKv: true})
+	if err != nil {
+		t.Fatalf("DeleteRange over ordinary and SQLite keys: %v", err)
+	}
+	if resp.Deleted != 2 || len(resp.PrevKvs) != 2 ||
+		string(resp.PrevKvs[0].Key) != "a" || string(resp.PrevKvs[1].Key) != "t" {
+		t.Fatalf("DeleteRange = deleted %d prev %v, want the 2 ordinary keys a and t", resp.Deleted, resp.PrevKvs)
+	}
+	for _, k := range [][]byte{page, meta} {
+		if got := s.get(t, string(k)); len(got.Kvs) != 1 || string(got.Kvs[0].Value) != "protected" {
+			t.Fatalf("SQLite key %q after the ranged delete = %v, want it unchanged", k, got.Kvs)
+		}
+	}
+	for _, k := range []string{"a", "t"} {
+		if got := s.get(t, k); len(got.Kvs) != 0 {
+			t.Fatalf("ordinary key %q survived the ranged delete", k)
+		}
+	}
+
+	_, err = s.kv.DeleteRange(ctx, &pb.DeleteRangeRequest{Key: []byte("sqlite/"), RangeEnd: []byte("sqlite0")})
+	want := (&service.SQLiteKeyError{Key: "sqlite/"}).Error()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("DeleteRange of the SQLite key space = %v, want the key guard's refusal %q", err, want)
+	}
+	if got := s.get(t, string(page)); len(got.Kvs) != 1 {
+		t.Fatalf("SQLite page deleted by a refused range: %v", got.Kvs)
+	}
+}
