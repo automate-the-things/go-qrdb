@@ -70,6 +70,19 @@ type Catalog interface {
 	// ListTenant returns every record of tenantID's databases, from
 	// whichever store holds them.
 	ListTenant(ctx context.Context, tenantID string) ([]DatabaseMeta, error)
+
+	// ClaimNamespace records claim as the holder of its object-storage
+	// namespace, cluster-wide (in the store every member shares, whatever
+	// the tenant), with the store's own compare-and-set. A claim of the
+	// same holder is not an error. A claim of another holder is replaced
+	// only when stale reports it stale and the store still holds it;
+	// otherwise *NamespaceClaimedError.
+	ClaimNamespace(ctx context.Context, claim NamespaceClaim, stale func(holder NamespaceClaim) (bool, error)) error
+
+	// ReleaseNamespace removes claim, only while the store holds that
+	// holder's claim. Releasing an absent claim, or one another holder
+	// took over, is not an error.
+	ReleaseNamespace(ctx context.Context, claim NamespaceClaim) error
 }
 
 // catalogRef boxes a Catalog for an atomic.Pointer.

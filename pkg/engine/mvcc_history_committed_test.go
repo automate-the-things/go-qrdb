@@ -119,7 +119,7 @@ func TestMVCCHistory_ProgressNeverCoversAnUncommittedRevision(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 	eng.Store().MarkCommitted(2)
-	eng.DeliverNotifications(notifs)
+	eng.DeliverNotifications(0, notifs)
 
 	select {
 	case resp, ok := <-w.Events():
