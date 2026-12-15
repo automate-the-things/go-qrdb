@@ -1,0 +1,247 @@
+// fips_touched_test.go is the gate over `make test-fips-touched` (#2489).
+//
+// The merge queue runs the FIPS 140-3 shards (fips_legs_test.go); a PR's own
+// CI does not, so a change can be green on its PR and red at the queue's
+// FIPS step. `make test-fips-touched BASE=<sha> TIP=<sha>` runs the FIPS tier
+// on what a range touches, so a lane runs it before it pushes. Its list is
+// `make print-fips-touched-packages BASE= TIP=`, the lines of
+// print-fips-packages whose package directory the range touches. This gate
+// fails when:
+//
+//   - a range touching only docs lists a package, or test-fips-touched does
+//     not pass it with the "touches no package" line;
+//   - a range touching a package does not list its print-fips-packages line,
+//     or a range touching a split package (FIPS_SPLIT) does not list every one
+//     of its split legs, from a code file or from its testdata;
+//   - BASE or TIP missing does not exit 2 with a usage line;
+//   - the environment test-fips-touched sets is not ci.yml's FIPS_ENV.
+//
+// The ranges are commits of a throwaway repository with this repository's
+// paths, read through the FIPS_TOUCHED_GIT seam; the packages are this
+// repository's, so the gate needs none of its history.
+package buildgates
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	fipsTouchedNone   = "touches no package the FIPS shards run"
+	fipsTouchedEnvVar = "FIPS_TOUCHED_ENV"
+	fipsTouchedTarget = "test-fips-touched:"
+)
+
+// fipsTouchedMake runs make -s with args in the repository root, without the
+// MAKEFLAGS a calling make would pass down, and returns stdout, stderr and the
+// exit status.
+func fipsTouchedMake(t *testing.T, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command("make", append([]string{"-s", "--no-print-directory"}, args...)...)
+	cmd.Dir = repoRoot(t)
+	cmd.Env = scopeEnv()
+	var out, errOut bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return out.String(), errOut.String(), 0
+	case errors.As(err, &exit):
+		return out.String(), errOut.String(), exit.ExitCode()
+	default:
+		t.Fatalf("make %s: %v", strings.Join(args, " "), err)
+		return "", "", -1
+	}
+}
+
+// fipsTouchedRepo builds a throwaway repository with one commit per entry of
+// changes, each writing the named files, and returns its directory and the
+// commits, the first an initial commit of a README.
+func fipsTouchedRepo(t *testing.T, changes ...[]string) (string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=fips-touched", "-c", "user.email=fips-touched@example.invalid",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(rel string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(rel+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write("README.md")
+	git("add", "-A")
+	git("commit", "-q", "-m", "initial")
+	commits := []string{git("rev-parse", "HEAD")}
+	for i, files := range changes {
+		for _, f := range files {
+			write(f)
+		}
+		git("add", "-A")
+		git("commit", "-q", "-m", "change "+string(rune('a'+i)))
+		commits = append(commits, git("rev-parse", "HEAD"))
+	}
+	return dir, commits
+}
+
+// fipsPackageLines returns the lines of print-fips-packages whose import path
+// is pkg.
+func fipsPackageLines(all []string, pkg string) []string {
+	var lines []string
+	for _, l := range all {
+		if f := strings.Fields(l); len(f) >= 2 && f[1] == pkg {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+func fipsLines(out string) []string {
+	var lines []string
+	for l := range strings.Lines(out) {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+func TestFIPSTouched_ListsWhatARangeTouches(t *testing.T) {
+	dir, c := fipsTouchedRepo(t,
+		[]string{"docs/fips-touched.md", "ROADMAP.md"},
+		[]string{"pkg/credentials/fips_touched.go"},
+		[]string{"sdk/go/node/fips_touched_test.go"},
+		[]string{"pkg/server/testdata/fips-touched/fixture.json"},
+	)
+	seam := "FIPS_TOUCHED_GIT=git -C " + dir
+	out, errOut, code := fipsTouchedMake(t, "print-fips-packages")
+	if code != 0 {
+		t.Fatalf("make -s print-fips-packages exited %d\n%s", code, errOut)
+	}
+	all := fipsLines(out)
+
+	split := func(pkg string) []string {
+		lines := fipsPackageLines(all, pkg)
+		if len(lines) < 2 {
+			t.Fatalf("print-fips-packages lists %d lines for %s; want the split package's legs, at least 2", len(lines), pkg)
+		}
+		for _, l := range lines {
+			if len(strings.Fields(l)) != 3 {
+				t.Fatalf("print-fips-packages line %q for split package %s names no unit leg", l, pkg)
+			}
+		}
+		return lines
+	}
+	cases := []struct {
+		name, base, tip string
+		want            []string
+	}{
+		{"docs only", c[0], c[1], nil},
+		{"pkg/credentials", c[1], c[2], fipsPackageLines(all, localModule+"/pkg/credentials")},
+		{"split sdk/go/node", c[2], c[3], split(localModule + "/sdk/go/node")},
+		{"split pkg/server testdata", c[3], c[4], split(localModule + "/pkg/server")},
+		{"empty range", c[4], c[4], nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.want != nil && len(tc.want) == 0 {
+				t.Fatalf("print-fips-packages lists no line for the package this range touches")
+			}
+			out, errOut, code := fipsTouchedMake(t, "print-fips-touched-packages", "BASE="+tc.base, "TIP="+tc.tip, seam)
+			if code != 0 {
+				t.Fatalf("print-fips-touched-packages exited %d\n%s", code, errOut)
+			}
+			if got := fipsLines(out); !slices.Equal(got, tc.want) {
+				t.Errorf("print-fips-touched-packages printed %q; want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("test-fips-touched passes a docs-only range", func(t *testing.T) {
+		t.Parallel()
+		out, errOut, code := fipsTouchedMake(t, "test-fips-touched", "BASE="+c[0], "TIP="+c[1], seam)
+		if code != 0 || !strings.Contains(out, fipsTouchedNone) {
+			t.Errorf("test-fips-touched on a docs-only range exited %d with %q; want 0 and %q\n%s", code, out, fipsTouchedNone, errOut)
+		}
+	})
+}
+
+func TestFIPSTouched_NeedsBaseAndTip(t *testing.T) {
+	for _, target := range []string{"print-fips-touched-packages", "test-fips-touched"} {
+		for _, args := range [][]string{{"TIP=HEAD"}, {"BASE=HEAD"}, {"BASE=", "TIP=HEAD"}} {
+			out, errOut, code := fipsTouchedMake(t, append([]string{target}, args...)...)
+			if code != 2 || !strings.Contains(errOut, "usage: make "+target+" BASE=<sha> TIP=<sha>") || out != "" {
+				t.Errorf("make %s %s exited %d, stdout %q, stderr %q; want exit 2 and the usage line", target, strings.Join(args, " "), code, out, errOut)
+			}
+		}
+	}
+}
+
+// TestFIPSTouched_EnvIsTheFIPSJobs holds the environment test-fips-touched
+// exports equal to ci.yml's FIPS_ENV, so a lane's run and the queue's shards
+// cannot test different modes.
+func TestFIPSTouched_EnvIsTheFIPSJobs(t *testing.T) {
+	root := repoRoot(t)
+	mk, err := os.ReadFile(filepath.Join(root, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := regexp.MustCompile(`(?m)^`+fipsTouchedEnvVar+`\s*:=\s*(.+?)\s*$`).FindAllSubmatch(mk, -1)
+	if len(def) != 1 {
+		t.Fatalf("the Makefile defines %s %d times; want once", fipsTouchedEnvVar, len(def))
+	}
+	jobs := regexp.MustCompile(`(?m)^\s+FIPS_ENV:\s*(.+?)\s*$`).FindAllSubmatch(ci, -1)
+	if len(jobs) == 0 {
+		t.Fatal("ci.yml sets no FIPS_ENV")
+	}
+	for _, j := range jobs {
+		if got, want := string(def[0][1]), string(j[1]); got != want {
+			t.Errorf("Makefile %s is %q; ci.yml's FIPS_ENV is %q: the two must be equal", fipsTouchedEnvVar, got, want)
+		}
+	}
+	if want := "GOFIPS140=latest GODEBUG=fips140=only"; string(def[0][1]) != want {
+		t.Errorf("Makefile %s is %q; want %q", fipsTouchedEnvVar, def[0][1], want)
+	}
+
+	// The recipe exports it before any go test runs.
+	recipe := regexp.MustCompile(`(?ms)^test-fips-touched:\n(.*?)\n\n`).FindSubmatch(mk)
+	if recipe == nil {
+		t.Fatalf("the Makefile has no %s recipe", fipsTouchedTarget)
+	}
+	body := string(recipe[1])
+	export := strings.Index(body, "export $("+fipsTouchedEnvVar+")")
+	gotest := strings.Index(body, "$(GOTEST)")
+	if export < 0 || gotest < 0 || export > gotest {
+		t.Errorf("the %s recipe must export $(%s) before its first $(GOTEST)", fipsTouchedTarget, fipsTouchedEnvVar)
+	}
+	if clusterproof := strings.Index(body, "test-clusterproof"); clusterproof >= 0 && clusterproof < export {
+		t.Errorf("the %s recipe runs test-clusterproof before it exports $(%s)", fipsTouchedTarget, fipsTouchedEnvVar)
+	}
+}
