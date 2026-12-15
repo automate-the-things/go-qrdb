@@ -54,22 +54,34 @@ func noSealCall(srv *Server, method, path, body string) *httptest.ResponseRecord
 // A seal-off node serves no tenant create: every create path binds its first
 // admin or creates nothing (row tenant-first-admin), and binding one needs
 // the onboarding a seal-off node lacks. The answer is 501 for every
-// isolation type, before any isolation check, and no tenant comes to exist.
+// isolation type, before the isolation type, the entitlements or the admin
+// credential are read: an unknown isolation type, one no tenant is entitled
+// to by default (volume, raft) and a create with no admin all answer 501, and
+// no tenant comes to exist.
 func TestNoSealNode_CreateTenant_NotImplementedNothingCreated(t *testing.T) {
-	for _, iso := range []string{"prefix", "barrier"} {
-		t.Run(iso, func(t *testing.T) {
+	withAdmin := func(id, iso string) string {
+		return `{"id":"` + id + `","name":"New","isolation_type":"` + iso +
+			`","admin_username":"` + id + `-admin","admin_csr_pem":"-----BEGIN CERTIFICATE REQUEST-----"}`
+	}
+	cases := []struct{ name, id, body string }{
+		{"prefix", "new-prefix", withAdmin("new-prefix", "prefix")},
+		{"barrier", "new-barrier", withAdmin("new-barrier", "barrier")},
+		{"volume unentitled", "new-volume", withAdmin("new-volume", "volume")},
+		{"raft unentitled", "new-raft", withAdmin("new-raft", "raft")},
+		{"unknown isolation", "new-unknown", withAdmin("new-unknown", "not-an-isolation")},
+		{"no admin", "new-noadmin", `{"id":"new-noadmin","name":"New","isolation_type":"prefix"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			srv := noSealRESTServer(t)
-			id := "new-" + iso
-			body := `{"id":"` + id + `","name":"New","isolation_type":"` + iso +
-				`","admin_username":"` + id + `-admin","admin_csr_pem":"-----BEGIN CERTIFICATE REQUEST-----"}`
 
-			rec := noSealCall(srv, http.MethodPost, "/v1/tenants", body)
+			rec := noSealCall(srv, http.MethodPost, "/v1/tenants", tc.body)
 			assertStatus(t, rec, http.StatusNotImplemented)
 			if !strings.Contains(rec.Body.String(), "tenant onboarding") {
 				t.Fatalf("body = %s, want the tenant onboarding service named", rec.Body.String())
 			}
 
-			assertStatus(t, noSealCall(srv, http.MethodGet, "/v1/tenants/"+id, ""), http.StatusNotFound)
+			assertStatus(t, noSealCall(srv, http.MethodGet, "/v1/tenants/"+tc.id, ""), http.StatusNotFound)
 		})
 	}
 }
