@@ -256,16 +256,49 @@ func (b *schemaBuilder) messageSchema(msg protoreflect.MessageDescriptor) map[st
 // objectSchema is the object schema of one message's fields.
 func (b *schemaBuilder) objectSchema(msg protoreflect.MessageDescriptor) map[string]any {
 	props := map[string]any{}
+	var required []string
 	fields := msg.Fields()
 	for i := range fields.Len() {
 		fd := fields.Get(i)
 		props[fd.JSONName()] = b.fieldSchema(fd)
+		if fd.Cardinality() == protoreflect.Required {
+			required = append(required, fd.JSONName())
+		}
 	}
-	return map[string]any{
+	schema := map[string]any{
 		"type":                 "object",
 		"properties":           props,
 		"additionalProperties": false,
 	}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	if pairs := oneofPairs(msg); len(pairs) > 0 {
+		schema["not"] = map[string]any{"anyOf": pairs}
+	}
+	return schema
+}
+
+// oneofPairs is one {"required": [a, b]} schema per pair of members of the
+// same real oneof: an object that matches any of them sets two members of
+// one oneof, which protojson refuses. A proto3 optional field's synthetic
+// oneof has one member and constrains nothing.
+func oneofPairs(msg protoreflect.MessageDescriptor) []any {
+	var pairs []any
+	oneofs := msg.Oneofs()
+	for i := range oneofs.Len() {
+		od := oneofs.Get(i)
+		if od.IsSynthetic() {
+			continue
+		}
+		members := od.Fields()
+		for j := range members.Len() {
+			for k := j + 1; k < members.Len(); k++ {
+				pairs = append(pairs, map[string]any{"required": []string{members.Get(j).JSONName(), members.Get(k).JSONName()}})
+			}
+		}
+	}
+	return pairs
 }
 
 // fieldSchema is the schema of one field: a map is an object of its value
