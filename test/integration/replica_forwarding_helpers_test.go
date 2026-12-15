@@ -451,21 +451,11 @@ func (c *fwdCluster) placementOf(t *testing.T, shardID uint64, want int) shardPl
 	if !pollUntil(120*time.Second, 500*time.Millisecond, func() bool {
 		p = shardPlacement{replicas: map[int]uint64{}, leader: -1}
 		for _, i := range c.live() {
-			body, st := iraftAPIGet(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/admin/topology", c.nodes[i].admin))
-			if st != http.StatusOK {
+			shards, ok := c.topologyOf(t, i)
+			if !ok {
 				continue
 			}
-			var topo struct {
-				Shards []struct {
-					ShardID   uint64 `json:"shard_id"`
-					ReplicaID uint64 `json:"replica_id"`
-					IsLeader  bool   `json:"is_leader"`
-				} `json:"shards"`
-			}
-			if err := json.Unmarshal(body, &topo); err != nil {
-				t.Fatalf("decode topology of node %d: %v", i+1, err)
-			}
-			for _, s := range topo.Shards {
+			for _, s := range shards {
 				if s.ShardID != shardID {
 					continue
 				}
@@ -480,6 +470,83 @@ func (c *fwdCluster) placementOf(t *testing.T, shardID uint64, want int) shardPl
 		t.Fatalf("shard %d: placement %+v; want %d replicas with a leader", shardID, p, want)
 	}
 	return p
+}
+
+// fwdShard is one shard replica in a node's /admin/topology.
+type fwdShard struct {
+	ShardID   uint64 `json:"shard_id"`
+	ReplicaID uint64 `json:"replica_id"`
+	IsLeader  bool   `json:"is_leader"`
+}
+
+// topologyOf returns the shard replicas node i runs, from its topology; ok is
+// false when the node did not answer.
+func (c *fwdCluster) topologyOf(t *testing.T, i int) ([]fwdShard, bool) {
+	t.Helper()
+	body, st := iraftAPIGet(t, c.sys, fmt.Sprintf("https://127.0.0.1:%d/admin/topology", c.nodes[i].admin))
+	if st != http.StatusOK {
+		return nil, false
+	}
+	var topo struct {
+		Shards []fwdShard `json:"shards"`
+	}
+	if err := json.Unmarshal(body, &topo); err != nil {
+		t.Fatalf("decode topology of node %d: %v", i+1, err)
+	}
+	return topo.Shards, true
+}
+
+// ledBy returns every shard node i leads: the system and tenant groups a
+// request is authorized against as well as the databases'.
+func (c *fwdCluster) ledBy(t *testing.T, i int) []uint64 {
+	t.Helper()
+	var shards []fwdShard
+	if !pollUntil(30*time.Second, 500*time.Millisecond, func() bool {
+		var ok bool
+		shards, ok = c.topologyOf(t, i)
+		return ok
+	}) {
+		t.Fatalf("node %d did not answer its topology", i+1)
+	}
+	var led []uint64
+	for _, s := range shards {
+		if s.IsLeader {
+			led = append(led, s.ShardID)
+		}
+	}
+	return led
+}
+
+// waitForLeaders waits until every shard in shards has a leader on a live
+// node. A request through any node reads the tenant and its caller's account
+// from such groups before it reaches a database, so one that a stopped node
+// led answers unavailable until its survivors elect another leader.
+func (c *fwdCluster) waitForLeaders(t *testing.T, shards []uint64) {
+	t.Helper()
+	var leaderless []uint64
+	if !pollUntil(120*time.Second, 500*time.Millisecond, func() bool {
+		led := map[uint64]bool{}
+		for _, i := range c.live() {
+			got, ok := c.topologyOf(t, i)
+			if !ok {
+				continue
+			}
+			for _, s := range got {
+				if s.IsLeader {
+					led[s.ShardID] = true
+				}
+			}
+		}
+		leaderless = leaderless[:0]
+		for _, id := range shards {
+			if !led[id] {
+				leaderless = append(leaderless, id)
+			}
+		}
+		return len(leaderless) == 0
+	}) {
+		t.Fatalf("shards %v have no leader on a live node", leaderless)
+	}
 }
 
 // nonReplicas returns the live nodes holding no replica in p.
