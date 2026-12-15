@@ -32,9 +32,9 @@ no MVCC revision history (`etcd.RevisionHistoryRequiredError`; set
 |---|---|---|---|
 | `KV` | `Range` | one `MVCCKVService.Range` read (`RangeWithConsistency` at eventual consistency, the local replica, when `serializable`); `count`, `more`, sort, limit and the revision bounds are answered from that read, as etcd does | `kv:range` |
 | `KV` | `RangeStream` | — | `kv:range`; answers `UNIMPLEMENTED`, so a client pages with `Range` |
-| `KV` | `Put` | `MVCCKVService.PutWithLease` | `kv:put` |
-| `KV` | `DeleteRange` | `MVCCKVService.Delete` | `kv:delete` |
-| `KV` | `Txn` | compares through `MVCCKVService.GetRevision`, then the chosen branch's ops as above, as separate operations, with an absent key failing every compare, until the SPEC row etcd-txn makes the `Txn` one atomic entry; `Unimplemented` when the database has no `TransactionService` | `transaction:execute` |
+| `KV` | `Put` | a one-put `TransactionService.Execute`, whose entry answers `prev_kv` and applies `ignore_value` and `ignore_lease`; without a `TransactionService`, `MVCCKVService.GetRevision` then `PutWithLease` as two operations, refusing both ignore flags | `kv:put` |
+| `KV` | `DeleteRange` | a one-delete `TransactionService.Execute`: every key of the range in one entry at one revision, with `deleted` and `prev_kvs` from that entry; a range never removes a SQLite key (it deletes the parts of the range outside the SQLite key space, and refuses a range wholly inside it); without a `TransactionService`, a single key only, through `MVCCKVService.GetRevision` then `Delete`, and a range answers `Unimplemented` | `kv:delete` |
+| `KV` | `Txn` | one `TransactionService.Execute`: the state machine evaluates every compare and applies the chosen branch at one revision. A compare on an absent key reads its version, create and mod revision as 0, and a value compare on it fails, as etcd's does. A compare with a range end or on a lease, a range op at a past revision and a nested txn answer `Unimplemented`; so does the whole `Txn` when the database has no `TransactionService` | `transaction:execute` |
 | `KV` | `Compact` | `MVCCKVService.Compact` (this database only) | `mvcc:compact` |
 | `Watch` | `Watch` | `WatchService.Watch` / `WatchPrefix` | `watch:watch_prefix` |
 | `Lease` | `LeaseGrant` | `LeaseService.Grant` | `lease:grant` |
