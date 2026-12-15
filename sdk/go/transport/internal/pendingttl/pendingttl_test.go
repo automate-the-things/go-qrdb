@@ -99,13 +99,22 @@ func TestRequire_UnlistedFeatureRefusedBeforeSend(t *testing.T) {
 	}
 }
 
-// A caller refused the capability read on its permissions still creates:
-// users:create alone is enough for a TTL create, and the transport's
-// post-response check stays its guard.
-func TestRequire_DeniedReadSends(t *testing.T) {
-	r := &reads{err: &transport.RequestError{Method: "Capabilities", StatusCode: denied, Err: errors.New("admin:capabilities")}}
-	if err := Require(context.Background(), ttlRequest("1h"), r.caps, denied); err != nil {
-		t.Fatalf("Require after a permission-denied read = %v; want nil", err)
+// A caller refused the capability read on its permissions has no positive
+// confirmation that the server keeps the TTL, so the create is refused before
+// it is sent: a current server grants the report to users:create, and one
+// that refuses it may drop the TTL.
+func TestRequire_DeniedReadRefused(t *testing.T) {
+	cause := &transport.RequestError{Method: "Capabilities", StatusCode: denied, Err: errors.New("admin:capabilities")}
+	r := &reads{err: cause}
+	err := Require(context.Background(), ttlRequest("1h"), r.caps, denied)
+	var unsupported *transport.CapabilityUnsupportedError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("Require after a permission-denied read = %v; want *transport.CapabilityUnsupportedError", err)
+	}
+	for _, want := range []string{Feature, `"1h"`, "not sent", "admin:capabilities"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal %q does not name %s", err, want)
+		}
 	}
 }
 

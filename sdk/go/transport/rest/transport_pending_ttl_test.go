@@ -125,11 +125,12 @@ func TestRESTCreateUser_DroppedPendingTTLUndone(t *testing.T) {
 	}
 }
 
-// TestRESTCreateUser_CapabilityReadDeniedSends covers a caller holding
-// users:create but not admin:capabilities: the 403 on the report does not
-// refuse the create; it is sent and the post-response check still undoes an
-// account left without an expiry.
-func TestRESTCreateUser_CapabilityReadDeniedSends(t *testing.T) {
+// TestRESTCreateUser_CapabilityReadDeniedRefuses covers a caller refused the
+// report on its permissions (a server that predates the users:create grant
+// of admin:capabilities): the TTL is not confirmed, so the 403 refuses the
+// create with *CapabilityUnsupportedError before it is sent; no account is
+// left that a caller without users:delete could not undo.
+func TestRESTCreateUser_CapabilityReadDeniedRefuses(t *testing.T) {
 	rt, rs, _ := newExtTransport(t)
 	counts := droppingUsers(rs)
 	rs.handle(exactPath(http.MethodGet, "/capabilities"), func(w http.ResponseWriter, _ *http.Request) {
@@ -138,15 +139,15 @@ func TestRESTCreateUser_CapabilityReadDeniedSends(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"permission denied: admin:capabilities"}`))
 	})
 
-	_, err := rt.CreateUser(context.Background(), &transport.CreateUserRequest{
+	u, err := rt.CreateUser(context.Background(), &transport.CreateUserRequest{
 		WithoutEmailLoginKey: true, Username: "ttl", Pending: true, PendingTTL: "24h",
 	})
 	var unsupported *transport.CapabilityUnsupportedError
-	if !errors.As(err, &unsupported) {
-		t.Fatalf("CreateUser(pending_ttl=24h) with the report denied = %v; want the post-response CapabilityUnsupportedError", err)
+	if !errors.As(err, &unsupported) || u != nil {
+		t.Fatalf("CreateUser(pending_ttl=24h) with the report denied = %+v, %v; want CapabilityUnsupportedError", u, err)
 	}
-	if creates, live := counts(); creates != 1 || live != 0 {
-		t.Fatalf("creates=%d live=%d; want the create sent and undone", creates, live)
+	if creates, _ := counts(); creates != 0 {
+		t.Fatalf("%d create(s) sent; want 0: an unconfirmed TTL must not be sent", creates)
 	}
 }
 

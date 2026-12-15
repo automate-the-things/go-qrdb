@@ -50,10 +50,12 @@ const Feature = "pending-user-ttl"
 //     and nothing is sent;
 //   - the read is refused for the caller's permissions (a *transport.RequestError
 //     whose StatusCode is deniedStatus, the transport's permission-denied
-//     code): the caller may create users without holding admin:capabilities
-//     (TestUsers_CLI_PendingTTL_UsersCreateOnly_PerProtocol), so the create is
-//     sent and the transport's post-response check (transport.EnforcePendingTTL)
-//     stays its guard;
+//     code): *transport.CapabilityUnsupportedError and nothing is sent. The
+//     create needs positive confirmation: a current server grants the report
+//     to every holder of users:create (permission.AlsoGrantedBy), so a denial
+//     comes from a server that predates that grant, and may predate the TTL
+//     too; sending would leave an account that never expires, which a caller
+//     without users:delete could not undo;
 //   - any other failure of the read: the create is not sent and the error is
 //     returned wrapped with what failed.
 func Require(ctx context.Context, req *transport.CreateUserRequest, caps func(context.Context) (*transport.CapabilitiesResponse, error), deniedStatus int) error {
@@ -68,7 +70,12 @@ func Require(ctx context.Context, req *transport.CreateUserRequest, caps func(co
 	if err != nil {
 		var reqErr *transport.RequestError
 		if errors.As(err, &reqErr) && reqErr.StatusCode == deniedStatus {
-			return nil
+			return &transport.CapabilityUnsupportedError{
+				Message: "pending_ttl " + strconv.Quote(req.PendingTTL) + " not sent: the server refused the capability " +
+					"report that confirms cluster feature " + Feature + " (a server that predates it grants the report " +
+					"only to admin:capabilities, and may drop the TTL, leaving a pending user that never expires): " +
+					"upgrade the server, or grant the caller admin:capabilities: " + err.Error(),
+			}
 		}
 		return fmt.Errorf("CreateUser with pending_ttl %s: reading the server's capability report: %w",
 			strconv.Quote(req.PendingTTL), err)
