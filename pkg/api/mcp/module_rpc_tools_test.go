@@ -36,6 +36,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
@@ -52,7 +53,8 @@ import (
 // mcpderive.v1.WidgetService (Get carries kv:get, Watch streams),
 // PublicService (Ping, no option, declared public by the module) and
 // BareService (Get, no option, not public) and EmptyService (Ping takes
-// google.protobuf.Empty, kv:get).
+// google.protobuf.Empty, kv:get) and ScalarService (At takes a
+// google.protobuf.Timestamp, Count a google.protobuf.ListValue, kv:get).
 const (
 	widgetGet   = "/mcpderive.v1.WidgetService/Get"
 	widgetWatch = "/mcpderive.v1.WidgetService/Watch"
@@ -89,7 +91,7 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 		Syntax:     proto.String("proto3"),
 		Dependency: []string{
 			qrdbv1.File_qrdb_v1_permission_proto.Path(), timestamppb.File_google_protobuf_timestamp_proto.Path(),
-			emptypb.File_google_protobuf_empty_proto.Path(),
+			emptypb.File_google_protobuf_empty_proto.Path(), structpb.File_google_protobuf_struct_proto.Path(),
 		},
 		EnumType: []*descriptorpb.EnumDescriptorProto{{
 			Name: proto.String("Color"),
@@ -140,6 +142,13 @@ func registerMCPDeriveFile() protoreflect.FileDescriptor {
 			{Name: proto.String("EmptyService"), Method: []*descriptorpb.MethodDescriptorProto{{
 				Name: proto.String("Ping"), InputType: proto.String(".google.protobuf.Empty"),
 				OutputType: proto.String(".google.protobuf.Empty"), Options: permitted,
+			}}},
+			{Name: proto.String("ScalarService"), Method: []*descriptorpb.MethodDescriptorProto{{
+				Name: proto.String("At"), InputType: proto.String(".google.protobuf.Timestamp"),
+				OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
+			}, {
+				Name: proto.String("Count"), InputType: proto.String(".google.protobuf.ListValue"),
+				OutputType: proto.String(".mcpderive.v1.GetResponse"), Options: permitted,
 			}}},
 		},
 	}
@@ -560,6 +569,78 @@ func TestModuleRPCTool_CallWithoutArgumentsMember(t *testing.T) {
 	res = callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_EmptyService_Ping","arguments":[1]}}`)
 	if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
 		t.Fatalf("array arguments = %+v; want invalid_argument", res)
+	}
+}
+
+func widgetResponse(value string) proto.Message {
+	out := dynamicpb.NewMessage(mcpDeriveFile.Messages().ByName("GetResponse"))
+	out.Set(out.Descriptor().Fields().ByName("value"), protoreflect.ValueOfString(value))
+	return out
+}
+
+// scalarModule serves ScalarService: At answers its timestamp in RFC 3339,
+// Count the length of its list.
+func scalarModule() *grpcOnlyModule {
+	return &grpcOnlyModule{descs: []*grpc.ServiceDesc{{
+		ServiceName: "mcpderive.v1.ScalarService", HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{{
+			MethodName: "At",
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				in := &timestamppb.Timestamp{}
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+				return widgetResponse(in.AsTime().UTC().Format("2006-01-02T15:04:05Z")), nil
+			},
+		}, {
+			MethodName: "Count",
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				in := &structpb.ListValue{}
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+				return widgetResponse(strconv.Itoa(len(in.GetValues()))), nil
+			},
+		}},
+	}}}
+}
+
+// TestModuleRPCTool_NonObjectRequestIsWrapped proves a request message
+// with no object form (a Timestamp, a ListValue) is listed with an object
+// schema holding it as "value", and a call with {"value": <request>}
+// reaches the method, as MCP requires object arguments.
+func TestModuleRPCTool_NonObjectRequestIsWrapped(t *testing.T) {
+	s := NewServer(newMockKVService(), newMockAdminService(), ":0",
+		WithServiceModules([]apimodule.ServiceModule{scalarModule()}))
+	tools := listedTools(t, s)
+	for tool, inner := range map[string]string{
+		"mcpderive_v1_ScalarService_At":    `{"format":"date-time","type":"string"}`,
+		"mcpderive_v1_ScalarService_Count": `{"type":"array"}`,
+	} {
+		var schema map[string]any
+		if err := json.Unmarshal(tools[tool].RawInputSchema, &schema); err != nil {
+			t.Fatalf("%s schema %s: %v", tool, tools[tool].RawInputSchema, err)
+		}
+		got, _ := json.Marshal(schema)
+		want := `{"additionalProperties":false,"properties":{"value":` + inner + `},"required":["value"],"type":"object"}`
+		if string(got) != want {
+			t.Errorf("%s schema\n got %s\nwant %s", tool, got, want)
+		}
+	}
+	for name, tc := range map[string]struct {
+		msg, want string
+	}{
+		"timestamp": {`{"name":"mcpderive_v1_ScalarService_At","arguments":{"value":"2026-12-15T08:00:00Z"}}`, `{"value":"2026-12-15T08:00:00Z"}`},
+		"list":      {`{"name":"mcpderive_v1_ScalarService_Count","arguments":{"value":[1,"a",true]}}`, `{"value":"3"}`},
+	} {
+		res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+tc.msg+`}`)
+		if res.IsError || toolText(t, res) != tc.want {
+			t.Errorf("%s: call = %+v; want %s", name, res, tc.want)
+		}
+	}
+	res := callRaw(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mcpderive_v1_ScalarService_At","arguments":{}}}`)
+	if payload, ok := wire.DecodeErrorPayload(res.StructuredContent); !res.IsError || !ok || payload.Code != wire.CodeInvalidArgument {
+		t.Fatalf("unwrapped timestamp call = %+v; want invalid_argument", res)
 	}
 }
 
