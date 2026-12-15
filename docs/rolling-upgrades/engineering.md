@@ -394,5 +394,13 @@ What remains open:
 - **Released-pair runs**: they start once a release carrying this row is
   tagged.
 - **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
-  per-feature capability entry, shown once the feature is activated, on
-  every transport and in the Go SDK.
+  per-feature capability entry is built: `activeFeatures` in the capability
+  report on every transport (REST, gRPC and Unix `active_features`, QUIC,
+  MCP) and `transport.Capabilities.ActiveFeatures` in the Go SDK, filled by
+  `service.AdminService.Capabilities` from its host
+  (`featuregate.ActiveNames`: a feature the host enables; every feature of
+  the build on a host that gates nothing), tested by
+  `TestAdminService_Capabilities_ActiveFeaturesFollowTheHost` and
+  `TestActiveNames`. Open: the SDK refusal before a TTL-bearing
+  `CreateUser` to a server that does not list `pending-user-ttl` (T8
+  send-side leg) and its CLI test on every transport.
