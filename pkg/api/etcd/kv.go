@@ -483,7 +483,7 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 		case *pb.RequestOp_RequestDeleteRange:
 			del := &pb.DeleteRangeResponse{
 				Header:  header,
-				Deleted: resp.Responses[step.write].Count,
+				Deleted: deletedCount(resp, step.write),
 			}
 			if o.RequestDeleteRange.PrevKv {
 				del.PrevKvs = kvsToEtcd(read.Kvs)
@@ -538,17 +538,23 @@ func etcdRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
 		// etcd's all-keys range starts at "\x00", which is the reserved
 		// 0x00 namespace here; a transaction naming it is refused. Every
 		// client key sorts at or above "\x01".
-		return []byte{1}, allKeysEnd()
+		return []byte{1}, allKeysEnd
 	}
 	if len(rangeEnd) == 1 && rangeEnd[0] == 0 {
-		return key, allKeysEnd()
+		return key, allKeysEnd
 	}
 	return key, rangeEnd
 }
 
-// allKeysEnd is the range end Range reads "every key" up to.
-func allKeysEnd() []byte {
-	return []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+// deletedCount is the number of keys the delete at index i of a transaction
+// response removed. An etcd-txn entry (protocol.CmdFlagTxnExtended) answers it
+// in Deleted and says so with DeletedCounted; an entry in the plain format
+// answers it in Count.
+func deletedCount(resp *service.TransactionResponse, i int) int64 {
+	if resp.DeletedCounted {
+		return resp.Responses[i].Deleted
+	}
+	return resp.Responses[i].Count
 }
 
 // Compact handles etcd Compact requests. The listener's MVCC service is its
