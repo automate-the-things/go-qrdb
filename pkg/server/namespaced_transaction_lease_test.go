@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/lease"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/writemode"
 )
@@ -140,5 +141,42 @@ func TestNamespacedTransaction_LeaseWithoutOwnership(t *testing.T) {
 	}
 	if inner.calls != 1 {
 		t.Fatalf("store reached %d times after the failed check, want 1", inner.calls)
+	}
+}
+
+
+// raftMissLeases is a Raft shard's lease service for a lease its lessor does
+// not hold: TimeToLive answers the lessor's *lease.NotFoundError inside a
+// *service.ReadError, as service.LeaseService does.
+type raftMissLeases struct{ service.LeaseServicer }
+
+func (raftMissLeases) TimeToLive(_ context.Context, id int64) (*lease.Lease, error) {
+	return nil, &service.ReadError{Err: &lease.NotFoundError{ID: id}}
+}
+
+// A transaction naming a lease a Raft shard no longer holds is refused with
+// *service.LeaseNotFoundError, as a standalone shard refuses it, so the
+// transports answer not-found rather than an internal read failure.
+func TestNamespacedTransaction_RaftLeaseMissIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	inner := &leaseCountTxn{}
+	txn := newNamespacedTransactionService(inner, "acme/b/")
+	txn.leases = newNamespacedLeaseService(raftMissLeases{}, nil, "acme/b/")
+	put := service.Op{Type: service.OpPut, Key: []byte("k"), Value: []byte("v"), LeaseID: 2}
+
+	_, err := txn.Execute(ctx, nil, []service.Op{put}, nil)
+	var notFound *service.LeaseNotFoundError
+	if !errors.As(err, &notFound) || notFound.LeaseID != 2 {
+		t.Fatalf("Execute = %v, want *service.LeaseNotFoundError for lease 2", err)
+	}
+	var read *service.ReadError
+	if errors.As(err, &read) {
+		t.Fatalf("Execute = %v, want no *service.ReadError around the lease miss", err)
+	}
+	if !errors.Is(err, service.ErrNotStored) {
+		t.Fatalf("Execute = %v, want it proven not stored", err)
+	}
+	if inner.calls != 0 {
+		t.Fatalf("refused transaction reached the store %d times, want 0", inner.calls)
 	}
 }
