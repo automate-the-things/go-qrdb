@@ -720,6 +720,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go.CAKeyStaticProvider.Certificate	method (*T)
 github.com/jeremyhahn/go-qrdb/sdk/go.CAKeyStaticProvider.Signer	method (*T)(context.Context) (crypto.Signer, error)
 github.com/jeremyhahn/go-qrdb/sdk/go.CanonicalAuthMethod	var func(name string) string
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities	type = github.com/jeremyhahn/go-qrdb/pkg/capabilities.Capabilities
+github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.ActiveFeatures	field []string `json:"activeFeatures"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.Backup	field bool `json:"backup"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.Batch	field bool `json:"batch"`
 github.com/jeremyhahn/go-qrdb/sdk/go.Capabilities.Cluster	field bool `json:"cluster"`
@@ -8527,6 +8528,7 @@ github.com/jeremyhahn/go-qrdb/sdk/go/transport.CAParseError	type struct
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CAParseError.Error	method (*T)() string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CAParseError.Path	field string
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse	type struct
+github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.ActiveFeatures	field []string `json:"activeFeatures"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.Backup	field bool `json:"backup"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.Batch	field bool `json:"batch"`
 github.com/jeremyhahn/go-qrdb/sdk/go/transport.CapabilitiesResponse.Cluster	field bool `json:"cluster"`

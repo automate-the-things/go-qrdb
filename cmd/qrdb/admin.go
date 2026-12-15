@@ -496,6 +496,9 @@ func newAdminCapabilitiesCmd() *cobra.Command {
 				for _, gap := range resp.UnencryptedAtRest {
 					rows = append(rows, []string{"unencryptedAtRest", gap})
 				}
+				for _, f := range resp.ActiveFeatures {
+					rows = append(rows, []string{"activeFeature", f})
+				}
 				printTable(headers, rows)
 				return nil
 			}
