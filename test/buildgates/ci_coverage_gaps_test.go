@@ -40,7 +40,6 @@ func TestInternalPackagesRunInCI(t *testing.T) {
 	}
 }
 
-
 // TestMakefileTestRunsScopedSDKPackages holds #2315's second gap: a scoped CI unit leg runs `make
 // test GO_TEST_PKGS=<part>` alone, so the sdk/go packages of the part run there, in the SDK module,
 // beside the root ones; unset, `make test` leaves them to test-sdk.
