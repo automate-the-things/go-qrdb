@@ -809,6 +809,12 @@ committed meanwhile is kept rather than refused.
   with the principal and the target tenant, and an admitted read whose record
   cannot be written is refused. There is no cross-tenant create, update or
   delete of a role or user.
+- **An auth-off caller is the system tenant.** With authentication disabled,
+  a request runs as the `system` tenant, so its role and user create and list
+  calls name no tenant (or name `system`): the record lands in, and is listed
+  from, the system tenant. A body or query naming any other tenant,
+  `default` included, is refused with `CrossTenantDeniedError` (403), as it
+  is for every caller (#2113).
 - **The home store, for every isolated tenant, in both modes.** Every
   `barrier`, `volume` and `raft` tenant has a home store, whatever its
   isolation policy: the policy decides what an operator may do, never where a
