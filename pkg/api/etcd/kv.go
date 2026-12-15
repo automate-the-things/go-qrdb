@@ -238,14 +238,10 @@ func (s *kvServer) Txn(ctx context.Context, req *pb.TxnRequest) (*pb.TxnResponse
 		executed = success
 	}
 	header := responseHeader(s.clusterID, s.memberID, resp.Revision, 0)
-	responses, err := executed.responses(resp, header)
-	if err != nil {
-		return nil, err
-	}
 	return &pb.TxnResponse{
 		Header:    header,
 		Succeeded: resp.Succeeded,
-		Responses: responses,
+		Responses: executed.responses(resp, header),
 	}, nil
 }
 
@@ -369,10 +365,7 @@ func (p *txnPlan) add(op service.Op) int {
 
 // responses builds the etcd answers of the executed branch from the service
 // response: every op answers at the transaction's one revision.
-func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.ResponseHeader) ([]*pb.ResponseOp, error) {
-	if len(resp.Responses) != len(p.ops) {
-		return nil, status.Errorf(codes.Internal, "txn: %d answers for %d ops", len(resp.Responses), len(p.ops))
-	}
+func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.ResponseHeader) []*pb.ResponseOp {
 	out := make([]*pb.ResponseOp, 0, len(p.steps))
 	for _, step := range p.steps {
 		var read service.OpResponse
@@ -401,7 +394,7 @@ func (p *txnPlan) responses(resp *service.TransactionResponse, header *pb.Respon
 			out = append(out, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseDeleteRange{ResponseDeleteRange: del}})
 		}
 	}
-	return out, nil
+	return out
 }
 
 // txnRangeResponse answers an etcd range op from the read the transaction
@@ -445,7 +438,10 @@ func etcdRangeBounds(key, rangeEnd []byte) ([]byte, []byte) {
 		return key, nil
 	}
 	if isAllKeys(key, rangeEnd) {
-		return []byte{0}, allKeysEnd()
+		// etcd's all-keys range starts at "\x00", which is the reserved
+		// 0x00 namespace here; a transaction naming it is refused. Every
+		// client key sorts at or above "\x01".
+		return []byte{1}, allKeysEnd()
 	}
 	if len(rangeEnd) == 1 && rangeEnd[0] == 0 {
 		return key, allKeysEnd()
