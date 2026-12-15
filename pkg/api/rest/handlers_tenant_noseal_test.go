@@ -16,12 +16,16 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/authtest"
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant/tenanttest"
@@ -32,7 +36,16 @@ import (
 // and NO tenant onboarding, because such a node has no cluster CA to sign a
 // first admin's certificate. It holds one tenant, "acme", created directly
 // through pkg/tenant with a first admin bound.
-func noSealRESTServer(t *testing.T) *Server {
+func noSealRESTServer(t *testing.T, opts ...ServerOption) *Server {
+	t.Helper()
+	srv, _ := noSealRESTServerAndTenants(t, opts...)
+	return srv
+}
+
+// noSealRESTServerAndTenants is noSealRESTServer that also returns the tenant
+// service it serves, so a test can read the tenants without going through
+// the server's authorization.
+func noSealRESTServerAndTenants(t *testing.T, opts ...ServerOption) (*Server, tenant.TenantServicer) {
 	t.Helper()
 	svc, err := tenant.NewKVTenantService(kvstore.NewMemoryKVStore(), slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -41,7 +54,7 @@ func noSealRESTServer(t *testing.T) *Server {
 	if _, err := svc.CreateTenant(context.Background(), "acme", "Acme", tenant.IsolationPrefix, tenanttest.FirstAdmin()); err != nil {
 		t.Fatal(err)
 	}
-	return NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", WithTenantService(svc))
+	return NewServer(newDefaultKVSvc(), newDefaultAdminSvc(), "127.0.0.1:0", append([]ServerOption{WithTenantService(svc)}, opts...)...), svc
 }
 
 func noSealCall(srv *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -82,6 +95,47 @@ func TestNoSealNode_CreateTenant_NotImplementedNothingCreated(t *testing.T) {
 			}
 
 			assertStatus(t, noSealCall(srv, http.MethodGet, "/v1/tenants/"+tc.id, ""), http.StatusNotFound)
+		})
+	}
+}
+
+// The 501 of a seal-off node comes after the route's tenants:create
+// authorization: a caller with no identity is answered 401 and a caller the
+// authorizer refuses 403, so neither learns how the node is configured, and
+// only an authorized caller is told the node serves no create. None of the
+// three creates a tenant.
+func TestNoSealNode_CreateTenant_AuthorizationBeforeNotImplemented(t *testing.T) {
+	body := `{"id":"new-authz","name":"New","isolation_type":"prefix","admin_username":"new-authz-admin","admin_csr_pem":"-----BEGIN CERTIFICATE REQUEST-----"}`
+	caller := &auth.Identity{Subject: "operator", TenantID: "acme"}
+	cases := []struct {
+		name       string
+		authorizer auth.Authorizer
+		caller     *auth.Identity
+		status     int
+	}{
+		{"no identity", grantingAuthorizer{}, nil, http.StatusUnauthorized},
+		{"refused", denyingAuthorizer{}, caller, http.StatusForbidden},
+		{"authorized", grantingAuthorizer{}, caller, http.StatusNotImplemented},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authn := authtest.NewFixedAuthenticator(tc.caller)
+			srv, tenants := noSealRESTServerAndTenants(t, WithAuthMiddleware(authmw.New(tc.authorizer,
+				authmw.WithRoleResolver(authtest.BuiltInRoles(t)),
+				authmw.WithAuthenticator(authn))))
+
+			rec := httptest.NewRecorder()
+			srv.server.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/tenants", strings.NewReader(body)))
+			assertStatus(t, rec, tc.status)
+			named := strings.Contains(rec.Body.String(), "tenant onboarding")
+			if want := tc.status == http.StatusNotImplemented; named != want {
+				t.Fatalf("body = %s; tenant onboarding named = %v, want %v", rec.Body.String(), named, want)
+			}
+
+			// The create wrote nothing: the tenant service does not hold it.
+			if got, err := tenants.GetTenant(context.Background(), "new-authz"); !errors.Is(err, tenant.ErrTenantNotFound) {
+				t.Fatalf("GetTenant(new-authz) = %+v, %v after a create answered %d, want tenant.ErrTenantNotFound", got, err, tc.status)
+			}
 		})
 	}
 }
