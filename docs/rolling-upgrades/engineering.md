@@ -167,7 +167,12 @@ code that exists only for an earlier alpha release. Q1 and Q2 are settled by con
    features refuses the data directory with `UnsupportedFeatureError`: a
    standalone downgrade across a release that adds a gated feature is
    refused. Tested by `TestCheckFeatureLedger_*` (`cmd/qrdbd`). The Go
-   SDK's embedded standalone node does not yet check or write the ledger.
+   SDK's embedded standalone node (`node.NewStandaloneNode`, engine-direct,
+   no feature gate) does the same: it checks the ledger before it opens or
+   claims anything, refusing a feature it lacks or a ledger it cannot read,
+   and once its run mode is claimed commits every feature of its build
+   before its store opens. Tested by `TestNewStandaloneNode_*Ledger*` and
+   `TestNewStandaloneNode_OlderBinaryRefusesTheDataDir` (`sdk/go/node`).
 
    Activation is decided once per feature, by a cluster decision record at
    `__sys:cluster/features/decision/<feature>` with the state `activated`
@@ -378,6 +383,8 @@ PR #2076 delivers, on the row branch:
    before its shards start (`checkFeatureLedger`,
    `cmd/qrdbd/feature_gate.go`), so an older binary refuses the data
    directory naming the feature (`TestRollingUpgrade_StandaloneBack`).
+   The Go SDK's embedded standalone node (`node.NewStandaloneNode`) checks
+   and writes the same ledger.
 5. The synthetic N+1 build and tests T1-T7 and T9.
 
 What remains open:
@@ -389,5 +396,3 @@ What remains open:
 - **Clause (5) send-side refusal (Q5, decided (b) by ruling 1888)**: the
   per-feature capability entry, shown once the feature is activated, on
   every transport and in the Go SDK.
-- **Embedded standalone node (Q6)**: the Go SDK's standalone node neither
-  checks nor writes the activation ledger; `qrdbd` does both.
