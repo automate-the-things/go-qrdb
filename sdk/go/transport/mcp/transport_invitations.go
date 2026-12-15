@@ -123,3 +123,49 @@ func (t *Transport) RedeemInvitation(ctx context.Context, req *transport.RedeemI
 	}
 	return &out, nil
 }
+
+// toolRegister is the PUBLIC Register tool on the main /mcp endpoint.
+const toolRegister = "qrdb_register"
+
+// Register asks for a new account in an open tenant via the PUBLIC
+// qrdb_register tool. The main endpoint admits a caller with no credential
+// to initialize and to its public tools, so Register dials a one-off client
+// there rather than requiring Connect first.
+func (t *Transport) Register(ctx context.Context, req *transport.RegisterRequest) (*transport.RegisterResult, error) {
+	if t.closed.Load() {
+		return nil, &transport.ClosedError{}
+	}
+	if req == nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &transport.NilRequestError{}}
+	}
+
+	client, err := t.dialMCP(ctx, t.config.Address, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+
+	args := map[string]any{
+		"tenant_id": req.TenantID,
+		"username":  req.Username,
+		"csr_pem":   req.CSRPEM,
+	}
+	for k, v := range map[string]string{"email": req.Email, "name": req.Name, "cert_pem": req.CertPEM, "chain_pem": req.ChainPEM} {
+		if v != "" {
+			args[k] = v
+		}
+	}
+
+	callCtx, cancel := t.callContext(ctx)
+	text, err := callToolOn(callCtx, client, toolRegister, args)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+
+	var out transport.RegisterResult
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return nil, &transport.RequestError{Method: "Register", Err: &jsonDecodeError{Err: err}}
+	}
+	return &out, nil
+}

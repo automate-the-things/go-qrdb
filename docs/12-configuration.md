@@ -159,6 +159,11 @@ auth:
   # most 7 days -- a token redeemable longer than that is a standing
   # credential, not an invitation.
   invitation_ttl: "24h"
+  # Node default account registration mode: "invite_only" (default) or
+  # "open" (an unauthenticated caller may create their own account with
+  # `qrdb register`). A tenant may set its own; the system tenant is always
+  # invite_only.
+  registration_mode: "invite_only"
   # Refuse any invitation not pinned to the invited user's key. Off by
   # default; compliance profiles that must never issue a bearer-only token
   # turn it on.
@@ -874,6 +879,7 @@ Configures authentication and role-based access control (RBAC).
 | `mtls_binding_policy` | string | `"required"` | no     | N/A                | **Whether every certificate login must present an enrolled key** (`"required"`, the default) or only accounts that enrolled one are held to it (`"enrolled"`). See the note below |
 | `invitation_ttl`   | string | `"24h"`     | no       | N/A                | How long a `users:invite` token stays redeemable. Positive, at most 7 days |
 | `invitation_require_key_pin` | bool | `false` | no   | N/A                | Refuse any invitation not pinned to the invited user's key            |
+| `registration_mode` | string | `"invite_only"` | no | N/A                | **Node default account registration mode.** `"invite_only"` admits no unauthenticated account creation; `"open"` lets a caller with no credential create their own account (`qrdb register`, the public `Register` verb), which gets only the tenant's built-in `user` role. A tenant may set its own mode (`qrdb tenant registration set <tenant> invite_only\|open\|inherit`, permission `tenants:set_registration`); one that does not inherits this default. The system tenant is always `"invite_only"`. See [identity-rbac/registration.md](identity-rbac/registration.md) |
 | `invitation_redeem_limit` | object | see below | no  | N/A                | `per_source`/`per_tenant` token-bucket throttles for invitation redemption, each `{rate_per_second, burst}` |
 | `so_dual_factor`   | bool   | `false`     | no       | N/A                | Require the Security Officer PIN (`X-QRDB-SO-PIN` header) on SO-gated REST routes; needs an SO authenticator wired (`server.WithSOAuthenticator`) |
 | `peer_admin_urls`  | list   | `[]`        | no       | N/A                | Peer admin HTTPS base URLs for cluster key delivery, each `{raft_addr, admin_url}`; a peer not listed is reached on its Raft host at the local `admin_port` |
@@ -911,6 +917,10 @@ Configures authentication and role-based access control (RBAC).
   posture on a typo.
 - `invitation_ttl` must be a positive Go duration string of at most 7 days
   (168h); empty means `"24h"`.
+- `registration_mode` must be `"invite_only"`, `"open"`, or empty (empty
+  means `"invite_only"`). Any other value, `inherit` included (it is a
+  per-tenant setting only), fails validation with a `*ValidationError` on
+  `auth.registration_mode`.
 - `invitation_redeem_limit.{per_source,per_tenant}.{rate_per_second,burst}`
   must each be non-negative and finite; a zero field takes its documented
   default rather than disabling the bucket.

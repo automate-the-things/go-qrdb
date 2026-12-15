@@ -291,6 +291,30 @@ func (r *routingRoleService) GetRoleByName(ctx context.Context, tenantID, name s
 	return svc.GetRoleByName(ctx, eff, name)
 }
 
+// RepairIndexes routes kvRoleStore.RepairIndexes to the store CreateRole
+// would write r's tenant through, so the repair uses the same atomic or
+// claim semantics as the create that left the indexes missing.
+func (r *routingRoleService) RepairIndexes(ctx context.Context, role *Role) error {
+	if role == nil {
+		return &ValidationError{Field: "role", Reason: "must not be nil"}
+	}
+	eff, err := tenant.EffectiveTenant(ctx, role.TenantID, "repair role indexes")
+	if err != nil {
+		return err
+	}
+	svc, err := r.createStoreFor(ctx, eff)
+	if err != nil {
+		return err
+	}
+	kv, ok := svc.(*kvRoleStore)
+	if !ok {
+		return &StoreError{Op: "repair_indexes", Detail: "routed role store cannot repair indexes"}
+	}
+	normalized := *role
+	normalized.TenantID = eff
+	return kv.RepairIndexes(ctx, &normalized)
+}
+
 // UpdateRole routes on the tenant that holds the request's role id.
 // UpdateRoleRequest has no tenant field, so an update cannot move a role
 // between tenants and the index entry stays correct across it.

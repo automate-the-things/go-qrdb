@@ -815,6 +815,9 @@ type faultStore struct {
 	// onPut runs before each Put, so a test can interleave another writer at
 	// the moment this one is mid-create.
 	onPut func(key string)
+	// commitThenFailPut APPLIES the write and then reports an error: a raft
+	// proposal that timed out at the caller but committed anyway (#1911).
+	commitThenFailPut map[string]int
 }
 
 func newFaultStore() *faultStore {
@@ -823,6 +826,7 @@ func newFaultStore() *faultStore {
 		failPut:              map[string]int{},
 		failDelete:           map[string]int{},
 		failCompareAndDelete: map[string]int{},
+		commitThenFailPut:    map[string]int{},
 	}
 }
 
@@ -832,6 +836,13 @@ func (f *faultStore) Put(ctx context.Context, k string, v []byte) error {
 	}
 	if n := f.failPut[k]; n > 0 {
 		f.failPut[k] = n - 1
+		return errInjected
+	}
+	if n := f.commitThenFailPut[k]; n > 0 {
+		f.commitThenFailPut[k] = n - 1
+		if err := f.fakeKVStore.Put(ctx, k, v); err != nil {
+			return err
+		}
 		return errInjected
 	}
 	return f.fakeKVStore.Put(ctx, k, v)
@@ -928,6 +939,61 @@ func TestRoutingRoleService_AFailedCreateReleasesItsClaim(t *testing.T) {
 			}
 			if got, gerr := svc.GetRole(ctx, chosenID); gerr != nil || got.Name != "chosen" {
 				t.Fatalf("GetRole after retry = (%+v, %v)", got, gerr)
+			}
+		})
+	}
+}
+
+// TestRoutingRoleService_AnAmbiguousWriteIsRolledBack is #1911: a raft put
+// that timed out at the caller may still have committed. The rollback must
+// remove a write that landed despite its error, or the primary record stays
+// behind without its name index, and every retry of the same create is
+// refused "id already exists" while a lookup by name never finds the role.
+func TestRoutingRoleService_AnAmbiguousWriteIsRolledBack(t *testing.T) {
+	const chosenID = "chosen-role-id"
+
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{"primary record", "__sys:roles/id/" + chosenID},
+		{"tenant index", "__sys:roles/tenant/acme/" + chosenID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tenantStore := newFaultStore()
+			resolver := &fakeResolver{
+				shared:  newFakeKVStore(),
+				tenants: map[string]kvstore.KVStore{"acme": tenantStore},
+			}
+			svc, err := NewRoutingService(resolver)
+			if err != nil {
+				t.Fatalf("NewRoutingService: %v", err)
+			}
+			ctx := tenant.WithTenantID(context.Background(), "acme")
+			tenantStore.commitThenFailPut[tc.key] = 1
+
+			req := &CreateRoleRequest{
+				ID: chosenID, Name: "chosen", TenantID: "acme",
+				Permissions: []permission.Permission{permission.KVGet},
+			}
+			if _, err := svc.CreateRole(ctx, req); !errors.Is(err, errInjected) {
+				t.Fatalf("CreateRole = %v, want the injected fault", err)
+			}
+
+			if raw, gerr := tenantStore.Get(ctx, tc.key); gerr != nil || raw != nil {
+				t.Fatalf("%s after the ambiguous write rolled back = (%q, %v), "+
+					"want removed", tc.name, raw, gerr)
+			}
+
+			retried, rerr := svc.CreateRole(ctx, req)
+			if rerr != nil {
+				t.Fatalf("retry after an ambiguous write: %v", rerr)
+			}
+			if retried.ID != chosenID {
+				t.Fatalf("retry produced id %q, want %q", retried.ID, chosenID)
+			}
+			if got, gerr := svc.GetRoleByName(ctx, "acme", "chosen"); gerr != nil || got.ID != chosenID {
+				t.Fatalf("GetRoleByName after retry = (%+v, %v)", got, gerr)
 			}
 		})
 	}

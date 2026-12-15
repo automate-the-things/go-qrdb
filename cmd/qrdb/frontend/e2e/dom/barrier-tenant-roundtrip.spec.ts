@@ -158,7 +158,7 @@ test("barrier-isolated tenant is created and enrols a share holder (UI ↔ live 
   await page.locator("#tenant-name").fill(TENANT);
   await page.getByTestId("create-tenant-isolation-select").selectOption("barrier");
   await page.getByRole("textbox", { name: "Admin Username" }).fill("vault-admin");
-  await page.getByRole("textbox", { name: "Admin CSR PEM" }).fill(makeCSR("vault-admin"));
+  await page.getByTestId("create-tenant-admin-csr").fill(makeCSR("vault-admin"));
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expectToast(page, `Tenant "${TENANT}" created.`);
   const record = await api(d, "GET", `/v1/tenants/${TENANT}`);
@@ -167,7 +167,7 @@ test("barrier-isolated tenant is created and enrols a share holder (UI ↔ live 
   expect(await serverHolderNames(d)).toEqual([]);
   // The result page hands over the admin certificate, signed by the server.
   await expect(page.getByRole("heading", { name: "Tenant Created" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: /Admin Certificate PEM/ })).toHaveValue(/BEGIN CERTIFICATE/);
+  await expect(page.getByTestId("create-tenant-admin-cert-result")).toHaveValue(/BEGIN CERTIFICATE/);
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
   // --- Holders: enrol a share holder of the tenant's own barrier ---------------------

@@ -107,8 +107,8 @@ test.describe("Web mode - tenant enable encryption wizard", () => {
 
     await openTenants(page);
 
-    // The per-tenant Enable Encryption trigger lives in the Barrier Management
-    // card and is suffixed with the tenant id.
+    // The per-tenant Enable Encryption trigger lives in the Encryption barriers
+    // section and is suffixed with the tenant id.
     await page.getByTestId(`tenant-enable-encryption-btn-${TENANT_ID}`).click();
 
     // The wizard opens for this tenant.
@@ -124,6 +124,8 @@ test.describe("Web mode - tenant enable encryption wizard", () => {
       .getByTestId("tenant-enable-encryption-passphrase")
       .fill("hunter2hunter2");
     await page.getByTestId("tenant-enable-encryption-submit").click();
+    // Re-encrypting cannot be undone, so the migration starts only once confirmed.
+    await page.getByTestId("tenant-enable-encryption-confirm-confirm").click();
 
     // The UI transitions to the in-progress state...
     await expect(page.getByTestId("tenant-enable-encryption-progress")).toBeVisible({
@@ -188,6 +190,8 @@ test.describe("Web mode - tenant enable encryption wizard", () => {
       .getByTestId("tenant-enable-encryption-passphrase")
       .fill("hunter2hunter2");
     await page.getByTestId("tenant-enable-encryption-submit").click();
+    // Re-encrypting cannot be undone, so the migration starts only once confirmed.
+    await page.getByTestId("tenant-enable-encryption-confirm-confirm").click();
 
     // The 409 surfaces as an error toast carrying the status and server message.
     // The toast carries the server's reason (errorText), not the status line.
