@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	dberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/shard"
@@ -1028,11 +1029,11 @@ func (e *UnsupportedTransactionOpError) Error() string {
 		" (transaction branches support only Put and Delete)"
 }
 
-// TransactionGetRangeEndError is returned when a transaction branch carries
-// a Get with a range end. A transaction get reads exactly its key
-// (docs/transactions/api.md); a read of [key, range_end) is a Range. The
-// request is refused before the hard-confinement guard and before encoding,
-// so the guard and the executor never disagree about what a get reads.
+// TransactionGetRangeEndError is returned when a get carries a range end it
+// cannot read: in a transaction branch, a range end that does not sort after
+// the key; outside a transaction (batch and prefix-move ops), any range end.
+// The request is refused before the hard-confinement guard and before
+// encoding, so nothing is proposed.
 type TransactionGetRangeEndError struct {
 	Key []byte
 }
@@ -1040,7 +1041,20 @@ type TransactionGetRangeEndError struct {
 // Error returns a human-readable description of the ranged get.
 func (e *TransactionGetRangeEndError) Error() string {
 	return "service: transaction get of key " + strconv.Quote(string(e.Key)) +
-		" carries a range end (a get reads one key; use a range)"
+		" carries a range end it cannot read (in a transaction the range end must sort after the key; a batch get reads one key)"
+}
+
+// TransactionCompareRangeEndError is returned when a transaction compare
+// carries a range end that does not sort after its key, so it names no key
+// range. The request is refused before anything is proposed.
+type TransactionCompareRangeEndError struct {
+	Key []byte
+}
+
+// Error returns a human-readable description of the inverted compare range.
+func (e *TransactionCompareRangeEndError) Error() string {
+	return "service: transaction compare of key " + strconv.Quote(string(e.Key)) +
+		" carries a range end that does not sort after the key"
 }
 
 // ---------------------------------------------------------------------------
@@ -1298,6 +1312,32 @@ type SealDisabledError struct {
 func (e *SealDisabledError) Error() string {
 	return "service: " + e.Op + ": the seal subsystem is disabled on this node (barrier protection none)"
 }
+
+// NoTenantCredentialStoreError is the refusal of a credential operation for
+// a tenant that has no dedicated barrier (a prefix tenant, sharing the
+// node's barrier): a tenant credential store is kept only under a tenant's
+// own barrier. It is a state of the tenant, not a missing node capability,
+// so it classifies FailedPrecondition (REST 409), not Unimplemented
+// (go-qrdb#2081). It matches credentials.ErrNoTenantBarrier and
+// ErrNotStored.
+type NoTenantCredentialStoreError struct {
+	TenantID string
+}
+
+// Error implements error.
+func (e *NoTenantCredentialStoreError) Error() string {
+	return "service: credentials: tenant " + strconv.Quote(e.TenantID) + " has no dedicated barrier to keep a credential store under"
+}
+
+// Unwrap returns credentials.ErrNoTenantBarrier.
+func (e *NoTenantCredentialStoreError) Unwrap() error {
+	return credentials.ErrNoTenantBarrier
+}
+
+// Is reports the ErrNotStored marker: the operation was refused before
+// anything was written. credentials.ErrNoTenantBarrier still matches
+// through Unwrap.
+func (e *NoTenantCredentialStoreError) Is(target error) bool { return target == ErrNotStored }
 
 // InvalidRaftTopologyError is returned when a raft-backed database's
 // requested Raft cluster-mode topology is internally incoherent (e.g.

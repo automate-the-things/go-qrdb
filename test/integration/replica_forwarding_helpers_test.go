@@ -279,10 +279,23 @@ func startFwdClusterWith(t *testing.T, n int, embedded map[int]fwdEmbedded) *fwd
 	if err != nil {
 		t.Fatalf("certtest.NewCSR: %v", err)
 	}
-	tenantBody, st := iraftAPIPost(t, tenantCreateClient(c.sys), base+"/v1/tenants", map[string]interface{}{
-		"id": fwdTenantID, "name": "Replica Forwarding Tenant",
-		"isolation_type": "raft", "barrier_auto_unseal": true,
-		"admin_username": fwdTenantID + "-admin", "admin_csr_pem": string(adminCSRPEM),
+	// A raft tenant has a barrier key of its own, which every node holds only
+	// once the cluster has activated per-node-barrier-keys: until then the
+	// create is refused, before any side effect, as not active yet (503).
+	// The activation commits once every node's advertisement announces it,
+	// which on a loaded host can trail the warmup write, so only that
+	// refusal is retried; any other answer is the test's verdict.
+	var (
+		tenantBody []byte
+		st         int
+	)
+	pollUntil(90*time.Second, 250*time.Millisecond, func() bool {
+		tenantBody, st = iraftAPIPost(t, tenantCreateClient(c.sys), base+"/v1/tenants", map[string]interface{}{
+			"id": fwdTenantID, "name": "Replica Forwarding Tenant",
+			"isolation_type": "raft", "barrier_auto_unseal": true,
+			"admin_username": fwdTenantID + "-admin", "admin_csr_pem": string(adminCSRPEM),
+		})
+		return st != http.StatusServiceUnavailable || !strings.Contains(string(tenantBody), "is not active yet")
 	})
 	if st != http.StatusCreated && st != http.StatusOK {
 		t.Fatalf("create tenant through node %d: status %d, body %s", c.creator+1, st, tenantBody)

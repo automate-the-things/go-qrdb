@@ -76,6 +76,16 @@ type leaseOwnership interface {
 	requireOwned(ctx context.Context, leaseID int64) error
 }
 
+// dedicatedShardLeases is the lease ownership of a database served by its
+// own dedicated raft shard (an IsolationRaft tenant's database): the
+// shard's lessor holds no other database's leases, so every lease it holds
+// is the database's. Whether the lease exists is decided where the put
+// applies (statemachine.LeaseRefusal), as for every leased write.
+type dedicatedShardLeases struct{}
+
+// requireOwned accepts every lease: see dedicatedShardLeases.
+func (dedicatedShardLeases) requireOwned(context.Context, int64) error { return nil }
+
 // Compile-time interface checks.
 var (
 	_ service.MVCCKVServicer          = (*namespacedMVCCService)(nil)
@@ -111,6 +121,12 @@ func newNamespacedMVCCService(inner service.MVCCKVServicer, prefix string, lease
 // inner service: a view keeps history exactly when its store does.
 func (s *namespacedMVCCService) KeepsRevisionHistory() bool {
 	return s.history == nil || s.history.KeepsRevisionHistory()
+}
+
+// HasLeader implements service.LeaderReporter: a view has a leader
+// exactly when its store's Raft group does.
+func (s *namespacedMVCCService) HasLeader() bool {
+	return service.ReportsLeader(s.inner)
 }
 
 // CompactionPolicy returns this database's scheduled-compaction policy from

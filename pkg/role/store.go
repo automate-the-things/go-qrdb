@@ -1139,6 +1139,10 @@ func (s *kvRoleStore) ResolvePermissions(ctx context.Context, roleIDs []string) 
 //  4. User — end-user cryptographic operations
 //  5. Auditor — read-only audit and state visibility
 //
+// Every tenant other than the system tenant also carries tenant-agent (row
+// #1877), the role of a Tenant Agent principal: not a FIPS role, read and
+// data grants only, assignable only within its own tenant.
+//
 // There is no custodian role. A key custodian is a share holder, and a share
 // holder is not an RBAC principal: it authenticates with its CA-issued holder
 // certificate and an enrolled factor, every holder operation is
@@ -1151,7 +1155,7 @@ func BuiltInRoles(tenantID string) []*Role {
 
 	now := time.Now().UTC()
 
-	return []*Role{
+	roles := []*Role{
 		{
 			ID:          SystemRoleID(tenantID, RoleNameSO),
 			Name:        RoleNameSO,
@@ -1198,11 +1202,32 @@ func BuiltInRoles(tenantID string) []*Role {
 			UpdatedAt:   now,
 		},
 	}
+	if !tenantid.IsSystem(tenantID) {
+		roles = append(roles, tenantAgentRole(tenantID, now))
+	}
+	return roles
+}
+
+// tenantAgentRole is the tenant-agent built-in role record of tenantID (row
+// #1877): the same shape as the five FIPS roles, with the grant set of
+// permission.RoleTenantAgent. BuiltInRoles carries it in every non-system
+// tenant only; the system tenant has no such role, and an assignment of its
+// would-be id is refused by validateAssignable with *TenantAgentScopeError.
+func tenantAgentRole(tenantID string, now time.Time) *Role {
+	return &Role{
+		ID:          SystemRoleID(tenantID, RoleNameTenantAgent),
+		Name:        RoleNameTenantAgent,
+		TenantID:    tenantID,
+		Permissions: permission.RolePermissions(permission.RoleTenantAgent),
+		System:      true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
 }
 
 // systemRoleNames is the set of role names that denote a system role.
 //
-// DERIVED from BuiltInRoles and OwnerRole rather than written out a second
+// DERIVED from BuiltInRoles, OwnerRole and tenantAgentRole rather than written out a second
 // time: a role added to either constructor becomes immutable without an edit
 // here, so the two statements of "which roles are built in" cannot drift
 // apart. A hand-maintained duplicate list is the shape that produced this
@@ -1220,6 +1245,11 @@ var systemRoleNames = sync.OnceValue(func() map[string]struct{} {
 		names[r.Name] = struct{}{}
 	}
 	names[OwnerRole(tenantid.System).Name] = struct{}{}
+	// tenant-agent is not seeded in the system tenant, but its name is
+	// reserved there too: no caller creates a custom role of that name in
+	// any tenant (canonicalSystemRole finds none in the system tenant, so
+	// requireCanonicalSystemRole refuses the create).
+	names[tenantAgentRole(tenantid.System, time.Time{}).Name] = struct{}{}
 	return names
 })
 

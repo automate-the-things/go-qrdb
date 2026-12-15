@@ -235,8 +235,18 @@ func TestStopEtcd_Active(t *testing.T) {
 func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	f := newEtcdScopeFixture(t, true)
 	t.Cleanup(func() { f.srv.StopEtcd("acme", "app") })
+	// apply records cfg on the database and its catalog record, as the
+	// manager does before it notifies, and notifies: applyEtcdConfig applies
+	// the setting the database holds. The fixture's server is not started,
+	// so no observer is registered and the update notifies nothing itself.
+	apply := func(cfg *database.EtcdConfig) error {
+		if err := f.mgr.UpdateProtocol("app", database.ProtocolConfig{Etcd: cfg}); err != nil {
+			t.Fatalf("UpdateProtocol: %v", err)
+		}
+		return f.srv.applyEtcdConfig("acme", "app", cfg)
+	}
 
-	if err := f.srv.applyEtcdConfig("acme", "app", etcdListenCfg); err != nil {
+	if err := apply(etcdListenCfg); err != nil {
 		t.Fatalf("applyEtcdConfig(enabled): %v", err)
 	}
 	first := f.srv.EtcdAddr("acme", "app")
@@ -245,7 +255,7 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	}
 	assertEtcdAddrServing(t, f.clientTLS, first)
 
-	if err := f.srv.applyEtcdConfig("acme", "app", etcdListenCfg); err != nil {
+	if err := apply(etcdListenCfg); err != nil {
 		t.Fatalf("applyEtcdConfig(enabled again): %v", err)
 	}
 	second := f.srv.EtcdAddr("acme", "app")
@@ -257,7 +267,7 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 		assertEtcdAddrRefused(t, f.clientTLS, first)
 	}
 
-	if err := f.srv.applyEtcdConfig("acme", "app", &database.EtcdConfig{Enabled: false, ListenAddr: "127.0.0.1:0"}); err != nil {
+	if err := apply(&database.EtcdConfig{Enabled: false, ListenAddr: "127.0.0.1:0"}); err != nil {
 		t.Fatalf("applyEtcdConfig(disabled): %v", err)
 	}
 	if got := f.srv.EtcdAddr("acme", "app"); got != "" {
@@ -266,7 +276,7 @@ func TestApplyEtcdConfig_EnableReplaceDisable(t *testing.T) {
 	assertEtcdAddrRefused(t, f.clientTLS, second)
 
 	// Disabling a database with no listener is a no-op.
-	if err := f.srv.applyEtcdConfig("acme", "app", nil); err != nil {
+	if err := apply(nil); err != nil {
 		t.Fatalf("applyEtcdConfig(nil) with no listener: %v", err)
 	}
 }

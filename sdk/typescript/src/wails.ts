@@ -43,6 +43,7 @@ import type {
     ConnectionClient,
     ConnectionManagerClient,
     CredentialClient,
+    DEKClient,
     DaemonClient,
     DatabaseClient,
     EmbeddedServerClient,
@@ -180,7 +181,11 @@ import type {
     ListCertsResponse,
     ListNamespacesRequest,
     ListNamespacesResponse,
+    AuthorizeRequest,
+    AuthorizeDecision,
     ListPermissionsResponse,
+    ReconcileRolesResponse,
+    ReconcileAllTenantsRolesResponse,
     PermissionInfo,
     ListRolesRequest,
     ListRolesResponse,
@@ -265,6 +270,9 @@ import type {
     CreateVolumePoolRequest,
     UpdateVolumePoolRequest,
     TrustAnchorList,
+    TenantDEKStatus,
+    TenantDEKRewrapRequest,
+    TenantDEKRewrapResult,
     ConfigInitializedResponse,
     BackupRequest,
     BackupInfo,
@@ -320,6 +328,12 @@ import {
     type GroupWire,
     type ListGroupsWire,
 } from './group-wire.js';
+import {
+    reconcileAllTenantsRolesFromWire,
+    reconcileRolesFromWire,
+    type ReconcileAllTenantsRolesWire,
+    type ReconcileRolesWire,
+} from './role-reconcile-wire.js';
 import {
     addUserAuthFactorResultFromWire,
     addUserAuthFactorWire,
@@ -1447,8 +1461,19 @@ export class WailsClient implements Client {
             unassign: async (userId: string, roleId: string): Promise<void> => {
                 await b.Unassign(userId, roleId);
             },
+            authorize: async (req: AuthorizeRequest): Promise<AuthorizeDecision> => {
+                return b.Authorize(req) as Promise<AuthorizeDecision>;
+            },
             listPermissions: async (): Promise<ListPermissionsResponse> => {
                 return b.ListPermissions() as Promise<ListPermissionsResponse>;
+            },
+            reconcileBuiltIn: async (tenantId?: string): Promise<ReconcileRolesResponse> => {
+                const wire = await b.Reconcile(toSnake(tenantId ? { tenantId } : {}));
+                return reconcileRolesFromWire(wire as ReconcileRolesWire);
+            },
+            reconcileBuiltInAllTenants: async (): Promise<ReconcileAllTenantsRolesResponse> => {
+                const wire = await b.ReconcileAllTenants();
+                return reconcileAllTenantsRolesFromWire(wire as ReconcileAllTenantsRolesWire);
             },
             listOwnPermissions: async (): Promise<PermissionInfo[]> => {
                 const perms = (await b.ListOwnPermissions()) as PermissionInfo[] | null;
@@ -2103,6 +2128,25 @@ export class WailsClient implements Client {
             },
             gcExpired: async (name: string): Promise<number> => {
                 return b.GCExpired(name) as Promise<number>;
+            },
+        };
+    }
+
+    /** @inheritdoc */
+    get dek(): DEKClient {
+        const b = wrapBindings(getBindings().main.TenantBinding);
+        return {
+            status: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                return b.DEKStatus(tenantId ?? '') as Promise<TenantDEKStatus>;
+            },
+            rotate: async (tenantId?: string): Promise<TenantDEKStatus> => {
+                return b.DEKRotate(tenantId ?? '') as Promise<TenantDEKStatus>;
+            },
+            retire: async (version: number, tenantId?: string): Promise<TenantDEKStatus> => {
+                return b.DEKRetire(tenantId ?? '', version) as Promise<TenantDEKStatus>;
+            },
+            rewrap: async (req: TenantDEKRewrapRequest): Promise<TenantDEKRewrapResult> => {
+                return b.DEKRewrap(req.tenantId ?? '', req.ciphertext, req.aad ?? '') as Promise<TenantDEKRewrapResult>;
             },
         };
     }
