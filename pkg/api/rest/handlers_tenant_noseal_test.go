@@ -54,9 +54,13 @@ func noSealCall(srv *Server, method, path, body string) *httptest.ResponseRecord
 // A seal-off node serves no tenant create: every create path binds its first
 // admin or creates nothing (row tenant-first-admin), and binding one needs
 // the onboarding a seal-off node lacks. The answer is 501 for every
-// isolation type, before any isolation check, and no tenant comes to exist.
+// isolation type, before any isolation or entitlement check, and no tenant
+// comes to exist: "volume" and "raft" are dedicated tiers this node is not
+// entitled to serve (it has no entitlement and no volume pool), and
+// "no-such-isolation" is not an isolation type at all, so a check run before
+// the 501 would answer 403, 503 or 400 for them instead.
 func TestNoSealNode_CreateTenant_NotImplementedNothingCreated(t *testing.T) {
-	for _, iso := range []string{"prefix", "barrier"} {
+	for _, iso := range []string{"prefix", "barrier", "volume", "raft", "no-such-isolation"} {
 		t.Run(iso, func(t *testing.T) {
 			srv := noSealRESTServer(t)
 			id := "new-" + iso
